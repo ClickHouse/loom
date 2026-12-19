@@ -81,6 +81,9 @@ def test_the_entry_json_carries_the_extra_producers_and_the_projects(monkeypatch
         ("scip-python", "server/a.py", True),
         ("python", "frontend/src/App.tsx", False),
         ("clang", "src/Core/Settings.h", True),
+        ("cpp", "src/kernel.cu", True),
+        ("clang", "include/custom", True),
+        ("clang", "server/a.py", False),
         ("go", "cmd/main.go", True),
     ],
 )

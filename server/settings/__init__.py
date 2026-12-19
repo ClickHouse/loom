@@ -68,6 +68,9 @@ def _named_in(dotenv_settings: PydanticBaseSettingsSource) -> str | None:
 # is refused: the store may date the object from the start of its upload, so the
 # upload counts toward the age the originals sweep reads.
 DOCUMENT_UPLOAD_BUDGET_S = 300  # not a setting: a bound the min-age floor relies on
+# Seconds the floor counts for the client's reconnects between a write's attempts; a
+# compiler tier's version-floor check counts them too (`compiler_tier._landed_by`).
+WRITE_RECONNECTS_S = 60  # not a setting: an allowance the floors share
 
 # The names of the settings a change of which is checked against the sources' turns
 # (`server.knowledge.app.copy_bounds`): the bound past which a worker's copies are
@@ -347,7 +350,7 @@ class Settings(
         ladder, and both again after a stale column cache. The pool wait
         (`ch_pool_wait_ms`) is counted on every attempt, an upper bound: a ladder
         takes its connection slot once. The upload before them counts too, up to
-        DOCUMENT_UPLOAD_BUDGET_S (a slower one is refused), plus a minute for
+        DOCUMENT_UPLOAD_BUDGET_S (a slower one is refused), plus WRITE_RECONNECTS_S for
         reconnects."""
         if not self.document_s3_bucket:
             return self
@@ -369,7 +372,7 @@ class Settings(
         ladders_s = (1 + self.ch_replica_bound_retries) * (
             self.ch_timeout_read_s + pool_s + self.ch_timeout_write_s + pool_s
         )
-        floor = DOCUMENT_UPLOAD_BUDGET_S + 2 * ladders_s + 60
+        floor = DOCUMENT_UPLOAD_BUDGET_S + 2 * ladders_s + WRITE_RECONNECTS_S
         if self.document_blob_min_age_seconds < floor:
             raise ValueError(
                 f"LOOM_DOCUMENT_BLOB_MIN_AGE_SECONDS must be at least {floor:.0f} with"
@@ -502,6 +505,7 @@ __all__ = [
     "VECTOR_ORG_BUILDS_SETTING",
     "VECTOR_ORG_SHARE_SETTING",
     "VECTOR_PART_BUDGET_SETTING",
+    "WRITE_RECONNECTS_S",
     "is_builtin_cohere",
     "log_unknown_env_keys",
     "settings",

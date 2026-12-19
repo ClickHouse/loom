@@ -419,6 +419,43 @@ def test_a_path_a_sibling_indexed_is_not_failed_in_any_spelling(tmp_path: Path) 
     ]
 
 
+def test_a_rebuilt_member_speaks_for_the_paths_only_it_can_give_the_merge() -> None:
+    """`src` and `pkg` ran; the nested member `src/infra` did not, so its path is not
+    theirs to retire, though `src`'s index may have emitted it. A path no member owns is
+    in no member's index; a generated target names its directory's scope; a failed
+    member speaks for nothing."""
+    known = ["src", "src/infra", "pkg", "lib"]
+    paths = ["src/main.ts", "src/infra/net.ts", "pkg/a.ts", "lib/b.ts", "x/y.ts"]
+    rebuilt = _MOD.rebuilt_by(paths, ["src", "pkg/tsconfig.scip.json"], [], known)
+    assert rebuilt == ["src/main.ts", "pkg/a.ts", "x/y.ts"]
+    assert _MOD.rebuilt_by(paths, ["src", "pkg"], ["pkg"], known) == ["src/main.ts", "x/y.ts"]
+
+
+def test_a_rebuilt_sibling_tsconfig_speaks_only_for_what_every_sibling_ran_for() -> None:
+    """Sibling tsconfigs share the scope '.': a path is the rebuilt siblings' only when
+    every sibling ran, as the one that did not may still compile it."""
+    known = ["tsconfig.app.json", "tsconfig.node.json"]
+    paths = ["src/main.ts", "vite.config.ts"]
+    assert _MOD.rebuilt_by(paths, ["tsconfig.app.json"], [], known) == []
+    assert _MOD.rebuilt_by(paths, known, [], known) == paths
+    assert _MOD.rebuilt_by(paths, known, ["tsconfig.node.json"], known) == []
+
+
+def test_the_rebuilt_paths_are_written_back_nul_separated(tmp_path: Path) -> None:
+    """The merge writes the rebuilt members' paths beside the failed ones, from the same
+    NUL-separated candidate list, a name holding a tab intact."""
+    part = tmp_path / "part.scip"
+    part.write_bytes(_index_with_docs(["app/src/a.ts"]))
+    candidates = tmp_path / "candidates.txt"
+    candidates.write_bytes(b"app/src/a.ts\0app/src/c\td.ts\0lib/b.ts\0")
+    out = tmp_path / "rebuilt.txt"
+    args = ["--output", str(tmp_path / "merged.scip"), "--project", "app"]
+    args += ["--known-project", "app", "--known-project", "lib", "--rebuilt-project", "app"]
+    args += ["--paths", str(candidates), "--rebuilt-paths", str(out)]
+    assert _MOD.main([*args, str(part)]) == 0
+    assert out.read_bytes() == b"app/src/a.ts\0app/src/c\td.ts\0"
+
+
 def test_merge_copies_a_document_whose_strings_are_not_utf8(tmp_path: Path) -> None:
     """scip-typescript can write a string that is not UTF-8. The merge copies
     the document as it is and leaves the decision to the converter."""

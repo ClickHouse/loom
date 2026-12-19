@@ -36,11 +36,14 @@ from server.code.app.index.compiler_tier import (
     harness_failure,
     open_tier_delta,
     passthrough_env,
+    read_watermark,
     refusal_held,
     resolve_binary,
     resolve_checkout,
+    restamp_current,
     run_harness,
     run_tier,
+    target_stamp,
 )
 from server.code.app.index.entry_lock import check_held
 from server.code.app.index.gitrepo import git_config_env
@@ -104,17 +107,23 @@ def _delta_shape() -> dict[str, object]:
 
 
 async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipDeltaResult) -> None:
+    from server.code.app.index.scip_delta import apply_delta, move_watermark, settle_file_rows
+
+    stamp = target_stamp()  # before the target: the stamp a current pass restamps to
     target = await compiler_target(repo, cfg)
-    scip_commit = await repo.get_state(cfg.org, cfg.namespace, WATERMARK)
+    scip_commit, past, _ = await read_watermark(repo, cfg, WATERMARK)
     if not target or not scip_commit:
         # code_scip_full seeds scip_commit with the entry's first full index
         result.skipped.append(f"{cfg.namespace}: watermarks not seeded")
         return
+    if target == scip_commit:
+        # the stamp moves past rows of the target the fast tier wrote after the build's move
+        await settle_file_rows(cfg.org, cfg.namespace)
+        await restamp_current(repo, cfg, PRODUCER, WATERMARK, target, stamp)
+        return  # compiler tier is current
     shape = _delta_shape()  # one read for the harness and its hold
-    if target == scip_commit or await refusal_held(
-        repo, cfg, WATERMARK, scip_commit, target, result, shape
-    ):
-        return  # compiler tier is current, or its delta at target was refused
+    if await refusal_held(repo, cfg, WATERMARK, scip_commit, target, result, shape):
+        return  # its delta at target was refused
 
     checkout, scip_clang_abs, bare, missing = await asyncio.to_thread(_resolve_paths, cfg)
     if missing:
@@ -165,14 +174,12 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipDeltaResult
             # harness legitimately exits 0 with no delta when no C++ TU changed
             logger.info("code_scip_delta: %s no C++ changes in window", cfg.namespace)
             check_held()
-            await repo.set_state(cfg.org, cfg.namespace, WATERMARK, target)
+            await move_watermark(repo, cfg.org, cfg.namespace, PRODUCER, target, past=past)
             return
-
-        from server.code.app.index.scip_delta import apply_delta
 
         stats = await apply_delta(repo, cfg.org, cfg.namespace, delta, tier=PRODUCER)
     check_held()
-    await repo.set_state(cfg.org, cfg.namespace, WATERMARK, target)
+    await move_watermark(repo, cfg.org, cfg.namespace, PRODUCER, target, past=past)
     result.deltas_applied += 1
     logger.info(
         "code_scip_delta: %s %s..%s applied %s",

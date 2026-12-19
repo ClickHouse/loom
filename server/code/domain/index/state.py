@@ -46,10 +46,43 @@ CALIBRATION_SOURCE_KEY = "calibration_source"
 # until a later delta of that tier applies or deletes the file and empties it once the
 # whole apply has landed, applies at a commit that holds no file at the path
 # (`_gone_at`), or applies once the entry no longer keeps the path (its scope or
-# exclude globs changed). A build that writes no marks never empties one, and lists them in its
-# whole-namespace state reads.
+# exclude globs changed). The Go tier marks a changed file of a module it moved past
+# without building it the same way, and every file of it with rows in a full run or when
+# the window changed the module's own `go.mod` or `go.sum`, holding `unbuilt:` and the
+# base of that run, in place of a revision mark (below), which a later run from that base
+# that builds the module also empties, or turns into its target's revision mark when the
+# file's row holds bytes the target lacks (`scip_go_delta`), and an uploaded Go batch
+# marks, at its commit, a changed file it does not hold (`scip_apply`), as a native Go
+# delta does a changed file with rows that its module's build leaves out (in a full run,
+# each file with rows it leaves out), listed as one of its skipped documents. A build that
+# writes no marks never empties one, and lists them in its whole-namespace state reads.
+# A build also marks a file it applied, and one whose row its watermark's move reads
+# current, when the file's fast-tier row was indexed at a commit the build's commit does
+# not contain and holds other bytes, or, for an uploaded batch on a host that cannot read
+# its commit in the entry's mirror, at any other commit: the mark holds `REVISION_MARK`
+# and the build's commit (`scip_delta.uncovered_of`), and a later move empties it once
+# the row holds the bytes of that commit (`end_tied_marks`). An uploaded batch that fails
+# after its apply began, its move not landed, marks each file its delta names at its
+# commit the same way as a skipped document (`scip_apply._keep_stale`), and one whose
+# parts or record expired before its move has each file of its tier with a row written
+# since it began marked so (`entry_lock.mark_unmoved_rows`).
 # `scip_stale_paths` reads these rows by key; the whole-namespace reads leave them out.
 SCIP_STALE_PREFIX = "scip_stale:"
+REVISION_MARK = "revision:"
+# A mark an uploaded batch whose base is not its tier's watermark's commit writes for each
+# file of its tier with compiler rows that it does not list and that a build input the
+# window between changed can reach: it holds this and that window, `<from>..<to>`, and the
+# batch of that window ends it for each file it does not name, but for the Go tier; a later
+# unbuilt window that reaches the file marks it at its batch's commit instead
+# (`scip_delta.window_unbuilt`, `mark_window_unbuilt`, `end_window_marks`).
+WINDOW_MARK = "window:"
+# `<prefix><tier>:<path>` holds the commit of the last build that deleted the file with no
+# compiler row to retire, a late batch's only where no later build's stands: a late batch
+# of an earlier commit reads it as that build's (`scip_delta._written_past`). The
+# whole-namespace reads leave these rows out too.
+SCIP_DROPPED_PREFIX = "scip_dropped:"
+# not a setting: a read's buffer of the paths to mark; any page marks the same files
+MARKS_PAGE = 50_000
 # A failed clone's reasons, as the mirror job writes them into the bootstrap stage's
 # `{"reason": ...}` detail; `code.repos` and `code.index_status` show only these, and
 # `CLONE_FAILED` for a reason in no shape the job writes.

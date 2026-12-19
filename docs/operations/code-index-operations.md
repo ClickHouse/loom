@@ -878,7 +878,93 @@ memory the workers process has. The full index of such a tree takes about an hou
   It checks the locked checksums only when their cache key matches the shipped Yarn's
   (`10c0`), and recomputes them otherwise. Plain scripts without a package manifest need no
   install. Dependency manifest/lockfile changes trigger a refresh before the next index; a
-  failed or interrupted install is retried without advancing the compiler watermark.
+  failed or interrupted install is retried without advancing the compiler watermark. A
+  window that changes a `tsconfig*.json` or `jsconfig*.json`, a config of another name that
+  a reference or `SCIP_TS_PROJECTS` names a project by or a tracked `tsconfig*.json` or
+  `jsconfig*.json` link names, a config one of them extends
+  (under any name; for a package `extends`, each file TypeScript can resolve the package's
+  `exports` to under the `require`, `types`, `node` or `default` condition, or a
+  `types@<range>` one, as it resolves a config, or, without `exports`, each file the
+  package's `typesVersions` can map the entry to under any version range, and the entry's
+  own path unless `*` maps it first; for an entry that starts with `#`, each file the
+  `imports` of the nearest `package.json` maps it to, then the rest of that lookup), a
+  package manifest or a lockfile converts the whole
+  index of the project (of each selected member, under an umbrella root, a member's own
+  config of any name below the root selecting the members whose directory holds it, while
+  a root-level `tsconfig*.json` is shared; of every member when the changed config
+  is an extended one, another referenced one of another name or one outside the member
+  whose references reach it, or one a link names, or a `package.json` an `extends` entry
+  that is no file path looks for, such as the nearest one to its config, a created or
+  deleted one included; and of each member a changed `package.json` above it is the
+  nearest one to at either end of the window, as TypeScript reads a file's `type`,
+  `imports` and self-named `exports` from that one; and of every member when the
+  workspace `paths` rewrite runs and a changed `package.json` moves a package's `name`,
+  `exports`, `types`, `module` or `main`, from which the rewrite writes an alias into
+  each other member's config; a `package.json` that is a link changes when the file it
+  names does),
+  since a `paths` alias or a package's `exports` can retarget an import in a file that did
+  not change. Such a rebuild lists as deleted each tracked file it no longer compiles (one
+  a tsconfig's `files` or `include` stopped naming), so its compiler rows are retired
+  before the watermark moves: with no member list any such file, and under an umbrella
+  root one whose owning members (the most specific ones whose directory holds it) all ran
+  and none failed, or one no member owns. A file a member that did not run owns keeps its
+  rows, except in a rebuild of every member, which the worker applies as a full pass, as
+  it does a rebuild of the whole tree with no member list: like a first run, it retires
+  each live document the new index lacks but a failed member's files, which stay marked
+  stale. A member whose config is gone owns nothing. A file it named belongs to the most
+  specific member above it if one is, such as `app` for `app/worker/build.json`: a window
+  that selects the gone member rebuilds `app` too, whatever the config was named, and
+  keeps the file's document while `app` compiles it. A rebuild, of every member or of
+  fewer, lists a file no member is left to own as deleted itself, and an upload retires
+  its rows too. A member a rebuild selects brings each member whose config shares its directory
+  (`app/build.json` and `app/test.json`): a file there may be either's, so a file one
+  config stopped naming is retired only once both ran. A window with no such change that
+  runs the indexer indexes those projects whole too, and lists so each file it changed
+  that the index lacks. It counts each tracked file of an added or a deleted file's name
+  beside it as changed: a `.ts` file added beside a `.tsx` one of its name takes that one
+  out of an `include`, edited or not, whose old rows would read as current, and deleting
+  that `.ts` file gives the `.tsx` one back, so a window of such a deletion alone runs the
+  indexer too. Under an umbrella root such a window runs
+  only when it changes a file a member owns, so a changed file no member owns is listed
+  only beside one. A
+  change to an umbrella tsconfig the member list is read from, the root's or a
+  nested one's (`files: []` with references, which no member owns), or to a link to one
+  or on the way to one, rebuilds every member: it can drop a member, or turn one into an
+  umbrella, whose files no member owns then. So does a change to a config that was an
+  umbrella at the window's base, or to a link the base held that a hub's path can pass
+  through (one named as a `.json` config, or one that does not lead to a regular file): a
+  hub that turns into a project drops the members it named, and a member whose directory
+  holds their files owns them then without compiling them. The base is read only for a
+  file named as a project's config (a tsconfig, a jsconfig or a member's own config) or
+  one a `.json` link leads to, and such a file larger than 1 MiB is not read and counts as
+  such a config. A data file such as a generated schema or a fixture is not read, so a
+  window that changes one rebuilds no member for it. The member
+  list follows references as tsc 5.9.3 does, from the path a reference reached a config
+  by: a nested umbrella reached by two paths, such as a directory link and its target,
+  names the members each path's `../` reaches, and a directory link back into a hub's own
+  directory is followed until the kernel's link limit in one path (40 on Linux) refuses
+  it. A discovery that reads one umbrella config from more than 10,000 directory paths, as two
+  such links in one directory make it, fails the pass. An
+  `imports` target that names a package rather than a `./`
+  path can resolve to any file, and the harness does not follow it: while a config
+  extends an entry that can reach one, every window that changes a path other than a
+  TypeScript source converts those whole indexes. A window that deletes a config a
+  tsconfig still extends runs the
+  indexer too, which cannot load that tsconfig: one project's pass fails instead of moving
+  the watermark past the change, and under an umbrella root the member that extends it
+  fails, so its files read stale. With no member list (one root tsconfig with references,
+  or a pnpm or Yarn workspace) the indexer indexes every project in one process and skips
+  a project whose config does not load (an `extends` it cannot read, an option its
+  TypeScript does not know), printing the diagnostic without failing. The diagnostic
+  rarely names the project, so the pass lists each tracked file the index lacks as a
+  failed file instead of retiring it: the file keeps its rows, marked stale, as a failed
+  member's do (in a window, the window's files; in a full run or a config rebuild, every
+  such file, excluded tests and scripts included), and the other projects move on. Unlike
+  a failed member's, those files do not hold back the files that refer to them: a call
+  into one of their arrow constants is kept when the target's stored compiler row is a
+  function, as in a window that indexes one member, so while the config does not load a
+  call into a constant the broken project added or changed reads that project's last
+  build. A config window that loads every project ends those marks again.
   Downloads need network access to the repository's package registry. A private package
   registry, incompatible lockfile or generated types requiring a build can still need
   project-specific configuration. `workers.status` names the failed installer and its exit
@@ -892,6 +978,16 @@ memory the workers process has. The full index of such a tree takes about an hou
   ignored; for a modern lockfile it runs the shipped modern Yarn without the repository's rc
   file or plugins, and stops the pass when `yarn-modern` is not on the worker's PATH or is
   found only through a relative PATH entry.
+- **A Python window retires the files the index leaves out.** A window that changes a
+  `.py` or `.pyi` file indexes the whole tree, and the delta carries the window's changed
+  files: one the index holds no document for, such as one the project's config excludes,
+  is listed as deleted, so its rows are retired before the watermark moves. A window that
+  changes the root `scip-pyrightconfig.json` or `pyrightconfig.json`, which say which files
+  the index holds, converts the whole index and lists as deleted each tracked Python file
+  the index lacks, and so does every window while one of the two is a link, at the
+  window's base or its head, since its target can change anywhere. scip-python reads the
+  first of the two that exists, and the harness writes a `pyrightconfig.json` when the
+  tree lacks one, so it never reads a `pyproject.toml`.
 - **A variable a repository's configuration reads reaches a compiler tier only by name,
   and only for an operator's repository.** Each tier sets its own variables (`PATH`,
   `HOME`, `PYTHON`, the git settings, its tool's settings) and copies only `NODE_OPTIONS`
@@ -945,12 +1041,22 @@ memory the workers process has. The full index of such a tree takes about an hou
   entry's own `exclude` globs are never cut, so a path that must stay out belongs
   there.
 - **A failed apply** leaves its batch `failed` with the error;
-  `loom code scip-retry <batch_id>` resets it to pending, under either authority. Under the
-  Postgres authority an apply that Postgres or ClickHouse did not answer runs again after 2
+  `loom code scip-retry <batch_id>` resets it to pending, under either authority. One
+  whose apply or move failed first marks each file its delta names stale at its commit, and
+  a later delta that applies a file ends its mark; under the ClickHouse authority a batch
+  the tier's `<watermark>_applying` key still names when it fails, or whose key cannot be
+  read then, stays pending instead, and the next pass applies it again. Under the Postgres
+  authority an apply that Postgres or ClickHouse did not answer runs again after 2
   minutes times its run's number, ahead of the namespace's later batches, and a third apply
   a store does not answer fails with the store's answer. A batch whose apply stopped three
   times before it ended (a lost lease, a store that did not answer, a pass too short for it,
-  a stopped process) fails with that reason. The retry starts the count again. A batch past
+  a stopped process) fails with that reason; a run whose batch waits for its tier's rows or
+  its fence keeps the job, and runs again after 2 minutes without counting, the namespace's
+  later batches of every tier behind it. A run that fails while the tier's
+  `<watermark>_applying` key still names its batch runs again the same way, and the last
+  run the cap allows fails it: the next native pass's claim reads it as expired (below),
+  marks its files, clears the watermark, and the pass after it indexes in full. The retry
+  starts the count again. A batch past
   `LOOM_CODE_SCIP_MAX_BATCH_BYTES` is refused at its upload: to take a larger delta, raise
   the setting and give the workers process about 20 times it in memory. A deployment's
   first boot under the Postgres authority keeps the batches still pending and those that
@@ -1414,9 +1520,10 @@ such pass left sources out, the first pass after an upgrade to a release with hi
 rules, or after a build tool appears on the host, rebuilds every root: it clears
 `scip_commit_jvm`, with the detail `note inputs changed`, and runs as a full run, which
 downloads the entry's dependencies again. The cleared `scip_commit_jvm` row keeps the
-time of the pass that wrote the note, so a file the fast tier rewrote since still reads
-as stale. A failed pass leaves the `scip_commit_jvm_note` row as it was, so a failed pass
-after the note (a broken root, a git error) does not stop that rebuild; while the build
+time of the pass that wrote the note, and a cleared watermark is no run, so every Java,
+Kotlin and Scala file reads as stale until the full pass moves it. A failed pass leaves
+the `scip_commit_jvm_note` row as it was, so a failed pass after the note (a broken root,
+a git error) does not stop that rebuild; while the build
 stays broken, each pass runs in full. A set `scip_commit_jvm` gets the same full pass,
 whatever the entry's roots, when the `scip_commit_jvm_note` row does not read: it is
 missing, empty or unreadable, it names another commit than `scip_commit_jvm`, or it says
@@ -2553,7 +2660,8 @@ Go tier indexes the rest and records the tier `unavailable`, kind
 tier's user a git credential for that host; Go says the same of a path or version that
 is wrong or gone). The note is written once, counts no passes, is never a
 `code_tier_failing` problem and is not in `as_of.failing_tiers`, so an agent's code
-answer does not flag those modules. It reflects the last run that built modules: a pass
+answer does not flag the tier; a changed file of such a module that holds compiler rows
+is marked stale (below). It reflects the last run that built modules: a pass
 that builds nothing leaves it, and the next run that builds without such a failure
 clears it, so it comes back when a module that still cannot fetch its dependency next
 changes. Under `entry-lock --tier go`, which sees only its command's exit and output, a
@@ -2564,11 +2672,403 @@ builds, whether or not the branch has moved. The unreachable modules of that pas
 again with it, so the pass that builds it records them `unavailable` instead of clearing
 the tier. A failing `module` record that no retry key names clears `scip_commit_go`
 (detail `module failure`), so the next passes run every module until one finishes. A
-delta refused from a retried module's base holds that module's run only: the window's
-modules still run and the watermark moves on. Each refused run is held at its target; a
-pass with several holds runs the rest. A held module is still owed, and the
-unreachable modules of its pass stay owed with it, running again on every pass until it
-builds. Every pass writes the record its own modules give, whatever record it finds: a
+pass that finds an upload's batch moved it since the pass read it clears and builds
+nothing, and the next pass reads the batch's. The cleared commit is kept first
+(`scip_commit_go_deleted_since`), since a full Go run lists
+no deletion: the full run, in that pass or a later one, retires the Go files the branch
+deleted since that commit. So does a pass that finds `scip_commit_go` at the branch head
+already, set there since by an upload's batch or a build one release behind, before it
+reads the tier current. A module that failed in a full run runs again in full, so the
+pass that retries it keeps the window from `scip_commit_go` in the key as well and retires
+the Go files the branch deleted in it. These windows are read in the entry's bare clone, which holds
+every commit it fetched; a window whose base the clone does not hold (a shallow mirror, a
+history rewritten since) stays in the key, an upload's commit included before the
+watermark moves past it, and each pass tries it again until a clone that holds the base
+retires it. So does the window of a native watermark whose base the clone lacks: the
+pass keeps the commit in the key before it clears the watermark for a full run. Clear
+the key (`state_key = 'scip_commit_go_deleted_since'`, the delete below) to give up a
+window no clone can read; its deleted files then keep their compiler rows, which read
+stale, as the fast tier's rows of them are gone, until a full run that builds their
+module, or finds that no module holds them, retires them (below). A delta refused
+from a retried module's base holds that module's run only: the window's modules still run
+and the watermark moves on. Each refused run is held at its target; a pass with several
+holds runs the rest. A held module is still owed, and the unreachable modules of its pass
+stay owed with it, running again on every pass until it builds. A module counts as built
+once the pass read its delta, or the harness's marker that it had nothing to build. One
+the harness's output accounts for neither way, as when a long run's output kept only its
+last MiB, fails the tier and runs again as a failed one does; a failure the harness marked
+fails as the step it names (a dependency this host cannot fetch then fails the tier too).
+A module whose directory is not UTF-8 is none: no tier holds rows under it. The watermark
+moves past the changes of a module the pass did not build (failed, unreachable, held, or
+not accounted for), so each
+changed Go file of that module that holds compiler rows (in a full run, or when the window
+changed the module's own `go.mod` or `go.sum`, each file of the module that does) is marked
+stale, as a skipped document is, and answers name it in `scip_stale_files`. The mark ends
+when a delta of the module applies the file, or when a later run from the same base builds
+the module (a retry, including one whose window reverted the change). A window that changes
+a module's own `go.mod` or `go.sum` builds the module and applies every file its index
+holds, even with no Go file changed, since a dependency's version can move any of its
+edges. A changed Go file with compiler rows that its module's build leaves out of the
+module's index (a build constraint excludes it from this host's build, as one for another
+platform or behind a build tag, or the entry drops it as generated), each such file of a
+module whose own `go.mod` or `go.sum` the window changed, changed or not, and in a full
+run each file with compiler rows that a module the run builds does not index, is marked
+stale as a skipped document is. Its rows stay, as a producer that uploads from another
+platform or with other tags may compile it, and the mark ends when a delta applies the
+file; one the branch head no longer holds has its rows retired instead, as a deleted
+file's are. A file with no compiler rows, such as one of a vendor tree, gets no mark. A
+Go file of the window that no module holds once the window removed the `go.mod` above it
+is in no build, and its compiler rows are retired with its mark (in a full run, each Go
+file with compiler rows that no module holds). The files of a removed module that a
+module above it now holds build against that module's `go.mod`: the window runs that
+module and applies them, also those it left as they were, and when the module does not
+build they are marked as its changed files are. A module still to retry from an
+earlier window runs in full instead when a module the window removed leaves it a
+file, handed on or deleted with that module, that its run from that window's base
+would not apply or retire: a module added after that base and removed again leaves no
+`go.mod` in the base's diff, and the file's rows are the removed module's. An
+unreachable module that no failed or held module keeps owed is not retried, so once its
+dependency can be fetched, the files it left marked stay so until each changes again or a
+full run of the tier applies it. The next pass runs in full once the watermark is gone:
+`DELETE FROM loom.code_index_state WHERE org = '<org>' AND namespace = '<namespace>' AND
+state_key = 'scip_commit_go'`. Deleting the marks instead would let the module's old edges
+read as current. The delete keeps no commit, so the full run it starts retires the
+compiler rows of a Go file the branch deleted since that watermark only with a module it
+builds, or when no module holds the file; one of a module it cannot build stays marked
+until the module builds.
+
+The TypeScript and Go workers stamp their watermark with the time two seconds before the
+second they read the branch head they build, not with the time they write it. A file the
+fast tier writes while the build runs has a row newer than that stamp, so it reads stale
+against the build. A row older than the stamp holds a change the build contains when the
+fast tier and the build read one mirror: the fast tier writes a file's row only after it
+fetched the commit that changed the file. A later pass that finds the tier current moves
+the stamp forward to its own start when every file row newer than the stamp was indexed at
+the commit the tier built, and those files read current again; a newer row of another
+commit, from a fast tier whose mirror is ahead of this one, keeps them stale until the
+tier builds again. The Go pass leaves a watermark a Go batch wrote as it is, and each pass
+leaves one an uploaded batch of the tier waits to move, which may have applied its edges
+already. That pass, every native pass's move after its build, and a pass's clear of
+the watermark (for a base it cannot diff, a Go module failure no retry key names or
+a JVM note whose inputs changed) write the watermark one version past the row it
+read, and every other write of the watermark lands at least two past that row: a
+batch that publishes meanwhile holds a later version and keeps its commit
+and its batch id, and the next pass builds from it (a Go pass runs every module). A batch
+the previous build publishes during a rolling upgrade can take a native pass's version
+when ClickHouse's clock is not past the row the pass read
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 534). The pass that moves
+the stamp forward leaves it as it is until no write that read the row can still take its
+version, and a later pass moves it. The Python and C++ workers, and `code_scip_apply` for
+an uploaded batch, stamp the watermark two seconds before their last read of the files to
+mark (below), so on those tiers a file the fast tier writes while a build runs can read
+current against that build when its row was indexed at a commit the build contains. One
+written after that stamp reads stale by its age until a later native pass of the tier
+that finds it current moves the stamp forward, as above, also on a branch that does not
+move again; on an entry no native worker of the tier runs, until the tier's next move. A
+JVM
+batch is stamped when the fast tier reached the commit it built (its delta's
+`indexed_at`), and its `.java` and `.scala` rows read current when written before that
+second or indexed at that commit: it reads and marks no row, and takes no fence.
+
+A row's age alone does not say which commit's bytes it holds. A delayed batch of an older
+commit can publish after the fast tier indexed a later one, and a native build on a mirror
+that lags another host's reads a branch head the fast tier has passed. So each build ties
+the rows to the commit it built. An apply checks the fast-tier row of each file it
+applied, if the row is no newer than the tier's watermark, and each watermark move, an
+uploaded batch's or a native worker's of any tier but the JVM's, checks the rows newer
+than the watermark it replaces and no newer than the stamp it writes, which the move reads
+current; a row newer than that stamp reads stale by its age, and the next move checks it.
+An apply reads the stamp once, after it applied the files. An uploaded batch also reads it
+before it applies, and its move checks the rows newer than the earlier of that stamp and
+the watermark's then, so a pass that moves the stamp forward between the two (above)
+leaves no row unchecked. A row indexed at a commit the build's commit does not contain (a
+later one, another line's, or one this host's mirror does not hold), with a blob other
+than the file's at the build's commit, is marked stale (`scip_stale:<tier>:<path>`, value
+`revision:` and that commit). The mark ends when an apply of the file finds its row
+covered, or when a later move finds the file's row holding the bytes of the mark's commit
+again (the change was reverted). A row indexed at the build's commit or an ancestor reads
+by its age, as before: the fast tier may be behind the build. The check reads the entry's
+mirror on the host that runs the build or the apply. Where that host has no mirror, or one
+without the build's commit (`no mirror here holds` in the log at info, or a warning with
+git's error when the mirror cannot be read), an uploaded batch marks each row it checks
+that was indexed at another commit, as nothing there ties it to the batch's: at its apply,
+the row of each file it applies; at its move, the rows the fast tier wrote since the
+watermark last moved, or every row while it is unset. That covers files whose bytes the
+batch's commit holds unchanged, such as those indexed at an ancestor, so after a batch
+that applied before the mirror fetched its commit most of its files can read stale. Such a
+file reads stale until a later move on a host whose mirror holds the commit finds its row
+holding the commit's bytes, or a later apply there finds it covered, so run
+`code_scip_apply` on the hosts that hold the mirrors of the entries uploads feed: on a
+tier only uploads feed, whose batches all apply where no mirror holds their commits, the
+marks never end. A native pass builds from the entry's mirror, so its checks find it; one
+whose read of the mirror fails marks the rows it checks in the same way, and the next move
+whose read works ends the marks of those that hold the build's bytes. On an entry another
+Loom instance indexes, or a namespace no configured entry holds, no host here mirrors it,
+nothing can tie a row, and the rows read by their age alone.
+
+A batch whose commit the entry's mirror reads an ancestor of the commit its tier's
+watermark holds, such as an upload of an older commit that arrives after a later build, is
+late, and `code_scip_apply` logs it at info. It leaves each file whose compiler rows' newest
+versions a build wrote at a commit the batch's commit does not contain and the later commit
+does, a retired row included (a retirement holds the commit of the build that retired it),
+and so does a row a build that listed the file and found its rows unchanged writes again
+at its commit (one row a file, none where a row of the file holds that commit already),
+and the newest row of a symbol the file's document holds, at any path, as a
+symbol row's key holds no path and a later build may have moved the symbol to another
+file. A row of a commit off that line, as one a push replaced or no mirror here holds, is
+no build the later commit stands for, and the batch applies its file, as it applies one on
+which the two builds agree, whose rows it would leave as they are. A file whose bytes the
+two commits share so keeps the later build's answers, whose imports the older commit's
+configuration may resolve elsewhere, and the batch marks it stale at its commit; it leaves
+the stale marks of the files that build added too. It applies the other files of its
+window, writing a row again at its commit for each one whose rows it finds unchanged and
+that no later build wrote, so a late batch of an older commit leaves that file too, and
+takes the watermark back to its commit, which vouches for none of the later build's rows, and keeps the later commit in the watermark's detail, so another batch of
+its commit, or of one that later commit follows, is late as well. The files it left read
+stale until a delta of the tier applies them: the tier's next build, from there, applies
+those its window lists, and a file whose bytes did not change after the batch's commit,
+whose rows the later build wrote, reads stale until it changes again or a full run of the
+tier applies it. A batch's move writes the watermark's detail as a JSON object of the
+batch's ID (`batch`), the digest of the parts it applied (`digest`) and, for a late batch,
+that later commit (`past`). Where no mirror here holds both commits,
+nothing orders them, and batches apply in upload order; where a read of the mirror fails,
+the batch stays pending (`waits for its tier` in the log) for a pass whose read works, and
+under the Postgres authority its job runs again (`runs again later`), up to its cap.
+
+A batch's build ran from its base, so its move would vouch for the files its window does
+not hold. When the commit its tier's watermark holds is not that base, as when a batch of
+a later window applies before the batch of the window between, the batch marks stale at
+its commit each file of its tier with compiler rows that it does not list and whose bytes
+differ between the watermark's commit and its base, outside its own window, before it
+moves; the batch of the window between, late then, applies them and ends the marks. For
+the TypeScript tier it also marks each file of a name an added or deleted file of that
+window has beside it (`view.tsx` beside an added `view.ts`), as a project's `include` keeps
+one file of a name. Where that window changes a file the tier's build reads beside its
+sources (for TypeScript any `.json` file, as a project's `references` or `extends` can name
+a config by its path (one whose name ends otherwise is not counted), and a lockfile or a workspace
+file; for Go a `go.mod`, `go.sum`, `go.work` or
+`go.work.sum`; for Python the root `pyrightconfig.json` or `scip-pyrightconfig.json`; for
+C++ a `CMakeLists.txt`, a `.cmake` file or a `compile_commands.json`), the batch also marks
+each file of its tier with compiler rows that it does not list and that the change can
+reach: the files of a Go module for its `go.mod` or `go.sum`, and every file of the tier for
+any other such change, as a manifest's `exports` or a tsconfig another project extends can
+retarget an import anywhere. After a late move back, a file the late batch wrote at the
+watermark's commit counts every change since that commit, and any other file only a change
+since the kept commit. These marks hold `window:` and the window no build covered, and the
+batch of exactly that window ends each one of a file it does not name; a delta that applies
+the file, or the tier's next full run, ends the rest, and so the marks of a window two
+batches built and of a Go window, whose producer uploads a batch per module. A later
+unbuilt window that changes the file's bytes or reaches it replaces such a mark with one
+at its batch's commit. It replaces a `revision:` mark too, which a move ends once the
+file's row holds the bytes of the mark's commit, whatever the window: with the mark it
+gives the file where the row holds them already, else with one at its batch's commit. Each delta
+records each file it deletes that holds no compiler row (`scip_dropped:<tier>:<path>` in
+`loom.code_index_state`, holding its commit), a late one only where no later build recorded
+the file, and a late batch of an earlier commit leaves such a file, marked stale at its
+commit, as one a later build wrote. A
+JVM batch, one with no base or a full one marks none, and so does one whose base or
+watermark is no full commit id or where no mirror here holds the three commits (both
+logged at info); one whose read of that window fails waits as above. Where a late
+batch's move kept a later commit, a file that commit's build wrote is read against that
+commit's bytes. A batch writes, retires and marks only the files of the tier it applies
+for, the one its producer names, or the C++ tier for a producer that names none. On a
+host whose mirror holds the batch's commit, a deletion of a file whose fast-tier row that
+commit did not compile, as when a later commit restored it, keeps the file's rows, marked
+stale at the batch's commit, until a build that compiled its bytes applies it. Parts sent
+again under a pending batch's ID make another batch to the apply: before it applies them,
+it marks stale the files an earlier attempt of the batch wrote. Parts that are a delta of
+another commit than the batch's record names apply nothing: the batch stays pending when
+the record has moved on to that commit, as the upload that sent them writes it after
+them, and is recorded failed otherwise, as is a batch whose record names no commit. A
+batch whose record, read again after its parts, names another commit or a producer of
+another tier stays pending too, and `code.scip_ingest` refuses a part whose producer
+names another tier than the batch's: its parts name no producer. A batch's first part
+writes its record, naming its producer, before the part lands, under a claim on the
+batch's ID, so of two first uploads of one ID the later reads the earlier's record and is
+refused.
+
+The fast tier builds a file's row long before it inserts it: a round's rows are written
+when the round ends. So it stamps every live file row as it inserts it, inside the
+namespace's file-rows fence, however long before that it built the row. Each watermark
+move chooses its stamp, then takes the same fence and gives it up at once, so every row
+stamped before then has landed or can no longer land, before it reads the rows to check: a
+row the move does not read is stamped after the watermark, while the hosts' clocks agree
+within a second, and reads stale by its age. A native TypeScript or Go pass chooses its
+stamp and takes the fence before it reads its target; the C++ and Python passes, and a
+batch other than a Go or JVM one, choose theirs and take it when they move, and a C++ or
+Python pass that finds its tier current chooses its stamp before it reads its target and
+takes the fence before the restamp reads the rows. A Go batch
+holds the fence longer (below), and a JVM batch takes none.
+
+On an entry that both the native Go worker and Go uploads feed, a batch moves
+`scip_commit_go` for the modules it holds, and a file of another module that the fast tier
+writes after the batch reads stale by its row's age. No window from the batch's commit
+lists that file, so the next native pass indexes every module, as a first run does, once a
+file was written after the batch, the branch moved past it or a module is owed a retry,
+and retires the Go files the branch deleted since the batch's commit; until then it leaves
+the batch's watermark as it is. In such a full run a module this host cannot build, such
+as one whose private dependency only the uploading producer can fetch, has every file with
+compiler rows marked stale until its next batch applies. A native pass and a batch of its
+tier never write the entry's compiler rows at once, on one host or on two: from its first
+apply, or from before its first read of the marks when it applies nothing, or, when it
+finds its tier current and no batch of the tier waiting to move, from before its restamp
+writes, to the end of its run the pass holds them, through the lease
+`scip_rows:<watermark>:<org>/<namespace>` (a key of `loom._migration_lock`, or a
+`loom.leases` row under the Postgres authority), so a batch waits for a later
+`code_scip_apply` pass (`batches_held` in its outcome), and while a batch holds the lease
+to apply and move the watermark the pass's first apply waits for it. A worker's pass and
+`loom code scip-full` hold it alike. While the lease store does not
+answer, a batch stays pending and a pass retries the lease as it waits for a batch: it
+fails the entry once the store has not answered for as long as a lease lives (three times
+`LOOM_CH_TIMEOUT_WRITE_S`, 180 s at least), and the pass's deadline cuts it with its tier's
+record as it was. A pass that takes them after a batch moved the watermark gives its run
+up and moves nothing, and so does one that takes them while a batch of its tier whose
+apply began is still pending: the batch applied its commit's rows, or some of them, and
+its move found the file-rows fence held (below) or its lease was lost, and the pass's
+move would read those rows current at its own commit. A batch names itself under the
+state key `<watermark>_applying` before its first row; one that has not begun its apply,
+as where `LOOM_CODE_SCIP_APPLY_ENABLED` is off, holds no pass. The skipped list names the
+watermark and `waits for an uploaded batch's move`, and the next pass builds from the
+watermark the batch moves. When the named batch's parts expired first (after seven days),
+or its record (after 30 days), no pass can apply it again, and the list of its files went
+with its parts: the claim marks stale, at the batch's commit, which the key holds beside
+its ID with the time of its upload, each file of the tier with a compiler row written or
+removed, or a mark of the tier ended, since that upload (from a minute before, the
+servers' clock margin), as it does for a batch the key names that a previous build
+recorded failed, then clears the watermark and the key, and the pass logs a warning and
+notes `cleared: an uploaded batch's parts or record expired before its move; the next
+pass indexes in full` in its skipped list; the next pass indexes in full. A pass that
+finds its tier current at the watermark's commit, and so builds nothing, takes the claim
+too when the key names such a batch, or a native pass's apply whose move did not follow
+(below), and leaves a batch pending with every part in to its own move. A native pass
+names its own apply under the key too, before its first row (`pass:` and its commit),
+but for an apply of the commit its watermark holds, and its move gives the key up. When
+its move does not follow (the file-rows fence held, a failed write, a stopped process),
+the next claim, or a batch, marks the same files at that commit and gives the key up, and
+the pass goes on: a file its own window applies is built again and its mark ended, and
+one it does not, as a change the branch reverted since, reads stale until a delta of the
+tier applies it. Until a claim or a batch marks them, and while an apply the key names is
+under way, its files read stale: each file of the tier with a compiler row written or
+removed, or a mark of the tier ended, since the key named that attempt of the apply,
+from a minute before. That is every file the apply listed, as one that finds a file's
+rows unchanged writes one of them again at its commit (above), so after a full run whose
+move did not follow, the whole tier reads stale until a delta applies each file. A file
+another build wrote since is marked too, and every
+mark stands under a later move until a delta that applies the file ends it. A later batch
+of the tier that finds the key naming such a batch, or another batch still pending with
+every part in whose move was held, marks the same files before it names itself; the
+pending one applies again later, and its delta ends the marks of the files it lists. A
+batch gives the key up once it is recorded applied, and a pass's claim gives up a key that
+names a batch recorded applied.
+A batch whose apply or move fails marks each file its delta names stale at its commit
+and gives the key up before it is recorded failed, so a later native move does not read
+those rows current; a later delta that applies a file ends its mark. While the key still
+names a failing batch, or cannot be read then, it stays pending, and the next pass
+applies it again: its marks did not land, or the key could not be given up after them,
+its move landed before its record failed, or it failed before its apply (at the stamp
+read, or a retry whose earlier attempt left its rows). `loom code scip-full
+--apply-delta` that finds such a batch applies nothing and exits 75, as it does once
+after it clears the watermark. During a rolling upgrade the previous build takes no
+such lease, so its passes and batches can still overlap with this
+build's ([rolling upgrades](../architecture/rolling-upgrades.md), rule 534). A batch
+applies while the pass builds, before its first apply; a Go pass of more
+than one run (a retry from an older base and the window) holds them through its later
+runs' builds. A batch that publishes while a native pass builds keeps the watermark, so
+the next native pass runs every module again, and uploads that land more often than a full
+build takes keep the native tier building in full. Feed one entry's Go tier from one
+source to avoid all three: when a producer uploads it, name the entry's tiers in
+`scip_producer` and `scip_extra_producers` without `go`, since an entry that names none
+runs the Go tier for its `go.mod`.
+
+A Go producer that uploads (`run_go_monorepo_delta.sh` in upload mode, under `entry-lock
+--tier go`) sends a batch per module it builds, and each batch moves `scip_commit_go`.
+Before it moves, `code_scip_apply` marks stale, at the batch's commit, each Go file that
+holds compiler rows and is not in the batch, if the fast tier wrote the file's row after
+the time the watermark holds to (it changed, or the fast tier indexed it again): a file
+of a module the producer could not build, or of one whose batch has not applied yet.
+Such a file already reads stale, and the mark keeps it so after the batch moves the
+watermark. It also marks each file it does not list of a module whose `go.mod` changed,
+or below a `go.work` that did, whose bytes a manifest change leaves as they were: the
+changed manifests are those whose row the fast tier wrote after the time the watermark
+holds to, and those the window from the watermark's commit to the batch's changes, read
+in the entry's mirror where it holds both commits. A nested module whose own `go.mod`
+stayed is not marked, and a `revision:` mark such a file holds gives way to the batch's
+mark. A change neither read finds stays unmarked: one in a window no mirror here read (no
+entry mirrors the namespace, the mirror lacked a commit, or its read failed) whose row the
+fast tier wrote before the previous move, and a deleted `go.mod` or `go.work` outside a
+window the mirror read.
+
+That read misses a file whose module the branch removed while the file stayed as it
+was. Before it builds a module, the producer uploads a batch that deletes each Go file
+the checkout tracks that no module holds (no `go.mod` in its directory or above it),
+which retires the rows the removed module's build wrote, as the native worker does; a
+failed upload of it fails the run before any module's batch. A file the removed module
+hands to a module above it is in that module's full run, and a run whose `MODULES` or
+`MODULES_FILE` leaves that module out leaves the file's rows as the removed module's
+build wrote them.
+
+A file an earlier batch of the upload applied, whose row the fast tier wrote again since
+(it indexed the upload's commit after that batch, or healed the file), is marked as well
+and reads stale until its module's next batch. So is a changed file that its module's
+batch leaves out, such as one a build constraint now excludes, which keeps its compiler
+rows: it reads stale until a delta applies it or the file is deleted. The mark ends when
+a delta applies the file, so a module whose dependency cannot be fetched keeps those
+files marked until an upload builds it. A repair that re-ingests every Go file (`loom
+code backfill --paths-file` over them, or `--contract-facets`) has the next upload's first
+batch mark every Go file with compiler rows outside its module. An upload runs every
+module in full, so its later batches end those marks, except for a module that `MODULES`
+or `MODULES_FILE` leaves out, whose files stay marked until an upload runs it. A batch
+that applies on a host that cannot read its commit replaces such a mark with its own for
+a file whose row it cannot tie (above).
+
+A Go batch:
+
+1. takes the namespace's file-rows fence and gives it up at once, so every file row
+   inserted before has landed or can no longer land;
+2. reads the files to mark, a page of 50,000 paths at a time, outside the fence;
+3. takes the fence again, reads only the rows stamped since it first took it, which the
+   first read may have missed, and writes the watermark, holding to two seconds before
+   the second it took the fence in again, before it gives the fence up.
+
+So a row the batch's reads miss reads newer than the watermark, while the hosts' clocks
+agree within a second. ClickHouse still scans every file row of the namespace for the
+read in the fence, as no index prunes by `created_at` or suffix, and once more for the
+`go.mod` and `go.work` rows the fast tier wrote; a batch that finds a changed manifest also reads every path
+of the namespace holding compiler rows and the namespace's `go.mod` files.
+
+The fence admits one holder at a time, so the fast tier's own file-row inserts of a
+namespace take turns too, such as those of the workers of `loom code backfill --workers`.
+A batch that cannot take the fence within 30 seconds, or whose work in it runs past the
+fence's deadline, stays pending, with the namespace's later batches for its watermark, and
+the next pass applies them again (`batches_held` in the pass's outcome). A native pass
+that cannot take it skips the entry, its watermark unmoved and its tier's record as it was
+(`file-rows fence held; the watermark moves next pass` in the pass's skipped list): a
+TypeScript or Go pass before it builds, a C++ or Python delta pass after it applied its
+delta, which the next pass applies again while the branch stays (once it moved, that
+pass's claim marks the files the applied delta wrote, above), and a C++ or Python pass
+that finds its tier current before it restamps. A full run's move, the C++ tier's or a Python
+pass with no watermark yet, takes the fence again five seconds after each wait of up to 30
+seconds, for as long as a fence an unanswered insert left can live and one wait more
+(about three minutes with the default `ch_timeout_write_s`), and then fails the pass: a
+C++ full run runs again after `code_scip_full_retry_s`, a Python one at the next pass. An
+insert that failed while the server had not answered it leaves the fence to expire
+(`lease_writes: fences left to expire` in the log), and for that lifetime the namespace's
+moves wait; one that landed on the client's retry releases it.
+
+The fast tier holds the entry for the pass, as it does for a held model call, with its
+watermark unmoved and no tier failure (`loom code backfill` stops at the batch, its cursor
+kept, and `loom code reconcile --heal` at its batch, its record kept), when its file-row
+insert cannot take the fence within 30 seconds (it logs `code_files: the file-rows fence
+of <org>/<namespace> is held`), or when an insert the fence admitted fails as a later one
+may not: past the fence's or the statement's deadline, with no answer from ClickHouse (a
+dropped connection, the client giving up on one after its reconnect, or a proxy's own
+status counts only while ClickHouse does not answer a probe), or on a server state that
+clears by itself (it logs `code_files: the file-row insert of <org>/<namespace> is held`).
+The round writes nothing more (the rows of an insert ClickHouse did not answer may still
+land), and a bootstrap slice keeps its cursor and indexes the slice again. ClickHouse
+refusing the rows fails the files.
+
+Every pass writes the record its own modules give, whatever record it finds: a
 module that failed to build in that pass makes it `module`, since its cause is only in
 that pass's output; else a held run makes it `file_refused`, whose fix names the cap to
 raise; else an unreachable module makes it `unavailable`; else it is ok. The record
@@ -2661,10 +3161,10 @@ the output to read.
 | every file fails to parse with `LookupError` "... is loaded from outside the interpreter's site-packages"               | chunks without symbols for every file: tree-sitter or a grammar is installed where the parse process does not see it                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | install the tree-sitter packages into the server interpreter's own environment, not through `PYTHONPATH` or the user site                                                                                                                                                                                                                                                                                                                                                                      |
 | embedding provider down                                                                                                 | chunks stored without vectors; lexical search still serves                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | `code_embed_recovery` embeds them once the provider answers; while it does not, each pass makes a few calls, charges no row an attempt and records a failed leg. Chunks already marked failed (`embed_failed_at`) need `loom code backfill --phase embed --include-poisoned`                                                                                                                                                                                                                   |
 | embedding provider refuses the key (a 403, a 401 outside the workload-token bearer mode, or Gemini's 400 for a bad key) | `loom code backfill --embed` exits 2 before indexing; ingest stores a refused batch as stubs with one call; on a 401 or that 400, `code_embed_recovery` leaves the org's stubs with no attempt spent and records a failed leg each time it asks, at most once per full-scan interval, and `--phase embed` stops and exits 1; a 403 is charged to each text, stored as its status and code                                                                                                                                                                                              | fix the key: recovery embeds them once the wait (`LOOM_CODE_EMBED_RECOVERY_FULL_SCAN_SECONDS`) is over; rows already marked failed, by 403s for example, need `loom code backfill --phase embed --include-poisoned`                                                                                                                                                                                                                                                                            |
-| compiler-tier apply fails                                                                                               | batch `failed` with the error                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | `loom code scip-retry <batch_id>`                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| compiler-tier apply fails                                                                                               | batch `failed` with the error; when its apply or move failed, its files marked stale at its commit first (it stays pending while the tier's `<watermark>_applying` key names it)                                                                                                                                                                                                                                                                                                                                                                                                       | `loom code scip-retry <batch_id>`; a later delta that applies a file ends its mark                                                                                                                                                                                                                                                                                                                                                                                                             |
 | a compiler-tier pass fails or hangs                                                                                     | the harness's timeout ends a hang, and the pass deadline (that timeout plus headroom for the git steps and the apply) cancels anything else; the entry lock is freed; a failure the pass reports (the harness's own timeout included) is recorded with its kind and fix in `tier_health`                                                                                                                                                                                                                                                                                               | the next pass; `workers.status` names the timeout                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | compiler-tier window base unknown (history rewritten, pruned mirror)                                                    | every `scripts/scip_harness/` tier exits 3, never an empty delta; the Python, TypeScript and Go workers clear the tier's watermark                                                                                                                                                                                                                                                                                                                                                                                                                                                     | the next run is a full index for that tier (`code_scip_full` for C/C++)                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| a compiler-tier document fails to parse or convert (a string that is not UTF-8, say)                                    | the converter skips it with a warning, which the worker logs, and converts the rest; the file keeps its compiler rows; a delta marks it stale if that file is in its window, and after one that fails to parse, so is a window file with a factory call, whose constructor may be in it, or with a symbol the rest of the index leaves with several bases, one of which it may show to reach another (`code.callers` and `code.callees` name it in `scip_stale_files`), and a full run does not retire them; with `LOOM_CODE_SCIP_STOP_ON_FAILED_DOCUMENT=true` the pass fails instead | the next delta that carries the file without skipping it empties the mark, and N-1 neither reads nor empties one (rule 150); a mark of a file the entry no longer keeps is emptied by the tier's next apply, and one of a tier the entry no longer runs by `DELETE FROM loom.code_index_state WHERE org = '<org>' AND namespace = '<namespace>' AND startsWith(state_key, 'scip_stale:<tier>:')`                                                                                               |
+| a compiler-tier document fails to parse or convert (a string that is not UTF-8, say)                                    | the converter skips it with a warning, which the worker logs, and converts the rest; the file keeps its compiler rows; a delta marks it stale if that file is in its window, and after one that fails to parse, so is a window file with a factory call, whose constructor may be in it, or with a symbol the rest of the index leaves with several bases, one of which it may show to reach another (`code.callers` and `code.callees` name it in `scip_stale_files`), and a full run does not retire them; with `LOOM_CODE_SCIP_STOP_ON_FAILED_DOCUMENT=true` the pass fails instead | the next delta that carries the file without skipping it empties the mark, and N-1 neither reads nor empties one (rule 150); a mark of a file the entry no longer keeps is emptied by the tier's next apply, and one of a tier the entry no longer runs by `DELETE FROM loom.code_index_state WHERE org = '<org>' AND namespace = '<namespace>' AND startsWith(state_key, 'scip_stale:<tier>:')`, and its `scip_dropped:<tier>:` rows the same way                                             |
 | a compiler-tier document's path is not UTF-8                                                                            | the converter drops it with the warning a window gives such a name (`scip_to_delta: warning: skipping a path that is not UTF-8`), which the worker does not log, and converts the rest; nothing is listed or marked stale, with `LOOM_CODE_SCIP_STOP_ON_FAILED_DOCUMENT=true` too                                                                                                                                                                                                                                                                                                      | none: no tier holds a row under such a name                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | a compiler-tier delta is a link, not a regular file, or oversize, or the Go harness writes more deltas than modules     | the delta is refused (`FileRefused`, or `Go harness wrote more deltas than its N module(s)`) and the entry's pass fails; the watermark stays; a `FileRefused` delta holds the tier (no harness runs) until an input of its run changes (above), extra deltas rerun every pass                                                                                                                                                                                                                                                                                                          | oversize: raise `LOOM_CODE_SCIP_DELTA_FILE_MAX_MB` and `LOOM_CODE_SCIP_DELTA_MAX_NODES` (they bound work and the path text kept); for a file entry over the round budget raise `LOOM_CODE_SCIP_DELTA_ROUND_MAX_NODES`, within the worker's memory; a file entry over the fixed character cap is named, and no setting changes that cap: the file it indexes is what to split; a link, a non-regular file or extra deltas keep the failure until the repository changes or the entry is removed |
 | GitHub rate limit                                                                                                       | the pass ends, cursor unmoved                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | the next pass                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |

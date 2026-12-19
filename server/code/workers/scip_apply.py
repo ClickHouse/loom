@@ -24,29 +24,50 @@ import contextlib
 import hashlib
 import json
 import logging
-import re
 import time
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, cast
 
 import pydantic
 
+from server.code.app.index.entry_lock import EntryLockLost, EntryLockUnavailable, OrderUnread
 from server.code.domain.index.blame_range import sha_text
+from server.code.domain.index.compiler_tiers import (
+    CLOCK_MARGIN,
+    INDEXED_AT_TIERS,
+    applying_key,
+    moved_by,
+    moved_detail,
+    named_detail,
+    watermark_key_for,
+)
 from server.code.domain.index.scip_jobs import KIND
+from server.code.domain.index.state import MARKS_PAGE
 from server.core import governance_journal, jobs, org_registry, pg, rmt_carry
-from server.core.datetimes import naive_utc_now
-from server.core.errors import BACKEND_NOT_NOW, ValidationError, caller_text
+from server.core.ch import LateSendError
+from server.core.datetimes import naive_utc_now, naive_utc_now_seconds, to_naive_utc
+from server.core.errors import (
+    BACKEND_NOT_NOW,
+    BackendUnavailableError,
+    ValidationError,
+    caller_text,
+)
+from server.core.lease_writes import FenceUnavailableError
+from server.core.leases import LeaseUnavailable
 from server.core.pg import PostgresUnavailableError
 from server.settings import settings
 from server.workers import pass_context
 from server.workers.status import record_pass
 
 if TYPE_CHECKING:
+    from contextlib import AbstractAsyncContextManager
+
+    from server.code.app.index.entry_lock import NamedBatch
     from server.code.app.index.scip_delta import ScipApplyStats, ScipDelta
     from server.code.store.index import CodeRepo, pg_scip_jobs
-    from server.code.store.index.scip_staging import ScipPart
+    from server.code.store.index.scip_staging import PendingScipBatch, ScipPart
 
 logger = logging.getLogger("loom.workers.code_scip_apply")
 
@@ -59,6 +80,10 @@ _ATTEMPTS = 3  # not a setting: a bound on the runs of one upload
 # What a store answers when it is down, busy or past a statement's deadline: the batch is
 # not at fault.
 _PASSING = (*BACKEND_NOT_NOW, PostgresUnavailableError)
+# ... and on a job's run, a rows lease the lease store did not answer for or lost, or a
+# read of the batch's order that failed: counted toward the cap, as a run that held for
+# its tier's rows or its fence is not (`_apply_held`)
+_RUNS_AGAIN = (*_PASSING, EntryLockUnavailable, EntryLockLost, OrderUnread)
 # A run hands its job back rather than start a write phase this close to the pass's
 # deadline: longer than one phase of `APPLY_ROUND_FILES` files and the hand-back take.
 _PASS_END_S = 30.0  # not a setting: a bound on one write phase
@@ -69,6 +94,7 @@ _STOPPED = (
     "did not answer, a whole pass too short for it or its process stopped)"
 )
 _HANDED_BACK = "handed back at the pass end"
+_HELD = "waits for its tier's rows or its fence"
 _clock = time.monotonic  # a seam for the tests
 
 
@@ -81,32 +107,15 @@ class _PassEnds(BaseException):
 class CodeScipApplyResult:
     batches_applied: int = 0
     batches_failed: int = 0
+    # a batch left pending: a native pass of its tier held its rows, or their lease could
+    # not be taken or was lost (`batch_held`), a read of the mirror it needs failed
+    # (`OrderUnread`), its record moved on past its parts (`_record_moved_on`), it could not
+    # take its fence, or its work in the fence ran past the fence's deadline (`_publish`)
+    batches_held: int = 0
     files: int = 0
     symbols_new: int = 0
     edges_new: int = 0
     errors: list[str] = field(default_factory=list)
-
-
-# The JVM producers: `scip-jvm` (the harness) and scip-java, alone or before a
-# version (`scip-java 0.10`, `scip-java@0.10`), never a name that only starts so
-# (`scip-javascript`).
-_JVM_PRODUCER = re.compile(r"(?:jvm|scip-jvm|scip-java)(?:[ @/]|$)")
-
-
-def watermark_key_for(producer: str) -> str:
-    """scip_commit stays the C++ key (freshness gauge + delta worker read
-    it); every other producer advances its own — see the comment at the call
-    site for why sharing one key regresses windows."""
-    low = producer.lower()
-    if "python" in low:
-        return "scip_commit_py"
-    if "typescript" in low:
-        return "scip_commit_ts"
-    if low in ("go", "scip-go") or low.startswith("scip-go"):
-        return "scip_commit_go"
-    if _JVM_PRODUCER.match(low):
-        return "scip_commit_jvm"
-    return "scip_commit"
 
 
 def watermark_time(indexed_at: int) -> datetime | None:
@@ -115,8 +124,8 @@ def watermark_time(indexed_at: int) -> datetime | None:
     fast-tier file rewritten for a later commit while the build ran reads as stale
     against it (`scip_stale_paths`). Never later than now: a watermark dated ahead
     would read every fast-tier write until then as current. None for a delta without
-    one, which only a tier other than the JVM's applies: the apply time stands. Read
-    before the apply writes a row."""
+    one, which only a tier other than the JVM's applies: the time the move's reads hold
+    to stands (`_publish`). Read before the apply writes a row."""
     if not indexed_at:
         return None
     return min(datetime.fromtimestamp(indexed_at, tz=UTC).replace(tzinfo=None), naive_utc_now())
@@ -138,6 +147,7 @@ async def run_pass() -> CodeScipApplyResult:
         rec.outcome = {
             "batches_applied": result.batches_applied,
             "batches_failed": result.batches_failed,
+            "batches_held": result.batches_held,
             "files": result.files,
             "symbols_new": result.symbols_new,
             "edges_new": result.edges_new,
@@ -146,7 +156,6 @@ async def run_pass() -> CodeScipApplyResult:
 
 
 async def _run(result: CodeScipApplyResult) -> None:
-    from server.code.app.index.scip_delta import apply_delta
     from server.code.store.index import CodeRepo
 
     repo = CodeRepo()
@@ -162,38 +171,47 @@ async def _run(result: CodeScipApplyResult) -> None:
     batches = []
     if refused is not None:  # None: a shut cell gate, nothing may be taken
         batches = await repo.pending_scip_batches(per_namespace=3, refused=refused)
+    # A watermark whose batch could not publish: the namespace's later batches for it wait
+    # behind it, oldest first, or the older batch would move it back past them next pass.
+    # They still take the namespace's slots, so another tier's batch past them waits too.
+    held: set[tuple[str, str, str]] = set()
     for batch in batches:
         org, ns = str(batch["org"]), str(batch["namespace"])
-        if not org_registry.takes_work(org, refused):
-            continue  # its org is not active on this cell: the batch waits
+        producer = str(batch.get("producer") or "")
+        watermark = (org, ns, watermark_key_for(producer))
+        if not org_registry.takes_work(org, refused) or watermark in held:
+            continue  # its org is not active on this cell, or it is behind a held batch
         batch_id = str(batch["batch_id"])
-        commit = sha_text(batch.get("commit_sha"))
         try:
-            producer = str(batch.get("producer") or "")
-            key = watermark_key_for(producer)
-            delta = _decode(await repo.scip_parts(org, ns, batch_id), producer)
-            at = watermark_time(delta.indexed_at)
-            stats = await apply_delta(repo, org, ns, delta, tier=tier_for(producer))
-            await repo.upsert_scip_batch(
-                org,
-                ns,
-                batch_id,
-                commit_sha=commit,
-                base_sha=sha_text(batch.get("base_sha")),
-                total_parts=int(batch.get("total_parts") or 0),
-                status="applied",
-                producer=producer,
-                applied_at=naive_utc_now(),
-                created_at=batch.get("created_at"),
+            parts = await repo.scip_parts(org, ns, batch_id)
+            try:
+                delta = _decode(parts, producer, sha_text(batch.get("commit_sha")))
+            except PartsOfAnotherCommit:
+                if not await _record_moved_on(repo, batch):
+                    raise
+                moved = True
+            else:
+                moved = await _record_moved_on(repo, batch)
+            if moved:
+                # an upload sent the parts again after the poll and its record followed
+                # them, or the record was not read: the next poll reads the two
+                held.add(watermark)
+                result.batches_held += 1
+                continue
+            digest = parts_digest(parts)
+            del parts  # freed before the apply
+            stats = await _apply_held(
+                repo,
+                batch,
+                delta,
+                tier=tier_for(producer),
+                at=watermark_time(delta.indexed_at),
+                digest=digest,
             )
-            # Producer-scoped watermark: the python tier (scip-python) and
-            # the C++ tier (scip-clang) run on different toolchains and
-            # cadences — a shared key would let a python backfill at an
-            # older commit REGRESS the C++ watermark and re-widen its next
-            # delta window. "scip_commit" stays the C++ key (the freshness
-            # gauge and delta worker read it); python batches advance
-            # "scip_commit_py".
-            await repo.set_state(org, ns, key, commit, detail=batch_id, at=at)
+            if stats is None:
+                held.add(watermark)
+                result.batches_held += 1
+                continue  # pending: the next pass applies it again
             result.batches_applied += 1
             result.files += stats.files
             result.symbols_new += stats.symbols_new
@@ -203,28 +221,64 @@ async def _run(result: CodeScipApplyResult) -> None:
             result.batches_failed += 1
             result.errors.append(f"{batch_id}: {type(e).__name__}: {e}")
             pass_context.note_failure(e, ns)
-            try:
-                await repo.upsert_scip_batch(
-                    org,
-                    ns,
-                    batch_id,
-                    commit_sha=commit,
-                    base_sha=sha_text(batch.get("base_sha")),
-                    total_parts=int(batch.get("total_parts") or 0),
-                    status="failed",
-                    # `code.scip_status` returns it: the kind, or Loom's words about the
-                    # uploader's batch (`VALIDATION_FAILED: ...`); the text is logged above.
-                    error=caller_text(e)[:500],
-                    producer=str(batch.get("producer") or ""),
-                    created_at=batch.get("created_at"),
-                )
-            except Exception as mark_err:  # noqa: BLE001 — the batch stays pending; the rest apply
-                logger.warning("code_scip_apply: marking %s failed: %s", batch_id, mark_err)
+            if await _named(repo, batch):
+                # an attempt began its apply, and its rows stand unmarked: pending, a native
+                # pass's claim waits for it, and the tier's later batches wait behind it
+                held.add(watermark)
+            else:
+                await _record_failed(repo, batch, e)
 
 
-def _decode(parts: Sequence[ScipPart], producer: str) -> ScipDelta:
+def parts_digest(parts: Sequence[ScipPart]) -> str:
+    """The digest of a batch's parts, in seq order, from each part's hash, or its payload's
+    where it holds none: the parts an attempt of the batch read, which an upload may
+    replace under the same ID while the batch is pending (`named_detail`)."""
+    hashes = (
+        sha_text(p.get("payload_hash")) or hashlib.sha256(str(p["payload"]).encode()).hexdigest()
+        for p in parts
+    )
+    return hashlib.sha256(" ".join(hashes).encode()).hexdigest()
+
+
+class PartsOfAnotherCommit(ValidationError):
+    """A batch whose parts are a delta of another commit than the one its record names:
+    an upload sent them under its ID after the record was read (`_decode`)."""
+
+
+async def _record_moved_on(repo: CodeRepo, batch: PendingScipBatch) -> bool:
+    """Whether the batch's record, read after its parts, names another commit than the
+    poll read, or a producer of another tier, as the upload that sent its parts again
+    writes it after them: the parts name no producer, so the apply would read another
+    tier's as the polled one's. The batch stays pending, and the next poll reads the record
+    and the parts together. True when the record cannot be read."""
+    from server.core.ch import own_write_reads
+
+    org, ns = str(batch["org"]), str(batch["namespace"])
+    try:
+        with own_write_reads():
+            now = await repo.get_scip_batch(org, ns, str(batch["batch_id"]))
+    except Exception as e:  # noqa: BLE001 — unread, the record may have moved on: pending
+        logger.warning(
+            "code_scip_apply: batch %s waits: its record was not read again: %s",
+            batch["batch_id"],
+            caller_text(e),
+        )
+        return True
+    if now is None:
+        return False
+    if sha_text(now.get("commit_sha")) != sha_text(batch["commit_sha"]):
+        return True
+    return watermark_key_for(str(now.get("producer") or "")) != watermark_key_for(
+        str(batch.get("producer") or "")
+    )
+
+
+def _decode(parts: Sequence[ScipPart], producer: str, commit: str) -> ScipDelta:
     """The batch's delta from its parts, in seq order, each checked against its hash, and
-    against the tier its producer names, before the apply writes a row."""
+    against the tier its producer names and the commit its record names, before the
+    apply writes a row (`PartsOfAnotherCommit`). Either may spell the commit by a prefix of
+    the other: the delta's commit is then the longer, which the watermark moves to and
+    whose ancestry decides whether the batch is late."""
     from server.code.app.index.scip_delta import UPLOAD_DELTA_VERSIONS, ScipDelta
 
     payload = "".join(str(p["payload"]) for p in parts)
@@ -241,6 +295,18 @@ def _decode(parts: Sequence[ScipPart], producer: str) -> ScipDelta:
         raise ValidationError(f"the batch is not a SCIP delta (at {where})") from e
     if delta.delta_version not in UPLOAD_DELTA_VERSIONS:
         raise ValidationError(f"unsupported delta_version {delta.delta_version}")
+    named = delta.commit.strip().lower()  # the record's is as `_git_sha` wrote it
+    if not commit:  # its move would clear the watermark
+        raise ValidationError(
+            f"the batch names no commit_sha; its parts are a delta of {named[:12] or 'none'}"
+        )
+    short, full = sorted((named, commit), key=len)
+    if not (short and full.startswith(short)):  # either may be an abbreviated id
+        raise PartsOfAnotherCommit(
+            f"the batch's parts are a delta of {named[:12] or 'none'}, not of the commit its"
+            f" record names, {commit[:12]}"
+        )
+    delta.commit = full  # lower-cased, and whole where either spelling is
     if watermark_key_for(producer) == "scip_commit_jvm" and not delta.indexed_at:
         # Dated at the apply, the JVM watermark would read a file the fast tier
         # rewrote while the build ran as current against the older commit's rows.
@@ -308,7 +374,10 @@ async def _apply_job(
     """Apply a claimed job's batch and end the job under its token: done, or failed for
     good; False when the run was handed back at the pass's end. A run that loses the job
     (an erasure fenced it, its renewals failed), or that a store did not answer before its
-    last allowed run, leaves it to its lease."""
+    last allowed run, leaves it to its lease, as does one that failed while its tier's
+    `applying_key` still names the batch (`_named`), and one whose batch waits for its
+    tier's rows or its fence (`_apply_held`) keeps it running, its namespace's later
+    batches behind it, until a lease passes (`pg_scip_jobs.hold`)."""
     from server.code.store.index import pg_scip_jobs
 
     batch_id = str(job.payload["batch_id"])
@@ -322,7 +391,7 @@ async def _apply_job(
             return True
         async with jobs.renewed(job, _LEASE_S) as held:
             try:
-                stats = await _apply_held(repo, held, pass_ends)
+                stats = await _apply_claimed(repo, held, pass_ends)
             except _PassEnds:
                 held.stop()
                 # The pass's first claim had the whole pass: its run is counted.
@@ -335,7 +404,10 @@ async def _apply_job(
                 text = caller_text(e)
                 result.errors.append(f"{batch_id}: {text}")
                 pass_context.note_failure(e, job.namespace)
-                if isinstance(e, _PASSING) and _runs(held.job) < _ATTEMPTS:
+                # one its tier's key still names began its apply, and its rows stand
+                # unmarked (`_named`): it runs again, as a store that did not answer does
+                again = isinstance(e, _RUNS_AGAIN) or await _named(repo, _batch_of(held.job))
+                if again and _runs(held.job) < _ATTEMPTS:
                     logger.warning("code_scip_apply: batch %s runs again later: %s", batch_id, text)
                     await _back_off(held.job)
                     return True
@@ -344,6 +416,10 @@ async def _apply_job(
                 await jobs.fail(held.job, text[:500])
                 return True
             held.stop()
+            if stats is None:
+                await pg_scip_jobs.hold(held.job, _HELD, _LEASE_S)
+                result.batches_held += 1
+                return True
             await jobs.complete(held.job)
     except jobs.JobLost:
         logger.info("code_scip_apply: batch %s lost its claim (fenced, or not renewed)", batch_id)
@@ -356,7 +432,8 @@ async def _apply_job(
 
 
 def _runs(job: jobs.Job) -> int:
-    """The job's runs the cap counts: its claims less those handed back mid-pass."""
+    """The job's runs the cap counts: its claims less those handed back mid-pass or held
+    for their tier's rows or fence (`pg_scip_jobs.hold`)."""
     return job.attempts - int(job.payload.get("handed_back") or 0)
 
 
@@ -367,15 +444,18 @@ async def _back_off(job: jobs.Job) -> None:
         await jobs.renew(job, _LEASE_S * _runs(job))
 
 
-async def _apply_held(repo: CodeRepo, held: jobs.Held, pass_ends: float) -> ScipApplyStats:
-    """Read the parts the job recorded, decode them off the event loop and apply the
-    delta, each write phase under a renewed lease (`leased`)."""
-    from server.code.app.index.scip_delta import apply_delta
+async def _apply_claimed(
+    repo: CodeRepo, held: jobs.Held, pass_ends: float
+) -> ScipApplyStats | None:
+    """Read the parts the job recorded, decode them off the event loop, and apply the
+    delta and move its watermark as a ClickHouse pick's batch does (`_apply_held`), each
+    write phase under a renewed lease (`leased`). None when the batch waits for its tier's
+    rows or its fence."""
     from server.code.store.index import pg_scip_jobs
 
     job = held.job
-    org, ns, batch = job.org, job.namespace, job.payload
-    batch_id, producer = str(batch["batch_id"]), str(batch.get("producer") or "")
+    batch = job.payload
+    producer = str(batch.get("producer") or "")
     recorded = await pg_scip_jobs.recorded_parts(job)
     await _require_under_cap(repo, job, recorded)
     named = await _stored_parts(repo, job, recorded)
@@ -387,9 +467,9 @@ async def _apply_held(repo: CodeRepo, held: jobs.Held, pass_ends: float) -> Scip
                 "upload the batch again"
             )
         parts.append(named[seq])
-    delta = await asyncio.to_thread(_decode, parts, producer)
+    delta = await asyncio.to_thread(_decode, parts, producer, sha_text(batch.get("commit_sha")))
+    digest = parts_digest(parts)
     del parts, named
-    at = watermark_time(delta.indexed_at)
 
     @contextlib.asynccontextmanager
     async def leased() -> AsyncIterator[None]:
@@ -401,12 +481,540 @@ async def _apply_held(repo: CodeRepo, held: jobs.Held, pass_ends: float) -> Scip
         with rmt_carry.under_lease(held.job.deadline):
             yield
 
-    stats = await apply_delta(repo, org, ns, delta, tier=tier_for(producer), leased=leased)
-    async with leased():
-        commit = str(batch.get("commit_sha") or "")
-        key = watermark_key_for(producer)
-        await repo.set_state(org, ns, key, commit, detail=batch_id, at=at)
-    return stats
+    at = watermark_time(delta.indexed_at)
+    tier = tier_for(producer)
+    return await _apply_held(
+        repo, _batch_of(job), delta, tier=tier, at=at, leased=leased, digest=digest
+    )
+
+
+def _batch_of(job: jobs.Job) -> PendingScipBatch:
+    """A claimed job's batch as the ClickHouse authority's pick returns one, for the
+    apply both authorities share (`_apply_held`): uploaded when its job was created."""
+    fields = job.payload
+    return cast(
+        "PendingScipBatch",
+        {
+            "org": job.org,
+            "namespace": job.namespace,
+            "batch_id": str(fields["batch_id"]),
+            "commit_sha": str(fields.get("commit_sha") or ""),
+            "base_sha": str(fields.get("base_sha") or ""),
+            "total_parts": int(fields["total_parts"]),
+            "status": "pending",
+            "error": "",
+            "producer": str(fields.get("producer") or ""),
+            "applied_at": None,
+            "created_at": to_naive_utc(job.created_at),
+            "version": 0,
+            "received_parts": int(fields.get("received") or 0),
+        },
+    )
+
+
+async def _named(repo: CodeRepo, batch: PendingScipBatch) -> bool:
+    """Whether the batch's tier's `applying_key` names it: an attempt of it, this one or
+    an earlier one whose move was held, began its apply, and no marks keep its rows stale
+    (`_keep_stale` clears the key once they landed). True when the key cannot be read."""
+    from server.core.ch import own_write_reads
+
+    org, ns = str(batch["org"]), str(batch["namespace"])
+    key = applying_key(watermark_key_for(str(batch.get("producer") or "")))
+    try:
+        with own_write_reads():
+            return await repo.get_state(org, ns, key) == str(batch["batch_id"])
+    except Exception:  # noqa: BLE001 — unread, it may name the batch: it stays pending
+        return True
+
+
+async def _record_failed(repo: CodeRepo, batch: PendingScipBatch, e: Exception) -> None:
+    """Record the batch failed with `e`'s text as `code.scip_status` returns it; a write
+    that fails leaves it pending, logged, and the rest of the pass applies."""
+    org, ns, batch_id = str(batch["org"]), str(batch["namespace"]), str(batch["batch_id"])
+    try:
+        await repo.upsert_scip_batch(
+            org,
+            ns,
+            batch_id,
+            commit_sha=sha_text(batch.get("commit_sha")),
+            base_sha=sha_text(batch.get("base_sha")),
+            total_parts=int(batch.get("total_parts") or 0),
+            status="failed",
+            # `code.scip_status` returns it: the kind, or Loom's words about the
+            # uploader's batch (`VALIDATION_FAILED: ...`); `_run` logs the text.
+            error=caller_text(e)[:500],
+            producer=str(batch.get("producer") or ""),
+            created_at=batch.get("created_at"),
+        )
+    except Exception as mark_err:  # noqa: BLE001 — the batch stays pending; the rest apply
+        logger.warning("code_scip_apply: marking %s failed: %s", batch_id, mark_err)
+
+
+async def _apply_held(
+    repo: CodeRepo,
+    batch: PendingScipBatch,
+    delta: ScipDelta,
+    *,
+    tier: str,
+    at: datetime | None,
+    leased: Callable[[], AbstractAsyncContextManager[Any]] = contextlib.nullcontext,
+    digest: str,
+) -> ScipApplyStats | None:
+    """Apply the batch's delta and move its watermark (`_publish`, no later than `at`) under
+    its tier's rows lease (`batch_held`), so no native pass of the tier, of any process,
+    writes the entry's compiler rows between the two. None, the batch left pending, when a
+    pass holds the rows, the lease store does not answer, the lease is lost before the batch
+    is recorded applied, a read of the mirror it needs fails (`OrderUnread`), or the move
+    is held. A batch whose base is not the commit its tier's watermark holds marks the
+    files of the window between that it does not list stale (`window_unbuilt`). A batch
+    of a commit its tier's watermark follows, or the later commit a late batch's move
+    kept in it, by the entry's mirror
+    (`watermark_past`), is late: its apply leaves the files a later build wrote, marked
+    stale (`apply_delta`'s `late`), and its move takes the watermark back to its commit,
+    from which the tier's next build applies them again, keeping that later commit
+    (`moved_detail`), so another batch of its commit, or a run of this one whose move
+    landed, is late too.
+    Before its first row the batch names itself under `applying_key`: a native pass that
+    claims the rows while it is still pending, its apply cut or its move held, builds
+    nothing past its rows (`entry_lock.BatchPending`); the key holds its commit and its
+    upload's time beside its ID, which, with the key row's version that a later attempt of
+    the batch keeps, dates its rows, all outliving its parts and its record
+    (`entry_lock.named_batch`, `named_detail`). Before it replaces another batch's key whose
+    move is owed, it marks that batch's files stale (`_named_before`), and it gives its own
+    up once it is recorded applied (`_give_key_up`), or under the Postgres authority once
+    its watermark moved, before its job ends (`_apply_job`). One whose apply or move fails
+    marks its files stale and gives the key up before it is recorded failed (`_keep_stale`),
+    as no claim waits for a failed batch, unless the move of its parts (`digest`) landed
+    (`_moved`); a batch the key still names when it fails stays pending (`_named`). Each
+    write phase runs in `leased()`, as `apply_delta`'s do: a run that holds a job renews it
+    there, and one that lost it writes nothing more (`jobs.JobLost`)."""
+    from server.code.app.index.entry_lock import EntryLockHeld, batch_held
+    from server.code.app.index.scip_delta import (
+        Unbuilt,
+        apply_delta,
+        mark_window_unbuilt,
+        watermark_past,
+        watermark_stamp,
+        window_unbuilt,
+    )
+
+    org, ns = str(batch["org"]), str(batch["namespace"])
+    try:
+        async with batch_held(tier, org, ns):
+            # the record may name the commit by a prefix the delta spells out (`_decode`)
+            commit = delta.commit
+            later = await watermark_past(repo, org, ns, tier, commit)
+            unbuilt = Unbuilt() if later else await window_unbuilt(repo, org, ns, tier, delta)
+            if later:
+                logger.info(
+                    "code_scip_apply: batch %s of %s is late: the %s build of %s follows it;"
+                    " it leaves the files a later build wrote",
+                    batch["batch_id"],
+                    commit[:12],
+                    tier,
+                    later[:12],
+                )
+            async with leased():
+                if (named := await _named_before(repo, batch, tier, digest)) is None:
+                    return None
+                if (named.batch_id, named.digest) != (str(batch["batch_id"]), digest):
+                    key = applying_key(watermark_key_for(tier))
+                    detail = named_detail(commit, batch.get("created_at"), digest)
+                    await repo.set_state(org, ns, key, str(batch["batch_id"]), detail=detail)
+            # the move reads the rows from this stamp, though a pass moves it before the
+            # move (`watermark_stamp`); a tier dated by indexed_at reads none
+            held_to = (
+                None if tier in INDEXED_AT_TIERS else await watermark_stamp(repo, org, ns, tier)
+            )
+            try:
+                stats = await apply_delta(
+                    repo,
+                    org,
+                    ns,
+                    delta,
+                    tier=tier,
+                    leased=leased,
+                    late=later,
+                )
+                async with leased():
+                    await mark_window_unbuilt(repo, org, ns, tier, unbuilt)
+                    attempt = moved_detail(str(batch["batch_id"]), digest, later)
+                    published = await _publish(
+                        repo, batch, delta, tier=tier, held_to=held_to, at=at, attempt=attempt
+                    )
+            except (EntryLockLost, jobs.JobLost):
+                raise  # pending: a claim waits for it
+            except Exception as e:
+                if not await _moved(repo, batch, commit, tier, digest):
+                    async with leased():
+                        await _keep_stale(repo, org, ns, delta, tier, after=e)
+                raise
+            if published:
+                # moved: a pass's end that comes first leaves the key naming the job, which
+                # the next claim gives up once the job is done (`entry_lock.named_batch`)
+                with contextlib.suppress(_PassEnds):
+                    async with leased():
+                        await _give_key_up(repo, batch, tier)
+                return stats
+    except EntryLockHeld as e:
+        logger.info("code_scip_apply: batch %s waits for its tier: %s", batch["batch_id"], e)
+    except (EntryLockUnavailable, EntryLockLost, OrderUnread) as e:
+        if pg.enabled():
+            raise  # a job's run counts it toward the cap (`_apply_job`)
+        logger.warning("code_scip_apply: batch %s waits for its tier: %s", batch["batch_id"], e)
+    return None
+
+
+async def _named_before(
+    repo: CodeRepo, batch: PendingScipBatch, tier: str, digest: str
+) -> NamedBatch | None:
+    """The batch its tier's `applying_key` names, read under the rows lease, once this one
+    can name itself there: the key names this one, as an earlier attempt of it with the same
+    parts (`digest`, `parts_digest`) left it, or none, or a batch whose move is not owed
+    (`named_batch`). Before it replaces one whose move is owed, an attempt of other parts
+    under this ID included, it marks the files that batch may have written stale
+    (`mark_unmoved_rows`), as a native pass's claim marks an expired one: its own move would
+    read their rows current, and a delta of other parts may not list them. One whose parts
+    or record expired is applied by no pass again; one pending with every part in, its move
+    held, applies again and its delta ends the marks of the files it lists, so this one
+    waits behind no batch, whose place in the poll may be past it. None, the batch left
+    pending, when the key or the marks cannot be read or written."""
+    from server.code.app.index.entry_lock import mark_unmoved_rows, named_batch
+
+    org, ns, batch_id = str(batch["org"]), str(batch["namespace"]), str(batch["batch_id"])
+    watermark = watermark_key_for(tier)
+    try:
+        named = await named_batch(repo, org, ns, watermark)
+        if named.batch_id and (named.batch_id, named.digest) != (batch_id, digest) and named.owed:
+            await mark_unmoved_rows(repo, org, ns, watermark, named)
+    except Exception as e:  # unread or unmarked, the rows could read current
+        if pg.enabled():
+            raise  # a job's run counts it toward the cap (`_apply_job`)
+        logger.warning("code_scip_apply: batch %s waits for its tier's key: %s", batch_id, e)
+        return None
+    return named
+
+
+async def _give_key_up(repo: CodeRepo, batch: PendingScipBatch, tier: str) -> None:
+    """Empty the tier's `applying_key` once the batch is recorded applied, under its rows
+    lease: an ID the key holds is then a batch whose move is owed, and one whose record is
+    gone, as every record is 30 days on, reads expired (`named_batch`). Under the Postgres
+    authority it is emptied once the watermark moved, before the job ends, while the
+    job's lease bounds the write: a run stopped between the two applies the batch again,
+    late where it was late, as its move kept the later commit (`watermark_past`), and its
+    move marks the rows a pass wrote since that its commit lacks.
+    A write that fails is logged, and the key keeps the ID, which the tier's next batch
+    replaces."""
+    org, ns = str(batch["org"]), str(batch["namespace"])
+    try:
+        await repo.set_state(org, ns, applying_key(watermark_key_for(tier)), "")
+    except Exception as e:  # noqa: BLE001 — the batch is applied either way
+        logger.warning("code_scip_apply: batch %s keeps its tier's key: %s", batch["batch_id"], e)
+
+
+class BatchUnmarked(RuntimeError):
+    """A batch whose apply began failed, and the marks that keep its files stale did not
+    land (`_keep_stale`): the tier's `applying_key` still names it, so it stays pending, a
+    native pass's claim waits for it, and the next pass applies it again (`_named`)."""
+
+
+async def _moved(
+    repo: CodeRepo, batch: PendingScipBatch, commit: str, tier: str, digest: str
+) -> bool:
+    """Whether the move of the batch's attempt that read the parts of `digest` landed: its
+    tier's watermark holds its `commit` and names it and those parts (`moved_detail`), as
+    other parts sent under its ID do not. False when the watermark cannot be read, so its
+    files are marked."""
+    from server.core.ch import own_write_reads
+
+    org, ns = str(batch["org"]), str(batch["namespace"])
+    try:
+        with own_write_reads():
+            entry = await repo.get_state_entry(org, ns, watermark_key_for(tier))
+    except Exception:  # noqa: BLE001 — unread, the move counts as not landed
+        return False
+    return moved_by(entry, commit, str(batch["batch_id"]), digest)
+
+
+async def _keep_stale(
+    repo: CodeRepo, org: str, ns: str, delta: ScipDelta, tier: str, *, after: Exception
+) -> None:
+    """Before a batch whose apply began is recorded failed for `after`, mark stale at its
+    commit each file of its tier its delta names (`owns_path`), `MARKS_PAGE` at a time: its
+    apply may have written their rows, which no watermark's move vouched for, and no claim
+    waits for a failed batch (`entry_lock.BatchPending`). An apply that failed before its
+    first row marks them too. A later delta of the tier that applies or deletes a file ends
+    its mark. Once they landed the tier's `applying_key` is given up, so the batch is
+    recorded failed (`_named`). `BatchUnmarked` when a mark write fails."""
+    from server.code.domain.index.compiler_tiers import owns_path
+    from server.code.domain.index.state import SCIP_STALE_PREFIX
+
+    prefix = f"{SCIP_STALE_PREFIX}{tier}:"
+    named = {f.path for f in delta.files} | set(delta.deleted_files)
+    paths = sorted(p for p in named if owns_path(tier, p))  # another tier's are not its
+    try:
+        for start in range(0, len(paths), MARKS_PAGE):
+            page = paths[start : start + MARKS_PAGE]
+            await repo.set_states(org, ns, {prefix + p: delta.commit for p in page})
+    except Exception as e:
+        raise BatchUnmarked(
+            f"{type(after).__name__} after its apply began, and the stale marks of its files"
+            f" did not land: {caller_text(e)}"
+        ) from e
+    await repo.set_state(org, ns, applying_key(watermark_key_for(tier)), "")
+
+
+async def _publish(
+    repo: CodeRepo,
+    batch: PendingScipBatch,
+    delta: ScipDelta,
+    *,
+    tier: str,
+    held_to: datetime | None,
+    at: datetime | None,
+    attempt: str,
+) -> bool:
+    """Move the batch's producer's watermark, its detail `attempt` (`moved_detail`), and
+    record the batch applied, under the ClickHouse authority (a job's end records it under
+    Postgres's). The batch first takes and releases its namespace's file-rows fence
+    (`file_rows_fence`), after which every file row insert admitted before it has landed or
+    can no longer land, and a row the fast tier inserts after it is stamped after it
+    (`insert_rows`). Before it moves, the files whose fast-tier row the move reads as
+    current and that hold bytes the batch's commit lacks are marked (`mark_uncovered`), and
+    it is stamped `CLOCK_MARGIN` before the second it took the fence in, or at `at`, the
+    delta's indexed_at (`watermark_time`), when that is earlier. A tier dated by indexed_at
+    (`INDEXED_AT_TIERS`) marks none and takes no fence, as its move reads no row: its
+    stamp alone reads a row the fast tier wrote for a later commit as stale. A Go batch
+    marks those files and the ones it does not hold (`_mark_unlisted`); then, inside the
+    fence again, it marks both of the rows stamped since it first took the fence, which
+    the first read may not have seen, and stamps the watermark `CLOCK_MARGIN` before the
+    second it took the fence in again. A native pass that read the watermark before the
+    batch moved it, to build or to restamp it, writes one version past what it read
+    (`read_watermark`, `restamp_current`), and the move, through `set_state` with no
+    `past`, lands one past the key's next version, so at least two past that row: the
+    batch's move stands. Its reads take the rows from `held_to`, the stamp the batch
+    read before its apply, when a restamp moved the stamp past it since
+    (`mark_uncovered`). False, the batch left pending, when it cannot take the fence or
+    its work in the fence runs past the fence's deadline, before or after the watermark
+    moved: each pass applies its delta again until one records it applied."""
+    from server.code.app.index.scip_delta import end_tied_marks, mark_uncovered
+    from server.code.store.index.base import file_rows_fence
+
+    org, ns, batch_id = str(batch["org"]), str(batch["namespace"]), str(batch["batch_id"])
+    commit, producer = delta.commit, str(batch.get("producer") or "")
+    try:
+        async with contextlib.AsyncExitStack() as stack:
+            try:
+                async with (
+                    contextlib.nullcontext()
+                    if tier in INDEXED_AT_TIERS
+                    else file_rows_fence([(org, ns)])
+                ):
+                    settled = naive_utc_now_seconds() - CLOCK_MARGIN
+                if tier == "go":
+                    await end_tied_marks(repo, org, ns, tier)
+                    await _mark_unlisted(repo, org, ns, delta, held_to=held_to)
+                    await stack.enter_async_context(file_rows_fence([(org, ns)]))
+            except (FenceUnavailableError, LeaseUnavailable) as e:
+                logger.warning("code_scip_apply: batch %s waits for its fence: %s", batch_id, e)
+                return False
+            holds_to = naive_utc_now_seconds() - CLOCK_MARGIN if tier == "go" else settled
+            holds_to = min(holds_to, at or holds_to)
+            if tier == "go":
+                # a file row the first read missed was inserted after the fence was first
+                # released, and so stamped at `settled` or later
+                await _mark_unlisted(repo, org, ns, delta, since=settled, held_to=held_to)
+            elif tier not in INDEXED_AT_TIERS:
+                await mark_uncovered(repo, org, ns, tier, commit, until=holds_to, held_to=held_to)
+            # Each producer moves its own tier's watermark: a shared key would let one
+            # tier's batch at an older commit move another's back. It moves first, so a
+            # batch that reads applied has moved it.
+            await repo.set_state(
+                org, ns, watermark_key_for(producer), commit, detail=attempt, updated_at=holds_to
+            )
+            if not pg.enabled():  # a job's end records it (`_apply_job`)
+                await repo.upsert_scip_batch(
+                    org,
+                    ns,
+                    batch_id,
+                    commit_sha=sha_text(batch.get("commit_sha")),  # as the upload spelled it
+                    base_sha=sha_text(batch.get("base_sha")),
+                    total_parts=int(batch.get("total_parts") or 0),
+                    status="applied",
+                    producer=producer,
+                    applied_at=naive_utc_now(),
+                    created_at=batch.get("created_at"),
+                )
+    except BackendUnavailableError as e:
+        # the fence's deadline, or a write in it that started past its send deadline
+        if e.extra.get("operation") != "leased_write" and not isinstance(e, LateSendError):
+            raise
+        if pg.enabled():
+            raise  # a job's run counts it toward the cap, as its lease ends the phase too
+        # the fence cut its work, most likely the `FINAL` read of the files to mark
+        logger.warning("code_scip_apply: batch %s ran past its fence's deadline: %s", batch_id, e)
+        return False
+    return True
+
+
+async def _mark_unlisted(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    delta: ScipDelta,
+    *,
+    since: datetime | None = None,
+    held_to: datetime | None,
+) -> None:
+    """The Go producer uploads a batch per module it builds (`run_go_monorepo_delta.sh`),
+    so the watermark a batch moves vouches only for the files it lists. Before it moves,
+    mark stale, at the batch's commit, each Go file with compiler rows that reads stale by
+    age (`paths_written_after`; with `since`, of the rows written at or after it) and that
+    the batch does not list, or lists while its row holds bytes the batch's commit lacks,
+    or while no mirror here can tie the row to that commit (`uncovered_of`, as
+    `mark_uncovered` reads them): a file of a module the producer could not build, or of
+    one whose batch has not applied yet, or one the fast tier wrote from a later commit
+    before this batch applied. A delta that applies the file ends the mark, and a mark in
+    force stands. The reads see what the batches before this one wrote, or they would mark
+    the files those applied. A file an earlier batch applied that the fast tier wrote
+    again since is marked too, as is each file the batch does not list of a module whose
+    `go.mod` changed, or below a `go.work` that did (`_mark_unbuilt_modules`). A file
+    whose module the branch removed while its bytes stayed is not in the read: the producer
+    deletes each Go file no module holds in a batch of its own, before its modules'
+    batches. With `held_to`, the stamp the batch read before its apply, the rows are read
+    from the earlier of it and the watermark's stamp (`mark_uncovered`). The paths are read
+    `MARKS_PAGE` at a time."""
+    from server.code.app.index.scip_delta import uncovered_of
+    from server.code.domain.index.state import REVISION_MARK, SCIP_STALE_PREFIX
+    from server.core.ch import own_write_reads
+
+    held = {f.path for f in delta.files}
+    listed = held | {*delta.deleted_files, *delta.skipped_files}
+    after = ""
+    while True:
+        with own_write_reads():
+            page = await repo.paths_written_after(
+                org,
+                ns,
+                watermark_key_for("go"),
+                "go",
+                limit=MARKS_PAGE,
+                after=after,
+                since=since,
+                held_to=held_to,
+            )
+            uncovered = await uncovered_of(
+                repo, org, ns, delta.commit, [p for p in page if p in held]
+            )
+            asked = [p for p in page if p not in listed or p in uncovered]
+            to_mark = await repo.scip_rowed_paths(org, ns, asked)
+            if to_mark:
+                to_mark -= await repo.scip_stale_marks(org, ns, "go", paths=sorted(to_mark))
+        if to_mark:
+            marks = {
+                f"{SCIP_STALE_PREFIX}go:{p}": (REVISION_MARK if p in uncovered else "")
+                + delta.commit
+                for p in sorted(to_mark)
+            }
+            await repo.set_states(org, ns, marks)
+        if len(page) < MARKS_PAGE:
+            break
+        after = page[-1]
+    await _mark_unbuilt_modules(repo, org, ns, delta, listed, since=since, held_to=held_to)
+
+
+_GO_MANIFESTS = ("go.mod", "go.work")
+"""The files of a Go build that choose the versions of its dependencies, of a module and
+of a workspace, which the fast tier indexes (`lang_detect`); it keeps no `go.sum`, which
+chooses none."""
+
+
+async def _mark_unbuilt_modules(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    delta: ScipDelta,
+    listed: set[str],
+    *,
+    since: datetime | None,
+    held_to: datetime | None,
+) -> None:
+    """Mark stale, at the batch's commit, each Go file with compiler rows that the batch does
+    not list (`listed`), of a module whose `go.mod` changed, or below a `go.work` that did
+    (`_GO_MANIFESTS`): the change can move a callee every file of the module resolves in a
+    dependency, their bytes kept, and this batch, another module's, did not build them, as
+    with a module the producer could not build. The changed manifests are those the fast
+    tier wrote again past the watermark's stamp (`module_files_written_after`), read as
+    `_mark_unlisted` reads its rows, and, in the first of its two calls, those of the window
+    from the watermark's commit to the batch's, by the entry's mirror
+    (`window_files_named`): a row the fast tier wrote before the previous move is older
+    than the stamp, and one an earlier batch's move did not read, as its mirror lacked its
+    commit and the fast tier had not written it, is in no later window. A change both
+    reads miss stays unmarked: one in a window no mirror here read whose row is older than
+    the previous move's stamp, and a deleted manifest outside a window read, as the rows'
+    age reads live rows only. A file's
+    module is the nearest `go.mod` above it (`scip_go_delta._nearest`), so a nested module
+    whose own `go.mod` stayed is not marked. A mark in force stands, but a `REVISION_MARK`,
+    which a later move ends once the file's row ties to its commit (`end_tied_marks`), takes
+    the mark at the batch's commit. The marks are written `MARKS_PAGE` at a time."""
+    from server.code.app.index.scip_delta import window_files_named
+    from server.code.domain.index.compiler_tiers import owns_path
+    from server.code.domain.index.state import REVISION_MARK, SCIP_STALE_PREFIX
+    from server.code.workers.scip_go_delta import _nearest
+    from server.core.ch import own_write_reads
+    from server.core.ch_params import chunks
+
+    changed: list[str] = []
+    while True:
+        with own_write_reads():
+            page = await repo.module_files_written_after(
+                org,
+                ns,
+                watermark_key_for("go"),
+                _GO_MANIFESTS,
+                limit=MARKS_PAGE,
+                after=changed[-1] if changed else "",
+                since=since,
+                held_to=held_to,
+            )
+        changed += page
+        if len(page) < MARKS_PAGE:
+            break
+    if since is None:  # the window is the same for the call in the fence
+        with own_write_reads():
+            entry = await repo.get_state_entry(org, ns, watermark_key_for("go")) or {}
+        held = sha_text(entry.get("value"))
+        changed += await window_files_named(org, ns, held, delta.commit, _GO_MANIFESTS) or []
+    if not changed:
+        return
+    moved = {p.rpartition("/")[0] for p in changed if p.rpartition("/")[2] == "go.mod"}
+    workspaces = {p.rpartition("/")[0] for p in changed if p.rpartition("/")[2] == "go.work"}
+    with own_write_reads():
+        rowed = await repo.live_scip_rowed_paths(org, ns)
+        modules = {p.rpartition("/")[0] for p in await repo.live_paths_named(org, ns, "go.mod")}
+    modules |= moved
+
+    def reached(path: str) -> bool:
+        module = _nearest(path, modules)
+        if module is not None and ("" if module == "." else module) in moved:
+            return True
+        return any(not w or path.startswith(f"{w}/") for w in workspaces)
+
+    asked = sorted(p for p in rowed - listed if owns_path("go", p) and reached(p))
+    prefix = f"{SCIP_STALE_PREFIX}go:"
+    for start in range(0, len(asked), MARKS_PAGE):
+        keys = [prefix + p for p in asked[start : start + MARKS_PAGE]]
+        standing: dict[str, str] = {}
+        with own_write_reads():
+            for part in chunks(keys):
+                standing |= await repo.get_states(org, ns, part)
+        marks = {
+            k: delta.commit
+            for k in keys
+            if not standing.get(k) or standing[k].startswith(REVISION_MARK)
+        }
+        if marks:
+            await repo.set_states(org, ns, marks)
 
 
 async def _stored_parts(

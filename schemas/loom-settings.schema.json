@@ -2243,7 +2243,7 @@
         "code_scip_py_delta_enabled": {
           "default": true,
           "type": "boolean",
-          "description": "Python compiler-tier deltas: scip-python over an entry with `scip_producer` \"python\", over the files the window touched (a first run indexes the tree). Needs node and scip-python."
+          "description": "Python compiler-tier deltas: scip-python over an entry with `scip_producer` \"python\", over the files the window touched, or the whole index when it changed the root config scip-python reads (a first run indexes the tree). Needs node and scip-python."
         },
         "code_scip_py_delta_interval_seconds": {
           "default": 600,

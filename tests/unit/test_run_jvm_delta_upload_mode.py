@@ -1166,6 +1166,30 @@ def test_scala_only_root_failure(tmp_path: Path, left: str) -> None:
     assert not (tmp_path / "delta.json").exists()
 
 
+def test_a_failed_count_of_a_module_s_sources_fails_the_pass(tmp_path: Path) -> None:
+    """`grep -c` counts a module's Java and Scala sources: it exits 1 for none, a count of
+    0, and 2 when it cannot read the list. Read as 0, a failed count skipped the module as
+    one with no JVM sources, so no one converted its SemanticDB payloads and the delta
+    retired its Scala files. The pass fails instead, writing no delta."""
+    work, head = _tree(
+        tmp_path,
+        "count-fails",
+        {"pom.xml": _POM.replace("__ARTIFACT__", "root"), "a.scala": "object A {}\n"},
+    )
+    _bins(tmp_path)
+    fakes = tmp_path / "grep-bin"
+    fakes.mkdir()
+    (fakes / "grep").write_text(
+        f'#!/usr/bin/env bash\n[[ "$1" == -zc ]] && exit 2\nexec {shutil.which("grep")} "$@"\n'
+    )
+    (fakes / "grep").chmod(0o755)
+    done = _offline_pass(tmp_path, work, "--full", head, PATH=f"{fakes}:{os.environ['PATH']}")
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert "fail ./: counting its sources failed" in done.stderr
+    assert "no JVM sources" not in done.stdout
+    assert not (tmp_path / "delta.json").exists()
+
+
 def test_a_window_with_no_jvm_source_change_skips_the_rebuild(docs_repos) -> None:
     """A docs-only window rebuilds nothing: the pass emits an empty delta
     and advances the watermark — a full rebuild whose output the filter

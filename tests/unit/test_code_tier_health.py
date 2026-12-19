@@ -308,7 +308,12 @@ class _StateRepo:
     async def get_state(self, org: str, ns: str, key: str) -> str:
         return self.state.get(key, "")
 
-    async def set_state(self, org: str, ns: str, key: str, value: str, detail: str = "") -> None:
+    async def get_state_entry(self, org: str, ns: str, key: str) -> dict[str, str] | None:
+        return {"value": self.state[key], "detail": ""} if key in self.state else None
+
+    async def set_state(
+        self, org: str, ns: str, key: str, value: str, detail: str = "", **_kw: Any
+    ) -> None:
         self.state[key] = value
         self.writes.append((key, value))
 
@@ -917,14 +922,31 @@ class _FullArgs:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("outcome", ["harness", "disk", "error", "lease_lost", "ok"])
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        "harness",
+        "disk",
+        "error",
+        "lease_lost",
+        "superseded",
+        "batch_pending",
+        "batch_expired",
+        "ok",
+    ],
+)
 async def test_scip_full_records_the_full_run(
     outcome: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture
 ) -> None:
     from server.cli import code_scip
     from server.code.app.index import compiler_tier, scip_full
     from server.code.app.index.disk_reserve import DiskReserveReached
-    from server.code.app.index.entry_lock import EntryLockLost
+    from server.code.app.index.entry_lock import (
+        BatchExpired,
+        BatchPending,
+        BuildSuperseded,
+        EntryLockLost,
+    )
 
     for d in ("checkout", "repo.git"):
         (tmp_path / d).mkdir()
@@ -944,6 +966,9 @@ async def test_scip_full_records_the_full_run(
         ),
         "error": recorder.ToolOutputError("git submodule failed: Could not resolve host: h"),
         "lease_lost": EntryLockLost("entry lease lost"),
+        "superseded": BuildSuperseded("scip_commit moved while the pass built"),
+        "batch_pending": BatchPending("scip_commit waits for the move of batch b1"),
+        "batch_expired": BatchExpired("scip_commit cleared for a full run"),
     }.get(outcome)
 
     async def full_index(*_: Any, **__: Any) -> Any:
@@ -961,14 +986,16 @@ async def test_scip_full_records_the_full_run(
                 await code_scip._scip_full_locked(_FullArgs(), "o", "ns", _Cfg())
         else:
             code = await code_scip._scip_full_locked(_FullArgs(), "o", "ns", _Cfg())
-            assert code == (0 if outcome == "ok" else 1)
+            skipped = ("superseded", "batch_pending", "batch_expired")
+            assert code == (0 if outcome == "ok" or outcome in skipped else 1)
     if outcome == "disk":
         assert "stopped: 4.0 GiB free at /cache" in capsys.readouterr().err
         assert notes["stopped"] == "disk"
     health = tier_health.parse("clang_full", repo.state["tier_health:clang_full"])
     assert health is not None
-    if outcome == "lease_lost":
+    if outcome in ("lease_lost", "superseded", "batch_pending", "batch_expired"):
         assert repo.state["tier_health:clang_full"] == FAILING_FULL  # no write
+        assert outcome == "lease_lost" or notes["skipped"] == outcome
     elif outcome == "ok":
         assert not health.failing
     else:
@@ -1042,10 +1069,19 @@ async def test_a_failed_clone_records_the_fetch_tier(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("outcome", ["missing", "bad", "boom", "ok"])
+@pytest.mark.parametrize(
+    "outcome", ["missing", "bad", "boom", "batch_pending", "batch_expired", "ok"]
+)
 async def test_apply_delta_records_the_apply_not_the_callers_input(
-    outcome: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    outcome: str,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
+    """A delta the caller gave that cannot be read records nothing, and a failed apply
+    records the tier failing. One that a batch of the tier waits behind, its apply begun,
+    is not applied: the record stays, and the command exits 75 for the caller to run it
+    again."""
     import argparse
 
     from server.cli import code_scip
@@ -1058,17 +1094,23 @@ async def test_apply_delta_records_the_apply_not_the_callers_input(
     async def apply(*_: Any, **__: Any) -> Any:
         if outcome == "boom":
             raise RuntimeError("clickhouse down")
+        if outcome == "batch_pending":
+            raise entry_lock.BatchPending("scip_commit waits for the move of batch b1")
+        if outcome == "batch_expired":
+            raise entry_lock.BatchExpired("scip_commit cleared for a full run")
         return scip_delta.ScipApplyStats()
 
+    notes: dict[str, Any] = {}
     monkeypatch.setattr(scip_delta, "apply_delta", apply)
-    monkeypatch.setattr(scip_full, "mark_done", AsyncMock())
+    monkeypatch.setattr(scip_full, "mark_done", done := AsyncMock())
     monkeypatch.setattr(entry_lock, "check_held", lambda: None)
-    monkeypatch.setattr(code_scip, "_note", lambda **_: None)
+    monkeypatch.setattr(code_scip, "_note", lambda **kw: notes.update(kw))
     failing = tier_health.failed(None, "clang_full", "harness exit 1: x", T0).to_json()
     repo = _StateRepo({"tier_health:clang_full": failing})
     args = argparse.Namespace(apply_delta=str(path))
-    if outcome == "ok":
-        assert await code_scip._scip_apply_recorded(args, repo, "o", "ns", "a" * 40) == 0
+    if outcome in ("ok", "batch_pending", "batch_expired"):
+        code = await code_scip._scip_apply_recorded(args, repo, "o", "ns", "a" * 40)
+        assert code == (0 if outcome == "ok" else code_scip.ENTRY_HELD_EXIT)
     else:
         with pytest.raises((OSError, ValueError, RuntimeError)):
             await code_scip._scip_apply_recorded(args, repo, "o", "ns", "a" * 40)
@@ -1077,6 +1119,11 @@ async def test_apply_delta_records_the_apply_not_the_callers_input(
         assert repo.writes == []  # the caller's input: the tier did not run
     elif outcome == "boom":
         assert record.failed_passes == 2
+    elif outcome in ("batch_pending", "batch_expired"):
+        assert repo.writes == [] and done.await_count == 0  # not applied: nothing recorded
+        assert notes["skipped"] == outcome
+        err = capsys.readouterr().err
+        assert "run this again" in err and ("once it moved" in err) == (outcome == "batch_pending")
     else:
         assert not record.failing
 

@@ -30,6 +30,7 @@ fi
 echo "converter $*" >>"$CALLS"
 while [[ $# -gt 0 ]]; do
   if [[ "$1" == "--changed-files" ]]; then sed 's/^/changed /' "$2" >>"$CALLS"; fi
+  if [[ "$1" == "--rebuilt-files" ]]; then sed 's/^/rebuilt /' "$2" >>"$CALLS"; fi
   shift
 done
 """
@@ -117,6 +118,14 @@ def test_a_stale_checkout_is_brought_to_git_head_before_indexing(repos, source: 
     assert _git(Path(str(repos["checkout"])), "rev-parse", "HEAD") == repos["c2"]
     assert f"--commit {repos['c2']} --base {repos['c1']}" in calls
     assert "changed a.py" in calls
+
+
+def test_an_upload_hands_the_windows_changed_files_to_the_converter_as_rebuilt(repos) -> None:
+    """An upload retires a changed file the index holds no document for, as the worker's
+    delta does (`test_a_changed_file_the_index_leaves_out_is_retired`): the converter
+    reads the window's changed files as `--rebuilt-files` too."""
+    _, calls = _run(repos, wm=str(repos["c1"]), head=str(repos["c2"]), bare=str(repos["bare"]))
+    assert "rebuilt a.py" in calls
 
 
 def test_the_watermark_at_git_head_is_current_wherever_the_checkout_sits(repos) -> None:

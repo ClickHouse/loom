@@ -10,13 +10,25 @@
 #   DELTA_OUT     DELTA_OUT=/path/delta.json run_typescript_delta.sh <checkout> <base|--full> <head>
 #                 the in-server worker's mode: index, convert, write the JSON
 #                 delta; no upload, no watermark read. Exits 0 with no file
-#                 when no TypeScript file changed and no shared config or
-#                 lockfile selected members to reindex.
+#                 when no TypeScript file changed and no manifest, lockfile,
+#                 tsconfig or jsconfig asked for a reindex.
 #
 # scip-typescript has no per-file mode, so a named or discovered project is
 # indexed as a whole. A delta still bounds the converted output with
-# --changed-files, and only the projects that contain those files are indexed
-# unless a shared config or lockfile changed.
+# --changed-files, and only the projects that contain those files, or that lie below a
+# changed package.json nearest to them, are indexed unless a shared config or lockfile
+# changed, or, with the paths rewrite, a package's name or export targets did. A window
+# that changes a manifest, lockfile, tsconfig or jsconfig of one project, or of a selected
+# member, or a config a reference or a named project reads a
+# project through, or one any of them
+# extends, or an umbrella tsconfig the member list is read from (every member, then),
+# converts the whole index instead, and lists as deleted each tracked file
+# only the rebuilt projects could give the index that it no longer holds (one a
+# tsconfig's `files` stopped naming), as a full run's apply retires one; another window
+# lists so each file it changed (a `.ts` file added beside a `.tsx` one of its name takes
+# that one out of an `include`), and rebuilds as changed each file of a deleted one's name
+# beside it (deleting that `.ts` file gives the `.tsx` one back); a window that deletes a
+# config a tsconfig still extends runs the indexer, which cannot load that tsconfig.
 #
 # Env: LOOM_API_KEY (writer; upload mode), SCIP_TYPESCRIPT (bin; `npm i -g
 #      @sourcegraph/scip-typescript@0.4.0`, node 22 or 24), PYTHON (venv python),
@@ -42,25 +54,35 @@ CHECKOUT=$(absolute_dir "${1:?checkout path}")
 SCIP_TYPESCRIPT=${SCIP_TYPESCRIPT:-scip-typescript}
 NODE_HEAP_MB=${NODE_HEAP_MB:-8192}
 SCIP_TS_PATHS=${SCIP_TS_PATHS:-1}
-TS_GLOBS=('*.ts' '*.tsx' '*.mts' '*.cts' '*.js' '*.jsx' '*.mjs' '*.cjs')
+# the window: every suffix compiler_tiers.SUFFIXES gives this tier, in upper or lower
+# case as owns_path reads one, since the tier's watermark vouches for them
+TS_GLOBS=('*.[tT][sS]' '*.[tT][sS][xX]' '*.[mM][tT][sS]' '*.[cC][tT][sS]'
+  '*.[jJ][sS]' '*.[jJ][sS][xX]' '*.[mM][jJ][sS]' '*.[cC][jJ][sS]')
 
 PROJECTS=()
+UMBRELLA=() # `filter --umbrella`: the members come from the root's references
 if [[ -n "${SCIP_TS_PROJECTS:-}" ]]; then
   read -r -a PROJECTS <<<"$SCIP_TS_PROJECTS"
   WORKSPACES=""   # every target below has a tsconfig; inference would write one into the tree
   SCIP_TS_PATHS=0 # the dist-export rewrite is for an unbuilt workspace, not named projects
-elif "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" discover "$CHECKOUT" >"$WORK/discovered" \
-  && [[ -s "$WORK/discovered" ]]; then
-  # umbrella root tsconfig: index member projects instead of loading the root.
-  # One NUL-terminated path per record (a member directory may contain a space, a tab
-  # or a newline, and none of them is a record break). SCIP_TS_PATHS stays as
-  # configured: the rewrite lands in the config each member is indexed through, and in
-  # an unbuilt workspace it resolves imports between members.
-  mapfile -t -d '' PROJECTS <"$WORK/discovered"
-  WORKSPACES=""
+else
+  # A discovery that fails (one past the hub readings it bounds) fails the pass: read as
+  # no member list, it would index the umbrella root whole.
+  "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" discover "$CHECKOUT" >"$WORK/discovered"
+  if [[ -s "$WORK/discovered" ]]; then
+    # umbrella root tsconfig: index member projects instead of loading the root.
+    # One NUL-terminated path per record (a member directory may contain a space, a tab
+    # or a newline, and none of them is a record break). SCIP_TS_PATHS stays as
+    # configured: the rewrite lands in the config each member is indexed through, and in
+    # an unbuilt workspace it resolves imports between members.
+    mapfile -t -d '' PROJECTS <"$WORK/discovered"
+    WORKSPACES=""
+    UMBRELLA=(--umbrella)
+  fi
 fi
-# Ownership uses the full discovered set even when a delta indexes a subset,
-# so a root-level tsconfig cannot keep documents a more specific member owns.
+# Ownership uses the full discovered set, each member of it in the tree, even when a
+# delta indexes a subset, so a root-level tsconfig cannot keep documents a more specific
+# member owns.
 ALL_PROJECTS=("${PROJECTS[@]}")
 
 if [[ -z "${WORKSPACES+x}" ]]; then
@@ -123,6 +145,14 @@ indexed_no_file() {
     && ! grep -qvE '^[[:space:]]*(error: no files got indexed\..*)?$' "$part.log"
 }
 
+# config_not_loaded <log>: whether an indexer's stdout holds a TypeScript diagnostic,
+# which scip-typescript 0.4.0 prints there only for a project whose config does not
+# load (an unknown option, an `extends` it cannot read). It indexes nothing of that
+# project or its references, and still exits 0 once another project wrote a document.
+config_not_loaded() {
+  grep -qE '(^|\): )error TS[0-9]+: ' "$1"
+}
+
 # paths_rewrite [tsconfig...]: scip_ts_paths.py over the given configs, or
 # over every workspace package's tsconfig.json when none is given; the same
 # files are restored on exit.
@@ -149,7 +179,16 @@ plan_field() {
 # Everything it writes into the tree (the tsconfig paths, a named project's
 # tsconfig.scip.json and package.json stub) is undone on exit.
 index_workspace() {
-  local targets=() configs=() proj tracked
+  local targets=() configs=() gone=() known_args=() proj tracked t
+  # The merge, the plan and the retirement lists assign ownership over the members in
+  # the tree: one whose config is gone compiles nothing and owns nothing, so a file it
+  # named belongs to the member above it, which the filter selects with it and whose run
+  # the merge keeps its document from, or, with none, to no member.
+  for t in "${ALL_PROJECTS[@]}"; do
+    if [[ -f "${t%/}" || -d "${t%/}" ]]; then
+      known_args+=(--known-project "$t")
+    fi
+  done
   for proj in "${PROJECTS[@]}"; do
     proj=${proj%/}
     # An umbrella reference may name a tsconfig file (e.g. tsconfig.build.json).
@@ -160,6 +199,7 @@ index_workspace() {
     fi
     [[ -d "$proj" ]] || {
       echo ">> project $proj is not in the tree — skipped" >&2
+      gone+=("$proj")
       continue
     }
     # A directory with no file tracked here or in a submodule has nothing the commit
@@ -230,14 +270,61 @@ JSONEOF
     # delta that selected none (only TypeScript files no member owns changed), still
     # writes an empty index: the root pass is what the list exists to avoid.
     if [[ ${#ALL_PROJECTS[@]} -eq 0 ]]; then
+      local rc=0
       (
         # A subshell, not `env`: env would read a binary path holding `=` as a variable.
         [[ ${#yarn_env[@]} -eq 0 ]] || export "${yarn_env[@]}"
         NODE_OPTIONS="--max-old-space-size=$NODE_HEAP_MB" \
-          "$SCIP_TYPESCRIPT" index "${ws[@]}" --output "$WORK/index.scip" >&2
-      )
+          "$SCIP_TYPESCRIPT" index "${ws[@]}" --output "$WORK/index.scip" >"$WORK/index.log"
+      ) || rc=$?
+      cat "$WORK/index.log" >&2
+      ((rc == 0)) || exit "$rc"
+      if config_not_loaded "$WORK/index.log"; then
+        # One process indexed every project of the tree and left out one whose config
+        # does not load. Nothing tells which tracked files the index lacks are that
+        # project's, so each keeps its rows, marked stale, where the delta would retire
+        # them (`--rebuilt-files` here, `gone_documents` on a full pass), and the other
+        # projects move on. Unlike a failed member's files, none of them holds back a
+        # file that refers to it: most were never indexed (`--failed-unless-indexed`).
+        echo ">> a project's config did not load: the files the index lacks keep their" \
+          "rows, marked stale" >&2
+        git_paths ls-files -z -- "${TS_GLOBS[@]}" >"$WORK/unindexed.txt"
+        CONVERT_ARGS+=(--failed-unless-indexed "$WORK/unindexed.txt")
+      elif [[ "$CONFIG_ONLY_REBUILD" == "1" ]]; then
+        # A config change rebuilt the whole tree: a tracked file the index holds no
+        # document for is compiled by no build now, and the delta retires its rows.
+        git_paths ls-files -z -- "${TS_GLOBS[@]}" >"$WORK/rebuilt.txt"
+        CONVERT_ARGS+=(--rebuilt-files "$WORK/rebuilt.txt")
+      elif [[ "$BASE" != "--full" ]]; then
+        # So does a file the window changed: a `.ts` file added beside a `.tsx` one of its
+        # name takes that one out of an `include`.
+        CONVERT_ARGS+=(--rebuilt-files "$WORK/changed.txt")
+      fi
     else
       : >"$WORK/index.scip"
+      if [[ "$EVERY_MEMBER_REBUILT" == "1" ]]; then
+        # A config change rebuilt every member and each was skipped: no build at the head
+        # compiles a tracked file, so the delta retires the rows of each one itself, as a
+        # rebuild of the whole tree does, and an upload, whose apply reads no live paths,
+        # retires them too.
+        git_paths ls-files -z -- "${TS_GLOBS[@]}" >"$WORK/rebuilt.txt"
+        CONVERT_ARGS+=(--rebuilt-files "$WORK/rebuilt.txt")
+      elif [[ ${#gone[@]} -gt 0 && "$BASE" != "--full" ]]; then
+        # A rebuild of fewer members that skipped one because its config is gone lists, as
+        # a rebuild of more does (below), the files no member in the tree owns
+        # (`rebuilt_by`): such a member owns nothing, so a file only it named is compiled
+        # by no build now, after a config change any such file, else one the window
+        # changed. A file of a member skipped for no tracked file, or of one that did not
+        # run, keeps its rows.
+        local candidates="$WORK/changed.txt"
+        if [[ "$CONFIG_ONLY_REBUILD" == "1" ]]; then
+          git_paths ls-files -z -- "${TS_GLOBS[@]}" >"$WORK/candidates.txt"
+          candidates="$WORK/candidates.txt"
+        fi
+        "$PYTHON" "$HARNESS_DIR/scip_merge_indexes.py" --output "$WORK/index.scip" \
+          --paths "$candidates" --rebuilt-paths "$WORK/rebuilt.txt" "${known_args[@]}" "$WORK/index.scip"
+        CONVERT_ARGS+=(--rebuilt-files "$WORK/rebuilt.txt")
+      fi
     fi
     return
   fi
@@ -259,11 +346,8 @@ JSONEOF
   # member's merge reads — is not one member's to lose, so its failure fails the
   # pass. With SCIP_STOP_ON_FAILED_DOCUMENT=1, a member killed by a signal, or a
   # pass whose every member failed, the pass fails too.
-  local kind run own excl arg i runs=() owns=() exclusive=() parts=() merge_args=() known_args=() t rc
+  local kind run own excl arg i runs=() owns=() exclusive=() parts=() merge_args=() rc
   local -a pair_run=() pair_member=() failed_runs=() run_ok=()
-  for t in "${ALL_PROJECTS[@]}"; do
-    known_args+=(--known-project "$t")
-  done
   # The plan is a file of NUL-terminated fields, read here field by field: a member
   # directory is a path, and a tab in it is a byte of the name. A tab-separated plan cut
   # `packages/li<TAB>b` at the tab, the indexer ran `packages/li`, and the delta left
@@ -356,15 +440,21 @@ JSONEOF
     merge_args+=(--project "${pair_member[i]}")
     parts+=("$WORK/index.part.${pair_run[i]}.scip")
   done
+  # The tracked files the merge sorts by owner, for a failed run or a config rebuild; in
+  # another window the files it changed, the only ones its rebuild lists (below).
+  # `-z`: a name holding a tab or a newline is C-quoted on a line list, and a quoted
+  # line names no path, so the file would lose its record. NUL-separated, the raw bytes
+  # reach the merge, which writes its lists back NUL-separated for the converter.
+  if [[ ${#failed_runs[@]} -gt 0 || "$CONFIG_ONLY_REBUILD" == "1" ]]; then
+    git_paths ls-files -z -- "${TS_GLOBS[@]}" >"$WORK/candidates.txt"
+    merge_args+=(--paths "$WORK/candidates.txt")
+  elif [[ "$BASE" != "--full" ]]; then
+    merge_args+=(--paths "$WORK/changed.txt")
+  fi
   if [[ ${#failed_runs[@]} -gt 0 ]]; then
     # Every file a failed run's members own: the converter lists only the delta's
     # own as skipped (`DeltaStream.tail`) and needs the rest to know which
     # references lost their definition.
-    # `-z`: a name holding a tab or a newline is C-quoted on a line list, and a
-    # quoted line names no path, so the file would lose its skip record. NUL-separated,
-    # the raw bytes reach the merge, which writes the failed list back NUL-separated
-    # for the converter.
-    git_paths ls-files -z -- "${TS_GLOBS[@]}" >"$WORK/candidates.txt"
     # Keyed by the whole member: a newline-separated string cannot tell a member from
     # a line of another member's name.
     local -A failed_members=()
@@ -377,8 +467,24 @@ JSONEOF
       failed_members["${pair_member[i]}"]=1
       merge_args+=(--failed-project "${pair_member[i]}")
     done
-    merge_args+=(--paths "$WORK/candidates.txt" --failed-paths "$WORK/failed.txt")
+    merge_args+=(--failed-paths "$WORK/failed.txt")
     CONVERT_ARGS+=(--failed-files "$WORK/failed.txt")
+  fi
+  if [[ "$BASE" != "--full" ]]; then
+    # A window rebuilt the selected members whole: a file only those that did not fail
+    # can give the merge (`rebuilt_by`), or one no member in the tree owns, and whose
+    # document the merged index lacks, is compiled by no build now, and the delta retires
+    # its rows, after a config change any such file, else one the window changed. A file
+    # a member that did not run owns keeps them. A member skipped because its config is
+    # gone owns nothing: a file it named is a member's above it, if one is, and else no
+    # member's, which the delta retires itself, for an upload, whose apply reads no live
+    # paths, as in the worker's full pass. A failed member's files stay skipped
+    # (`--failed-project`).
+    for t in "${targets[@]}"; do
+      merge_args+=(--rebuilt-project "$t")
+    done
+    merge_args+=(--rebuilt-paths "$WORK/rebuilt.txt")
+    CONVERT_ARGS+=(--rebuilt-files "$WORK/rebuilt.txt")
   fi
   # Always merge so a member's run that followed project references also
   # drops documents it does not own.
@@ -388,37 +494,75 @@ JSONEOF
 
 cd "$CHECKOUT"
 CONVERT_ARGS=(--index "$WORK/index.scip" --commit "$HEAD_SHA")
+# has_config: whether the window changes a config `scip_ts_projects.py has-config`
+# counts, the configs every member reads included; a check that fails, rather than
+# answering no, fails the run.
+has_config() {
+  local rc=0 projects=()
+  ((${#ALL_PROJECTS[@]} == 0)) || projects=(-- "${ALL_PROJECTS[@]}")
+  "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" has-config --checkout "$CHECKOUT" "${filter_args[@]}" \
+    "${projects[@]}" || rc=$?
+  ((rc <= 1)) || exit "$rc"
+  return "$rc"
+}
+
 CONFIG_ONLY_REBUILD=0
+EVERY_MEMBER_REBUILT=0
 if [[ "$BASE" != "--full" ]]; then
   require_base "$BASE"
   window_files "$WORK" "$BASE" "$HEAD_SHA" "${TS_GLOBS[@]}"
-  if [[ ${#PROJECTS[@]} -gt 0 ]]; then
-    # The convert window is TypeScript-only; the project filter also needs
-    # shared configs and lockfiles so a mixed window falls back to every member.
-    mkdir -p "$WORK/project-window"
-    window_files "$WORK/project-window" "$BASE" "$HEAD_SHA"
-    filter_args=()
-    [[ -s "$WORK/project-window/changed.txt" ]] && filter_args+=(--changed-file-list "$WORK/project-window/changed.txt")
-    [[ -s "$WORK/project-window/deleted.txt" ]] && filter_args+=(--deleted-file-list "$WORK/project-window/deleted.txt")
-    "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" filter "${filter_args[@]}" \
-      --base-rev "$BASE" --checkout "$CHECKOUT" -- "${PROJECTS[@]}" >"$WORK/filtered"
+  git_paths diff --name-only -z --no-renames --diff-filter=A --end-of-options "$BASE" "$HEAD_SHA" \
+    -- "${TS_GLOBS[@]}" >"$WORK/added.txt"
+  if [[ -s "$WORK/deleted.txt" || -s "$WORK/added.txt" ]]; then
+    # A deleted file gives an `include` back the files of its name beside it, which a
+    # wildcard left out while it was there (`view.tsx` beside `view.ts`), and an added
+    # one takes them out: the window rebuilds them as files it changed, so their rows
+    # return, or go when no build compiles them, and a deletion alone does not skip the
+    # indexer.
+    git_paths ls-files -z -- "${TS_GLOBS[@]}" >"$WORK/tracked.txt"
+    "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" same-name --changed-file-list "$WORK/changed.txt" \
+      --added-file-list "$WORK/added.txt" --deleted-file-list "$WORK/deleted.txt" \
+      --tracked-file-list "$WORK/tracked.txt" >"$WORK/same-name.txt"
+    cat "$WORK/same-name.txt" >>"$WORK/changed.txt"
+  fi
+  # The convert window is TypeScript-only; the project filter and the config test
+  # also need shared configs and lockfiles, which can change how an import resolves.
+  mkdir -p "$WORK/project-window"
+  window_files "$WORK/project-window" "$BASE" "$HEAD_SHA"
+  filter_args=()
+  [[ -s "$WORK/project-window/changed.txt" ]] && filter_args+=(--changed-file-list "$WORK/project-window/changed.txt")
+  [[ -s "$WORK/project-window/deleted.txt" ]] && filter_args+=(--deleted-file-list "$WORK/project-window/deleted.txt")
+  if [[ ${#PROJECTS[@]} -eq 0 ]]; then
+    # No member list (one project, or a pnpm or yarn workspace root): a tsconfig `paths`
+    # alias, a manifest's `exports` or a lockfile can retarget an import of an unchanged
+    # file, so a window that changes one, a config a reference or a named project reads,
+    # or a config one of them extends, converts the whole index (deleting a config one
+    # still extends fails the indexer).
+    if has_config; then
+      CONFIG_ONLY_REBUILD=1
+    fi
+  else
+    # `--base`: a change to a config that was a hub at the base keeps every member too, as
+    # does one that moves an alias the paths rewrite writes into every member's config
+    rewrite=()
+    [[ "$SCIP_TS_PATHS" == "1" ]] && rewrite=(--workspace-paths)
+    "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" filter --checkout "$CHECKOUT" "${UMBRELLA[@]}" \
+      "${rewrite[@]}" --base "$BASE" "${filter_args[@]}" -- "${PROJECTS[@]}" >"$WORK/filtered"
     if [[ -s "$WORK/filtered" ]]; then
       mapfile -t -d '' PROJECTS <"$WORK/filtered"
     else
-      # An empty filter is a real empty selection (e.g. an unowned
-      # package.json or TypeScript file). Do not keep the full member set.
+      # An empty filter is a real empty selection (e.g. a package.json nearest to no
+      # member, or an unowned TypeScript file). Do not keep the full member set.
       PROJECTS=()
     fi
-    # A package manifest, lockfile, or tsconfig in a selected member (or a
-    # shared root config) can change resolution. So can an explicit member's
-    # own config whatever it is named: the selector rebuilds that member for
-    # it, and a config-only window must convert what it reindexed. Convert
-    # the full selected indexes; keep TypeScript deletions so removed files
-    # still drop out of the compiler rows. An unowned config does not rebuild
-    # anyone.
-    if [[ ${#PROJECTS[@]} -gt 0 ]] \
-      && "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" has-config "${filter_args[@]}" \
-        --checkout "$CHECKOUT" -- "${PROJECTS[@]}"; then
+    # A package manifest, lockfile, tsconfig or jsconfig in a selected member (or the
+    # package.json nearest above it, a shared root config, a config a reference names,
+    # or a config one of them extends) can change resolution, and so can an explicit
+    # member's own config whatever it is named: the selector rebuilds that member for
+    # it, and a config-only window must convert what it reindexed.
+    # Convert the full selected indexes; keep TypeScript deletions so removed files
+    # still drop out of the compiler rows. An unowned config does not rebuild anyone.
+    if [[ ${#PROJECTS[@]} -gt 0 ]] && has_config; then
       CONFIG_ONLY_REBUILD=1
     fi
   fi
@@ -429,17 +573,19 @@ if [[ "$BASE" != "--full" ]]; then
   fi
   if [[ "$CONFIG_ONLY_REBUILD" == "1" ]]; then
     if [[ -s "$WORK/changed.txt" || -s "$WORK/deleted.txt" ]]; then
-      echo ">> mixed window with a config change — converting full member indexes"
+      echo ">> mixed window with a config change — converting full indexes"
     else
-      echo ">> config-only window — reindexing selected members"
+      echo ">> config-only window — reindexing"
     fi
     CONVERT_ARGS+=(--base "$BASE")
     if [[ ${#PROJECTS[@]} -eq ${#ALL_PROJECTS[@]} ]]; then
-      # Every discovered member was reindexed and converted, so the pass sees
-      # the whole tier: the converter marks the delta full and the worker
-      # retires documents a removed member no longer emits (a failed member's
-      # files are listed as skipped, so its own rows stay).
+      # Every discovered member was reindexed and converted, or the whole workspace
+      # when there is no member list, so the pass sees the whole tier: the converter
+      # marks the delta full and the worker retires documents a removed member no
+      # longer emits (a failed member's files are listed as skipped, so its own rows
+      # stay).
       CONVERT_ARGS+=(--full)
+      EVERY_MEMBER_REBUILT=1
     fi
     if [[ -s "$WORK/deleted.txt" ]]; then
       CONVERT_ARGS+=(--deleted-files "$WORK/deleted.txt")

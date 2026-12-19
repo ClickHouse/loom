@@ -218,7 +218,7 @@ def _extends_target(spec: str, from_dir: Path) -> Path | None:
         bases = [d / "node_modules" / spec for d in (from_dir, *from_dir.parents)]
     for base in bases:
         for cand in (base, base.with_name(base.name + ".json"), base / "tsconfig.json"):
-            if cand.is_file():
+            if os.path.isfile(cand):  # a stat error is no file, as TypeScript reads one
                 return cand
     return None
 

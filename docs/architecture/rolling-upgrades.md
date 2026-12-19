@@ -10971,6 +10971,287 @@ in ClickHouse as before.
      `tests/unit/test_upstream_state_changes.py` and `tests/integration/test_kind_notes.py`
      check N's side; the mixed-version gate does not check this rule.
 
+533. **A Go module the tier moved past without building** (no migration): N's
+     `code_scip_go_delta` marks each changed file of it that holds compiler rows, and
+     every such file of it when the window changed its own `go.mod` or `go.sum`
+     (`scip_stale:go:<path>`, value `unbuilt:` and the run's base), before it moves
+     `scip_commit_go`, and a later run from that base that builds the module ends the
+     mark, also for a file whose change was reverted, which no apply names, unless the
+     file's fast-tier row holds bytes the run's target lacks: the mark then becomes the
+     target's revision mark (rule 534), one an unbuilt mark may have replaced. N-1 reads
+     the mark as in force, as it reads any non-empty one, and empties it when it applies
+     the file. A base build older than rule 150 neither reads nor empties any mark, and
+     reads the file as it reads every Go file. Neither base build writes such a mark, nor
+     ends one when it builds the module without applying the file: a file N marked whose
+     change was reverted while the base build ran the module's retry reads stale on N
+     until a delta applies it, and a module the base build moves past is not marked. N's
+     `code_scip_apply` also marks, at the batch's commit, each changed Go file with
+     compiler rows that an uploaded Go batch does not hold, before the batch moves
+     `scip_commit_go`, and each file the batch does not hold, changed or not, of a module
+     whose `go.mod` changed, or below a `go.work` that did (a manifest row the fast tier
+     wrote past the watermark's time, or one the window from the watermark's commit to
+     the batch's changes in the entry's mirror). It takes and gives up the namespace's
+     file-rows fence (rule 534) before its first read, then inside the fence reads the rows
+     stamped since and writes the
+     watermark, stamped two seconds before the second it took the fence in again. N-1's
+     apply worker writes no mark, takes no fence and stamps the watermark when it writes
+     it, so on N a changed file of a module the producer did not upload while N-1 applied
+     the batches, or a file of a module whose `go.mod` alone changed, reads as current
+     until the module's batch applies. N-1's fast tier takes
+     no fence and stamps a row when it builds it, so a Go row it built before an N
+     batch's watermark stamp, and that neither of the batch's reads saw (the read in the
+     fence asks only for rows stamped since the batch first took it), reads as current
+     until its module's batch applies. N's native pass that starts from a watermark an
+     uploaded batch wrote indexes every module once a Go row is newer than the batch, the
+     branch moved or a module is owed a retry, where N-1 runs the window from the batch's
+     commit: while N-1 runs the native passes, a file of a module the batch did not build
+     can read as current with older edges. When N clears `scip_commit_go` for a module
+     failure, an upload's or its own, it first keeps the cleared commit under
+     `scip_commit_go_deleted_since` (no migration), and the pass that retires the Go
+     files deleted since then empties it as it moves the watermark, or after the retire
+     when it finds the watermark at its target already, so a pass that stops before that
+     retires them again. N reads those windows in the bare clone, and one whose base the
+     clone does not hold stays in the key, an upload's commit added before the watermark
+     moves, as does the commit of a native watermark whose window base the clone lacks,
+     before the full run that clears it. N-1 neither writes nor reads the key, so a full
+     run N-1 makes from the cleared watermark leaves them until N's next pass. N's
+     harness builds a module whose own `go.mod` or `go.sum` a window changed and applies
+     every file its index holds; N-1's skips the module when no Go file changed, so its
+     files keep the edges of the module's last build, as they do on N-1 alone. N's pass also
+     marks a changed Go file with compiler rows that its module's build leaves out of the
+     index, any such file of a module whose own `go.mod` or `go.sum` the window changed, and
+     in a full run each Go file with rows that a module it builds does not index, as its
+     delta's skipped document (`scip_stale:go:<path>`, value the target commit), keeping the
+     rows, or retires them when the branch head no longer holds the file; it tombstones, as
+     a deletion does, the compiler rows of each Go file of a window that no module holds
+     once the window removed the `go.mod` above it (in a full run, of each such file with
+     rows), and N's harness applies the files a removed module hands to the module above it,
+     which N runs in full when it retries that module from a base before the window and the
+     base's run would not apply them, or retire those the window deleted with the removed
+     module (N-1 runs it from that base, so a module added and removed since leaves its rows
+     of a file it handed on reading as current on both builds, and those of a file deleted
+     with it in place, reading stale, until N's next run of the module that applies or
+     retires the file). N-1 reads such a mark as in force and empties it when it applies the
+     file. A window N-1 runs writes none of these: it leaves those rows unmarked, reading as
+     current on both builds, as they do on N-1 alone, until N's next full run or a window N
+     runs that changes the file again. N's TypeScript harness likewise lists as deleted, in
+     a window whose config change rebuilds projects, each tracked file that no project left
+     out of the rebuild owns and that the rebuilt index holds no document for, in any other
+     window that runs the indexer each such file it changed (under an umbrella root, one no
+     member owns only beside a changed file a member owns), and rebuilds every member for a
+     change to an umbrella tsconfig the member list is read from, a nested one included, or
+     to a link to one or on the way to one, and for a change to a config that was an
+     umbrella at the window's base or to a link the base held that a hub's path can pass
+     through; a window N-1 runs keeps those rows, which then read as current on both builds,
+     as they do on N-1 alone, until N's next full run, a window N runs that changes the file
+     and runs the indexer, or one that rebuilds the file's project for a config change (any
+     such window, for a file no member owns). N reads a nested umbrella once per path a
+     reference reaches it by, as tsc 5.9.3 does, where N-1 reads it once per real directory
+     and drops the members a second path's `../` names; N fails a pass whose discovery reads
+     one umbrella config from more than 10,000 paths, which N-1 indexes. When N's one
+     indexer process, with no member list, skipped a project whose config does not load, N's
+     harness lists each tracked file the index lacks as failed instead, so it keeps its
+     rows, marked stale (`scip_stale:typescript:<path>`, the commit), where N-1 keeps them
+     unmarked in a window and retires them in a first run. A rollback leaves the marks,
+     which read stale as above. `tests/integration/test_code_scip_tier_watermark.py` checks
+     N's writes and ends of the marks, `tests/unit/test_code_scip_go_delta_worker.py` the
+     deleted-since key, and `tests/unit/test_run_typescript_delta_umbrella.py` the
+     TypeScript harness's deletions, and `tests/unit/test_scip_harness_windows.py` the Python
+     harness's. N's Python harness lists as deleted each file a window changed that the
+     index holds no document for, and after a change to the root `scip-pyrightconfig.json`
+     or `pyrightconfig.json`, or in any window while one of them is a link, it converts
+     the whole index and lists so each tracked Python file the index lacks; N-1 lists
+     neither, and for a window that changes only that config writes no delta (worker) or
+     an empty one (upload), so those rows read as current on both builds, as they do on
+     N-1 alone, until a window N runs that changes the file or that config, or N's next
+     full run. The mixed-version gate does not check this rule.
+
+534. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
+     compiler delta of any tier but the JVM's marks each file it applied whose fast-tier
+     row, no newer than the tier's watermark, was indexed at a commit the delta's commit
+     does not contain, with a blob other than the file's there, by the entry's mirror
+     (`scip_stale:<tier>:<path>`, value `revision:` and the commit). Each N watermark move,
+     an uploaded batch's or a native worker's of any tier but the JVM's, marks such a row
+     newer than the watermark it replaces and no newer than the stamp it writes; an N batch
+     reads the watermark's stamp once before it applies, and its move reads the rows from
+     the earlier of that stamp and the watermark's, so an N pass that moves the stamp
+     forward between the two (below) leaves none of them unchecked. An uploaded batch on a
+     host that cannot read its commit in the entry's mirror, and a native pass whose read of
+     the mirror fails, mark, at the apply and the move, each such row indexed at another
+     commit, where N-1 reads the rows by their age. An apply that finds the row covered ends
+     the mark, and so does a later N move that finds the row holding the bytes of the mark's
+     commit; a Go module that does not build replaces the mark with its unbuilt one (rule
+     533), and so does an uploaded Go batch for a file of a module whose `go.mod` changed,
+     or below a `go.work` that did, and a batch past an unbuilt window for a file it marks. N's fast tier stamps every live file row, and inserts it, inside the namespace's
+     file-rows fence (`code_file_rows:<org>/<namespace>`, a `lease_writes` key, no
+     migration), and each N move but a JVM one, which reads no row, takes and gives up that
+     fence after it chose its stamp and before it reads the rows. N-1's fast tier takes no
+     fence and stamps a row when it builds it, and N-1's moves take none, so a row N-1 built
+     before a move's stamp and inserted after the move's read reads by its age without being
+     tied, until the next N apply of the file. N-1 reads the mark as in force, as it reads
+     any non-empty one, and empties it when it applies the file without checking the row, so
+     on N-1 the file then reads by its age. N-1 writes no such mark: while N-1 applies the
+     batches or runs the native passes, a late batch of an older commit, or a build on a
+     mirror behind another host's fast tier, can leave a later row reading current, as it
+     did before. N stamps a batch of another tier than Go, and a Python or C++ native move,
+     two seconds before its read of the rows, where N-1 stamps it when it writes it, and a
+     batch whose delta names `indexed_at` at that second when it is earlier. A JVM batch
+     (rule 316) names it, the JVM worker (rule 329) stamps its move when the fast tier
+     reached the branch head as its pass began, and neither ties a row: a `.java` or
+     `.scala` row reads current when written before that second or indexed at the
+     watermark's commit, and N reads such a file against `scip_commit_jvm` alone, as stale
+     while that is unset, where N-1 reads it against `scip_commit`. An N TypeScript, Go,
+     Python or C++ pass that finds its tier current moves the watermark's stamp forward when
+     every row of the tier's files newer than it was indexed at its target and no uploaded
+     batch of the tier waits to move, keeping the entry's detail; N-1 has no such pass. N-1
+     reads every file against `scip_commit`'s time but a `.py` file beside a
+     `scip_commit_py` row and a Java, Kotlin or Scala file beside a `scip_commit_jvm` row
+     (so every TypeScript, Go and `.pyi` file), and while it serves reads, an N C++ pass
+     that moves that stamp forward makes N-1 read such a file written since the last C++
+     move as current, as any C++ move does on N-1. That write, every N native pass's move
+     after its build, and its clear of the watermark for a base it cannot diff, a Go module
+     failure no retry key names or a JVM note whose inputs changed land one version past the
+     watermark row the pass read (`set_state`'s `past`), and every other N write of the key
+     lands one past the key's next version, two past its newest row when ClickHouse's clock
+     is not past that row: a batch N publishes after that read takes a later version and
+     keeps the watermark, its batch id with it, so the next pass builds from it. An N-1
+     batch takes the key's next version, as before: past the pass's write while ClickHouse's
+     clock is past the row the pass read, and the same version when it is not (a replica
+     whose clock runs ahead wrote that row), and then whichever of the two inserts lands
+     last is the key's row. N-1's apply worker records a batch applied before it moves the
+     watermark, so a restamp between the two finds no batch waiting: the restamp writes only
+     once no write that read the row can still land at the version past it, counted from
+     before it reads the row: the deadline of the read that took that version, every attempt
+     of the insert after it (its describe and its send, both again after a stale column
+     cache, with their reconnects), and the servers' clock margin, about 12 minutes with the
+     default ClickHouse timeouts, and never while a ClickHouse class has no deadline. Until
+     then it leaves the stamp to a later pass, so an N-1 batch's move lands past it too.
+     N-1's native passes write their moves at the key's next version, as before. So while
+     N-1 applies the batches or runs the native passes, a batch can be written over by a
+     native pass's move: a batch at a later commit goes back to the build's commit until the
+     next move, and a Go batch at the target loses its batch id, so the next N pass reads it
+     as a native one and does not run every module. An N native pass, a worker's or a
+     `loom code scip-full` run's, holds its tier's compiler rows of the entry from its first
+     apply, or from before its first read of the marks when it applies nothing, to the end
+     of its run, and an N batch from its apply through its move, through the lease
+     `scip_rows:<watermark>:<org>/<namespace>` (a key of the lease store, no migration),
+     each take a holder of its own, so in any N process on any host: a batch that finds them
+     held waits for a later pass, and a pass's apply waits for the batch. A batch takes
+     neither of the entry's own leases: the `entry-lock` wrapper holds `scip_entry:` while
+     its upload's batch applies, and a pass its `scip_entry:` or `code_tier:` lease for its
+     whole run. A lease store that does not answer leaves the batch pending, and the pass's
+     take is retried as a held batch's is, failing the pass on the entry once the store has
+     not answered for as long as a lease lives (three times `LOOM_CH_TIMEOUT_WRITE_S`, 180 s
+     at least). Under its claim, a pass reads the watermark again and applies, marks, moves
+     and clears nothing when a batch of any process moved it since the pass read it before
+     it built; a Go pass that clears it for a module failure, and a JVM pass that clears it
+     for a note, before it builds read its row the same way first. Nor does it while an N
+     batch of its tier whose apply began is still pending with every part in, its rows
+     written before its move found the fence held or its lease was lost: the batch names
+     itself under the state key `<watermark>_applying` before its first row, which N-1
+     neither writes nor reads. One whose apply or move fails marks the files its delta names
+     stale at its commit and gives the key up before it is recorded failed; while the key
+     still names a failing batch, or cannot be read then, it stays pending instead: its
+     marks did not land, or the key could not be given up after them, its move landed before
+     its record failed, or it failed before its apply (at the stamp read, or a retry whose
+     earlier attempt left its rows). An N native pass names its own apply there too before
+     its first row (`pass:` and its commit), but for an apply of the commit its watermark
+     holds, and its move gives the key up: a pass whose move does not follow leaves it, and
+     the next N claim, or an N batch, marks the files that apply wrote or ended a mark of,
+     as below, and gives the key up, and the claim's pass goes on. N-1's passes neither name
+     nor mark, so a native move N-1 runs after an N pass's unmoved apply can leave such a
+     file reading current, as before. While the key names an apply its move did not follow,
+     N reads its files stale, from a minute before the key; N-1 reads no key, so such a
+     file reads current there until a claim marks it. A pass whose claim finds the named
+     batch's parts or record expired marks stale each file of the tier with a row written,
+     or a mark of the tier ended, since the batch's upload, which the key holds beside the
+     ID, then clears the watermark and the key, so the next pass indexes in full; an N batch
+     that finds the key so, or naming a batch still pending with every part in, marks them
+     before it names itself, and gives the key up once it is recorded applied. An N batch
+     whose parts differ from those the key names it with (the key's detail holds their
+     digest), as an upload sent again under the same ID leaves it, marks the files the
+     earlier attempt wrote the same way before it names itself again. A key that names a
+     batch whose record is another tier's producer's, an upload sent under the ID since,
+     reads as expired, unless the tier's watermark records the move of the attempt the key
+     names: that attempt owes nothing, and the claim gives the key up. An N batch's move
+     writes its ID and the digest of its parts as the watermark's detail, a JSON object,
+     where N-1 writes the ID alone: N reads a key whose attempt's digest the watermark does
+     not hold as unmoved, so after an N-1 move of a batch an N attempt named, its files read
+     stale until a claim gives the key up. An N batch whose commit the entry's mirror reads
+     an ancestor of the commit its tier's watermark holds, or of the later commit an N late
+     batch's move kept in that detail, leaves each file whose compiler rows' newest
+     versions, a retirement's included, were written at a commit the batch's does not
+     contain and that later commit does, marked stale at its commit, and the marks of the
+     files that build added, and moves the watermark back to its commit, keeping the later
+     commit, where N-1 applies every file and ends those marks, and writes
+     the ID alone, so a batch of that commit that applies after an N-1 move reads as not
+     late. N writes a retired compiler row at the commit of the build that retired it, where
+     N-1 keeps the row's own commit, so a late N batch does not see an edge only an N-1
+     build retired and can restore it. N's apply of a file whose rows it finds unchanged
+     writes one of them again at its commit, which N-1 reads as the row it was, and an N late
+     batch also reads the newest row of each symbol key its files hold, at any path: a file
+     only an N-1 build listed unchanged reads as that build's by its other rows alone, and
+     the late batch can replace its answers. An N batch whose base is not the commit its
+     tier's watermark holds marks stale at its commit the files of its tier whose bytes
+     differ between the two and that it does not list, and for TypeScript each file of a
+     name an added or deleted one of them has beside it; where that window changes a file
+     the tier's build reads beside its sources (`build_input`), it marks each file of its
+     tier it does not list that the change can reach with `window:` and the window, and the
+     batch of exactly that window ends each such mark of a file it does not name (a window
+     two batches built, and a Go window, whose batches are one per module, leave their marks
+     to a delta of each file or a full run), and a later unbuilt window marks the file at
+     its batch's commit in its place; where N-1 marks none and ends none. Each N delta records each file it
+     deletes with no compiler row (`scip_dropped:`), a late one only where no later build
+     recorded the file, which an N late batch reads as that build's and leaves, where N-1
+     records none and writes the file. A TypeScript rebuild lists every tracked file its
+     projects leave out, so it writes one such row for each, on each rebuild; they replace
+     each other by key and are not deleted. N-1's whole-namespace state reads, which leave
+     out only `scip_stale:` rows, return them too: `code.index_status`'s state on an N-1
+     pod, and the reads of every configured namespace's state (`all_state_many`) behind its
+     repository scope, its watches and its memory links. N
+     refuses a batch's parts that are a delta of another commit than its record names,
+     where N-1 applies them as that record's, and leaves a batch whose order it cannot read
+     pending, where N-1 applies it as not late. An N apply under the ClickHouse authority
+     leaves pending a batch whose record, read after its parts, names another commit or
+     another tier's producer, and an N `code.scip_ingest` refuses a part of another tier
+     than its batch's, where N-1 takes it: while N-1 ingest pods serve, such a part whose
+     record has not landed when the N apply reads it again is applied as the polled tier.
+     An N first part writes its batch's record before the part, under a claim on the ID,
+     which N-1 neither takes nor reads, so a first upload to an N-1 pod can still store its
+     part under the record of another tier's first upload to an N pod.
+     N's apply of a compiler delta writes, retires and
+     marks only the files of the tier that owns them (`path_tier`), where N-1's takes every
+     path the delta names, so an N-1 upload whose producer names no tier, applied for the
+     C++ tier, can write or retire another tier's rows. N keeps the rows of a file a delta
+     deletes whose fast-tier row the delta's commit did not compile, by the entry's mirror,
+     marked `revision:` and the commit, where N-1 retires them, and the file then reads
+     current there with no compiler row. Under the Postgres authority the batch is a job
+     (rule 408): N reads
+     the named batch from it,
+     gives the key up before the job ends, keeps a job whose batch waits for the lease or
+     its fence running, its namespace's later batches of every tier behind it, until a later
+     pass, and runs a failing job the key still names again up to the job's cap, whose last
+     run records it failed, which the next claim reads as expired; no N-1 process serves
+     beside N there. A pass that finds its tier current restamps under its claim. While N-1
+     runs beside N, an N-1 apply worker can take a batch N named and record it failed with
+     no marks, which N's next claim reads as expired, and an N-1 native pass ignores the
+     key, so either can leave such a batch's rows read current until then, as N-1's passes
+     and batches can always overlap (below). N-1 takes no such lease, so while N-1's workers
+     run beside N's (a handover) an N-1 native pass and an N batch, or an N pass and an N-1
+     batch, can still overlap from the pass's first apply to its move, as N-1's always can:
+     a native pass that applies between a batch's apply and its move leaves its older rows,
+     which read current under the batch's watermark until an apply of the file. Once no N-1
+     process applies batches or runs native passes, no pass and batch of one tier overlap. A
+     rollback leaves the marks, which read stale as above until an apply of the file, the
+     lease keys, which expire, the `_applying` rows, which N-1 ignores, and the
+     `scip_dropped:` rows, which N-1's whole-namespace state reads return and which an
+     operator deletes per tier as the marks (`code-index-operations.md`).
+     `tests/integration/test_code_scip_tier_watermark.py` checks N's marks, the fence, the
+     version an N batch takes past a pass's write and the stamp a restamp leaves on a row
+     ahead of ClickHouse's clock, `tests/unit/test_code_file_rows_fence.py` the rows it
+     stamps, and `tests/unit/test_scip_entry_lock.py` the claim; the mixed-version gate does
+     not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

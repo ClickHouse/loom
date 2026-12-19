@@ -17,6 +17,7 @@ from typing import Any
 
 import pytest
 
+from server.code.app.index.compiler_tier import read_watermark
 from server.code.app.index.scip_delta import ScipDelta, ScipFile, ScipSymbol
 from server.code.domain.index.state import written_at
 from server.code.store.index import CodeRepo
@@ -80,14 +81,14 @@ async def test_a_file_the_fast_tier_rewrote_while_the_jvm_build_ran_reads_stale(
             (CHANGED_KT, reached_a, A),
         ],
     )
-    await repo.set_state(org, ns, "git_head", A, at=reached_a)
+    await repo.set_state(org, ns, "git_head", A, updated_at=reached_a)
     # the harness's identity read: the commit to index and when the fast tier reached it
     state = await repo.all_state(org, ns)
     assert state["git_head"]["value"] == A
     indexed_at = written_at(state["git_head"])
     # the fast tier reaches B while the build runs, in that same second
     _files(ch_client, org, ns, [(CHANGED, reached_a, B), (CHANGED_KT, reached_a, B)])
-    await repo.set_state(org, ns, "git_head", B, at=reached_a)
+    await repo.set_state(org, ns, "git_head", B, updated_at=reached_a)
 
     delta = ScipDelta(
         delta_version=3,
@@ -120,11 +121,11 @@ async def test_a_rebuild_dates_the_cleared_watermark(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch, keyed: bool
 ) -> None:
     """The rebuild clears the watermark's commit. Beside a key that reads, written by the
-    noted pass whose rules a release raised, the row keeps its time: a file the fast tier
-    rewrote after that pass's commit still reads as stale, and one it did not rewrite
-    reads as current. Beside none, an upload moved the watermark, maybe past a file it
-    did not build: the row is dated so that every JVM file reads as stale, the unchanged
-    one too, until the rebuild's own delta applies."""
+    noted pass whose rules a release raised, the row keeps its time; beside none, an
+    upload moved the watermark, maybe past a file it did not build, and the row is dated
+    so that it vouches for no JVM file. A cleared watermark is no run
+    (`scip_stale_paths`), so either way every JVM file reads as stale, the unchanged one
+    too, until the rebuild's own delta applies."""
     org, ns = unique_org("scip-jvm-rebuild"), "code-jvm-rebuild"
     cfg = repo_config(org=org, namespace=ns)
     monkeypatch.setattr("server.code.domain.index.repos.repo_for_namespace", lambda o, n: cfg)
@@ -134,7 +135,7 @@ async def test_a_rebuild_dates_the_cleared_watermark(
     kept = "core/src/main/kotlin/Kept.kt"  # read by the fast tier at A, not built
     reached_a = datetime.now(UTC).replace(tzinfo=None, microsecond=0) - timedelta(minutes=10)
     _files(ch_client, org, ns, [(p, reached_a - timedelta(minutes=1), A) for p in (path, kept)])
-    await repo.set_state(org, ns, "git_head", A, at=reached_a)
+    await repo.set_state(org, ns, "git_head", A, updated_at=reached_a)
     indexed_at = written_at((await repo.all_state(org, ns))["git_head"])
     delta = ScipDelta(
         delta_version=3,
@@ -151,10 +152,11 @@ async def test_a_rebuild_dates_the_cleared_watermark(
     _files(ch_client, org, ns, [(path, reached_a + timedelta(minutes=5), B)])
     assert await repo.scip_stale_paths(org, ns, [path, kept]) == {path}
 
+    read = await read_watermark(repo, cfg, w.WATERMARK)
     state = await repo.all_state(org, ns)
-    await w._rebuild_every_root(repo, cfg, state, w._stored_inputs(state))
+    stored = w._stored_inputs(state, read.commit)
+    await w._rebuild_every_root(repo, cfg, state, stored, read.version)
     mark = (await repo.all_state(org, ns))["scip_commit_jvm"]
     at = reached_a if keyed else datetime(1970, 1, 1, 0, 0, 1)
     assert (mark["value"], mark["updated_at"]) == ("", at)
-    stale = {path} if keyed else {path, kept}
-    assert await repo.scip_stale_paths(org, ns, [path, kept]) == stale
+    assert await repo.scip_stale_paths(org, ns, [path, kept]) == {path, kept}

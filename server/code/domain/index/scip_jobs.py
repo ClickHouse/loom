@@ -11,6 +11,8 @@ KIND = "code_scip"
 # The TTL of loom.code_scip_batches under the ClickHouse authority: a job is deleted this
 # long after its enqueue, whatever its state.
 RETENTION_DAYS = 30  # not a setting: ClickHouse-only keeps the same TTL
+# A job's state as `code.scip_status` names its batch's status.
+BATCH_STATUS = {"ready": "pending", "running": "pending", "done": "applied", "failed": "failed"}
 
 
 def job_id(kind: str, batch_id: str, namespace: str) -> UUID:

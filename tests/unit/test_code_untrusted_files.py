@@ -14,7 +14,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import ANY, AsyncMock, Mock, patch
 
 import pytest
 
@@ -27,7 +27,7 @@ from server.code.app.index.untrusted_files import FileRefused, read_bounded
 from server.code.domain.index.tier_health import STATE_PREFIX
 from server.code.workers import scip_delta, scip_go_delta, scip_py_delta, scip_ts_delta
 from server.settings import settings
-from tests.unit.code_fixtures import ample_disk_space, repo_config
+from tests.unit.code_fixtures import ample_disk_space, entries_from_state, repo_config
 from tests.unit.git_repo import git
 
 _DELTA = {"delta_version": 1, "commit": "b" * 40, "files": []}
@@ -307,6 +307,7 @@ def _repo(state: dict[str, str]) -> AsyncMock:
         return state.get(key, "")
 
     repo.get_state.side_effect = get_state
+    entries_from_state(repo)  # no upload wrote the watermark
     return repo
 
 
@@ -563,7 +564,9 @@ async def test_the_clang_tier_with_no_delta_advances_the_watermark(monkeypatch, 
     res, apply, repo = await _run(scip_delta, _entry("clang"), state)
     assert not res.errors, res.errors
     apply.assert_not_awaited()
-    repo.set_state.assert_any_await("org", "code-clang", "scip_commit", "b" * 40)
+    repo.set_state.assert_any_await(
+        "org", "code-clang", "scip_commit", "b" * 40, updated_at=ANY, past=ANY
+    )
 
 
 def _clang_host(monkeypatch, tmp_path: Path) -> None:
@@ -600,7 +603,7 @@ async def test_the_full_index_refuses_a_linked_delta_and_keeps_no_copy(
     kept = tmp_path / "kept.json"
     with pytest.raises(FileRefused):
         await scip_full._index_and_apply(
-            AsyncMock(), _entry("clang"), tmp_path, tmp_path, tmp_path, "b" * 40, 1, 1, str(kept)
+            AsyncMock(), _entry("clang"), tmp_path, tmp_path, tmp_path, "b" * 40, 1, 1, str(kept), 0
         )
     apply.assert_not_awaited()
     assert not kept.exists()
@@ -622,7 +625,7 @@ async def test_the_full_index_reads_and_keeps_a_plain_delta(monkeypatch, tmp_pat
     monkeypatch.setattr(scip_full, "apply_delta", apply)
     kept = tmp_path / "kept.json"
     await scip_full._index_and_apply(
-        AsyncMock(), _entry("clang"), tmp_path, tmp_path, tmp_path, "b" * 40, 1, 1, str(kept)
+        AsyncMock(), _entry("clang"), tmp_path, tmp_path, tmp_path, "b" * 40, 1, 1, str(kept), 0
     )
     assert apply.await_args.args[3].commit == "b" * 40
     assert json.loads(kept.read_text()) == _DELTA
@@ -644,7 +647,7 @@ async def test_the_full_index_keeps_an_invalid_delta_for_inspection(
     kept = tmp_path / "kept.json"
     with pytest.raises(ValueError, match="delta invalid"):
         await scip_full._index_and_apply(
-            AsyncMock(), _entry("clang"), tmp_path, tmp_path, tmp_path, "b" * 40, 1, 1, str(kept)
+            AsyncMock(), _entry("clang"), tmp_path, tmp_path, tmp_path, "b" * 40, 1, 1, str(kept), 0
         )
     assert kept.read_text() == '{"commit":"c","files":[0]}'
 

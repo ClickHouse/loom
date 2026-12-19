@@ -289,6 +289,51 @@ def test_umbrella_workspace_members_resolve_unbuilt_packages(tmp_path: Path) -> 
     assert json.loads((repo / "packages/app/tsconfig.json").read_text()) == {"include": ["src"]}
 
 
+def test_a_window_that_retargets_a_package_export_rebuilds_every_member(tmp_path: Path) -> None:
+    """The rewrite maps `@x/lib` to the source of the file its `exports` names in each
+    other member's config, so retargeting `packages/lib/package.json` from
+    `./dist/index.js` to `./dist/two.js` moves `app`'s import to `lib/src/two.ts`,
+    though no file of `app` changed. The window rebuilds every member, `app` through the
+    new alias. A manifest edit that moves no alias, a version bump, rebuilds `lib`
+    alone, and so does a retarget on a pass without the rewrite."""
+    repo = tmp_path / "repo"
+
+    def lib_manifest(target: str, **extra: str) -> str:
+        return json.dumps({"name": "@x/lib", **extra, "exports": {".": target}})
+
+    files = {
+        "pnpm-workspace.yaml": 'packages:\n  - "packages/*"\n',
+        "tsconfig.json": json.dumps(
+            {"files": [], "references": [{"path": "packages/app"}, {"path": "packages/lib"}]}
+        ),
+        "packages/app/package.json": json.dumps({"name": "@x/app"}),
+        "packages/app/tsconfig.json": json.dumps({"include": ["src"]}),
+        "packages/app/src/a.ts": 'import { b } from "@x/lib";\nexport const a = b;\n',
+        "packages/lib/package.json": lib_manifest("./dist/index.js"),
+        "packages/lib/tsconfig.json": json.dumps({"include": ["src"]}),
+        "packages/lib/src/index.ts": "export const b = 1;\n",
+        "packages/lib/src/two.ts": "export const b = 2;\n",
+    }
+    for rel, text in files.items():
+        path = repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    _git(tmp_path, "init", "-q", str(repo))
+    base = _commit(repo, "base")
+    (repo / "packages/lib/package.json").write_text(lib_manifest("./dist/two.js"))
+    head = _commit(repo, "retarget")
+    log = _run(tmp_path, repo, base, head)
+    assert _targets(_runs(log)) == ["packages/app", "packages/lib"]
+    app = _indexed_tsconfigs(tmp_path)["packages/app"]
+    assert app["compilerOptions"]["paths"] == {"@x/lib": ["../lib/src/two.ts"]}
+    log = _run(tmp_path, repo, base, head, {"SCIP_TS_PATHS": "0"})
+    assert _targets(_runs(log)) == ["packages/lib"]
+    (repo / "packages/lib/package.json").write_text(lib_manifest("./dist/two.js", version="1.0.1"))
+    bumped = _commit(repo, "bump")
+    log = _run(tmp_path, repo, head, bumped)
+    assert _targets(_runs(log)) == ["packages/lib"]
+
+
 def test_umbrella_root_is_indexed_as_member_projects(tmp_path: Path) -> None:
     repo = _repo(tmp_path)
     head = _git(repo, "rev-parse", "HEAD")
@@ -306,6 +351,20 @@ def test_delta_indexes_only_the_project_that_changed(tmp_path: Path) -> None:
     _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "touch app")
     head = _git(repo, "rev-parse", "HEAD")
     log = _run(tmp_path, repo, base, head)
+    assert _targets(_runs(log)) == ["packages/app"]
+
+
+@pytest.mark.parametrize("named", [False, True], ids=["umbrella", "named"])
+def test_an_upper_case_typescript_suffix_selects_its_project(tmp_path: Path, named: bool) -> None:
+    """The window lists `A.TS`, as the tier's watermark vouches for it in any case, so the
+    project filter reads the same suffix as TypeScript and selects the project that owns
+    it, whether the umbrella root names its members or SCIP_TS_PROJECTS does."""
+    repo = _repo(tmp_path)
+    base = _git(repo, "rev-parse", "HEAD")
+    (repo / "packages/app/src/A.TS").write_text("export const a = 2;\n")
+    head = _commit(repo, "upper-case suffix")
+    env = {"SCIP_TS_PROJECTS": "packages/app packages/lib"} if named else None
+    log = _run(tmp_path, repo, base, head, env)
     assert _targets(_runs(log)) == ["packages/app"]
 
 
@@ -761,6 +820,329 @@ def test_regular_root_tsconfig_is_indexed_as_the_workspace_on_a_delta(tmp_path: 
     assert len(runs) == 1
     assert runs[0][0] == "index"
     assert _project_args(runs[0]) == []
+
+
+def _commit(repo: Path, message: str) -> str:
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", message)
+    return _git(repo, "rev-parse", "HEAD")
+
+
+@pytest.mark.parametrize(
+    "config", ["tsconfig.json", "tsconfig.base.json", "package.json", "src/lib/package.json"]
+)
+def test_a_config_change_of_one_project_converts_its_whole_index(
+    tmp_path: Path, config: str
+) -> None:
+    """A root tsconfig's `paths` alias moves from one target to another: `src/a.ts`, which
+    imports through it, did not change, but its call now resolves to the other target. The
+    window holds no TypeScript file, so only the config says the index must be converted
+    whole; a manifest anywhere in the tree (a package's `exports`) is a config too."""
+    repo = _root_repo(tmp_path)
+    for rel, text in {
+        "src/lib/one.ts": "export function f() {}\n",
+        "src/lib/two.ts": "export function f() {}\n",
+        "src/a.ts": 'import { f } from "@lib";\nf();\n',
+        config: "{}\n",
+    }.items():
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text(text)
+    alias = {"compilerOptions": {"baseUrl": ".", "paths": {"@lib": ["src/lib/one.ts"]}}}
+    (repo / "tsconfig.json").write_text(json.dumps(alias))
+    base = _commit(repo, "alias to one")
+    if config == "tsconfig.json":
+        alias["compilerOptions"]["paths"] = {"@lib": ["src/lib/two.ts"]}
+        (repo / config).write_text(json.dumps(alias))
+    else:
+        (repo / config).write_text('{"name": "moved"}\n')
+    head = _commit(repo, "alias to two")
+    log = _run(tmp_path, repo, base, head)
+    assert len(_runs(log)) == 1 and _project_args(_runs(log)[0]) == []
+    assert (tmp_path / "delta.json").is_file()
+    convert_args = _convert_args(log)
+    assert "--changed-files" not in convert_args
+    assert convert_args[convert_args.index("--base") + 1] == base
+
+
+def test_an_alias_change_in_the_file_a_tsconfig_link_names_converts_the_whole_index(
+    tmp_path: Path,
+) -> None:
+    """tsconfig.json is a tracked link to `project.json`, which holds the alias: moving it
+    changes only `project.json`, and the pass converts the whole index instead of
+    reporting no change."""
+    repo = _root_repo(tmp_path)
+    alias = {"compilerOptions": {"baseUrl": ".", "paths": {"@t": ["src/red.ts"]}}}
+    for rel, text in {
+        "src/red.ts": "export function f() {}\n",
+        "src/blue.ts": "export function f() {}\n",
+        "src/consumer.ts": 'import { f } from "@t";\nf();\n',
+        "project.json": json.dumps({**alias, "include": ["src"]}),
+    }.items():
+        (repo / rel).write_text(text)
+    (repo / "tsconfig.json").unlink()
+    (repo / "tsconfig.json").symlink_to("project.json")
+    base = _commit(repo, "alias to red")
+    alias["compilerOptions"]["paths"] = {"@t": ["src/blue.ts"]}
+    (repo / "project.json").write_text(json.dumps({**alias, "include": ["src"]}))
+    head = _commit(repo, "alias to blue")
+    log = _run(tmp_path, repo, base, head)
+    assert len(_runs(log)) == 1 and _project_args(_runs(log)[0]) == []
+    assert (tmp_path / "delta.json").is_file()
+    convert_args = _convert_args(log)
+    assert "--changed-files" not in convert_args
+    assert convert_args[convert_args.index("--base") + 1] == base
+
+
+@pytest.mark.parametrize(
+    ("spec", "path"),
+    [
+        ("./config/base.json", "config/base.json"),
+        ("@repo/tsconfig/base.json", "packages/tsconfig/base.json"),
+    ],
+)
+def test_an_alias_change_in_a_config_the_root_tsconfig_extends_converts_the_whole_index(
+    tmp_path: Path, spec: str, path: str
+) -> None:
+    """The alias lives in a config tsconfig.json extends, under a name no other rule
+    counts as a config, found by a relative path or through a linked workspace package
+    under node_modules. Moving the alias changes only that file."""
+    repo = _root_repo(tmp_path)
+    for rel, text in {
+        "src/lib/one.ts": "export function f() {}\n",
+        "src/lib/two.ts": "export function f() {}\n",
+        "src/a.ts": 'import { f } from "@lib";\nf();\n',
+        ".gitignore": "node_modules/\n",
+        "tsconfig.json": json.dumps({"extends": spec, "include": ["src"]}),
+    }.items():
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text(text)
+    if spec.startswith("@"):
+        (repo / "node_modules/@repo").mkdir(parents=True)
+        (repo / "node_modules/@repo/tsconfig").symlink_to(repo / Path(path).parent)
+    root = "/".join([".."] * path.count("/"))
+    alias = {"compilerOptions": {"baseUrl": root, "paths": {"@lib": ["src/lib/one.ts"]}}}
+    (repo / path).parent.mkdir(parents=True, exist_ok=True)
+    (repo / path).write_text(json.dumps(alias))
+    base = _commit(repo, "alias to one")
+    alias["compilerOptions"]["paths"] = {"@lib": ["src/lib/two.ts"]}
+    (repo / path).write_text(json.dumps(alias))
+    head = _commit(repo, "alias to two")
+    log = _run(tmp_path, repo, base, head)
+    assert len(_runs(log)) == 1 and _project_args(_runs(log)[0]) == []
+    assert (tmp_path / "delta.json").is_file()
+    convert_args = _convert_args(log)
+    assert "--changed-files" not in convert_args
+    assert convert_args[convert_args.index("--base") + 1] == base
+
+
+def test_deleting_a_config_the_root_tsconfig_still_extends_converts_the_whole_index(
+    tmp_path: Path,
+) -> None:
+    """The window deletes `config/base.json`, which held the alias, and leaves the
+    `extends` entry that names it: the pass runs the indexer, which cannot load the
+    tsconfig and fails the pass, instead of taking the no-change exit that moves the
+    watermark. The fake indexer here does not read the config."""
+    repo = _root_repo(tmp_path)
+    for rel, text in {
+        "src/lib/one.ts": "export function f() {}\n",
+        "src/a.ts": 'import { f } from "@lib";\nf();\n',
+        "tsconfig.json": json.dumps({"extends": "./config/base.json", "include": ["src"]}),
+        "config/base.json": json.dumps(
+            {"compilerOptions": {"baseUrl": "..", "paths": {"@lib": ["src/lib/one.ts"]}}}
+        ),
+    }.items():
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text(text)
+    base = _commit(repo, "alias in a base config")
+    (repo / "config/base.json").unlink()
+    head = _commit(repo, "drop the base config")
+    log = _run(tmp_path, repo, base, head)
+    assert len(_runs(log)) == 1 and _project_args(_runs(log)[0]) == []
+    assert (tmp_path / "delta.json").is_file()
+    assert "--changed-files" not in _convert_args(log)
+
+
+def test_a_jsconfig_change_of_a_member_named_by_it_reindexes_that_member(
+    tmp_path: Path,
+) -> None:
+    """An umbrella member named by its jsconfig.json, which scip-typescript reads as that
+    project's config: a `paths` alias moved there selects the member and converts its
+    whole index, though no TypeScript file changed."""
+    repo = _repo(tmp_path)
+    (repo / "tsconfig.json").write_text(
+        json.dumps(
+            {
+                "files": [],
+                "references": [{"path": "packages/web/jsconfig.json"}, {"path": "packages/lib"}],
+            }
+        )
+    )
+    alias = {"compilerOptions": {"baseUrl": ".", "paths": {"@x": ["src/one.js"]}}}
+    for rel, text in {
+        "packages/web/jsconfig.json": json.dumps({**alias, "include": ["src"]}),
+        "packages/web/src/one.js": "export function f() {}\n",
+        "packages/web/src/two.js": "export function f() {}\n",
+        "packages/web/src/a.js": 'import { f } from "@x";\nf();\n',
+    }.items():
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text(text)
+    base = _commit(repo, "web alias to one")
+    alias["compilerOptions"]["paths"] = {"@x": ["src/two.js"]}
+    (repo / "packages/web/jsconfig.json").write_text(json.dumps({**alias, "include": ["src"]}))
+    head = _commit(repo, "web alias to two")
+    log = _run(tmp_path, repo, base, head)
+    assert _targets(_runs(log)) == ["packages/web/jsconfig.json"]
+    assert (tmp_path / "delta.json").is_file()
+    assert "--changed-files" not in _convert_args(log)
+
+
+def test_an_imports_change_in_a_package_json_above_a_member_reindexes_that_member(
+    tmp_path: Path,
+) -> None:
+    """`packages/package.json`, above the member `packages/app`, maps `#shared` for the
+    member's files, as the nearest `package.json` scope does: moving its target selects
+    that member and converts its whole index, though no TypeScript file changed. The member
+    `packages/lib` has a `package.json` of its own, nearer, and is not selected."""
+    repo = _repo(tmp_path)
+    imports = {"name": "pkgs", "imports": {"#shared": "./app/src/one.js"}}
+    for rel, text in {
+        "packages/package.json": json.dumps(imports),
+        "packages/lib/package.json": json.dumps({"name": "lib"}),
+        "packages/app/src/one.ts": "export function f() {}\n",
+        "packages/app/src/two.ts": "export function f() {}\n",
+    }.items():
+        (repo / rel).write_text(text)
+    base = _commit(repo, "shared to one")
+    imports["imports"] = {"#shared": "./app/src/two.js"}
+    (repo / "packages/package.json").write_text(json.dumps(imports))
+    head = _commit(repo, "shared to two")
+    log = _run(tmp_path, repo, base, head)
+    assert _targets(_runs(log)) == ["packages/app"]
+    assert "--changed-files" not in _convert_args(log)
+
+
+@pytest.mark.parametrize("change", ["edit", "delete"])
+@pytest.mark.parametrize("layout", ["umbrella", "workspace"])
+def test_a_change_to_a_config_a_member_extends_converts_every_member(
+    tmp_path: Path, layout: str, change: str
+) -> None:
+    """A member's tsconfig extends `config/base.json`, under an umbrella root or in a
+    pnpm workspace with no root tsconfig. Moving a resolution option there changes only
+    that file: every member's index is converted whole, as for a shared root config.
+    Deleting it runs every member too, where the real indexer fails the member that
+    still extends it."""
+    repo = _repo(tmp_path)
+    if layout == "workspace":
+        (repo / "tsconfig.json").unlink()
+        (repo / "pnpm-workspace.yaml").write_text('packages:\n  - "packages/*"\n')
+    (repo / "packages/app/tsconfig.json").write_text(
+        json.dumps({"extends": "../../config/base.json", "include": ["src"]})
+    )
+    (repo / "config").mkdir()
+    (repo / "config/base.json").write_text('{"compilerOptions": {"moduleResolution": "node"}}')
+    base = _commit(repo, "base config")
+    if change == "delete":
+        (repo / "config/base.json").unlink()
+    else:
+        (repo / "config/base.json").write_text(
+            '{"compilerOptions": {"moduleResolution": "bundler"}}'
+        )
+    head = _commit(repo, "resolve as a bundler")
+    log = _run(tmp_path, repo, base, head)
+    runs = _runs(log)
+    if layout == "umbrella":
+        assert _targets(runs) == ["packages/app", "packages/lib"]
+    else:
+        assert len(runs) == 1 and "--pnpm-workspaces" in runs[0]
+    assert (tmp_path / "delta.json").is_file()
+    convert_args = _convert_args(log)
+    assert "--changed-files" not in convert_args
+    assert convert_args[convert_args.index("--base") + 1] == base
+
+
+@pytest.mark.parametrize("link", ["base", "x" * 300], ids=["loop", "name-too-long"])
+@pytest.mark.parametrize("layout", ["umbrella", "root"])
+def test_a_change_to_the_config_read_past_a_link_it_cannot_stat_converts_the_index(
+    tmp_path: Path, layout: str, link: str
+) -> None:
+    """A tsconfig extends `config/base`, a link to itself or to a name too long for the
+    filesystem, which TypeScript passes over to read `config/base.json`. A window that
+    edits only that file converts every member, or the root project's whole index. The
+    root's named package.json lists it as a workspace package, so the paths step reads
+    the chain too."""
+    repo = _repo(tmp_path) if layout == "umbrella" else _root_repo(tmp_path)
+    tsconfig, spec = (
+        ("packages/app/tsconfig.json", "../../config/base")
+        if layout == "umbrella"
+        else ("tsconfig.json", "./config/base")
+    )
+    (repo / tsconfig).write_text(json.dumps({"extends": spec, "include": ["src"]}))
+    (repo / "package.json").write_text('{"name": "root", "private": true}\n')
+    (repo / "config").mkdir()
+    (repo / "config/base").symlink_to(link)
+    (repo / "config/base.json").write_text('{"compilerOptions": {"moduleResolution": "node"}}')
+    base = _commit(repo, "base config")
+    (repo / "config/base.json").write_text('{"compilerOptions": {"moduleResolution": "bundler"}}')
+    head = _commit(repo, "resolve as a bundler")
+    log = _run(tmp_path, repo, base, head)
+    runs = _runs(log)
+    if layout == "umbrella":
+        assert _targets(runs) == ["packages/app", "packages/lib"]
+    else:
+        assert len(runs) == 1 and _project_args(runs[0]) == []
+    assert (tmp_path / "delta.json").is_file()
+    assert "--changed-files" not in _convert_args(log)
+
+
+@pytest.mark.parametrize("layout", ["umbrella", "root", "named"])
+def test_a_change_to_a_config_a_project_named_by_another_file_extends_converts_the_index(
+    tmp_path: Path, layout: str
+) -> None:
+    """The indexer reads a project through `packages/app/project.json`: a reference of the
+    umbrella root or of the root project, or a project SCIP_TS_PROJECTS names. That file
+    extends `base.json`, and a window that moves only an alias there converts every
+    member, or the root project's whole index, instead of reporting no change."""
+    repo = _repo(tmp_path) if layout == "umbrella" else _root_repo(tmp_path)
+    alias = {"compilerOptions": {"baseUrl": "src", "paths": {"@x": ["one.ts"]}}}
+    if layout == "umbrella":
+        references = [{"path": "packages/app/project.json"}, {"path": "packages/lib"}]
+        (repo / "tsconfig.json").write_text(json.dumps({"files": [], "references": references}))
+    elif layout == "root":
+        root = {"include": ["src"], "references": [{"path": "./packages/app/project.json"}]}
+        (repo / "tsconfig.json").write_text(json.dumps(root))
+    for rel, text in {
+        "packages/app/project.json": json.dumps({"extends": "./base.json", "include": ["src"]}),
+        "packages/app/base.json": json.dumps(alias),
+        "packages/app/src/one.ts": "export function f() {}\n",
+        "packages/app/src/two.ts": "export function f() {}\n",
+        "packages/app/src/a.ts": 'import { f } from "@x";\nf();\n',
+    }.items():
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text(text)
+    base = _commit(repo, "alias to one")
+    alias["compilerOptions"]["paths"] = {"@x": ["two.ts"]}
+    (repo / "packages/app/base.json").write_text(json.dumps(alias))
+    head = _commit(repo, "alias to two")
+    env = {"SCIP_TS_PROJECTS": "packages/app/project.json"} if layout == "named" else None
+    log = _run(tmp_path, repo, base, head, env)
+    runs = _runs(log)
+    if layout == "umbrella":
+        assert _targets(runs) == ["packages/app/project.json", "packages/lib"]
+    elif layout == "named":
+        assert _targets(runs) == ["packages/app/project.json"]
+    else:
+        assert len(runs) == 1 and _project_args(runs[0]) == []
+    assert (tmp_path / "delta.json").is_file()
+    assert "--changed-files" not in _convert_args(log)
+
+
+def test_a_non_config_change_of_one_project_writes_no_delta(tmp_path: Path) -> None:
+    repo = _root_repo(tmp_path)
+    base = _git(repo, "rev-parse", "HEAD")
+    (repo / "README.md").write_text("hello\n")
+    log = _run(tmp_path, repo, base, _commit(repo, "readme"))
+    assert _runs(log) == []
+    assert not (tmp_path / "delta.json").exists()
 
 
 def test_delta_config_only_reindexes_every_member(tmp_path: Path) -> None:
@@ -1284,6 +1666,43 @@ def test_a_referenced_project_that_matches_no_file_does_not_fail_the_pass(
     assert _git(repo, "status", "--porcelain", "--ignored") == ""
 
 
+def test_an_alias_change_in_a_tsconfig_a_member_references_outside_it_converts_every_member(
+    tmp_path: Path,
+) -> None:
+    """`app` references `config`, whose tsconfig.json no member owns. Its project holds
+    `app`'s consumer.ts, which `app`'s own does not, and both targets of the alias that
+    file imports through, so the merge keeps its documents for `app`. A window that moves
+    only the alias runs that project and converts every member, instead of selecting
+    none."""
+    repo = _repo(tmp_path)
+    app = {"files": ["src/a.ts"], "references": [{"path": "../../config"}]}
+    aliases = {"compilerOptions": {"baseUrl": "../packages/app/src", "paths": {"@t": ["red.ts"]}}}
+    files = [f"../packages/app/src/{name}.ts" for name in ("consumer", "red", "blue")]
+    for rel, text in {
+        "packages/app/tsconfig.json": json.dumps(app),
+        "packages/app/src/consumer.ts": 'import { f } from "@t";\nf();\n',
+        "packages/app/src/red.ts": "export function f() {}\n",
+        "packages/app/src/blue.ts": "export function f() {}\n",
+        "config/tsconfig.json": json.dumps({**aliases, "files": files}),
+    }.items():
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text(text)
+    base = _commit(repo, "alias to red")
+    aliases["compilerOptions"]["paths"] = {"@t": ["blue.ts"]}
+    (repo / "config/tsconfig.json").write_text(json.dumps({**aliases, "files": files}))
+    head = _commit(repo, "alias to blue")
+    log = _run(tmp_path, repo, base, head)
+    runs = _runs(log)
+    targets = [re.sub(r"\.scip-norefs\.\w{8}\.", ".scip-norefs.*.", t) for t in _targets(runs)]
+    assert targets == [
+        str(repo / "config"),
+        "packages/app/.scip-norefs.*.tsconfig.json",
+        "packages/lib",
+    ]
+    assert (tmp_path / "delta.json").is_file()
+    assert "--changed-files" not in _convert_args(log)
+
+
 def test_a_referenced_indexer_killed_before_its_output_fails_the_pass(tmp_path: Path) -> None:
     """`tools` owns no member and is killed before it writes: the pass fails with
     the indexer's exit status instead of converting an index without `tools`."""
@@ -1438,6 +1857,1014 @@ def test_a_member_directory_holding_a_tab_is_indexed_whole(tmp_path: Path) -> No
     assert _plan_targets(log) == ["packages/app", member]
 
 
+# Indexes like scip-typescript 0.4.0 at the level of files: each target, after the
+# projects it references, writes one document for each of its project's root files, the
+# `files` list and each `include` directory's TypeScript files (the project's directory
+# when it names neither), as `indexSingleProject` indexes `config.fileNames` alone. A
+# config's `extends` is read beneath it, without its references. `--pnpm-workspaces`
+# targets each `packages/*` directory with a tsconfig.json. A config with the option
+# `strictt`, or one that extends a missing file, does not load: as `loadConfigFile` does,
+# its diagnostic goes to stdout and neither the project nor its references are indexed,
+# and the process still exits 0 once another project wrote a document. An `exclude`
+# entry drops the files under it, and `SCIP_OCCURRENCES` names a JSON file that maps a
+# document's path to the occurrences it holds (`range`, `symbol`, `roles`, `enclosing`).
+_FILES_WRITER = """
+import glob, json, os, sys
+sys.path.insert(0, os.environ["SCIP_VENDOR"])
+import scip_pb2
+
+SUFFIXES = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
+# a wildcard keeps one file of a name, the first of these, as tsc does, though a `.d.ts`
+# file takes no `.js` or `.jsx` one out
+FIRST = (".ts", ".tsx", ".d.ts", ".js", ".jsx")
+args = sys.argv[2:]
+out = args[args.index("--output") + 1]
+targets = [a for a in args[: args.index("--output")] if not a.startswith("-")] or ["."]
+if "--pnpm-workspaces" in args:
+    targets = sorted(os.path.dirname(c) for c in glob.glob("packages/*/tsconfig.json"))
+index = scip_pb2.Index()
+seen = set()
+
+class NotLoaded(Exception):
+    pass
+
+def load(config):
+    data = json.load(open(config))
+    if "strictt" in data.get("compilerOptions", {}):
+        raise NotLoaded("error TS5025: Unknown compiler option 'strictt'. Did you mean 'strict'?")
+    if "extends" in data:
+        extended = os.path.join(os.path.dirname(config), data["extends"].replace("\\\\", "/"))
+        if not os.path.isfile(extended):
+            raise NotLoaded(f"error TS5083: Cannot read file '{os.path.abspath(extended)}'.")
+        base = load(extended)
+        base.pop("references", None)
+        data = {**base, **{k: v for k, v in data.items() if k != "extends"}}
+    return data
+
+def entries(data, key, default=()):
+    # tsc reads a backslash in a path as a `/`
+    return [entry.replace("\\\\", "/") for entry in data.get(key, default)]
+
+def roots(config, data):
+    base = os.path.dirname(config)
+    for name in entries(data, "files"):
+        yield os.path.join(base, name)
+    excluded = [os.path.normpath(os.path.join(base, e)) for e in entries(data, "exclude")]
+    for entry in entries(data, "include", [] if "files" in data else ["."]):
+        for top, dirs, names in os.walk(os.path.join(base, entry)):
+            dirs[:] = sorted(d for d in dirs if d not in ("node_modules", ".git"))
+            dirs[:] = [d for d in dirs if os.path.normpath(os.path.join(top, d)) not in excluded]
+            yield from (os.path.join(top, n) for n in sorted(names) if kept(n, set(names)))
+
+def kept(name, names):
+    ext = ".d.ts" if name.endswith(".d.ts") else os.path.splitext(name)[1]
+    if ext not in FIRST:
+        return name.endswith(SUFFIXES)
+    higher = [e for e in FIRST[: FIRST.index(ext)] if e != ".d.ts"]
+    return not any(name[: -len(ext)] + e in names for e in higher)
+
+OCCURRENCES = json.load(open(os.environ["SCIP_OCCURRENCES"])) if os.environ.get("SCIP_OCCURRENCES") else {}
+
+def document(path):
+    doc = index.documents.add()
+    doc.relative_path = path
+    for occ in OCCURRENCES.get(path, []):
+        doc.occurrences.add(
+            range=occ["range"],
+            symbol=occ["symbol"],
+            symbol_roles=occ.get("roles", 0),
+            enclosing_range=occ.get("enclosing", []),
+        )
+        if occ.get("roles", 0) & 1:
+            doc.symbols.add(symbol=occ["symbol"])
+
+def walk(root):
+    path = os.path.abspath(root)
+    config = os.path.join(path, "tsconfig.json") if os.path.isdir(path) else path
+    if config in seen:
+        return
+    seen.add(config)
+    try:
+        data = load(config)
+    except NotLoaded as e:
+        print(e, end="\\n\\n")
+        return
+    for ref in data.get("references", []):
+        walk(os.path.join(os.path.dirname(config), ref["path"].replace("\\\\", "/")))
+    for file in roots(config, data):
+        document(os.path.relpath(file))
+
+for target in targets:
+    walk(target)
+if not index.documents:
+    print("error: no files got indexed.")
+    sys.exit(1)
+open(out, "wb").write(index.SerializeToString())
+print(f"done {out}")
+"""
+
+
+def _layout(tmp_path: Path, files: dict[str, str]) -> tuple[Path, str]:
+    """A repository holding `files`, and its first commit."""
+    repo = tmp_path / "repo"
+    for rel, text in files.items():
+        path = repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    _git(tmp_path, "init", "-q", str(repo))
+    return repo, _commit(repo, "init")
+
+
+def _compiled_status(
+    tmp_path: Path, repo: Path, base: str, head: str, extra_env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
+    """The pass over the window with the real converter and an index of each project's
+    root files (`_FILES_WRITER`)."""
+    writer = tmp_path / "files_writer.py"
+    writer.write_text(_FILES_WRITER)
+    env = {
+        "REAL_CONVERT": "1",
+        "SCIP_VENDOR": str(_SCRIPT.parent / "vendor"),
+        "SCIP_WRITER": str(writer),
+        **(extra_env or {}),
+    }
+    (tmp_path / "delta.json").unlink(missing_ok=True)
+    return _run_status(tmp_path, repo, base, head, env, scip=_FAKE_SCIP_INDEXING)[0]
+
+
+def _compiled_delta(
+    tmp_path: Path, repo: Path, base: str, head: str, extra_env: dict[str, str] | None = None
+) -> dict[str, Any]:
+    """The delta the real converter writes for the window (`_compiled_status`)."""
+    proc = _compiled_status(tmp_path, repo, base, head, extra_env)
+    assert proc.returncode == 0, proc.stderr
+    return json.loads((tmp_path / "delta.json").read_text())
+
+
+def test_a_config_rebuild_retires_a_file_its_project_no_longer_compiles(tmp_path: Path) -> None:
+    """The root project's `files` lists consumer.ts and keep.ts, and the window drops the
+    unimported consumer.ts from it, leaving the file tracked: tsc 5.9.3 `--showConfig`
+    then lists keep.ts alone. The window holds no deletion, and the pass rebuilt the
+    whole workspace, so the delta lists consumer.ts as deleted itself, its rows
+    describing a build that no longer compiles it, and is marked full, so the worker
+    retires any other document the index does not emit too."""
+    repo, base = _layout(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps({"files": ["consumer.ts", "keep.ts"]}),
+            "consumer.ts": 'import { k } from "./keep";\nexport function consume() { k(); }\n',
+            "keep.ts": "export function k() {}\n",
+        },
+    )
+    (repo / "tsconfig.json").write_text(json.dumps({"files": ["keep.ts"]}))
+    head = _commit(repo, "drop the consumer from the project")
+    delta = _compiled_delta(tmp_path, repo, base, head)
+    assert [f["path"] for f in delta["files"]] == ["keep.ts"]
+    assert delta["deleted_files"] == ["consumer.ts"]
+    assert delta["skipped_files"] == []
+    assert "--full" in _convert_args(_run(tmp_path, repo, base, head))
+
+
+@pytest.mark.parametrize("mode", ["worker", "upload"])
+@pytest.mark.parametrize("member", [False, True], ids=["root project", "member"])
+@pytest.mark.parametrize("edited", [True, False], ids=["view.tsx edited", "view.tsx unchanged"])
+def test_a_window_retires_a_changed_file_its_project_no_longer_compiles(
+    tmp_path: Path, member: bool, mode: str, edited: bool
+) -> None:
+    """The project's `include` reads `src`, which holds view.tsx and util.ts. The window
+    adds view.ts beside view.tsx, editing view.tsx or not, with no config changed: tsc
+    5.9.3 `--showConfig` then lists view.ts and util.ts, since a wildcard keeps one file of
+    a name, the first of its extension's group. The index holds no document for view.tsx,
+    and the delta lists it as deleted: its rows describe bytes no build compiles. An
+    added file's same-name siblings are in the window for that, as a deleted file's are.
+    tool.ts, outside the `include` and unchanged, is in no index either and keeps what it
+    holds: the window lists only its own files. The next window deletes view.ts alone,
+    and tsc lists view.tsx again: the delta holds its document beside the deletion, as a
+    full run does, in an upload as in the worker's delta."""
+    prefix = "packages/app/" if member else ""
+    files = {
+        f"{prefix}tsconfig.json": json.dumps({"include": ["src"]}),
+        f"{prefix}src/view.tsx": "export const v = 1;\n",
+        f"{prefix}src/util.ts": "export const u = 1;\n",
+        f"{prefix}scripts/tool.ts": "export const t = 1;\n",
+    }
+    if member:
+        files["tsconfig.json"] = json.dumps({"files": [], "references": [{"path": "packages/app"}]})
+    repo, base = _layout(tmp_path, files)
+
+    def window(base: str, head: str) -> dict[str, Any]:
+        if mode == "worker":
+            return _compiled_delta(tmp_path, repo, base, head)
+        proc = _uploaded_status(tmp_path, repo, base)
+        assert proc.returncode == 0, proc.stderr
+        return json.loads((tmp_path / "uploaded.json").read_text())
+
+    if edited:
+        (repo / f"{prefix}src/view.tsx").write_text("export const v = 2;\n")
+    (repo / f"{prefix}src/view.ts").write_text("export const v = 3;\n")
+    head = _commit(repo, "a view.ts beside view.tsx")
+    delta = window(base, head)
+    assert [f["path"] for f in delta["files"]] == [f"{prefix}src/view.ts"]
+    assert delta["deleted_files"] == [f"{prefix}src/view.tsx"]
+    assert delta["skipped_files"] == []
+    (repo / f"{prefix}src/view.ts").unlink()
+    after = _commit(repo, "view.tsx alone again")
+    delta = window(head, after)
+    assert [f["path"] for f in delta["files"]] == [f"{prefix}src/view.tsx"]
+    assert delta["deleted_files"] == [f"{prefix}src/view.ts"]
+    assert delta["skipped_files"] == []
+    full = _compiled_delta(tmp_path, repo, "--full", after)
+    assert f"{prefix}src/view.tsx" in [f["path"] for f in full["files"]]
+
+
+@pytest.mark.parametrize("mode", ["worker", "upload"])
+def test_a_tsx_file_named_like_a_declaration_shares_its_name_with_the_declaration(
+    tmp_path: Path, mode: str
+) -> None:
+    """`src` holds util.ts and view.d.d.ts, and the window adds view.d.tsx: both are named
+    `view.d`, and tsc 5.9.3 `--showConfig` then lists util.ts and view.d.tsx, so the delta
+    lists view.d.d.ts as deleted. The next window deletes view.d.tsx, tsc lists
+    view.d.d.ts again, and the delta holds its document, in an upload as in the worker's
+    delta."""
+    repo, base = _layout(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps({"include": ["src"]}),
+            "src/util.ts": "export const u = 1;\n",
+            "src/view.d.d.ts": "export declare const v: number;\n",
+        },
+    )
+
+    def window(base: str, head: str) -> dict[str, Any]:
+        if mode == "worker":
+            return _compiled_delta(tmp_path, repo, base, head)
+        proc = _uploaded_status(tmp_path, repo, base)
+        assert proc.returncode == 0, proc.stderr
+        return json.loads((tmp_path / "uploaded.json").read_text())
+
+    (repo / "src/view.d.tsx").write_text("export const v = 1;\n")
+    head = _commit(repo, "a view.d.tsx beside view.d.d.ts")
+    delta = window(base, head)
+    assert [f["path"] for f in delta["files"]] == ["src/view.d.tsx"]
+    assert delta["deleted_files"] == ["src/view.d.d.ts"]
+    (repo / "src/view.d.tsx").unlink()
+    after = _commit(repo, "view.d.d.ts alone again")
+    delta = window(head, after)
+    assert [f["path"] for f in delta["files"]] == ["src/view.d.d.ts"]
+    assert delta["deleted_files"] == ["src/view.d.tsx"]
+
+
+def _umbrella_with_a_nested_member(tmp_path: Path) -> tuple[Path, str]:
+    """`app` compiles `consumer.ts`, `keep.ts` and the nested member `worker`'s `w.ts`,
+    whose document the merge takes from `worker` alone; `lib` stands beside them."""
+    return _layout(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps(
+                {
+                    "files": [],
+                    "references": [
+                        {"path": "packages/app"},
+                        {"path": "packages/app/worker"},
+                        {"path": "packages/lib"},
+                    ],
+                }
+            ),
+            "packages/app/tsconfig.json": json.dumps(
+                {"files": ["src/consumer.ts", "src/keep.ts", "worker/w.ts"]}
+            ),
+            "packages/app/src/consumer.ts": "export function consume() {}\n",
+            "packages/app/src/keep.ts": "export function k() {}\n",
+            "packages/app/worker/tsconfig.json": json.dumps({"include": ["."]}),
+            "packages/app/worker/w.ts": "export function w() {}\n",
+            "packages/lib/tsconfig.json": json.dumps({"include": ["src"]}),
+            "packages/lib/src/b.ts": "export function b() {}\n",
+        },
+    )
+
+
+def test_a_member_rebuild_retires_only_the_files_no_member_left_out_compiles(
+    tmp_path: Path,
+) -> None:
+    """`app`'s tsconfig drops consumer.ts and the nested member's w.ts. The window
+    rebuilds `app` alone: consumer.ts, which only `app` can give the merge, is retired.
+    w.ts is `worker`'s, which did not run, and b.ts is `lib`'s: their rows stay."""
+    repo, base = _umbrella_with_a_nested_member(tmp_path)
+    (repo / "packages/app/tsconfig.json").write_text(json.dumps({"files": ["src/keep.ts"]}))
+    head = _commit(repo, "app drops two files")
+    delta = _compiled_delta(tmp_path, repo, base, head)
+    assert [f["path"] for f in delta["files"]] == ["packages/app/src/keep.ts"]
+    assert delta["deleted_files"] == ["packages/app/src/consumer.ts"]
+
+
+def test_a_rebuild_keeps_a_failed_members_files_and_retires_another_members(
+    tmp_path: Path,
+) -> None:
+    """A root manifest rebuilds every member, and `lib`'s indexer fails: its file is
+    skipped, so its rows stay, marked stale. `app` drops consumer.ts in the same window,
+    and consumer.ts is retired."""
+    repo, base = _umbrella_with_a_nested_member(tmp_path)
+    (repo / "package.json").write_text('{"name": "root"}\n')
+    (repo / "packages/app/tsconfig.json").write_text(
+        json.dumps({"files": ["src/keep.ts", "worker/w.ts"]})
+    )
+    head = _commit(repo, "a manifest, and app drops the consumer")
+    delta = _compiled_delta(tmp_path, repo, base, head, {"BROKEN_PROJECT": "packages/lib"})
+    assert [f["path"] for f in delta["files"]] == [
+        "packages/app/src/keep.ts",
+        "packages/app/worker/w.ts",
+    ]
+    assert delta["skipped_files"] == ["packages/lib/src/b.ts"]
+    assert delta["deleted_files"] == ["packages/app/src/consumer.ts"]
+
+
+def test_a_member_the_umbrella_drops_has_its_files_retired(tmp_path: Path) -> None:
+    """The root tsconfig stops naming `lib`, so the window rebuilds every member left. No
+    member owns b.ts now and no member's index can hold it: its rows describe a build the
+    umbrella no longer runs, and the delta retires them."""
+    repo, base = _umbrella_with_a_nested_member(tmp_path)
+    (repo / "tsconfig.json").write_text(
+        json.dumps(
+            {"files": [], "references": [{"path": "packages/app"}, {"path": "packages/app/worker"}]}
+        )
+    )
+    head = _commit(repo, "the umbrella drops lib")
+    delta = _compiled_delta(tmp_path, repo, base, head)
+    assert [f["path"] for f in delta["files"]] == [
+        "packages/app/src/consumer.ts",
+        "packages/app/src/keep.ts",
+        "packages/app/worker/w.ts",
+    ]
+    assert delta["deleted_files"] == ["packages/lib/src/b.ts"]
+
+
+@pytest.mark.parametrize("edited", ["app/tsconfig.json", "config/base.json"])
+def test_a_file_a_reference_names_with_backslashes_outside_it_keeps_its_document(
+    tmp_path: Path, edited: str
+) -> None:
+    """The root names `app` and `lib`. `app` lists main.ts and references `../config`,
+    which extends `./base.json`, whose `files` lists `../app/consumer.ts`, both written
+    with backslashes: tsc 5.9.3 `--showConfig` reads a backslash as a `/` and lists
+    consumer.ts under `config`. Its project runs for `app`, and a window that only turns
+    on `strict` in `app`'s config or in the base keeps consumer.ts in the merged index
+    and retires nothing."""
+    configs = {
+        "app/tsconfig.json": {"files": ["main.ts"], "references": [{"path": "../config"}]},
+        "config/base.json": {"files": ["..\\app\\consumer.ts"]},
+    }
+    repo, base = _layout(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps(
+                {"files": [], "references": [{"path": "app"}, {"path": "lib"}]}
+            ),
+            **{rel: json.dumps(config) for rel, config in configs.items()},
+            "config/tsconfig.json": json.dumps({"extends": ".\\base.json"}),
+            "app/main.ts": "export const m = 1;\n",
+            "app/consumer.ts": "export const c = 1;\n",
+            "lib/tsconfig.json": json.dumps({"include": ["src"]}),
+            "lib/src/b.ts": "export const b = 1;\n",
+        },
+    )
+    (repo / edited).write_text(json.dumps({"compilerOptions": {"strict": True}, **configs[edited]}))
+    head = _commit(repo, "strict")
+    delta = _compiled_delta(tmp_path, repo, base, head)
+    assert delta["deleted_files"] == []
+    assert "app/consumer.ts" in [f["path"] for f in delta["files"]]
+
+
+@pytest.mark.parametrize("mode", ["worker", "upload"])
+def test_a_reference_written_with_backslashes_keeps_the_documents_of_its_project(
+    tmp_path: Path, mode: str
+) -> None:
+    """The root names `app` and `lib`. `app` lists main.ts and references `../config`,
+    written with a backslash, whose project lists consumer.ts in `app`: tsc 5.9.3
+    `-b --dry --verbose` reads the backslash as a `/` and builds `config`. A window that
+    edits consumer.ts runs `config` for `app`, and the merged index keeps consumer.ts, in
+    an upload as in the worker's delta."""
+    app = {"files": ["main.ts"], "references": [{"path": "..\\config"}]}
+    repo, base = _layout(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps(
+                {"files": [], "references": [{"path": "app"}, {"path": "lib"}]}
+            ),
+            "app/tsconfig.json": json.dumps(app),
+            "app/main.ts": "export const m = 1;\n",
+            "app/consumer.ts": "export const c = 1;\n",
+            "config/tsconfig.json": json.dumps({"files": ["../app/consumer.ts"]}),
+            "lib/tsconfig.json": json.dumps({"include": ["src"]}),
+            "lib/src/b.ts": "export const b = 1;\n",
+        },
+    )
+    (repo / "app/consumer.ts").write_text("export const c = 2;\n")
+    head = _commit(repo, "edit consumer.ts")
+    if mode == "worker":
+        delta = _compiled_delta(tmp_path, repo, base, head)
+    else:
+        proc = _uploaded_status(tmp_path, repo, base)
+        assert proc.returncode == 0, proc.stderr
+        delta = json.loads((tmp_path / "uploaded.json").read_text())
+    assert delta["deleted_files"] == []
+    assert [f["path"] for f in delta["files"]] == ["app/consumer.ts"]
+
+
+# Upload mode's reads of the server, stubbed: the identity query answers `FAKE_IDENT`, and
+# the upload is the real converter's --dry-run into `UPLOADED`, the delta the server's
+# apply would read. Every other helper runs for real.
+_UPLOAD_PYTHON = """#!/usr/bin/env bash
+case "${1-}" in
+  -)
+    cat >/dev/null
+    echo "$FAKE_IDENT"
+    exit 0
+    ;;
+  *scip_to_delta.py)
+    args=()
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        --loom-url | --token | --org | --namespace) shift 2 ;;
+        *)
+          args+=("$1")
+          shift
+          ;;
+      esac
+    done
+    exec "$REAL_PYTHON" "${args[@]}" --dry-run "$UPLOADED"
+    ;;
+esac
+exec "$REAL_PYTHON" "$@"
+"""
+
+
+def _uploaded_status(
+    tmp_path: Path, repo: Path, watermark: str
+) -> subprocess.CompletedProcess[str]:
+    """An upload-mode pass over `repo`'s checked-out head, the tier's watermark at
+    `watermark`, with an index of each project's root files (`_FILES_WRITER`); the delta
+    it sends is written to `uploaded.json`."""
+    import shutil
+
+    bin_dir = tmp_path / "upload-bin"
+    bin_dir.mkdir(exist_ok=True)
+    for name, body in (("scip-typescript", _FAKE_SCIP_INDEXING), ("python", _UPLOAD_PYTHON)):
+        (bin_dir / name).write_text(body)
+        (bin_dir / name).chmod(0o755)
+    writer = tmp_path / "files_writer.py"
+    writer.write_text(_FILES_WRITER)
+    env = {
+        **os.environ,
+        "CALLS": str(tmp_path / "calls"),
+        "FAKE_IDENT": f"org ns {watermark}",
+        "LOOM_API_KEY": "k",
+        "PYTHON": str(bin_dir / "python"),
+        "REAL_PYTHON": shutil.which("python3") or "python3",
+        "SCIP_TYPESCRIPT": str(bin_dir / "scip-typescript"),
+        "SCIP_VENDOR": str(_SCRIPT.parent / "vendor"),
+        "SCIP_WRITER": str(writer),
+        "UPLOADED": str(tmp_path / "uploaded.json"),
+    }
+    for name in ("DELTA_OUT", "SCIP_TS_PROJECTS", "SCIP_STOP_ON_FAILED_DOCUMENT", "SCIP_TS_PATHS"):
+        env.pop(name, None)
+    return subprocess.run(
+        ["bash", str(_SCRIPT), str(repo), "http://loom", "org", "ns"],
+        env=env,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+
+@pytest.mark.parametrize(
+    ("beside", "base_edited"),
+    [(False, False), (True, True), (True, False)],
+    ids=["last member", "beside a member", "beside a member, base kept"],
+)
+@pytest.mark.parametrize("mode", ["worker", "upload"])
+def test_a_rebuild_that_skips_the_last_member_still_speaks_for_the_tier(
+    tmp_path: Path, mode: str, beside: bool, base_edited: bool
+) -> None:
+    """The root references `app/build.json`, and the window deletes that config and keeps
+    `app/src/a.ts`. The rebuild skips the member it finds missing, which compiles nothing:
+    its index holds no document of `app`. When `app` is the last member, or the window
+    also edits `tsconfig.base.json`, which it and `lib` extend, the rebuild takes every
+    member, `lib` runs beside it, and the delta is marked full. When the window leaves
+    that config as it is, the rebuild takes `app` alone and indexes nothing. Either way
+    the delta lists a.ts, which only `app` owns and no build at the head compiles, as
+    deleted, so an upload, whose apply reads no live paths, retires its rows as the
+    worker does."""
+    members = [{"path": "app/build.json"}, *([{"path": "lib"}] if beside else [])]
+    files = {
+        "tsconfig.json": json.dumps({"files": [], "references": members}),
+        "app/build.json": json.dumps({"include": ["src"]}),
+        "app/src/a.ts": "export const a = 1;\n",
+    }
+    if beside:
+        files |= {
+            "tsconfig.base.json": json.dumps({"compilerOptions": {"strict": True}}),
+            "app/build.json": json.dumps({"extends": "../tsconfig.base.json", "include": ["src"]}),
+            "lib/tsconfig.json": json.dumps(
+                {"extends": "../tsconfig.base.json", "include": ["src"]}
+            ),
+            "lib/src/b.ts": "export const b = 1;\n",
+        }
+    repo, base = _layout(tmp_path, files)
+    (repo / "app/build.json").unlink()
+    if base_edited:
+        (repo / "tsconfig.base.json").write_text(json.dumps({"compilerOptions": {}}))
+    head = _commit(repo, "delete a member's config")
+    if mode == "worker":
+        proc, out = _compiled_status(tmp_path, repo, base, head), tmp_path / "delta.json"
+    else:
+        proc, out = _uploaded_status(tmp_path, repo, base), tmp_path / "uploaded.json"
+    assert proc.returncode == 0, proc.stderr
+    assert "project app/build.json is not in the tree — skipped" in proc.stderr
+    delta = json.loads(out.read_text())
+    assert delta["commit"] == head and delta["base"] == base
+    every = base_edited or not beside
+    assert [f["path"] for f in delta["files"]] == (["lib/src/b.ts"] if base_edited else [])
+    assert delta["deleted_files"] == ["app/src/a.ts"]
+    assert delta["skipped_files"] == []
+    assert delta.get("features", []) == (["full"] if every else [])
+
+
+@pytest.mark.parametrize("mode", ["worker", "upload"])
+def test_a_window_that_selects_only_a_member_with_no_config_retires_its_changed_file(
+    tmp_path: Path, mode: str
+) -> None:
+    """The root references `app/build.json`, which neither the base nor the head holds,
+    and `lib`, and the window edits `app/src/a.ts` alone. The rebuild selects `app`, which
+    owns the file by its directory, skips it and indexes nothing: no build compiles a.ts,
+    and the delta lists it as deleted, of the window's files alone, while `lib`'s file,
+    which the window did not change, keeps its rows."""
+    files = {
+        "tsconfig.json": json.dumps(
+            {"files": [], "references": [{"path": "app/build.json"}, {"path": "lib"}]}
+        ),
+        "app/src/a.ts": "export const a = 1;\n",
+        "lib/tsconfig.json": json.dumps({"include": ["src"]}),
+        "lib/src/c.ts": "export const c = 1;\n",
+    }
+    repo, base = _layout(tmp_path, files)
+    (repo / "app/src/a.ts").write_text("export const a = 2;\n")
+    head = _commit(repo, "edit a file of a member with no config")
+    if mode == "worker":
+        proc, out = _compiled_status(tmp_path, repo, base, head), tmp_path / "delta.json"
+    else:
+        proc, out = _uploaded_status(tmp_path, repo, base), tmp_path / "uploaded.json"
+    assert proc.returncode == 0, proc.stderr
+    assert "project app/build.json is not in the tree — skipped" in proc.stderr
+    delta = json.loads(out.read_text())
+    assert delta["files"] == []
+    assert delta["deleted_files"] == ["app/src/a.ts"]
+    assert delta["skipped_files"] == []
+    assert "full" not in delta.get("features", [])
+
+
+@pytest.mark.parametrize("name", ["tsconfig.build.json", "build.json"])
+@pytest.mark.parametrize("mode", ["worker", "upload"])
+def test_a_file_a_deleted_nested_config_named_keeps_its_document_from_the_member_above(
+    tmp_path: Path, mode: str, name: str
+) -> None:
+    """The root references `app`, whose tsconfig lists keep.ts and worker/w.ts,
+    `app/worker/tsconfig.build.json`, which lists w.ts, and `lib`. The window deletes the
+    nested config alone: tsc 5.9.3 `--showConfig` still lists both files for `app`. The
+    rebuild takes `app` and skips the nested member, which is not in the tree and owns
+    nothing then, so the merge keeps w.ts's document from `app`, and the delta lists no
+    file as deleted, in an upload as in the worker's delta. A nested config named
+    `build.json`, no tsconfig's name, selects `app` the same way: its member is gone, and
+    `app`, whose directory holds it, owns w.ts then and rebuilds it."""
+    nested = f"app/worker/{name}"
+    files = {
+        "tsconfig.json": json.dumps(
+            {
+                "files": [],
+                "references": [{"path": "app"}, {"path": nested}, {"path": "lib"}],
+            }
+        ),
+        "app/tsconfig.json": json.dumps({"files": ["keep.ts", "worker/w.ts"]}),
+        "app/keep.ts": "export function k() {}\n",
+        nested: json.dumps({"files": ["w.ts"]}),
+        "app/worker/w.ts": "export function w() {}\n",
+        "lib/tsconfig.json": json.dumps({"include": ["src"]}),
+        "lib/src/b.ts": "export const b = 1;\n",
+    }
+    repo, base = _layout(tmp_path, files)
+    (repo / nested).unlink()
+    head = _commit(repo, "delete the nested config")
+    if mode == "worker":
+        proc, out = _compiled_status(tmp_path, repo, base, head), tmp_path / "delta.json"
+    else:
+        proc, out = _uploaded_status(tmp_path, repo, base), tmp_path / "uploaded.json"
+    assert proc.returncode == 0, proc.stderr
+    assert f"project {nested} is not in the tree — skipped" in proc.stderr
+    delta = json.loads(out.read_text())
+    assert [f["path"] for f in delta["files"]] == ["app/keep.ts", "app/worker/w.ts"]
+    assert delta["deleted_files"] == []
+    assert delta["skipped_files"] == []
+    assert "full" not in delta.get("features", [])
+
+
+@pytest.mark.parametrize("deleted", [False, True], ids=["edited", "deleted"])
+@pytest.mark.parametrize("mode", ["worker", "upload"])
+def test_a_member_config_change_rebuilds_the_configs_that_share_its_directory(
+    tmp_path: Path, mode: str, deleted: bool
+) -> None:
+    """The root references `app/build.json`, which lists consumer.ts and keep.ts,
+    `app/test.json`, which lists test.ts, and `lib`. The window drops consumer.ts from
+    `app/build.json` alone and keeps the file. Both configs of `app` own its files by
+    their directory, so the rebuild takes the sibling too, though its config did not
+    change, and `lib` stays out: the merged index holds no document of consumer.ts from
+    either, and the delta lists it as deleted, where a sibling that did not run would
+    have kept its rows as its own. When the window deletes `app/build.json` instead, the
+    rebuild counts it as a member that ran and compiled nothing, so keep.ts goes too."""
+    files = {
+        "tsconfig.json": json.dumps(
+            {
+                "files": [],
+                "references": [
+                    {"path": "app/build.json"},
+                    {"path": "app/test.json"},
+                    {"path": "lib"},
+                ],
+            }
+        ),
+        "app/build.json": json.dumps({"files": ["consumer.ts", "keep.ts"]}),
+        "app/test.json": json.dumps({"files": ["test.ts"]}),
+        "app/consumer.ts": 'import { k } from "./keep";\nexport function consume() { k(); }\n',
+        "app/keep.ts": "export function k() {}\n",
+        "app/test.ts": "export const t = 1;\n",
+        "lib/tsconfig.json": json.dumps({"include": ["src"]}),
+        "lib/src/b.ts": "export const b = 1;\n",
+    }
+    repo, base = _layout(tmp_path, files)
+    if deleted:
+        (repo / "app/build.json").unlink()
+    else:
+        (repo / "app/build.json").write_text(json.dumps({"files": ["keep.ts"]}))
+    head = _commit(repo, "drop the consumer from the build config")
+    if mode == "worker":
+        proc, out = _compiled_status(tmp_path, repo, base, head), tmp_path / "delta.json"
+    else:
+        proc, out = _uploaded_status(tmp_path, repo, base), tmp_path / "uploaded.json"
+    assert proc.returncode == 0, proc.stderr
+    delta = json.loads(out.read_text())
+    gone = ["app/consumer.ts", "app/keep.ts"] if deleted else ["app/consumer.ts"]
+    assert [f["path"] for f in delta["files"]] == sorted({"app/keep.ts", "app/test.ts"} - {*gone})
+    assert delta["deleted_files"] == gone
+    assert delta["skipped_files"] == []
+    assert "full" not in delta.get("features", [])
+
+
+@pytest.mark.parametrize("extends", [True, False], ids=["extended", "read-by-none"])
+def test_an_alias_moved_in_the_root_jsconfig_reindexes_the_members_that_read_it(
+    tmp_path: Path, extends: bool
+) -> None:
+    """The umbrella's root jsconfig.json moves its `paths` alias. When `app` extends it,
+    as tsc 5.9.3 `--showConfig` shows `app` reading the alias, every member is indexed
+    and converted whole, as for a shared root tsconfig. When no config reads it, tsc
+    shows no member holding the alias, and the window, with no TypeScript change, writes
+    no delta."""
+    repo = _repo(tmp_path)
+    alias = {"compilerOptions": {"baseUrl": ".", "paths": {"@x": ["shared/one.ts"]}}}
+    app = {"include": ["src"], **({"extends": "../../jsconfig.json"} if extends else {})}
+    for rel, text in {
+        "jsconfig.json": json.dumps(alias),
+        "shared/one.ts": "export function f() {}\n",
+        "shared/two.ts": "export function f() {}\n",
+        "packages/app/tsconfig.json": json.dumps(app),
+        "packages/app/src/a.ts": 'import { f } from "@x";\nf();\n',
+    }.items():
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text(text)
+    base = _commit(repo, "alias to one")
+    alias["compilerOptions"]["paths"] = {"@x": ["shared/two.ts"]}
+    (repo / "jsconfig.json").write_text(json.dumps(alias))
+    head = _commit(repo, "alias to two")
+    log = _run(tmp_path, repo, base, head)
+    if not extends:
+        assert _runs(log) == []
+        assert not (tmp_path / "delta.json").exists()
+        return
+    assert _targets(_runs(log)) == ["packages/app", "packages/lib"]
+    convert_args = _convert_args(log)
+    assert "--changed-files" not in convert_args
+    assert convert_args[convert_args.index("--base") + 1] == base
+
+
+def test_a_member_a_nested_hub_drops_has_its_files_retired(tmp_path: Path) -> None:
+    """The root names the hub `packages/group` (`files: []`), which names `a` and `b`, and
+    the window drops `b` from the hub alone: tsc 5.9.3 `-b --dry --verbose` then lists no
+    `b` in the build. No member owns the hub's tsconfig, so only reading a change to a
+    config the member list comes from as shared rebuilds the members, and the rebuild
+    retires b's file, which no member owns now."""
+    repo, base = _layout(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps(
+                {"files": [], "references": [{"path": "packages/group"}, {"path": "packages/lib"}]}
+            ),
+            "packages/group/tsconfig.json": json.dumps(
+                {"files": [], "references": [{"path": "a"}, {"path": "b"}]}
+            ),
+            "packages/group/a/tsconfig.json": json.dumps({"include": ["."]}),
+            "packages/group/a/a.ts": "export function a() {}\n",
+            "packages/group/b/tsconfig.json": json.dumps({"include": ["."]}),
+            "packages/group/b/x.ts": 'import { a } from "../a/a";\nexport function x() { a(); }\n',
+            "packages/lib/tsconfig.json": json.dumps({"include": ["src"]}),
+            "packages/lib/src/b.ts": "export function b() {}\n",
+        },
+    )
+    (repo / "packages/group/tsconfig.json").write_text(
+        json.dumps({"files": [], "references": [{"path": "a"}]})
+    )
+    head = _commit(repo, "the hub drops b")
+    delta = _compiled_delta(tmp_path, repo, base, head)
+    assert [f["path"] for f in delta["files"]] == [
+        "packages/group/a/a.ts",
+        "packages/lib/src/b.ts",
+    ]
+    assert delta["deleted_files"] == ["packages/group/b/x.ts"]
+
+
+def test_a_member_a_retargeted_hub_link_drops_has_its_files_retired(tmp_path: Path) -> None:
+    """The root names the hub `hubs`, whose tracked tsconfig.json is a link to `one.json`,
+    which names `../a`, and the window retargets the link to `two.json`, which names
+    `../b`: git reports a change of the link alone, and the members go from `a` to `b`.
+    The change rebuilds every member, and the rebuild retires a's file, which no member
+    owns now."""
+    repo, _ = _layout(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps(
+                {"files": [], "references": [{"path": "hubs"}, {"path": "lib"}]}
+            ),
+            "hubs/one.json": json.dumps({"files": [], "references": [{"path": "../a"}]}),
+            "hubs/two.json": json.dumps({"files": [], "references": [{"path": "../b"}]}),
+            "a/tsconfig.json": json.dumps({"include": ["."]}),
+            "a/a.ts": "export function a() {}\n",
+            "b/tsconfig.json": json.dumps({"include": ["."]}),
+            "b/x.ts": "export function x() {}\n",
+            "lib/tsconfig.json": json.dumps({"include": ["src"]}),
+            "lib/src/l.ts": "export function l() {}\n",
+        },
+    )
+    link = repo / "hubs/tsconfig.json"
+    link.symlink_to("one.json")
+    base = _commit(repo, "the hub names a")
+    link.unlink()
+    link.symlink_to("two.json")
+    head = _commit(repo, "the hub link names b")
+    assert _git(repo, "diff", "--name-only", base, head) == "hubs/tsconfig.json"
+    delta = _compiled_delta(tmp_path, repo, base, head)
+    assert [f["path"] for f in delta["files"]] == ["b/x.ts", "lib/src/l.ts"]
+    assert delta["deleted_files"] == ["a/a.ts"]
+
+
+def test_a_discovery_that_fails_fails_the_pass(tmp_path: Path) -> None:
+    """Two links back to the hub's own directory make discovery fail past its bound on
+    hub readings (`MAX_HUB_READINGS`): the pass fails before any indexer runs, where a
+    discovery that printed nothing would index the umbrella root as one workspace."""
+    repo, base = _layout(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps({"files": [], "references": [{"path": "hubs"}]}),
+            "hubs/tsconfig.json": json.dumps(
+                {"files": [], "references": [{"path": "s1"}, {"path": "s2"}, {"path": "../a"}]}
+            ),
+            "a/tsconfig.json": json.dumps({"include": ["."]}),
+            "a/a.ts": "export function a() {}\n",
+        },
+    )
+    for link in ("s1", "s2"):
+        (repo / "hubs" / link).symlink_to(".")
+    head = _commit(repo, "two links back to the hub")
+    proc, log = _run_status(tmp_path, repo, "--full", head)
+    assert proc.returncode == 2, proc.stderr
+    assert "discover: an umbrella config read from more than" in proc.stderr
+    assert _runs(log) == []
+    assert not (tmp_path / "delta.json").exists()
+
+
+@pytest.mark.parametrize("shape", ["file", "link", "large"])
+def test_a_hub_that_turns_into_a_member_rebuilds_the_member_that_owns_its_members_files(
+    tmp_path: Path, shape: str
+) -> None:
+    """The root names `pkg`, which compiles root.ts, and the hub `hubs`, which names
+    `../pkg/a`, which compiles x.ts. The window turns hubs/tsconfig.json into a project
+    that compiles own.ts, by an edit or by retargeting it as a link: `pkg/a` is no member
+    then, and `pkg` owns x.ts but does not compile it. The config was a hub at the base,
+    or, with 24,000 `paths` entries, one too large for the base's configs to be read from
+    (`_BASE_CONFIG_LIMIT`), so the change rebuilds every member, and x.ts is retired."""
+    shaped: dict[str, Any] = {"files": [], "references": [{"path": "../pkg/a"}]}
+    if shape == "large":
+        paths = {f"@gen/package-{i:05d}/*": [f"../gen/package-{i:05d}/*"] for i in range(24_000)}
+        shaped["compilerOptions"] = {"paths": paths}
+    hub = json.dumps(shaped)
+    assert (len(hub) > 1 << 20) == (shape == "large")
+    project = json.dumps({"files": ["own.ts"]})
+    linked = shape == "link"
+    repo, base = _layout(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps(
+                {"files": [], "references": [{"path": "pkg"}, {"path": "hubs"}]}
+            ),
+            "pkg/tsconfig.json": json.dumps({"files": ["root.ts"]}),
+            "pkg/root.ts": "export function r() {}\n",
+            "pkg/a/tsconfig.json": json.dumps({"files": ["x.ts"]}),
+            "pkg/a/x.ts": "export function x() {}\n",
+            "hubs/own.ts": "export function o() {}\n",
+            **({"hubs/hub.json": hub, "hubs/project.json": project} if linked else {}),
+            **({} if linked else {"hubs/tsconfig.json": hub}),
+        },
+    )
+    config = repo / "hubs/tsconfig.json"
+    if linked:
+        config.symlink_to("hub.json")
+        base = _commit(repo, "the hub link names a hub")
+        config.unlink()
+        config.symlink_to("project.json")
+    else:
+        config.write_text(project)
+    head = _commit(repo, "the hub turns into a project")
+    assert _git(repo, "diff", "--name-only", base, head) == "hubs/tsconfig.json"
+    delta = _compiled_delta(tmp_path, repo, base, head)
+    assert [f["path"] for f in delta["files"]] == ["hubs/own.ts", "pkg/root.ts"]
+    assert delta["deleted_files"] == ["pkg/a/x.ts"]
+
+
+def test_a_member_that_turns_into_a_hub_has_its_own_files_retired(tmp_path: Path) -> None:
+    """`m`'s tsconfig becomes a hub that names `sub`: tsc 5.9.3 `--showConfig` lists no
+    file of `m` then, and `sub` takes `m`'s place among the members. The change rebuilds
+    every member, and m.ts, which no member owns now, is retired."""
+    repo, base = _layout(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps(
+                {"files": [], "references": [{"path": "packages/m"}, {"path": "packages/lib"}]}
+            ),
+            "packages/m/tsconfig.json": json.dumps({"include": ["src"]}),
+            "packages/m/src/m.ts": "export function m() {}\n",
+            "packages/m/sub/tsconfig.json": json.dumps({"include": ["."]}),
+            "packages/m/sub/s.ts": "export function s() {}\n",
+            "packages/lib/tsconfig.json": json.dumps({"include": ["src"]}),
+            "packages/lib/src/b.ts": "export function b() {}\n",
+        },
+    )
+    (repo / "packages/m/tsconfig.json").write_text(
+        json.dumps({"files": [], "references": [{"path": "sub"}]})
+    )
+    head = _commit(repo, "m turns into a hub")
+    delta = _compiled_delta(tmp_path, repo, base, head)
+    assert [f["path"] for f in delta["files"]] == ["packages/lib/src/b.ts", "packages/m/sub/s.ts"]
+    assert delta["deleted_files"] == ["packages/m/src/m.ts"]
+
+
+_ONE_PROCESS_LAYOUTS = {
+    # no root tsconfig: scip-typescript indexes each package, a's then b's
+    "workspace": {
+        "pnpm-workspace.yaml": 'packages:\n  - "packages/*"\n',
+        "package.json": '{"name": "root", "private": true}\n',
+        "packages/a/package.json": '{"name": "a"}\n',
+        "packages/a/tsconfig.json": json.dumps({"include": ["."]}),
+        "packages/a/a.ts": "export function a() {}\n",
+    },
+    # a root project that is no umbrella: its process indexes b, then the root's files
+    "references": {
+        "tsconfig.json": json.dumps({"include": ["src"], "references": [{"path": "packages/b"}]}),
+        "src/a.ts": "export function a() {}\n",
+    },
+}
+
+
+# b's tsconfig at the window's head, and the diagnostic scip-typescript prints for it: an
+# option tsc 5.9.3 rejects, an `extends` of a missing file, or a config that loads and
+# names none of b's files.
+_B_CONFIGS = {
+    "unknown-option": ({"compilerOptions": {"strictt": True}, "include": ["."]}, "TS5025"),
+    "missing-extends": ({"extends": "./missing.json", "include": ["."]}, "TS5083"),
+    "loads-without-b": ({"include": ["src"]}, ""),
+}
+
+
+@pytest.mark.parametrize("config", sorted(_B_CONFIGS))
+@pytest.mark.parametrize("window", ["config", "full"])
+@pytest.mark.parametrize("layout", sorted(_ONE_PROCESS_LAYOUTS))
+def test_a_root_pass_keeps_the_rows_of_a_project_whose_config_does_not_load(
+    tmp_path: Path, config: str, window: str, layout: str
+) -> None:
+    """With no member list one indexer process indexes every project. When b's tsconfig
+    gains an option tsc 5.9.3 rejects (TS5025) or an `extends` of a missing file (TS5083),
+    scip-typescript 0.4.0 prints the diagnostic on stdout, indexes nothing of b and exits 0
+    on the other project's documents. The pass succeeds and lists b.ts as failed, as a
+    failed member's file: skipped, its rows kept and marked stale, where a config window's
+    `--rebuilt-files` or a full pass's `gone_documents` would have retired them. When b's
+    config loads and names none of b's files, the pass retires b.ts as before."""
+    from server.code.app.index.compiler_tier import SKIPPED_WARNING, gone_documents
+    from server.code.app.index.delta_file import open_delta
+
+    repo, base = _layout(
+        tmp_path,
+        {
+            **_ONE_PROCESS_LAYOUTS[layout],
+            "packages/b/package.json": '{"name": "b"}\n',
+            "packages/b/tsconfig.json": json.dumps({"include": ["."]}),
+            "packages/b/b.ts": "export function b() {}\n",
+        },
+    )
+    other = "packages/a/a.ts" if layout == "workspace" else "src/a.ts"
+    delta = _compiled_delta(tmp_path, repo, "--full", base)
+    assert sorted(f["path"] for f in delta["files"]) == sorted([other, "packages/b/b.ts"])
+    tsconfig, diagnostic = _B_CONFIGS[config]
+    (repo / "packages/b/tsconfig.json").write_text(json.dumps(tsconfig))
+    head = _commit(repo, "b's config changes")
+    proc = _compiled_status(tmp_path, repo, base if window == "config" else "--full", head)
+    assert proc.returncode == 0, proc.stderr
+    delta = json.loads((tmp_path / "delta.json").read_text())
+    assert [f["path"] for f in delta["files"]] == [other]
+    # the worker's first run retires what the delta neither holds nor skips
+    gone = gone_documents(
+        {other, "packages/b/b.ts"}, open_delta(tmp_path / "delta.json"), "typescript"
+    )
+    if diagnostic:
+        assert f"error {diagnostic}: " in proc.stderr
+        assert "a project's config did not load" in proc.stderr
+        # the line the worker logs for each skipped document (`run_harness`)
+        assert f"{SKIPPED_WARNING} 'packages/b/b.ts'" in proc.stderr
+        assert delta["skipped_files"] == ["packages/b/b.ts"]
+        assert delta["deleted_files"] == []
+        assert gone == []
+    else:
+        assert "config did not load" not in proc.stderr
+        assert delta["skipped_files"] == []
+        assert delta["deleted_files"] == (["packages/b/b.ts"] if window == "config" else [])
+        assert gone == ["packages/b/b.ts"]
+
+
+def test_a_loaded_projects_call_into_a_file_it_excludes_converts_beside_an_unloadable_one(
+    tmp_path: Path,
+) -> None:
+    """packages/a excludes src/gen, and src/a.ts calls the arrow constant `client` that
+    src/gen/client.ts exports: no index holds client.ts, and a clean pass converts a.ts
+    with its call held on the store's kind of `client`. packages/b's config then stops
+    loading. client.ts and b.ts, which the index lacks, keep their rows, marked stale,
+    yet neither is read as a file whose definitions the index lost: a.ts converts as in
+    the clean pass instead of being skipped for as long as b's config does not load."""
+    run = "scip-typescript npm a 0.0.0 src/`a.ts`/run()."
+    client = "scip-typescript npm a 0.0.0 src/gen/`client.ts`/client."
+    occurrences = tmp_path / "occurrences.json"
+    occurrences.write_text(
+        json.dumps(
+            {
+                "packages/a/src/a.ts": [
+                    {"range": [1, 16, 19], "symbol": run, "roles": 1, "enclosing": [1, 0, 3, 1]},
+                    {"range": [2, 9, 15], "symbol": client},
+                ]
+            }
+        )
+    )
+    repo, base = _layout(
+        tmp_path,
+        {
+            "pnpm-workspace.yaml": 'packages:\n  - "packages/*"\n',
+            "package.json": '{"name": "root", "private": true}\n',
+            "packages/a/package.json": '{"name": "a", "version": "0.0.0"}\n',
+            "packages/a/tsconfig.json": json.dumps({"include": ["src"], "exclude": ["src/gen"]}),
+            "packages/a/src/a.ts": (
+                'import { client } from "./gen/client";\n'
+                "export function run() {\n  return client();\n}\n"
+            ),
+            "packages/a/src/gen/client.ts": "export const client = () => 1;\n",
+            "packages/b/package.json": '{"name": "b", "version": "0.0.0"}\n',
+            "packages/b/tsconfig.json": json.dumps({"include": ["."]}),
+            "packages/b/b.ts": "export function b() {}\n",
+        },
+    )
+    env = {"SCIP_OCCURRENCES": str(occurrences)}
+
+    def held(delta: dict[str, Any]) -> list[tuple[str, str, str]]:
+        return [
+            (f["path"], e["edge_kind"], e["to_qualified_name"])
+            for f in delta["files"]
+            for e in f.get("held_edges", [])
+        ]
+
+    clean = _compiled_delta(tmp_path, repo, "--full", base, env)
+    assert held(clean) == [("packages/a/src/a.ts", "calls", "packages.a.src.gen.client::client")]
+    assert clean["skipped_files"] == []
+    (repo / "packages/b/tsconfig.json").write_text(
+        json.dumps({"compilerOptions": {"strictt": True}, "include": ["."]})
+    )
+    head = _commit(repo, "b's config does not load")
+    for window in (base, "--full"):
+        delta = _compiled_delta(tmp_path, repo, window, head, env)
+        assert [f["path"] for f in delta["files"]] == ["packages/a/src/a.ts"]
+        assert held(delta) == held(clean)
+        assert delta["skipped_files"] == ["packages/a/src/gen/client.ts", "packages/b/b.ts"]
+        assert delta["deleted_files"] == []
+
+
 def _nested_repo(tmp_path: Path) -> Path:
     """An umbrella over an umbrella: the root references `packages`, whose own
     tsconfig is a second umbrella over `app` and `lib`."""
@@ -1526,17 +2953,19 @@ def test_delta_member_config_rebuild_is_not_a_full_pass(tmp_path: Path) -> None:
 def test_delta_json_fixture_change_does_not_break_the_filter(tmp_path: Path) -> None:
     """A window touching a JSON array fixture (`[1, 2]` at BASE) and a
     member's TypeScript must select that member and convert: the filter
-    reads every changed `.json` at BASE, and a fixture is not a config —
-    it must be skipped, not raised on, or the pass dies before selecting
-    anyone and the watermark never advances."""
+    reads a changed config at BASE, and a JSON array is no config, even
+    under a tsconfig's name, so it must be skipped, not raised on, or the
+    pass dies before selecting anyone and the watermark never advances."""
     repo = _repo(tmp_path)
     fixture = repo / "fixtures"
     fixture.mkdir()
     (fixture / "rows.json").write_text("[1, 2]\n")
+    (fixture / "tsconfig.json").write_text("[1, 2]\n")
     _git(repo, "add", "-A")
     _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "fixture")
     base = _git(repo, "rev-parse", "HEAD")
     (fixture / "rows.json").write_text("[1, 2, 3]\n")
+    (fixture / "tsconfig.json").write_text("[1, 2, 3]\n")
     (repo / "packages/app/src/a.ts").write_text("export const a = 2;\n")
     _git(repo, "add", "-A")
     _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "fixture + ts")
@@ -1547,11 +2976,12 @@ def test_delta_json_fixture_change_does_not_break_the_filter(tmp_path: Path) -> 
 
 
 def test_delta_expanded_hub_config_only_rebuilds_every_member(tmp_path: Path) -> None:
-    """The reviewer's layout end to end: the root references `app`,
-    `app/hub/build.json` and `other`; the window changes only the hub's
-    reference (`../../a` to `../../b`), swapping a member. The hub is no
-    member and no tsconfig, so only the expanded-config set makes the
-    window a config-only rebuild of the full set: `b` runs, `a`'s rows
+    """End to end: the root references `app`, `app/hub/build.json` and
+    `other`; the window changes only the hub's reference (`../../a` to
+    `../../b`), swapping a member. The hub is no member and no tsconfig: as
+    an umbrella config the member list is read from it keeps the full set,
+    and as a config the root references `has-config` counts it, so the
+    window is a config-only rebuild of the full set: `b` runs, `a`'s rows
     retire on the full pass."""
     repo = tmp_path / "repo"
     files = {
@@ -1681,9 +3111,9 @@ def test_delta_hub_inside_a_member_reindexes_every_member(tmp_path: Path) -> Non
     then `[app, extra, other]`). The hub sits below the member `packages/app`,
     so a rule keyed on member scopes owns it for `app` alone and the window
     selects only `app`: `lib` stays live and `extra` is never indexed. The
-    selector keeps the full set for any config but a member's own stop config,
-    so every member `discover` still finds is reindexed as a full pass and the
-    worker retires the departing member's rows."""
+    hub is an umbrella config the member list is read from, so the selector
+    keeps the full set: every member `discover` still finds is reindexed as a
+    full pass and the worker retires the departing member's rows."""
     repo = _hub_repo(tmp_path)
     base = _git(repo, "rev-parse", "HEAD")
     (repo / "packages/app/hub/tsconfig.json").write_text(

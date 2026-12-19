@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -16,7 +17,6 @@ _SPEC = importlib.util.spec_from_file_location("scip_ts_projects", _SCRIPT)
 _MOD = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(_MOD)
 discover_umbrella_projects = _MOD.discover_umbrella_projects
-expanded_config_paths = _MOD.expanded_config_paths
 is_umbrella_tsconfig = _MOD.is_umbrella_tsconfig
 load_tsconfig = _MOD.load_tsconfig
 plan_project_runs = _MOD.plan_project_runs
@@ -28,6 +28,12 @@ def _write(root: Path, rel: str, text: str) -> None:
     path = root / rel
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text)
+
+
+def _extended_config(config: Path, spec: str) -> Path | None:
+    """The file `_extended_place` finds for an `extends` entry, None when it finds none."""
+    found = _MOD._extended_place(config, spec)
+    return None if found is None else found[0]
 
 
 def test_solution_style_root_is_an_umbrella() -> None:
@@ -76,6 +82,372 @@ def test_discover_expands_umbrella_and_nested_umbrellas(tmp_path: Path) -> None:
         "libs/core",
         "libs/util",
     ]
+
+
+def _hub_layout(root: Path) -> list[str]:
+    """The root names the hub `libs` (`files: []`), which names `core` and `util`."""
+    _write(
+        root,
+        "tsconfig.json",
+        json.dumps({"files": [], "references": [{"path": "packages/app"}, {"path": "libs"}]}),
+    )
+    _write(root, "packages/app/tsconfig.json", json.dumps({"include": ["src"]}))
+    _write(
+        root,
+        "libs/tsconfig.json",
+        json.dumps({"files": [], "references": [{"path": "core"}, {"path": "util"}]}),
+    )
+    _write(root, "libs/core/tsconfig.json", json.dumps({"include": ["src"]}))
+    _write(root, "libs/util/tsconfig.json", json.dumps({"include": ["src"]}))
+    return discover_umbrella_projects(root)
+
+
+def test_the_umbrella_configs_are_the_root_and_each_nested_hub(tmp_path: Path) -> None:
+    _hub_layout(tmp_path)
+    assert _MOD.umbrella_configs(tmp_path) == {"tsconfig.json", "libs/tsconfig.json"}
+    _write(tmp_path, "tsconfig.json", json.dumps({"include": ["src"]}))
+    assert _MOD.umbrella_configs(tmp_path) == frozenset()
+
+
+def test_the_hubs_at_a_base_are_its_umbrella_configs_and_the_links_a_hub_can_pass(
+    tmp_path: Path,
+) -> None:
+    """Of the window's paths, those that held an umbrella config at the base, with
+    comments, under a tsconfig name, a member's own config's or one a `.json` link leads
+    to, a tsconfig blob past the read limit, which is not read (a regular config's here),
+    or a link named as a config or one that does not lead to a regular file there: to a
+    directory, a missing path or outside the tree. A regular config, a tsconfig nested too
+    deep for the parser, a file that is no JSON object, a hub's shape under another name,
+    a `.json` of a hub's shape or past the limit that is no project's config, a manifest
+    past the limit, a link to a regular file (through another link too), a TypeScript
+    file and a path the base lacks are none."""
+    hub = '{"files": [], // a hub\n "references": [{"path": "../a"}]}'
+    _write(tmp_path, "hubs/tsconfig.json", hub)
+    _write(tmp_path, "hubs/one.json", hub)  # the own config of a member the pass names
+    _write(tmp_path, "fixtures/hub.json", hub)  # a hub's shape, no project's config
+    _write(tmp_path, "a/tsconfig.json", json.dumps({"include": ["."]}))
+    big = json.dumps({"include": ["."], "x": "y" * 2**20})
+    _write(tmp_path, "big/tsconfig.json", big)  # unread
+    _write(tmp_path, "fixtures/big.json", big)  # unread, no project's config
+    _write(tmp_path, "big/package.json", big)  # unread, a manifest is no hub
+    _write(tmp_path, "notes.txt", "[1, 2]")
+    _write(tmp_path, "hub.cfg", hub)  # a hub's shape, under a name tsc reads no config by
+    _write(tmp_path, "deep/one.cfg", hub)  # the same, read through `deep.json`
+    _write(tmp_path, "nested/tsconfig.json", "[" * 100_000 + "]" * 100_000)
+    _write(tmp_path, "LICENSE", "text\n")
+    _write(tmp_path, "a/x.ts", "export const x = 1;\n")
+    for link, target in (
+        ("linked", "hubs"),  # a directory
+        ("cfg.json", "a/tsconfig.json"),  # named as a config
+        ("gone", "missing"),
+        ("chained", "linked/one.json"),  # a regular file, through another link
+        ("deep.json", "deep/one.cfg"),  # named as a config
+        ("up", "../elsewhere"),
+        ("docs/LICENSE", "../LICENSE"),  # a regular file, by `..`
+        ("docs/hubs", "../linked/x/../.."),  # back out of a link: where the link leads
+        ("license-link", "LICENSE"),  # a regular file
+        ("a/y.ts", "x.ts"),
+    ):
+        (tmp_path / link).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / link).symlink_to(target)
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-qm", "base")
+    base = _git(tmp_path, "rev-parse", "HEAD").strip()
+    paths = ["hubs/tsconfig.json", "./hubs/one.json", "fixtures/hub.json", "a/tsconfig.json"]
+    paths += ["big/tsconfig.json", "fixtures/big.json", "big/package.json", "notes.txt"]
+    paths += ["hub.cfg", "deep/one.cfg"]
+    paths += ["nested/tsconfig.json", "a/x.ts", "linked", "cfg.json", "gone", "chained"]
+    paths += ["deep.json", "up", "docs/LICENSE", "docs/hubs", "license-link", "a/y.ts"]
+    paths += ["deleted/tsconfig.json"]
+    assert _MOD.hubs_at(tmp_path, base, paths, ["hubs/one.json", "a"]) == {
+        "hubs/tsconfig.json",
+        "hubs/one.json",
+        "big/tsconfig.json",
+        "linked",
+        "deep/one.cfg",
+        "cfg.json",
+        "gone",
+        "deep.json",
+        "up",
+        "docs/hubs",
+    }
+    # a member's own config of another name is read only as that member's
+    assert "hubs/one.json" not in _MOD.hubs_at(tmp_path, base, ["hubs/one.json"])
+
+
+def test_a_base_the_checkout_cannot_read_fails_the_filter(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`filter --umbrella --base` over a commit git cannot read exits 2 with git's own
+    error, where an empty selection would read as no member to index."""
+    members = _hub_layout(tmp_path)
+    _git(tmp_path, "init", "-q")
+    listed = tmp_path / "changed.txt"
+    listed.write_bytes(b"libs/tsconfig.json\0")
+    argv = ["filter", "--checkout", str(tmp_path), "--umbrella", "--base", "0" * 40]
+    assert _MOD.main([*argv, "--changed-file-list", str(listed), "--", *members]) == 2
+    assert "fatal:" in capsys.readouterr().err
+
+
+def test_a_change_to_a_nested_hub_keeps_the_full_set(tmp_path: Path) -> None:
+    """No member owns `libs/tsconfig.json`, and dropping a reference from it drops a
+    member whose files no member owns then: the change keeps the full set, so every
+    member rebuilds. A member list SCIP_TS_PROJECTS names does not come from the hub, and
+    without `--umbrella` the change selects none."""
+    members = _hub_layout(tmp_path)
+    hubs = _MOD.umbrella_configs(tmp_path)
+    assert select_projects_for_delta(members, ["libs/tsconfig.json"], hubs=hubs) == members
+    assert select_projects_for_delta(members, ["libs/tsconfig.json"]) == []
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    for flags, selected in (("--umbrella",), members), ((), []):
+        out = _run("filter", tmp_path, "libs/tsconfig.json", *flags, "--", *members)
+        assert out.returncode == 0, out.stderr
+        assert [p for p in out.stdout.decode().split("\0") if p] == selected
+
+
+@pytest.mark.parametrize("linked", ["file", "directory"])
+def test_retargeting_a_link_to_a_nested_hub_keeps_the_full_set(tmp_path: Path, linked: str) -> None:
+    """The root names `c` and `hubs`, whose tsconfig.json is a tracked link to `one.json`
+    (`files: []`, `../a`), or whose directory is one to `one/`, and the window retargets
+    the link to `two.json` (`../b`) or `two/`: the members go from `a` to `b`, and git
+    reports a change of the link alone. The link is a name of the hub, and the change
+    keeps the full set, so `b` builds, `c` too
+    (`test_a_member_a_retargeted_hub_link_drops_has_its_files_retired` retires a's
+    files)."""
+    _write(
+        tmp_path,
+        "tsconfig.json",
+        json.dumps({"files": [], "references": [{"path": "c"}, {"path": "hubs"}]}),
+    )
+    _write(tmp_path, "c/tsconfig.json", json.dumps({"include": ["."]}))
+    for name, member in (("one", "a"), ("two", "b")):
+        hub = f"hubs/{name}.json" if linked == "file" else f"{name}/tsconfig.json"
+        _write(tmp_path, hub, json.dumps({"files": [], "references": [{"path": f"../{member}"}]}))
+        _write(tmp_path, f"{member}/tsconfig.json", json.dumps({"include": ["."]}))
+    link, before, after = (
+        ("hubs/tsconfig.json", "one.json", "two.json")
+        if linked == "file"
+        else ("hubs", "one", "two")
+    )
+    (tmp_path / link).symlink_to(before)
+    assert discover_umbrella_projects(tmp_path) == ["c", "a"]
+    (tmp_path / link).unlink()
+    (tmp_path / link).symlink_to(after)
+    members = discover_umbrella_projects(tmp_path)
+    assert members == ["c", "b"]
+    assert link in _MOD.umbrella_configs(tmp_path)
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    out = _run("filter", tmp_path, link, "--umbrella", "--", *members)
+    assert out.returncode == 0, out.stderr
+    assert [p for p in out.stdout.decode().split("\0") if p] == members
+
+
+def test_a_reference_collapses_dot_dot_before_a_link_resolves(tmp_path: Path) -> None:
+    """The root names `lnk/../x`, and `lnk` links to `deep/y`: tsc 5.9.3 `-b --verbose`
+    builds `x`, the path with `..` collapsed, not `deep/x`, where the link leads."""
+    _write(
+        tmp_path, "tsconfig.json", json.dumps({"files": [], "references": [{"path": "lnk/../x"}]})
+    )
+    for project in ("x", "deep/x"):
+        _write(tmp_path, f"{project}/tsconfig.json", json.dumps({"include": ["."]}))
+    (tmp_path / "deep/y").mkdir()
+    (tmp_path / "lnk").symlink_to("deep/y")
+    assert discover_umbrella_projects(tmp_path) == ["x"]
+
+
+@pytest.mark.parametrize("linked", ["file", "directory", "outside"])
+def test_a_hub_reached_by_a_link_reads_its_references_from_the_link(
+    tmp_path: Path, linked: str
+) -> None:
+    """The root names `hubs`, a link to a hub that names `../a` from another depth (a file
+    link to `../deep/x/one.json`, a directory link to `deep/one`), or from outside the
+    checkout: tsc 5.9.3 `-b --verbose` reads the hub's references from the link's
+    directory and builds `a`, not `deep/a` or nothing."""
+    root, outside = tmp_path / "repo", tmp_path / "elsewhere/hub"
+    _write(root, "tsconfig.json", json.dumps({"files": [], "references": [{"path": "hubs"}]}))
+    for project in ("a", "deep/a", "deep/x/a"):
+        _write(root, f"{project}/tsconfig.json", json.dumps({"include": ["."]}))
+    hub, link, target = {
+        "file": (root / "deep/x/one.json", root / "hubs/tsconfig.json", "../deep/x/one.json"),
+        "directory": (root / "deep/one/tsconfig.json", root / "hubs", "deep/one"),
+        "outside": (outside / "tsconfig.json", root / "hubs", str(outside)),
+    }[linked]
+    hub.parent.mkdir(parents=True, exist_ok=True)
+    hub.write_text(json.dumps({"files": [], "references": [{"path": "../a"}]}))
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(target)
+    assert discover_umbrella_projects(root) == ["a"]
+
+
+@pytest.mark.parametrize("first", ["hubs", "deep/x/one.json"])
+def test_a_hub_reached_by_two_paths_names_the_members_of_each(tmp_path: Path, first: str) -> None:
+    """The root names `hubs`, whose tsconfig.json links to `../deep/x/one.json`, and
+    `deep/x/one.json` itself; the hub names `../a`: tsc 5.9.3 `-b --verbose` builds `a`
+    and `deep/a`, reading the hub's references from each directory it reached it from."""
+    second = "deep/x/one.json" if first == "hubs" else "hubs"
+    _write(
+        tmp_path,
+        "tsconfig.json",
+        json.dumps({"files": [], "references": [{"path": first}, {"path": second}]}),
+    )
+    _write(tmp_path, "deep/x/one.json", json.dumps({"files": [], "references": [{"path": "../a"}]}))
+    for project in ("a", "deep/a"):
+        _write(tmp_path, f"{project}/tsconfig.json", json.dumps({"include": ["."]}))
+    (tmp_path / "hubs").mkdir()
+    (tmp_path / "hubs/tsconfig.json").symlink_to("../deep/x/one.json")
+    assert discover_umbrella_projects(tmp_path) == (
+        ["a", "deep/a"] if first == "hubs" else ["deep/a", "a"]
+    )
+
+
+@pytest.mark.parametrize("first", ["hubs", "deep/x"])
+def test_a_hub_reached_through_a_directory_link_and_by_its_own_path_names_both_members(
+    tmp_path: Path, first: str
+) -> None:
+    """`hubs` links to `deep/x`, the root names `hubs` and `deep/x`, and the hub names
+    `../a`: the two readings share the real config and the real directory, and tsc 5.9.3
+    `-b --dry --verbose` still builds `a` and `deep/a`, in either order of the
+    references, reading the hub's references from the path it reached the hub by."""
+    second = "deep/x" if first == "hubs" else "hubs"
+    _write(
+        tmp_path,
+        "tsconfig.json",
+        json.dumps({"files": [], "references": [{"path": first}, {"path": second}]}),
+    )
+    _write(
+        tmp_path,
+        "deep/x/tsconfig.json",
+        json.dumps({"files": [], "references": [{"path": "../a"}]}),
+    )
+    for project in ("a", "deep/a"):
+        _write(tmp_path, f"{project}/tsconfig.json", json.dumps({"include": ["."]}))
+    (tmp_path / "hubs").symlink_to("deep/x")
+    assert discover_umbrella_projects(tmp_path) == (
+        ["a", "deep/a"] if first == "hubs" else ["deep/a", "a"]
+    )
+
+
+def test_a_member_two_hubs_name_is_listed_once(tmp_path: Path) -> None:
+    """The root names the hubs `h1` and `h2`, and each names `../a` and its own member:
+    `a` is one member, listed where the first hub named it."""
+    _write(
+        tmp_path,
+        "tsconfig.json",
+        json.dumps({"files": [], "references": [{"path": "h1"}, {"path": "h2"}]}),
+    )
+    for hub, own in (("h1", "b"), ("h2", "c")):
+        references = [{"path": "../a"}, {"path": f"../{own}"}]
+        _write(
+            tmp_path, f"{hub}/tsconfig.json", json.dumps({"files": [], "references": references})
+        )
+    for project in ("a", "b", "c"):
+        _write(tmp_path, f"{project}/tsconfig.json", json.dumps({"include": ["."]}))
+    assert discover_umbrella_projects(tmp_path) == ["a", "b", "c"]
+
+
+def test_a_directory_link_loop_is_read_as_far_as_the_kernel_follows_it(tmp_path: Path) -> None:
+    """`hubs/sub` links to `.`, and the hub names `sub` and `../a`: tsc 5.9.3 reads the hub
+    at `hubs`, `hubs/sub`, `hubs/sub/sub` and on until the kernel's link limit refuses the
+    path (TS5083; 40 links on Linux, 32 on macOS), and builds `a` and `hubs/a`, the real
+    directory each deeper `../a` names. Discovery reads it as far, and names each member
+    once: the deepest config it read opens, and the one a link further does not."""
+    _write(tmp_path, "tsconfig.json", json.dumps({"files": [], "references": [{"path": "hubs"}]}))
+    _write(
+        tmp_path,
+        "hubs/tsconfig.json",
+        json.dumps({"files": [], "references": [{"path": "sub"}, {"path": "../a"}]}),
+    )
+    for project in ("a", "hubs/a"):
+        _write(tmp_path, f"{project}/tsconfig.json", json.dumps({"include": ["."]}))
+    (tmp_path / "hubs/sub").symlink_to(".")
+    hubs: set[Path] = set()
+    assert sorted(discover_umbrella_projects(tmp_path, hubs=hubs)) == ["a", "hubs/a"]
+    deepest = max(hubs, key=lambda hub: len(hub.parts))
+    assert deepest.parent.name == "sub" and os.path.isfile(deepest)
+    assert not os.path.isfile(deepest.parent / "sub" / deepest.name)
+    assert {"hubs/sub", "hubs/tsconfig.json"} <= _MOD.umbrella_configs(tmp_path)
+
+
+def test_the_bound_on_hub_readings_counts_the_paths_to_one_hub(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A solution layout with more hubs than the bound, and no link, reads each hub once:
+    discovery lists every member."""
+    monkeypatch.setattr(_MOD, "MAX_HUB_READINGS", 3)
+    projects = [f"p{i}" for i in range(5)]
+    references = [{"path": p} for p in projects]
+    _write(tmp_path, "tsconfig.json", json.dumps({"files": [], "references": references}))
+    for project in projects:
+        hub = {"files": [], "include": [], "references": [{"path": "./tsconfig.lib.json"}]}
+        _write(tmp_path, f"{project}/tsconfig.json", json.dumps(hub))
+        _write(tmp_path, f"{project}/tsconfig.lib.json", json.dumps({"include": ["src"]}))
+    assert discover_umbrella_projects(tmp_path) == [f"{p}/tsconfig.lib.json" for p in projects]
+
+
+def test_a_discovery_past_its_bound_on_hub_readings_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two links back to the hub's own directory give 2^40 paths to it within the kernel's
+    link limit, which tsc 5.9.3 does not finish walking: discovery fails past
+    `MAX_HUB_READINGS` readings, and `discover` and `filter --umbrella` exit 2, where an
+    empty list would read as no umbrella."""
+    _write(tmp_path, "tsconfig.json", json.dumps({"files": [], "references": [{"path": "hubs"}]}))
+    references = [{"path": "s1"}, {"path": "s2"}, {"path": "../a"}]
+    _write(tmp_path, "hubs/tsconfig.json", json.dumps({"files": [], "references": references}))
+    _write(tmp_path, "a/tsconfig.json", json.dumps({"include": ["."]}))
+    for link in ("s1", "s2"):
+        (tmp_path / "hubs" / link).symlink_to(".")
+    monkeypatch.setattr(_MOD, "MAX_HUB_READINGS", 64)
+    with pytest.raises(_MOD.DiscoveryUnbounded, match="more than 64 directory paths"):
+        discover_umbrella_projects(tmp_path)
+    assert _MOD.main(["discover", str(tmp_path)]) == 2
+    _git(tmp_path, "init", "-q")
+    assert _MOD.main(["filter", "--checkout", str(tmp_path), "--umbrella", "--", "a"]) == 2
+
+
+def test_a_member_config_that_is_a_link_is_the_member_by_its_own_name(tmp_path: Path) -> None:
+    """The root names `a/tsconfig.build.json`, a tracked link to `../shared/one.json`
+    (`include: ["."]`): tsc 5.9.3 builds `a/tsconfig.build.json` and compiles a's files,
+    not shared's. A retarget of the link changes its name alone, which the member owns."""
+    _write(
+        tmp_path,
+        "tsconfig.json",
+        json.dumps({"files": [], "references": [{"path": "a/tsconfig.build.json"}]}),
+    )
+    _write(tmp_path, "shared/one.json", json.dumps({"include": ["."]}))
+    _write(tmp_path, "a/a.ts", "export const a = 1;\n")
+    (tmp_path / "a/tsconfig.build.json").symlink_to("../shared/one.json")
+    members = discover_umbrella_projects(tmp_path)
+    assert members == ["a/tsconfig.build.json"]
+    assert select_projects_for_delta(members, ["a/tsconfig.build.json"]) == members
+
+
+def test_a_root_tsconfig_that_is_a_link_names_members_from_the_root(tmp_path: Path) -> None:
+    """tsconfig.json links to `configs/root.json`, which names `a`: tsc 5.9.3 reads the
+    references from the root, where it reached the config, and builds `a`."""
+    _write(tmp_path, "configs/root.json", json.dumps({"files": [], "references": [{"path": "a"}]}))
+    for project in ("a", "configs/a"):
+        _write(tmp_path, f"{project}/tsconfig.json", json.dumps({"include": ["."]}))
+    (tmp_path / "tsconfig.json").symlink_to("configs/root.json")
+    assert discover_umbrella_projects(tmp_path) == ["a"]
+    assert _MOD.umbrella_configs(tmp_path) == {"tsconfig.json", "configs/root.json"}
+
+
+def test_a_reference_that_is_a_link_loop_is_a_project_the_harness_skips(tmp_path: Path) -> None:
+    """The root names `loop`, a link to itself, and `a`: tsc 5.9.3 reports the loop and
+    builds `a`; discovery names both, as it names a missing directory, and does not
+    raise."""
+    _write(
+        tmp_path,
+        "tsconfig.json",
+        json.dumps({"files": [], "references": [{"path": "loop"}, {"path": "a"}]}),
+    )
+    _write(tmp_path, "a/tsconfig.json", json.dumps({"include": ["."]}))
+    (tmp_path / "loop").symlink_to("loop")
+    assert discover_umbrella_projects(tmp_path) == ["loop", "a"]
 
 
 def test_plain_root_tsconfig_is_not_expanded(tmp_path: Path) -> None:
@@ -205,6 +577,28 @@ def test_member_package_json_still_selects_its_project() -> None:
     assert select_projects_for_delta(projects, ["packages/app/tsconfig.json"]) == ["packages/app"]
 
 
+def test_a_package_json_above_a_member_selects_it_where_it_is_nearest_at_either_end() -> None:
+    """`org/package.json` is the nearest one to the members' directories unless the head
+    holds one nearer (`manifests`). One nearer that the window edits or adds selects the
+    member itself, and so does one it deletes, which was nearest at the base. A manifest
+    beside a member's directory, or one a member's own directory shadows, selects none."""
+    projects = ["org/pkg/app", "org/pkg/web/tsconfig.build.json", "lib"]
+    org = ["org/pkg/app", "org/pkg/web/tsconfig.build.json"]
+    for changed, manifests, selected in (
+        (["org/package.json"], set(), org),
+        (["org/package.json"], {"org/pkg/package.json"}, []),
+        (["org/package.json"], {"org/pkg/app/package.json"}, org[1:]),
+        (["org/pkg/package.json"], {"org/pkg/package.json"}, org),
+        (["org/pkg/package.json"], set(), org),  # deleted
+        (["org/package.json", "org/pkg/package.json"], {"org/pkg/package.json"}, org),
+        (["org/pk/package.json"], set(), []),
+        (["org/pkg/application/package.json"], set(), []),
+        (["lib/package.json"], set(), ["lib"]),
+    ):
+        found = select_projects_for_delta(projects, changed, manifests=frozenset(manifests))
+        assert found == selected, (changed, manifests)
+
+
 def test_root_level_tsconfig_owns_documents_at_the_checkout_root() -> None:
     """Vite/Angular roots use tsconfig.app.json at the checkout root."""
     assert _MOD.project_scope("tsconfig.app.json") == "."
@@ -226,6 +620,86 @@ def test_delta_selects_a_root_tsconfig_for_a_root_source_change() -> None:
         "tsconfig.app.json",
         "packages/lib",
     ]
+
+
+def test_a_window_that_removes_a_member_selects_the_members_its_files_fall_to() -> None:
+    """The window deletes `app/worker/build.json`, a member's own config, and the member is
+    not in the tree then: its files are those of the most specific members in the tree
+    whose directory holds `app/worker`, `app` and not the root-level `tsconfig.app.json`,
+    and those rebuild for it. A sibling config left in `app/worker` holds the files
+    itself, so `app` stays out; so it does when the member is still in the tree."""
+    projects = ["tsconfig.app.json", "app", "app/worker/build.json", "lib"]
+    deleted = ["app/worker/build.json"]
+    missing = frozenset({"app/worker/build.json"})
+    assert select_projects_for_delta(projects, deleted, missing=missing) == [
+        "app",
+        "app/worker/build.json",
+    ]
+    assert select_projects_for_delta(projects, deleted) == ["app/worker/build.json"]
+    beside = [*projects, "app/worker/test.json"]
+    assert select_projects_for_delta(beside, deleted, missing=missing) == [
+        "app/worker/build.json",
+        "app/worker/test.json",
+    ]
+
+
+def test_the_filter_reads_which_members_the_tree_holds(tmp_path: Path) -> None:
+    """`filter --checkout` reads a member the checkout does not hold as removed."""
+    _write(tmp_path, "app/tsconfig.json", json.dumps({"files": ["worker/w.ts"]}))
+    _write(tmp_path, "app/worker/w.ts", "export {}\n")
+    (tmp_path / "deleted").write_bytes(b"app/worker/build.json\0")
+    argv = [sys.executable, str(_SCRIPT), "filter", "--checkout", str(tmp_path)]
+    argv += ["--deleted-file-list", str(tmp_path / "deleted"), "--", "app", "app/worker/build.json"]
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    out = subprocess.run(argv, check=True, capture_output=True)
+    assert out.stdout == b"app\0app/worker/build.json\0"
+
+
+def test_a_deleted_or_added_file_names_the_files_of_its_name_beside_it(tmp_path: Path) -> None:
+    """tsc 5.9.3 `--showConfig` over `src` with `allowJs` leaves view.d.ts and view.js out
+    beside view.ts and lists them once view.ts is deleted, and adding `lib/view.ts` drops
+    `lib/view.tsx`. Every TypeScript file of the name in that directory is listed, of any
+    suffix, and none in another directory or of another name; `same-name` reads the added
+    and the deleted files and leaves out the ones the window changed."""
+    tracked = [
+        "src/view.tsx",
+        "src/view.d.ts",
+        "src/view.js",
+        "src/view.MTS",
+        "src/view.css",
+        "src/views.ts",
+        "src/view.test.ts",
+        "lib/view.tsx",
+        "view.tsx",
+    ]
+    assert _MOD.same_name_files(["src/view.ts", "src/view.css.map"], tracked) == [
+        "src/view.tsx",
+        "src/view.d.ts",
+        "src/view.js",
+        "src/view.MTS",
+    ]
+    assert _MOD.same_name_files(["src/view.d.ts"], ["src/view.ts"]) == ["src/view.ts"]
+    # `.d` belongs to a declaration's lower-case suffix alone: each pair is named `view.d`
+    # or `view.D`
+    assert _MOD.same_name_files(["src/view.d.tsx"], ["src/view.d.d.ts", "src/view.ts"]) == [
+        "src/view.d.d.ts"
+    ]
+    assert _MOD.same_name_files(["src/view.D.ts"], ["src/view.D.tsx", "src/view.tsx"]) == [
+        "src/view.D.tsx"
+    ]
+    lists = {
+        "changed": ["src/view.js", "lib/view.ts"],
+        "added": ["lib/view.ts"],
+        "deleted": ["src/view.ts"],
+        "tracked": tracked,
+    }
+    argv = [sys.executable, str(_SCRIPT), "same-name"]
+    for name, paths in lists.items():
+        (tmp_path / name).write_bytes(b"".join(p.encode() + b"\0" for p in paths))
+        argv += [f"--{name}-file-list", str(tmp_path / name)]
+    out = subprocess.run(argv, check=True, capture_output=True)
+    assert out.stdout == b"src/view.tsx\0src/view.d.ts\0src/view.MTS\0lib/view.tsx\0"
 
 
 def test_filter_drops_names_that_are_not_utf8_and_prints_members_verbatim(
@@ -358,6 +832,29 @@ def test_plan_keeps_a_reference_whose_files_may_leave_its_directory(tmp_path: Pa
         ("packages/app", True),
     ]
     assert merge == [(0, "packages/app"), (1, "packages/app"), (2, "packages/app")]
+
+
+def test_a_reference_written_with_backslashes_names_the_project_tsc_builds(
+    tmp_path: Path,
+) -> None:
+    """The root references `app` and `./lib`, and `app` references `../config`, whose
+    project holds `app/consumer.ts`, both references written with backslashes: tsc 5.9.3
+    `-b --dry --verbose` reads a backslash as a `/` and builds `config`, `app` and `lib`.
+    Discovery names `lib`, and the plan runs `config` for `app`."""
+    root = {"files": [], "references": [{"path": "app"}, {"path": ".\\lib"}]}
+    _write(tmp_path, "tsconfig.json", json.dumps(root))
+    app = {"files": ["main.ts"], "references": [{"path": "..\\config"}]}
+    _write(tmp_path, "app/tsconfig.json", json.dumps(app))
+    _write(tmp_path, "config/tsconfig.json", json.dumps({"files": ["../app/consumer.ts"]}))
+    _write(tmp_path, "lib/tsconfig.json", json.dumps({"include": ["src"]}))
+    members = discover_umbrella_projects(tmp_path)
+    assert members == ["app", "lib"]
+    runs, merge = plan_project_runs(tmp_path, ["app"], members)
+    assert [(run.target, run.drop_references) for run in runs] == [
+        (str(tmp_path / "config"), False),
+        ("app", True),
+    ]
+    assert merge == [(0, "app"), (1, "app")]
 
 
 def test_plan_keeps_a_members_run_alone_when_its_tsconfig_references_a_sibling(
@@ -527,24 +1024,1771 @@ def test_plan_runs_a_jsconfig_as_it_is(tmp_path: Path) -> None:
     ]
 
 
-def test_a_nested_umbrella_config_change_selects_every_member() -> None:
-    """A tsconfig in a member's ancestor directory — a nested umbrella
-    `discover` walked, which adds or removes members — counts as shared: it
-    selects them all. A member's own config still selects only that member."""
-    projects = ["packages/app", "libs/core", "libs/util"]
-    assert select_projects_for_delta(projects, ["libs/tsconfig.json"]) == projects
-    assert select_projects_for_delta(projects, ["libs/tsconfig.base.json"]) == projects
-    assert select_projects_for_delta(projects, ["libs/core/tsconfig.json"]) == ["libs/core"]
-    # a config outside every member's scope is one discovery may have walked:
-    # a referenced umbrella need not sit below the umbrella's own directory, so
-    # the selector cannot tell it from a nested umbrella and keeps the full set
-    assert select_projects_for_delta(projects, ["tools/tsconfig.json"]) == projects
-    # a config beside an explicit-file member is not that member's stop
-    # config: discovery may have reached it through another umbrella, so it
-    # keeps the full set
-    assert select_projects_for_delta(
-        ["packages/app/tsconfig.build.json", "libs/core"], ["packages/app/tsconfig.json"]
-    ) == ["packages/app/tsconfig.build.json", "libs/core"]
+def test_the_configs_a_tracked_tsconfig_extends_skip_one_whose_extends_is_no_name(
+    tmp_path: Path,
+) -> None:
+    """Every tracked tsconfig's chain counts, at any depth; an `extends` that is neither
+    a name nor a list of names, which TypeScript rejects, adds nothing and breaks none."""
+    _write(tmp_path, "tsconfig.json", json.dumps({"extends": "./config/a.json"}))
+    _write(tmp_path, "config/a.json", json.dumps({"extends": "./b.json"}))
+    _write(tmp_path, "config/b.json", "{}")
+    _write(tmp_path, "pkgs/x/tsconfig.build.json", json.dumps({"extends": ["../../c.json", 1]}))
+    _write(tmp_path, "c.json", "{}")
+    _write(tmp_path, "pkgs/y/tsconfig.json", json.dumps({"extends": True}))
+    subprocess.run(["git", "-C", str(tmp_path), "init", "-q"], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "add", "-A"], check=True)
+    assert _MOD.extended_configs(tmp_path).names == {"config/a.json", "config/b.json", "c.json"}
+
+
+def test_a_config_a_reference_or_a_project_names_counts_with_what_it_extends(
+    tmp_path: Path,
+) -> None:
+    """The root references `app/project.json`, which references `../lib` and extends
+    `./base.json`, and the pass also indexes `tools/proj.json`, which no tsconfig names:
+    each config the indexer reads a project through counts, as does each config it
+    extends, and so does a referenced config the checkout lacks. A referenced
+    `tsconfig.json`, and the config of a project the pass indexes, is a config change by
+    its name already, which selects its member alone, so it is not listed."""
+    _write(tmp_path, "tsconfig.json", json.dumps({"files": [], "references": ["app/project.json"]}))
+    app = {"extends": "./base.json", "references": [{"path": "../lib"}, {"path": "../gone.json"}]}
+    _write(tmp_path, "app/project.json", json.dumps(app))
+    _write(tmp_path, "app/base.json", "{}")
+    _write(tmp_path, "lib/tsconfig.json", json.dumps({"extends": "../lib.json"}))
+    _write(tmp_path, "lib.json", "{}")
+    _write(tmp_path, "tools/proj.json", json.dumps({"extends": "./tools-base.json"}))
+    _write(tmp_path, "tools/tools-base.json", "{}")
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    assert _MOD.extended_configs(tmp_path, ["tools/proj.json"]).names == {
+        "app/project.json",
+        "app/base.json",
+        "gone.json",
+        "lib.json",
+        "tools/tools-base.json",
+    }
+    assert "tools/proj.json" not in _MOD.extended_configs(tmp_path).names
+    listed = tmp_path / "changed.txt"
+    for changed in (b"tools/tools-base.json", b"tools/proj.json"):
+        listed.write_bytes(changed + b"\0")
+        out = subprocess.run(
+            [sys.executable, str(_SCRIPT), "has-config", "--checkout", str(tmp_path)]
+            + ["--changed-file-list", str(listed), "--", "tools/proj.json"],
+            capture_output=True,
+        )
+        assert out.returncode == 0, (changed, out.stderr)
+
+
+def test_a_tracked_config_that_is_a_link_counts_the_file_it_names(tmp_path: Path) -> None:
+    """tsconfig.json is a tracked link to `project.json`, which TypeScript 5.9.3 reads
+    through it (`tsc --showConfig`): a window that moves only an alias there names
+    `project.json` alone, and changes a config."""
+    aliases = {"compilerOptions": {"paths": {"@t": ["./red.ts"]}}, "files": ["consumer.ts"]}
+    _write(tmp_path, "project.json", json.dumps(aliases))
+    (tmp_path / "tsconfig.json").symlink_to("project.json")
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    assert _MOD.extended_configs(tmp_path).names == {"project.json"}
+    assert _run("has-config", tmp_path, "project.json").returncode == 0
+
+
+@pytest.mark.parametrize("sep", ["/", "\\"])
+def test_a_tsconfig_a_members_references_reach_outside_it_rebuilds_every_member(
+    tmp_path: Path, sep: str
+) -> None:
+    """The root references `app` and `lib`, and `app` references `../config` and `../lib`.
+    `config`'s project holds `app/consumer.ts` and both targets of its alias, whose import
+    TypeScript 5.9.3 resolves by that project's alias (`tsc --traceResolution`), and the
+    merge keeps its documents for `app`, which does not own `config`. A window that moves
+    only that alias rebuilds every member, and so does one that changes `lib`'s
+    tsconfig.json: the merge keeps `lib`'s documents for `app` while its files reach into
+    `app`, before the change or after it. One that changes `app`'s, which only the root
+    references, selects `app` alone. TypeScript reads a backslash in a reference as a
+    `/`."""
+    root = {"files": [], "references": [{"path": "app"}, {"path": "lib"}]}
+    _write(tmp_path, "tsconfig.json", json.dumps(root))
+    references = [{"path": f"..{sep}config"}, {"path": f"..{sep}lib"}]
+    app = {"files": ["main.ts"], "references": references}
+    _write(tmp_path, "app/tsconfig.json", json.dumps(app))
+    aliases = {"baseUrl": "../app", "paths": {"@t": ["./red.ts"]}}
+    files = ["../app/consumer.ts", "../app/red.ts", "../app/blue.ts"]
+    config = {"compilerOptions": aliases, "files": files}
+    _write(tmp_path, "config/tsconfig.json", json.dumps(config))
+    _write(tmp_path, "lib/tsconfig.json", json.dumps({"include": ["src"]}))
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    projects = ["app", "lib"]
+    for changed, selected in (
+        ("config/tsconfig.json", projects),
+        ("lib/tsconfig.json", projects),
+        ("app/tsconfig.json", ["app"]),
+    ):
+        out = _run("filter", tmp_path, changed, "--", *projects)
+        assert out.stdout == b"".join(os.fsencode(p) + b"\0" for p in selected), changed
+
+
+def test_the_config_walk_reads_each_config_once_however_many_members_reach_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """200 members in a chain, each referencing the next: the references of every member
+    reach each config after its own, and each tsconfig.json but the first counts, yet the
+    walk reads and names each config once."""
+    members = [f"m{i}" for i in range(200)]
+    root = {"files": [], "references": [{"path": member} for member in members]}
+    _write(tmp_path, "tsconfig.json", json.dumps(root))
+    for member, after in zip(members, [*members[1:], None], strict=True):
+        references = [{"path": f"../{after}"}] if after else []
+        _write(tmp_path, f"{member}/tsconfig.json", json.dumps({"references": references}))
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+
+    def recording(function: Any, paths: list[Path]) -> Any:
+        def call(path: Path, *args: Any) -> Any:
+            paths.append(path)
+            return function(path, *args)
+
+        return call
+
+    calls: dict[str, list[Path]] = {"load_tsconfig": [], "_reported_names": []}
+    for name, paths in calls.items():
+        monkeypatch.setattr(_MOD, name, recording(getattr(_MOD, name), paths))
+    extended = _MOD.extended_configs(tmp_path, members)
+    assert extended.names == {f"{member}/tsconfig.json" for member in members[1:]}
+    for name, paths in calls.items():
+        assert len(paths) == len(set(paths)) == len(members) + 1, name
+
+
+@pytest.mark.parametrize("path", ["packages/a/src/index.TS", "packages/a/src/x.Mjs"])
+def test_the_project_filter_reads_a_typescript_suffix_in_any_case(path: str) -> None:
+    assert _MOD.select_projects_for_delta(["packages/a", "packages/b"], [path]) == ["packages/a"]
+
+
+def test_a_jsconfig_and_the_configs_it_extends_count_as_configs(tmp_path: Path) -> None:
+    """scip-typescript reads a project named by its jsconfig.json, and TypeScript resolves
+    its imports through it as through a tsconfig."""
+    _write(tmp_path, "web/jsconfig.json", json.dumps({"extends": "../config/js.json"}))
+    _write(tmp_path, "config/js.json", "{}")
+    subprocess.run(["git", "-C", str(tmp_path), "init", "-q"], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "add", "-A"], check=True)
+    assert _MOD.is_project_config_change("web/jsconfig.json")
+    assert _MOD.is_project_config_change("web/jsconfig.app.json")
+    assert not _MOD.is_project_config_change("web/config.json")
+    assert _MOD.extended_configs(tmp_path).names == {"config/js.json"}
+
+
+@pytest.mark.parametrize("extends", [True, False], ids=["extended", "read-by-none"])
+def test_a_root_jsconfig_selects_every_member_whose_resolution_it_reaches(
+    tmp_path: Path, extends: bool
+) -> None:
+    """An umbrella's root jsconfig.json holds a `paths` alias. TypeScript reads a project
+    through its tsconfig.json alone (tsc 5.9.3 `-p` on a directory holding only a
+    jsconfig.json finds no project), so the root jsconfig.json reaches a member only
+    through an `extends` entry or a reference. When `app` extends it, tsc's `--showConfig`
+    for `app` holds the alias, and the walk lists it as a config `app` extends: a change
+    to it keeps the full set, as a shared root tsconfig does. When no config reads it, no
+    member's resolution holds the alias and the change selects none."""
+    projects = ["packages/app", "packages/lib"]
+    references = [{"path": project} for project in projects]
+    _write(tmp_path, "tsconfig.json", json.dumps({"files": [], "references": references}))
+    _write(
+        tmp_path,
+        "jsconfig.json",
+        json.dumps({"compilerOptions": {"baseUrl": ".", "paths": {"@x": ["shared/one.ts"]}}}),
+    )
+    app = {"include": ["src"], **({"extends": "../../jsconfig.json"} if extends else {})}
+    _write(tmp_path, "packages/app/tsconfig.json", json.dumps(app))
+    _write(tmp_path, "packages/lib/tsconfig.json", json.dumps({"include": ["src"]}))
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    extended = _MOD.extended_configs(tmp_path, projects)
+    assert ("jsconfig.json" in extended.names) is extends
+    selected = select_projects_for_delta(projects, ["jsconfig.json"], extended)
+    assert selected == (projects if extends else [])
+
+
+@pytest.mark.parametrize("spec", ["./config/base.json", "./config/base"])
+def test_a_config_a_tsconfig_still_extends_after_it_was_deleted_counts(
+    tmp_path: Path, spec: str
+) -> None:
+    """The window deletes the base config and leaves the extends entry that names it: the
+    paths the entry could name count, so the deletion changes a config."""
+    _write(tmp_path, "tsconfig.json", json.dumps({"extends": spec}))
+    subprocess.run(["git", "-C", str(tmp_path), "init", "-q"], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "add", "-A"], check=True)
+    assert "config/base.json" in _MOD.extended_configs(tmp_path).names
+    deleted = tmp_path / "deleted.txt"
+    deleted.write_bytes(b"config/base.json\0")
+    out = subprocess.run(
+        [sys.executable, str(_SCRIPT), "has-config", "--checkout", str(tmp_path)]
+        + ["--deleted-file-list", str(deleted)],
+        capture_output=True,
+    )
+    assert out.returncode == 0, out.stderr
+
+
+def _git(root: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+
+
+@pytest.mark.parametrize(
+    ("spec", "links", "retarget"),
+    [
+        # the extended config is a link; the commit points it at another file
+        (
+            "./config/aliases.json",
+            {"config/aliases.json": "real.json"},
+            ("config/aliases.json", "other.json"),
+        ),
+        # a link to a link; the commit retargets the second
+        (
+            "./config/aliases.json",
+            {"config/aliases.json": "hop.json", "config/hop.json": "real.json"},
+            ("config/hop.json", "other.json"),
+        ),
+        # a directory on the way is a link; the commit points it at another directory
+        ("./shared/real.json", {"shared": "config"}, ("shared", "config-b")),
+    ],
+)
+def test_a_commit_that_only_retargets_a_link_an_extends_passes_changes_a_config(
+    tmp_path: Path, spec: str, links: dict[str, str], retarget: tuple[str, str]
+) -> None:
+    """Git reports a retargeted link under the link's own name, not the file it resolves
+    to: each link the extends chain passes counts as a config, so the window that only
+    retargets one rebuilds every member, as a change to the config does."""
+    _write(tmp_path, "tsconfig.json", json.dumps({"extends": spec}))
+    for directory in ("config", "config-b"):
+        for name in ("real.json", "other.json"):
+            _write(tmp_path, f"{directory}/{name}", "{}")
+    for name, target in links.items():
+        (tmp_path / name).symlink_to(target)
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-qm", "base")
+    name, target = retarget
+    (tmp_path / name).unlink()
+    (tmp_path / name).symlink_to(target)
+    _git(tmp_path, "commit", "-qam", "retarget")
+    changed = [p for p in _git(tmp_path, "diff", "--name-only", "HEAD~1", "HEAD").split("\n") if p]
+    assert changed == [name]
+    extended = _MOD.extended_configs(tmp_path)
+    projects = ["packages/a", "packages/b"]
+    assert select_projects_for_delta(projects, changed, extended) == projects
+    assert select_projects_for_delta(projects, changed) == []
+
+
+@pytest.mark.parametrize("edit", ["aliases", "field"])
+def test_a_workspace_package_an_extends_names_counts_the_config_its_manifest_names(
+    tmp_path: Path, edit: str
+) -> None:
+    """A bare `extends` names a workspace package, linked under node_modules, whose
+    `package.json` names its config in its `tsconfig` field: TypeScript reads that file,
+    not the package's tsconfig.json. A window that edits only its path aliases, or points
+    the field at another file, rebuilds every member, as a change to the config does."""
+    _write(tmp_path, ".gitignore", "node_modules/\n")
+    _write(tmp_path, "apps/web/tsconfig.json", json.dumps({"extends": "@org/config"}))
+    manifest = {"name": "@org/config", "tsconfig": "settings.json"}
+    _write(tmp_path, "packages/config/package.json", json.dumps(manifest))
+    aliases = {"compilerOptions": {"paths": {"@app/*": ["src/*"]}}}
+    _write(tmp_path, "packages/config/settings.json", json.dumps(aliases))
+    _write(tmp_path, "packages/config/strict.json", "{}")
+    (tmp_path / "node_modules/@org").mkdir(parents=True)
+    (tmp_path / "node_modules/@org/config").symlink_to("../../packages/config")
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-qm", "base")
+    if edit == "aliases":
+        aliases["compilerOptions"]["paths"] = {"@app/*": ["lib/*"]}
+        _write(tmp_path, "packages/config/settings.json", json.dumps(aliases))
+    else:
+        manifest["tsconfig"] = "strict.json"
+        _write(tmp_path, "packages/config/package.json", json.dumps(manifest))
+    _git(tmp_path, "commit", "-qam", edit)
+    changed = [p for p in _git(tmp_path, "diff", "--name-only", "HEAD~1", "HEAD").split("\n") if p]
+    assert changed == [f"packages/config/{'settings' if edit == 'aliases' else 'package'}.json"]
+    extended = _MOD.extended_configs(tmp_path)
+    assert set(changed) <= extended.names
+    projects = ["apps/web", "apps/admin"]
+    assert select_projects_for_delta(projects, changed, extended) == projects
+
+
+@pytest.mark.parametrize(
+    ("spec", "exports", "config"),
+    [
+        ("@org/config/base", {"./base": "./tsconfig.base.json"}, "tsconfig.base.json"),
+        ("@org/config", {"types": "./index.d.ts", "default": "./settings.json"}, "settings.json"),
+        ("@org/config/strict", {"./*": "./configs/*.json"}, "configs/strict.json"),
+        (
+            "@org/config/tsconfig/base",
+            {"./*": "./dist/*", "./tsconfig/*": "./tsconfig/*.json"},
+            "tsconfig/base.json",
+        ),
+        # the star brings the subpath's ending, which says whether it names a config
+        ("@org/config/base.json", {"./*": "./*"}, "base.json"),
+        ("@org/config/base.js", {"./*": "./*"}, "base.json"),
+        # a folder key maps the rest of the subpath under its target
+        ("@org/config/base.json", {"./": "./"}, "base.json"),
+        ("@org/config/c/base.json", {"./c/": "./cfgs/", "./*": "./*"}, "cfgs/base.json"),
+    ],
+    ids=[
+        "subpath",
+        "conditions",
+        "pattern",
+        "longest-pattern",
+        "star-json",
+        "star-js",
+        "folder",
+        "longest-folder",
+    ],
+)
+def test_a_workspace_package_an_extends_names_resolves_through_its_exports(
+    tmp_path: Path, spec: str, exports: dict[str, str], config: str
+) -> None:
+    """TypeScript resolves a package `extends` through the package's `exports` when it has
+    one, under any condition, and reads no `tsconfig` field then: a window that edits only
+    the path aliases of the exported config rebuilds every member."""
+    _write(tmp_path, ".gitignore", "node_modules/\n")
+    _write(tmp_path, "apps/web/tsconfig.json", json.dumps({"extends": spec}))
+    manifest = {"name": "@org/config", "exports": exports, "tsconfig": "unread.json"}
+    _write(tmp_path, "packages/config/package.json", json.dumps(manifest))
+    _write(tmp_path, "packages/config/unread.json", "{}")
+    _write(tmp_path, "packages/config/index.d.ts", "export {};\n")  # not a config
+    _write(tmp_path, "packages/config/dist/tsconfig/base", "{}")  # what `./*` maps it to
+    aliases = {"compilerOptions": {"paths": {"@app/*": ["src/*"]}}}
+    _write(tmp_path, f"packages/config/{config}", json.dumps(aliases))
+    (tmp_path / "node_modules/@org").mkdir(parents=True)
+    (tmp_path / "node_modules/@org/config").symlink_to("../../packages/config")
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-qm", "base")
+    aliases["compilerOptions"]["paths"] = {"@app/*": ["lib/*"]}
+    _write(tmp_path, f"packages/config/{config}", json.dumps(aliases))
+    _git(tmp_path, "commit", "-qam", "aliases")
+    changed = [p for p in _git(tmp_path, "diff", "--name-only", "HEAD~1", "HEAD").split("\n") if p]
+    assert changed == [f"packages/config/{config}"]
+    extended = _MOD.extended_configs(tmp_path)
+    assert set(changed) | {"packages/config/package.json"} <= extended.names
+    assert "packages/config/unread.json" not in extended.names
+    projects = ["apps/web", "apps/admin"]
+    assert select_projects_for_delta(projects, changed, extended) == projects
+
+
+@pytest.mark.parametrize(
+    ("exports", "read", "unread"),
+    [
+        # under `require`, whichever condition comes first
+        ({"import": "./esm.json", "require": "./cjs.json"}, "cjs.json", "esm.json"),
+        # a condition whose config does not exist gives way to the next
+        (
+            {"import": "./esm.json", "require": "./gone.json", "default": "./d.json"},
+            "d.json",
+            "esm.json",
+        ),
+        # a JavaScript entry names the config beside it
+        ({"browser": "./browser.json", "default": "./index.js"}, "index.json", "browser.json"),
+        # the first that exists is read, and one after it never is
+        ({"require": "./cjs.json", "default": "./d.json"}, "cjs.json", "d.json"),
+    ],
+    ids=["require", "missing-target", "beside-a-js-target", "first-that-exists"],
+)
+def test_a_workspace_package_an_extends_names_counts_the_config_typescript_resolves(
+    tmp_path: Path, exports: dict[str, str], read: str, unread: str
+) -> None:
+    """TypeScript 5.9.3 (`tsc --showConfig`) resolves a package `extends` as a CommonJS
+    lookup with types, trying the conditions of `exports` in their order and moving to
+    the next when a target does not exist: a window that edits only the path aliases of
+    the config it reads rebuilds every member, and one that edits a config it never
+    reads, under `import` or `browser` or after the one it reads, rebuilds none."""
+    _write(tmp_path, ".gitignore", "node_modules/\n")
+    _write(tmp_path, "apps/web/tsconfig.json", json.dumps({"extends": "@org/config"}))
+    manifest = {"name": "@org/config", "exports": {".": exports}}
+    _write(tmp_path, "packages/config/package.json", json.dumps(manifest))
+    aliases = {"compilerOptions": {"paths": {"@app/*": ["src/*"]}}}
+    for name in (read, unread):
+        _write(tmp_path, f"packages/config/{name}", json.dumps(aliases))
+    (tmp_path / "node_modules/@org").mkdir(parents=True)
+    (tmp_path / "node_modules/@org/config").symlink_to("../../packages/config")
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-qm", "base")
+    extended = _MOD.extended_configs(tmp_path)
+    projects = ["apps/web", "apps/admin"]
+    for name, rebuilt in ((read, projects), (unread, [])):
+        changed = [f"packages/config/{name}"]
+        assert select_projects_for_delta(projects, changed, extended) == rebuilt, name
+
+
+@pytest.mark.parametrize(
+    ("conditions", "picked", "counted"),
+    [
+        ({"types@<4.0": "./old.json", "default": "./new.json"}, None, {"old.json", "new.json"}),
+        ({"default": "./new.json", "types@<4.0": "./old.json"}, "new.json", {"new.json"}),
+        (
+            {"types@>=6.0": "./new.json", "types@>=5.0": "./old.json", "default": "./new.json"},
+            None,
+            {"old.json", "new.json"},
+        ),
+    ],
+    ids=["ranged-first", "ranged-after", "ranged-reuses-the-fallback"],
+)
+def test_a_config_an_exports_key_for_a_typescript_range_names_counts_but_is_never_picked(
+    tmp_path: Path, conditions: dict[str, str], picked: str | None, counted: set[str]
+) -> None:
+    """TypeScript reads a `types@<range>` target only when its own version is in the
+    range, which the harness does not test: while such a target could come first, the
+    config a project extends is unknown and both count; after the one read, it does
+    not."""
+    _write(tmp_path, ".gitignore", "node_modules/\n")
+    _write(tmp_path, "apps/web/tsconfig.json", json.dumps({"extends": "@org/config"}))
+    manifest = {"name": "@org/config", "exports": {".": conditions}}
+    _write(tmp_path, "packages/config/package.json", json.dumps(manifest))
+    for name in ("old.json", "new.json"):
+        _write(tmp_path, f"packages/config/{name}", "{}")
+    (tmp_path / "node_modules/@org").mkdir(parents=True)
+    (tmp_path / "node_modules/@org/config").symlink_to("../../packages/config")
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    extended = _MOD.extended_configs(tmp_path)
+    names = {"old.json", "new.json"}
+    assert {name for name in names if f"packages/config/{name}" in extended.names} == counted
+    config = tmp_path / "apps/web/tsconfig.json"
+    got = _extended_config(config, "@org/config")
+    assert got == (None if picked is None else tmp_path / "node_modules/@org/config" / picked)
+
+
+def test_a_missing_target_of_a_range_between_two_of_the_fallback_counts(
+    tmp_path: Path,
+) -> None:
+    """`types@>=6.0` and `default` name `new.json`, and `types@>=5.0` between them names
+    `old.json`, which no commit holds yet: every TypeScript reads `new.json`, and a window
+    that adds `old.json` moves 5.x to it, so the name counts."""
+    _write(tmp_path, ".gitignore", "node_modules/\n")
+    _write(tmp_path, "apps/web/tsconfig.json", json.dumps({"extends": "@org/config"}))
+    conditions = {"types@>=6.0": "./new.json", "types@>=5.0": "./old.json", "default": "./new.json"}
+    manifest = {"name": "@org/config", "exports": {".": conditions}}
+    _write(tmp_path, "packages/config/package.json", json.dumps(manifest))
+    _write(tmp_path, "packages/config/new.json", "{}")
+    (tmp_path / "node_modules/@org").mkdir(parents=True)
+    (tmp_path / "node_modules/@org/config").symlink_to("../../packages/config")
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    config = tmp_path / "apps/web/tsconfig.json"
+    assert _extended_config(config, "@org/config") == (
+        tmp_path / "node_modules/@org/config/new.json"
+    )
+    projects = ["apps/web", "apps/admin"]
+    extended = _MOD.extended_configs(tmp_path)
+    assert select_projects_for_delta(projects, ["packages/config/old.json"], extended) == projects
+
+
+def test_a_checkout_reached_through_a_link_counts_the_extends_chain_of_a_linked_package(
+    tmp_path: Path,
+) -> None:
+    """The checkout's path passes a link (`link` to `real`), and a workspace package linked
+    under node_modules extends `./base.json`: TypeScript reads the package's config at its
+    real path, under the checkout's real path, and follows its `extends` from there. A
+    window that edits only `base.json` rebuilds every member."""
+    real = tmp_path / "real"
+    _write(real, ".gitignore", "node_modules/\n")
+    _write(real, "apps/web/tsconfig.json", json.dumps({"extends": "@org/config/strict.json"}))
+    _write(real, "packages/config/package.json", json.dumps({"name": "@org/config"}))
+    _write(real, "packages/config/strict.json", json.dumps({"extends": "./base.json"}))
+    _write(real, "packages/config/base.json", "{}")
+    (real / "node_modules/@org").mkdir(parents=True)
+    (real / "node_modules/@org/config").symlink_to("../../packages/config")
+    _git(real, "init", "-q")
+    _git(real, "add", "-A")
+    (tmp_path / "link").symlink_to("real")
+    extended = _MOD.extended_configs(tmp_path / "link")
+    assert "packages/config/base.json" in extended.names
+    projects = ["apps/web", "apps/admin"]
+    changed = ["packages/config/base.json"]
+    assert select_projects_for_delta(projects, changed, extended) == projects
+
+
+def test_a_link_whose_target_leaves_another_link_counts_that_link(tmp_path: Path) -> None:
+    """`aliases.json` links to `current/../aliases.json`, and `current` to `v1/config`:
+    the kernel follows `current` before the `..`, so TypeScript reads `v1/aliases.json`.
+    A commit that only points `current` at `v2/config` moves the config to
+    `v2/aliases.json`, and rebuilds every member."""
+    _write(tmp_path, "tsconfig.json", json.dumps({"extends": "./aliases.json"}))
+    for version in ("v1", "v2"):
+        _write(tmp_path, f"{version}/config/README.md", "")
+        _write(tmp_path, f"{version}/aliases.json", "{}")
+    (tmp_path / "current").symlink_to("v1/config")
+    (tmp_path / "aliases.json").symlink_to("current/../aliases.json")
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-qm", "base")
+    (tmp_path / "current").unlink()
+    (tmp_path / "current").symlink_to("v2/config")
+    _git(tmp_path, "commit", "-qam", "retarget")
+    changed = [p for p in _git(tmp_path, "diff", "--name-only", "HEAD~1", "HEAD").split("\n") if p]
+    assert changed == ["current"]
+    extended = _MOD.extended_configs(tmp_path)
+    assert {"aliases.json", "current", "v2/aliases.json"} <= extended.names
+    projects = ["packages/a", "packages/b"]
+    assert select_projects_for_delta(projects, changed, extended) == projects
+
+
+@pytest.mark.parametrize(
+    ("exports", "spec", "nearer", "read"),
+    [
+        # a key that names the subpath wins even when it maps it to null
+        (
+            {"./base": None, "./*": "./wild/*.json"},
+            "@org/config/base",
+            "wild/base.json",
+            "base.json",
+        ),
+        # targets TypeScript rejects
+        (
+            {"./base.json": "./x/../aliases.json"},
+            "@org/config/base.json",
+            "aliases.json",
+            "base.json",
+        ),
+        ({"./base.json": "././aliases.json"}, "@org/config/base.json", "aliases.json", "base.json"),
+        (
+            {"./base.json": "./node_modules/x/aliases.json"},
+            "@org/config/base.json",
+            "node_modules/x/aliases.json",
+            "base.json",
+        ),
+        ({"./*": "./*"}, "@org/config/x/../base.json", "base.json", "base.json"),
+        ({"./": "./"}, "@org/config/x/../base.json", "base.json", "base.json"),
+        ({"./c/": "./cfgs"}, "@org/config/c/base.json", "cfgsbase.json", "c/base.json"),
+    ],
+    ids=["exact-null", "dot-dot-target", "dot-target", "node-modules-target"]
+    + ["dot-dot-star", "dot-dot-folder", "folder-target-without-a-slash"],
+)
+def test_a_nearer_package_whose_exports_name_no_config_gives_way_to_an_ancestor_s(
+    tmp_path: Path, exports: dict[str, Any], spec: str, nearer: str, read: str
+) -> None:
+    """TypeScript 5.9.3 (`tsc --showConfig`) reads the same package in an ancestor
+    `node_modules` when the nearer one's `exports` maps the entry to nothing: by a key that
+    names the subpath with null, which leaves the patterns untried, or to a target it
+    rejects, with a `.`, `..` or `node_modules` segment after its `./` or in the part of
+    the subpath a star or folder key fills in, or a folder key's target that does not end
+    in `/`. A window that edits only the ancestor's config rebuilds every member, and one
+    that edits the nearer file the target would name rebuilds none."""
+    _write(tmp_path, ".gitignore", "node_modules/\n")
+    _write(tmp_path, "apps/web/tsconfig.json", json.dumps({"extends": spec}))
+    near = {"name": "@org/config", "exports": exports}
+    _write(tmp_path, "packages/near/package.json", json.dumps(near))
+    _write(tmp_path, f"packages/near/{nearer}", "{}")
+    _write(tmp_path, "packages/config/package.json", json.dumps({"name": "@org/config"}))
+    _write(tmp_path, f"packages/config/{read}", "{}")
+    (tmp_path / "apps/web/node_modules/@org").mkdir(parents=True)
+    (tmp_path / "apps/web/node_modules/@org/config").symlink_to("../../../../packages/near")
+    (tmp_path / "node_modules/@org").mkdir(parents=True)
+    (tmp_path / "node_modules/@org/config").symlink_to("../../packages/config")
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    got = _extended_config(tmp_path / "apps/web/tsconfig.json", spec)
+    assert got == tmp_path / "node_modules/@org/config" / read
+    extended = _MOD.extended_configs(tmp_path)
+    projects = ["apps/web", "apps/admin"]
+    for name, rebuilt in ((f"packages/config/{read}", projects), (f"packages/near/{nearer}", [])):
+        assert select_projects_for_delta(projects, [name], extended) == rebuilt, name
+
+
+@pytest.mark.parametrize(
+    ("exports", "spec", "beside"),
+    [
+        ({"./base": "./base"}, "@org/cfg/base", ["base.json", "base/tsconfig.json"]),
+        ({"./base": "./base"}, "@org/cfg/base", ["base"]),
+        ({"./*": "./*"}, "@org/cfg/base", ["base.json", "base/tsconfig.json"]),
+        ({"./cfg/": "./cfg/"}, "@org/cfg/cfg/base", ["cfg/base.json", "cfg/base/tsconfig.json"]),
+        ({"./base": "./base.cfg"}, "@org/cfg/base", ["base.cfg", "base.json", "base.cfg.json"]),
+        ({"./base": "./base.mjs"}, "@org/cfg/base", ["base.mjs", "base.json", "base.mjs.json"]),
+        ({"./base": "./base.tsx"}, "@org/cfg/base", ["base.tsx", "base.json", "base.tsx.json"]),
+        ({"./base": "./base.d.mts"}, "@org/cfg/base", ["base.d.mts", "base.json", "base.d.json"]),
+    ],
+    ids=["no-ending", "no-ending-file", "pattern-no-ending", "folder-no-ending"]
+    + ["unknown-ending", "mjs", "tsx", "d-mts"],
+)
+def test_an_exports_target_names_a_config_only_by_a_json_js_ts_or_d_ts_ending(
+    tmp_path: Path, exports: dict[str, str], spec: str, beside: list[str]
+) -> None:
+    """TypeScript 5.9.3 (`tsc --showConfig`) reads an `exports` target as a config only
+    when it ends in `.json`, or in `.js`, `.ts` or `.d.ts` with the `.json` file beside
+    it (`loadFileNameFromPackageJsonField` with JSON alone): it reads no target without
+    an ending, exact, pattern or folder, as it is, with `.json` added or as a directory,
+    and none that ends in `.cfg`, `.mjs`, `.tsx` or `.d.mts`. It reports the config as not
+    found, and a window that edits only a file beside such a target rebuilds no member."""
+    _write(tmp_path, ".gitignore", "node_modules/\n")
+    _write(tmp_path, "tsconfig.json", json.dumps({"extends": spec, "files": ["index.ts"]}))
+    manifest = {"name": "@org/cfg", "exports": exports}
+    _write(tmp_path, "node_modules/@org/cfg/package.json", json.dumps(manifest))
+    for name in beside:
+        _write(tmp_path, f"node_modules/@org/cfg/{name}", "{}")
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    assert _extended_config(tmp_path / "tsconfig.json", spec) is None
+    extended = _MOD.extended_configs(tmp_path)
+    projects = ["apps/web", "apps/admin"]
+    for name in beside:
+        changed = [f"node_modules/@org/cfg/{name}"]
+        assert select_projects_for_delta(projects, changed, extended) == [], name
+
+
+def _versioned_package(tmp_path: Path, spec: str, manifest: dict[str, Any]) -> None:
+    """A checkout whose `apps/web` extends `spec`, a workspace package linked under
+    node_modules with `manifest` as its `package.json`."""
+    _write(tmp_path, ".gitignore", "node_modules/\n")
+    _write(tmp_path, "apps/web/tsconfig.json", json.dumps({"extends": spec}))
+    _write(
+        tmp_path, "packages/config/package.json", json.dumps({"name": "@org/config", **manifest})
+    )
+    (tmp_path / "node_modules/@org").mkdir(parents=True)
+    (tmp_path / "node_modules/@org/config").symlink_to("../../packages/config")
+
+
+@pytest.mark.parametrize(
+    ("spec", "manifest", "read", "unread"),
+    [
+        (
+            "@org/config/base.json",
+            {"typesVersions": {"*": {"base.json": ["alt/aliases.json"]}}},
+            "alt/aliases.json",
+            "base.json",
+        ),
+        (
+            "@org/config/base.json",
+            {"typesVersions": {"*": {"*.json": ["a/*.json"], "b*": ["b/*"]}}},
+            "b/ase.json",
+            "a/base.json",
+        ),
+        ("@org/config/base.json", {"typesVersions": {"*": {"base.json": ["x"]}}}, "x.json", "x"),
+        (
+            "@org/config/base.json",
+            {"typesVersions": {"*": {"base.json": ["x.js"]}}},
+            "x.json",
+            "base.json",
+        ),
+        (
+            "@org/config/base.json",
+            {"typesVersions": {"*": {"other/*": ["dist/*"]}}},
+            "base.json",
+            "dist/base.json",
+        ),
+        (
+            "@org/config",
+            {"typesVersions": {"*": {"tsconfig": ["alt.json"]}}},
+            "alt.json",
+            "tsconfig.json",
+        ),
+        (
+            "@org/config",
+            {"tsconfig": "cfg/base.json", "typesVersions": {"*": {"cfg/base.json": ["alt.json"]}}},
+            "alt.json",
+            "cfg/base.json",
+        ),
+        (
+            "@org/config/configs",
+            {"typesVersions": {"*": {"tsconfig": ["x.json"]}}},
+            "configs/x.json",
+            "configs/tsconfig.json",
+        ),
+        (
+            "@org/config/node",
+            {"typesVersions": {"*": {"*": ["configs/*"]}}},
+            "configs/node/configs/tsconfig.json",
+            "configs/node/tsconfig.json",
+        ),
+        # the pattern, not the filled-in target, says whether the target is read as it is
+        (
+            "@org/config/base.js",
+            {"typesVersions": {"*": {"*": ["dist/*"]}}},
+            "dist/base.json",
+            "dist/base.js",
+        ),
+        # an `exports` of false resolves nothing, as a missing one
+        (
+            "@org/config/base.json",
+            {"exports": False, "typesVersions": {"*": {"base.json": ["alt.json"]}}},
+            "alt.json",
+            "base.json",
+        ),
+        # a star that stands for nothing stays in the target as written
+        (
+            "@org/config/base",
+            {"typesVersions": {"*": {"base*": ["alt/x*.json"]}}},
+            "alt/x*.json",
+            "alt/x.json",
+        ),
+        # a field naming the package's directory maps "", which no key names
+        (
+            "@org/config",
+            {"tsconfig": ".", "typesVersions": {"*": {".": ["dot.json"]}}},
+            "tsconfig.json",
+            "dot.json",
+        ),
+        (
+            "@org/config",
+            {"tsconfig": ".", "typesVersions": {"*": {"": ["empty.json"]}}},
+            "tsconfig.json",
+            "empty.json",
+        ),
+        # a target naming the package's directory reads the package's `tsconfig` field
+        (
+            "@org/config/sub",
+            {"tsconfig": "./own.json", "typesVersions": {"*": {"sub": ["."]}}},
+            "own.json",
+            "tsconfig.json",
+        ),
+        (
+            "@org/config/sub",
+            {
+                "tsconfig": "./own.json",
+                "typesVersions": {"*": {"sub": ["."], "own.json": ["a.json"]}},
+            },
+            "a.json",
+            "own.json",
+        ),
+        # one ending in `/` names a directory TypeScript does not take for the package's
+        (
+            "@org/config/sub",
+            {"tsconfig": "./own.json", "typesVersions": {"*": {"sub": ["./"]}}},
+            "tsconfig.json",
+            "own.json",
+        ),
+        ("@org/config/sub", {"typesVersions": {"*": {"sub": ["d/"]}}}, "d/.json", "d.json"),
+        ("@org/config/sub", {"typesVersions": {"*": {"sub": ["d/"]}}}, "d/tsconfig.json", "d.json"),
+        (
+            "@org/config",
+            {"typesVersions": {"*": {"tsconfig": ["d/"]}}},
+            "d/tsconfig.json",
+            "d.json",
+        ),
+        # an ending before the `/` does not make the target a file to try as it is
+        (
+            "@org/config/sub",
+            {"typesVersions": {"*": {"sub": ["cfg.json/", "fallback.json"]}}},
+            "fallback.json",
+            "cfg.json",
+        ),
+        (
+            "@org/config",
+            {"typesVersions": {"*": {"tsconfig": ["cfg.json/", "fallback.json"]}}},
+            "fallback.json",
+            "cfg.json",
+        ),
+    ],
+    ids=["subpath", "longest-pattern", "added-json", "beside-a-js-target", "no-key"]
+    + ["package-tsconfig", "package-field", "directory-tsconfig", "target-directory"]
+    + ["pattern-without-an-ending", "false-exports", "empty-star"]
+    + ["directory-field", "directory-field-empty-key", "target-package-field"]
+    + ["target-package-field-mapped", "target-package-slash", "target-folder-dot-json"]
+    + ["target-folder", "directory-map-folder", "target-folder-with-an-ending"]
+    + ["directory-map-folder-with-an-ending"],
+)
+def test_a_package_extends_counts_the_config_its_types_versions_maps_it_to(
+    tmp_path: Path, spec: str, manifest: dict[str, Any], read: str, unread: str
+) -> None:
+    """TypeScript 5.9.3 (`tsc --showConfig`) maps a package `extends` without `exports`
+    through the package's `typesVersions`: the subpath, or in the directory it or a
+    target names the file the `tsconfig` field names or `tsconfig`, by the key that names
+    it or the pattern with the longest part before its star, and reads the first of its
+    targets that exists, never the path itself once a key matches. A window that edits
+    only the path aliases of the file it reads rebuilds every member, and one that edits a
+    file it does not read rebuilds none."""
+    _versioned_package(tmp_path, spec, manifest)
+    aliases = {"compilerOptions": {"paths": {"@app/*": ["src/*"]}}}
+    for name in (read, unread):
+        _write(tmp_path, f"packages/config/{name}", json.dumps(aliases))
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-qm", "base")
+    aliases["compilerOptions"]["paths"] = {"@app/*": ["lib/*"]}
+    _write(tmp_path, f"packages/config/{read}", json.dumps(aliases))
+    _git(tmp_path, "commit", "-qam", "aliases")
+    changed = [p for p in _git(tmp_path, "diff", "--name-only", "HEAD~1", "HEAD").split("\n") if p]
+    assert changed == [f"packages/config/{read}"]
+    extended = _MOD.extended_configs(tmp_path)
+    config = tmp_path / "apps/web/tsconfig.json"
+    assert _extended_config(config, spec) == tmp_path / "node_modules/@org/config" / read
+    projects = ["apps/web", "apps/admin"]
+    for name, rebuilt in ((read, projects), (unread, [])):
+        assert select_projects_for_delta(projects, [f"packages/config/{name}"], extended) == (
+            rebuilt
+        ), name
+
+
+@pytest.mark.parametrize(
+    ("versions", "picked", "counted"),
+    [
+        (
+            {">=6.0": {"base.json": ["six.json"]}, "*": {"base.json": ["star.json"]}},
+            None,
+            {"six.json", "star.json", "base.json"},
+        ),
+        # 5.9.3 takes the range's map, which names no `base.json`, and reads the path
+        (
+            {">=4.0": {"index.d.ts": ["six.json"]}, "*": {"base.json": ["star.json"]}},
+            None,
+            {"star.json", "base.json"},
+        ),
+        (
+            {"*": {"base.json": ["star.json"]}, ">=6.0": {"base.json": ["six.json"]}},
+            "star.json",
+            {"star.json"},
+        ),
+        ({">=6.0": {"base.json": ["six.json"]}}, None, {"six.json", "base.json"}),
+        # JavaScript visits a key that names an array index first: 5.9.3 reads five.json
+        (
+            {"*": {"base.json": ["star.json"]}, "5": {"base.json": ["five.json"]}},
+            None,
+            {"five.json", "star.json", "base.json"},
+        ),
+    ],
+    ids=["ranged-first", "ranged-first-maps-nothing", "ranged-after", "ranged-alone"]
+    + ["index-key-after"],
+)
+def test_a_config_a_types_versions_range_maps_counts_but_is_never_picked(
+    tmp_path: Path, versions: dict[str, Any], picked: str | None, counted: set[str]
+) -> None:
+    """TypeScript takes the map of the first `typesVersions` range that holds its own
+    version, which the harness does not test, and reads the path itself when that map has
+    no key for the subpath: while a range comes before `*`, the config a project extends
+    is unknown and each target and the path count, and once `*`, the first key, matches,
+    the path itself is never read."""
+    _versioned_package(tmp_path, "@org/config/base.json", {"typesVersions": versions})
+    names = {"six.json", "five.json", "star.json", "base.json"}
+    for name in names:
+        _write(tmp_path, f"packages/config/{name}", "{}")
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    extended = _MOD.extended_configs(tmp_path)
+    assert {name for name in names if f"packages/config/{name}" in extended.names} == counted
+    config = tmp_path / "apps/web/tsconfig.json"
+    got = _extended_config(config, "@org/config/base.json")
+    assert got == (None if picked is None else tmp_path / "node_modules/@org/config" / picked)
+
+
+_SUB = {"typesVersions": {"*": {"sub": ["root.json"]}}}
+
+
+@pytest.mark.parametrize(
+    ("manifest", "read", "unread"),
+    [
+        (_SUB, "sub/own.json", "root.json"),
+        ({"exports": None, **_SUB}, "root.json", "sub/own.json"),
+        ({"exports": None}, "sub/tsconfig.json", "sub/own.json"),
+    ],
+    ids=["no-exports", "null-exports", "null-exports-no-key"],
+)
+def test_a_subpath_s_own_manifest_is_read_only_where_the_package_has_no_exports_field(
+    tmp_path: Path, manifest: dict[str, Any], read: str, unread: str
+) -> None:
+    """TypeScript reads the `package.json` in the directory a package subpath names, its
+    `tsconfig` field included, and not the package's `typesVersions`, only when the
+    package's manifest holds no `exports` field at all: one that is null resolves nothing
+    but still sends the lookup through the package's own manifest, and then the subpath's
+    tsconfig.json."""
+    _versioned_package(tmp_path, "@org/config/sub", manifest)
+    _write(tmp_path, "packages/config/sub/package.json", json.dumps({"tsconfig": "./own.json"}))
+    for name in (read, unread):
+        _write(tmp_path, f"packages/config/{name}", "{}")
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    extended = _MOD.extended_configs(tmp_path)
+    assert f"packages/config/{read}" in extended.names
+    assert f"packages/config/{unread}" not in extended.names
+    config = tmp_path / "apps/web/tsconfig.json"
+    got = _extended_config(config, "@org/config/sub")
+    assert got == tmp_path / "node_modules/@org/config" / read
+
+
+@pytest.mark.parametrize(
+    ("spec", "unread"),
+    [("@org/config/base.js", "base.js"), ("@org/config/base.d.ts", "base.d.ts")]
+    + [("@org/config/base", "base")],
+    ids=["js", "declaration", "no-ending"],
+)
+def test_a_package_entry_reads_the_json_config_typescript_finds_for_it(
+    tmp_path: Path, spec: str, unread: str
+) -> None:
+    """TypeScript 5.9.3 reads the `.json` file beside a package `extends` entry ending in
+    `.js`, `.ts` or `.d.ts`, and the entry with `.json` added when it has no ending, never
+    the entry's own file: a window that edits only that file rebuilds no member."""
+    _versioned_package(tmp_path, spec, {})
+    for name in ("base.json", unread):
+        _write(tmp_path, f"packages/config/{name}", "{}")
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    extended = _MOD.extended_configs(tmp_path)
+    config = tmp_path / "apps/web/tsconfig.json"
+    assert _extended_config(config, spec) == tmp_path / "node_modules/@org/config/base.json"
+    projects = ["apps/web", "apps/admin"]
+    for name, rebuilt in (("base.json", projects), (unread, [])):
+        assert select_projects_for_delta(projects, [f"packages/config/{name}"], extended) == (
+            rebuilt
+        ), name
+
+
+@pytest.mark.parametrize(
+    ("field", "read", "unread"),
+    [
+        ("./own.ts", "own.json", "own.ts"),
+        ("./own.js", "own.json", "own.js"),
+        ("./own.d.ts", "own.json", "own.d.ts"),
+        ("./own", "own.json", "own"),
+        # with no `.json` file beside it, the field with `.json` added
+        ("./own.ts", "own.ts.json", "own.ts"),
+        # a field ending in `/` names a directory: only its tsconfig.json
+        ("./cfg/", "cfg/tsconfig.json", "cfg.json"),
+        ("./own.ts/", "own.ts/tsconfig.json", "own.json"),
+    ],
+    ids=["ts", "js", "declaration", "no-ending", "added-json", "directory", "ts-directory"],
+)
+def test_a_package_tsconfig_field_reads_the_json_config_typescript_finds_for_it(
+    tmp_path: Path, field: str, read: str, unread: str
+) -> None:
+    """TypeScript 5.9.3 (`tsc --showConfig`) reads the file a package's `tsconfig` field
+    names as it reads a package entry: the `.json` file beside one ending in `.js`, `.ts`
+    or `.d.ts`, then the field with `.json` added, never the own file of a field that does
+    not end in `.json`, and only the tsconfig.json in a field that ends in `/`. A window
+    that edits only the file it reads rebuilds every member, and one that edits a file it
+    does not read rebuilds none."""
+    _versioned_package(tmp_path, "@org/config", {"tsconfig": field})
+    for name in (read, unread, "tsconfig.json"):
+        _write(tmp_path, f"packages/config/{name}", "{}")
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-qm", "base")
+    _write(tmp_path, f"packages/config/{read}", json.dumps({"compilerOptions": {"paths": {}}}))
+    _git(tmp_path, "commit", "-qam", "aliases")
+    changed = [p for p in _git(tmp_path, "diff", "--name-only", "HEAD~1", "HEAD").split("\n") if p]
+    assert changed == [f"packages/config/{read}"]
+    config = tmp_path / "apps/web/tsconfig.json"
+    assert _extended_config(config, "@org/config") == tmp_path / "node_modules/@org/config" / read
+    extended = _MOD.extended_configs(tmp_path)
+    projects = ["apps/web", "apps/admin"]
+    for name, rebuilt in ((read, projects), (unread, [])):
+        assert select_projects_for_delta(projects, [f"packages/config/{name}"], extended) == (
+            rebuilt
+        ), name
+    listed = tmp_path / "changed.txt"
+    listed.write_bytes(os.fsencode(changed[0]) + b"\0")
+    out = subprocess.run(
+        [sys.executable, str(_SCRIPT), "has-config", "--checkout", str(tmp_path)]
+        + ["--changed-file-list", str(listed)],
+        capture_output=True,
+    )
+    assert out.returncode == 0, out.stderr
+
+
+# More `..` than a checkout's path has directories: it normalizes to the root.
+_PAST_THE_ROOT = "/".join([".."] * 64)
+
+
+def _assert_no_config_at_the_root() -> None:
+    """The lookups that reach the root stat the host's own `/`: a config there would be
+    the one they find."""
+    held = [p for p in ("/.json", "/tsconfig.json") if os.path.lexists(p)]
+    assert not held, f"these tests need a host whose root holds no {held}"
+
+
+@pytest.mark.parametrize(
+    ("spec", "manifest", "tried", "read"),
+    [
+        (
+            "@org/config/sub",
+            {"typesVersions": {"*": {"sub": [_PAST_THE_ROOT, "fallback.json"]}}},
+            ["/.json", "/tsconfig.json"],
+            "fallback.json",
+        ),
+        ("@org/config", {"tsconfig": _PAST_THE_ROOT}, ["/tsconfig.json"], "tsconfig.json"),
+        (
+            "@org/config",
+            {"typesVersions": {"*": {"tsconfig": [_PAST_THE_ROOT]}}},
+            ["/tsconfig.json"],
+            None,
+        ),
+    ],
+    ids=["subpath-map-target", "tsconfig-field", "directory-map-target"],
+)
+def test_a_package_lookup_that_reaches_the_root_tries_what_typescript_tries_there(
+    tmp_path: Path, spec: str, manifest: dict[str, Any], tried: list[str], read: str | None
+) -> None:
+    """TypeScript 5.9.3 (`tsc --showConfig`, its stat calls traced) tries `/.json` and
+    `/tsconfig.json` for a subpath's `typesVersions` target that normalizes to the root,
+    and then the next target, but only `/tsconfig.json` for such a `tsconfig` field or
+    directory's `typesVersions` target, whose name ends in the separator: then the
+    package's tsconfig.json for the field, and nothing after a matched key's last target.
+    The check answers and does not fail."""
+    _assert_no_config_at_the_root()
+    _versioned_package(tmp_path, spec, manifest)
+    _write(tmp_path, "packages/config/fallback.json", "{}")
+    _write(tmp_path, "packages/config/tsconfig.json", "{}")
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    config = tmp_path / "apps/web/tsconfig.json"
+    root = Path("/")
+    candidates, _ = _MOD._extends_candidates(config, spec)
+    assert [path for path in candidates if path.parent == root] == [Path(p) for p in tried]
+    got = _extended_config(config, spec)
+    assert got == (None if read is None else tmp_path / "node_modules/@org/config" / read)
+    listed = tmp_path / "changed.txt"
+    listed.write_bytes(f"packages/config/{read}\0".encode() if read else b"src/a.ts\0")
+    out = subprocess.run(
+        [sys.executable, str(_SCRIPT), "has-config", "--checkout", str(tmp_path)]
+        + ["--changed-file-list", str(listed)],
+        capture_output=True,
+    )
+    assert out.returncode == (0 if read else 1), out.stderr
+
+
+def test_a_relative_extends_that_reaches_the_root_names_no_config(tmp_path: Path) -> None:
+    """TypeScript 5.9.3 tries `/` and then `/.json` for an `extends` that normalizes to the
+    root, and reports the config as not found: no name in the checkout counts, and a
+    window that edits a source file is no config change."""
+    _assert_no_config_at_the_root()
+    _write(tmp_path, "tsconfig.json", json.dumps({"extends": _PAST_THE_ROOT}))
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    config = tmp_path / "tsconfig.json"
+    assert _MOD._extends_candidates(config, _PAST_THE_ROOT) == ([Path("/"), Path("/.json")], 2)
+    assert _extended_config(config, _PAST_THE_ROOT) is None
+    assert _MOD.extended_configs(tmp_path).names == set()
+    listed = tmp_path / "changed.txt"
+    listed.write_bytes(b"src/a.ts\0")
+    out = subprocess.run(
+        [sys.executable, str(_SCRIPT), "has-config", "--checkout", str(tmp_path)]
+        + ["--changed-file-list", str(listed)],
+        capture_output=True,
+    )
+    assert out.returncode == 1, out.stderr
+
+
+@pytest.mark.parametrize(
+    ("config", "spec", "read", "unread"),
+    [
+        # a leading dot alone does not make a path: `.cfg` names a package
+        (
+            "apps/web/tsconfig.json",
+            ".cfg/base.json",
+            "apps/web/node_modules/.cfg/base.json",
+            "apps/web/.cfg/base.json",
+        ),
+        # `.` and `..` name a directory, read as a package's, never a file beside it
+        ("apps/web/tsconfig.app.json", ".", "apps/web/base.json", "apps/web.json"),
+        ("apps/web/tsconfig.json", "..", "apps/tsconfig.json", "apps.json"),
+        # a backslash is a `/`
+        ("apps/web/tsconfig.json", ".\\base.json", "apps/web/base.json", "apps/web/.\\base.json"),
+    ],
+    ids=["dot-name", "dot", "dot-dot", "backslash"],
+)
+def test_an_extends_entry_is_a_path_only_when_it_starts_with_dot_slash_or_dot_dot_slash(
+    tmp_path: Path, config: str, spec: str, read: str, unread: str
+) -> None:
+    """TypeScript 5.9.3 (`tsc --showConfig`) reads an `extends` entry, its backslashes as
+    `/`, as a path only when it is rooted or starts with `./` or `../`. It resolves
+    `.cfg/base.json` under node_modules, and `.` or `..` as a directory: the `tsconfig`
+    field of its `package.json`, then its tsconfig.json. A window that edits only the
+    config it reads rebuilds every member, and one that edits the file the entry as
+    written would name rebuilds none."""
+    _write(tmp_path, ".gitignore", "node_modules/\n")
+    _write(tmp_path, config, json.dumps({"extends": spec}))
+    _write(tmp_path, "apps/web/package.json", json.dumps({"tsconfig": "./base.json"}))
+    for name in (read, unread):
+        _write(tmp_path, name, "{}")
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    assert _extended_config(tmp_path / config, spec) == tmp_path / read
+    extended = _MOD.extended_configs(tmp_path)
+    projects = ["packages/a", "packages/b"]
+    for name, rebuilt in ((read, projects), (unread, [])):
+        assert select_projects_for_delta(projects, [name], extended) == rebuilt, name
+
+
+def test_a_package_subpath_with_dot_dot_is_resolved_by_name_not_through_the_link(
+    tmp_path: Path,
+) -> None:
+    """TypeScript 5.9.3 resolves `@org/config/../other/base.json` by name, to
+    node_modules/@org/other/base.json, which is missing, and does not follow the
+    `@org/config` link to the `packages/other/base.json` beside its target: that file
+    does not count."""
+    _versioned_package(tmp_path, "@org/config/../other/base.json", {})
+    _write(tmp_path, "packages/other/base.json", "{}")
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    config = tmp_path / "apps/web/tsconfig.json"
+    assert _extended_config(config, "@org/config/../other/base.json") is None
+    assert "packages/other/base.json" not in _MOD.extended_configs(tmp_path).names
+
+
+@pytest.mark.parametrize(
+    ("name", "exports", "read", "unread"),
+    [
+        (
+            "@org/config",
+            {"./base.json": "./base.json"},
+            "packages/config",
+            "node_modules/@org/config",
+        ),
+        (
+            "@org/config",
+            {"./other.json": "./b.json"},
+            "node_modules/@org/config",
+            "packages/config",
+        ),
+        # TypeScript compares the name's segments, a last empty one dropped
+        (
+            "@org/config/",
+            {"./base.json": "./base.json"},
+            "packages/config",
+            "node_modules/@org/config",
+        ),
+    ],
+    ids=["own-exports", "own-exports-map-nothing", "name-ending-in-a-slash"],
+)
+def test_an_extends_entry_with_its_own_package_s_name_reads_that_package_s_exports_first(
+    tmp_path: Path, name: str, exports: dict[str, str], read: str, unread: str
+) -> None:
+    """TypeScript 5.9.3 (`tsc --showConfig`) resolves an `extends` entry that starts with
+    the name of the package its config lies in through that package's own `exports`,
+    which needs no link under node_modules (a pnpm workspace has none), and looks under
+    node_modules only when they map it to nothing. A window that edits only the config it
+    reads rebuilds every member, and one that edits the other rebuilds none."""
+    read, unread = f"{read}/base.json", f"{unread}/base.json"
+    _write(tmp_path, ".gitignore", "node_modules/\n")
+    _write(
+        tmp_path, "packages/config/tsconfig.json", json.dumps({"extends": "@org/config/base.json"})
+    )
+    own = {"name": name, "exports": exports}
+    _write(tmp_path, "packages/config/package.json", json.dumps(own))
+    _write(tmp_path, "packages/config/base.json", "{}")
+    _write(tmp_path, "node_modules/@org/config/package.json", json.dumps({"name": "@org/config"}))
+    _write(tmp_path, "node_modules/@org/config/base.json", "{}")
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    config = tmp_path / "packages/config/tsconfig.json"
+    assert _extended_config(config, "@org/config/base.json") == tmp_path / read
+    extended = _MOD.extended_configs(tmp_path)
+    projects = ["apps/web", "apps/admin"]
+    for changed, rebuilt in ((read, projects), (unread, [])):
+        assert select_projects_for_delta(projects, [changed], extended) == rebuilt, changed
+
+
+@pytest.mark.parametrize(
+    ("where", "fallback", "read", "unread"),
+    [
+        ("app", "./two.js", "two.json", "one.json"),
+        ("app", "./two.d.ts", "two.json", "one.json"),
+        ("app", {"default": "./two.ts"}, "two.json", "one.json"),
+        # no `.json` file stands beside a `.mjs` one
+        ("app", "./two.mjs", "one.json", "two.json"),
+        # a lookup under node_modules makes one pass
+        ("node_modules/app", "./two.js", "one.json", "two.json"),
+    ],
+    ids=["js", "d-ts", "condition", "mjs", "node-modules"],
+)
+def test_an_entry_its_own_package_exports_reads_the_json_beside_a_js_ts_or_d_ts_target_first(
+    tmp_path: Path, where: str, fallback: object, read: str, unread: str
+) -> None:
+    """TypeScript 5.9.3 (`tsc --showConfig`) resolves an entry through its own package's
+    `exports` in two passes: the first tries only the `.json` file beside each `.js`, `.ts`
+    or `.d.ts` target, the second every target in order. With `["./one.json", "./two.js"]`
+    and both files present it reads `two.json` and never looks for `one.json`, where a
+    lookup under node_modules reads `one.json`. A window that edits only the config it
+    reads rebuilds every member, and one that edits only the other rebuilds none."""
+    read, unread = f"{where}/{read}", f"{where}/{unread}"
+    _write(tmp_path, ".gitignore", "node_modules/\n")
+    _write(tmp_path, "package.json", json.dumps({"name": "root"}))
+    manifest = {"name": "app", "exports": {"./cfg": ["./one.json", fallback]}}
+    _write(tmp_path, f"{where}/package.json", json.dumps(manifest))
+    for name in (read, unread):
+        _write(tmp_path, name, json.dumps({"compilerOptions": {"paths": {}}}))
+    project = "app/tsconfig.json" if where == "app" else "tsconfig.json"
+    _write(tmp_path, project, json.dumps({"extends": "app/cfg"}))
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    assert _extended_config(tmp_path / project, "app/cfg") == tmp_path / read
+    extended = _MOD.extended_configs(tmp_path)
+    projects = ["apps/web", "apps/admin"]
+    for changed, rebuilt in ((read, projects), (unread, [])):
+        assert select_projects_for_delta(projects, [changed], extended) == rebuilt, changed
+        out = _run("has-config", tmp_path, changed)
+        assert out.returncode == (0 if rebuilt else 1), (changed, out.stderr)
+
+
+def test_the_manifests_an_extends_entry_reads_are_the_ones_typescript_reads(
+    tmp_path: Path,
+) -> None:
+    """The `package.json` files that count for an entry follow it as TypeScript 5.9.3
+    (`strace` of `tsc --showConfig`) looks for them, whether the checkout holds them or
+    not: the directory's for `.` and `..`, the package's the config lies in for any other
+    entry, its name or not, a backslash read as `/`, and none under node_modules for an
+    entry with a `:`."""
+    _write(tmp_path, "packages/config/package.json", json.dumps({"name": "@org/config"}))
+    for package in ("@org/config", "cfg:base"):
+        _write(tmp_path, f"packages/config/node_modules/{package}/package.json", "{}")
+    config = tmp_path / "packages/config/tsconfig.json"
+    own = tmp_path / "packages/config/package.json"
+    linked = tmp_path / "packages/config/node_modules/@org/config/package.json"
+    assert _MOD._manifests_read(config, ".") == [own]
+    assert _MOD._manifests_read(config, "..") == [tmp_path / "packages/package.json"]
+    read = _MOD._manifests_read(config, "@org\\config\\base.json")
+    assert [manifest for manifest in read if manifest.is_file()] == [own, linked]
+    assert read[:2] == [own, linked]
+    assert tmp_path / "packages/node_modules/@org/config/package.json" in read
+    assert _MOD._manifests_read(config, "cfg:base") == [own]
+    assert _MOD._manifests_read(config, ".\\base.json") == []
+
+
+def test_a_config_found_through_a_link_extends_from_where_the_link_points(
+    tmp_path: Path,
+) -> None:
+    """TypeScript 5.9.3 (`tsc --showConfig`) reads a config it finds by package name at its
+    real path, and resolves that config's own `extends` from there: a linked config
+    package's `../shared/base.json` is the checkout's `packages/shared/base.json`, and a
+    window that edits only it rebuilds every member."""
+    _write(tmp_path, ".gitignore", "node_modules/\n")
+    _write(tmp_path, "apps/web/tsconfig.json", json.dumps({"extends": "@org/tsconfig/app.json"}))
+    _write(tmp_path, "packages/tsconfig/package.json", json.dumps({"name": "@org/tsconfig"}))
+    _write(tmp_path, "packages/tsconfig/app.json", json.dumps({"extends": "../shared/base.json"}))
+    _write(tmp_path, "packages/shared/base.json", "{}")
+    (tmp_path / "apps/web/node_modules/@org").mkdir(parents=True)
+    (tmp_path / "apps/web/node_modules/@org/tsconfig").symlink_to("../../../../packages/tsconfig")
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    extended = _MOD.extended_configs(tmp_path)
+    assert "packages/shared/base.json" in extended.names
+    projects = ["apps/web", "apps/admin"]
+    assert select_projects_for_delta(projects, ["packages/shared/base.json"], extended) == projects
+
+
+@pytest.mark.parametrize(
+    ("where", "entry"),
+    [("checkout", "@org/cfg/base"), ("node_modules", "@org/cfg/base"), ("checkout", "#base")],
+    ids=["exports", "exports-in-node-modules", "imports"],
+)
+def test_a_config_its_own_package_maps_an_entry_to_extends_from_where_it_is_found(
+    tmp_path: Path, where: str, entry: str
+) -> None:
+    """TypeScript 5.9.3 (`tsc --showConfig`) reads a config that the `exports` or `imports`
+    of the package its config lies in map an entry to where it finds it, and resolves that
+    config's own `extends` and `include` from there, not from where its link points: only
+    a config it finds under node_modules is read at its real path. That holds for a
+    package inside node_modules too, whose own export is also the path a lookup under
+    node_modules reaches. A window that edits only the aliases config TypeScript reads
+    rebuilds every member, and one that edits the one beside the link's target rebuilds
+    none."""
+    package = "app" if where == "checkout" else "node_modules/@org/cfg"
+    exports = {"./app.json": "./app.json", "./base": "./base.json"}
+    manifest = {"name": "@org/cfg", "exports": exports, "imports": {"#base": "./base.json"}}
+    _write(tmp_path, f"{package}/package.json", json.dumps(manifest))
+    _write(tmp_path, f"{package}/app.json", json.dumps({"extends": entry}))
+    project = f"{package}/app.json" if where == "checkout" else "tsconfig.json"
+    if where == "node_modules":
+        _write(tmp_path, project, json.dumps({"extends": "@org/cfg/app.json"}))
+    link = tmp_path / package / "base.json"
+    link.symlink_to(os.path.relpath(tmp_path / "shared/base.json", link.parent))
+    base = {"extends": "./aliases.json", "include": ["src"]}
+    _write(tmp_path, "shared/base.json", json.dumps(base))
+    read, unread = f"{package}/aliases.json", "shared/aliases.json"
+    for name in (read, unread):
+        _write(tmp_path, name, json.dumps({"compilerOptions": {"paths": {}}}))
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    extended = _MOD.extended_configs(tmp_path, [project])
+    projects = ["apps/web", "apps/admin"]
+    for name, rebuilt in ((read, projects), (unread, [])):
+        assert select_projects_for_delta(projects, [name], extended) == rebuilt, name
+    config = tmp_path / package / "app.json"
+    assert _MOD._files_stay_in(config, config.parent)
+
+
+def _run(
+    cmd: str, checkout: Path, changed: str, *args: str, listed_as: str = "--changed-file-list"
+) -> subprocess.CompletedProcess[bytes]:
+    """The script's `cmd` over a window that changes `changed` alone, in the list
+    `listed_as` names."""
+    listed = checkout / "changed.txt"
+    listed.write_bytes(os.fsencode(changed) + b"\0")
+    return subprocess.run(
+        [sys.executable, str(_SCRIPT), cmd, "--checkout", str(checkout)]
+        + [listed_as, str(listed), *args],
+        capture_output=True,
+    )
+
+
+@pytest.mark.parametrize(
+    ("imports", "spec", "read", "unread"),
+    [
+        (
+            {"#preset": "./aliases.json"},
+            "#preset",
+            "aliases.json",
+            "node_modules/#preset/tsconfig.json",
+        ),
+        (
+            {"#cfg/*": "./configs/*.json", "#cfg/a*": "./a/*.json"},
+            "#cfg/aliases",
+            "a/liases.json",
+            "configs/aliases.json",
+        ),
+        (
+            {"#preset": {"import": "./esm.json", "default": "./aliases.json"}},
+            "#preset",
+            "aliases.json",
+            "esm.json",
+        ),
+        # a key that maps the entry to null, and `#/`, leave it to node_modules
+        (
+            {"#preset": None, "#*": "./wild.json"},
+            "#preset",
+            "node_modules/#preset/tsconfig.json",
+            "wild.json",
+        ),
+        ({"#/*": "./wild.json"}, "#/base.json", "node_modules/#/base.json", "wild.json"),
+        # `imports` has no `.` sugar: a string maps no entry
+        ("./aliases.json", "#preset", "node_modules/#preset/tsconfig.json", "aliases.json"),
+    ],
+    ids=["exact", "longest-pattern", "conditions", "null", "hash-slash", "string"],
+)
+def test_an_extends_entry_that_starts_with_a_hash_reads_its_package_s_imports_first(
+    tmp_path: Path, imports: object, spec: str, read: str, unread: str
+) -> None:
+    """TypeScript 5.9.3 (`tsc --showConfig`) resolves an `extends` entry that starts with
+    `#` through the `imports` of the package its config lies in, by the keys and targets
+    it reads `exports` by, before node_modules, and goes on to node_modules when they map
+    it to nothing: by null, as a string, or for an entry that starts with `#/`. A window
+    that edits only the config it reads, or the package's `package.json`, rebuilds every
+    member, and one that edits the other rebuilds none."""
+    _write(tmp_path, ".gitignore", "node_modules/\n")
+    _write(tmp_path, "packages/app/tsconfig.json", json.dumps({"extends": spec}))
+    manifest = {"name": "app", "imports": imports}
+    _write(tmp_path, "packages/app/package.json", json.dumps(manifest))
+    for name in (read, unread):
+        _write(tmp_path, f"packages/app/{name}", json.dumps({"compilerOptions": {"paths": {}}}))
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    config = tmp_path / "packages/app/tsconfig.json"
+    assert _extended_config(config, spec) == tmp_path / "packages/app" / read
+    extended = _MOD.extended_configs(tmp_path)
+    projects = ["apps/web", "apps/admin"]
+    for name, rebuilt in ((read, projects), (unread, []), ("package.json", projects)):
+        changed = [f"packages/app/{name}"]
+        assert select_projects_for_delta(projects, changed, extended) == rebuilt, name
+    out = _run("has-config", tmp_path, f"packages/app/{read}")
+    assert out.returncode == 0, out.stderr
+
+
+def test_an_extends_entry_that_starts_with_a_hash_reads_the_nearest_package_json_alone(
+    tmp_path: Path,
+) -> None:
+    """TypeScript 5.9.3 (`tsc --showConfig`) reads the `imports` of the nearest
+    `package.json` to the config alone: one without `imports` maps the entry to nothing,
+    and an outer package's are never read. The nearest one counts as a manifest the entry
+    reads."""
+    _write(tmp_path, "package.json", json.dumps({"imports": {"#preset": "./aliases.json"}}))
+    _write(tmp_path, "aliases.json", "{}")
+    _write(tmp_path, "packages/app/package.json", json.dumps({"name": "app"}))
+    _write(tmp_path, "packages/app/tsconfig.json", json.dumps({"extends": "#preset"}))
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    config = tmp_path / "packages/app/tsconfig.json"
+    assert _extended_config(config, "#preset") is None
+    manifests = _MOD._manifests_read(config, "#preset")
+    assert manifests[0] == tmp_path / "packages/app/package.json"
+    assert tmp_path / "package.json" not in manifests
+    assert "aliases.json" not in _MOD.extended_configs(tmp_path).names
+
+
+_SELF_NAMED = {"name": "@svc/cfg", "exports": {"./base.json": "./inner.json"}}
+
+
+@pytest.mark.parametrize(
+    ("spec", "manifests", "change", "read"),
+    [
+        (
+            "#cfg",
+            {
+                "package.json": {"imports": {"#cfg": "./outer.json"}},
+                "services/package.json": {"imports": {"#cfg": "./inner.json"}},
+            },
+            ("services/package.json", None),
+            "outer.json",
+        ),
+        (
+            "@svc/cfg/base.json",
+            {
+                "package.json": {**_SELF_NAMED, "exports": {"./base.json": "./outer.json"}},
+                "services/package.json": _SELF_NAMED,
+            },
+            ("services/package.json", None),
+            "outer.json",
+        ),
+        (
+            "@svc/cfg/base.json",
+            {"services/package.json": _SELF_NAMED},
+            ("services/web/package.json", {"name": "web"}),
+            "node_modules/@svc/cfg/base.json",
+        ),
+        (
+            "@svc/cfg/base.json",
+            {"services/package.json": _SELF_NAMED},
+            ("services/package.json", {**_SELF_NAMED, "name": "@svc/other"}),
+            "node_modules/@svc/cfg/base.json",
+        ),
+        (
+            "..",
+            {"services/package.json": {"tsconfig": "./inner.json"}, "services/tsconfig.json": {}},
+            ("services/package.json", None),
+            "services/tsconfig.json",
+        ),
+    ],
+    ids=["imports-deleted", "exports-deleted", "exports-created", "exports-renamed", "dot-dot"],
+)
+def test_a_package_json_an_extends_entry_looks_for_counts_created_edited_or_deleted(
+    tmp_path: Path, spec: str, manifests: dict[str, Any], change: tuple[str, Any], read: str
+) -> None:
+    """TypeScript 5.9.3 (`tsc --showConfig`) looks for a `package.json` in each directory
+    from the config's up, for any entry that is no path, and reads the first it finds: the
+    package's `imports`, then its `name` and `exports`. Deleting a nearer one moves the
+    lookup to an outer package, creating one moves it to the new one, and renaming the
+    package ends its own `exports` lookup; `..` reads the directory's. A window that does
+    any of them rebuilds every member, a deleted file listed as deleted."""
+    _write(tmp_path, ".gitignore", "node_modules/\n")
+    _write(tmp_path, "services/web/tsconfig.json", json.dumps({"extends": spec}))
+    for name in ("outer.json", "services/inner.json", "node_modules/@svc/cfg/base.json"):
+        _write(tmp_path, name, json.dumps({"compilerOptions": {"paths": {}}}))
+    _write(tmp_path, "node_modules/@svc/cfg/package.json", json.dumps({"name": "@svc/cfg"}))
+    for name, manifest in manifests.items():
+        _write(tmp_path, name, json.dumps(manifest))
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    path, content = change
+    if content is None:
+        (tmp_path / path).unlink()
+    else:
+        _write(tmp_path, path, json.dumps(content))
+    config = tmp_path / "services/web/tsconfig.json"
+    assert _extended_config(config, spec) == tmp_path / read
+    projects = ["apps/web", "apps/admin"]
+    listed_as = "--deleted-file-list" if content is None else "--changed-file-list"
+    out = _run("filter", tmp_path, path, "--", *projects, listed_as=listed_as)
+    assert out.stdout == b"".join(os.fsencode(p) + b"\0" for p in projects), out.stderr
+
+
+@pytest.mark.parametrize(
+    ("imports", "spec", "followed"),
+    [
+        ({"#preset": "cfg-pkg/base.json"}, "#preset", False),
+        ({"#preset": "#other", "#other": "./aliases.json"}, "#preset", False),
+        # under a condition for a range of TypeScript versions, which the harness does not test
+        (
+            {"#preset": {"types@>=99": "cfg-pkg/base.json", "default": "./aliases.json"}},
+            "#preset",
+            False,
+        ),
+        # whatever the star stands for
+        ({"#c/*": "cfg-pkg/*"}, "#c/x/../base.json", False),
+        # a target that starts with `../` or `/` resolves nothing
+        ({"#preset": "../aliases.json"}, "#preset", True),
+        ({"#preset": "/aliases.json"}, "#preset", True),
+    ],
+    ids=["bare", "hash", "ranged-condition", "pattern", "dot-dot", "rooted"],
+)
+def test_a_bare_imports_target_makes_any_change_but_a_source_a_config_change(
+    tmp_path: Path, imports: dict[str, Any], spec: str, followed: bool
+) -> None:
+    """TypeScript 5.9.3 (`tsc --showConfig`) resolves a bare `imports` target, one that
+    starts with none of `./`, `../` and `/`, as a module from the package's directory, which
+    the walk does not follow: the config a project extends could then be any file, so a
+    window that changes any path but a TypeScript source changes a config, and the filter
+    keeps every member. A target that starts with `../` or `/` resolves nothing."""
+    _write(tmp_path, ".gitignore", "node_modules/\n")
+    _write(tmp_path, "package.json", json.dumps({"name": "app", "imports": imports}))
+    _write(tmp_path, "tsconfig.json", json.dumps({"extends": spec, "files": ["index.ts"]}))
+    _write(tmp_path, "aliases.json", "{}")
+    _write(tmp_path, "node_modules/cfg-pkg/base.json", "{}")
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    assert _MOD.extended_configs(tmp_path).followed is followed
+    projects = ["apps/web", "apps/admin"]
+    for changed, config_change in (("docs/guide.md", not followed), ("apps/web/src/a.ts", False)):
+        out = _run("has-config", tmp_path, changed)
+        assert out.returncode == (0 if config_change else 1), (changed, out.stderr)
+        out = _run("filter", tmp_path, changed, "--", *projects)
+        selected = projects if config_change else [p for p in projects if changed.startswith(p)]
+        assert out.stdout == b"".join(os.fsencode(p) + b"\0" for p in selected), changed
+    if not followed:  # the config it reads is unknown, and its files with it
+        assert not _MOD._files_stay_in(tmp_path / "tsconfig.json", tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("spec", "manifest", "read"),
+    [
+        (
+            "@org/config/base.json",
+            {"exports": {"./base.json": "./sub\\base.json"}},
+            "sub/base.json",
+        ),
+        ("@org/config", {"tsconfig": ".\\sub\\base.json"}, "sub/base.json"),
+        (
+            "@org/config/base.json",
+            {"typesVersions": {"*": {"base.json": [".\\sub\\base.json"]}}},
+            "sub/base.json",
+        ),
+        # a `..` the backslashes hide is still one TypeScript rejects
+        ("@org/config/base.json", {"exports": {"./base.json": "./x\\..\\base.json"}}, None),
+    ],
+    ids=["exports-target", "tsconfig-field", "types-versions-target", "exports-dot-dot"],
+)
+def test_a_backslash_in_a_package_s_config_field_is_a_slash(
+    tmp_path: Path, spec: str, manifest: dict[str, Any], read: str | None
+) -> None:
+    """TypeScript 5.9.3 (`tsc --showConfig`) joins an `exports` target, a `tsconfig` field
+    and a `typesVersions` target to the package's path with its backslashes read as `/`."""
+    _versioned_package(tmp_path, spec, manifest)
+    for name in ("sub/base.json", "base.json", "tsconfig.json"):
+        _write(tmp_path, f"packages/config/{name}", "{}")
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    got = _extended_config(tmp_path / "apps/web/tsconfig.json", spec)
+    assert got == (None if read is None else tmp_path / "node_modules/@org/config" / read)
+
+
+@pytest.mark.parametrize(
+    ("spec", "read", "unread"),
+    [
+        ("@org/config/", "node_modules/@org/config/.json", "node_modules/@org/config.json"),
+        (
+            "@org/config/sub/",
+            "node_modules/@org/config/sub/.json",
+            "node_modules/@org/config/sub.json",
+        ),
+    ],
+    ids=["package", "subpath"],
+)
+def test_a_package_entry_that_ends_in_a_slash_tries_the_file_dot_json_in_it(
+    tmp_path: Path, spec: str, read: str, unread: str
+) -> None:
+    """TypeScript 5.9.3 (`tsc --showConfig`) keeps the `/` that ends a package entry, so
+    the file it tries first is `.json` in the directory, not the name with `.json`
+    added."""
+    _versioned_package(tmp_path, spec, {})
+    for name in (read, unread):
+        _write(tmp_path, name, "{}")
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    assert _extended_config(tmp_path / "apps/web/tsconfig.json", spec) == tmp_path / read
+
+
+def test_an_extends_entry_with_a_nul_fails_only_its_own_project(tmp_path: Path) -> None:
+    """No file has a NUL in its name, and TypeScript 5.9.3 fails the one project whose
+    config extends such an entry: the check of a window that edits a source file answers
+    for the rest of the checkout."""
+    _write(tmp_path, "fixtures/tsconfig.fixture.json", json.dumps({"extends": "./a\0b.json"}))
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    assert _MOD.extended_configs(tmp_path).names == {"fixtures/a\0b.json"}
+    listed = tmp_path / "changed.txt"
+    listed.write_bytes(b"src/a.ts\0")
+    out = subprocess.run(
+        [sys.executable, str(_SCRIPT), "has-config", "--checkout", str(tmp_path)]
+        + ["--changed-file-list", str(listed)],
+        capture_output=True,
+    )
+    assert out.returncode == 1, out.stderr
+
+
+def test_an_extends_entry_with_a_colon_names_no_package(tmp_path: Path) -> None:
+    """TypeScript 5.9.3 takes `cfg:base` for a URL and reports the config as not found:
+    the `node_modules/cfg:base.json` the name would reach does not count."""
+    _write(tmp_path, "tsconfig.json", json.dumps({"extends": "cfg:base"}))
+    _write(tmp_path, "node_modules/cfg:base.json", "{}")
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    assert _MOD._extends_candidates(tmp_path / "tsconfig.json", "cfg:base") == ([], 0)
+    assert "node_modules/cfg:base.json" not in _MOD.extended_configs(tmp_path).names
+
+
+def test_a_commit_that_deletes_a_directory_link_an_extends_passes_changes_a_config(
+    tmp_path: Path,
+) -> None:
+    """Git reports the deleted link by its own name, which the target no longer holds: the
+    first name on the extends path the target lacks counts as a config."""
+    _write(tmp_path, "tsconfig.json", json.dumps({"extends": "./shared/real.json"}))
+    _write(tmp_path, "config/real.json", "{}")
+    (tmp_path / "shared").symlink_to("config")
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-qm", "base")
+    (tmp_path / "shared").unlink()
+    _git(tmp_path, "commit", "-qam", "drop the link")
+    changed = [p for p in _git(tmp_path, "diff", "--name-only", "HEAD~1", "HEAD").split("\n") if p]
+    assert changed == ["shared"]
+    projects = ["packages/a", "packages/b"]
+    extended = _MOD.extended_configs(tmp_path)
+    assert select_projects_for_delta(projects, changed, extended) == projects
+
+
+@pytest.mark.parametrize(
+    ("link", "names"),
+    [("base", {"base", "base.json"}), ("x" * 300, {"base", "x" * 300, "base.json"})],
+    ids=["loop", "name-too-long"],
+)
+def test_an_extends_name_typescript_cannot_stat_counts_and_the_next_one_is_read(
+    tmp_path: Path, link: str, names: set[str]
+) -> None:
+    """TypeScript 5.9.3 passes over `base`, a link to itself or to a name too long for the
+    filesystem, and reads `base.json`: the names on the way count, and a window that edits
+    only `base.json` is a config change."""
+    _write(tmp_path, "tsconfig.json", json.dumps({"extends": "./base"}))
+    _write(tmp_path, "base.json", "{}")
+    (tmp_path / "base").symlink_to(link)
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    assert _extended_config(tmp_path / "tsconfig.json", "./base") == tmp_path / "base.json"
+    assert _MOD.extended_configs(tmp_path).names == names
+    listed = tmp_path / "changed.txt"
+    listed.write_bytes(b"base.json\0")
+    out = subprocess.run(
+        [sys.executable, str(_SCRIPT), "has-config", "--checkout", str(tmp_path)]
+        + ["--changed-file-list", str(listed)],
+        capture_output=True,
+    )
+    assert out.returncode == 0, out.stderr
+
+
+def test_a_package_subpath_too_long_to_stat_reads_the_config_types_versions_maps_it_to(
+    tmp_path: Path,
+) -> None:
+    """TypeScript 5.9.3 maps a subpath too long for the filesystem through the package's
+    `typesVersions` to `real.json`: the subpath's own `package.json`, which no stat can
+    read, is no file."""
+    spec = "@org/config/" + "x" * 300
+    _versioned_package(tmp_path, spec, {"typesVersions": {"*": {"*": ["./real.json"]}}})
+    _write(tmp_path, "packages/config/real.json", "{}")
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    config = tmp_path / "apps/web/tsconfig.json"
+    assert _extended_config(config, spec) == tmp_path / "node_modules/@org/config/real.json"
+    assert {"packages/config/package.json", "packages/config/real.json"} <= (
+        _MOD.extended_configs(tmp_path).names
+    )
+
+
+@pytest.mark.parametrize(
+    "encode",
+    [
+        lambda text: b"\xef\xbb\xbf" + text.encode(),
+        lambda text: b"\xff\xfe" + text.encode("utf-16-le"),
+        # an odd last byte, which TypeScript drops
+        lambda text: b"\xfe\xff" + text.encode("utf-16-be") + b"\n",
+        # a byte that is no UTF-8, which TypeScript reads as U+FFFD
+        lambda text: text.encode().replace(b"cafe", b"caf\xe9"),
+        lambda text: b"// shared\n" + text.encode().removesuffix(b"}") + b",}",
+    ],
+    ids=["utf8-bom", "utf16le-bom", "utf16be-bom-odd-length", "not-utf8", "comment-trailing-comma"],
+)
+@pytest.mark.parametrize("file", ["tsconfig.json", "package.json"])
+def test_a_config_or_manifest_is_read_as_typescript_reads_a_file(
+    tmp_path: Path, file: str, encode: Any
+) -> None:
+    """TypeScript 5.9.3 (`tsc --showConfig`) reads a tsconfig and a `package.json` as its
+    `sys.readFile` does, a UTF-16 byte order mark selecting that encoding, a UTF-8 one
+    dropped and a byte that is no UTF-8 read as U+FFFD, and parses either with comments
+    and trailing commas. A window that edits only `aliases.json`, which the tsconfig
+    extends by path or through the `tsconfig` field of its directory's `package.json`,
+    is a config change."""
+    extends = "./aliases.json" if file == "tsconfig.json" else "."
+    texts = {
+        "tsconfig.json": {"extends": extends, "files": ["index.ts"], "description": "cafe"},
+        "package.json": {"name": "app", "tsconfig": "./aliases.json", "description": "cafe"},
+    }
+    for name, data in texts.items():
+        _write(tmp_path, name, json.dumps(data))
+    (tmp_path / file).write_bytes(encode(json.dumps(texts[file])))
+    _write(tmp_path, "aliases.json", json.dumps({"compilerOptions": {"paths": {"@/*": ["*"]}}}))
+    _write(tmp_path, "index.ts", "export {};\n")
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    assert "aliases.json" in _MOD.extended_configs(tmp_path).names
+    listed = tmp_path / "changed.txt"
+    listed.write_bytes(b"aliases.json\0")
+    out = subprocess.run(
+        [sys.executable, str(_SCRIPT), "has-config", "--checkout", str(tmp_path)]
+        + ["--changed-file-list", str(listed)],
+        capture_output=True,
+    )
+    assert out.returncode == 0, out.stderr
+    unreadable = b"caf\xe9" in (tmp_path / file).read_bytes()
+    assert _MOD.load_tsconfig(tmp_path / file)["description"] == (
+        "caf\ufffd" if unreadable else "cafe"
+    )
+
+
+def test_a_config_check_that_cannot_list_the_tsconfigs_exits_2_not_1(tmp_path: Path) -> None:
+    """1 answers "no config changed", so a check that cannot answer says otherwise."""
+    changed = tmp_path / "changed.txt"
+    changed.write_bytes(b"README.md\0")
+    out = subprocess.run(
+        [sys.executable, str(_SCRIPT), "has-config", "--checkout", str(tmp_path / "none")]
+        + ["--changed-file-list", str(changed)],
+        capture_output=True,
+    )
+    assert out.returncode == 2 and b"cannot follow the tsconfig extends chains" in out.stderr
+
+
+def _commit(root: Path, message: str) -> str:
+    """Commit `root`'s whole tree, a repository from the first call on, and return the
+    commit."""
+    if not (root / ".git").exists():
+        _git(root, "init", "-q")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", message)
+    return _git(root, "rev-parse", "HEAD").strip()
+
+
+def _selected(
+    root: Path, members: list[str], changed: str, *, base: str | None = None, deleted: bool = False
+) -> list[str]:
+    """`filter --umbrella` over `root`'s tracked tree for a window that changes `changed`
+    alone, or deletes it, read from `base` when one is given (`hubs_at`)."""
+    args = ["--umbrella", *(["--base", base] if base else []), "--", *members]
+    listed_as = "--deleted-file-list" if deleted else "--changed-file-list"
+    out = _run("filter", root, changed, *args, listed_as=listed_as)
+    assert out.returncode == 0, out.stderr
+    return [p for p in out.stdout.decode().split("\0") if p]
+
+
+def _umbrella(*references: str) -> str:
+    return json.dumps({"files": [], "references": [{"path": path} for path in references]})
+
+
+_LEAF = json.dumps({"include": ["src"]})
+
+
+def test_a_nested_umbrella_config_change_selects_every_member(tmp_path: Path) -> None:
+    """A tsconfig in a member's ancestor directory that is a nested umbrella `discover`
+    walked, which adds or removes members, counts as shared, as does a config the members
+    extend: either selects them all. A member's own config still selects only that
+    member, and a config no build reads, which the tree tells from a hub, selects none."""
+    _write(tmp_path, "tsconfig.json", _umbrella("packages/app", "libs"))
+    _write(tmp_path, "packages/app/tsconfig.json", _LEAF)
+    _write(tmp_path, "libs/tsconfig.json", _umbrella("core", "util"))
+    _write(tmp_path, "libs/tsconfig.base.json", json.dumps({"compilerOptions": {}}))
+    for lib in ("core", "util"):
+        config = {"extends": "../tsconfig.base.json", "include": ["src"]}
+        _write(tmp_path, f"libs/{lib}/tsconfig.json", json.dumps(config))
+    _write(tmp_path, "tools/tsconfig.json", _LEAF)
+    projects = discover_umbrella_projects(tmp_path)
+    assert projects == ["packages/app", "libs/core", "libs/util"]
+    _commit(tmp_path, "init")
+    assert _selected(tmp_path, projects, "libs/tsconfig.json") == projects
+    assert _selected(tmp_path, projects, "libs/tsconfig.base.json") == projects
+    assert _selected(tmp_path, projects, "libs/core/tsconfig.json") == ["libs/core"]
+    assert _selected(tmp_path, projects, "tools/tsconfig.json") == []
 
 
 def test_a_sibling_umbrella_change_selects_every_member(tmp_path: Path) -> None:
@@ -552,154 +2796,259 @@ def test_a_sibling_umbrella_change_selects_every_member(tmp_path: Path) -> None:
     config may reference `configs/tsconfig.json`, whose own references name
     sibling directories. Changing only that file adds and removes members
     (discovery walks `[a, b]`, then `[b, c]`), yet no member is under `configs/`,
-    so the selector owns nothing: it keeps the full set, and the rebuild covers
+    so no member owns it: as a hub it keeps the full set, and the rebuild covers
     the member that entered and the one that left."""
-    _write(
-        tmp_path,
-        "tsconfig.json",
-        json.dumps({"files": [], "references": [{"path": "configs"}]}),
-    )
-    _write(
-        tmp_path,
-        "configs/tsconfig.json",
-        json.dumps({"files": [], "references": [{"path": "../a"}, {"path": "../b"}]}),
-    )
+    _write(tmp_path, "tsconfig.json", _umbrella("configs"))
+    _write(tmp_path, "configs/tsconfig.json", _umbrella("../a", "../b"))
     for member in ("a", "b", "c"):
         _write(tmp_path, f"{member}/tsconfig.json", json.dumps({"include": ["*.ts"]}))
     assert discover_umbrella_projects(tmp_path) == ["a", "b"]
+    base = _commit(tmp_path, "base")
     # The window changes only the sibling umbrella; a [] selection would leave
     # the departing member live and miss the entering one.
-    assert select_projects_for_delta(["a", "b"], ["configs/tsconfig.json"]) == ["a", "b"]
-    _write(
-        tmp_path,
-        "configs/tsconfig.json",
-        json.dumps({"files": [], "references": [{"path": "../b"}, {"path": "../c"}]}),
-    )
+    assert _selected(tmp_path, ["a", "b"], "configs/tsconfig.json") == ["a", "b"]
+    _write(tmp_path, "configs/tsconfig.json", _umbrella("../b", "../c"))
     assert discover_umbrella_projects(tmp_path) == ["b", "c"]
-    assert select_projects_for_delta(["b", "c"], ["configs/tsconfig.json"]) == ["b", "c"]
+    _commit(tmp_path, "head")
+    assert _selected(tmp_path, ["b", "c"], "configs/tsconfig.json", base=base) == ["b", "c"]
 
 
-def test_a_member_stop_config_selects_only_its_member() -> None:
+def test_a_member_stop_config_selects_only_its_member(tmp_path: Path) -> None:
     """A member's own config is the one config `discover` read and stopped at
     for that member: a leaf's change adds and removes no member, so it selects
-    only that member. Any deeper config in the member's directory is one
-    discovery may have expanded through, and selects them all."""
-    projects = ["packages/app", "libs/core"]
-    assert select_projects_for_delta(projects, ["libs/core/tsconfig.json"]) == ["libs/core"]
-    assert select_projects_for_delta(projects, ["libs/core/tools/tsconfig.json"]) == projects
+    only that member. A deeper config in the member's directory that the root
+    names is one discovery expanded through, and selects them all."""
+    _write(tmp_path, "tsconfig.json", _umbrella("packages/app", "libs/core", "libs/core/tools"))
+    _write(tmp_path, "packages/app/tsconfig.json", _LEAF)
+    _write(tmp_path, "libs/core/tsconfig.json", _LEAF)
+    _write(tmp_path, "libs/core/tools/tsconfig.json", _umbrella("../../util"))
+    _write(tmp_path, "libs/util/tsconfig.json", _LEAF)
+    projects = discover_umbrella_projects(tmp_path)
+    assert projects == ["packages/app", "libs/core", "libs/util"]
+    _commit(tmp_path, "init")
+    assert _selected(tmp_path, projects, "libs/core/tsconfig.json") == ["libs/core"]
+    assert _selected(tmp_path, projects, "libs/core/tools/tsconfig.json") == projects
 
 
-def test_an_explicit_file_member_stop_config_selects_only_that_member() -> None:
+def test_an_explicit_file_member_stop_config_selects_only_that_member(tmp_path: Path) -> None:
     """A member named by its config file has that file as its stop config:
-    changing it selects only that member, and a sibling member is untouched."""
-    projects = ["packages/app/tsconfig.build.json", "libs/core"]
-    assert select_projects_for_delta(projects, ["packages/app/tsconfig.build.json"]) == [
+    changing it selects only that member, and a sibling member is untouched. The
+    config beside it that it extends counts with what the members extend, which may
+    be another member's too, so it keeps the full set."""
+    _write(tmp_path, "tsconfig.json", _umbrella("packages/app/tsconfig.build.json", "libs/core"))
+    _write(tmp_path, "packages/app/tsconfig.json", json.dumps({"compilerOptions": {}}))
+    build = {"extends": "./tsconfig.json", "include": ["src"]}
+    _write(tmp_path, "packages/app/tsconfig.build.json", json.dumps(build))
+    _write(tmp_path, "libs/core/tsconfig.json", _LEAF)
+    projects = discover_umbrella_projects(tmp_path)
+    assert projects == ["packages/app/tsconfig.build.json", "libs/core"]
+    _commit(tmp_path, "init")
+    assert _selected(tmp_path, projects, "packages/app/tsconfig.build.json") == [
         "packages/app/tsconfig.build.json"
     ]
+    assert _selected(tmp_path, projects, "packages/app/tsconfig.json") == projects
 
 
-def test_a_config_change_in_another_path_spelling_keeps_the_full_set() -> None:
+def test_a_config_change_in_another_path_spelling_keeps_the_full_set(tmp_path: Path) -> None:
     """Changed paths are normalized before matching: a leading `./` or a
-    backslash does not let a walked config past the conservative rule."""
-    projects = ["libs/core", "libs/util"]
-    assert select_projects_for_delta(projects, ["./libs/core/tools/tsconfig.json"]) == projects
-    assert select_projects_for_delta(projects, ["libs\\core\\tools\\tsconfig.json"]) == projects
+    backslash does not let a hub's change past the full set."""
+    _write(tmp_path, "tsconfig.json", _umbrella("libs/core", "libs/core/tools"))
+    _write(tmp_path, "libs/core/tsconfig.json", _LEAF)
+    _write(tmp_path, "libs/core/tools/tsconfig.json", _umbrella("../../util"))
+    _write(tmp_path, "libs/util/tsconfig.json", _LEAF)
+    projects = discover_umbrella_projects(tmp_path)
+    assert projects == ["libs/core", "libs/util"]
+    _commit(tmp_path, "init")
+    for spelling in ("./libs/core/tools/tsconfig.json", "libs\\core\\tools\\tsconfig.json"):
+        assert _selected(tmp_path, projects, spelling) == projects, spelling
 
 
-def test_a_member_directory_named_like_a_config_stays_conservative() -> None:
+def test_a_member_directory_named_like_a_config_selects_that_member(tmp_path: Path) -> None:
     """A member *directory* named `x.json` is a member, not an explicit file:
-    discovery reads `x.json/tsconfig.json`, which is not that member's stop
-    config, so its change keeps the full set — conservative, and never a
-    missed member."""
-    assert select_projects_for_delta(["x.json", "y"], ["x.json/tsconfig.json"]) == [
-        "x.json",
-        "y",
-    ]
+    discovery reads `x.json/tsconfig.json`, and its change selects that member:
+    never a missed member."""
+    _write(tmp_path, "tsconfig.json", _umbrella("x.json", "y"))
+    _write(tmp_path, "x.json/tsconfig.json", _LEAF)
+    _write(tmp_path, "y/tsconfig.json", _LEAF)
+    projects = discover_umbrella_projects(tmp_path)
+    assert projects == ["x.json", "y"]
+    _commit(tmp_path, "init")
+    assert _selected(tmp_path, projects, "x.json/tsconfig.json") == ["x.json"]
 
 
-def test_a_collapsed_hub_selects_every_member_by_its_base_config() -> None:
+def test_a_package_json_above_a_member_selects_the_member_it_scopes(tmp_path: Path) -> None:
+    """TypeScript 5.9.3 reads a file's `type`, `imports` and self-named `exports` from the
+    nearest `package.json` above it: with NodeNext, `pkg/app/a.ts` imports `#shared`
+    through `pkg/package.json`, and retargeting it from `./app/one.js` to `./app/two.js`
+    moves the import (`tsc --traceResolution`). The window selects `pkg/app`, not `lib`,
+    and so does one that deletes the manifest, which was nearest at the base. With a
+    `package.json` of its own in `pkg/app`, the one above it selects none."""
+    node = {"module": "nodenext", "moduleResolution": "nodenext", "noEmit": True}
+    leaf = json.dumps({"compilerOptions": node, "include": ["."]})
+    _write(tmp_path, "package.json", json.dumps({"name": "root", "private": True}))
+    _write(tmp_path, "tsconfig.json", _umbrella("pkg/app", "lib"))
+    for member in ("pkg/app", "lib"):
+        _write(tmp_path, f"{member}/tsconfig.json", leaf)
+    _write(tmp_path, "pkg/app/a.ts", 'import { v } from "#shared";\nexport const w = v;\n')
+    _write(tmp_path, "pkg/app/one.ts", "export const v = 1;\n")
+    _write(tmp_path, "pkg/app/two.ts", 'export const v = "two";\n')
+    _write(tmp_path, "lib/l.ts", "export const l = 1;\n")
+    projects = discover_umbrella_projects(tmp_path)
+    assert projects == ["pkg/app", "lib"]
+
+    def manifest(target: str) -> None:
+        imports = {"#shared": target}
+        _write(tmp_path, "pkg/package.json", json.dumps({"type": "module", "imports": imports}))
+
+    manifest("./app/one.js")
+    base = _commit(tmp_path, "base")
+    manifest("./app/two.js")
+    head = _commit(tmp_path, "head")
+    assert _selected(tmp_path, projects, "pkg/package.json", base=base) == ["pkg/app"]
+    (tmp_path / "pkg/package.json").unlink()
+    _commit(tmp_path, "delete")
+    assert _selected(tmp_path, projects, "pkg/package.json", base=head, deleted=True) == ["pkg/app"]
+    _write(tmp_path, "pkg/app/package.json", json.dumps({"type": "module"}))
+    base = _commit(tmp_path, "own")
+    manifest("./app/one.js")
+    _commit(tmp_path, "shadowed")
+    assert _selected(tmp_path, projects, "pkg/package.json", base=base) == []
+
+
+def test_a_linked_package_json_selects_by_the_file_it_names(tmp_path: Path) -> None:
+    """`pkg/package.json` may be a link to `pkg/manifest.json`, which TypeScript reads
+    through it: retargeting `#shared` in `manifest.json` alone moves the import of
+    `pkg/app/a.ts` from `one.ts` to `two.ts` (TypeScript 5.9.3), and the window lists
+    only `pkg/manifest.json`. It counts as a change of the manifest the link names: it
+    selects `pkg/app`, the member that manifest is nearest to, and the config check
+    counts it. A root `package.json` linked the same way keeps the full set."""
+    node = {"module": "nodenext", "moduleResolution": "nodenext", "noEmit": True}
+    leaf = json.dumps({"compilerOptions": node, "include": ["."]})
+    _write(tmp_path, "root.json", json.dumps({"name": "root", "private": True}))
+    (tmp_path / "package.json").symlink_to("root.json")
+    _write(tmp_path, "tsconfig.json", _umbrella("pkg/app", "lib"))
+    for member in ("pkg/app", "lib"):
+        _write(tmp_path, f"{member}/tsconfig.json", leaf)
+    _write(tmp_path, "pkg/app/a.ts", 'import { v } from "#shared";\nexport const w = v;\n')
+    _write(tmp_path, "pkg/app/one.ts", "export const v = 1;\n")
+    _write(tmp_path, "pkg/app/two.ts", 'export const v = "two";\n')
+    _write(tmp_path, "lib/l.ts", "export const l = 1;\n")
+    (tmp_path / "pkg/package.json").symlink_to("manifest.json")
+    projects = discover_umbrella_projects(tmp_path)
+    assert projects == ["pkg/app", "lib"]
+
+    def manifest(target: str) -> None:
+        imports = {"#shared": target}
+        _write(tmp_path, "pkg/manifest.json", json.dumps({"type": "module", "imports": imports}))
+
+    manifest("./app/one.js")
+    base = _commit(tmp_path, "base")
+    manifest("./app/two.js")
+    _commit(tmp_path, "head")
+    assert _selected(tmp_path, projects, "pkg/manifest.json", base=base) == ["pkg/app"]
+    assert _run("has-config", tmp_path, "pkg/manifest.json", "--", *projects).returncode == 0
+    assert _selected(tmp_path, projects, "root.json", base=base) == projects
+
+
+def test_exports_moved_reads_a_reordered_condition_and_not_a_version_bump(tmp_path: Path) -> None:
+    """The workspace rewrite takes the first target of an `exports` object no standard
+    condition matches, so reordering its keys moves the alias; a version bump moves none."""
+
+    def manifest(exports: dict[str, Any], version: str = "1.0.0") -> None:
+        data = {"name": "@x/lib", "version": version, "exports": {".": exports}}
+        _write(tmp_path, "packages/lib/package.json", json.dumps(data))
+
+    manifest({"browser": "./dist/a.js", "worker": "./dist/b.js"})
+    base = _commit(tmp_path, "base")
+    changed = ["packages/lib/package.json"]
+    manifest({"browser": "./dist/a.js", "worker": "./dist/b.js"}, version="1.0.1")
+    assert _MOD.exports_moved(tmp_path, base, changed) is False
+    manifest({"worker": "./dist/b.js", "browser": "./dist/a.js"})
+    assert _MOD.exports_moved(tmp_path, base, changed) is True
+
+
+def _collapsed(root: Path, member_config: str, base: str, head: str, *others: str) -> str:
+    """A root that names `member_config` and `others`, whose config holds `base` in the
+    first commit and `head` in the second, which is checked out; the first commit."""
+    member = member_config.removesuffix("/tsconfig.json")
+    _write(root, "tsconfig.json", _umbrella(member, *others))
+    for other in ("a", "b", *others):
+        _write(root, f"{other}/tsconfig.json", _LEAF)
+    _write(root, member_config, base)
+    first = _commit(root, "base")
+    _write(root, member_config, head)
+    _commit(root, "head")
+    return first
+
+
+def test_a_collapsed_hub_selects_every_member_by_its_base_config(tmp_path: Path) -> None:
     """A root may reference a hub directly: when the hub collapses into a
     leaf, its own config becomes a member's stop config, and the head tree
-    cannot tell it from a leaf that always was one. With the changed config's
-    content at BASE, the selector sees it was an umbrella there — the change
-    retired the members it expanded — and keeps the full set. A stop config
-    that was a leaf at BASE adds and removes no member: it selects only its
-    member."""
-    projects = ["hub", "other"]
-    hub_umbrella = {"files": [], "references": [{"path": "../a"}, {"path": "../b"}]}
-    hub_leaf = {"include": ["src"]}
-    # without the base content the selector keeps its conservative fallback
-    assert select_projects_for_delta(projects, ["hub/tsconfig.json"]) == ["hub"]
-    assert (
-        select_projects_for_delta(
-            projects, ["hub/tsconfig.json"], {"hub/tsconfig.json": hub_umbrella}
-        )
-        == projects
-    )
+    cannot tell it from a leaf that always was one. From the window's base, the
+    filter reads it was an umbrella there (`hubs_at`): the change retired the members
+    it expanded, and it keeps the full set. A stop config that was a leaf at BASE
+    adds and removes no member: it selects only its member."""
+    hub, leaf = _umbrella("../a", "../b"), json.dumps({"include": ["src", "more"]})
+    root = tmp_path / "collapsed"
+    base = _collapsed(root, "hub/tsconfig.json", hub, _LEAF, "other")
+    projects = discover_umbrella_projects(root)
+    assert projects == ["hub", "other"]
+    # without the base the head tree reads a leaf
+    assert _selected(root, projects, "hub/tsconfig.json") == ["hub"]
+    assert _selected(root, projects, "hub/tsconfig.json", base=base) == projects
     # a leaf at BASE was a member there too: its change retires no member
-    assert select_projects_for_delta(
-        projects, ["hub/tsconfig.json"], {"hub/tsconfig.json": hub_leaf}
-    ) == ["hub"]
+    root = tmp_path / "leaf"
+    base = _collapsed(root, "hub/tsconfig.json", _LEAF, leaf, "other")
+    assert _selected(root, projects, "hub/tsconfig.json", base=base) == ["hub"]
     # the same collapse through an explicit-file member
-    assert select_projects_for_delta(
-        ["app/tsconfig.build.json", "libs/core"],
-        ["app/tsconfig.build.json"],
-        {"app/tsconfig.build.json": hub_umbrella},
-    ) == ["app/tsconfig.build.json", "libs/core"]
+    root = tmp_path / "explicit"
+    base = _collapsed(root, "app/tsconfig.build.json", _umbrella("../a"), _LEAF, "libs/core")
+    projects = discover_umbrella_projects(root)
+    assert projects == ["app/tsconfig.build.json", "libs/core"]
+    assert _selected(root, projects, "app/tsconfig.build.json", base=base) == projects
     # a nested hub's collapse reads the same way
-    assert select_projects_for_delta(
-        ["app", "app/hub", "other"],
-        ["app/hub/tsconfig.json"],
-        {"app/hub/tsconfig.json": {"files": [], "references": [{"path": "../../a"}]}},
-    ) == ["app", "app/hub", "other"]
-    # an unrelated config's base content selects nothing extra
-    assert select_projects_for_delta(
-        projects, ["hub/tsconfig.json"], {"other/tsconfig.json": hub_umbrella}
-    ) == ["hub"]
+    root = tmp_path / "nested"
+    base = _collapsed(root, "app/hub/tsconfig.json", _umbrella("../../a"), _LEAF, "app", "other")
+    projects = discover_umbrella_projects(root)
+    assert projects == ["app/hub", "app", "other"]
+    assert _selected(root, projects, "app/hub/tsconfig.json", base=base) == projects
 
 
-def test_an_explicit_member_named_by_a_non_tsconfig_json_selects_itself() -> None:
+def test_an_explicit_member_named_by_a_non_tsconfig_json_selects_itself(tmp_path: Path) -> None:
     """Discovery accepts any explicit `.json` reference, so `app/build.json`
     is a member. Changing that member's own config is its own change: it
     selects that member even though the resolution-change name guard only
-    knows tsconfig names."""
-    assert select_projects_for_delta(["app/build.json", "libs/core"], ["app/build.json"]) == [
-        "app/build.json"
-    ]
+    knows tsconfig and jsconfig names, and the configs the members read leave a
+    member's own out (`extended_configs`)."""
+    root = tmp_path / "build"
+    _write(root, "tsconfig.json", _umbrella("app/build.json", "libs/core"))
+    _write(root, "app/build.json", _LEAF)
+    _write(root, "libs/core/tsconfig.json", _LEAF)
+    _commit(root, "init")
+    assert _selected(root, ["app/build.json", "libs/core"], "app/build.json") == ["app/build.json"]
     # a jsconfig member's own config is its own change too
-    assert select_projects_for_delta(["web/jsconfig.json", "lib"], ["web/jsconfig.json"]) == [
-        "web/jsconfig.json"
-    ]
+    root = tmp_path / "jsconfig"
+    _write(root, "tsconfig.json", _umbrella("web/jsconfig.json", "lib"))
+    _write(root, "web/jsconfig.json", _LEAF)
+    _write(root, "lib/tsconfig.json", _LEAF)
+    _commit(root, "init")
+    projects = ["web/jsconfig.json", "lib"]
+    assert _selected(root, projects, "web/jsconfig.json") == ["web/jsconfig.json"]
     # and its collapse is the same collapse: an umbrella at BASE keeps the
     # full set whatever the member's config is named
-    assert select_projects_for_delta(
-        ["app/build.json", "libs/core"],
-        ["app/build.json"],
-        {"app/build.json": {"files": [], "references": [{"path": "../a"}]}},
-    ) == ["app/build.json", "libs/core"]
-    assert select_projects_for_delta(
-        ["app/build.json", "libs/core"],
-        ["app/build.json"],
-        {"app/build.json": {"include": ["src"]}},
-    ) == ["app/build.json"]
-    # the same collapse one level up: a member the root names by an explicit
-    # .json at the checkout root reads BASE too — the root guard must not
-    # outrank the stop-config lookup
-    assert select_projects_for_delta(
-        ["build.json", "other"],
-        ["build.json"],
-        {"build.json": {"files": [], "references": [{"path": "a"}]}},
-    ) == ["build.json", "other"]
-    # a root member whose BASE config was a leaf retires no member
-    assert select_projects_for_delta(
-        ["build.json", "other"], ["build.json"], {"build.json": {"include": ["src"]}}
-    ) == ["build.json"]
-    # a root tsconfig is shared already: unchanged, the root guard still owns it
-    assert select_projects_for_delta(
-        ["tsconfig.json", "other"],
-        ["tsconfig.json"],
-        {"tsconfig.json": {"files": [], "references": [{"path": "a"}]}},
-    ) == ["tsconfig.json", "other"]
+    for config, others in (("app/build.json", ("libs/core",)), ("build.json", ("other",))):
+        root = tmp_path / f"collapsed-{config.replace('/', '-')}"
+        hub = _umbrella("a") if "/" not in config else _umbrella("../a")
+        base = _collapsed(root, config, hub, _LEAF, *others)
+        projects = [config, *others]
+        assert discover_umbrella_projects(root) == projects
+        assert _selected(root, projects, config, base=base) == projects
+        # a leaf at BASE retires no member
+        root = tmp_path / f"leaf-{config.replace('/', '-')}"
+        base = _collapsed(root, config, _LEAF, json.dumps({"include": ["more"]}), *others)
+        assert _selected(root, projects, config, base=base) == [config]
+    # a root tsconfig is shared already
+    assert _selected(root, projects, "tsconfig.json") == projects
 
 
 def test_has_config_recognises_an_explicit_member_config(tmp_path: Path) -> None:
@@ -742,133 +3091,99 @@ def test_has_config_recognises_an_explicit_member_config(tmp_path: Path) -> None
 
 
 def test_a_json_array_at_base_is_not_a_config(tmp_path: Path) -> None:
-    """`_base_config` must reject a non-object JSON at BASE the way
-    `load_tsconfig` does: a fixture like `[1, 2]` is not a config, and
-    handing it to `is_umbrella_tsconfig` raises instead of selecting."""
-    repo = tmp_path / "repo"
-    repo.mkdir()
-
-    def git(*args: str) -> str:
-        return subprocess.run(
-            ["git", "-C", str(repo), *args], check=True, capture_output=True
-        ).stdout.decode()
-
-    subprocess.run(["git", "init", "-q", str(repo)], check=True, capture_output=True)
-    fixture = repo / "fixtures"
-    fixture.mkdir()
-    (fixture / "rows.json").write_text("[1, 2]\n")
-    (repo / "tsconfig.json").write_text(json.dumps({"include": ["*.ts"]}))
-    git("add", "-A")
-    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
-    base = git("rev-parse", "HEAD").strip()
-    assert _MOD._base_config(repo, base, "fixtures/rows.json") is None
-    assert _MOD._base_config(repo, base, "tsconfig.json") == {"include": ["*.ts"]}
-    assert _MOD._base_config(repo, base, "missing.json") is None
+    """`hubs_at` rejects a non-object JSON at BASE the way `load_tsconfig` does: a
+    fixture like `[1, 2]` is no config, under a tsconfig's name or a member's own
+    config's too, and handing it to `is_umbrella_tsconfig` would raise instead of
+    selecting."""
+    _write(tmp_path, "fixtures/rows.json", "[1, 2]\n")
+    _write(tmp_path, "fixtures/tsconfig.json", "[1, 2]\n")
+    _write(tmp_path, "app/build.json", "[1, 2]\n")
+    _write(tmp_path, "tsconfig.json", json.dumps({"include": ["*.ts"]}))
+    base = _commit(tmp_path, "init")
+    paths = ["fixtures/rows.json", "fixtures/tsconfig.json", "app/build.json"]
+    paths += ["tsconfig.json", "missing.json"]
+    assert _MOD.hubs_at(tmp_path, base, paths, ["app/build.json"]) == set()
 
 
 def test_an_expanded_hub_config_change_selects_every_member(tmp_path: Path) -> None:
     """The root references `app`, `app/hub/build.json` and `other`; the hub
-    config is an umbrella (`files: []`, references `../../a`). Discovery
-    names `[app, a, other]`, then `[app, b, other]` — the hub itself is
-    absent from the member list and its name is no tsconfig, so neither the
-    leaf stop-config rule nor the name guard sees its change. With the
-    expanded set from discovery, the change keeps the full set: `b` runs and
-    `a` retires."""
-    _write(
-        tmp_path,
-        "tsconfig.json",
-        json.dumps(
-            {
-                "files": [],
-                "references": [
-                    {"path": "app"},
-                    {"path": "app/hub/build.json"},
-                    {"path": "other"},
-                ],
-            }
-        ),
-    )
+    config is an umbrella (`files: []`, references `../../b`). Discovery
+    names `[app, b, other]`: the hub itself is absent from the member list and
+    its name is no tsconfig, so neither the stop-config rule nor the name guard
+    sees its change. As an umbrella config the member list is read from
+    (`umbrella_configs`), the change keeps the full set, and `has-config`, which
+    reads the configs the root references, sees it."""
+    _write(tmp_path, "tsconfig.json", _umbrella("app", "app/hub/build.json", "other"))
     _write(tmp_path, "app/tsconfig.json", json.dumps({"include": ["*.ts"]}))
     _write(tmp_path, "other/tsconfig.json", json.dumps({"include": ["*.ts"]}))
     for member in ("a", "b"):
         _write(tmp_path, f"{member}/tsconfig.json", json.dumps({"include": ["*.ts"]}))
-    hub = {"files": [], "references": [{"path": "../../b"}]}
-    _write(tmp_path, "app/hub/build.json", json.dumps(hub))
+    _write(tmp_path, "app/hub/build.json", _umbrella("../../b"))
     projects = discover_umbrella_projects(tmp_path)
     assert projects == ["app", "b", "other"]
-    expanded = expanded_config_paths(tmp_path)
-    assert expanded == {"app/hub/build.json"}
+    hubs = _MOD.umbrella_configs(tmp_path)
+    assert hubs == {"tsconfig.json", "app/hub/build.json"}
     change = ["app/hub/build.json"]
-    # without the expanded set the change selects nothing and gates nothing
+    # without the hubs the change selects nothing and gates nothing
     assert select_projects_for_delta(projects, change) == []
-    assert select_projects_for_delta(projects, change, None, expanded) == projects
+    assert select_projects_for_delta(projects, change, hubs=hubs) == projects
+    _commit(tmp_path, "init")
+    assert _selected(tmp_path, projects, change[0]) == projects
     # and has-config sees it: the config-only window must convert what it
-    # reindexed, with the checkout to discover the expanded config from
+    # reindexed, with the checkout to read the configs from
     changed = tmp_path / "changed.txt"
     changed.write_bytes(os.fsencode(change[0]) + b"\0")
-    deleted = tmp_path / "deleted.txt"
-    deleted.write_bytes(b"")
     for extra in ([], ["--checkout", str(tmp_path)]):
         rc = subprocess.run(
-            [
-                sys.executable,
-                str(_SCRIPT),
-                "has-config",
-                "--changed-file-list",
-                str(changed),
-                "--deleted-file-list",
-                str(deleted),
-                *extra,
-                "--",
-                *projects,
-            ],
+            [sys.executable, str(_SCRIPT), "has-config", "--changed-file-list", str(changed)]
+            + [*extra, "--", *projects],
             capture_output=True,
         ).returncode
         assert rc == (1 if not extra else 0)
 
 
-def test_a_deleted_explicit_member_reads_its_base_config_too() -> None:
+def test_a_deleted_explicit_member_reads_its_base_config_too(tmp_path: Path) -> None:
     """Deleting an explicit member's config is that member's own change:
     HEAD discovery still names the member (the reference resolves to nothing,
-    and a missing directory is still a member), so the pass indexes it, the
-    indexer fails it, and the worker keeps its rows as skipped — unless it
-    was an umbrella at BASE, whose deletion retired the members it expanded:
-    only the full set retires their rows."""
+    and a missing target is still a member), so the filter selects it alone,
+    unless it was an umbrella at BASE, whose deletion retired the members it
+    expanded: only the full set retires their rows."""
     projects = ["app/build.json", "other", "libs/core"]
-    deleted = ["app/build.json"]
-    assert select_projects_for_delta(
-        projects, deleted, {"app/build.json": {"include": ["src"]}}
-    ) == ["app/build.json"]
-    assert (
-        select_projects_for_delta(
-            projects,
-            deleted,
-            {"app/build.json": {"files": [], "references": [{"path": "../a"}]}},
-        )
-        == projects
-    )
+    for name, base_config, selected in (
+        ("leaf", _LEAF, ["app/build.json"]),
+        ("hub", _umbrella("../a"), projects),
+    ):
+        root = tmp_path / name
+        _write(root, "tsconfig.json", _umbrella(*projects))
+        for member in ("a", "other", "libs/core"):
+            _write(root, f"{member}/tsconfig.json", _LEAF)
+        _write(root, "app/build.json", base_config)
+        base = _commit(root, "base")
+        (root / "app/build.json").unlink()
+        _commit(root, "head")
+        assert discover_umbrella_projects(root) == projects
+        assert _selected(root, projects, "app/build.json", base=base, deleted=True) == selected
 
 
 def test_a_hub_that_collapsed_to_a_member_change_selects_every_member(tmp_path: Path) -> None:
     """A hub inside a member that collapsed into a leaf since the last pass
     retired the members it used to expand (discovery walked `[app, a, other]`,
     now names `[app, app/hub, other]`). Its config is now a member's stop
-    config, but it sits below the member `app`: the selector cannot tell it
-    from a hub that is one, and only the full set retires `a`'s rows."""
-    _write(
-        tmp_path,
-        "tsconfig.json",
-        json.dumps(
-            {"files": [], "references": [{"path": "app"}, {"path": "app/hub"}, {"path": "other"}]}
-        ),
-    )
-    _write(tmp_path, "app/tsconfig.json", json.dumps({"include": ["*.ts"]}))
-    _write(tmp_path, "other/tsconfig.json", json.dumps({"include": ["*.ts"]}))
-    _write(tmp_path, "a/tsconfig.json", json.dumps({"include": ["*.ts"]}))
+    config below the member `app`; the head tree alone selects the members that
+    own it, and from the window's base the filter reads it was an umbrella there,
+    so only the full set retires `a`'s rows."""
+    _write(tmp_path, "tsconfig.json", _umbrella("app", "app/hub", "other"))
+    for member in ("app", "other", "a"):
+        _write(tmp_path, f"{member}/tsconfig.json", json.dumps({"include": ["*.ts"]}))
+    _write(tmp_path, "app/hub/tsconfig.json", _umbrella("../../a"))
+    assert discover_umbrella_projects(tmp_path) == ["app", "a", "other"]
+    base = _commit(tmp_path, "base")
     _write(tmp_path, "app/hub/tsconfig.json", json.dumps({"include": ["*.ts"]}))
+    _commit(tmp_path, "head")
     projects = discover_umbrella_projects(tmp_path)
     assert projects == ["app", "app/hub", "other"]
-    assert select_projects_for_delta(projects, ["app/hub/tsconfig.json"]) == projects
+    assert _selected(tmp_path, projects, "app/hub/tsconfig.json") == ["app", "app/hub"]
+    assert _selected(tmp_path, projects, "app/hub/tsconfig.json", base=base) == projects
 
 
 def test_a_hub_inside_a_member_change_selects_every_member(tmp_path: Path) -> None:
@@ -877,30 +3192,21 @@ def test_a_hub_inside_a_member_change_selects_every_member(tmp_path: Path) -> No
     reference swaps a member (discovery walks `[app, a, other]`, then
     `[app, b, other]`), yet the hub sits below the member `app`, so a rule
     keyed on member scopes owns it for `app` alone and the swap is missed. The
-    hub is not the config discovery stopped at for any member, so the
-    selector keeps the full set: the rebuild covers the member that entered
-    and the full pass retires the one that left."""
-    _write(
-        tmp_path,
-        "tsconfig.json",
-        json.dumps(
-            {"files": [], "references": [{"path": "app"}, {"path": "app/hub"}, {"path": "other"}]}
-        ),
-    )
+    hub is an umbrella config the member list is read from, so the selector
+    keeps the full set: the rebuild covers the member that entered and the full
+    pass retires the one that left."""
+    _write(tmp_path, "tsconfig.json", _umbrella("app", "app/hub", "other"))
     _write(tmp_path, "app/tsconfig.json", json.dumps({"include": ["*.ts"]}))
     _write(tmp_path, "other/tsconfig.json", json.dumps({"include": ["*.ts"]}))
     for member in ("a", "b"):
         _write(tmp_path, f"{member}/tsconfig.json", json.dumps({"include": ["*.ts"]}))
-    for hub in ({"path": "../../a"}, {"path": "../../b"}):
-        _write(
-            tmp_path,
-            "app/hub/tsconfig.json",
-            json.dumps({"files": [], "references": [hub]}),
-        )
+    for hub in ("../../a", "../../b"):
+        _write(tmp_path, "app/hub/tsconfig.json", _umbrella(hub))
+        _commit(tmp_path, hub)
         projects = discover_umbrella_projects(tmp_path)
-        # the window changed only the hub; a [app] selection would leave the
+        # the window changed only the hub; an [app] selection would leave the
         # departing member live and miss the entering one
-        assert select_projects_for_delta(projects, ["app/hub/tsconfig.json"]) == projects
+        assert _selected(tmp_path, projects, "app/hub/tsconfig.json") == projects
     assert discover_umbrella_projects(tmp_path) == ["app", "b", "other"]
 
 
@@ -909,97 +3215,23 @@ def test_filter_reads_base_only_for_config_names(tmp_path: Path) -> None:
     config named something other than tsconfig* (`app/build.json`) still reads
     BASE, so its collapse from an umbrella keeps the full set; a non-member JSON
     fixture is not loaded as a config even when its object has an umbrella's
-    shape (it would otherwise force a full rebuild)."""
-    _write(
-        tmp_path,
-        "tsconfig.json",
-        json.dumps({"files": [], "references": [{"path": "app/build.json"}, {"path": "other"}]}),
-    )
-    _write(
-        tmp_path,
-        "app/build.json",
-        json.dumps({"files": [], "references": [{"path": "../extra"}]}),
-    )
+    shape, or is past the read limit (either would otherwise force a full
+    rebuild)."""
+    _write(tmp_path, "tsconfig.json", _umbrella("app/build.json", "other"))
+    _write(tmp_path, "app/build.json", _umbrella("../extra"))
     _write(tmp_path, "extra/tsconfig.json", json.dumps({"include": ["*.ts"]}))
     _write(tmp_path, "other/tsconfig.json", json.dumps({"include": ["*.ts"]}))
-    _write(
-        tmp_path,
-        "fixtures/rows.json",
-        json.dumps({"files": [], "references": [{"path": "../app"}]}),
-    )
-    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, capture_output=True)
-    subprocess.run(["git", "-C", str(tmp_path), "add", "-A"], check=True, capture_output=True)
-    subprocess.run(
-        [
-            "git",
-            "-C",
-            str(tmp_path),
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@t",
-            "commit",
-            "-qm",
-            "base",
-        ],
-        check=True,
-        capture_output=True,
-    )
-    base = (
-        subprocess.run(
-            ["git", "-C", str(tmp_path), "rev-parse", "HEAD"], check=True, capture_output=True
-        )
-        .stdout.decode()
-        .strip()
-    )
+    _write(tmp_path, "fixtures/rows.json", _umbrella("../app"))
+    _write(tmp_path, "fixtures/large.json", json.dumps({"rows": "x" * 2**20}))
+    base = _commit(tmp_path, "base")
     _write(tmp_path, "app/build.json", json.dumps({"include": ["src"]}))
     _write(tmp_path, "fixtures/rows.json", json.dumps({"a": 2}))
-    subprocess.run(["git", "-C", str(tmp_path), "add", "-A"], check=True, capture_output=True)
-    subprocess.run(
-        [
-            "git",
-            "-C",
-            str(tmp_path),
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@t",
-            "commit",
-            "-qm",
-            "head",
-        ],
-        check=True,
-        capture_output=True,
-    )
-    changed = tmp_path / "changed.txt"
-    deleted = tmp_path / "deleted.txt"
-    deleted.write_bytes(b"")
-
-    def run(*paths: str) -> list[str]:
-        changed.write_bytes(b"".join(os.fsencode(path) + b"\0" for path in paths))
-        proc = subprocess.run(
-            [
-                sys.executable,
-                str(_SCRIPT),
-                "filter",
-                "--changed-file-list",
-                str(changed),
-                "--deleted-file-list",
-                str(deleted),
-                "--base-rev",
-                base,
-                "--checkout",
-                str(tmp_path),
-                "--",
-                "app/build.json",
-                "other",
-            ],
-            check=True,
-            capture_output=True,
-        )
-        return [name for name in proc.stdout.decode().split("\0") if name]
-
-    # the fixture's object looks like an umbrella but it is not a config
-    assert run("fixtures/rows.json") == []
+    _write(tmp_path, "fixtures/large.json", json.dumps({"rows": "y" * 2**20}))
+    _commit(tmp_path, "head")
+    projects = ["app/build.json", "other"]
+    assert discover_umbrella_projects(tmp_path) == projects
+    # the fixtures look like an umbrella, or are too large to read, but are no config
+    assert _selected(tmp_path, projects, "fixtures/rows.json", base=base) == []
+    assert _selected(tmp_path, projects, "fixtures/large.json", base=base) == []
     # an explicit member config keeps its BASE content whatever it is named
-    assert run("app/build.json") == ["app/build.json", "other"]
+    assert _selected(tmp_path, projects, "app/build.json", base=base) == projects

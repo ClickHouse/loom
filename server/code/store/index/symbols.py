@@ -5,14 +5,24 @@ hash of a symbol.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
+from datetime import datetime
 from itertools import zip_longest
 from typing import Any
 
 from clickhouse_connect.driver.binding import format_bind_value
 
-from server.code.domain.index.compiler_tiers import TIERS
-from server.code.domain.index.state import SCIP_STALE_PREFIX
+from server.code.domain.index.compiler_tiers import (
+    INDEXED_AT_TIERS,
+    TIERS,
+    applying_key,
+    moved_by,
+    named_detail_of,
+    named_since,
+    owned_suffixes,
+    path_watermark_key,
+)
+from server.code.domain.index.state import REVISION_MARK, SCIP_STALE_PREFIX
 from server.code.domain.index.test_gate import TEST_PATH_PATTERN
 from server.code.store.index.base import CodeRepoBase
 from server.code.store.index.sql import _batched, _hex, like_contains
@@ -36,6 +46,16 @@ FUNCTION_KINDS: tuple[str, ...] = ("function", "method", "fixture")
 # note can tell whether there are others.
 STALE_SHOWN = 3
 STALE_SAMPLE = STALE_SHOWN + 1
+# Stands in the stale sample for the files of an apply a tier's `applying_key` names, its
+# move not followed (`scip_stale_sample`): they read stale by `scip_stale_paths`, which
+# binds the paths it reads them for, and naming them would scan the tier's rows.
+UNMOVED_APPLY = "(an apply its move did not follow)"
+# The watermarks of the tiers dated by indexed_at, which `scip_stale_paths` reads by age
+# and commit (`INDEXED_AT_TIERS`)
+_DATED_KEYS = [t.watermark_key for t in TIERS if t.producer in INDEXED_AT_TIERS]
+# `owns_path` over a row's `path`, bound by `_owned`: `lower` folds ASCII letters only, as
+# `path_tier` does.
+_OWNED = "arrayExists(s -> endsWith(lower(path), s), {suffixes:Array(String)}) = {owned:Bool}"
 # Paths whose rows spell a member after a `.` (Java's and Scala's `<scope>::Type.member`)
 _DOT_MEMBER_PATH = r"\.(java|scala|sc)$"
 # The kinds of a `.` member there, the JVM lanes': the objects and columns a Java file's
@@ -48,10 +68,19 @@ _DOT_MEMBER_PATH = r"\.(java|scala|sc)$"
 _DOT_MEMBER_KINDS = ("class", "interface", "enum", "record", "function")
 
 
+def _owned(tier: str) -> dict[str, Any]:
+    """The parameters `_OWNED` binds to read the paths `tier` owns (`owned_suffixes`)."""
+    suffixes, owned = owned_suffixes(tier)
+    return {"suffixes": list(suffixes), "owned": owned}
+
+
 def _marks_in_force(keys: str) -> str:
     """The paths of the non-empty `SCIP_STALE_PREFIX` rows whose `state_key` matches
     `keys`. Only a build that writes marks empties one, when its apply of the file has
-    landed every round (`_mark_stale`): a build that predates the marks leaves the mark
+    landed every round (`_mark_stale`), for a Go module it moved past without building,
+    when a later run from that base builds the module (`scip_go_delta._end_unbuilt`), or
+    for a row a build did not compile, when the row holds that build's bytes
+    (`scip_delta.end_tied_marks`): a build that predates the marks leaves the mark
     counting, and it ends when this build applies the file."""
     return f"""
         -- `scip_stale:<tier>:<path>`; a path may hold ':' itself
@@ -63,16 +92,17 @@ def _marks_in_force(keys: str) -> str:
 
 
 def _stale_read_groups(paths: list[str]) -> Iterator[list[str]]:
-    """`paths` grouped so one statement's two list parameters each render within
-    `FIELD_BYTES`: the paths, and every path's mark under each tier. The marks list is
-    the larger — a mark a path for each tier, each prefixed — and it is the one a round
-    of long paths pushes past the field's bound. Both are cut together because a mark
-    answers for its own path: a mark bound in another statement reads that path fresh
-    here."""
+    """`paths` grouped so one statement's three list parameters each render within
+    `FIELD_BYTES`: the paths, each path's watermark key, and every path's mark under each
+    tier. The marks list is the larger — a mark a path for each tier, each prefixed — and
+    it is the one a round of long paths pushes past the field's bound. All are cut together
+    because a key and a mark answer for their own path: a mark bound in another statement
+    reads that path fresh here."""
     return chunks_multi(
         paths,
         widths=lambda p: (
             rendered_width(p),
+            rendered_width(path_watermark_key(p)),
             sum(rendered_width(f"{SCIP_STALE_PREFIX}{t.producer}:{p}") for t in TIERS),
         ),
     )
@@ -615,28 +645,145 @@ class SymbolsMixin(CodeRepoBase):
             covered |= {str(r["path"]) for r in rows}
         return covered
 
+    async def scip_rowed_paths(self, org: str, ns: str, paths: list[str]) -> set[str]:
+        """Paths the compiler tier holds a live row for, a symbol or an edge from the file:
+        the rows a revision mark keeps from reading as current (`scip_stale_paths`). A
+        file can hold edges and no symbol (one of only `#include` lines), so the paths
+        `scip_covered_paths` lacks are read again from the edges, the live version of
+        each edge's key as `live_edges_for_paths` reads it, in lists that each fit one
+        HTTP form field (`chunks`)."""
+        rowed = await self.scip_covered_paths(org, ns, paths)
+        for part in chunks([p for p in dict.fromkeys(paths) if p not in rowed]):
+            rows = await self._ch.query_all(
+                """
+                SELECT DISTINCT path
+                FROM (
+                    SELECT path
+                    FROM loom.code_edges
+                    WHERE org = {org:String} AND namespace = {ns:String}
+                      AND tier = 'scip' AND path IN {paths:Array(String)}
+                    GROUP BY edge_kind, to_symbol_id, from_symbol_id, path, line
+                    HAVING argMax(tombstoned_at IS NULL, version) = 1
+                )
+                """,
+                {"org": org, "ns": ns, "paths": part},
+            )
+            rowed |= {str(r["path"]) for r in rows}
+        return rowed
+
+    async def scip_marks_written_since(
+        self, org: str, ns: str, tier: str, version: int, *, limit: int, after: str = ""
+    ) -> list[str]:
+        """The paths whose `tier` mark (`SCIP_STALE_PREFIX`) is ended, by a row written at
+        `version` or later: the files an uploaded batch, or a native pass, whose move did not
+        follow its apply may have ended the mark of without writing a compiler row, as an
+        apply that finds a file's rows unchanged and writes none again may
+        (`scip_delta._apply_file`, `entry_lock.mark_unmoved_rows`). The
+        newest row of each mark is read (`FINAL`): a mark set since, or ended and set again,
+        stands as it was written, with its own end. At most `limit`, in path order from past
+        `after`: the last path of a full page is the next page's `after`."""
+        rows = await self._ch.query_all(
+            """
+            SELECT path FROM (
+                -- `scip_stale:<tier>:<path>`; a path may hold ':' itself
+                SELECT DISTINCT
+                    arrayStringConcat(arraySlice(splitByChar(':', state_key), 3), ':') AS path
+                FROM loom.code_index_state FINAL
+                WHERE org = {org:String} AND namespace = {ns:String}
+                  AND startsWith(state_key, {mark:String}) AND state_value = ''
+                  AND version >= {since:UInt64}
+            )
+            WHERE path > {after:String}
+            ORDER BY path
+            LIMIT {limit:UInt32}
+            """,
+            {
+                "org": org,
+                "ns": ns,
+                "mark": f"{SCIP_STALE_PREFIX}{tier}:",
+                "since": max(0, int(version)),
+                "after": after,
+                "limit": int(limit),
+            },
+        )
+        return [str(r["path"]) for r in rows]
+
+    async def scip_paths_written_since(
+        self,
+        org: str,
+        ns: str,
+        version: int,
+        tier: str,
+        *,
+        limit: int,
+        after: str = "",
+    ) -> list[str]:
+        """The paths `tier` owns (`owns_path`) that hold a compiler-tier row version, a
+        symbol or an edge from the file, live or a tombstone, at `version` or later: the
+        files an uploaded batch may have written since it named itself under its tier's
+        `applying_key`, once the list of them went with its parts
+        (`entry_lock.mark_unmoved_rows`). Read without `FINAL`: a version merged into a
+        later one is read through it. At most `limit`, in path order from past `after`:
+        the last path of a full page is the next page's `after`."""
+        rows = await self._ch.query_all(
+            f"""
+            SELECT path FROM (
+                SELECT DISTINCT path
+                FROM loom.code_symbols
+                WHERE org = {{org:String}} AND namespace = {{ns:String}} AND tier = 'scip'
+                  AND version >= {{since:UInt64}} AND path > {{after:String}} AND {_OWNED}
+                UNION DISTINCT
+                SELECT DISTINCT path
+                FROM loom.code_edges
+                WHERE org = {{org:String}} AND namespace = {{ns:String}} AND tier = 'scip'
+                  AND version >= {{since:UInt64}} AND path > {{after:String}} AND {_OWNED}
+            )
+            ORDER BY path
+            LIMIT {{limit:UInt32}}
+            """,
+            {
+                "org": org,
+                "ns": ns,
+                "since": max(0, int(version)),
+                **_owned(tier),
+                "after": after,
+                "limit": int(limit),
+            },
+        )
+        return [str(r["path"]) for r in rows]
+
     async def scip_stale_paths(self, org: str, ns: str, paths: list[str]) -> set[str]:
         """Paths a compiler-tier edge may not be read from as current: the fast tier
-        wrote the file's row after the compiler tier last ran (the `.py` watermark,
-        `scip_commit_py`, for a Python file when there is one, `scip_commit_jvm` for
-        `.java` / `.kt` / `.scala` when there is one, `scip_commit` otherwise), deleted the
-        file, or holds no row for it, or the compiler tier's last delta for it skipped
-        its document (a `SCIP_STALE_PREFIX` row). The fast tier writes a file row when
-        the file's bytes change, so a row newer than the watermark is content the
-        compiler tier has not seen; a deleted or unknown file is a tree the compiler
-        tier's rows no longer describe; a skipped document left the rows of its earlier
-        state, until this build applies the file again (`_marks_in_force`). Both lists
-        travel in statements that each fit one HTTP form field, `paths` and its marks
-        under every tier cut together (`_stale_read_groups`).
+        wrote the file's row after the time the watermark of the tier that owns the file
+        holds to (`path_watermark_key`; an unset or cleared one is no run), deleted the
+        file, or holds no row for it, or a compiler tier marked it (a `SCIP_STALE_PREFIX`
+        row, under any tier): its last delta for the file skipped its document, the Go
+        watermark moved past a change to the file without applying it, a build found the
+        row indexed past the build's commit with other bytes, or could not tie it to its
+        commit (`scip_delta.uncovered_of`), or an uploaded batch that names the file failed
+        after its apply began (`scip_apply._keep_stale`), or one that may have written its
+        rows expired before its move (`entry_lock.mark_unmoved_rows`), or the apply its
+        tier's `applying_key` names, which its move has not followed, may have written a
+        row of the file or ended its mark (`_unmoved_paths`): an apply stopped before its
+        move leaves rows of a commit the watermark does not vouch for, until the tier's
+        next claim marks its files.
+        The fast tier writes a file row when the file's bytes change, so a row newer than
+        that time is content the compiler tier's build may not have seen; a deleted or unknown file
+        is a tree the compiler tier's rows no longer describe; a marked file holds the rows
+        of its earlier state, until this build applies the file again or builds its Go
+        module from the base it was marked at (`_marks_in_force`).
+        The lists travel in statements that each fit one HTTP form field, `paths` with its
+        watermark keys and its marks under every tier cut together (`_stale_read_groups`).
 
-        The JVM watermark's time is when the fast tier reached the commit the build
-        indexed (the delta's `indexed_at`), not when its delta applied, and a Java, Kotlin
-        or Scala row is current for it when written before that second or at that commit
-        (`indexed_commit`): a row the fast tier wrote for a later commit while the
-        build ran, in that same second too, is stale."""
+        The watermark of a tier dated by indexed_at (`INDEXED_AT_TIERS`, the JVM's) holds
+        to the second the fast tier reached the commit the build indexed, and a row of its
+        file is current when written before that second or at that commit
+        (`indexed_commit`): a row the fast tier wrote for a later commit while the build
+        ran, in that same second too, is stale."""
         if not paths:
             return set()
         asked = list(dict.fromkeys(paths))
+        unmoved = await self._unmoved_applies(org, ns, {path_watermark_key(p) for p in asked})
         fresh: set[str] = set()
         for group in _stale_read_groups(asked):
             # the group's marks under every tier: point keys, never the whole prefix
@@ -644,67 +791,396 @@ class SymbolsMixin(CodeRepoBase):
             rows = await self._ch.query_all(
                 """
                 WITH
-                    (SELECT maxIf(updated_at, state_key = 'scip_commit')
+                    (SELECT mapFromArrays(groupArray(state_key), groupArray(updated_at))
                      FROM loom.code_index_state FINAL
-                     WHERE org = {org:String} AND namespace = {ns:String}) AS t_scip,
-                    (SELECT maxIf(updated_at, state_key = 'scip_commit_py')
+                     WHERE org = {org:String} AND namespace = {ns:String}
+                       AND state_key IN {watermarks:Array(String)} AND state_value != '') AS ran_at,
+                    (SELECT mapFromArrays(groupArray(state_key), groupArray(state_value))
                      FROM loom.code_index_state FINAL
-                     WHERE org = {org:String} AND namespace = {ns:String}) AS t_py,
-                    (SELECT max(updated_at) FROM loom.code_index_state FINAL
                      WHERE org = {org:String} AND namespace = {ns:String}
-                       AND state_key = 'scip_commit_jvm') AS t_jvm,
-                    (SELECT any(state_value) FROM loom.code_index_state FINAL
-                     WHERE org = {org:String} AND namespace = {ns:String}
-                       AND state_key = 'scip_commit_jvm') AS c_jvm
+                       AND state_key IN {dated:Array(String)} AND state_value != '') AS ran_on
                 SELECT path
                 FROM loom.code_files FINAL
                 WHERE org = {org:String} AND namespace = {ns:String}
                   AND path IN {paths:Array(String)} AND tombstoned_at IS NULL
-                  AND if((endsWith(path, '.java') OR endsWith(path, '.kt')
-                          OR endsWith(path, '.scala'))
-                         AND t_jvm > toDateTime(0),
-                         created_at < t_jvm OR (c_jvm != '' AND indexed_commit = c_jvm),
-                         created_at <= if(endsWith(path, '.py') AND t_py > toDateTime(0),
-                                          t_py, t_scip))
+                  -- a key with no row, or one a full-run reset cleared, reads 1970
+                  AND if(has({dated:Array(String)},
+                             transform(path, {paths:Array(String)}, {watermarks:Array(String)},
+                                       '') AS watermark),
+                         created_at < ran_at[watermark]
+                             OR (ran_on[watermark] != '' AND indexed_commit = ran_on[watermark]),
+                         created_at <= ran_at[watermark])
                   AND path NOT IN ("""
                 + _marks_in_force("state_key IN {marks:Array(String)}")
                 + """)
                 """,
-                {"org": org, "ns": ns, "paths": group, "marks": marks},
+                {
+                    "org": org,
+                    "ns": ns,
+                    "paths": group,
+                    "watermarks": [path_watermark_key(p) for p in group],
+                    "dated": _DATED_KEYS,
+                    "marks": marks,
+                },
             )
             fresh |= {str(r["path"]) for r in rows}
+        for watermark, since in unmoved.items():
+            tier = next(t.producer for t in TIERS if t.watermark_key == watermark)
+            owned = [p for p in asked if p in fresh and path_watermark_key(p) == watermark]
+            fresh -= await self._unmoved_paths(org, ns, tier, since, owned)
         # the query names the FRESH paths; every other asked path is stale
         return set(asked) - fresh
 
-    async def scip_stale_marks(self, org: str, ns: str, tier: str | None = None) -> set[str]:
-        """The paths `tier` (every tier when None) holds marked stale
-        (`SCIP_STALE_PREFIX`): its last delta for each skipped the file's document, and this
-        build has not completed an apply of the file since (`_marks_in_force`)."""
-        prefix = f"{SCIP_STALE_PREFIX}{tier}:" if tier else SCIP_STALE_PREFIX
+    async def _unmoved_applies(self, org: str, ns: str, watermarks: set[str]) -> dict[str, int]:
+        """Each of `watermarks` whose `applying_key` names an apply its move has not
+        followed, with the version the rows of the attempt the key names are read from
+        (`named_since`). The key is written before the apply's first row and given up once
+        its move has landed, or by the claim that marks its files
+        (`entry_lock._no_batch_unmoved`). A batch's move that landed names the batch and the
+        digest of its attempt's parts beside its commit in the watermark's row
+        (`moved_detail`, `scip_apply._moved`), so a key whose give-up failed after it reads
+        no file stale, and one that other parts under the ID named since does."""
+        keys = {applying_key(w): w for w in sorted(watermarks)}
         rows = await self._ch.query_all(
-            _marks_in_force("startsWith(state_key, {mark:String})"),
-            {"org": org, "ns": ns, "mark": prefix},
+            """
+            SELECT state_key, state_value, detail, version FROM loom.code_index_state FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND state_key IN {keys:Array(String)}
+            """,
+            {"org": org, "ns": ns, "keys": [*keys, *keys.values()]},
         )
-        return {str(r["path"]) for r in rows}
+        state = {str(r["state_key"]): r for r in rows}
+        unmoved: dict[str, int] = {}
+        for key, watermark in keys.items():
+            named = state.get(key)
+            if named is None or not named["state_value"]:
+                continue
+            row = state.get(watermark)
+            moved = {"value": row["state_value"], "detail": row["detail"]} if row else None
+            commit, _, digest = named_detail_of(named["detail"])
+            if moved_by(moved, commit, str(named["state_value"]), digest):
+                continue
+            unmoved[watermark] = named_since(int(named["version"]))
+        return unmoved
+
+    async def _unmoved_paths(
+        self, org: str, ns: str, tier: str, since: int, paths: list[str]
+    ) -> set[str]:
+        """The `paths` holding a compiler-tier row version, a symbol or an edge, live or a
+        tombstone, written at `since` or later, or whose mark of `tier` was ended by a row
+        written then or later: of the files `entry_lock.mark_unmoved_rows` marks once a
+        claim reads the apply its tier's `applying_key` names expired
+        (`scip_paths_written_since`, `scip_marks_written_since`), those asked. The paths
+        and their marks travel in statements that each fit one HTTP form field."""
+        prefix = f"{SCIP_STALE_PREFIX}{tier}:"
+        written: set[str] = set()
+        groups = chunks_multi(
+            paths, widths=lambda p: (rendered_width(p), rendered_width(prefix + p))
+        )
+        for group in groups:
+            rows = await self._ch.query_all(
+                """
+                SELECT DISTINCT path FROM (
+                    SELECT path FROM loom.code_symbols
+                    WHERE org = {org:String} AND namespace = {ns:String} AND tier = 'scip'
+                      AND path IN {paths:Array(String)} AND version >= {since:UInt64}
+                    UNION ALL
+                    SELECT path FROM loom.code_edges
+                    WHERE org = {org:String} AND namespace = {ns:String} AND tier = 'scip'
+                      AND path IN {paths:Array(String)} AND version >= {since:UInt64}
+                    UNION ALL
+                    -- `scip_stale:<tier>:<path>`; a path may hold ':' itself
+                    SELECT arrayStringConcat(arraySlice(splitByChar(':', state_key), 3), ':')
+                        AS path
+                    FROM loom.code_index_state FINAL
+                    WHERE org = {org:String} AND namespace = {ns:String}
+                      AND state_key IN {marks:Array(String)} AND state_value = ''
+                      AND version >= {since:UInt64}
+                )
+                """,
+                {
+                    "org": org,
+                    "ns": ns,
+                    "paths": group,
+                    "marks": [prefix + p for p in group],
+                    "since": max(0, since),
+                },
+            )
+            written |= {str(r["path"]) for r in rows}
+        return written
+
+    async def paths_written_after(
+        self,
+        org: str,
+        ns: str,
+        watermark_key: str,
+        tier: str,
+        *,
+        limit: int,
+        after: str = "",
+        since: datetime | None = None,
+        until: datetime | None = None,
+        other_than: str = "",
+        held_to: datetime | None = None,
+    ) -> list[str]:
+        """The live paths `tier` owns (`owns_path`) whose `code_files` row is newer than
+        the time `watermark_key` holds to (its `updated_at`), all of them while it is unset
+        or cleared: the files of a tier that `scip_stale_paths` reads stale against its
+        watermark by their rows' age. The fast tier writes the row when the file changes,
+        and when it indexes the file again (a heal). At most `limit`, in path order from
+        past `after`: the last path of a full page is the next page's `after`. With
+        `held_to`, the time the watermark held to when the caller read it, the rows newer
+        than the earlier of the two times; with `since`, only the rows written at or after
+        it; with `until`, only those written at or before it; with `other_than`, only the
+        rows indexed at another commit (`indexed_commit`)."""
+        return await self._written_after(
+            org,
+            ns,
+            watermark_key,
+            _OWNED,
+            _owned(tier),
+            limit=limit,
+            after=after,
+            since=since,
+            until=until,
+            other_than=other_than,
+            held_to=held_to,
+        )
+
+    async def module_files_written_after(
+        self,
+        org: str,
+        ns: str,
+        watermark_key: str,
+        names: Sequence[str],
+        *,
+        limit: int,
+        after: str = "",
+        since: datetime | None = None,
+        held_to: datetime | None = None,
+    ) -> list[str]:
+        """`paths_written_after` of the live files named one of `names` at any depth, as a
+        Go module's `go.mod`, in place of a tier's files."""
+        return await self._written_after(
+            org,
+            ns,
+            watermark_key,
+            "arrayExists(n -> path = n OR endsWith(path, concat('/', n)), {names:Array(String)})",
+            {"names": list(names)},
+            limit=limit,
+            after=after,
+            since=since,
+            held_to=held_to,
+        )
+
+    async def _written_after(
+        self,
+        org: str,
+        ns: str,
+        watermark_key: str,
+        owned: str,
+        owned_params: dict[str, Any],
+        *,
+        limit: int,
+        after: str,
+        since: datetime | None,
+        held_to: datetime | None,
+        until: datetime | None = None,
+        other_than: str = "",
+    ) -> list[str]:
+        # max() over no row is 1970, as the stale read takes a missing key
+        stamp = """(
+                  SELECT max(updated_at) FROM loom.code_index_state FINAL
+                  WHERE org = {org:String} AND namespace = {ns:String}
+                    AND state_key = {key:String} AND state_value != '')"""
+        if held_to is not None:
+            stamp = f"least({{held_to:DateTime}}, {stamp})"
+        rows = await self._ch.query_all(
+            f"""
+            SELECT path
+            FROM loom.code_files FINAL
+            WHERE org = {{org:String}} AND namespace = {{ns:String}} AND tombstoned_at IS NULL
+              AND path > {{after:String}} AND {owned}
+              AND created_at > {stamp}
+              {"AND created_at >= {since:DateTime}" if since is not None else ""}
+              {"AND created_at <= {until:DateTime}" if until is not None else ""}
+              {"AND indexed_commit != {other_than:String}" if other_than else ""}
+            ORDER BY path
+            LIMIT {{limit:UInt32}}
+            """,
+            {
+                "org": org,
+                "ns": ns,
+                "key": watermark_key,
+                **owned_params,
+                "after": after,
+                "limit": limit,
+                **({"since": since} if since is not None else {}),
+                **({"until": until} if until is not None else {}),
+                **({"other_than": other_than} if other_than else {}),
+                **({"held_to": held_to} if held_to is not None else {}),
+            },
+        )
+        return [str(r["path"]) for r in rows]
+
+    async def scip_row_commits(self, org: str, ns: str, paths: list[str]) -> dict[str, set[str]]:
+        """Path -> the commits of the newest version of each compiler-tier symbol and edge
+        row at it, live or a tombstone, which an apply writes at the commit of the build
+        that retired the row (`scip_delta`), for each of `paths` holding one. The paths
+        travel in lists that each fit one HTTP form field (`chunks`)."""
+        found: dict[str, set[str]] = {}
+        for part in chunks(list(dict.fromkeys(paths))):
+            rows = await self._ch.query_all(
+                """
+                SELECT path, groupUniqArray(toString(commit)) AS commits FROM (
+                    SELECT path, argMax(indexed_commit, version) AS commit
+                    FROM loom.code_symbols
+                    WHERE org = {org:String} AND namespace = {ns:String} AND tier = 'scip'
+                      AND path IN {paths:Array(String)}
+                    GROUP BY qualified_name, symbol_id, path
+                    UNION ALL
+                    SELECT path, argMax(indexed_commit, version) AS commit
+                    FROM loom.code_edges
+                    WHERE org = {org:String} AND namespace = {ns:String} AND tier = 'scip'
+                      AND path IN {paths:Array(String)}
+                    GROUP BY edge_kind, to_symbol_id, from_symbol_id, path, line
+                )
+                GROUP BY path
+                """,
+                {"org": org, "ns": ns, "paths": part},
+            )
+            for r in rows:
+                found[str(r["path"])] = {str(c or "").rstrip("\0") for c in r["commits"]}
+        return found
+
+    async def scip_key_commits(
+        self, org: str, ns: str, keys: list[tuple[str, str]]
+    ) -> dict[tuple[str, str], str]:
+        """(qualified_name, symbol_id) -> the commit of the newest version of the compiler
+        tier's symbol row of that key, live or a tombstone, at any path, for each of `keys`
+        holding one. The row's key holds no path: a build that moved a symbol to another
+        file wrote the row that a delta of the file it left would replace."""
+        out: dict[tuple[str, str], str] = {}
+        for batch in _batched(sorted(set(keys)), 1000):
+            key_match, key_params = _reconcile_key_match(batch)
+            rows = await self._ch.query_all(
+                f"""
+                SELECT qualified_name, symbol_id,
+                       toString(argMax(indexed_commit, version)) AS commit
+                FROM loom.code_symbols
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  AND tier = 'scip' AND {key_match}
+                GROUP BY qualified_name, symbol_id
+                """,
+                {"org": org, "ns": ns, **key_params},
+            )
+            for r in rows:
+                key = (str(r["qualified_name"]), str(r["symbol_id"]))
+                out[key] = str(r["commit"] or "").rstrip("\0")
+        return out
+
+    async def file_revisions(
+        self, org: str, ns: str, paths: list[str], *, held_to: datetime | None = None
+    ) -> dict[str, tuple[str, str]]:
+        """Path -> the commit the fast tier indexed the live row of the file at
+        (`indexed_commit`) and the row's blob (`blob_sha`), '' where the row holds none,
+        for each of `paths` with a live row; with `held_to`, only the rows written no later
+        than it. The paths travel in lists that each fit one HTTP form field (`chunks`)."""
+        held = " AND created_at <= {held_to:DateTime}" if held_to is not None else ""
+        found: dict[str, tuple[str, str]] = {}
+        for part in chunks(list(dict.fromkeys(paths))):
+            rows = await self._ch.query_all(
+                """
+                SELECT path, toString(indexed_commit) AS commit, toString(blob_sha) AS blob
+                FROM loom.code_files FINAL
+                WHERE org = {org:String} AND namespace = {ns:String}
+                  AND path IN {paths:Array(String)} AND tombstoned_at IS NULL"""
+                + held,
+                {"org": org, "ns": ns, "paths": part}
+                | ({"held_to": held_to} if held_to is not None else {}),
+            )
+            for r in rows:
+                commit, blob = (str(r[k] or "").rstrip("\0") for k in ("commit", "blob"))
+                found[str(r["path"])] = (commit, blob)
+        return found
+
+    async def scip_revision_marks(self, org: str, ns: str, tier: str) -> dict[str, str]:
+        """Path -> commit of each `tier` mark a build wrote for a row it did not compile
+        (`REVISION_MARK` and the build's commit, `scip_delta.uncovered_of`)."""
+        rows = await self._ch.query_all(
+            """
+            SELECT arrayStringConcat(arraySlice(splitByChar(':', state_key), 3), ':') AS path,
+                   substring(state_value, length({value:String}) + 1) AS commit
+            FROM loom.code_index_state FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND startsWith(state_key, {mark:String}) AND startsWith(state_value, {value:String})
+            """,
+            {"org": org, "ns": ns, "mark": f"{SCIP_STALE_PREFIX}{tier}:", "value": REVISION_MARK},
+        )
+        return {str(r["path"]): str(r["commit"]) for r in rows}
+
+    async def scip_stale_marks(
+        self,
+        org: str,
+        ns: str,
+        tier: str | None = None,
+        *,
+        value: str = "",
+        paths: list[str] | None = None,
+    ) -> set[str]:
+        """The paths `tier` (every tier when None) holds marked stale
+        (`SCIP_STALE_PREFIX`): its last delta for each skipped the file's document, the Go
+        watermark moved past a change to the file without applying it, or a build found its
+        row indexed past the build's commit, and this build has not ended the mark since
+        (`_marks_in_force`). With `value`, only the
+        marks that hold it; with `paths`, only theirs, whose marks travel in lists that each
+        fit one HTTP form field (`chunks`)."""
+        prefix = f"{SCIP_STALE_PREFIX}{tier}:" if tier else SCIP_STALE_PREFIX
+        keys = "startsWith(state_key, {mark:String})"
+        if value:
+            keys += " AND state_value = {value:String}"
+        groups: list[list[str]] = [[]]
+        if paths is not None:
+            keys += " AND state_key IN {marks:Array(String)}"
+            tiers = [tier] if tier else [t.producer for t in TIERS]
+            marks = [f"{SCIP_STALE_PREFIX}{t}:{p}" for p in dict.fromkeys(paths) for t in tiers]
+            groups = list(chunks(marks))
+        marked: set[str] = set()
+        for group in groups:
+            rows = await self._ch.query_all(
+                _marks_in_force(keys),
+                {"org": org, "ns": ns, "mark": prefix, "value": value, "marks": group},
+            )
+            marked |= {str(r["path"]) for r in rows}
+        return marked
 
     async def scip_stale_sample(
         self, org: str, ns: str, tier: str | None = None, *, limit: int = STALE_SAMPLE
     ) -> set[str]:
-        """Up to `limit` of the paths `scip_stale_marks` would return, in one read the
-        store stops at `limit`: the answer to "is any file marked stale" (a non-empty set)
-        and the files a note can name, without fetching every mark of a namespace a full
-        pass marked whole. An emptied mark is no row here either (`_marks_in_force`)."""
-        prefix = f"{SCIP_STALE_PREFIX}{tier}:" if tier else SCIP_STALE_PREFIX
-        rows = await self._ch.query_all(
-            _marks_in_force("startsWith(state_key, {mark:String})") + " LIMIT {limit:UInt32}",
-            {"org": org, "ns": ns, "mark": prefix, "limit": limit},
-        )
-        return {str(r["path"]) for r in rows}
+        """Up to `limit` of the paths `scip_stale_marks` would return, in a read the store
+        stops at `limit`: the answer to "is any file marked stale" (a non-empty set) and
+        the files a note can name, without fetching every mark of a namespace a full pass
+        marked whole. An emptied mark is no row here either (`_marks_in_force`). A point
+        read of the asked tiers' watermarks and keys comes first (`_unmoved_applies`): an
+        apply one of those keys names, its move not followed, adds one entry beside the
+        paths, `UNMOVED_APPLY`, as its files read stale, and a sample of one that holds it
+        reads no mark. A claim marks such an apply's files before it gives the key up, so
+        two reads in this order that see the claim's writes in order see at least one of
+        them."""
+        tiers = {t.watermark_key for t in TIERS if tier in (None, t.producer)}
+        sample = {UNMOVED_APPLY} if await self._unmoved_applies(org, ns, tiers) else set()
+        if limit > 1 or not sample:
+            prefix = f"{SCIP_STALE_PREFIX}{tier}:" if tier else SCIP_STALE_PREFIX
+            rows = await self._ch.query_all(
+                _marks_in_force("startsWith(state_key, {mark:String})") + " LIMIT {limit:UInt32}",
+                {"org": org, "ns": ns, "mark": prefix, "limit": limit},
+            )
+            sample |= {str(r["path"]) for r in rows}
+        return sample
 
     async def live_scip_paths(self, org: str, ns: str) -> set[str]:
-        """Every path holding a live compiler-tier symbol row:
-        one namespace-wide distinct read, taken once per full compiler run so
-        the documents the new index no longer has can be retired."""
+        """Every path holding a live compiler-tier symbol row: one namespace-wide
+        distinct read, the symbol half of `live_scip_rowed_paths`."""
         rows = await self._ch.query_all(
             """
             SELECT DISTINCT path
@@ -715,6 +1191,30 @@ class SymbolsMixin(CodeRepoBase):
             {"org": org, "ns": ns},
         )
         return {str(r["path"]) for r in rows}
+
+    async def live_scip_rowed_paths(self, org: str, ns: str) -> set[str]:
+        """Every path holding a live compiler-tier row, a symbol or an edge from the file:
+        what a full Go, TypeScript, Python or JVM run answers for. A symbol row is keyed
+        by its qualified name and signature across the namespace, so two files that
+        define one name (`x_linux.go` and `x_darwin.go`, each for its platform) share one
+        row, which the file applied last holds, and the other keeps its edges alone.
+        Beside `live_scip_paths`, one distinct read of the namespace's compiler-tier edge
+        paths without `FINAL` (the `by_path` projection serves it), a superset, as an
+        unmerged key's older live version can stand beside its tombstone; the paths that
+        read alone found are confirmed by point reads (`scip_rowed_paths`)."""
+        rowed = await self.live_scip_paths(org, ns)
+        rows = await self._ch.query_all(
+            """
+            SELECT DISTINCT path
+            FROM loom.code_edges
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND tier = 'scip' AND tombstoned_at IS NULL
+            """,
+            {"org": org, "ns": ns},
+        )
+        if edged := sorted({str(r["path"]) for r in rows} - rowed):
+            rowed |= await self.scip_rowed_paths(org, ns, edged)
+        return rowed
 
     async def types_for_paths(
         self,

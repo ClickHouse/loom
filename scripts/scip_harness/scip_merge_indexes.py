@@ -15,6 +15,9 @@ symbols are deduped on the raw payload, keyed the way documents are keyed by
 relative_path: every member's part names the same external package, and the
 merged index keeps one copy of each. An all-empty input list, or only empty
 files, writes a zero-byte output so the converter treats it as an empty index.
+From a candidate list it writes the paths a failed member would have given
+the merge (`owned_by`) and the paths the members a config change rebuilt
+alone can give it (`rebuilt_by`).
 
 The merge reads only the top-level records and each document's
 relative_path, and copies the records it keeps byte for byte. Documents
@@ -115,6 +118,25 @@ def owned_by(
         if any(_member_id(owner) in failed for owner in owners):
             out.append(path)
     return out
+
+
+def rebuilt_by(
+    paths: list[str], rebuilt: list[str], failed: list[str], known_projects: list[str]
+) -> list[str]:
+    """The paths whose every preferred owner is one of `rebuilt` and none of `failed`: the
+    merge takes a path's document from those owners alone, so when the merged index holds
+    none, no build compiles the path now, and the rows an older one wrote for it are the
+    converter's to retire (`--rebuilt-files`). A path no member owns is in no member's
+    index, so it counts too: its rows, if any, come from a member the umbrella no longer
+    names, or from one whose config is gone, which the harness leaves out of
+    `known_projects`. A path a member that did not run owns, a sibling tsconfig sharing
+    its scope included, keeps its rows."""
+    ran = {_member_id(member) for member in rebuilt} - {_member_id(member) for member in failed}
+    return [
+        path
+        for path in paths
+        if all(_member_id(owner) in ran for owner in _preferred_owners(known_projects, path))
+    ]
 
 
 def _keeps(project: str, relpath: str, owners: list[str]) -> bool:
@@ -253,24 +275,39 @@ def main(argv: list[str] | None = None) -> int:
         "--paths", type=Path, help="candidate paths, NUL-separated (`git ls-files -z`)"
     )
     parser.add_argument("--failed-paths", type=Path, help="where the failed members' paths go")
+    parser.add_argument(
+        "--rebuilt-project",
+        action="append",
+        default=[],
+        help="a member the pass indexed whole; with --paths, the paths whose every "
+        "preferred owner is one that did not fail are written to --rebuilt-paths",
+    )
+    parser.add_argument("--rebuilt-paths", type=Path, help="where the rebuilt members' paths go")
     parser.add_argument("indexes", nargs="+", type=Path)
     args = parser.parse_args(argv)
     projects = args.project or None
     known = args.known_project or None
     kept = merge_indexes(args.indexes, args.output, projects, known)
+    # git prints a name that is not UTF-8 as its raw bytes. The candidate list is
+    # NUL-separated (`git ls-files -z`): a name holding a tab or a newline rides it as
+    # the one path it is, where a line list carries a C-quoted line that names nothing
+    # and the file would lose its record.
+    text = args.paths.read_bytes().decode("utf-8", "surrogateescape") if args.paths else ""
+    candidates = [part for part in text.split("\0") if part]
     if args.failed_paths is not None:
-        # git prints a name that is not UTF-8 as its raw bytes. The candidate list is
-        # NUL-separated (`git ls-files -z`): a name holding a tab or a newline rides it
-        # as the one path it is, where a line list carries a C-quoted line that names
-        # nothing and the file would lose its skip record.
-        text = args.paths.read_bytes().decode("utf-8", "surrogateescape") if args.paths else ""
-        candidates = [part for part in text.split("\0") if part]
         failed = owned_by(candidates, args.failed_project, known or args.failed_project, kept)
-        # NUL-separated too: the converter reads it as the same raw bytes.
-        args.failed_paths.write_bytes(
-            b"".join(f"{path}\0".encode("utf-8", "surrogateescape") for path in failed)
-        )
+        _write_paths(args.failed_paths, failed)
+    if args.rebuilt_paths is not None:
+        owners = known or args.rebuilt_project
+        rebuilt = rebuilt_by(candidates, args.rebuilt_project, args.failed_project, owners)
+        _write_paths(args.rebuilt_paths, rebuilt)
     return 0
+
+
+def _write_paths(out: Path, paths: list[str]) -> None:
+    """`paths` NUL-separated, as the candidate list holds them: the converter reads each
+    back as the same raw bytes."""
+    out.write_bytes(b"".join(f"{path}\0".encode("utf-8", "surrogateescape") for path in paths))
 
 
 if __name__ == "__main__":

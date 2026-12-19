@@ -1010,15 +1010,18 @@ async def diff_name_only(
     *,
     limit: int = 2000,
     timeout_s: float | None = None,
+    added_or_deleted: bool = False,
 ) -> list[str]:
-    """Paths the range changes (added, modified, deleted; renames as D+A). `timeout_s`
-    defaults to `code_git_timeout_s`."""
+    """Paths the range changes (added, modified, deleted; renames as D+A), or with
+    `added_or_deleted` only those it adds or deletes. `timeout_s` defaults to
+    `code_git_timeout_s`."""
     out = await _git(
         git_dir,
         "diff",
         "--name-only",
         "-z",
         "--no-renames",
+        *(["--diff-filter=AD"] if added_or_deleted else []),
         "--end-of-options",
         _rev(base_sha),
         _rev(head_sha),
@@ -1040,6 +1043,34 @@ async def missing_commits(
     out = await _git(git_dir, "cat-file", "--batch-check", stdin=payload, timeout_s=timeout_s)
     lines = out.splitlines()
     return [x for i, x in enumerate(wanted) if i >= len(lines) or " missing" in lines[i]]
+
+
+async def not_contained(git_dir: str, shas: Iterable[str], tip: str) -> set[str]:
+    """The commits of `shas` that `tip` does not contain (it contains itself and its
+    ancestors): one `cat-file --batch-check` of their types, then the ancestry check of
+    those the clone holds as commits (`commits_outside`). One the clone does not hold as a
+    commit counts as not contained, since the clone cannot show that `tip` holds it; a
+    value that is no sha is left out. `tip` is an object id the clone holds (GitError
+    otherwise)."""
+    tip = _object_id(tip)
+    wanted = [
+        x
+        for x in dict.fromkeys(s.strip().lower() for s in shas)
+        if _SHA40.fullmatch(x) and x != tip
+    ]
+    if not wanted:
+        return set()
+    out = await _git(
+        git_dir,
+        "cat-file",
+        "--batch-check=%(objecttype)",
+        stdin="".join(f"{x}\n" for x in wanted).encode(),
+    )
+    kinds = out.splitlines()
+    if len(kinds) != len(wanted):
+        raise GitError(f"git cat-file --batch-check answered {len(kinds)} of {len(wanted)} names")
+    held = [x for x, kind in zip(wanted, kinds, strict=True) if kind == "commit"]
+    return (set(wanted) - set(held)) | await commits_outside(git_dir, tip, held)
 
 
 async def commits_outside(

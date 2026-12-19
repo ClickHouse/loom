@@ -655,7 +655,10 @@ class CodeCallersOutput(_LessonsOut):
     # calls through factories), scip_stale_files (a compiler-tier edge
     # served from a file changed since that tier last ran, or one it skipped; a seed in
     # such a file; for callees past one hop, a symbol the walk expanded that is defined
-    # in such a file; for callers, any file the namespace holds marked skipped),
+    # in such a file; for callers, any file the namespace holds marked stale: a skipped
+    # document, a changed Go file the Go watermark moved past without applying it, a
+    # file whose fast-tier row a build did not compile, or one an apply its move did not
+    # follow wrote),
     # truncated (the walk stopped short of the graph), contract_match (`repo_group` was
     # given and the seed carries a contract: callers in other repositories may exist),
     # cross_repo_not_searched:<group> (a group holds the namespace beside another
@@ -818,16 +821,18 @@ class CodeImpactOutput(_LessonsOut):
     # treesitter_only_files, external_calls, ctor_edges_absent (a
     # constructor seed with no edge in an index that may lack constructor
     # calls through factories), scip_stale_files (a file the namespace holds
-    # marked skipped may hold a caller), truncated (the walk or its page stopped short
-    # of the graph), unmapped_changes (diff shape: a changed source line sits in
-    # no function and is placed on no definition, such as module-level code, a class
-    # body line that is no member line, a file with no definition, or a line the diff
-    # adds with no new side read or in a function the index holds no row of),
-    # new_side_unread (diff shape: the new side of a changed source file was asked for
-    # and not read), new_side_failed (with new_side_sha: a read of it failed, and a later
-    # call may read it), placement_pending (with unmapped_changes: a file the request
-    # reads was held, as the re-extraction has not healed it or the namespace's state was
-    # not read; a later call may place the lines), contract_match and
+    # marked stale, a skipped document, a changed Go file the Go watermark moved past
+    # without applying it, a file whose fast-tier row a build did not compile, or one an
+    # apply its move did not follow wrote, may hold a caller), truncated (the walk or its
+    # page stopped short of the graph), unmapped_changes (diff shape: a changed source
+    # line sits in no function and is placed on no definition, such as module-level
+    # code, a class body line that is no member line, a file with no definition, or a
+    # line the diff adds with no new side read or in a function the index holds no row
+    # of), new_side_unread (diff shape: the new side of a changed source file was asked
+    # for and not read), new_side_failed (with new_side_sha: a read of it failed, and a
+    # later call may read it), placement_pending (with unmapped_changes: a file the
+    # request reads was held, as the re-extraction has not healed it or the namespace's
+    # state was not read; a later call may place the lines), contract_match and
     # cross_repo_not_searched:<group> (as code.callers)}.
     epistemic: str = "lower_bound"
     # Why `epistemic` is `lower_bound`, from the set above; empty when it is `exact`.

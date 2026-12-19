@@ -5,8 +5,9 @@
 # Unlike scip-clang there is no per-TU delta mode — scip-python re-indexes
 # the whole python surface (~2min on the ClickHouse corpus) — so this pass
 # runs the full index and lets the converter's --changed-files filter bound
-# the UPLOAD to the window's changed .py files. Watermark: scip_commit_py
-# (producer-scoped on apply; never touches the C++ scip_commit).
+# the UPLOAD to the window's changed .py and .pyi files, or, when the window
+# changes the config scip-python reads, uploads the whole index. Watermark:
+# scip_commit_py (producer-scoped on apply; never touches the C++ scip_commit).
 #
 # Usage: run_python_delta.sh <checkout> <loom_url>
 # Env: LOOM_API_KEY (writer), SCIP_PYTHON (bin), PYTHON (venv python),
@@ -143,14 +144,46 @@ fi
 
 cd "$CHECKOUT"
 
+CONFIG_CHANGED=0
 if [[ -n "$BASE" ]]; then
   require_base "$BASE"
-  window_files "$WORK" "$BASE" "$HEAD_SHA" '*.py'
-  if [[ ! -s "$WORK/changed.txt" && ! -s "$WORK/deleted.txt" ]]; then
+  # every suffix compiler_tiers.SUFFIXES gives this tier, in upper or lower case as
+  # owns_path reads one: its watermark vouches for them
+  window_files "$WORK" "$BASE" "$HEAD_SHA" '*.[pP][yY]' '*.[pP][yY][iI]'
+  # The project's config says which files the index holds: a window that changes it can
+  # drop or add any file, changed or not. scip-python reads the first of these at the root
+  # that exists, and the harness writes the second when the tree lacks it (below), so it
+  # never reads a pyproject.toml.
+  mkdir -p "$WORK/config-window"
+  window_files "$WORK/config-window" "$BASE" "$HEAD_SHA" scip-pyrightconfig.json pyrightconfig.json
+  if [[ -s "$WORK/config-window/changed.txt" || -s "$WORK/config-window/deleted.txt" ]]; then
+    CONFIG_CHANGED=1
+  fi
+  # A root config that is a link reads its target, which a window can change anywhere:
+  # while either name is one, at the base or the head, every window counts as a change.
+  for rev in "$BASE" "$HEAD_SHA"; do
+    links=$(git ls-tree --end-of-options "$rev" -- scip-pyrightconfig.json pyrightconfig.json)
+    if [[ "$links" == 120000\ * || "$links" == *$'\n'120000\ * ]]; then
+      CONFIG_CHANGED=1
+    fi
+  done
+  if [[ ! -s "$WORK/changed.txt" && ! -s "$WORK/deleted.txt" && "$CONFIG_CHANGED" == 0 ]]; then
     echo ">> no python changes in $BASE..$HEAD_SHA — advancing watermark via empty delta"
     if [[ -n "${DELTA_OUT:-}" ]]; then exit 0; fi # the worker advances the watermark itself
   fi
-  CHANGED_ARGS=(--changed-files "$WORK/changed.txt" --deleted-files "$WORK/deleted.txt")
+  # The index is the whole tree's, so a changed file it holds no document for (one the
+  # project's config excludes, say) is compiled by no build now, and the delta retires
+  # its rows: the fast tier's row at the head would read them as current. After a config
+  # change, any tracked file is: the delta carries the whole index and retires each
+  # tracked file it holds no document for.
+  CHANGED_ARGS=(--deleted-files "$WORK/deleted.txt")
+  if [[ "$CONFIG_CHANGED" == 1 ]]; then
+    echo ">> the python project config changed in $BASE..$HEAD_SHA, or is a link — converting the whole index"
+    git_paths ls-files -z -- '*.[pP][yY]' '*.[pP][yY][iI]' >"$WORK/rebuilt.txt"
+    CHANGED_ARGS+=(--rebuilt-files "$WORK/rebuilt.txt")
+  else
+    CHANGED_ARGS+=(--changed-files "$WORK/changed.txt" --rebuilt-files "$WORK/changed.txt")
+  fi
 else
   echo ">> no scip_commit_py watermark — full python backfill"
   CHANGED_ARGS=()
@@ -171,7 +204,7 @@ if [[ ! -f pyrightconfig.json ]]; then
 JSONEOF
 fi
 
-if [[ -n "$BASE" && ! -s "$WORK/changed.txt" ]]; then
+if [[ -n "$BASE" && ! -s "$WORK/changed.txt" && "$CONFIG_CHANGED" == 0 ]]; then
   # nothing to read from an index: a zero-byte file is an empty Index, and
   # the delta carries only the window's deletions
   : >"$WORK/index.scip"

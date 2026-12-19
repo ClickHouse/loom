@@ -1,7 +1,7 @@
 """The compiler tiers a repository's status reports.
 
 Each compiler-tier producer keeps its own watermark in `code_index_state`
-(`watermark_key_for` in code_scip_apply: scip-clang advances `scip_commit`,
+(`watermark_key_for`: scip-clang advances `scip_commit`,
 scip-typescript `scip_commit_ts`, scip-go `scip_commit_go`, scip-python
 `scip_commit_py`, scip-java `scip_commit_jvm`). Reading the C++ and
 Python keys by name would make a TypeScript or Go repository report a tier it does not
@@ -12,9 +12,123 @@ Health tab read it.
 
 from __future__ import annotations
 
+import json
+import re
+import string
+from collections.abc import Mapping
+from datetime import UTC, datetime, timedelta
 from typing import Any, NamedTuple
 
 from server.code.domain.index.state import IndexState
+from server.core.past_time import CLOCK_MARGIN_S
+
+# The JVM producers: `scip-jvm` (the harness) and scip-java, alone or before a
+# version (`scip-java 0.10`, `scip-java@0.10`), never a name that only starts so
+# (`scip-javascript`).
+_JVM_PRODUCER = re.compile(r"(?:jvm|scip-jvm|scip-java)(?:[ @/]|$)")
+
+
+def watermark_key_for(producer: str) -> str:
+    """scip_commit stays the C++ key (freshness gauge + delta worker read
+    it); every other producer advances its own — see the comment at the call
+    site for why sharing one key regresses windows."""
+    low = producer.lower()
+    if "python" in low:
+        return "scip_commit_py"
+    if "typescript" in low:
+        return "scip_commit_ts"
+    if low in ("go", "scip-go") or low.startswith("scip-go"):
+        return "scip_commit_go"
+    if _JVM_PRODUCER.match(low):
+        return "scip_commit_jvm"
+    return "scip_commit"
+
+
+def applying_key(watermark: str) -> str:
+    """The state key naming the uploaded batch whose apply began writing the compiler rows
+    of `watermark`'s tier, written before its first row (`scip_apply._apply_held`), or the
+    native pass that did (`PASS_APPLY`, `entry_lock.name_pass_apply`). While that batch is
+    pending, its rows may stand under a watermark that does not vouch for them, and a
+    native pass builds nothing past it (`entry_lock.BatchPending`)."""
+    return f"{watermark}_applying"
+
+
+# What a native pass writes under its tier's `applying_key`, before the commit it applies:
+# no batch ID, a UUID, starts so.
+PASS_APPLY = "pass:"
+
+
+def named_detail(commit: str, uploaded: datetime | None, digest: str = "") -> str:
+    """The detail a batch writes beside its ID under its tier's `applying_key`: the commit
+    it applies, when its first part arrived (`created_at`, naive UTC), in nanoseconds,
+    which every row of every attempt of it follows, one that named itself again after a
+    later batch replaced the key included (`entry_lock.named_batch`), and the digest of
+    its parts (`scip_apply.parts_digest`), which an upload may replace while the batch is
+    pending: an attempt of other parts under the same ID is another batch's. A native
+    pass names no parts."""
+    at = 0 if uploaded is None else int(uploaded.replace(tzinfo=UTC).timestamp()) * 10**9
+    held: dict[str, object] = {"commit": commit, "uploaded": at}
+    if digest:
+        held["digest"] = digest
+    return json.dumps(held, separators=(",", ":"))
+
+
+def _json_object(detail: object) -> dict[str, Any]:
+    """`detail` read as a JSON object; empty for any other text."""
+    try:
+        held = json.loads(str(detail or ""))
+    except ValueError:
+        return {}
+    return held if isinstance(held, dict) else {}
+
+
+def named_detail_of(detail: object) -> tuple[str, int, str]:
+    """The commit, the upload's nanoseconds and the parts' digest `named_detail` wrote;
+    "", 0 and "" for a detail it did not write."""
+    held = _json_object(detail)
+    return (
+        str(held.get("commit") or ""),
+        int(held.get("uploaded") or 0),
+        str(held.get("digest") or ""),
+    )
+
+
+def moved_detail(batch_id: str, digest: str, past: str = "") -> str:
+    """The detail a batch's move writes beside its commit in its tier's watermark
+    (`scip_apply._publish`): its ID and the digest of the parts its apply read
+    (`scip_apply.parts_digest`), so the row names the attempt that moved, which other parts
+    sent under the ID do not match (`scip_apply._moved`, `CodeRepo._unmoved_applies`), and
+    for a late batch `past`, the later commit whose build it moved the watermark back from:
+    a later batch of a commit that one follows is late too (`scip_delta.watermark_past`)."""
+    held = {"batch": batch_id, "digest": digest}
+    if past:
+        held["past"] = past
+    return json.dumps(held, separators=(",", ":"))
+
+
+def moved_detail_of(detail: object) -> tuple[str, str, str]:
+    """The batch ID, the parts' digest and the later commit `moved_detail` wrote; "", ""
+    and "" for a detail it did not write, a native pass's or a build's before this one."""
+    held = _json_object(detail)
+    return str(held.get("batch") or ""), str(held.get("digest") or ""), str(held.get("past") or "")
+
+
+def moved_by(entry: Mapping[str, Any] | None, commit: str, batch_id: str, digest: str) -> bool:
+    """Whether the watermark row `entry` records the move of the attempt of `batch_id` that
+    read the parts of `digest`, at `commit` (`moved_detail`)."""
+    if not entry or entry.get("value") != commit:
+        return False
+    return moved_detail_of(entry.get("detail"))[:2] == (batch_id, digest)
+
+
+def named_since(version: int) -> int:
+    """The version the rows of an apply a tier's `applying_key` names are read from, from
+    `version`, which no row of the apply precedes: that version less the servers' clock
+    margin (`CLOCK_MARGIN_S`), since the key row's version is on ClickHouse's clock or the
+    upload's server's and a row's on its writer's, so a row another build wrote from then
+    until the apply reads as the apply's (`entry_lock.named_batch`,
+    `CodeRepo.scip_stale_paths`)."""
+    return version - CLOCK_MARGIN_S * 1_000_000_000
 
 
 class TierSpec(NamedTuple):
@@ -76,25 +190,26 @@ WATERMARK_KEYS: tuple[str, ...] = tuple(t.watermark_key for t in TIERS)
 # (checkout_for each) walk these.
 TIER_PRODUCERS: tuple[str, ...] = tuple(t.producer for t in TIERS)
 
-# The source files each producer emits documents for. An entry can run more than one
-# tier (Python and TypeScript in one repository); compiler rows carry no producer
-# column, so a full run retires only the live paths its own producer could have emitted
-# — never another tier's documents.
+# How far a watermark's stamp sits before the second its reads hold to: `created_at`
+# keeps whole seconds, and another host's clock may be up to a second behind this one.
+CLOCK_MARGIN = timedelta(seconds=2)
+
+# The tiers whose watermark's time is when the fast tier reached the commit the build
+# indexed (the delta's `indexed_at`), on the clock that stamps the fast tier's rows: a
+# row written before it holds that commit's bytes, and one indexed at that commit holds
+# them whatever its second. Their files read current by age and commit alone
+# (`scip_stale_paths`), and no build of theirs ties a row to its commit through a mirror:
+# neither its apply (`scip_delta._mark_stale`) nor its move (`scip_apply._publish`)
+# marks one. The JVM harness's delta covers every Maven module at once.
+INDEXED_AT_TIERS: frozenset[str] = frozenset({"jvm"})
+
+# The source files each tier but the C++ one emits documents for. scip-clang emits one for
+# each file its compilation database reaches, whatever its name (`kernel.cu`, `main.mm`,
+# a header with no suffix), so the C++ tier owns every path no suffix here names
+# (`path_tier`). An entry can run more than one tier (Python and TypeScript in one
+# repository); compiler rows carry no producer column, so a full run retires only the
+# live paths its own tier owns — never another tier's documents.
 SUFFIXES: dict[str, tuple[str, ...]] = {
-    "clang": (
-        ".c",
-        ".cc",
-        ".cpp",
-        ".cxx",
-        ".c++",
-        ".h",
-        ".hh",
-        ".hpp",
-        ".hxx",
-        ".h++",
-        ".ipp",
-        ".inl",
-    ),
     "typescript": (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"),
     "go": (".go",),
     "python": (".py", ".pyi"),
@@ -102,9 +217,71 @@ SUFFIXES: dict[str, tuple[str, ...]] = {
 }
 
 
+# ASCII letters only, as ClickHouse's `lower` folds a path in the store's reads, and the
+# harnesses' `[pP][yY]` globs in their windows: `str.lower` folds more (the Kelvin sign to
+# `k`), and a file the stale read gave one tier the store's reads would give another.
+_ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
+
+
+# The files beside its sources that each tier's harness reads to decide what its build
+# compiles and how it resolves a name: for TypeScript every `.json` file, as a project's
+# `references` or `extends` names a config by its path, which the server does not read,
+# and `resolveJsonModule` imports one (a config of another ending, which `extends` can
+# name too, is not counted), and a lockfile or a workspace file, by name
+# (`scip_ts_projects.is_project_config_change`); a Go module's go.mod or go.sum and a
+# workspace's go.work, the config scip-python reads at the root (`run_python_delta.sh`),
+# and what cmake configures the compilation database from (`run_delta.sh`). A window that
+# changes one can change the rows of a file whose bytes it leaves. The JVM tier's batches
+# read no window: their watermark is dated by indexed_at.
+_TS_CONFIG_NAMES = frozenset(
+    {"yarn.lock", "pnpm-lock.yaml", "bun.lock", "bun.lockb", "pnpm-workspace.yaml"}
+)
+
+
+def build_input(producer: str, path: str) -> bool:
+    """Whether `path` is a file `producer`'s tier reads beside its sources to build them."""
+    tier, name = normalize_producer(producer), path.rsplit("/", 1)[-1]
+    if tier == "typescript":
+        return name.endswith(".json") or name in _TS_CONFIG_NAMES
+    if tier == "go":
+        return name in ("go.mod", "go.sum", "go.work", "go.work.sum")
+    if tier == "python":
+        return path in ("pyrightconfig.json", "scip-pyrightconfig.json")
+    if tier == "clang":
+        return name in ("CMakeLists.txt", "compile_commands.json") or name.endswith(".cmake")
+    return False
+
+
+def path_tier(path: str) -> str:
+    """The tier that owns `path`: the one with a suffix it ends in, in either case of an
+    ASCII letter, else the C++ tier. That tier's watermark vouches for the file's compiler
+    rows (`path_watermark_key`), and its runs alone write or retire them (`owns_path`)."""
+    low = path.translate(_ASCII_LOWER)
+    return next((tier for tier, suffixes in SUFFIXES.items() if low.endswith(suffixes)), "clang")
+
+
 def owns_path(producer: str, path: str) -> bool:
-    """Whether `producer` could have emitted a compiler document for `path`."""
-    return path.lower().endswith(SUFFIXES.get(normalize_producer(producer), ()))
+    """Whether `path` is the file of `producer`'s tier (`path_tier`), the one tier that
+    could have emitted a compiler document for it."""
+    return path_tier(path) == normalize_producer(producer)
+
+
+def owned_suffixes(producer: str) -> tuple[tuple[str, ...], bool]:
+    """`owns_path` for a read that picks the tier's paths in SQL, as `(suffixes, owned)`: a
+    path is the tier's when its ending in one of `suffixes`, ASCII letters folded as
+    `lower` folds them, equals `owned`. A tier's own suffixes and True; for the C++ tier
+    every other tier's and False; for a producer of no tier none and True."""
+    tier = normalize_producer(producer)
+    if tier != "clang":
+        return SUFFIXES.get(tier, ()), True
+    return tuple(s for suffixes in SUFFIXES.values() for s in suffixes), False
+
+
+def path_watermark_key(path: str) -> str:
+    """The watermark of the tier that owns `path` (`path_tier`): its compiler rows are as
+    current as that tier's last run."""
+    tier = path_tier(path)
+    return next(t.watermark_key for t in TIERS if t.producer == tier)
 
 
 def normalize_producer(producer: str) -> str:
@@ -175,14 +352,19 @@ def _value(state: IndexState, key: str) -> str:
 
 
 __all__ = [
+    "INDEXED_AT_TIERS",
     "SUFFIXES",
     "TIERS",
     "TIER_PRODUCERS",
     "WATERMARK_KEYS",
     "TierSpec",
+    "build_input",
     "compiler_tiers",
     "state_value",
     "normalize_producer",
+    "owned_suffixes",
     "owns_path",
+    "path_tier",
+    "path_watermark_key",
     "primary_producer",
 ]

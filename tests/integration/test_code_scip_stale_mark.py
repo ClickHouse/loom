@@ -30,7 +30,7 @@ from server.code.workers import scip_apply
 from server.code.workers import scip_delta as delta_worker
 from server.core.ch import get_client
 from server.workers import pass_context
-from tests.integration._resources import unique_org
+from tests.integration._resources import own_scip_batches, unique_org
 from tests.unit.code_fixtures import repo_config
 
 BAD = "src/bad.cpp"
@@ -85,7 +85,7 @@ async def _previous_build_apply(
     """The previous build's completed apply of `BAD` and its watermark write: this
     build's apply without `_mark_stale` (a version-1 delta lists no skipped files)."""
 
-    async def no_marks(*a: Any) -> None:
+    async def no_marks(*a: Any, **kw: Any) -> None:
         return None
 
     with monkeypatch.context() as previous_build:
@@ -129,6 +129,9 @@ async def test_a_skipped_document_is_stale_until_a_delta_applies_it(ch_client: A
     assert await repo.scip_stale_paths(org, ns, paths) == {BAD}
     assert await repo.scip_stale_marks(org, ns, "clang") == {BAD}
     assert await repo.scip_stale_marks(org, ns, "python") == set()
+    # a mark holds the commit of the delta that skipped the document
+    assert await repo.scip_stale_marks(org, ns, "clang", value="b" * 40) == {BAD}
+    assert await repo.scip_stale_marks(org, ns, "clang", value="c" * 40) == set()
     assert not any(k.startswith("scip_stale:") for k in await repo.all_state(org, ns))
     many = await repo.all_state_many([(org, ns)])
     assert not any(k.startswith("scip_stale:") for k in many[(org, ns)])
@@ -374,7 +377,7 @@ async def test_a_mark_for_a_file_the_previous_build_deleted_is_emptied_by_the_ne
     await repo.set_state(org, ns, "scip_commit", first)
     assert await _read(repo, org, ns) == ({BAD}, {BAD}, False)
 
-    async def no_marks(*a: Any) -> None:
+    async def no_marks(*a: Any, **kw: Any) -> None:
         return None
 
     with monkeypatch.context() as previous_build:
@@ -628,10 +631,13 @@ async def _upload(org: str, ns: str, base: str, delta: ScipDelta) -> None:
     )
 
 
-async def _apply_uploads() -> scip_apply.CodeScipApplyResult:
+async def _apply_uploads(
+    monkeypatch: pytest.MonkeyPatch, org: str
+) -> scip_apply.CodeScipApplyResult:
     pass_context.begin("code_scip_apply")
     try:
-        return await scip_apply.run_pass()
+        with own_scip_batches(monkeypatch, org):
+            return await scip_apply.run_pass()
     finally:
         pass_context.clear()
 
@@ -650,7 +656,7 @@ async def test_a_failed_upload_keeps_the_mark_past_a_later_batch_that_moves_the_
     monkeypatch.setattr("server.code.domain.index.repos.repo_for_namespace", lambda o, n: cfg)
     repo = await _repo(ch_client, org, ns, [PY_BAD, PY_OTHER])
     await _upload(org, ns, "", ScipDelta(delta_version=2, commit=first, skipped_files=[PY_BAD]))
-    assert (await _apply_uploads()).batches_applied == 1
+    assert (await _apply_uploads(monkeypatch, org)).batches_applied == 1
     assert await repo.scip_stale_marks(org, ns, "python") == {PY_BAD}
 
     await _upload(org, ns, first, ScipDelta(commit=second, files=[_py_file(PY_BAD)]))
@@ -663,12 +669,12 @@ async def test_a_failed_upload_keeps_the_mark_past_a_later_batch_that_moves_the_
 
     with monkeypatch.context() as failing:
         failing.setattr(CodeRepo, "insert_rows", edges_fail)
-        assert (await _apply_uploads()).batches_failed == 1
+        assert (await _apply_uploads(monkeypatch, org)).batches_failed == 1
     assert (await repo.live_symbols_for_paths(org, ns, [PY_BAD], "scip")).get(PY_BAD)
     assert await repo.get_state(org, ns, "scip_commit_py") == first
 
     await _upload(org, ns, second, ScipDelta(commit=third, files=[_py_file(PY_OTHER)]))
-    assert (await _apply_uploads()).batches_applied == 1
+    assert (await _apply_uploads(monkeypatch, org)).batches_applied == 1
     assert await repo.get_state(org, ns, "scip_commit_py") == third
 
     assert await repo.scip_stale_marks(org, ns, "python") == {PY_BAD}

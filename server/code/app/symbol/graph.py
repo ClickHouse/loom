@@ -59,7 +59,7 @@ from server.code.app.symbol.resolve import _resolve_symbols, _seed_ids_of
 from server.code.domain.index.epistemic import Envelope
 from server.code.domain.index.epistemic import envelope as _envelope
 from server.code.store.index import CodeRepo
-from server.code.store.index.symbols import STALE_SHOWN
+from server.code.store.index.symbols import STALE_SHOWN, UNMOVED_APPLY
 from server.core.errors import NotFoundError
 from server.settings import settings
 
@@ -611,7 +611,7 @@ def _declined_note(unresolved_n: int, ambiguous_n: int) -> str:
 
 
 def _stale_note(stale_paths: set[str]) -> str:
-    files = stale_paths - {MARKS_UNREAD, EXPANDED_UNREAD}
+    files = stale_paths - {MARKS_UNREAD, EXPANDED_UNREAD, UNMOVED_APPLY}
     parts = []
     if files:
         parts.append(
@@ -619,6 +619,11 @@ def _stale_note(stale_paths: set[str]) -> str:
             f"by it ({', '.join(sorted(files)[:STALE_SHOWN])}"
             f"{', ...' if len(files) > STALE_SHOWN else ''}): "
             "edges from them may be stale, and calls in them missing"
+        )
+    if UNMOVED_APPLY in stale_paths:
+        parts.append(
+            "a compiler tier's apply has not moved its watermark: the files it wrote may"
+            " hold calls no edge shows"
         )
     if MARKS_UNREAD in stale_paths:
         parts.append("the stale marks could not be read")

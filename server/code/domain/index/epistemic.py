@@ -32,8 +32,13 @@ in fact exact. Both are knowable from what the handler already holds:
                                          symbol a callees walk expanded past
                                          its seeds, whose calls may be; for an
                                          incoming answer, any file the
-                                         namespace holds marked skipped, which
-                                         may hold a caller no edge shows
+                                         namespace holds marked stale (a skipped
+                                         document, a changed Go file the Go
+                                         watermark moved past without applying,
+                                         one whose row a build did not compile,
+                                         or one an apply its move did not follow
+                                         wrote), which may hold a caller no
+                                         edge shows
                  truncated               the walk stopped short of the graph (a node
                                          cap, a hop read cut at its row limit, a
                                          page): the answer lists part of it

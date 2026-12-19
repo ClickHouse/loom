@@ -20,16 +20,25 @@ import os
 import subprocess
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple, Protocol, TypedDict, Unpack
 
 from server.code.app.index import erasing, shards, tier_health
 from server.code.app.index.entry_lock import (
+    BatchExpired,
+    BatchPending,
+    BuildSuperseded,
     EntryLockHeld,
     EntryLockLost,
+    built_from,
+    built_version,
     check_held,
+    claim_tier_rows,
+    claim_unmoved_apply,
     entry_lock,
     pass_lease,
+    tier_rows,
 )
 from server.code.app.index.git_proxy import GitProxyRefused, NetworkGit
 from server.code.app.index.gitrepo import is_local_remote, upload_pack_args
@@ -41,13 +50,18 @@ from server.code.app.index.sandbox import JobOptions, run_job, sandbox_available
 from server.code.app.index.scip_delta import DELTA_VERSIONS
 from server.code.app.index.untrusted_files import FileRefused
 from server.code.domain.index import tier_health as tier_health_rules
+from server.code.domain.index.compiler_tiers import CLOCK_MARGIN, watermark_key_for
 from server.code.domain.index.repos import checkout_for, externally_indexed
 from server.code.domain.index.tier_health import REFUSAL_HELD
+from server.code.store.index import pg_scip_jobs
+from server.code.store.index.base import FileRowsHeld
 from server.core import governance_journal, org_registry, pg
+from server.core.datetimes import naive_utc_now, naive_utc_now_seconds
 from server.core.errors import EgressRefused, caller_text
+from server.core.past_time import CLOCK_MARGIN_S, record_bound_ns
 from server.core.ttl_cache import TtlCache
 from server.observability import metrics_gauges
-from server.settings import settings
+from server.settings import WRITE_RECONNECTS_S, settings
 from server.workers import pass_context
 from server.workers.status import log_pass_errors, record_pass
 
@@ -62,6 +76,18 @@ logger = logging.getLogger("loom.code_index.compiler_tier")
 # document it skipped; a harness run logs the first few of them and the count.
 SKIPPED_WARNING = "scip_to_delta: warning: skipped document"
 _SKIPPED_LOGGED = 5
+# what a pass notes for an entry whose file-rows fence is held (`settle_file_rows`)
+FILE_ROWS_HELD = "file-rows fence held; the watermark moves next pass"
+# what it notes after the watermark's key for one a batch moved while it built
+# (`BuildSuperseded`), or one a batch waits to move (`BatchPending`)
+BUILD_SUPERSEDED = "moved while the pass built; the next pass builds from it"
+BATCH_PENDING = "waits for an uploaded batch's move; the next pass builds from it"
+# ... or one the claim cleared for a batch whose parts or record expired first
+# (`BatchExpired`)
+BATCH_EXPIRED = (
+    "cleared: an uploaded batch's parts or record expired before its move; the next pass"
+    " indexes in full"
+)
 
 # The exit code every tier harness gives when the window's base commit is
 # not in the checkout (history rewritten, a squashed or force-pushed branch):
@@ -145,32 +171,23 @@ async def run_tier[R: TierResult](
     not_run = (tier, "clang_full") if tier == "clang" else (tier,)
 
     async def run_entry(repo: CodeRepo, cfg: RepoConfig) -> None:
-        # The watermark reset is one of the entry's writes: under its lock too.
-        skips = len(result.skipped)
-        try:
-            ran = await run_repo(repo, cfg, result) is not False  # False: leave the record
-        except BaseUnknown as e:
-            # Not a failure to report: the next run indexes in full.
-            await restart_full(repo, cfg, watermark, e, result.errors)
-        except TierDegraded as e:
-            await tier_health.record(repo, cfg.org, cfg.namespace, tier, e)
-        else:
-            await _record_success(repo, cfg, tier, ran=ran, skipped=len(result.skipped) > skips)
-        if gc_checkout:
-            await gc_tier_checkout(cfg, producer)
+        await _run_entry(
+            repo, cfg, worker, producer, tier, watermark, result, run_repo, gc_checkout=gc_checkout
+        )
 
     # Recorded so /v1/admin/workers.status shows last_run_at / outcome and a
     # stalled tier is diagnosable.
     with record_pass(worker) as rec, governance_journal.not_journalled("code.reindex"):
         repo = CodeRepo()
-        # A repo whose org is not active on this cell waits.
-        entries = list(
-            org_registry.taken(
-                configured_repos(), await org_registry.work_refused(), lambda c: c.org
+        # A repo whose org is not active on this cell waits, and a workers pod in Postgres
+        # mode runs only the entries its shard owns.
+        entries = await shards.owned(
+            list(
+                org_registry.taken(
+                    configured_repos(), await org_registry.work_refused(), lambda c: c.org
+                )
             )
         )
-        # A workers pod in Postgres mode runs only the entries its shard owns.
-        entries = await shards.owned(entries)
         _keep_runs(tier, entries)
         entries = rotate_to(entries, pass_context.resume_cursor(), key=cut_key)
         started_one = False
@@ -207,6 +224,62 @@ async def run_tier[R: TierResult](
         log_pass_errors(logger, worker, result.errors)
         rec.outcome = tier_outcome(result, **(extras(result) if extras else {}))
     return result
+
+
+async def _run_entry[R: TierResult](
+    repo: CodeRepo,
+    cfg: RepoConfig,
+    worker: str,
+    producer: str,
+    tier: str,
+    watermark: str,
+    result: R,
+    run_repo: Callable[[CodeRepo, RepoConfig, R], Awaitable[bool | None]],
+    *,
+    gc_checkout: bool,
+) -> None:
+    """One entry's run of a tier's pass (`run_tier`): `run_repo`, its outcome recorded,
+    then the gc of its checkout with `gc_checkout`."""
+    # The watermark reset is one of the entry's writes: under its lock too.
+    skips = len(result.skipped)
+    try:
+        # Its first apply, or its first read of the marks when it applies nothing,
+        # claims the tier's compiler rows of the entry, across processes, until the run
+        # ends, before the gc (`tier_rows`), and so does the reset of its watermark.
+        async with tier_rows(watermark, cfg.org, cfg.namespace):
+            try:
+                # False: leave the record
+                ran: bool | None = await run_repo(repo, cfg, result) is not False
+            except BaseUnknown as e:
+                # Not a failure to report, and no record: the next run indexes in full.
+                await restart_full(repo, cfg, watermark, e, result.errors)
+                ran = None
+    except TierDegraded as e:
+        await tier_health.record(repo, cfg.org, cfg.namespace, tier, e)
+    except (FileRowsHeld, BuildSuperseded) as e:
+        # Held, or its watermark written since it read it, as a batch that published
+        # while it built writes it, or one a batch waits to move: not failed, the record
+        # stays and the next pass moves the watermark. One the claim cleared for a batch
+        # whose parts or record expired is logged as a warning, and the next pass indexes
+        # in full.
+        # The versions the claim read are logged.
+        expired = isinstance(e, BatchExpired)
+        level = logging.WARNING if expired else logging.INFO
+        logger.log(level, "%s: %s skipped: %s", worker, cfg.namespace, e)
+        note = (
+            BATCH_EXPIRED
+            if expired
+            else BATCH_PENDING
+            if isinstance(e, BatchPending)
+            else BUILD_SUPERSEDED
+        )
+        why = FILE_ROWS_HELD if isinstance(e, FileRowsHeld) else f"{watermark} {note}"
+        result.skipped.append(f"{cfg.namespace}: {why}")
+    else:
+        if ran is not None:
+            await _record_success(repo, cfg, tier, ran=ran, skipped=len(result.skipped) > skips)
+    if gc_checkout:
+        await gc_tier_checkout(cfg, producer)
 
 
 def _will_not_fit(tier: str, cfg: RepoConfig) -> str:
@@ -265,7 +338,7 @@ async def _visit[R: TierResult](
         logger.exception("%s: %s failed", worker, cfg.namespace)
         result.errors.append(f"{cfg.namespace}: {type(e).__name__}: {e}")
         pass_context.note_failure(e, cfg.namespace)
-        if not isinstance(e, EntryLockLost):  # the entry is another host's now
+        if not isinstance(e, EntryLockLost):  # the entry or its rows are another process's now
             await tier_health.record(repo, cfg.org, cfg.namespace, tier, e)
     if result.deltas_applied > applied or len(result.errors) > failed:
         _note_run(tier, cfg, time.monotonic() - started)
@@ -627,10 +700,21 @@ async def restart_full(
 ) -> None:
     """Clear a tier's watermark after `BaseUnknown`, so its next run is a
     full index (which also retires rows the new index no longer emits),
-    instead of retrying a window that can never be diffed."""
+    instead of retrying a window that can never be diffed. Under the pass's claim, one
+    version past the row it read before it built (`built_version`), as its move would
+    land: a batch that published since keeps its watermark and batch id, and the pass
+    clears nothing (`claim_tier_rows` raises `BuildSuperseded`)."""
+    await claim_tier_rows(repo, cfg.org, cfg.namespace)
     check_held()
     # `code.index_status` returns the detail: the harness output (host paths) is logged.
-    await repo.set_state(cfg.org, cfg.namespace, watermark_key, "", detail="base unknown")
+    await repo.set_state(
+        cfg.org,
+        cfg.namespace,
+        watermark_key,
+        "",
+        detail="base unknown",
+        past=built_version(cfg.org, cfg.namespace),
+    )
     errors.append(f"{cfg.namespace}: {err}; {watermark_key} cleared, the next run indexes in full")
     logger.warning(
         "%s: %s base unknown, %s cleared for a full run",
@@ -731,6 +815,138 @@ async def open_tier_delta(
             holds.add(_refusal_hold(base, target, caps, shape))
             await repo.set_state(cfg.org, cfg.namespace, key, json.dumps(sorted(holds)))
         raise
+
+
+class Watermark(NamedTuple):
+    """A tier's watermark as a pass read it before it built: its commit ('' while unset or
+    cleared), the version of its row (0 for none) and its detail: an uploaded batch's move
+    writes its ID, its parts' digest and, for a late batch, the later commit there
+    (`moved_detail`), a native pass none or a reason."""
+
+    commit: str
+    version: int
+    detail: str = ""
+
+
+async def read_watermark(repo: CodeRepo, cfg: RepoConfig, watermark: str) -> Watermark:
+    """The `watermark` row a pass's move replaces, read as the newest any replica holds
+    (`own_write_reads`). The move writes one version past it (`set_state`'s `past`), and
+    a batch that publishes while the pass builds writes past that, so it keeps the
+    watermark and the next pass builds from the batch's (the previous build's batch takes
+    the move's version when ClickHouse's clock is not past the row: rolling-upgrades rule
+    529). The pass's claim, at its first apply or its first read of the marks, finds that
+    batch's row, and the pass applies, marks and moves nothing (`entry_lock.built_from`,
+    `claim_tier_rows`)."""
+    from server.core.ch import own_write_reads
+
+    with own_write_reads():
+        entry = await repo.get_state_entry(cfg.org, cfg.namespace, watermark)
+    read = Watermark("", 0)
+    if entry is not None:
+        value, detail = str(entry.get("value") or ""), str(entry.get("detail") or "")
+        read = Watermark(value, int(entry.get("version") or 0), detail)
+    built_from(watermark, cfg.org, cfg.namespace, read.version, base=read.commit)
+    return read
+
+
+def target_stamp() -> datetime:
+    """The `updated_at` of the watermark a pass writes, taken before it reads its target
+    (`compiler_target`): `CLOCK_MARGIN` before this second. The fast tier writes a file's
+    row after it fetched the commit that changed the file into the mirror, so a row
+    written before the pass read the branch head holds a change the target contains, and
+    one written while the pass builds reads stale against it (`scip_stale_paths`)."""
+    return naive_utc_now_seconds() - CLOCK_MARGIN
+
+
+def _landed_by(version: int, read_at: datetime) -> bool:
+    """Whether every write that took `version` from ClickHouse's clock or past a row
+    (`next_version`) has landed by `read_at`. The read that took it runs on to its
+    deadline. The insert after it describes the table and sends the rows, each a ladder of
+    every attempt the client makes (`ch_replica_bound_retries` more after the first, each
+    after its pool wait and to its deadline), both again after a stale column cache, with
+    `WRITE_RECONNECTS_S` for the reconnects between attempts: the row insert the blob-age
+    floor counts. All of it on a clock up to the servers' margin behind
+    (`past_time.CLOCK_MARGIN_S`). A ClickHouse class with no deadline bounds no write, and
+    none has landed then."""
+    read_s, write_s = settings.ch_timeout_read_s, settings.ch_timeout_write_s
+    if read_s <= 0 or write_s <= 0:
+        return False
+    pool_s = settings.ch_pool_wait_ms / 1000
+    ladder_s = (1 + settings.ch_replica_bound_retries) * (read_s + pool_s + write_s + pool_s)
+    window_s = read_s + 2 * ladder_s + WRITE_RECONNECTS_S + CLOCK_MARGIN_S
+    return version <= record_bound_ns(read_at - timedelta(seconds=window_s))
+
+
+async def restamp_current(
+    repo: CodeRepo, cfg: RepoConfig, producer: str, watermark: str, target: str, stamp: datetime
+) -> None:
+    """A pass that finds its tier current at `target` moves the watermark's stamp forward
+    to `stamp` (`target_stamp`) when the tier has a file row newer than the watermark's
+    stamp and every such row was indexed at `target` (`indexed_commit`): it holds the
+    content the build compiled. So a file the fast tier wrote from the target while the
+    last build ran, or after a Python or C++ build's move, which stamps the watermark as it
+    moves it, reads current from a later pass on. A newer row of another commit, from
+    a fast tier on another host whose mirror is ahead of this one, keeps them all stale.
+    A watermark whose stamp is not before `stamp`, or that a Go batch wrote (its detail
+    names the batch, which vouches only for the modules it holds), stays as it is, and so
+    does one an uploaded batch waits to move (`pending_scip_producers`): it may have
+    applied the edges of its commit to files whose rows the restamp would read current.
+    It claims the tier's rows only when it finds no such batch (`claim_tier_rows`, as a
+    build's first apply does), and reads the batches again under the claim: no batch
+    applies from there to the write, the claim finds the row read unmoved or gives the
+    restamp up (`BuildSuperseded`), and a batch whose apply began before the claim, whose
+    move waits, holds it (`BatchPending`). A pass's apply that its move did not follow, or
+    a batch whose parts or record expired before its move, is claimed first, which marks
+    the files it wrote (`claim_unmoved_apply`). The caller took and
+    gave up the file-rows fence after it chose `stamp` (`settle_file_rows`), so the rows
+    stamped before it have landed, and the reads see them on any replica
+    (`own_write_reads`). The restamp keeps
+    the entry's detail and writes one version past the entry it read (`set_state`'s
+    `past`): a batch that publishes after the read writes past that and keeps its commit
+    and its batch id. It writes only once every write that took that version has landed
+    when the read starts (`_landed_by`), and leaves the stamp to a later pass until then:
+    the previous build's apply worker records its batch applied before it moves the
+    watermark, so the batch holds no restamp, and its move takes that version when
+    ClickHouse's clock is not past the row (rolling-upgrades rule 534)."""
+    from server.core.ch import own_write_reads
+
+    org, ns = cfg.org, cfg.namespace
+    key = (org, ns, watermark, producer)
+    read_at = naive_utc_now()
+    with own_write_reads():
+        entry = await repo.get_state_entry(org, ns, watermark)
+        if not entry or entry.get("value") != target:
+            return
+    await claim_unmoved_apply(repo, org, ns, watermark)
+    with own_write_reads():
+        past = int(entry.get("version") or 0)
+        if not _landed_by(past + 1, read_at):
+            return
+        stamped, detail = entry.get("updated_at"), str(entry.get("detail") or "")
+        if stamped is None or stamped >= stamp or (producer == "go" and detail):
+            return
+        if not await repo.paths_written_after(*key, limit=1):
+            return
+        if await repo.paths_written_after(*key, limit=1, other_than=target):
+            return
+        if await _batch_waits(repo, org, ns, watermark):
+            return  # a claim would wait out its apply, or hold it off, only to give up
+    await claim_tier_rows(repo, org, ns)
+    with own_write_reads():
+        if await _batch_waits(repo, org, ns, watermark):
+            return
+    await repo.set_state(org, ns, watermark, target, detail, updated_at=stamp, past=past)
+
+
+async def _batch_waits(repo: CodeRepo, org: str, ns: str, watermark: str) -> bool:
+    """Whether an uploaded batch of the tier `watermark` moves is pending with every part
+    in (`pending_scip_producers`; under the Postgres authority, a job of it ready or
+    running, `waiting_producers`)."""
+    if pg.enabled():
+        waiting = await pg_scip_jobs.waiting_producers(org, ns)
+    else:
+        waiting = await repo.pending_scip_producers(org, ns)
+    return any(watermark_key_for(p) == watermark for p in waiting)
 
 
 async def compiler_target(repo: CodeRepo, cfg: RepoConfig) -> str:

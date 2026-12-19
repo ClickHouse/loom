@@ -645,6 +645,9 @@ _WRITES: dict[str, Any] = {
         "code_symbols", [build_row("code_symbols", org="o", namespace="code-a")]
     ),
     "insert_rows_vector_table": lambda repo: repo.insert_rows("code_chunks", [_chunk()]),
+    "insert_rows_live_file_row": lambda repo: repo.insert_rows(
+        "code_files", [build_row("code_files", org="o", namespace="code-a", path="a.py")]
+    ),
     "set_state": lambda repo: repo.set_state("o", "code-a", "k", "v"),
     "set_states": lambda repo: repo.set_states("o", "code-a", {"k": "v"}),
     "write_key_rows": lambda repo: repo.write_key_rows("k", {("o", "code-a"): ("v", "")}),

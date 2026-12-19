@@ -16,6 +16,7 @@ import pytest
 
 from server.code.api.models_status import CodeCoverageInput
 from server.code.app import index_status
+from server.code.app.index.compiler_tier import read_watermark
 from server.code.app.index.delta_file import open_delta
 from server.code.app.index.ingest import ingest_file
 from server.code.app.index.scip_delta import ScipDelta, ScipFile, ScipSymbol, apply_delta
@@ -168,10 +169,11 @@ async def _applied_as_the_jvm_worker_does(
     out = tmp_path / "delta.json"
     files = [{"path": path, "symbols": [symbol]}]
     out.write_text(json.dumps({"delta_version": 3, "commit": head, "files": files}))
+    past = (await read_watermark(repo, cfg, w.WATERMARK)).version
     await apply_delta(
         repo, org, ns, open_delta(out, versions=w.JVM_DELTA_VERSIONS), tier=w.PRODUCER
     )
-    await w._move_watermark(repo, cfg, head, reached_at)
+    await w._move_watermark(repo, cfg, head, reached_at, past)
     return await index_status.handle_code_coverage(CodeCoverageInput(org=org, namespace=ns))
 
 

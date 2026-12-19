@@ -172,6 +172,9 @@ class _Repo:
     async def set_state(self, org: str, ns: str, key: str, value: str, **_: Any) -> None:
         self.state[key] = value
 
+    async def scip_rowed_paths(self, org: str, ns: str, paths: list[str]) -> set[str]:
+        return set(paths)  # every path holds rows: each deletion reaches the apply
+
     async def scip_stale_marks(self, org: str, ns: str, tier: str) -> set[str]:
         return set()
 

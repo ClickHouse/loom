@@ -9,7 +9,7 @@ import json
 import sys
 from pathlib import Path
 from typing import Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import ANY, AsyncMock, patch
 
 import pytest
 
@@ -47,7 +47,14 @@ def _repo(git_head: str, scip_commit_ts: str) -> AsyncMock:
     async def get_state(org, ns, key):
         return {"git_head": git_head, "scip_commit_ts": scip_commit_ts}.get(key, "")
 
+    async def get_state_entry(org, ns, key):
+        value = await repo.get_state(org, ns, key)  # a test can replace its side effect
+        return {"value": value, "detail": ""} if value else None
+
     repo.get_state.side_effect = get_state
+    repo.get_state_entry.side_effect = get_state_entry
+    # every path holds rows: each deletion reaches the apply
+    repo.scip_rowed_paths.side_effect = lambda org, ns, paths: set(paths)
     return repo
 
 
@@ -168,7 +175,9 @@ async def test_first_run_is_full_and_the_delta_is_applied(
     assert git_kwargs[0]["timeout_s"] == 7777.0
     assert git_kwargs[1]["timeout_s"] == 7777.0
     assert applied == ["b" * 40]
-    repo.set_state.assert_any_await("org", "code-ts", "scip_commit_ts", "b" * 40)
+    repo.set_state.assert_any_await(
+        "org", "code-ts", "scip_commit_ts", "b" * 40, updated_at=ANY, past=ANY
+    )
 
 
 @pytest.mark.asyncio
@@ -195,7 +204,9 @@ async def test_no_typescript_change_in_window_advances_the_watermark(
     with p1, p2:
         res = await w.run_pass()
     assert res.deltas_applied == 0 and not res.errors
-    repo.set_state.assert_any_await("org", "code-ts", "scip_commit_ts", "b" * 40)
+    repo.set_state.assert_any_await(
+        "org", "code-ts", "scip_commit_ts", "b" * 40, updated_at=ANY, past=ANY
+    )
 
 
 def test_registry_and_producer_field():
@@ -241,7 +252,9 @@ async def test_a_lockfile_change_in_the_window_is_named(
     assert len(res.lockfile_changed) == 1 and "automatically" in res.lockfile_changed[0]
     assert prepared.await_args.kwargs["force"] is True
     assert not res.errors
-    repo.set_state.assert_any_await("org", "code-ts", "scip_commit_ts", "b" * 40)
+    repo.set_state.assert_any_await(
+        "org", "code-ts", "scip_commit_ts", "b" * 40, updated_at=ANY, past=ANY
+    )
 
 
 def test_lockfile_names_cover_the_four_package_managers():
@@ -305,7 +318,7 @@ async def test_a_full_run_keeps_a_skipped_documents_rows_and_marks_the_file_stal
     monkeypatch.setattr(w, "_run_harness", fake_harness)
     monkeypatch.setattr("server.code.app.index.scip_delta._apply_files", fake_apply_files)
     repo = _repo("b" * 40, "")
-    repo.live_scip_paths.return_value = {"web/a.ts", "web/bad.ts", "web/gone.ts"}
+    repo.live_scip_rowed_paths.return_value = {"web/a.ts", "web/bad.ts", "web/gone.ts"}
     repo.scip_stale_marks.return_value = set()
     p1, p2 = _patched(repo, [_Cfg()])
     with p1, p2:
@@ -315,7 +328,103 @@ async def test_a_full_run_keeps_a_skipped_documents_rows_and_marks_the_file_stal
     repo.set_states.assert_awaited_once_with(
         "org", "code-ts", {"scip_stale:typescript:web/bad.ts": "b" * 40}
     )
-    repo.set_state.assert_any_await("org", "code-ts", "scip_commit_ts", "b" * 40)
+    repo.set_state.assert_any_await(
+        "org", "code-ts", "scip_commit_ts", "b" * 40, updated_at=ANY, past=ANY
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_full_run_retires_a_document_that_holds_compiler_edges_alone(
+    monkeypatch, tmp_path: Path, checkout: Path
+):
+    """web/calls.ts holds a live compiler call and no symbol row, and the config no longer
+    compiles it: the full run's index has no document for it, and the run retires it as
+    one the tier holds a row for, a symbol or an edge alone (`live_scip_rowed_paths`), as
+    a full Go run does."""
+    (checkout / "node_modules").mkdir(parents=True)
+    bare = tmp_path / "repo.git"
+    bare.mkdir()
+    monkeypatch.setattr(w.settings, "code_scip_checkout_dir", str(checkout))
+    monkeypatch.setattr(w.settings, "code_git_dir", str(bare))
+
+    async def fake_harness(co, base, head, delta_path, projects=(), **_):
+        delta_path.write_text(
+            json.dumps(
+                {
+                    "delta_version": 1,
+                    "commit": head,
+                    "files": [{"path": "web/a.ts", "symbols": [], "edges": []}],
+                }
+            )
+        )
+
+    applied: list[tuple[str, bool]] = []
+
+    async def fake_apply_files(repo, org, ns, commit, files, stats, **_: Any):
+        applied.extend((f.path, f.deleted) for f in files)
+
+    monkeypatch.setattr(w, "git", AsyncMock())
+    monkeypatch.setattr(w, "_run_harness", fake_harness)
+    monkeypatch.setattr("server.code.app.index.scip_delta._apply_files", fake_apply_files)
+    repo = _repo("b" * 40, "")
+    repo.live_scip_rowed_paths.return_value = {"web/a.ts", "web/calls.ts"}
+    repo.scip_stale_marks.return_value = set()
+    p1, p2 = _patched(repo, [_Cfg()])
+    with p1, p2:
+        res = await w.run_pass()
+    assert res.deltas_applied == 1 and not res.errors, res.errors
+    assert applied == [("web/a.ts", False), ("web/calls.ts", True)]
+
+
+@pytest.mark.asyncio
+async def test_a_window_retires_the_files_its_rebuild_no_longer_compiles_first(
+    monkeypatch, tmp_path: Path, checkout: Path
+):
+    """A config change dropped consumer.ts from its project, and the harness lists it as
+    deleted (`--rebuilt-files`) though the window deleted nothing: the pass, which has a
+    watermark and reads no live paths, hands that deletion to the apply as the harness
+    wrote it, and moves the watermark after the apply."""
+    (checkout / "node_modules").mkdir(parents=True)
+    bare = tmp_path / "repo.git"
+    bare.mkdir()
+    monkeypatch.setattr(w.settings, "code_scip_checkout_dir", str(checkout))
+    monkeypatch.setattr(w.settings, "code_git_dir", str(bare))
+
+    async def fake_harness(co, base, head, delta_path, projects=(), **_):
+        delta_path.write_text(
+            json.dumps(
+                {
+                    "delta_version": 1,
+                    "commit": head,
+                    "files": [{"path": "keep.ts", "symbols": [], "edges": []}],
+                    "deleted_files": ["consumer.ts"],
+                }
+            )
+        )
+
+    events: list[tuple[Any, ...]] = []
+
+    async def fake_apply(repo, org, ns, delta, **_: Any):
+        from server.code.app.index.scip_delta import ScipApplyStats
+
+        events.append(("apply", list(delta.paths), list(delta.deleted_files)))
+        return ScipApplyStats()
+
+    monkeypatch.setattr(w, "git", AsyncMock())
+    monkeypatch.setattr(w, "_lockfile_changed", AsyncMock(return_value=False))
+    monkeypatch.setattr(w, "_run_harness", fake_harness)
+    monkeypatch.setattr("server.code.app.index.scip_delta.apply_delta", fake_apply)
+    repo = _repo("b" * 40, "a" * 40)
+    repo.set_state.side_effect = lambda org, ns, key, *a, **kw: events.append(("state", key))
+    p1, p2 = _patched(repo, [_Cfg()])
+    with p1, p2:
+        res = await w.run_pass()
+    assert res.deltas_applied == 1 and not res.errors, res.errors
+    repo.live_scip_rowed_paths.assert_not_awaited()
+    assert ("apply", ["keep.ts"], ["consumer.ts"]) in events
+    assert events.index(("state", "scip_commit_ts")) > events.index(
+        ("apply", ["keep.ts"], ["consumer.ts"])
+    )
 
 
 def test_harness_env_passes_only_the_named_variables(monkeypatch, tmp_path: Path):
@@ -369,7 +478,7 @@ async def test_a_pass_that_reindexed_every_member_retires_gone_documents(
     monkeypatch.setattr(w, "_run_harness", fake_harness)
     monkeypatch.setattr("server.code.app.index.scip_delta._apply_files", fake_apply_files)
     repo = _repo("b" * 40, "a" * 40)
-    repo.live_scip_paths.return_value = {
+    repo.live_scip_rowed_paths.return_value = {
         "packages/app/src/a.ts",
         "packages/lib/src/b.ts",
         "packages/dropped/src/d.ts",
@@ -384,4 +493,6 @@ async def test_a_pass_that_reindexed_every_member_retires_gone_documents(
     repo.set_states.assert_awaited_once_with(
         "org", "code-ts", {"scip_stale:typescript:packages/lib/src/b.ts": "b" * 40}
     )
-    repo.set_state.assert_any_await("org", "code-ts", "scip_commit_ts", "b" * 40)
+    repo.set_state.assert_any_await(
+        "org", "code-ts", "scip_commit_ts", "b" * 40, updated_at=ANY, past=ANY
+    )

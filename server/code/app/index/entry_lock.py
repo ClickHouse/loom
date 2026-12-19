@@ -38,6 +38,20 @@ take `code_tier:<tier>:<org>/<namespace>`, the PR history pass
 `code_pr_history:<org>/<namespace>`, and the ingest pass the lease `code.refresh` takes,
 `code_refresh:<org>/<namespace>`.
 
+A tier's native pass and an uploaded batch of the tier never write the entry's compiler
+rows at once, in one process or on two hosts: each holds the lease
+`scip_rows:<watermark>:<org>/<namespace>` while it writes them, every take a holder of
+its own. The pass takes it at its first apply, or its first read of the marks when it
+applies nothing, waiting while a batch holds it, and holds it to the end of its run
+(`tier_rows`); the batch takes it without waiting, from its apply through its move, and
+stays pending while a pass holds it (`batch_held`). Neither takes the entry's own lease,
+which the `entry-lock` wrapper holds while its upload's batch applies, nor a pass's
+`code_tier:` lease. The rows lease expires and renews as the entry's does; a write in the
+pass's block checks it beside the entry lease the pass holds (`check_held`), and a lost
+one cancels the block. A pass whose claim finds the watermark moved since it read it, by
+a batch that published while it built, or a batch of the tier whose apply began and whose
+move has not landed, applies, marks and moves nothing (`BuildSuperseded`, `BatchPending`).
+
 `python -m server.cli code scip-lock-path --org ORG --namespace NS` prints the
 file's path.
 """
@@ -47,9 +61,12 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import contextvars
+import logging
 import os
-from collections.abc import AsyncIterator, Iterator, Mapping
+import time
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
 from pathlib import Path
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 from urllib.parse import quote
 
 from server.code.app.index.repo_modes import prepare_lock_file
@@ -58,11 +75,17 @@ from server.core import leases
 from server.core.file_lock import lock_exclusive
 from server.settings import settings
 
+if TYPE_CHECKING:
+    from server.code.store.index import CodeRepo
+
+logger = logging.getLogger("loom.code_index.entry_lock")
+
 # The shortest TTL of an entry lease (`entry_lease_ttl_s`).
 _MIN_LEASE_TTL_S = 180.0  # not a setting: the lease takeover protocol between replicas
 # The environment variable the `entry-lock` wrapper hands its command the holder in.
 HOLDER_ENV = "LOOM_ENTRY_LEASE_HOLDER"
-# How often a waiting pass retries the host's lock file.
+# How often a waiting pass retries the host's lock file, or the rows lease of its tier a
+# batch holds (`claim_tier_rows`).
 _POLL_S = 1.0
 
 
@@ -77,30 +100,43 @@ def entry_lease_ttl_s() -> float:
 
 
 class EntryLockHeld(Exception):
-    """Another pass holds this entry's lock (non-blocking mode only)."""
+    """Another pass holds this entry's lock (non-blocking mode only), or another holder
+    the rows lease of one of its tiers (`batch_held`); `what` names which."""
 
-    def __init__(self, org: str, namespace: str, path: Path | str) -> None:
-        super().__init__(f"{org}/{namespace}: entry lock held ({path})")
+    def __init__(
+        self, org: str, namespace: str, path: Path | str, *, what: str = "entry lock"
+    ) -> None:
+        super().__init__(f"{org}/{namespace}: {what} held ({path})")
         self.org = org
         self.namespace = namespace
         self.path = path
 
 
 class EntryLockUnavailable(Exception):
-    """The deployment-wide lock could not be taken (ClickHouse or Keeper
-    unreachable, a refused statement): not known to be held, so the pass is an
-    error, not a skip, and does not run."""
+    """A deployment-wide lease could not be taken (ClickHouse or Keeper unreachable, a
+    refused statement): not known to be held. For the entry's lease the pass is an
+    error, not a skip, and does not run. A tier's rows lease leaves a batch pending
+    (`batch_held`), and a pass retries it, an error once the store has not answered for a
+    lease's TTL (`claim_tier_rows`)."""
 
 
 class EntryLockLost(Exception):
-    """The entry's lease was lost while the pass held it: another host may
-    run this entry now, so this pass writes nothing further."""
+    """A lease was lost while it was held, the entry's or a tier's rows lease
+    (`tier_rows`, `batch_held`), which the message names: another process may run
+    the entry, or write the tier's rows, now, so the holder writes nothing further."""
 
 
-def lease_lost() -> bool:
-    """The enclosing fenced block's lease was lost (False outside one)."""
-    lease = _current.get()
-    return lease is not None and not lease.held
+class OrderUnread(Exception):
+    """A read of the entry's mirror an uploaded batch needs failed (a git call that timed
+    out, a mirror git could not read): before it applies, the mirror's probe for its
+    commit, its order against the later commit its tier's watermark names
+    (`scip_delta.watermark_past`) or the window between the watermark and its base
+    (`scip_delta.window_unbuilt`); while a late batch applies, which of its files' rows a
+    later build wrote (`scip_delta._written_past`), after its earlier rounds may have
+    written rows, which it then marks stale (`scip_apply._keep_stale`). The batch stays
+    pending for a pass whose read works, as applied unread it could rewrite what a later
+    build or a late batch of its commit left, or vouch for files its build did not
+    compile."""
 
 
 def current_holder() -> str:
@@ -110,11 +146,15 @@ def current_holder() -> str:
 
 
 def check_held() -> None:
-    """Raise `EntryLockLost` when the entry lease of the enclosing fenced block
-    (`entry_lock`, `pass_lease`, `fenced`) was lost. No store call; outside a block,
-    nothing."""
-    if lease_lost():
-        raise EntryLockLost("entry lease lost")
+    """Raise `EntryLockLost`, naming the lease, when the lease of the enclosing fenced
+    block (`entry_lock`, `pass_lease`, `fenced`, or a batch's rows lease, `batch_held`)
+    was lost, or the rows lease the native pass the current task runs claimed
+    (`claim_tier_rows`). No store call; outside both, nothing."""
+    lease = _current.get()
+    claim = _claim.get()
+    for held in (lease, claim.lease if claim is not None else None):
+        if held is not None and not held.held:
+            raise EntryLockLost(f"lease {held.name} lost")
 
 
 def _part(name: str) -> str:
@@ -129,6 +169,12 @@ def entry_lock_path(org: str, namespace: str) -> Path:
 
 def entry_lease_name(org: str, namespace: str) -> str:
     return f"scip_entry:{_part(org)}/{_part(namespace)}"
+
+
+def rows_lease_name(watermark: str, org: str, namespace: str) -> str:
+    """The lease a native pass and an uploaded batch hold while they write the entry's
+    compiler rows of the tier whose watermark is `watermark` (`tier_rows`, `batch_held`)."""
+    return f"scip_rows:{watermark}:{_part(org)}/{_part(namespace)}"
 
 
 async def _acquire(path: Path, *, wait: bool) -> int | None:
@@ -157,10 +203,12 @@ _current: contextvars.ContextVar[leases.Lease | None] = contextvars.ContextVar(
 )
 
 
-async def _take_lease(org: str, namespace: str, *, wait: bool, name: str = "") -> leases.Lease:
-    """The entry's deployment-wide lease (`name`, by default its `scip_entry:` lease).
-    `EntryLockHeld` when another process holds it, `EntryLockUnavailable` when it could
-    not be taken."""
+async def _take_lease(
+    org: str, namespace: str, *, wait: bool, name: str = "", kind: str = "entry"
+) -> leases.Lease:
+    """The entry's deployment-wide lease (`name`, by default its `scip_entry:` lease), its
+    errors naming it a `kind` lease. `EntryLockHeld` when another process holds it,
+    `EntryLockUnavailable` when it could not be taken."""
     name = name or entry_lease_name(org, namespace)
     try:
         lease = await leases.take(
@@ -171,9 +219,10 @@ async def _take_lease(org: str, namespace: str, *, wait: bool, name: str = "") -
             poll_max_s=30.0,
         )
     except leases.LeaseUnavailable as e:
-        raise EntryLockUnavailable(f"entry lease {name}: {e.__cause__ or e}") from e
+        raise EntryLockUnavailable(f"{kind} lease {name}: {e.__cause__ or e}") from e
     if lease is None:
-        raise EntryLockHeld(org, namespace, name)
+        held = "entry lock" if kind == "entry" else f"{kind} lease"
+        raise EntryLockHeld(org, namespace, name, what=held)
     return lease
 
 
@@ -219,15 +268,23 @@ def entry_fenced(org: str, namespace: str) -> contextlib.AbstractContextManager[
 
 
 @contextlib.asynccontextmanager
+async def _renewed(lease: leases.Lease) -> AsyncIterator[None]:
+    """Hold `lease` renewed for the block, released after; once it is lost the block is
+    cancelled and `EntryLockLost` raised."""
+    try:
+        async with lease.renewed():
+            yield
+    except leases.LeaseLost as e:
+        raise EntryLockLost(f"lease {lease.name} lost") from e
+
+
+@contextlib.asynccontextmanager
 async def _holding(lease: leases.Lease) -> AsyncIterator[None]:
     """Hold `lease` renewed and fenced for the block, released after; `EntryLockLost` once
     it is lost."""
-    try:
-        async with lease.renewed():
-            with fenced(lease):
-                yield
-    except leases.LeaseLost as e:
-        raise EntryLockLost(f"entry lease {lease.name} lost") from e
+    async with _renewed(lease):
+        with fenced(lease):
+            yield
 
 
 @contextlib.asynccontextmanager
@@ -237,6 +294,455 @@ async def pass_lease(kind: str, org: str, namespace: str) -> AsyncIterator[None]
     at once when another process holds it."""
     name = f"{kind}:{_part(org)}/{_part(namespace)}"
     lease = await _take_lease(org, namespace, wait=False, name=name)
+    async with _holding(lease):
+        yield
+
+
+class BuildSuperseded(Exception):
+    """A native pass's claim, at its first apply or its first read of the marks, found its
+    tier's watermark moved past the row the pass built from (`claim_tier_rows`): the row
+    was written since the pass read it, as a batch writes it when it publishes while the
+    pass builds, whatever its commit. The pass applies, marks and moves nothing, and its
+    next one builds from the watermark it then finds."""
+
+
+class BatchPending(BuildSuperseded):
+    """A native pass's claim found that an uploaded batch of its tier began its apply and
+    is still pending (`applying_key`): its apply wrote rows of its commit, or some of
+    them, and gave the rows lease up before it was recorded applied
+    (`scip_apply._apply_held`): its move found the file-rows fence held, its lease was
+    lost, or it failed while the key still names it (`_named`), so a move from the
+    watermark the pass read would vouch for them; or its move landed and its applied
+    record failed (`_moved`), so it applies and moves again. The pass applies, marks and
+    moves nothing, and its next one builds from the watermark the batch moves, or in full
+    when the claim cleared it for a batch whose parts or record expired
+    (`_no_batch_unmoved`)."""
+
+
+class BatchExpired(BatchPending):
+    """The batch the claim found pending, its apply begun, had its parts expire before its
+    move, or its record: no pass applies it again, so the claim marked the files it may
+    have written stale (`mark_unmoved_rows`), cleared the tier's watermark and the key
+    (`_no_batch_unmoved`), and the next pass indexes in full."""
+
+
+class NamedBatch(NamedTuple):
+    """The batch a tier's `applying_key` names (`named_batch`): its ID, "" for none, the
+    commit it applies, `owed`, whether its move is still owed ("pending" while it is
+    pending with every part in, "expired" once a part or its record expired before its
+    move, or once it was recorded failed with the key still naming it, as a build before
+    this one records it, with no marks, or a job under the Postgres authority whose runs
+    reached their cap; "" when it was recorded applied),
+    `since`, the version the rows of every attempt of it are read from: the earlier of
+    the key row's and its upload's (`named_detail`), less the clock margin
+    (`named_since`), and `digest`, the digest of the parts its apply read
+    (`scip_apply.parts_digest`), "" for a key that names none, a native pass's apply, or
+    a key a build before this one wrote."""
+
+    batch_id: str
+    commit: str
+    owed: Literal["pending", "expired", ""]
+    since: int = 0
+    digest: str = ""
+
+
+class _RowsClaim:
+    """A pass's claim on its tier's compiler rows of one entry: the rows lease it takes at
+    its first apply, or its first read of the marks when it applies nothing
+    (`claim_tier_rows`), None until then, held renewed by `held` to the end of its run, and
+    the version of the watermark's row the pass built from (`built_from`), None until it
+    read it, the watermark's commit it built from (`base`), and whether the pass named
+    its apply under the tier's `applying_key` (`name_pass_apply`) and its move has not
+    given it up yet."""
+
+    def __init__(self, key: tuple[str, str, str]) -> None:
+        self.key = key
+        self.lease: leases.Lease | None = None
+        self.held = contextlib.AsyncExitStack()
+        self.version: int | None = None
+        self.base: str | None = None
+        self.named = False
+
+
+# The claim the native pass the current task runs takes at its first apply, or its first
+# read of the marks (`tier_rows`).
+_claim: contextvars.ContextVar[_RowsClaim | None] = contextvars.ContextVar(
+    "loom_tier_rows_claim", default=None
+)
+
+
+@contextlib.asynccontextmanager
+async def tier_rows(watermark: str, org: str, namespace: str) -> AsyncIterator[None]:
+    """Run a native pass of the tier whose watermark is `watermark` on the entry
+    (`run_tier`): its first apply, or its first read of the marks when it applies nothing,
+    claims the tier's compiler rows of the entry, taking their lease (`rows_lease_name`)
+    once no uploaded batch of the tier, of any process, holds it (`claim_tier_rows`), and
+    the claim holds, renewed, until the block ends, after the pass's move. So no batch
+    applies or moves between the pass's apply and its move, and the pass applies nothing
+    between a batch's apply and its move (`batch_held`), a move that waits past the
+    batch's hold included (`BatchPending`). While the pass builds, before its claim, it
+    holds nothing and batches apply. The block's code-store writes check the claim's lease
+    before each attempt, beside the entry lease the pass holds, if any (`check_held`);
+    once it is lost the block is cancelled and `EntryLockLost` raised."""
+    claim = _RowsClaim((watermark, org, namespace))
+    token = _claim.set(claim)
+    # a pass that holds no entry lease (ClickHouse-only) is fenced by its claim alone
+    fence = write_fence.set(check_held) if write_fence.get() is None else None
+    try:
+        async with claim.held:
+            yield
+    finally:
+        if fence is not None:
+            write_fence.reset(fence)
+        _claim.reset(token)
+
+
+def built_from(
+    watermark: str, org: str, namespace: str, version: int, *, base: str | None = None
+) -> None:
+    """Record `version`, the version of the entry's `watermark` row that the native pass the
+    current task runs read before it built (`compiler_tier.read_watermark`), or wrote
+    since, as the row its claim must find (`claim_tier_rows`), and with `base` the commit
+    it holds, the base of the pass's window. Nothing outside a pass of that watermark on
+    the entry (`tier_rows`)."""
+    claim = _claim.get()
+    if claim is not None and claim.key == (watermark, org, namespace):
+        claim.version = version
+        if base is not None:
+            claim.base = base
+
+
+def built_version(org: str, namespace: str) -> int | None:
+    """The version `built_from` recorded for the native pass the current task runs on the
+    entry, which a write of its watermark lands one past (`set_state`'s `past`); None
+    outside such a pass or before it read the row."""
+    claim = _claim.get()
+    return claim.version if claim is not None and claim.key[1:] == (org, namespace) else None
+
+
+async def claim_tier_rows(repo: CodeRepo, org: str, namespace: str) -> None:
+    """Take the claim of the native pass the current task runs on the entry, at its first
+    apply, or before its first read of the marks when it applies nothing: the tier's rows
+    lease, waited for while a batch of the tier holds it or the lease store does not answer
+    (`_wait_for_rows`), and held to the end of the run (`tier_rows`). Then read
+    the watermark's row again: one past the row the pass built from (`built_from`) was
+    written by a batch that published while the pass built, whose rows and marks the
+    pass's older ones would replace while the batch's watermark stays, so the pass
+    applies, marks and moves nothing (`BuildSuperseded`), nor while a batch of the tier
+    whose apply began is still pending, whose rows may stand unmoved (`BatchPending`): no
+    batch applies once the claim holds the lease. A batch uploaded and not yet applied,
+    as where the apply worker is off, holds nothing. `EntryLockUnavailable` when the lease
+    store has not answered for a lease's TTL. Nothing outside a pass (`tier_rows`), for
+    another entry, or once taken."""
+    claim = _claim.get()
+    if claim is None or claim.lease is not None or claim.key[1:] != (org, namespace):
+        return
+    lease = await _wait_for_rows(claim)
+    await claim.held.enter_async_context(_renewed(lease))
+    claim.lease = lease
+    await _unmoved(repo, claim)
+    await _no_batch_unmoved(repo, claim)
+
+
+async def _no_batch_unmoved(repo: CodeRepo, claim: _RowsClaim) -> None:
+    """`BatchPending` when the batch the tier's `applying_key` names is still pending with
+    every part in, as the apply worker takes a batch (`named_batch`). One whose parts or
+    record expired is applied by no pass again, and its rows, which no move vouched for
+    and no mark keeps stale, could stand under any later watermark: the claim marks the
+    files it may have written stale, or ended a mark of (`mark_unmoved_rows`), which a
+    later batch's move leaves in force, then clears the watermark, one version past the
+    row the pass built from (`built_from`), and the key, so the next pass indexes in
+    full, and gives the build up (`BatchExpired`). A native pass's apply that its move did
+    not follow (`name_pass_apply`) is marked the same way, and the key given up, but the
+    pass goes on: its own apply ends the marks of the files its window applies, and the
+    rest read stale until a delta of the tier applies them."""
+    from server.code.domain.index.compiler_tiers import PASS_APPLY, applying_key
+
+    watermark, org, namespace = claim.key
+    named = await named_batch(repo, org, namespace, watermark)
+    if named.owed == "pending":
+        raise BatchPending(
+            f"{watermark} waits for the move of batch {named.batch_id}, whose apply began"
+        )
+    if named.batch_id and not named.owed:
+        # recorded applied, its key not given up (`scip_apply._give_key_up`): given up
+        # here, or its record's expiry would read it expired
+        check_held()
+        await repo.set_state(org, namespace, applying_key(watermark), "")
+    if named.owed != "expired":
+        return
+    check_held()
+    await mark_unmoved_rows(repo, org, namespace, watermark, named)
+    if named.batch_id.startswith(PASS_APPLY):
+        await repo.set_state(org, namespace, applying_key(watermark), "")
+        return
+    detail = "an uploaded batch's apply began and its parts or record expired before its move"
+    await repo.set_state(org, namespace, watermark, "", detail=detail, past=claim.version)
+    await repo.set_state(org, namespace, applying_key(watermark), "")
+    raise BatchExpired(
+        f"{watermark} cleared for a full run: batch {named.batch_id} began its apply and its"
+        " parts or record expired before its move"
+    )
+
+
+async def name_pass_apply(repo: CodeRepo, org: str, namespace: str, commit: str) -> None:
+    """Name the apply of the native pass the current task runs under its tier's
+    `applying_key`, after its claim (`claim_tier_rows`) and before its first row, as a
+    batch names itself (`scip_apply._apply_held`): `PASS_APPLY` and `commit`, the commit's
+    detail beside it (`named_detail`). A pass whose move does not follow, as one
+    that finds the file-rows fence held (`FileRowsHeld`), fails, or stops, leaves the
+    key, which the tier's next claim, or a batch, reads as a batch that expired before its
+    move (`named_batch`): the apply's rows and the marks it ended stand under no move that
+    vouched for them, and a later window from the watermark it left may not hold their
+    files, so that claim marks them (`_no_batch_unmoved`). Its move gives the key up
+    (`give_pass_apply_up`). Nothing outside a pass, for another entry, once named, or for
+    an apply of the commit the watermark the pass built from holds (`built_from`), whose
+    rows that watermark vouches for, as a Go pass's retire of the deletions it owes at
+    its target writes them."""
+    from server.code.domain.index.compiler_tiers import PASS_APPLY, applying_key, named_detail
+
+    claim = _claim.get()
+    if claim is None or claim.named or claim.key[1:] != (org, namespace) or commit == claim.base:
+        return
+    check_held()
+    detail = named_detail(commit, None)
+    await repo.set_state(
+        org, namespace, applying_key(claim.key[0]), PASS_APPLY + commit, detail=detail
+    )
+    claim.named = True
+
+
+async def claim_unmoved_apply(repo: CodeRepo, org: str, namespace: str, watermark: str) -> None:
+    """For a native pass that finds its tier current at the watermark's commit, so builds
+    and moves nothing: claim the tier's rows (`claim_tier_rows`) when its `applying_key`
+    names an apply whose move is owed and that no pass applies again (`named_batch`'s
+    "expired"): a native pass's apply that its move did not follow (`name_pass_apply`), or
+    an uploaded batch whose parts or record expired, or that was recorded failed, before
+    its move, as one that lost its lease after its rows leaves it. The branch may have gone
+    back to the watermark's commit since that apply, which a later window would not hold,
+    and no later pass of a current tier claims: the claim marks the files the apply may
+    have written, and for a batch clears the watermark and the key (`BatchExpired`). A
+    batch pending with every part in is left to its own apply and move. Nothing
+    otherwise."""
+    if (await named_batch(repo, org, namespace, watermark)).owed == "expired":
+        await claim_tier_rows(repo, org, namespace)
+
+
+async def give_pass_apply_up(repo: CodeRepo, org: str, namespace: str) -> None:
+    """Empty the tier's `applying_key` the native pass the current task runs named its
+    apply under (`name_pass_apply`), once its watermark's move has landed. A write that
+    fails fails the pass, and the next claim reads the key as an apply its move did not
+    follow. Nothing outside a pass, for another entry, or when it named none."""
+    from server.code.domain.index.compiler_tiers import applying_key
+
+    claim = _claim.get()
+    if claim is None or not claim.named or claim.key[1:] != (org, namespace):
+        return
+    check_held()
+    await repo.set_state(org, namespace, applying_key(claim.key[0]), "")
+    claim.named = False
+
+
+async def named_batch(repo: CodeRepo, org: str, namespace: str, watermark: str) -> NamedBatch:
+    """The batch the `applying_key` of the tier `watermark` names, with the commit the key
+    holds beside it, and whether its move is owed (`NamedBatch`): pending with every part
+    in, as the apply worker takes a batch (`pending_scip_batches`), its parts counted in
+    the bucket for a job placed there (`pg_scip_jobs.parts_kept`), or expired, pending
+    with a part gone, recorded failed, or with no record left (`_batch_status`), the ID
+    kept: no pass applies it again. A record whose producer applies for another tier is an
+    upload sent under the ID since, which replaced the parts of the attempt the key names:
+    expired too, whatever its status, but once the tier's watermark records that attempt's
+    move (`moved_by`), which then owes nothing, also when that upload failed. A native
+    pass's apply that its move did not follow (`name_pass_apply`) reads expired too."""
+    from server.code.domain.index.compiler_tiers import (
+        PASS_APPLY,
+        applying_key,
+        moved_by,
+        named_detail_of,
+        named_since,
+        watermark_key_for,
+    )
+    from server.code.store.index import pg_scip_jobs
+    from server.core.ch import own_write_reads
+
+    with own_write_reads():
+        entry = await repo.get_state_entry(org, namespace, applying_key(watermark)) or {}
+        batch_id = str(entry.get("value") or "")
+        commit, uploaded, digest = named_detail_of(entry.get("detail"))
+        # every attempt's rows follow the upload, one that named itself again after a
+        # later batch replaced the key included
+        version = int(entry.get("version") or 0)
+        since = named_since(min(version, uploaded) if uploaded else version)
+        if not batch_id:
+            return NamedBatch("", "", "")
+        if batch_id.startswith(PASS_APPLY):  # a native pass's apply, its move not followed
+            return NamedBatch(batch_id, commit, "expired", since, digest)
+        status, total, payload, producer = await _batch_status(repo, org, namespace, batch_id)
+        if status and watermark_key_for(producer) != watermark:
+            moved = await repo.get_state_entry(org, namespace, watermark)
+            if moved_by(moved, commit, batch_id, digest):
+                return NamedBatch(batch_id, commit, "", since, digest)
+            return NamedBatch(batch_id, commit, "expired", since, digest)
+        if status in ("", "failed"):
+            return NamedBatch(batch_id, commit, "expired", since, digest)
+        if status != "pending":
+            return NamedBatch(batch_id, commit, "", since, digest)
+        if payload is not None and payload.get("parts_in") == "bucket":
+            received = await pg_scip_jobs.parts_kept(org, namespace, batch_id, payload)
+        else:
+            received = await repo.scip_parts_received(org, namespace, batch_id)
+    complete = received and received >= total
+    return NamedBatch(batch_id, commit, "pending" if complete else "expired", since, digest)
+
+
+async def _batch_status(
+    repo: CodeRepo, org: str, namespace: str, batch_id: str
+) -> tuple[str, int, dict[str, Any] | None, str]:
+    """The batch's status as `code.scip_status` names it, its part count, the payload of
+    its job, which says where its parts are, and its producer: read from its record under
+    the ClickHouse authority, with no payload, and from its job under Postgres's
+    (`pg_scip_jobs`); "" for none, or for a job an erasure cancelled."""
+    from server.code.domain.index.scip_jobs import BATCH_STATUS
+    from server.code.store.index import pg_scip_jobs
+    from server.core import pg
+
+    if pg.enabled():
+        job = await pg_scip_jobs.status(org, namespace, batch_id)
+        if job is None:
+            return "", 0, None, ""
+        fields = job.payload
+        total, producer = int(fields.get("total_parts") or 0), str(fields.get("producer") or "")
+        return BATCH_STATUS[job.state], total, fields, producer
+    batch = await repo.get_scip_batch(org, namespace, batch_id)
+    if batch is None:
+        return "", 0, None, ""
+    total, producer = int(batch.get("total_parts") or 0), str(batch.get("producer") or "")
+    return str(batch.get("status")), total, None, producer
+
+
+async def mark_unmoved_rows(
+    repo: CodeRepo, org: str, namespace: str, watermark: str, named: NamedBatch
+) -> None:
+    """Mark stale, at the commit of `named`, a batch the tier's `applying_key` names whose
+    move is owed (`named_batch`), each file of the tier `watermark` moves with a compiler
+    row version written since the batch's `since` (`scip_paths_written_since`), a
+    tombstone included, and each whose mark of the tier was ended since
+    (`scip_marks_written_since`), as an apply that finds a file's rows unchanged ends its
+    mark and writes one of them again, none for a file a row of which holds its commit
+    already or, by a late delta, one a later build wrote (`scip_delta._apply_file`,
+    `_agreeing`), so every file an apply listed, written
+    or not, `MARKS_PAGE` at a time: the files the batch may have written,
+    whose list an expired one's parts took with them, and a file another build wrote from
+    the clock margin before the batch's apply (`named_since`). Until then the stale read
+    reads the files of the attempt the key names stale (`CodeRepo.scip_stale_paths`). A
+    mark stands under any later move, until a delta of the tier applies or deletes the
+    file."""
+    from server.code.domain.index.compiler_tiers import TIERS
+    from server.code.domain.index.state import MARKS_PAGE, SCIP_STALE_PREFIX
+    from server.core.ch import own_write_reads
+
+    tier = next(t.producer for t in TIERS if t.watermark_key == watermark)
+    prefix = f"{SCIP_STALE_PREFIX}{tier}:"
+    since = named.since
+    value = named.commit or named.batch_id  # a mark holds a value; an empty one is none
+    reads: tuple[Callable[[str], Awaitable[list[str]]], ...] = (
+        lambda after: repo.scip_marks_written_since(
+            org, namespace, tier, since, limit=MARKS_PAGE, after=after
+        ),
+        lambda after: repo.scip_paths_written_since(
+            org, namespace, since, tier, limit=MARKS_PAGE, after=after
+        ),
+    )
+    for read in reads:
+        after = ""
+        while True:
+            with own_write_reads():
+                page = await read(after)
+            if page:
+                await repo.set_states(org, namespace, {prefix + p: value for p in page})
+            if len(page) < MARKS_PAGE:
+                break
+            after = page[-1]
+
+
+async def check_unmoved(repo: CodeRepo, org: str, namespace: str) -> None:
+    """Read the watermark's row again as the claim does (`claim_tier_rows`), after a batch
+    of the tier that holds the entry's rows is done, holding their lease, waited for as the
+    claim waits (`_wait_for_rows`), for the read only, without taking the claim: for a
+    pass that resets its watermark before it builds (the Go tier's module failure, the JVM
+    tier's note whose inputs changed), which lets batches apply while it builds.
+    `BuildSuperseded` when a batch moved it since the pass read it. The reset lands one
+    version past that row (`built_version`), so a batch that publishes after this read
+    keeps its row too, and the claim finds it. Nothing outside a pass (`tier_rows`), for
+    another entry, or once the claim is taken."""
+    claim = _claim.get()
+    if claim is None or claim.lease is not None or claim.key[1:] != (org, namespace):
+        return
+    async with _renewed(await _wait_for_rows(claim)):
+        await _unmoved(repo, claim)
+
+
+async def _wait_for_rows(claim: _RowsClaim) -> leases.Lease:
+    """The claim's rows lease, taken once no batch holds it (`batch_held`). A lease store
+    that does not answer is a transient failure: the take is retried in the same way, and
+    `EntryLockUnavailable` raised only once the store has not answered for as long as a
+    lease lives (`entry_lease_ttl_s`), as an entry lease's take fails. While it waits the
+    pass stops when its supervisor stops it (`pass_context.check_stop`), and its deadline
+    cuts it."""
+    from server.workers import pass_context
+
+    unanswered: float | None = None  # when the store first did not answer, in a row
+    while True:
+        try:
+            return await _take_rows(claim.key)
+        except EntryLockHeld:
+            unanswered = None
+        except EntryLockUnavailable as e:
+            if unanswered is None:
+                unanswered = time.monotonic()
+                logger.warning("%s; the claim retries", e)
+            elif time.monotonic() - unanswered >= entry_lease_ttl_s():
+                raise
+        pass_context.check_stop()
+        await asyncio.sleep(_POLL_S)
+
+
+async def _take_rows(key: tuple[str, str, str]) -> leases.Lease:
+    """The rows lease of `key` (watermark, org, namespace), taken without waiting, for a
+    holder of its own, so a second take in this process is refused as another process's
+    is: `EntryLockHeld` while any other holder keeps it, `EntryLockUnavailable` when the
+    lease store does not answer."""
+    return await _take_lease(key[1], key[2], wait=False, name=rows_lease_name(*key), kind="rows")
+
+
+async def _unmoved(repo: CodeRepo, claim: _RowsClaim) -> None:
+    """`BuildSuperseded` when the watermark's row is past the one the pass built from."""
+    from server.core.ch import own_write_reads
+
+    if claim.version is None:
+        return
+    org, namespace = claim.key[1:]
+    with own_write_reads():
+        entry = await repo.get_state_entry(org, namespace, claim.key[0])
+    if (version := int((entry or {}).get("version") or 0)) > claim.version:
+        raise BuildSuperseded(
+            f"{claim.key[0]} moved while the pass built (row version {version}, built from"
+            f" {claim.version}); the next pass builds from it"
+        )
+
+
+@contextlib.asynccontextmanager
+async def batch_held(tier: str, org: str, namespace: str) -> AsyncIterator[None]:
+    """Hold the entry's compiler rows of `tier` for an uploaded batch, from its apply
+    through its watermark's move (`scip_apply`): their lease (`rows_lease_name`), taken
+    without waiting, renewed and fencing the block's writes, so no native pass of the
+    tier, of any process, applies in between and leaves its older rows under the batch's
+    watermark (`tier_rows`). `EntryLockHeld` at once while a native pass holds them,
+    `EntryLockUnavailable` when the lease store does not answer, and `EntryLockLost` once
+    the lease is lost, the block cancelled."""
+    from server.code.domain.index.compiler_tiers import watermark_key_for
+
+    lease = await _take_rows((watermark_key_for(tier), org, namespace))
     async with _holding(lease):
         yield
 

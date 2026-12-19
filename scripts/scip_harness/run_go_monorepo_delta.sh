@@ -2,21 +2,31 @@
 # Go compiler tier for a Go repository, one module or many: one scip-go
 # run per `go.mod` directory, each converted with `--path-prefix <dir>` so the
 # delta's paths are repository-relative (the parser tier's), then uploaded as
-# its own batch (or written to DELTA_OUT_DIR/<dir with / as __>.json; the root
-# module, prefix "", to DELTA_OUT_DIR/.json).
+# its own batch (or written to DELTA_OUT_DIR/<dir>.json, each byte of <dir> outside
+# `A-Za-z0-9._+@~-` written `%XX`, so `a/b` is `a%2Fb.json`, or past 241 bytes to
+# `=<SHA-256 of <dir>>.json`; the root module, prefix "", to DELTA_OUT_DIR/.json). A
+# module skipped with nothing to build leaves an empty `<name>.skip` there instead, and
+# one whose `go mod download` or scip-go fails an empty `<name>.download` or
+# `<name>.scip-go`.
 #
 #   upload mode    run_go_monorepo_delta.sh <checkout> <loom_url> <org> <namespace>
+#                  (each module it runs in full, after a batch that deletes the Go
+#                  files no module holds, when the checkout tracks any)
 #   DELTA_OUT_DIR  DELTA_OUT_DIR=/path run_go_monorepo_delta.sh <checkout> --full <head>
 #                  DELTA_OUT_DIR=/path run_go_monorepo_delta.sh <checkout> <base> <head>
 #                  (per module, only the Go files the window
-#                  changed or deleted; a module with none is skipped)
+#                  changed or deleted, and its own under a go.mod the window
+#                  deleted below it, or every document of a module whose own
+#                  go.mod or go.sum it changed; a module with none is skipped)
 #
 # Env: LOOM_API_KEY (writer; upload mode), SCIP_GO, PYTHON, GOFLAGS, MODULES_FILE
 # (a NUL-separated list of module dirs to run instead of every go.mod; e.g. the ones
 # a merge touched — the worker writes it, because a module directory is a path and a
 # newline-joined variable cannot carry one that ends in a newline), MODULES (the same
-# list newline-separated, for a human at a terminal), MIN_GO_FILES (skip modules with
-# fewer .go files; default 1),
+# list newline-separated, for a human at a terminal), MIN_GO_FILES (build no module
+# with fewer files of its own the Go toolchain compiles, exactly `.go` outside any vendor/
+# tree and its nested modules: a full run skips one, and a window that reaches one only
+# tombstones the Go files it deleted; default 1),
 # JOBS (parallel scip-go runs; default 2 — budget ~4 GB RAM each: the Go compiler
 # runs inside scip-go), EXCLUDE_GENERATED (default 1: drop generated documents). A module whose
 # `go mod download` fails is logged and skipped, never fatal to the run.
@@ -61,7 +71,28 @@ fi
 # A module directory is a path: it may end in a newline, and `$(dirname ...)` would
 # strip it, so the `cd` would miss and the module would be skipped while the worker
 # advanced the watermark without its delta. `${m%/*}` keeps every byte; a module at the
-# checkout root has no separator and is `.`, as dirname spells it.
+# checkout root has no separator and is `.`, as dirname spells it. Upload mode lists every
+# module whatever the run selects: it retires the Go files none of them holds (below).
+TRACKED=()
+if [[ -z "${MODULES_FILE:-}${MODULES:-}" || -z "${DELTA_OUT_DIR:-}" ]]; then
+  # Read as no module, a failed listing would run the checkout as one root module.
+  (cd "$CHECKOUT" && git_paths ls-files -z -- '**/go.mod' 'go.mod') >"$WORK/go_mods.txt" || {
+    echo "git ls-files of the checkout's go.mod files failed" >&2
+    exit 1
+  }
+  # `mapfile` from a process substitution succeeds whatever the pipeline exits with, so the
+  # list goes through a file whose pipeline's status is checked.
+  while IFS= read -r -d '' m; do
+    case "$m" in
+      */*) printf '%s\0' "${m%/*}" ;;
+      *) printf '%s\0' . ;;
+    esac
+  done <"$WORK/go_mods.txt" | sort -zu >"$WORK/modules.txt" || {
+    echo "listing the checkout's modules failed" >&2
+    exit 1
+  }
+  mapfile -t -d '' TRACKED <"$WORK/modules.txt"
+fi
 if [[ -n "${MODULES_FILE:-}" ]]; then
   [[ -r "$MODULES_FILE" ]] || {
     echo "MODULES_FILE is not readable: $MODULES_FILE" >&2
@@ -71,13 +102,7 @@ if [[ -n "${MODULES_FILE:-}" ]]; then
 elif [[ -n "${MODULES:-}" ]]; then
   mapfile -t DIRS <<<"$MODULES"
 else
-  mapfile -t -d '' DIRS < <(cd "$CHECKOUT" && git_paths ls-files -z -- '**/go.mod' 'go.mod' \
-    | while IFS= read -r -d '' m; do
-      case "$m" in
-        */*) printf '%s\0' "${m%/*}" ;;
-        *) printf '%s\0' . ;;
-      esac
-    done | sort -zu)
+  DIRS=("${TRACKED[@]}")
 fi
 
 # A module directory is written to the harness output as a token that holds only
@@ -99,18 +124,116 @@ dir_token() {
   printf '%s' "$out"
 }
 
+# literal_pathspec <var> <text>: set <var> to <text> as a Git pathspec spells it to match
+# character for character ahead of a glob: `\`, `*`, `?`, `[` and `]` are pattern syntax,
+# and a leading `:` opens pathspec magic, so each takes a backslash. It assigns rather
+# than prints, since a command substitution would strip a trailing newline.
+literal_pathspec() {
+  local LC_ALL=C s=$2 out='' c i
+  for ((i = 0; i < ${#s}; i++)); do
+    c=${s:i:1}
+    case $c in
+      [][\\*?:]) out+="\\$c" ;;
+      *) out+=$c ;;
+    esac
+  done
+  printf -v "$1" '%s' "$out"
+}
+
+# output_name <var> <prefix>: set <var> to the name, without its suffix, of the module's
+# files in DELTA_OUT_DIR: its token with `/` as `%2F` too, which reads back as this
+# directory alone. Past 241 bytes the converter's `.<name>.json.partial` would not fit a
+# file name (255): then `=` and the directory's SHA-256, which no token spells, and which
+# the worker reads back against the run's modules.
+output_name() {
+  local token
+  token=$(dir_token "$2")
+  token=${token//\//%2F}
+  if ((${#token} > 241)); then
+    token="=$(printf '%s' "$2" | sha256sum | cut -c1-64)" || return 1
+  fi
+  printf -v "$1" '%s' "$token"
+}
+
+# nothing_to_build <dir> <prefix> <why>: say the module is skipped with nothing to build,
+# and in DELTA_OUT_DIR leave an empty `<name>.skip`, from which the worker reads it as
+# accounted for: the output it reads holds only the job's last MiB.
+nothing_to_build() {
+  echo "skip $(dir_token "$1") ($3)"
+  [[ -n "${DELTA_OUT_DIR:-}" ]] || return 0
+  local name
+  output_name name "$2" && : >"$DELTA_OUT_DIR/$name.skip"
+}
+
+# module_failed <dir> <prefix> <step> <log>: say the module's <step> (`go mod download` or
+# `scip-go`) failed, with the last line of <log>, and in DELTA_OUT_DIR leave an empty
+# `<name>.download` or `<name>.scip-go`, from which the worker counts the failure when
+# the job's last MiB, the output it reads, no longer holds the line.
+module_failed() {
+  echo "skip $(dir_token "$1"): $3 failed: $(tail -1 "$4")" >&2
+  [[ -n "${DELTA_OUT_DIR:-}" ]] || return 0
+  local name
+  output_name name "$2" && : >"$DELTA_OUT_DIR/$name.${3##* }"
+}
+
+# handed_on <dir> <prefix> <work>: add to <work>/changed.txt, repository-relative, the
+# module's own Go files (<work>/go_files.txt, as its own-file count lists them) under each
+# go.mod the window deleted below it. That module's files now build in this one, against its go.mod,
+# with their edges read anew, so they run as changed files do (the worker's `_handed_on`);
+# one under a module nested in this one is that module's. The own files are filtered here,
+# not listed again under each directory: an exclude pathspec is matched past the common
+# prefix of the others, so `:!:*/vendor/*` beside `svc/*.go` leaves `svc/vendor/` in.
+# Fails when git cannot diff the window.
+handed_on() {
+  local dir=$1 prefix=$2 work=$3 spec removed r f
+  literal_pathspec spec "$prefix"
+  (cd "$CHECKOUT" && git_paths diff --name-only -z --no-renames --diff-filter=D \
+    --end-of-options "$BASE" "$HEAD_SHA" -- "${prefix:+$spec/}*/go.mod") >"$work/removed.txt" || {
+    echo "$(dir_token "$dir"): git diff of its removed modules failed" >&2
+    return 1
+  }
+  mapfile -t -d '' removed <"$work/removed.txt"
+  ((${#removed[@]})) || return 0
+  for r in "${!removed[@]}"; do
+    f=${removed[r]#"$prefix/"}
+    removed[r]=${f%go.mod}
+  done
+  while IFS= read -r -d '' f; do
+    for r in "${removed[@]}"; do
+      if [[ "$f" == "$r"* ]]; then
+        printf '%s\0' "${prefix:+$prefix/}$f"
+        break
+      fi
+    done
+  done <"$work/go_files.txt" >>"$work/changed.txt"
+}
+
 run_module() {
   # an xargs child: without these a failed conversion would pass as `tail`'s exit
   set -o pipefail
   local dir=$1 work
   work=$(mktemp -d)
   trap 'rm -rf "$work"' RETURN
-  local n
-  n=$(cd "$CHECKOUT/$dir" && git_paths ls-files -z -- '*.go' ':!:*/vendor/*' | grep -zc '')
-  if ((n < MIN_GO_FILES)); then
-    echo "skip $(dir_token "$dir") ($n go files)"
-    return 0
-  fi
+  local n nested
+  # The module's own files the Go toolchain compiles (exactly `.go`), outside any vendor/
+  # tree and the nested modules, each a module of its own: a module with fewer than
+  # MIN_GO_FILES of them is not built. Read as none, a failed listing would skip the
+  # module while the worker ends its marks and its retry.
+  (cd "$CHECKOUT/$dir" && git_paths ls-files -z -- '*/go.mod') >"$work/nested.txt" || {
+    echo "$(dir_token "$dir"): git ls-files of its nested modules failed" >&2
+    return 1
+  }
+  mapfile -t -d '' nested <"$work/nested.txt"
+  nested=("${nested[@]%/go.mod}")
+  nested=("${nested[@]/#/:(exclude,literal)}")
+  (cd "$CHECKOUT/$dir" && git_paths ls-files -z -- '*.go' ':!:vendor/*' ':!:*/vendor/*' "${nested[@]}") >"$work/go_files.txt" || {
+    echo "$(dir_token "$dir"): git ls-files of its Go files failed" >&2
+    return 1
+  }
+  n=$(path_count "$work/go_files.txt") || {
+    echo "$(dir_token "$dir"): counting its Go files failed" >&2
+    return 1
+  }
   local prefix=$dir
   [[ "$dir" == "." ]] && prefix=""
   # The converter reads each package's clause from the tree so a
@@ -118,37 +241,103 @@ run_module() {
   local args=(--index "$work/index.scip" --commit "$HEAD_SHA" --producer scip-go
     --path-prefix "$prefix" --source-root "$CHECKOUT")
   [[ "${EXCLUDE_GENERATED:-1}" == "1" ]] && args+=(--exclude-generated)
-  local window=0
+  local window=0 every=0
   if [[ "$BASE" == "--full" || -z "$BASE" ]]; then
+    if ((n < MIN_GO_FILES)); then
+      nothing_to_build "$dir" "$prefix" "$n go files"
+      return
+    fi
     args+=(--full)
   else
     window=1
     # A window — the module's changed and deleted Go files
     # between BASE and HEAD (repository-relative; the converter strips the
-    # prefix), so the delta tombstones what the window removed
-    (cd "$CHECKOUT" && window_files "$work" "$BASE" "$HEAD_SHA" "${prefix:+$prefix/}*.go")
-    if [[ ! -s "$work/changed.txt" && ! -s "$work/deleted.txt" ]]; then
-      echo "skip $(dir_token "$dir") (no Go change in window)"
-      return 0
+    # prefix), so the delta tombstones what the window removed. The suffix matches in
+    # upper or lower case, as compiler_tiers.owns_path reads it; the module's directory
+    # exactly, whatever characters it holds.
+    local spec rc=0
+    literal_pathspec spec "$prefix"
+    # Read as no change, a failed diff would skip the module while the worker moves past it.
+    (cd "$CHECKOUT" && window_files "$work" "$BASE" "$HEAD_SHA" "${prefix:+$spec/}*.[gG][oO]") || {
+      echo "$(dir_token "$dir"): git diff of its window failed" >&2
+      return 1
+    }
+    handed_on "$dir" "$prefix" "$work" || return 1
+    # A changed go.mod or go.sum can move any edge of the module (a dependency's version
+    # or API) with no Go file changed, and the worker runs the module for it: the module
+    # builds and its delta holds every document.
+    git -C "$CHECKOUT" diff --quiet --end-of-options "$BASE" "$HEAD_SHA" -- \
+      "${prefix:+$spec/}go.mod" "${prefix:+$spec/}go.sum" || rc=$?
+    if ((rc == 1)); then
+      every=1
+    elif ((rc != 0)); then
+      echo "$(dir_token "$dir"): git diff of its module files failed (exit $rc)" >&2
+      return 1
+    elif [[ ! -s "$work/changed.txt" && ! -s "$work/deleted.txt" ]]; then
+      nothing_to_build "$dir" "$prefix" "no Go change in window"
+      return
     fi
-    args+=(--base "$BASE" --changed-files "$work/changed.txt" --deleted-files "$work/deleted.txt")
+    args+=(--base "$BASE" --deleted-files "$work/deleted.txt")
+    ((every)) || args+=(--changed-files "$work/changed.txt")
   fi
-  if ((window)) && [[ ! -s "$work/changed.txt" ]]; then
-    : >"$work/index.scip" # only deletions: an empty Index, no scip-go run
+  # A module the window reaches with too few files the toolchain compiles to build (one
+  # holding only `.GO` files, or whose last Go file the window deleted) is not built: its
+  # delta, like that of a window of only deletions, tombstones what the window deleted.
+  if ((window && n < MIN_GO_FILES)) || { ((window && !every)) && [[ ! -s "$work/changed.txt" ]]; }; then
+    : >"$work/index.scip" # an empty Index, no `go mod download` or scip-go run
   elif ! (cd "$CHECKOUT/$dir" && go mod download >"$work/download.log" 2>&1); then
-    echo "skip $(dir_token "$dir"): go mod download failed: $(tail -1 "$work/download.log")" >&2
-    return 0
+    module_failed "$dir" "$prefix" "go mod download" "$work/download.log"
+    return
   elif ! (cd "$CHECKOUT/$dir" && "$SCIP_GO" --output "$work/index.scip" >"$work/scip-go.log" 2>&1); then
-    echo "skip $(dir_token "$dir"): scip-go failed: $(tail -1 "$work/scip-go.log")" >&2
-    return 0
+    module_failed "$dir" "$prefix" scip-go "$work/scip-go.log"
+    return
   fi
   if [[ -n "${DELTA_OUT_DIR:-}" ]]; then
-    DELTA_OUT="$DELTA_OUT_DIR/${prefix//\//__}.json" convert_delta "${args[@]}" | tail -1 || return 1
+    local name
+    output_name name "$prefix" || return 1
+    DELTA_OUT="$DELTA_OUT_DIR/$name.json" convert_delta "${args[@]}" | tail -1 || return 1
   else
     convert_delta "${args[@]}" | tail -1 || return 1
   fi
   echo "done $(dir_token "$dir")"
 }
-export -f run_module dir_token git_paths window_files convert_delta
+
+# retire_unowned: upload a delta from an empty index that deletes each Go file the
+# checkout tracks (the suffix in upper or lower case, as compiler_tiers.owns_path reads
+# it) that no module holds, with no `go.mod` in its directory or above it, as when a
+# change removed the `go.mod` above it. No build compiles such a file, and a module's
+# batch lists only its own files, so the rows the removed module's build wrote would read
+# as current once a batch moves the watermark. The worker retires such files itself
+# (`scip_go_delta._runs`), so DELTA_OUT_DIR mode writes no such delta.
+retire_unowned() {
+  local m n outside=()
+  for m in "${TRACKED[@]}"; do
+    [[ "$m" == "." ]] && return 0 # the root module holds every file
+    outside+=(":(exclude,literal)$m")
+  done
+  (cd "$CHECKOUT" && git_paths ls-files -z -- '*.[gG][oO]' "${outside[@]}") >"$WORK/unowned.txt" || {
+    echo "git ls-files of the Go files no module holds failed" >&2
+    return 1
+  }
+  [[ -s "$WORK/unowned.txt" ]] || return 0
+  : >"$WORK/unowned.scip"
+  convert_delta --index "$WORK/unowned.scip" --commit "$HEAD_SHA" --producer scip-go \
+    --deleted-files "$WORK/unowned.txt" | tail -1 || return 1
+  n=$(path_count "$WORK/unowned.txt") || {
+    echo "counting the Go files no module holds failed" >&2
+    return 1
+  }
+  echo "retired $n Go files no module holds"
+}
+# First, so it applies before the modules' batches move the watermark, and a failed upload
+# of it fails the run before any of them.
+if [[ -z "${DELTA_OUT_DIR:-}" ]]; then
+  retire_unowned || exit 1
+fi
+
+export -f run_module dir_token literal_pathspec output_name nothing_to_build module_failed \
+  handed_on git_paths path_count window_files convert_delta
 export CHECKOUT SCIP_GO PYTHON HARNESS_DIR HEAD_SHA BASE LOOM_BASE_URL ORG NS MIN_GO_FILES DELTA_OUT_DIR LOOM_API_KEY EXCLUDE_GENERATED
+# no module: printf would hand xargs one empty name, which runs the checkout as the root
+((${#DIRS[@]})) || exit 0
 printf '%s\0' "${DIRS[@]}" | xargs -0 -P "$JOBS" -I{} bash -c 'run_module "$@"' _ {}

@@ -43,7 +43,7 @@ async def _scip_apply_only(
     apply resumes here without paying the index step again."""
     from server.code.app.index.entry_lock import check_held
     from server.code.app.index.scip_delta import apply_delta
-    from server.code.workers.scip_apply import watermark_key_for
+    from server.code.domain.index.compiler_tiers import watermark_key_for
 
     if delta.commit != git_head:
         print(
@@ -72,7 +72,9 @@ async def _scip_full(args: argparse.Namespace) -> int:
         EntryLockLost,
         EntryLockUnavailable,
         entry_lock,
+        tier_rows,
     )
+    from server.code.app.index.scip_full import WATERMARK
     from server.core.ch import get_client
 
     # Before declaring the org: an unconfigured entry records nothing.
@@ -92,9 +94,11 @@ async def _scip_full(args: argparse.Namespace) -> int:
         return 0
     # The whole entry runs under its lock, so a delta skips this entry while
     # the checkout moves and the watermark is written; other entries' deltas
-    # run on. A delta already on the entry finishes first.
+    # run on. A delta already on the entry finishes first. Its apply claims the
+    # C++ tier's compiler rows to the end of the run, as a worker's pass does
+    # (`tier_rows`): an uploaded batch of the tier waits from there.
     try:
-        async with entry_lock(org, ns, wait=False):
+        async with entry_lock(org, ns, wait=False), tier_rows(WATERMARK, org, ns):
             return await _scip_full_locked(args, org, ns, cfg)
     except EntryLockHeld as held:
         print(f"entry lock held by a delta ({held.path}) — waiting…")
@@ -102,7 +106,7 @@ async def _scip_full(args: argparse.Namespace) -> int:
         print(f"entry lock: {e}", file=sys.stderr)
         return 1
     try:
-        async with entry_lock(org, ns, wait=True):
+        async with entry_lock(org, ns, wait=True), tier_rows(WATERMARK, org, ns):
             return await _scip_full_locked(args, org, ns, cfg)
     except (EntryLockHeld, EntryLockUnavailable, EntryLockLost) as e:  # waited the 4 h out
         print(f"entry lock: {e}", file=sys.stderr)
@@ -121,7 +125,7 @@ async def _scip_apply_recorded(
     """`--apply-delta`, recording the apply's outcome as the full run's tier."""
     from server.code.app.index import tier_health
     from server.code.app.index.delta_file import open_delta
-    from server.code.app.index.entry_lock import EntryLockLost
+    from server.code.app.index.entry_lock import BatchExpired, BuildSuperseded, EntryLockLost
 
     # The kept delta, read as a worker reads one, under the same caps. A missing, refused
     # or unreadable file is the caller's input, not a failure of the tier: it is read
@@ -129,6 +133,15 @@ async def _scip_apply_recorded(
     delta = await asyncio.to_thread(open_delta, Path(args.apply_delta))
     try:
         rc = await _scip_apply_only(args, repo, org, ns, git_head, delta)
+    except BuildSuperseded as e:
+        # a batch of the tier waits for its move, its apply begun (the run read no
+        # watermark, so none moved since), or the claim cleared scip_commit for one whose
+        # parts or record expired (`BatchExpired`): not failed, the record stays, and the
+        # kept delta is not applied, so the caller runs this again
+        again = "" if isinstance(e, BatchExpired) else " once it moved"
+        print(f"not applied: {e}; run this again{again}", file=sys.stderr)
+        _note(head=delta.commit[:12], skipped=_skip_kind(e))
+        return ENTRY_HELD_EXIT
     except EntryLockLost:
         raise  # the entry is another host's now: no further write
     except Exception as e:
@@ -161,10 +174,11 @@ def _scip_full_paths(args: argparse.Namespace, cfg: Any) -> tuple[Path, Path, Pa
 
 
 async def _scip_full_locked(args: argparse.Namespace, org: str, ns: str, cfg: Any) -> int:
-    """One entry's full compiler-tier run; the caller holds the entry lock."""
+    """One entry's full compiler-tier run; the caller holds the entry lock and runs it
+    under the C++ tier's claim (`tier_rows`)."""
     from server.code.app.index import disk_reserve, scip_full, tier_health
     from server.code.app.index.compiler_tier import SANDBOX_REQUIRED_SKIP, unsandboxed_skip
-    from server.code.app.index.entry_lock import EntryLockLost
+    from server.code.app.index.entry_lock import BuildSuperseded, EntryLockLost
     from server.code.store.index import CodeRepo
     from server.settings import settings
 
@@ -212,6 +226,13 @@ async def _scip_full_locked(args: argparse.Namespace, org: str, ns: str, cfg: An
         print(f"stopped: {e}", file=sys.stderr)
         _note(head=git_head[:12], stopped=e.kind)
         return 1
+    except BuildSuperseded as e:
+        # a batch published while the run built, or waits to move with its apply begun,
+        # or the claim cleared scip_commit for one whose parts or record expired
+        # (`BatchExpired`): not failed, its record stays
+        print(f"skip {ns}: {e}", file=sys.stderr)
+        _note(head=git_head[:12], skipped=_skip_kind(e))
+        return 0
     except EntryLockLost:
         raise  # the entry is another host's now: no further write
     except Exception as e:
@@ -225,6 +246,17 @@ async def _scip_full_locked(args: argparse.Namespace, org: str, ns: str, cfg: An
     print(f"{scip_full.WATERMARK} -> {git_head[:12]}")
     _note(head=git_head[:12], harness_exit=0, **stats.model_dump())
     return 0
+
+
+def _skip_kind(e: Exception) -> str:
+    """What a run's note says it skipped for: a batch that moved the watermark while it
+    built, one whose apply began and whose move waits (`BatchPending`), or one whose parts
+    or record expired first, for which the claim cleared the watermark (`BatchExpired`)."""
+    from server.code.app.index.entry_lock import BatchExpired, BatchPending
+
+    if isinstance(e, BatchExpired):
+        return "batch_expired"
+    return "batch_pending" if isinstance(e, BatchPending) else "superseded"
 
 
 # `entry-lock` exits with this when another pass holds the entry (EX_TEMPFAIL).

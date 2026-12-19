@@ -98,6 +98,8 @@ async def test_one_apply_marks_and_clears_its_tiers_files_in_one_insert(
             "scip_stale:clang:src/k.cu": "c" * 40,
             "scip_stale:clang:src/a.cpp": "",
             "scip_stale:clang:src/gone.cpp": "",
+            # deleted with no rows: a late delta reads it as this build's
+            "scip_dropped:clang:src/gone.cpp": "c" * 40,
         },
     )
 
@@ -154,6 +156,8 @@ async def test_a_skipped_path_that_files_or_deleted_files_name_keeps_its_rows_an
             "scip_stale:clang:src/lost.cpp": "c" * 40,
             "scip_stale:clang:src/b.cpp": "",
             "scip_stale:clang:src/gone.cpp": "",
+            # deleted with no rows: a late delta reads it as this build's
+            "scip_dropped:clang:src/gone.cpp": "c" * 40,
         },
     )
 
@@ -177,6 +181,9 @@ class _State:
     def __init__(self, rows: dict[str, str]) -> None:
         self.rows = rows
         self.read = asyncio.Barrier(2)
+
+    async def scip_rowed_paths(self, org: str, ns: str, paths: list[str]) -> set[str]:
+        return set(paths)  # every path holds rows: each deletion reaches the apply
 
     async def scip_stale_marks(self, org: str, ns: str, tier: str) -> set[str]:
         prefix = f"scip_stale:{tier}:"
@@ -234,6 +241,9 @@ class _Uploads:
     async def scip_parts(self, org: str, ns: str, batch_id: str) -> list[dict[str, object]]:
         return [{"seq": 0, "payload": self.payload, "payload_hash": ""}]
 
+    async def get_scip_batch(self, org: str, ns: str, batch_id: str) -> dict[str, object]:
+        return (await self.pending_scip_batches())[0]  # read again after the parts
+
     async def upsert_scip_batch(self, org: str, ns: str, batch_id: str, **kw: object) -> None:
         self.statuses.append(f"{kw['status']}: {kw.get('error', '')}")
 
@@ -243,10 +253,14 @@ class _Uploads:
     async def set_states(self, org: str, ns: str, rows: dict[str, str]) -> None:
         self.marks.update(rows)
 
-    async def set_state(
-        self, org: str, ns: str, key: str, value: str, detail: str = "", at: object = None
-    ) -> None:
+    async def set_state(self, org: str, ns: str, key: str, value: str, **_: object) -> None:
         self.states[key] = value
+
+    async def get_state(self, org: str, ns: str, key: str) -> str:
+        return self.states.get(key, "")
+
+    async def get_state_entry(self, org: str, ns: str, key: str) -> dict[str, str] | None:
+        return {"value": self.states[key], "detail": ""} if key in self.states else None
 
 
 @pytest.mark.asyncio
@@ -279,7 +293,8 @@ async def test_an_upload_that_skipped_a_document_waits_for_a_worker_that_marks_i
     else:
         assert repo.statuses == ["applied: "]
         assert repo.marks == {"scip_stale:clang:src/bad.cpp": "c" * 40}
-        assert repo.states == {"scip_commit": "c" * 40}
+        # named before its apply, and given up once it is recorded applied
+        assert repo.states == {"scip_commit_applying": "", "scip_commit": "c" * 40}
 
 
 def test_an_upload_applies_for_the_tier_whose_watermark_it_moves() -> None:
