@@ -2884,11 +2884,13 @@ retarget an import anywhere. For TypeScript, a window that adds or deletes a fil
 `index` with a TypeScript or JavaScript ending reaches every file too, as a package's
 export resolves to the first file of the forms its target can have (`src/index.ts` before
 `src/index/index.ts`); an edit of one does not, and as the server reads no manifest, adding
-or deleting another file an export can resolve to is not counted. After a late move back, a file the late batch wrote at the
-watermark's commit counts every change since that commit, and any other file only a change
-since the kept commit; where the kept commit's build ran from the watermark's commit
-(`past_base`), every file counts only a change since the kept commit. These marks hold `window:` and the window no build covered, and the
-batch of exactly that window ends each one of a file it does not name; a delta that applies
+or deleting another file an export can resolve to is not counted. After a late move back,
+a file the late batch wrote at the watermark's commit counts every change since that
+commit, and any other file only a change since the kept commit; where the kept commit's
+build ran from the watermark's commit (`past_base`), the late batch's rows hold at both
+commits, so such a file is marked only where a change since each of them reaches it. These
+marks hold `window:` and the window no build covered, and the batch of exactly that window
+ends each one of a file it does not name; a delta that applies
 the file, or the tier's next full run, ends the rest, and so the marks of a window two
 batches built and of a Go window, whose producer uploads a batch per module. A later
 unbuilt window that changes the file's bytes or reaches it replaces such a mark with one

@@ -3139,6 +3139,46 @@ async def test_a_late_batch_marks_no_window_the_later_build_from_its_commit_cove
 
 
 @pytest.mark.asyncio
+async def test_a_batch_from_the_watermark_s_commit_after_a_covered_late_move_marks_none(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`c` edits `web/x.ts`, `l` bumps the version in `api/package.json`, and `m` puts the
+    version back and changes `web/z.ts`. The batch of `l`, built from `c`, applies first,
+    then the late batch of `c`, which writes `web/x.ts` and moves the watermark back to `c`,
+    keeping `l`, whose build ran from `c`. The batch of `m` is built from `c`, the
+    watermark's commit: the window from the kept `l` to its base changed a `.json` file, but
+    `web/x.ts` holds rows of `c` alone, which hold at `c` and at `l` both, and the window
+    from `c` to its base changed nothing, so the batch marks none."""
+    x, z, manifest = "web/x.ts", "web/z.ts", "api/package.json"
+    root = tmp_path / "mirror"
+    c = _commits(
+        root,
+        [
+            ("base", {x: "f()\n", z: "// base\n", manifest: '{"version": "1.0.0"}\n'}),
+            ("c", {x: "g()\n"}),
+            ("l", {manifest: '{"version": "1.0.1"}\n'}),
+            ("m", {manifest: '{"version": "1.0.0"}\n', z: "// m\n"}),
+        ],
+    )
+    org, ns = unique_org("scip-ts-covered-held"), "code-ts-covered-held"
+    _entry(monkeypatch, org, ns, str(root / ".git"))
+    repo = await _repo()
+    blobs = {p: _git(root, "rev-parse", f"{c['m']}:{p}") for p in (x, z)}
+    _fast_tier_writes(ch_client, org, ns, [x, z], _ago(180), c["m"], blobs)
+    seeded = ScipDelta(commit=c["base"], files=[_symbol_file(x, "x"), _symbol_file(z, "z")])
+    await _stage_and_apply(repo, org, ns, monkeypatch, seeded, 170)
+    await _stage_and_apply(repo, org, ns, monkeypatch, ScipDelta(commit=c["l"], base=c["c"]), 150)
+    built = ScipDelta(commit=c["c"], base=c["base"], files=[_symbol_file(x, "x.c")])
+    await _stage_and_apply(repo, org, ns, monkeypatch, built, 120)
+    assert await repo.get_state(org, ns, "scip_commit_ts") == c["c"]
+    past = ScipDelta(commit=c["m"], base=c["c"], files=[_symbol_file(z, "z.m")])
+    await _stage_and_apply(repo, org, ns, monkeypatch, past, 90)
+    assert await repo.get_state(org, ns, "scip_commit_ts") == c["m"]
+    assert await repo.scip_stale_marks(org, ns, "typescript") == set()
+    assert await repo.scip_stale_paths(org, ns, [x, z]) == set()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("names", [False, True], ids=["unnamed", "applied"])
 async def test_the_batch_of_exactly_the_window_past_a_late_batch_ends_its_window_mark(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, names: bool

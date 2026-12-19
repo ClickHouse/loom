@@ -870,13 +870,14 @@ async def window_unbuilt(repo: CodeRepo, org: str, ns: str, tier: str, delta: Sc
     file of the tier holding compiler rows that the batch does not list and that the change
     can reach (`_reach`) is one too, as the change can move its rows and leave its bytes:
     after a late move back, for a file the late batch wrote at the watermark's commit a
-    change since that commit, and for any other a change since the kept one, as for every
-    file where the kept commit's build ran from the watermark's commit (`moved_bases_of`).
-    Their marks hold `WINDOW_MARK` and the window no build covered for them, and the batch
-    of exactly that window ends each one of a file it does not name (`end_window_marks`); a
-    window two batches built, or a Go one, ends none, and a later unbuilt window that
-    reaches the file replaces the mark (`mark_window_unbuilt`). `OrderUnread` when a read
-    of the mirror fails: the batch waits for one that works."""
+    change since that commit, and for any other a change since the kept one. Where the kept
+    commit's build ran from the watermark's commit (`moved_bases_of`), the rows the late
+    batch wrote hold at both commits, so such a file is one only where a change since each
+    of them reaches it. Their marks hold `WINDOW_MARK` and the window no build covered for
+    them, and the batch of exactly that window ends each one of a file it does not name
+    (`end_window_marks`); a window two batches built, or a Go one, ends none, and a later
+    unbuilt window that reaches the file replaces the mark (`mark_window_unbuilt`).
+    `OrderUnread` when a read of the mirror fails: the batch waits for one that works."""
     from server.code.app.index import gitrepo
     from server.code.domain.index.compiler_tiers import moved_bases_of, moved_detail_of
 
@@ -989,9 +990,10 @@ async def _window_reached(
     up to it for every file but those the late batch wrote after it, at the watermark's
     commit: those count every change since that commit, and the rest only what changed
     since the kept one. Where that build ran from the watermark's commit (`covered`), it
-    covered the window for those too, and every file counts only what changed since the
-    kept one. `commits` is the watermark's, the kept and the base, and `moved` the files
-    each of the two windows added or deleted."""
+    covered the window for those too: their rows hold at both commits, so one is marked
+    only where a change of both windows reaches it, and the rest count only what changed
+    since the kept one. `commits` is the watermark's, the kept and the base, and `moved`
+    the files each of the two windows added or deleted."""
     held, kept, base = commits
     kept_reach = _reach(tier, since_kept, moved[1]) if kept else set()
     reach = _reach(tier, changed, moved[0])
@@ -1000,16 +1002,17 @@ async def _window_reached(
     with own_write_reads():
         rowed = await repo.live_scip_rowed_paths(org, ns)
     candidates = sorted(p for p in rowed - left_out if owns_path(tier, p))
-    built: dict[str, set[str]] = {}  # none read where every file counts the kept window
-    if kept and not covered and candidates:
+    built: dict[str, set[str]] = {}
+    if kept and candidates:
         with own_write_reads():
             built = await repo.scip_row_commits(org, ns, candidates)
     reached = []
     for p in candidates:
-        if not kept or (held in built.get(p, ()) and kept not in built.get(p, ())):
+        late = held in built.get(p, ()) and kept not in built.get(p, ())
+        if not kept or (late and not covered):
             if _under(p, reach):
                 reached.append((p, f"{WINDOW_MARK}{held}..{base}"))
-        elif _under(p, kept_reach):
+        elif _under(p, kept_reach) and (not late or _under(p, reach)):
             reached.append((p, f"{WINDOW_MARK}{kept}..{base}"))
     return tuple(reached)
 
