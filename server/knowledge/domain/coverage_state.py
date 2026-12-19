@@ -1,8 +1,8 @@
 """How current a source's copy is, as a read's coverage names it. Pure: no I/O.
 
-A source reads `paused` while its assignment is paused, `unknown` when its sync state
-is missing or cannot be read, and `not_syncing` when its last turn failed or it needs a
-person. A source a worker syncs is otherwise judged as its copies are
+A source reads `paused` while its assignment is paused, `unknown` when it has no sync
+state or the state cannot be read, and `not_syncing` when its last turn failed or it needs
+a person. A source a worker syncs is otherwise judged as its copies are
 (`source_worker_schedule.source_freshness`): `current` after a verified turn within
 `SILENT_SECONDS`. One Loom syncs itself reads `behind` or `current` by how long ago it last
 synced against twice its pass interval. A source with no stamp is never `current`: a
@@ -12,33 +12,41 @@ import runs. A status this build does not know reads `unknown`.
 
 from __future__ import annotations
 
-import json
 from datetime import datetime
 from typing import Any, Final
 
-from server.core.datetimes import as_aware_utc
-from server.core.read_envelope import SourceCoverage, SourceState
+from server.core.read_envelope import SourceState
 from server.knowledge.domain import source_worker_schedule as schedule
 from server.knowledge.domain.assigned_source import AssignedSourceRefused, assigned_config
-from server.knowledge.domain.sources import KnowledgeSource, is_assigned, sync_shown
+from server.knowledge.domain.sources import (
+    PASSED_STATUSES,
+    KnowledgeSource,
+    is_assigned,
+    sync_of_state,
+)
 
-# The statuses a turn leaves when the source stopped syncing: a failure, a refused or
-# revoked credential, a governance block, or an owner whose access lapsed.
+# A source as a read's coverage lists it: its state, when it last synced, and how long
+# it may go without a sync before it stops reading `current`.
+Judged = tuple[SourceState, datetime | None, int | None]
+
+# The statuses a turn leaves when the source stopped syncing: a failure, one only a
+# person ends (a refused credential, a revoked grant, a governance block), a credential
+# that no longer opens, or a worker source's owner or upstream that refused or lapsed.
 NOT_SYNCING_STATUSES: Final = frozenset(
     {
         schedule.FAILED,
-        schedule.NEEDS_RECONNECT,
-        schedule.REVOKED,
-        schedule.BLOCKED,
+        *schedule.NEEDS_PERSON,
         "credential_invalid",
         "denied",
         "owner_unavailable",
         "unavailable",
     }
 )
-# The statuses of a source that still syncs: none yet, a turn that ended without an
-# error, an import still listing, or a turn that waits out a rate limit.
-SYNCING_STATUSES: Final = frozenset({"", schedule.OK, schedule.IMPORTING, "rate_limited"})
+# The statuses of a source that still syncs, judged by the time since its last sync: a
+# turn that did not fail (`PASSED_STATUSES`: none yet, ok, a recording its provider
+# removed, a budget store that did not answer), one that ended without an error or is
+# still importing, and one that waits out a rate limit.
+SYNCING_STATUSES: Final = frozenset({*PASSED_STATUSES, *schedule.HEALTHY, "rate_limited"})
 # What a worker's source reads, by `schedule.source_freshness`.
 _WORKER_STATES: Final[dict[str, SourceState]] = {
     "unchanged": "current",
@@ -49,45 +57,37 @@ _WORKER_STATES: Final[dict[str, SourceState]] = {
 
 def source_state(
     src: KnowledgeSource,
-    detail: str | None,
+    detail: dict[str, Any] | None,
     *,
     now: datetime,
     sync_interval_s: int,
-) -> SourceCoverage:
-    """`src` as a read's coverage lists it, from its stored sync state `detail` (None
-    when it has no state row) at `now`. The first rule that matches decides: a paused
-    assignment, a missing or unreadable state, a worker's source by its last verified
-    turn, a stopped status, a status this build does not know, then the time since the
-    last sync against twice `sync_interval_s`. `lag_bound_s` is how long the source may
-    go without a sync before it reads `behind`, or for a worker's source `not_syncing`
-    (`SILENT_SECONDS`)."""
-
-    def listed(
-        state: SourceState, at: datetime | None = None, bound: int | None = None
-    ) -> SourceCoverage:
-        return SourceCoverage(
-            name=src.name, kind=src.kind, state=state, last_synced_at=at, lag_bound_s=bound
-        )
-
+    full_interval_s: int,
+) -> Judged:
+    """`src`'s state at `now`, when it last synced and its lag bound, from its stored
+    sync state `detail` (None when it has none or it could not be read as an object).
+    The first rule that matches decides: a paused assignment, a missing state, a
+    worker's source by its last verified turn (bound twice `full_interval_s`, its full
+    listing's interval), a stopped status, a status this build does not know, then the
+    time since the last sync against twice `sync_interval_s`."""
     if _paused(src):
-        return listed("paused")
-    if detail is None or (state := _parsed(detail)) is None:
-        return listed("unknown")
+        return "paused", None, None
+    if detail is None:
+        return "unknown", None, None
     if is_assigned(src):
-        freshness = schedule.source_freshness(state, worker_copy_digest=None, now=now)
-        verified = _time(schedule.turn_state(state).verified_at)
-        return listed(_WORKER_STATES[freshness], verified, schedule.SILENT_SECONDS)
-    shown = sync_shown(src, detail)
-    at = _time(shown.get("last_synced_at"))
+        freshness = schedule.source_freshness(detail, worker_copy_digest=None, now=now)
+        verified = schedule.parsed_time(schedule.turn_state(detail).verified_at)
+        return _WORKER_STATES[freshness], verified, 2 * full_interval_s
+    shown = sync_of_state(detail)
+    at = schedule.parsed_time(shown.get("last_synced_at"))
     status = shown.get("status", "")
     if status in NOT_SYNCING_STATUSES:
-        return listed("not_syncing", at)
+        return "not_syncing", at, None
     if status not in SYNCING_STATUSES:
-        return listed("unknown", at)
+        return "unknown", at, None
     bound = 2 * sync_interval_s
     if at is None or (now - at).total_seconds() > bound:
-        return listed("behind", at, bound)
-    return listed("current", at, bound)
+        return "behind", at, bound
+    return "current", at, bound
 
 
 def _paused(src: KnowledgeSource) -> bool:
@@ -99,21 +99,3 @@ def _paused(src: KnowledgeSource) -> bool:
         return assigned_config(src.worker_history.config_json).paused
     except AssignedSourceRefused:
         return False
-
-
-def _parsed(detail: str) -> dict[str, Any] | None:
-    """The stored state as an object; None for text that is no JSON object."""
-    try:
-        state = json.loads(detail)
-    except (ValueError, RecursionError):
-        return None
-    return state if isinstance(state, dict) else None
-
-
-def _time(value: Any) -> datetime | None:
-    if not isinstance(value, str) or not value:
-        return None
-    try:
-        return as_aware_utc(datetime.fromisoformat(value))
-    except ValueError:
-        return None

@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from server.core import ch
 from server.core.background import retrieve_task
-from server.core.errors import LoomServerError, caller_text
+from server.core.errors import LoomServerError, caller_text, error_code
 from server.core.read_envelope import (
     Applied,
     CoverageView,
@@ -192,7 +192,7 @@ def failed(name: str, error: BaseException) -> SectionResult:
     code. Its section shows `caller_text(error)`: a Loom error's code and text, any other
     error's kind alone. `note_dropped` names it in `degraded`."""
     state: LegState = "cut_off" if isinstance(error, TimeoutError) else "unavailable"
-    reason = "timeout" if state == "cut_off" else _code(error)
+    reason = "timeout" if state == "cut_off" else error_code(error)
     leg = LegCoverage(leg=name, state=state, reason=reason)
     return SectionResult(name, {"error": caller_text(error), "results": []}, leg, error=error)
 
@@ -324,7 +324,3 @@ def _outcome(name: str, task: asyncio.Task[SectionResult]) -> SectionResult:
 def _cut(name: str) -> SectionResult:
     leg = LegCoverage(leg=name, state="cut_off", reason="deadline")
     return SectionResult(name, {"results": [], "cut_off": "deadline"}, leg)
-
-
-def _code(error: BaseException) -> str:
-    return error.code if isinstance(error, LoomServerError) else "INTERNAL_ERROR"

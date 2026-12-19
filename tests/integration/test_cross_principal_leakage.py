@@ -10946,6 +10946,105 @@ async def test_a_mirrored_copy_is_read_at_no_past_time(control_plane_url, mint_t
     nothing_then(outsider, "never admitted")
 
 
+async def test_a_copy_held_back_for_a_stale_group_read_is_counted_for_its_reader_alone(
+    control_plane_url, mint_test_token, ch_client
+) -> None:
+    """Two namespaces each hold a mirrored copy readable through one group, whose members
+    were read past `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`. Fails when the member is
+    served a copy, is not told of the one held back in the namespace it reads
+    (`withheld.acl_stale`), or learns anything of the namespace its token does not
+    name (its source, its copy, its text or a second count); when a caller the access
+    list leaves out gets a count; or when a reader of both namespaces is not told of
+    both copies, the control that the hidden copy would be counted."""
+    from server.core.ch import get_client
+    from server.knowledge.domain.access_list import AccessList
+    from tests.integration import _mirrored_copy
+    from tests.integration._consolidation import process_stores
+    from tests.integration._resources import seed_namespaces
+
+    org = unique_org("leak-acl-stale")
+    ns, vault = f"team-{uuid.uuid4().hex[:6]}", f"vault-{uuid.uuid4().hex[:6]}"
+    seen, hidden_text = _canary(), _canary()
+    ledger = f"ledger-{uuid.uuid4().hex[:6]}"
+    member, group = "lee@example.com", "staff@example.com"
+    read_at = (datetime.now(UTC) - timedelta(days=2)).replace(microsecond=0, tzinfo=None)
+    async with process_stores(control_plane_url):
+        copy = await _mirrored_copy.install(
+            org, ns, f"{seen} minutes of the harbour board", AccessList(groups=(group,))
+        )
+        hidden = await _mirrored_copy.install(
+            org,
+            vault,
+            f"{hidden_text} minutes of the harbour board",
+            AccessList(groups=(group,)),
+            name=ledger,
+        )
+        await get_client().insert(
+            "loom.knowledge_group_members",
+            [
+                {
+                    "org": org,
+                    "namespace": c.mirror,
+                    "source_id": c.source,
+                    "group": group,
+                    "name": "documents",
+                    "members": [member],
+                    "read_at": read_at,
+                    "deleted": False,
+                    "version": 1,
+                }
+                for c in (copy, hidden)
+            ],
+        )
+    # The member's verified address: the one a group's members are matched on.
+    seed_namespaces(
+        ch_client,
+        [
+            {
+                "org": org,
+                "namespace": f"home-{uuid.uuid4().hex[:6]}",
+                "owner_email": member,
+                "contact_email": member,
+                "active": 1,
+            }
+        ],
+    )
+
+    def person(subject: str, *namespaces: str) -> str:
+        return str(
+            mint_test_token(
+                org=org,
+                namespaces=list(namespaces),
+                roles=["viewer"],
+                subject=subject,
+                is_service_account=False,
+                session_id=str(uuid.uuid4()),
+            )
+        )
+
+    def search(token: str) -> tuple[str, dict[str, Any]]:
+        body = {
+            "org": org,
+            "namespace": ns,
+            "query": "minutes of the harbour board",
+            "namespace_scope": "all_mine",
+            "coverage": "full",
+        }
+        r = _post(control_plane_url, token, "knowledge.search", body)
+        assert r.status_code == 200, r.text[:300]
+        assert r.json()["results"] == [], r.text[:300]
+        return r.text, dict(r.json()["coverage"])
+
+    text, coverage = search(person(member, ns))
+    assert coverage["withheld"] == {"acl_stale": 1} and coverage["complete"] is False
+    for trace in (vault, ledger, hidden.mirror, hidden.source, hidden_text, seen):
+        assert trace not in text, trace
+    _text, outsider = search(person("outsider@example.com", ns))
+    assert outsider["withheld"] == {}
+    _text, both = search(person(member, ns, vault))
+    assert both["withheld"] == {"acl_stale": 2}
+
+
 def _no_instant(answer: dict[str, Any]) -> dict[str, Any]:
     """`answer` without the instant its coverage names: two calls differ in it alone."""
     coverage = answer.get("coverage")

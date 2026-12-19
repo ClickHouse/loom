@@ -1,8 +1,9 @@
 """The coverage block of every search answer, against ClickHouse and the server: each of
 `search.query`, `knowledge.search`, `memory.search` and `context.pack` ends with one
-finished block within the summary view's bound; the documents leg names each source of
-the namespaces it read with its sync state; a copy left out for its state is counted
-withheld; and a caller is told of no source in a namespace it cannot read.
+finished block within the summary view's bound, a hundred sources over two hundred
+namespaces included; the documents leg names each source of the namespaces it read with
+its sync state; a copy left out for its state is counted withheld; and a caller is told
+of no source in a namespace it cannot read.
 
 The server keeps a namespace's sources and states for
 `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS`, so a case that changes a state waits for the
@@ -38,12 +39,14 @@ def _token(mint_test_token: Any, org: str, *namespaces: str) -> str:
     )
 
 
-def _synced(ch_client: Any, org: str, name: str, status: str, ago: timedelta) -> None:
-    """The sync state of the source `name` of `NS` as a pass left it that ended `status`
-    and last synced `ago` ago."""
+def _synced(
+    ch_client: Any, org: str, name: str, status: str, ago: timedelta, namespace: str = NS
+) -> None:
+    """The sync state of the source `name` of `namespace` as a pass left it that ended
+    `status` and last synced `ago` ago."""
     at = (datetime.now(UTC) - ago).replace(microsecond=0).isoformat()
     rewrite_detail(
-        ch_client, org, NS, name, lambda d: {**d, "status": status, "last_synced_at": at}
+        ch_client, org, namespace, name, lambda d: {**d, "status": status, "last_synced_at": at}
     )
 
 
@@ -128,6 +131,40 @@ def test_the_documents_leg_names_each_source_with_its_sync_state(
         max_wait=30,
         description="the synced source reads current",
     )
+
+
+def test_a_hundred_sources_over_two_hundred_namespaces_fit_the_summary_view(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """One search over 200 namespaces, every other one holding a source: 97 current and
+    3 behind. Fails when the summary view passes its bound, does not count the 97
+    current sources, names a source that is current or leaves one behind uncounted, or
+    when the full view does not list all 100."""
+    org = unique_org("coverage-bound")
+    namespaces = [f"cb-{n:03d}" for n in range(200)]
+    behind = {"src-007", "src-042", "src-093"}
+    for n in range(100):
+        name, namespace = f"src-{n:03d}", namespaces[2 * n]
+        seed_source(ch_client, org, namespace, name)
+        ago = timedelta(days=30) if name in behind else timedelta(minutes=1)
+        _synced(ch_client, org, name, "ok", ago, namespace)
+    token = _token(mint_test_token, org, *namespaces)
+    body = {
+        "org": org,
+        "namespace": namespaces[0],
+        "query": "kiln firing",
+        "namespace_scope": "all_mine",
+    }
+    for op in ("knowledge.search", "search.query"):
+        summary = _coverage(control_plane_url, token, op, body)
+        assert len(json.dumps(summary)) <= SUMMARY_VIEW_MAX_CHARS, op
+        assert summary["sources_current"] == 97, op
+        named = {name for name, state in _states(summary) if state == "behind"}
+        assert named <= behind and len(named) + (summary.get("sources_more") or 0) == 3, op
+        full = _coverage(control_plane_url, token, op, {**body, "coverage": "full"})
+        states = dict(_states(full))
+        assert len(states) == 100, op
+        assert {name for name, state in states.items() if state != "current"} == behind, op
 
 
 def test_a_source_in_a_namespace_the_caller_cannot_read_is_named_nowhere(

@@ -145,19 +145,20 @@ floor and `answer_first` for the rest.
 
 These reads list one leg per corpus:
 
-| Read                  | Legs                                                                               | States and reasons                                                                                                                                                                                                                                                                                                                                                                                 |
-| --------------------- | ---------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `search.query`        | `memory`, `knowledge`, `profile`, `conversations`, `tracker`, `live`, those it ran | `partial` with `fanout_limit` (or `scope_ceiling` on memory) and the names left unread, or with `timeout` on `live` when its own bound left sources unasked; `cut_off` with `deadline` when the search's deadline stopped the leg, `timeout` when its own bound did; `unavailable` with the error code; `skipped` with `filtered_out`, `identity`, `no_query`, `not_permitted` or `not_configured` |
-| `conversation.search` | `conversations`                                                                    | `searched`, or `partial` with `fanout_limit` and the names left unread                                                                                                                                                                                                                                                                                                                             |
-| `knowledge.search`    | `knowledge`                                                                        | `searched`, or `partial` with `fanout_limit` and the names left unread, with `lexical_capped`, or with `sources_unread` when the source states could not be read                                                                                                                                                                                                                                   |
-| `memory.search`       | `memory`                                                                           | `searched`, or `partial` with `fanout_limit` (or `scope_ceiling`) and the names left unread                                                                                                                                                                                                                                                                                                        |
-| `context.pack`        | one per section it ran, in pack order                                              | `searched`; `cut_off` with `deadline` for a section the pack's deadline cut; `unavailable` with the error code; `skipped` with `filtered_out` under `reviewed_only`                                                                                                                                                                                                                                |
-| `skill.list`          | `skills`                                                                           | `searched`, or `partial` with `fanout_limit` and the names left unread                                                                                                                                                                                                                                                                                                                             |
+| Read                  | Legs                                                                               | States and reasons                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| --------------------- | ---------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `search.query`        | `memory`, `knowledge`, `profile`, `conversations`, `tracker`, `live`, those it ran | `partial` with `fanout_limit` (or `scope_ceiling` on memory) and the names left unread, with `lexical_capped` or `sources_unread` on `knowledge`, or with `timeout` on `live` when its own bound left sources unasked; `cut_off` with `deadline` when the search's deadline stopped the leg, `timeout` when its own bound did; `unavailable` with the error code; `skipped` with `filtered_out`, `identity`, `no_query`, `not_permitted` or `not_configured` |
+| `conversation.search` | `conversations`                                                                    | `searched`, or `partial` with `fanout_limit` and the names left unread                                                                                                                                                                                                                                                                                                                                                                                       |
+| `knowledge.search`    | `knowledge`                                                                        | `searched`, or `partial` with `fanout_limit` and the names left unread, with `lexical_capped`, or with `sources_unread` when the source states could not be read                                                                                                                                                                                                                                                                                             |
+| `memory.search`       | `memory`                                                                           | `searched`, or `partial` with `fanout_limit` (or `scope_ceiling`) and the names left unread                                                                                                                                                                                                                                                                                                                                                                  |
+| `context.pack`        | one per section the request asked for and the pack runs, in pack order             | `searched`; `partial` with `sources_unread` on `knowledge`; `cut_off` with `deadline` for a section the pack's deadline cut; `unavailable` with the error code; `skipped` with `filtered_out` under `reviewed_only`, or with `no_query` on `knowledge` for a pack without a query                                                                                                                                                                            |
+| `skill.list`          | `skills`                                                                           | `searched`, or `partial` with `fanout_limit` and the names left unread                                                                                                                                                                                                                                                                                                                                                                                       |
 
 The sections of `context.pack` are `skills`, `other_namespaces`, `working_memory`,
 `profile`, `namespace_health`, `namespace_guide`, `mentor`, `memory_stack`, `memories`,
 `procedures`, `knowledge`, `conversations` and `runs`, each listed under its own name when
-the pack ran it.
+the request asked for it and the pack runs it: a request narrowed to one user or session
+does not run `skills`, `other_namespaces`, `namespace_health` or `mentor`.
 
 `search.query` lists the tracker leg only to a caller who reads a tracker namespace, or
 skipped under `reviewed_only` or a token scoped below the namespace, which run no tracker
@@ -191,10 +192,12 @@ that matches gives its state:
 | Otherwise.                                                                                                                                                     | `current`                             |
 
 A source without a sync time never reads `current`. `lag_bound_s` is twice the sync
-interval, or a day for a source a worker syncs. The interval is read on every answer.
-Each server keeps the sources and states it read for
-`LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS`; a read that fails keeps nothing and leaves the
-documents leg `partial` with `sources_unread`.
+interval, or for a source a worker syncs twice
+`LOOM_KNOWLEDGE_SOURCE_SYNC_FULL_INTERVAL_SECONDS`, its full listing's interval. Each
+server judges the sources of a namespace when it reads them, with the intervals as they
+are then, and keeps the judged sources for `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS`; a
+read that fails keeps nothing and leaves the documents leg `partial` with
+`sources_unread`.
 
 ### Withheld and trimmed
 
@@ -211,10 +214,11 @@ documents leg `partial` with `sources_unread`.
 `unverified_copy` and `stale_copy` count the copies of an assigned source that a ranked
 read of the documents leg left out because no worker verified them within the bound,
 `stale_copy` those past `LOOM_KNOWLEDGE_SOURCE_WORKER_COPY_MAX_AGE_SECONDS`. The count
-covers the rows that ranked ahead of the last row served, each document once. `acl_stale`
-counts a mirrored copy the caller's access list admits but whose listing or group read
-is older than `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`; a copy whose access list
-excludes the caller is counted nowhere.
+covers the copies that rank ahead of the last row served, each document once; a keyword
+ranking from a namespace's postings, which leaves such copies out, ranks them from their
+text to count them. `acl_stale` counts a mirrored copy the caller's access list admits
+but whose listing or group read is older than `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`;
+a copy whose access list excludes the caller is counted nowhere.
 
 | `trimmed` reason | Items a request option left out                  |
 | ---------------- | ------------------------------------------------ |

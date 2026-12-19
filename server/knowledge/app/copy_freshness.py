@@ -270,22 +270,35 @@ def served_and_held(rows: Sequence[dict[str, Any]], window: int) -> Served:
     in order, and the copies of the held rows ranked before the last of them, a stale
     copy under `stale_copy` and any other under `unverified_copy`."""
     served: list[dict[str, Any]] = []
-    stale: set[tuple[str, str]] = set()
-    unverified: set[tuple[str, str]] = set()
+    held: dict[WithheldReason, set[tuple[str, str]]] = {
+        "stale_copy": set(),
+        "unverified_copy": set(),
+    }
     for row in rows:
         if len(served) == window:
             break
-        if not row["held"]:
-            served.append(row)
-        elif row["stale"]:
-            stale.add((row["namespace"], row["source_uri"]))
+        if row["held"]:
+            held[_held_reason(row)].add((row["namespace"], row["source_uri"]))
         else:
-            unverified.add((row["namespace"], row["source_uri"]))
+            served.append(row)
     return Served(
         served,
-        {"stale_copy": frozenset(stale), "unverified_copy": frozenset(unverified)},
+        {reason: frozenset(addresses) for reason, addresses in held.items()},
         short=len(served) < window and len(rows) >= 2 * window,
     )
+
+
+def count_held(rows: Iterable[dict[str, Any]]) -> None:
+    """Count the held `rows` of a counted statement into the open tally, as
+    `served_and_held` sorts them."""
+    for row in rows:
+        coverage_tally.add_withheld(_held_reason(row), [(row["namespace"], row["source_uri"])])
+
+
+def _held_reason(row: dict[str, Any]) -> WithheldReason:
+    """Why a held row of a counted statement is left out: `stale_copy` for a copy past
+    the copy age bound, else `unverified_copy`."""
+    return "stale_copy" if row["stale"] else "unverified_copy"
 
 
 async def counted_rows(

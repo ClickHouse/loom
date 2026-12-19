@@ -18,9 +18,6 @@ export const LEG_WORDS: Readonly<Record<string, string>> = {
   namespace_guide: "the namespace guide",
   mentor: "mentor notes",
   memory_stack: "the memory stack",
-  memories: "memories",
-  procedures: "procedures",
-  runs: "runs",
 };
 
 // Every leg state but searched and partial, which have none.

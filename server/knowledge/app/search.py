@@ -285,19 +285,14 @@ async def _scan(q: HybridSearchQuery, ch: _CHClient) -> list[ChunkHit]:
     filters. Returns top-K by cosineDistance ascending. An answer that reports
     coverage counts the copies the scan withheld (`copy_freshness.counted_rows`).
     """
-    scope, params, held = await _scope(q, ch)
+    scope, params, held = await _held_where(q, ch)
     where = _leaving_out(scope, params, held)
-    # The read's settings at each LIMIT it may bind: a statement that counts its withheld
-    # copies reads twice the rows.
-    vector_settings = {
-        n: vector_search_settings(limit=n, table="loom.chunks")
-        for n in (q.top_k, 2 * q.top_k)
-        if n == q.top_k or held
-    }
 
-    async def read(counted: tuple[str, str] | None) -> list[dict[str, Any]]:
+    async def nearest_rows(counted: tuple[str, str] | None) -> list[dict[str, Any]]:
         filters = where if counted is None else scope
         columns, rows = counted_columns(counted)
+        # A statement that counts its withheld copies reads twice the rows.
+        limit = q.top_k * (2 if rows else 1)
         sql = f"""
         SELECT
             namespace,
@@ -310,11 +305,11 @@ async def _scan(q: HybridSearchQuery, ch: _CHClient) -> list[ChunkHit]:
         WHERE {" AND ".join(filters)}
         ORDER BY distance ASC
         LIMIT {{top_k:UInt32}}{rows}
-        {vector_settings[q.top_k * (2 if rows else 1)]}
+        {vector_search_settings(limit=limit, table="loom.chunks")}
     """
         return await ch.query_all(sql, params=params, **lexical.text_index_settings(filters))
 
-    rows = await copy_freshness.counted_rows(held, params, int(q.top_k), read)
+    rows = await copy_freshness.counted_rows(held, params, int(q.top_k), nearest_rows)
     return [vector_hit(r, float(r["distance"])) for r in rows]
 
 
@@ -355,15 +350,15 @@ async def _where(
 ) -> tuple[list[str], dict[str, Any]]:
     """The scope and filters of a statement that reads the request's namespaces'
     chunks, without the copies of an assigned source nobody verified within the bound
-    (`copy_freshness`). Every such statement takes its WHERE from here or from `_scope`
-    and `_leaving_out`, so none can read without the check. `other_models` turns the
-    scope to the chunks no leg reads: those stored under any embedding model but the
-    request's."""
-    where, params, held = await _scope(q, ch, other_models=other_models)
+    (`copy_freshness`). Every such statement takes its WHERE from here or from
+    `_held_where` and `_leaving_out`, so none can read without the check. `other_models`
+    turns the scope to the chunks no leg reads: those stored under any embedding model
+    but the request's."""
+    where, params, held = await _held_where(q, ch, other_models=other_models)
     return _leaving_out(where, params, held), params
 
 
-async def _scope(
+async def _held_where(
     q: HybridSearchQuery, ch: _CHClient, *, other_models: bool = False
 ) -> tuple[list[str], dict[str, Any], copy_freshness.Withheld]:
     """`_where` before the term that leaves the withheld copies out, and what that term
@@ -526,11 +521,11 @@ async def recent_page(q: HybridSearchQuery, *, ch: _CHClient | None = None) -> R
     if not q.tokens and q.docset.contains is None:
         return RecentPage([])
     ch = ch or _default_client()
-    scope, params, held = await _scope(q, ch)
+    scope, params, held = await _held_where(q, ch)
     params["toks"] = q.tokens
     where = _leaving_out(scope, params, held)
 
-    async def ordered(counted: tuple[str, str] | None) -> list[dict[str, Any]]:
+    async def read_order(counted: tuple[str, str] | None) -> list[dict[str, Any]]:
         sql, bound = source_candidates.recent_statement(
             where if counted is None else scope,
             params,
@@ -541,7 +536,7 @@ async def recent_page(q: HybridSearchQuery, *, ch: _CHClient | None = None) -> R
         return await ch.query_all(sql, params=bound)
 
     # An answer that reports coverage counts the copies the order withheld.
-    page = await copy_freshness.counted_rows(held, params, int(q.top_k), ordered)
+    page = await copy_freshness.counted_rows(held, params, int(q.top_k), read_order)
     cut_at = None
     if page and len(page) >= q.top_k:
         last = page[-1]

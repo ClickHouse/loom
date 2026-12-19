@@ -94,15 +94,27 @@ async def test_a_namespace_with_no_source_is_kept_too(fake: _Store) -> None:
     assert fake.calls == ["sources"]
 
 
-async def test_states_are_judged_on_every_call(
+async def test_a_source_is_judged_when_read_and_kept_judged(
     fake: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A kept row is judged again, so a changed interval applies without a read."""
+    """The cache keeps the judged sources, not their rows: a changed interval applies at
+    the next read, once the namespace's entry is gone."""
     await coverage_sources.coverage_sources(ORG, ["team"])
     monkeypatch.setattr(settings, "knowledge_source_sync_interval_seconds", 86_400 * 30)
+    kept = await coverage_sources.coverage_sources(ORG, ["team"])
+    assert {s.name: s.state for s in kept} == {"archive": "behind", "wiki": "current"}  # type: ignore[union-attr]
+    coverage_sources._cache.clear()
     got = await coverage_sources.coverage_sources(ORG, ["team"])
     assert {s.name: s.state for s in got} == {"archive": "current", "wiki": "current"}  # type: ignore[union-attr]
-    assert fake.calls == ["sources", "states"]
+    assert fake.calls == ["sources", "states", "sources", "states"]
+
+
+async def test_a_state_that_is_no_json_object_reads_unknown(fake: _Store) -> None:
+    for broken in ("not json", "[1, 2]", "{"):
+        coverage_sources._cache.clear()
+        fake.states["wiki"] = broken
+        got = await coverage_sources.coverage_sources(ORG, ["team"])
+        assert ("wiki", "unknown", None) in [(s.name, s.state, s.last_synced_at) for s in got]  # type: ignore[union-attr]
 
 
 async def test_the_cache_lives_as_long_as_the_runtime_refresh(

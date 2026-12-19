@@ -24,7 +24,7 @@ from server.core import bm25, request_work, scan_slots
 from server.core.background import gather_or_cancel
 from server.core.datetimes import to_naive_utc
 from server.core.diagnostics import private_work
-from server.core.errors import LoomServerError
+from server.core.errors import error_code
 from server.core.hashing import served_content_sha256
 from server.core.naming import SENTINEL as _WM_SENTINEL
 from server.core.naming import named
@@ -187,6 +187,22 @@ def _explore_this_pack(input: ContextPackInput, situation: str) -> bool:
     return draw < rate
 
 
+# The sections a request narrowed to one user or session does not run: each reads what
+# every user of the namespace wrote or called.
+_NOT_NARROWED: frozenset[str] = frozenset(
+    {"skills", "other_namespaces", "namespace_health", "mentor"}
+)
+
+
+def _runs(wanted: Callable[[str], bool], name: str) -> bool:
+    """Whether the pack runs section `name`: the request wants it, and it is none of
+    `_NOT_NARROWED` under a request narrowed to one user or session. The producers of
+    those sections and the pack's coverage both ask here."""
+    from server.identity.app.request_scope import request_narrowed
+
+    return wanted(name) and not (name in _NOT_NARROWED and request_narrowed())
+
+
 async def _advisory_health(
     input: ContextPackInput, wanted: Callable[[str], bool], put: Callable[..., None]
 ) -> None:
@@ -194,10 +210,9 @@ async def _advisory_health(
     memory, at session start, without being asked. Cached per (org, namespace); nothing
     rendered when healthy; a failed lookup is an empty section, never an error. Nothing for
     a request narrowed to one user or session: the audit counts every user's rows and calls."""
-    from server.identity.app.request_scope import request_narrowed
     from server.memory.app import namespace_health as _nh
 
-    if not wanted("namespace_health") or request_narrowed():
+    if not _runs(wanted, "namespace_health"):
         return
     health = await _nh.namespace_health(input.org, input.namespace)
     if health is None:
@@ -260,10 +275,9 @@ async def _advisory_mentor(
     request narrowed to one user or session: the profile counts every user's calls under
     the agent."""
     from server.auth.context import current_auth
-    from server.identity.app.request_scope import request_narrowed
     from server.insights.app import mentor as _mentor_svc
 
-    if not wanted("mentor") or request_narrowed():
+    if not _runs(wanted, "mentor"):
         return
     profile = await _mentor_svc.mentor_profile(
         input.org, input.namespace, input.agent or "-", auth=current_auth()
@@ -1024,10 +1038,8 @@ async def _pack_other_namespaces(st: _PackState) -> None:
     request narrowed to one user or session. A failed guide or pin read raises, and the
     section is left out whole. A failed guidance read leaves the pin's guidance `unknown`
     and is named in `degraded`."""
-    from server.identity.app.request_scope import request_narrowed
-
     input = st.input
-    if not st.wanted("other_namespaces") or request_narrowed():
+    if not _runs(st.wanted, "other_namespaces"):
         return
     served, rest = await _other_namespaces_to_serve(input, await st.taken_up_others())
     if not served:
@@ -1110,11 +1122,10 @@ async def _pack_skills(st: _PackState) -> None:
     archived, a description changes or the caller takes up a namespace. A failed
     taken-up read lists the pack's namespace alone. Nothing for a request narrowed to
     one user or session. A failed listing read raises, and the section is left out."""
-    from server.identity.app.request_scope import request_narrowed
     from server.identity.app.skills import session_listing
 
     input = st.input
-    if not st.wanted("skills") or request_narrowed():
+    if not _runs(st.wanted, "skills"):
         return
     try:
         others = await st.taken_up_others()
@@ -2171,14 +2182,8 @@ async def _optional_section(
         degradations.partial("context.pack", f"{name}_dropped", error)
         log.warning("context.pack: section %s failed: %s", name, error)
         if failed is not None:
-            failed[name] = _error_code(error)
+            failed[name] = error_code(error)
         return None
-
-
-def _error_code(error: BaseException) -> str:
-    """A failed section's code in its coverage leg: a Loom error's own, else
-    `INTERNAL_ERROR`, whose text stays in the server log."""
-    return error.code if isinstance(error, LoomServerError) else "INTERNAL_ERROR"
 
 
 # Of a request's `deadline_ms`, the share its sections have, counted from the request's
@@ -2414,7 +2419,7 @@ def _put_optional(
     except Exception as error:  # noqa: BLE001 — a failed optional renderer leaves its prefix intact
         degradations.partial("context.pack", f"{name}_dropped", error)
         log.warning("context.pack: section %s failed: %s", name, error)
-        st.failed[name] = _error_code(error)
+        st.failed[name] = error_code(error)
         return st
     if contributions is not None and staged != st:
         contributions.add(name)
@@ -2535,30 +2540,18 @@ _PACK_SECTIONS: tuple[str, ...] = (
 )
 
 
-# The sections a request narrowed to one user or session never runs: each reads what
-# every user of the namespace wrote or called.
-_NOT_NARROWED: frozenset[str] = frozenset(
-    {"skills", "other_namespaces", "namespace_health", "mentor"}
-)
-
-
 def _pack_coverage(st: _PackState, *, empty: bool) -> Coverage:
-    """The pack's coverage in the summary view: one leg per section the request asked
-    for (`only_sections`, and the flag of a section served under one) and could run (none
-    of `_NOT_NARROWED` under a narrowed request), in pack order (`_pack_leg`); the sources
-    of the namespaces its knowledge section searched; and the copies that section's reads
-    left out for their state (`coverage_tally`). `empty` says no section rendered
-    anything."""
-    from server.identity.app.request_scope import request_narrowed
-
+    """The pack's coverage in the summary view: one leg per section the pack runs
+    (`_runs`) that the request asked for (`only_sections`, and the flag of a section
+    served under one), in pack order (`_pack_leg`); the sources of the namespaces its
+    knowledge section searched; and the copies that section's reads left out for their
+    state (`coverage_tally`). `empty` says no section rendered anything."""
     input = st.input
-    narrowed = request_narrowed()
     legs = [
         _pack_leg(st, name)
         for name in _PACK_SECTIONS
-        if st.wanted(name)
+        if _runs(st.wanted, name)
         and ((flag := _ASKED_BY_FLAG.get(name)) is None or getattr(input, flag))
-        and not (narrowed and name in _NOT_NARROWED)
     ]
     served = any(leg.leg == "knowledge" and leg.state in SERVED_STATES for leg in legs)
     sources = st.sources if served and isinstance(st.sources, list) else []
@@ -2647,7 +2640,7 @@ class CheckedPack:
                     direct = await self._marked(await self._direct.ordinary())
                 except Exception as exc:  # noqa: BLE001 — a failed ordinary section is omitted without retry
                     degradations.partial("context.pack", "knowledge_dropped", exc)
-                    self._prefix.failed["knowledge"] = _error_code(exc)
+                    self._prefix.failed["knowledge"] = error_code(exc)
                     self._direct.discard()
                     self._direct = None
             if self._stack is not None:
@@ -2655,7 +2648,7 @@ class CheckedPack:
                     stack = await self._stack.ordinary()
                 except Exception as exc:  # noqa: BLE001 — a failed ordinary section is omitted without retry
                     degradations.partial("context.pack", "memory_stack_dropped", exc)
-                    self._prefix.failed["memory_stack"] = _error_code(exc)
+                    self._prefix.failed["memory_stack"] = error_code(exc)
                     self._stack.discard()
                     self._stack = None
             self._output = _render_checked_pack(self._prefix, stack, direct)
@@ -2686,7 +2679,7 @@ class CheckedPack:
                             direct = await self._marked(await self._direct.current())
                         except Exception as exc:  # noqa: BLE001 — a failed optional section cannot expose a partial mixed pack
                             degradations.partial("context.pack", "knowledge_dropped", exc)
-                            self._prefix.failed["knowledge"] = _error_code(exc)
+                            self._prefix.failed["knowledge"] = error_code(exc)
                             self._direct.discard()
                             self._direct, failed = None, True
                     if self._stack is not None:
@@ -2694,7 +2687,7 @@ class CheckedPack:
                             stack = await self._stack.current()
                         except Exception as exc:  # noqa: BLE001 — a failed optional section cannot expose a partial mixed pack
                             degradations.partial("context.pack", "memory_stack_dropped", exc)
-                            self._prefix.failed["memory_stack"] = _error_code(exc)
+                            self._prefix.failed["memory_stack"] = error_code(exc)
                             self._stack.discard()
                             self._stack, failed = None, True
                     if failed or not self.fresh():
@@ -2741,7 +2734,7 @@ async def run_checked_pack(input: ContextPackInput) -> CheckedPack:
         except Exception as err:  # noqa: BLE001 — scope failure omits only the optional direct knowledge section
             degradations.partial("context.pack", "knowledge_scope_dropped", err)
             log.warning("context.pack: knowledge scope unavailable")
-            st.failed["knowledge"] = _error_code(err)
+            st.failed["knowledge"] = error_code(err)
     if input.include_knowledge and st.wanted("memory_stack") and not input.reviewed_only:
         scopes.add(input.namespace)
     plan = (
@@ -2772,8 +2765,8 @@ async def handle_context_pack(input: ContextPackInput) -> ContextPackOutput:
         output = await checked.current()
     for proof in checked.publication_proofs():
         source_publication.retain(proof)
-    if output.coverage is not None:
-        metrics.record_coverage("context.pack", output.coverage)
+    assert output.coverage is not None  # every render sets it (`_render_checked_pack`)
+    metrics.record_coverage("context.pack", output.coverage)
     return output
 
 

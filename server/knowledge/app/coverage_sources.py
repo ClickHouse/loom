@@ -1,12 +1,12 @@
 """The sources a read drew on and how current each one's copy is, for its coverage.
 
-Each namespace's active sources and their stored sync states are read together and kept
-by this process for `runtime_overrides_refresh_seconds` (`_cache`, keyed by org and
-namespace), so a warm search reads nothing; a namespace with no source keeps an empty
-entry. The states are judged on every call (`coverage_state.source_state`), so a changed
-interval applies at once. A read that fails keeps nothing and answers `SourcesUnread`:
-the caller then reports its documents leg partly searched (`sources_unread`), never a
-source as current.
+Each namespace's active sources and their stored sync states are read together, each
+source is judged once (`coverage_state.source_state`, with the sync intervals as they are
+then), and the judged sources are kept by this process for
+`runtime_overrides_refresh_seconds` (`_cache`, keyed by org and namespace), so a warm
+search reads nothing; a namespace with no source keeps an empty entry. A read that fails
+keeps nothing and answers `SourcesUnread`: the caller then reports its documents leg
+partly searched (`sources_unread`), never a source as current.
 
 A source shown to every reader of its namespace is listed under its name. A mirrored
 source is listed only when the request's source access holds a listing of it
@@ -17,21 +17,24 @@ cannot read.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from collections.abc import Awaitable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
+from datetime import datetime
+from typing import Any
 
 from server.core.ch import query_tag
 from server.core.datetimes import utc_now
 from server.core.error_summary import error_summary
 from server.core.logging_config import log_value
 from server.core.naming import is_reserved_name
-from server.core.read_envelope import SourceCoverage
+from server.core.read_envelope import SourceCoverage, SourceState
 from server.core.ttl_cache import TtlCache
 from server.knowledge.domain.coverage_state import source_state
-from server.knowledge.domain.sources import NAMESPACE_ACCESS, KnowledgeSource
+from server.knowledge.domain.sources import NAMESPACE_ACCESS
 from server.knowledge.store import sources as store
 from server.observability import degradations
 from server.settings import settings
@@ -49,9 +52,24 @@ class SourcesUnread:
 # What `coverage_sources` answers.
 Sources = list[SourceCoverage] | SourcesUnread
 
-# Each source of a namespace with its stored sync state, None for a source with none.
-_Held = tuple[tuple[KnowledgeSource, str | None], ...]
-_cache: TtlCache[tuple[str, str], _Held] = TtlCache(
+
+@dataclass(frozen=True, slots=True)
+class _Listed:
+    """A source of a namespace as it was judged when read: what the readability filter
+    compares and what the coverage lists."""
+
+    source_id: str
+    # Shown to every reader of its namespace; else listed only to a caller whose source
+    # access holds a listing of it.
+    shown_to_all: bool
+    name: str
+    kind: str
+    state: SourceState
+    last_synced_at: datetime | None
+    lag_bound_s: int | None
+
+
+_cache: TtlCache[tuple[str, str], tuple[_Listed, ...]] = TtlCache(
     lambda: float(settings.runtime_overrides_refresh_seconds),
     name="knowledge.coverage_sources",
     maxsize=10_000,
@@ -90,28 +108,33 @@ async def coverage_sources(
     there. Never raises: a failed read answers `SourcesUnread` and is noted
     `coverage_sources_unread`."""
     try:
-        held = await _held(org, namespaces)
+        cached = await _cached(org, namespaces)
     except Exception as e:  # noqa: BLE001 — unread source states leave the leg partial, never fail the read
         log.warning("coverage sources unread for org %s: %s", log_value(org), error_summary(e))
         degradations.partial("knowledge", "coverage_sources_unread", e)
         return SourcesUnread(e)
     readable = {(namespace, source) for (_mirror, source), namespace in (mirrors or {}).items()}
-    now = utc_now()
-    sync_interval_s = int(settings.knowledge_source_sync_interval_seconds)
     listed = [
-        source_state(src, detail, now=now, sync_interval_s=sync_interval_s)
-        for src, detail in held
-        if src.access == NAMESPACE_ACCESS or (src.namespace, src.source_id) in readable
+        SourceCoverage(
+            name=src.name,
+            kind=src.kind,
+            state=src.state,
+            last_synced_at=src.last_synced_at,
+            lag_bound_s=src.lag_bound_s,
+        )
+        for namespace, src in cached
+        if src.shown_to_all or (namespace, src.source_id) in readable
     ]
     listed.sort(key=lambda s: (s.state == "current", s.name))
     return listed
 
 
-async def _held(org: str, namespaces: Sequence[str]) -> list[tuple[KnowledgeSource, str | None]]:
-    """The sources of `namespaces` and their states, from this process's cache; the
-    namespaces it misses are read in one pass. A reserved name holds no source."""
+async def _cached(org: str, namespaces: Sequence[str]) -> list[tuple[str, _Listed]]:
+    """The judged sources of `namespaces`, each with its namespace, from this process's
+    cache; the namespaces it misses are read in one pass. A reserved name holds no
+    source."""
     asked = [ns for ns in dict.fromkeys(namespaces) if not is_reserved_name(ns)]
-    found: dict[str, _Held] = {}
+    found: dict[str, tuple[_Listed, ...]] = {}
     missed: list[str] = []
     for namespace in asked:
         kept = _cache.get((org, namespace))
@@ -121,12 +144,12 @@ async def _held(org: str, namespaces: Sequence[str]) -> list[tuple[KnowledgeSour
             found[namespace] = kept
     if missed:
         found |= await _read(org, missed)
-    return [pair for namespace in asked for pair in found[namespace]]
+    return [(namespace, src) for namespace in asked for src in found[namespace]]
 
 
-async def _read(org: str, namespaces: list[str]) -> dict[str, _Held]:
-    """Read the active sources of `namespaces` and their states, and keep each
-    namespace's: two statements whatever the count of namespaces."""
+async def _read(org: str, namespaces: list[str]) -> dict[str, tuple[_Listed, ...]]:
+    """Read the active sources of `namespaces` and their states, judge each source, and
+    keep each namespace's: two statements whatever the count of namespaces."""
     began = time.monotonic()
     with query_tag("knowledge.coverage_sources"):
         sources = await store.active_sources_in(org, namespaces)
@@ -137,11 +160,34 @@ async def _read(org: str, namespaces: list[str]) -> dict[str, _Held]:
             if sources
             else {}
         )
-    rows: dict[str, list[tuple[KnowledgeSource, str | None]]] = {ns: [] for ns in namespaces}
+    now = utc_now()
+    sync_interval_s = int(settings.knowledge_source_sync_interval_seconds)
+    full_interval_s = int(settings.knowledge_source_sync_full_interval_seconds)
+    judged: dict[str, list[_Listed]] = {ns: [] for ns in namespaces}
     for src in sources:
         state = states.get((src.namespace, src.name))
-        rows.setdefault(src.namespace, []).append((src, state["detail"] if state else None))
-    held = {namespace: tuple(pairs) for namespace, pairs in rows.items()}
-    for namespace, pairs in held.items():
-        _cache.put((org, namespace), pairs, started=began)
-    return held
+        found = source_state(
+            src,
+            _decoded(state["detail"]) if state else None,
+            now=now,
+            sync_interval_s=sync_interval_s,
+            full_interval_s=full_interval_s,
+        )
+        shown_to_all = src.access == NAMESPACE_ACCESS
+        judged[src.namespace].append(
+            _Listed(src.source_id, shown_to_all, src.name, src.kind, *found)
+        )
+    kept = {namespace: tuple(listed) for namespace, listed in judged.items()}
+    for namespace, listed in kept.items():
+        _cache.put((org, namespace), listed, started=began)
+    return kept
+
+
+def _decoded(detail: str) -> dict[str, Any] | None:
+    """A stored sync state as an object; None for text that is no JSON object, which
+    `source_state` reads as a state it cannot read."""
+    try:
+        state = json.loads(detail)
+    except (ValueError, RecursionError):
+        return None
+    return state if isinstance(state, dict) else None

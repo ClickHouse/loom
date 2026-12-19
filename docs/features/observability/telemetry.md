@@ -323,8 +323,9 @@ carries its answer's coverage in `args`:
 
 The keys hold leg names, states and reason codes, never a namespace or source name: a
 named live source's leg is `live`. A row marked private holds neither key.
-`loom.search.coverage_incomplete` counts the same incomplete answers by reason
-([retrieval quality](#retrieval-quality)).
+`loom.search.coverage_incomplete` counts the incomplete answers of a search of the
+present by reason ([retrieval quality](#retrieval-quality)); an answer for a past time is
+in these keys only.
 
 Code spans record exclusive stage milliseconds in `out_stage_ms` when the request
 has no response stage partition. The ledger includes spans after the retrieval
@@ -743,7 +744,7 @@ These catch a search that is fast and wrong, which HTTP metrics cannot see.
 | `loom.search.session_truncated`         | counter   | session searches whose words matched more turns than `LOOM_CONVERSATION_SEARCH_MAX_CANDIDATES`, by `source`                                                                                     |
 | `loom.search.session_hits`              | counter   | session search hits served, by `source` and `match` (`lexical`, `semantic`, `both`)                                                                                                             |
 | `loom.search.lexical_capped`            | counter   | requests whose document search ranked a sample: a needed word held more postings in a namespace than the cap; once a request                                                                    |
-| `loom.search.coverage_incomplete`       | counter   | answers of `search.query`, `knowledge.search`, `memory.search` and `context.pack` whose coverage is not complete, by `loom.operation` and `reason`, once per reason                             |
+| `loom.search.coverage_incomplete`       | counter   | answers of `search.query`, `knowledge.search`, `memory.search` and `context.pack` for the present whose coverage is not complete, by `loom.operation` and `reason`, once per reason             |
 | `loom.knowledge.lexical_tie_group`      | counter   | ranked lexical pages of `knowledge.search`, by `resolution`: how ties at the page's cut were ordered                                                                                            |
 | `loom.knowledge.keys_tie_group`         | counter   | ranked exact-key pages of `knowledge.search`, by `resolution`: how ties at the page's cut were ordered                                                                                          |
 | `loom.knowledge.lexical_rank`           | counter   | namespaces the lexical leg of `knowledge.search` ranked, by `method`: `postings` or `text`                                                                                                      |
@@ -787,7 +788,7 @@ These catch a search that is fast and wrong, which HTTP metrics cannot see.
   (`source_behind`, `source_not_syncing`, `source_paused`, `source_unknown`) and
   `withheld_<reason>` for copies left out for their state (`withheld_unverified_copy`,
   `withheld_stale_copy`, `withheld_acl_stale`). An answer counts once for each of its
-  reasons; a complete answer counts nothing
+  reasons; a complete answer, and one for a past time, counts nothing
   ([read envelope](../../reference/read-envelope.md#coverage)). The same answers carry
   `out_coverage_complete` and `out_coverage_legs` in `loom.agent_events`.
 

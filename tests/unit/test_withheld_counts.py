@@ -1,8 +1,9 @@
 """How an answer that reports coverage counts the copies its ranked statements withheld
 (`copy_freshness.counted_rows`): the counted statement selects the withheld term as the
 columns `held` and `stale` and reads twice its rows; the rows served are the ones the
-statement sent as it is would return; and a request that counts nothing, or withholds
-nothing, sends that statement unchanged.
+statement sent as it is would return; a ranking from postings, which never ranks such a
+copy, counts the copies ranked from their text ahead of its last hit; and a request that
+counts nothing, or withholds nothing, sends that statement unchanged.
 
 A defect these fail on: a count that reaches past the served head, a held row served, a
 crowded head served short instead of read again, a stale copy counted as unverified, a
@@ -11,9 +12,10 @@ tally."""
 
 from __future__ import annotations
 
+import dataclasses
 from typing import Any
 
-from server.knowledge.app import copy_freshness, coverage_tally, search
+from server.knowledge.app import copy_freshness, coverage_tally, lexical_leg, search
 from server.knowledge.app.copy_freshness import Withheld, counted_rows, served_and_held
 from server.knowledge.domain.assigned_source import assigned_uri, counted_columns
 from server.knowledge.store import lexical, source_candidates
@@ -198,3 +200,47 @@ async def test_the_vector_scan_counts_its_copies_under_a_tally(monkeypatch: Any)
     await search._scan(_query(), ch)
     [plain] = ch.calls
     assert "NOT (" in plain.sql and " AS held" not in plain.sql
+
+
+def _postings(ch: RecordingCH, held: Withheld) -> lexical_leg._Postings:
+    q = dataclasses.replace(_query(), tokens=["deploy"], idfs=[1.0], avgdl=3.0)
+    scope = ["org = {org:String}"]
+    common = {"org": "acme"}
+    return lexical_leg._Postings(q, ch, scope, common, {}, bool(held), held=held, scope=scope)
+
+
+def _page(*scores: float) -> lexical_leg.LexicalPage:
+    return lexical_leg.LexicalPage(
+        [lexical_leg._unread_hit(("team", f"d{n}", 0, 1), s, 0.0) for n, s in enumerate(scores)]
+    )
+
+
+async def test_a_postings_page_counts_the_copies_its_ranking_left_out() -> None:
+    """The postings never rank a withheld copy: it is ranked from its text, and counted
+    when it scores at least the page's last hit, or whatever it scores when the page is
+    short."""
+    rows = [
+        {**_row(_copy(ONE, 1), held=True), "lexical": 3.0},
+        {**_row(_copy(TWO, 1), held=True, stale=True), "lexical": 2.0},
+        {**_row(_copy(ONE, 2), held=True), "lexical": 0.5},
+    ]
+    ch = RecordingCH(strict=False).on("AS held", rows)
+    reads = _postings(ch, HELD)
+    with coverage_tally.collect() as tally:
+        await lexical_leg._count_held(reads, _page(4.0, 1.0))
+    assert tally.counts() == {"unverified_copy": 1, "stale_copy": 1}
+    [statement] = ch.calls
+    sql = " ".join(statement.sql.split())
+    assert "startsWith(source_uri, {wh_prefix:String})" in sql
+    assert "AS held" in sql and "LIMIT {window:UInt32} * 2" in sql
+    with coverage_tally.collect() as tally:
+        await lexical_leg._count_held(reads, _page(4.0))
+    assert tally.counts() == {"unverified_copy": 2, "stale_copy": 1}
+
+
+async def test_a_postings_page_counts_nothing_without_a_tally_or_a_withheld_copy() -> None:
+    ch = RecordingCH(strict=True)
+    await lexical_leg._count_held(_postings(ch, HELD), _page())
+    with coverage_tally.collect():
+        await lexical_leg._count_held(_postings(ch, Withheld()), _page())
+    assert ch.calls == []

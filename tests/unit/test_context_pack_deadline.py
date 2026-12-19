@@ -369,3 +369,43 @@ def test_the_coverage_lists_sections_in_the_order_their_producers_run() -> None:
     assert isinstance(returned, ast.Dict)
     keys = tuple(k.value for k in returned.keys if isinstance(k, ast.Constant))
     assert keys == context_pack._PACK_SECTIONS
+
+
+def test_a_narrowed_request_lists_no_section_it_does_not_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The coverage lists the sections `_runs` admits: under a request narrowed to one
+    user or session, every one but `_NOT_NARROWED`."""
+    from server.identity.app import request_scope
+
+    def runs() -> list[str]:
+        return [n for n in context_pack._PACK_SECTIONS if context_pack._runs(lambda _n: True, n)]
+
+    monkeypatch.setattr(request_scope, "request_narrowed", lambda: False)
+    assert runs() == list(context_pack._PACK_SECTIONS)
+    monkeypatch.setattr(request_scope, "request_narrowed", lambda: True)
+    assert runs() == [n for n in context_pack._PACK_SECTIONS if n not in context_pack._NOT_NARROWED]
+
+
+def test_each_section_left_out_under_narrowing_is_one_its_producer_skips() -> None:
+    """The producer of each of `_NOT_NARROWED` asks `_runs` for its own section, so the
+    coverage cannot list a section its producer skipped, or leave out one it ran."""
+    tree = ast.parse(textwrap.dedent(inspect.getsource(context_pack._section_work)))
+    [returned] = [n.value for n in ast.walk(tree) if isinstance(n, ast.Return)]
+    assert isinstance(returned, ast.Dict)
+    producers = {
+        k.value: v.func.id
+        for k, v in zip(returned.keys, returned.values, strict=True)
+        if isinstance(k, ast.Constant) and isinstance(v, ast.Call) and isinstance(v.func, ast.Name)
+    }
+    for name, producer in producers.items():
+        source = textwrap.dedent(inspect.getsource(getattr(context_pack, producer)))
+        asked = [
+            call.args[1].value
+            for call in ast.walk(ast.parse(source))
+            if isinstance(call, ast.Call)
+            and isinstance(call.func, ast.Name)
+            and call.func.id == "_runs"
+            and isinstance(call.args[1], ast.Constant)
+        ]
+        assert asked == ([name] if name in context_pack._NOT_NARROWED else []), producer

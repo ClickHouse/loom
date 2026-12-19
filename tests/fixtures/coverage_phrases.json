@@ -267,9 +267,6 @@
     {"leg": "namespace_guide", "state": "unavailable", "reason": null, "phrase": "the namespace guide (unavailable)"},
     {"leg": "mentor", "state": "unavailable", "reason": null, "phrase": "mentor notes (unavailable)"},
     {"leg": "memory_stack", "state": "unavailable", "reason": null, "phrase": "the memory stack (unavailable)"},
-    {"leg": "memories", "state": "unavailable", "reason": null, "phrase": "memories (unavailable)"},
-    {"leg": "procedures", "state": "unavailable", "reason": null, "phrase": "procedures (unavailable)"},
-    {"leg": "runs", "state": "unavailable", "reason": null, "phrase": "runs (unavailable)"},
     {"leg": "live:team-wiki", "state": "unavailable", "reason": null, "phrase": "live source team-wiki (unavailable)"},
     {"leg": "unlisted-leg", "state": "unavailable", "reason": null, "phrase": "unlisted-leg (unavailable)"}
   ]

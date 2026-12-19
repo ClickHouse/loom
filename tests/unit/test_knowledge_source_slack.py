@@ -1329,7 +1329,7 @@ def test_a_turn_whose_budget_store_is_down_sends_nothing(
     source_sync._budget_ending(src, turn, draws)
     assert world.slack.requests == []
     assert (turn.status, turn.paused_until) == (domain.BUDGET_UNAVAILABLE, "")
-    assert turn.status in store._PASSED_STATUSES  # the failing-sources read skips it
+    assert turn.status in store.PASSED_STATUSES  # the failing-sources read skips it
 
 
 def test_a_scope_added_later_ends_the_turn_after_auth_test(

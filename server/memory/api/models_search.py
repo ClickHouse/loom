@@ -517,7 +517,8 @@ class MemorySearchInput(BaseModel):
     # earlier than `since` is refused (DATE_RANGE_EMPTY). Unset = no upper bound.
     until: AwareDatetime | None = None
     # How much the coverage block lists: `summary` keeps it within 1,000 characters,
-    # `full` lists every namespace; default `summary`.
+    # `full` lists every namespace; default `summary`. memory.search_trace answers no
+    # coverage block.
     coverage: CoverageView = "summary"
     # Internal: 1 inside a pass memory.search re-entered itself (the iterative retry, a
     # read-your-writes re-read after the first pass); such a pass never re-enters again.

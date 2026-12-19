@@ -593,10 +593,10 @@ working memory, profile, pins or a guide change.
 - `coverage` lists one leg per section the request asked for (`only_sections`, and `include_knowledge`,
   `include_conversations` or `include_runs` for the sections served under one), in pack order, except
   `skills`, `other_namespaces`, `namespace_health` and `mentor` under a request narrowed to one user or
-  session, which does not run them: `searched`,
-  `cut_off` with `deadline` for a section the deadline left out, `unavailable` with the error code for one that
-  failed, `skipped` with `filtered_out` for one `reviewed_only` leaves out or `no_query` for knowledge without a
-  query. It lists the sources of the namespaces the knowledge section searched and the copies it withheld, as
+  session, which does not run them: `searched`, `partial` with `sources_unread` for knowledge when its sources'
+  states could not be read, `cut_off` with `deadline` for a section the deadline left out, `unavailable` with the
+  error code for one that failed, `skipped` with `filtered_out` for one `reviewed_only` leaves out or `no_query`
+  for knowledge without a query. It lists the sources of the namespaces the knowledge section searched and the copies it withheld, as
   `loom_search` does, in the summary view.
 - `mentor` and `namespace_health` render only when they have something to say
   (`LOOM_MENTOR_TTL_SECONDS=0` / `LOOM_NAMESPACE_HEALTH_TTL_SECONDS=0` turn them off), and

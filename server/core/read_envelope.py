@@ -96,9 +96,6 @@ LEG_WORDS: Final = {
     "namespace_guide": "the namespace guide",
     "mentor": "mentor notes",
     "memory_stack": "the memory stack",
-    "memories": "memories",
-    "procedures": "procedures",
-    "runs": "runs",
 }
 LIVE_LEG_WORDS: Final = "live source"
 # Why a leg is in the state it is, in words. A leg that failed may carry an error code
