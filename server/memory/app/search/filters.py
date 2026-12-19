@@ -27,6 +27,8 @@ def read_filters(input: MemorySearchInput) -> dict[str, Any]:
         "run_id": input.run_id,
         "tags": list(input.tags or []),
         "tags_soft": bool(input.tags_soft),
+        "tags_every": bool(input.tags_every),
+        "exclude_tags": list(input.exclude_tags or []),
         "category": input.category or "",
         "category_soft": bool(input.category_soft),
     }

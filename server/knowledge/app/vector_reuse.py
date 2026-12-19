@@ -15,7 +15,9 @@ with nothing stored does.
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
@@ -47,6 +49,30 @@ class Embedded:
     embedded: int
 
 
+@dataclass(slots=True)
+class Tally:
+    """The inputs every `embed_reusing` call inside a `tally()` block answered from a stored
+    vector and sent to the embedder, summed as `Embedded` counts them."""
+
+    reused: int = 0
+    embedded: int = 0
+
+
+_tally: ContextVar[Tally | None] = ContextVar("vector_reuse_tally", default=None)
+
+
+@contextmanager
+def tally() -> Iterator[Tally]:
+    """Count the reused and the embedded inputs of the block's `embed_reusing` calls, for a
+    caller that reports them per write (`loom rechunk`), whatever write path embeds."""
+    counted = Tally()
+    token = _tally.set(counted)
+    try:
+        yield counted
+    finally:
+        _tally.reset(token)
+
+
 async def embed_reusing(
     org: str,
     namespace: str,
@@ -75,6 +101,9 @@ async def embed_reusing(
         fresh = await embedder.embed_many([text_of[d] for d in missing])
         vectors.update(zip(missing, fresh, strict=True))
     reused = sum(d in stored for d in digests)
+    if (counted := _tally.get()) is not None:
+        counted.reused += reused
+        counted.embedded += len(missing)
     return Embedded([vectors[d] for d in digests], reused=reused, embedded=len(missing))
 
 

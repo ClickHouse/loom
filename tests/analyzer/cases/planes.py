@@ -851,6 +851,16 @@ async def _knowledge(ch: RecordingCH, c: dict[str, Any]) -> None:
     await D.list_with_chunk_counts(ORG, [NS, "n2"], exclude=_WITHHELD.sql, ch=ch)
     # A repository's list of attached documents: the documents made from its files left out.
     await D.list_with_chunk_counts(ORG, [NS], tags_none=["source-kind:repo_file"], ch=ch)
+    # `loom rechunk`'s pages: one source's documents by its tag or its address prefix.
+    await D.live_addresses(
+        ORG,
+        NS,
+        limit=50,
+        tag_filter=TagFilter(("source:s",), "exact_any") if f else None,
+        uri_prefixes=["doc://"] if f else (),
+        cursor=(_DT, NS, "doc://a") if f else None,
+        ch=ch,
+    )
 
 
 async def _vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
