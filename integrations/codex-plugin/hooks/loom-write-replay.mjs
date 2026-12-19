@@ -10,14 +10,12 @@
 
 import { planeEnabled, runHookMain, scheduleExit } from "../lib/loom-client.mjs";
 import { removeFile } from "../lib/tmp-state.mjs";
-import { replayWrites } from "../lib/write-spool.mjs";
+import { REPLAY_DEADLINE_MS, replayWrites } from "../lib/write-spool.mjs";
 
-// replayWrites stops posting after this long; a post it started then is
-// bounded by what is left of it. A replayer still running past EXIT_MS exits
-// at once, without settling: the lines it holds stay in its claim file, which a
-// later replay takes over once the claim is CLAIM_STALE_MS old.
-const DEADLINE_MS = 60_000;
-const EXIT_MS = DEADLINE_MS + 5_000;
+// replayWrites stops posting after REPLAY_DEADLINE_MS; a post it started then is
+// bounded by what is left of it. A replayer still running past EXIT_MS exits,
+// and replayWrites puts the lines it had not settled back in the spool as it does.
+const EXIT_MS = REPLAY_DEADLINE_MS + 5_000;
 
 async function main() {
   scheduleExit(0, EXIT_MS);
@@ -26,7 +24,7 @@ async function main() {
   // A write is sent only while the plane it belongs to runs: observations are
   // memory's, usage counters the ledger's. A line of a plane that is off waits.
   await replayWrites({
-    deadlineMs: DEADLINE_MS,
+    deadlineMs: REPLAY_DEADLINE_MS,
     allowed: (op) => (op === "cost.record_turns" ? planeEnabled("ledger") : planeEnabled("memory")),
   });
 }

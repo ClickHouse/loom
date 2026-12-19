@@ -4,6 +4,7 @@
 import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -794,6 +795,34 @@ test("a spool whose first line is not a spool line, or empty, is not taken for a
     fs.writeFileSync(spoolFile(tmp), "", { mode: 0o600 });
     assert.equal(appendWrite(write({ key: "b", ts_ms: now }), { tmp, now }), true);
     assert.deepEqual(keys(tmp), ["b"]);
+  }));
+
+test("a replayer that exits before its pass ends puts the lines back and leaves no claim", () =>
+  inTmp(({ tmp }) => {
+    const now = Date.now();
+    seed(tmp, [
+      { key: "one", ts_ms: now - 2000 },
+      { key: "two", ts_ms: now - 1000 },
+    ]);
+    // A post that never answers, and a process that exits under it, as the replayer's exit timer does.
+    const lib = new URL("../lib/write-spool.mjs", import.meta.url).href;
+    const script = `import { replayWrites } from ${JSON.stringify(lib)};
+      setTimeout(() => process.exit(0), 300);
+      await replayWrites({ post: () => new Promise(() => {}), isOff: () => false });`;
+    const r = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+      env: hostEnv({
+        PATH: process.env.PATH,
+        HOME: process.env.HOME,
+        TMPDIR: tmp,
+        LOOM_BASE_URL: URL_,
+        LOOM_API_KEY: TOKEN,
+      }),
+      encoding: "utf8",
+      timeout: 20_000,
+    });
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(keys(tmp), ["one", "two"]);
+    assert.equal(fs.readdirSync(tmp).filter((f) => f.startsWith("loom-write-spool-claim-")).length, 0);
   }));
 
 test("replay drops a 403 or 404 line and goes on with the next one", () =>

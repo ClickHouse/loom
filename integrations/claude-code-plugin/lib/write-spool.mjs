@@ -42,7 +42,7 @@ export const MAX_BYTES = 8 * 1024 * 1024;
 export const MAX_AGE_MS = 24 * 60 * 60 * 1000;
 // A claim this old lost its process: the next replay takes it over.
 const CLAIM_STALE_MS = 10 * 60 * 1000;
-const REPLAY_DEADLINE_MS = 60 * 1000;
+export const REPLAY_DEADLINE_MS = 60 * 1000;
 // A replayer starts at most this often for one server and token.
 const REPLAY_EVERY_MS = 60 * 1000;
 const REPLAYER = fileURLToPath(new URL("../hooks/loom-write-replay.mjs", import.meta.url));
@@ -170,7 +170,8 @@ function firstTs(file) {
 }
 
 /** Enforce the caps on the spool of one server and token, at the cost of a
- *  stat and a read of its first line while it is within them: only a spool
+ *  stat, a 64-byte read and, once the file could hold more than MAX_EVENTS
+ *  lines, a native count of its newlines while it is within them: only a spool
  *  past MAX_EVENTS lines or MAX_BYTES, or whose first line is a day old, is
  *  parsed. It is claimed by rename and put back cut to TRIM_TO of both caps,
  *  oldest lines first, so a line another process appends meanwhile lands in a
@@ -349,6 +350,23 @@ export async function replayWrites({
   const kept = [];
   let entries = [];
   let at = 0;
+  let settled = false;
+  // Put back what is not done, once: at the end of the pass, or, synchronously,
+  // when the process exits first (the replayer's own exit timer included).
+  const putBack = () => {
+    if (settled) return;
+    settled = true;
+    try {
+      const back = [...kept, ...entries.slice(at)];
+      sum.kept = back.length;
+      put(back, { tmp, now });
+      for (const { srv, tid, ...counts } of drops.values()) addDrops(srv, tid, counts, { tmp, now });
+    } catch {
+      /* tmp not writable: those lines are lost */
+    }
+    for (const c of claims) removeFile(c);
+  };
+  process.once("exit", putBack);
   try {
     const srv = resolveServerUrl();
     const token = resolveToken();
@@ -415,15 +433,8 @@ export async function replayWrites({
   } catch {
     /* an unresolvable server or an unreadable tmp: what is not done goes back */
   } finally {
-    try {
-      const back = [...kept, ...entries.slice(at)];
-      sum.kept = back.length;
-      put(back, { tmp, now });
-      for (const { srv, tid, ...counts } of drops.values()) addDrops(srv, tid, counts, { tmp, now });
-    } catch {
-      /* tmp not writable: those lines are lost */
-    }
-    for (const c of claims) removeFile(c);
+    process.removeListener("exit", putBack);
+    putBack();
   }
   return sum;
 }
