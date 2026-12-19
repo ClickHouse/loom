@@ -53,6 +53,7 @@ from tests.unit.test_platform_admin_bots import _REFUSED_BY_AN_ORG
 from tests.unit.test_platform_admin_bots import made as made
 from tests.unit.test_platform_admin_bots import registry as registry
 from tests.unit.test_scim_people import People
+from tests.unit.test_scim_people import arm as arm
 from tests.unit.test_scim_people import people as people
 
 _PAT = "pat@corp.test"
@@ -105,7 +106,7 @@ def _person() -> AuthInfo:
 
 @_THEIRS
 async def test_the_acted_for_check_decides_another_org_by_the_person(
-    two_orgs: People, theirs: str, admitted: bool
+    two_orgs: People, arm: str, theirs: str, admitted: bool
 ) -> None:
     _accounts(two_orgs, theirs)
     info = _person()
@@ -120,7 +121,7 @@ async def test_the_acted_for_check_decides_another_org_by_the_person(
 
 @_THEIRS
 async def test_the_op_gate_decides_another_org_by_the_person(
-    two_orgs: People, theirs: str, admitted: bool
+    two_orgs: People, arm: str, theirs: str, admitted: bool
 ) -> None:
     """The gate's order for a platform-admin op in `globex`: the subject, the cell, the role."""
     _accounts(two_orgs, theirs)
@@ -136,7 +137,7 @@ async def test_the_op_gate_decides_another_org_by_the_person(
 
 @_THEIRS
 async def test_the_admin_routes_decide_the_org_they_act_in_by_the_person(
-    two_orgs: People, theirs: str, admitted: bool
+    two_orgs: People, arm: str, theirs: str, admitted: bool
 ) -> None:
     """`admit_org` for a body's org and `admits_found_row` for the org of a found row."""
     _accounts(two_orgs, theirs)
@@ -159,7 +160,7 @@ async def test_the_admin_routes_decide_the_org_they_act_in_by_the_person(
 
 @_THEIRS
 async def test_the_listings_and_the_every_org_check_decide_each_org_by_the_person(
-    two_orgs: People, theirs: str, admitted: bool
+    two_orgs: People, arm: str, theirs: str, admitted: bool
 ) -> None:
     _accounts(two_orgs, theirs)
     info = _person()
@@ -171,6 +172,7 @@ async def test_the_listings_and_the_every_org_check_decide_each_org_by_the_perso
 @_THEIRS
 def test_a_platform_admin_bot_is_registered_only_where_each_org_admits_the_person(
     two_orgs: People,
+    arm: str,
     registry: dict[str, Any],
     made: dict[str, list[Any]],
     theirs: str,

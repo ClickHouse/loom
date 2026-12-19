@@ -7,7 +7,9 @@ by its userName in any case; a userName with a capital past ASCII is found in an
 and no second live user takes it; a userName, email or subject longer than an index entry
 holds is copied, written and found; SCIM's create, patch, deactivation, reactivation and
 delete write Postgres alone; the person check of a SCIM-enforced cell admits a person
-provisioned after the copy and refuses one deactivated after it; `_held_by_another_inactive`
+provisioned after the copy and refuses one deactivated after it, and admits a token's handle
+in an org other than the token's own through the account there that holds its person's
+verified address, read from the registry's and the links' heads; `_held_by_another_inactive`
 answers from the registry's, the links' and the users' heads, escaping the registry's emails
 in SQL as `pg.escape_text` does; the export carries a person deactivated after the upgrade;
 the cell token's deactivation still reaches every org; and the reads use their indexes
@@ -34,12 +36,13 @@ from server.auth import (
     pg_scim,
     revocation,
     scim,
+    scim_people,
     service_accounts,
     sso_links,
 )
 from server.cli import instance_export
 from server.core import cell, mode_steps, pg
-from server.core.ch import query_tag
+from server.core.ch import current_query_tag, query_tag
 from server.settings import settings
 from tests.integration._pg_database import own_database
 from tests.integration._resources import ch_client_from_env, register_rows, unique_org
@@ -152,18 +155,20 @@ async def _logged(tag: str) -> list[str]:
     return [str(q) for (q,) in rows]
 
 
-async def _account(ch: Any, org: str, owner: str, email: str) -> None:
-    """An SSO account of `owner` in `org` whose contact is `email`, as JIT makes one."""
+async def _account(ch: Any, org: str, owner: str, email: str, *, password: str = "") -> str:
+    """An SSO account of `owner` in `org` whose contact is `email`, as JIT makes one, or a
+    password account with `password`: its namespace."""
     now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+    namespace = f"ns-{uuid.uuid4().hex[:8]}"
     await register_rows(
         ch,
         [
             {
                 "org": org,
-                "namespace": f"ns-{uuid.uuid4().hex[:8]}",
+                "namespace": namespace,
                 "owner_email": owner,
                 "contact_email": email,
-                "password_hash": "",
+                "password_hash": password,
                 "description": "",
                 "tags": [],
                 "active": True,
@@ -173,6 +178,7 @@ async def _account(ch: Any, org: str, owner: str, email: str) -> None:
             }
         ],
     )
+    return namespace
 
 
 async def _boot(ch: Any, step: str) -> int:
@@ -395,6 +401,76 @@ async def test_a_scim_enforced_cell_admits_a_person_provisioned_after_the_copy(
     )
     assert not await refused(alias, frank)
     assert await refused(home, frank)
+
+
+async def test_another_org_admits_a_handle_through_the_account_that_holds_its_persons_address(
+    admin: Any, ch: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A handle of a token is the account the token's org holds under it. Another org admits
+    it through the one owner of its own active accounts that holds, verified, the address
+    that account holds verified, and only while the person is provisioned: statements on
+    the registry's and the links' heads, each for the org it reads, and none in ClickHouse.
+    An account of the same name with another address admits no one, and two owners refuse."""
+    monkeypatch.setattr(settings, "cell", "first")
+    monkeypatch.setattr(settings, "scim_token", "lsc_first_" + "a" * 64)
+    monkeypatch.setattr(cell, "mode", lambda: "enforced")
+    monkeypatch.setattr(cell, "deployment_id", lambda: "it-deployment")
+    # A deactivation reads the service accounts, which refuse until their copy is done.
+    await _boot(ch, service_accounts.STEP)
+    await _boot_scim(ch)
+    strayed: list[str] = []  # the ClickHouse statements a decision sent
+
+    def watched(read: Any) -> Any:
+        async def recorded(sql: str, *a: Any, **k: Any) -> Any:
+            if current_query_tag() == "auth.scim_people":
+                strayed.append(sql)
+            return await read(sql, *a, **k)
+
+        return recorded
+
+    for method in ("query_all", "query_one"):
+        monkeypatch.setattr(ch, method, watched(getattr(ch, method)))
+    u = uuid.uuid4().hex[:8]
+    home, asked, third = (unique_org(f"scim-{org}") for org in ("home", "asked", "third"))
+    handle, address, other = f"pat-{u}", f"pat-{u}@example.com", f"quinn-{u}@example.com"
+    answers: list[bool] = []
+
+    async def refused(org: str) -> bool:
+        """What `scim.refuses_auth` asks of `org` for a token of `home` named `handle`."""
+        authz._ENDED.clear()  # a decision is remembered for a moment
+        answers.append(await scim.refuses_subject(handle, org=org, home=home))
+        return answers[-1]
+
+    await _account(ch, home, handle, address)
+    await _account(ch, third, handle, other)
+    linked = await _account(ch, asked, f"Patricia-{u}", address, password="argon2-hash")
+    await _create(other)
+    made = await _create(address)
+    # The password account of the org asked holds the address unverified until it is linked.
+    assert not await refused(home) and await refused(asked)
+    await sso_links.link(address, [(asked, linked)], "test")
+    sent = await _statements(lambda: refused(asked))
+    assert answers[-1] is False
+    assert [(sql, args[:2]) for sql, args in sent[:4]] == [
+        (scim_people._PG_OWNER, (home, handle)),
+        (scim_people._PG_CONTACTS, (home, handle)),
+        (scim_people._PG_HOLDER, (asked, [address])),
+        (scim_people._PG_CONTACTS, (asked, f"patricia-{u}")),
+    ]
+    # The org that holds the name for another person's address admits no one.
+    assert await refused(third)
+    # A person who is not provisioned is refused by both orgs.
+    await scim.update(made["id"], active=False)
+    assert await refused(asked) and await refused(home)
+    await scim.update(made["id"], active=True)
+    assert not await refused(asked)
+    # An unlinked password account of another owner there holds the address unverified.
+    await _account(ch, asked, f"unlinked-{u}", address, password="argon2-hash")
+    assert not await refused(asked)
+    # A second owner there holds the address verified, in another case: two owners refuse.
+    await _account(ch, asked, f"second-{u}", address.upper())
+    assert await refused(asked)
+    assert strayed == []
 
 
 async def test_another_inactive_user_holds_the_subject_its_email_reaches(
