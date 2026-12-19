@@ -651,14 +651,17 @@ deadline:
 - **New.** `session.brief_save` with `if_revision: 0`, empty sections and trigger
   `manual` creates revision 1; the server checks the revision under the brief's claim, so
   two sessions racing one name get one create and one 409. A 409 reads the brief and
-  answers who saved it last and from which repository, or that it is closed. The binding
-  is written only after the create.
+  answers who saved it last and, for a brief saved from one repository, which one (its
+  project when it stores none), or that it is closed. The binding is written only after
+  the create.
 - **Continue.** `session.brief_get` with its sections. A missing name lists `work/` briefs
   once (`session.brief_list`, which an older server answers unfiltered; the plugin filters
   the keys itself) and answers with up to three names within two edits or sharing the
   first four characters. The bound workstream, open, changes nothing. A closed one is
   reopened with `session.brief_close` (`state: "open"`) before the binding. The answer and
-  the brief notice are built before any write.
+  the brief notice are built before any write. The answer for an open workstream names
+  the repository only for a brief saved from one, and the project for one that stores
+  none.
 - **List.** `session.brief_list` with `key_prefixes: ["work/"]`, `state: "open"` and a
   limit of 11, most recently saved first; the answer shows 10, one line each, and says
   more exist when the eleventh came back. A line names the workstream, marked when it is

@@ -112,3 +112,33 @@ tests:
       - eval_time: 20m
         alertname: LoomLiveBreakerOpen
         exp_alerts: []
+  - name: two live sources refused or stale for a quarter of an hour
+    interval: 1m
+    input_series:
+      - series: loom_live_registrations_unsafe{job="loom/loom.loom",instance="loom-workers-0:12"}
+        values: 2x30
+      - series: loom_live_registrations_unsafe{job="loom/loom.loom",instance="loom-web-1:12"}
+        values: 0x30
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: LoomRemoteRegistrationUnsafe
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: LoomRemoteRegistrationUnsafe
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+            exp_annotations:
+              summary: 2 live sources are refused or past their check age
+              description: "A live source's last checklist run refused it, or no run passed within live_registration_check_max_age_s; its calls read unavailable. live.source.list shows it with serving refused or stale."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomremoteregistrationunsafe
+  - name: every live source serving fires nothing
+    interval: 1m
+    input_series:
+      - series: loom_live_registrations_unsafe{job="loom/loom.loom",instance="loom-workers-0:12"}
+        values: 0x30
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LoomRemoteRegistrationUnsafe
+        exp_alerts: []

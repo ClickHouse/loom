@@ -225,8 +225,9 @@ export interface PendingChange {
 /** One active exclusion rule, as list and inspect answer a namespace admin. */
 export interface RuleOut {
   rule_id: string;
-  /** title_contains, participant, meeting, occurrence, thread or document; "unreadable" for
-   *  a rule the server could not read; a later server may send another. */
+  /** title_contains, participant, meeting, occurrence, thread, document, author, label,
+   *  container, path_prefix or min_length; "unreadable" for a rule the server could not
+   *  read; a later server may send another. */
   kind: string;
   /** The kind's typed value; {} when unreadable. */
   value: Record<string, string>;
@@ -445,7 +446,7 @@ export const MINE_DECISIONS_HELP =
 
 /** A shared source of a native kind's options; each null takes the kind's default. */
 export interface KnowledgeSourceKindOptions {
-  /** Whether the source's documents are to be tagged `author:<name>`: the stored choice. */
+  /** Whether the source's documents are tagged `author:<name>` from their stamped author. */
   author_tags?: boolean | null;
   /** gdrive: whether each file's copy ends with its comments; absent from an older server. */
   include_comments?: boolean | null;
@@ -456,7 +457,7 @@ export interface KnowledgeSourceKindOptions {
 export type AuthorTagsChoice = "default" | "on" | "off";
 export const AUTHOR_TAGS_LABEL = "Author tags";
 export const AUTHOR_TAGS_HELP =
-  "On: each document is to be tagged author:<name>, the person who created it. Loom stores the choice; no sync writes the tag. Kind default: no author tag.";
+  "On: each document is tagged author:<name>, the person who created it, and documents already copied are retagged. Kind default: no author tag.";
 const AUTHOR_TAGS_CHOICES: readonly { value: AuthorTagsChoice; label: string }[] = [
   { value: "default", label: "Kind default" },
   { value: "on", label: "On" },
@@ -3347,6 +3348,16 @@ export function ruleLabel(rule: { kind: string; value: Record<string, string>; n
       return v.permalink ? `Thread ${v.permalink}` : `Thread ${v.channel_id ?? ""} ${v.thread_ts ?? ""}`;
     case "document":
       return rule.note || v.address || "One document";
+    case "author":
+      return v.non_human ? "Written by a bot or integration" : `Written by ${v.author_id ?? ""}`;
+    case "label":
+      return `Labelled '${v.label ?? ""}'`;
+    case "container":
+      return `In ${v.container_id ?? ""}`;
+    case "path_prefix":
+      return `Under ${v.path ?? ""}`;
+    case "min_length":
+      return `Shorter than ${v.chars ?? ""} characters`;
   }
   return UNREADABLE_RULE;
 }

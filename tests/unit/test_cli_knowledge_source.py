@@ -1367,6 +1367,18 @@ def test_list_prints_the_reader_options_an_assigned_sources_worker_reported(
         assert _list_lines(monkeypatch, capsys, unreported) == [""]
 
 
+def test_list_says_whose_copies_are_being_given_their_cards_tags(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    pending = {"name": "decks", "kind": "gdrive", "sync": {}, "card": {"tags_pending": True}}
+    lines = _list_lines(monkeypatch, capsys, pending)
+    assert lines == ["decks: tags pending; its copies are being given the card's tags."]
+    # Brought to them, not known (a mirrored source) or an older server's answer: none.
+    for card in ({"tags_pending": False}, {"tags_pending": None}, {}):
+        quiet = {"name": "decks", "kind": "gdrive", "sync": {}, "card": card}
+        assert _list_lines(monkeypatch, capsys, quiet) == [""]
+
+
 def test_list_says_until_when_a_source_is_rate_limited(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

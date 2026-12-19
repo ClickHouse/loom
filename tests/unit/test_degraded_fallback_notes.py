@@ -489,7 +489,7 @@ async def _contract_unchecked(mp: pytest.MonkeyPatch) -> Any:
     mp.setattr(sources.contract_reports, "cached", lambda _name: None)
     mp.setattr(sources.contract, "enforced", lambda: True)
     mp.setattr(sources.contract, "check", _boom)
-    return await sources._contract_view("qa", "db", True)
+    return await sources._contract_view("qa", "qa", "db", True)
 
 
 async def _freshness(mp: pytest.MonkeyPatch) -> Any:

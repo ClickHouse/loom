@@ -329,6 +329,7 @@ OpName = Literal[
     "learnings.quality",
     "learnings.review",
     "live.source.add",
+    "live.source.check",
     "live.source.list",
     "live.source.remove",
     "live.source.rotate",
@@ -886,6 +887,7 @@ OP_NAMES: tuple[str, ...] = (
     "learnings.quality",
     "learnings.review",
     "live.source.add",
+    "live.source.check",
     "live.source.list",
     "live.source.remove",
     "live.source.rotate",
@@ -4517,6 +4519,19 @@ OPS: dict[str, OpSpec] = {
         "live.source.add",
         "LiveSourceAddInput",
         "LiveSourceAddBody",
+        "LiveSourceRow",
+        False,
+        "admin",
+        "experimental",
+        45000,
+        True,
+        False,
+        client_timeout_s=60,
+    ),
+    "live.source.check": OpSpec(
+        "live.source.check",
+        "LiveSourceCheckInput",
+        "LiveSourceCheckBody",
         "LiveSourceRow",
         False,
         "admin",
@@ -11546,6 +11561,7 @@ class SourceCardSummary(TypedDict, total=False):
     item_tags: NotRequired[Optional[dict[str, list[str]]]]
     card_lint: NotRequired[Optional[list["CardLintFinding"]]]
     authority: NotRequired[Literal["primary", "authoritative", "corroborating", "unrated"]]
+    tags_pending: NotRequired[Optional[bool]]
 
 
 class CardLintFinding(TypedDict, total=False):
@@ -13375,6 +13391,7 @@ class ContextPackOutput(TypedDict, total=False):
     partial_reason: NotRequired[str]
     scoped_ended: NotRequired[Optional["ScopedEnded"]]
     out_of_date: NotRequired[Optional["OutOfDateSlot"]]
+    coverage: NotRequired[Optional["Coverage"]]
 
 
 class ContextBlock(TypedDict, total=False):
@@ -13513,6 +13530,170 @@ class OutOfDateGap(TypedDict, total=False):
     cause: Required[str]
     fix: Required[str]
     once: NotRequired[bool]
+
+
+class Coverage(TypedDict, total=False):
+    "What a read covered and what it may leave out."
+
+    complete: Required[bool]
+    legs: NotRequired[list["LegCoverage"]]
+    sources: NotRequired[list["SourceCoverage"]]
+    sources_current: NotRequired[Optional[int]]
+    sources_more: NotRequired[Optional[int]]
+    withheld: NotRequired[dict[str, int]]
+    trimmed: NotRequired[dict[str, int]]
+    gaps: NotRequired[list["Gap"]]
+    facet_counts_scope: NotRequired[Optional[str]]
+    delegation: NotRequired[Optional[str]]
+    summary: Required[str]
+    clock: NotRequired[Optional[Literal["record", "world", "both"]]]
+    known_as_of: NotRequired[Optional[str]]
+    record_defaulted: NotRequired[Optional[bool]]
+    as_of: NotRequired[Optional[str]]
+    namespace: NotRequired[Optional[str]]
+    kinds: NotRequired[Optional[list["KindCoverage"]]]
+    todays: NotRequired[Optional[list[str]]]
+    precision: NotRequired[Optional["Precision"]]
+    retention_days: NotRequired[Optional[int]]
+    valid_basis: NotRequired[Optional["ValidBasis"]]
+
+
+class LegCoverage(TypedDict, total=False):
+    "One corpus or source a read searched: its state and why."
+
+    leg: Required[str]
+    state: Required[
+        Literal[
+            "searched",
+            "partial",
+            "cut_off",
+            "rate_limited",
+            "unavailable",
+            "skipped",
+            "refused",
+            "not_found",
+        ]
+    ]
+    reason: NotRequired[Optional[str]]
+    hits: NotRequired[Optional[int]]
+    ms: NotRequired[Optional[int]]
+    retry_after_s: NotRequired[Optional[float]]
+    namespaces: NotRequired[Optional[list[str]]]
+    namespaces_more: NotRequired[Optional[int]]
+    held_back: NotRequired[Optional["HeldBack"]]
+    vector: NotRequired[Optional[list["VectorLeg"]]]
+    rerank: NotRequired[Optional["RerankLeg"]]
+    lexical: NotRequired[Optional[str]]
+    literal: NotRequired[Optional[str]]
+    tier: NotRequired[Optional[str]]
+
+
+class HeldBack(TypedDict, total=False):
+    "Hits a leg held back behind a leading answer, and why."
+
+    count: Required[int]
+    reason: Required[
+        Literal["home_fact_leads", "tracker_verdict_leads", "loom_output", "below_precision_floor"]
+    ]
+
+
+class VectorLeg(TypedDict, total=False):
+    "The vector index method one namespace's leg read with."
+
+    namespace: Required[str]
+    method: Required[str]
+    skipped: NotRequired[Optional[str]]
+
+
+class RerankLeg(TypedDict, total=False):
+    "The second-stage reranker a leg's head went through, or why it did not."
+
+    endpoint: Required[str]
+    state: Required[Literal["applied", "skipped"]]
+    reason: NotRequired[Optional[str]]
+
+
+class SourceCoverage(TypedDict, total=False):
+    "A source a read drew on, and how current its copy is."
+
+    name: Required[str]
+    kind: Required[str]
+    mode: NotRequired[Optional[str]]
+    state: Required[Literal["current", "behind", "not_syncing", "paused", "unknown"]]
+    last_synced_at: NotRequired[Optional[str]]
+    lag_bound_s: NotRequired[Optional[int]]
+
+
+class Gap(TypedDict, total=False):
+    "One reason the answer may leave something out."
+
+    kind: Required[
+        Literal[
+            "memory",
+            "shared",
+            "documents",
+            "skills",
+            "guides",
+            "receipts",
+            "graph",
+            "conversations",
+            "code",
+            "tracker",
+        ]
+    ]
+    reason: Required[
+        Literal[
+            "before_retained_history",
+            "retention_window",
+            "not_recorded",
+            "pending",
+            "cut",
+            "date_not_stated",
+            "below_precision",
+            "todays",
+        ]
+    ]
+    count: NotRequired[Optional[int]]
+
+
+class KindCoverage(TypedDict, total=False):
+    "How well one kind of content is answered for at the instants asked."
+
+    kind: Required[
+        Literal[
+            "memory",
+            "shared",
+            "documents",
+            "skills",
+            "guides",
+            "receipts",
+            "graph",
+            "conversations",
+            "code",
+            "tracker",
+        ]
+    ]
+    level: Required[Literal["exact", "identified", "today_only", "none"]]
+    retained_from: NotRequired[Optional[str]]
+    reason: NotRequired[Optional[str]]
+
+
+class Precision(TypedDict, total=False):
+    "The precision of the record clock the answer was read on."
+
+    record_clock: NotRequired[Literal["server_stamp_ns"]]
+    tolerance_s: NotRequired[int]
+    settle_s: Required[float]
+    documents_s: NotRequired[int]
+    settled: Required[bool]
+
+
+class ValidBasis(TypedDict, total=False):
+    "How many items took their world start from each source."
+
+    stated: NotRequired[int]
+    anchor: NotRequired[int]
+    first_write: NotRequired[int]
 
 
 class ConversationAppendInput(TypedDict, total=False):
@@ -13959,170 +14140,6 @@ class ConversationHit(TypedDict, total=False):
     source: NotRequired[Literal["conversation", "evidence"]]
     match: Required[Literal["lexical", "semantic", "both"]]
     deletable: NotRequired[bool]
-
-
-class Coverage(TypedDict, total=False):
-    "What a read covered and what it may leave out."
-
-    complete: Required[bool]
-    legs: NotRequired[list["LegCoverage"]]
-    sources: NotRequired[list["SourceCoverage"]]
-    sources_current: NotRequired[Optional[int]]
-    sources_more: NotRequired[Optional[int]]
-    withheld: NotRequired[dict[str, int]]
-    trimmed: NotRequired[dict[str, int]]
-    gaps: NotRequired[list["Gap"]]
-    facet_counts_scope: NotRequired[Optional[str]]
-    delegation: NotRequired[Optional[str]]
-    summary: Required[str]
-    clock: NotRequired[Optional[Literal["record", "world", "both"]]]
-    known_as_of: NotRequired[Optional[str]]
-    record_defaulted: NotRequired[Optional[bool]]
-    as_of: NotRequired[Optional[str]]
-    namespace: NotRequired[Optional[str]]
-    kinds: NotRequired[Optional[list["KindCoverage"]]]
-    todays: NotRequired[Optional[list[str]]]
-    precision: NotRequired[Optional["Precision"]]
-    retention_days: NotRequired[Optional[int]]
-    valid_basis: NotRequired[Optional["ValidBasis"]]
-
-
-class LegCoverage(TypedDict, total=False):
-    "One corpus or source a read searched: its state and why."
-
-    leg: Required[str]
-    state: Required[
-        Literal[
-            "searched",
-            "partial",
-            "cut_off",
-            "rate_limited",
-            "unavailable",
-            "skipped",
-            "refused",
-            "not_found",
-        ]
-    ]
-    reason: NotRequired[Optional[str]]
-    hits: NotRequired[Optional[int]]
-    ms: NotRequired[Optional[int]]
-    retry_after_s: NotRequired[Optional[float]]
-    namespaces: NotRequired[Optional[list[str]]]
-    namespaces_more: NotRequired[Optional[int]]
-    held_back: NotRequired[Optional["HeldBack"]]
-    vector: NotRequired[Optional[list["VectorLeg"]]]
-    rerank: NotRequired[Optional["RerankLeg"]]
-    lexical: NotRequired[Optional[str]]
-    literal: NotRequired[Optional[str]]
-    tier: NotRequired[Optional[str]]
-
-
-class HeldBack(TypedDict, total=False):
-    "Hits a leg held back behind a leading answer, and why."
-
-    count: Required[int]
-    reason: Required[
-        Literal["home_fact_leads", "tracker_verdict_leads", "loom_output", "below_precision_floor"]
-    ]
-
-
-class VectorLeg(TypedDict, total=False):
-    "The vector index method one namespace's leg read with."
-
-    namespace: Required[str]
-    method: Required[str]
-    skipped: NotRequired[Optional[str]]
-
-
-class RerankLeg(TypedDict, total=False):
-    "The second-stage reranker a leg's head went through, or why it did not."
-
-    endpoint: Required[str]
-    state: Required[Literal["applied", "skipped"]]
-    reason: NotRequired[Optional[str]]
-
-
-class SourceCoverage(TypedDict, total=False):
-    "A source a read drew on, and how current its copy is."
-
-    name: Required[str]
-    kind: Required[str]
-    mode: NotRequired[Optional[str]]
-    state: Required[Literal["current", "behind", "not_syncing", "paused", "unknown"]]
-    last_synced_at: NotRequired[Optional[str]]
-    lag_bound_s: NotRequired[Optional[int]]
-
-
-class Gap(TypedDict, total=False):
-    "One reason the answer may leave something out."
-
-    kind: Required[
-        Literal[
-            "memory",
-            "shared",
-            "documents",
-            "skills",
-            "guides",
-            "receipts",
-            "graph",
-            "conversations",
-            "code",
-            "tracker",
-        ]
-    ]
-    reason: Required[
-        Literal[
-            "before_retained_history",
-            "retention_window",
-            "not_recorded",
-            "pending",
-            "cut",
-            "date_not_stated",
-            "below_precision",
-            "todays",
-        ]
-    ]
-    count: NotRequired[Optional[int]]
-
-
-class KindCoverage(TypedDict, total=False):
-    "How well one kind of content is answered for at the instants asked."
-
-    kind: Required[
-        Literal[
-            "memory",
-            "shared",
-            "documents",
-            "skills",
-            "guides",
-            "receipts",
-            "graph",
-            "conversations",
-            "code",
-            "tracker",
-        ]
-    ]
-    level: Required[Literal["exact", "identified", "today_only", "none"]]
-    retained_from: NotRequired[Optional[str]]
-    reason: NotRequired[Optional[str]]
-
-
-class Precision(TypedDict, total=False):
-    "The precision of the record clock the answer was read on."
-
-    record_clock: NotRequired[Literal["server_stamp_ns"]]
-    tolerance_s: NotRequired[int]
-    settle_s: Required[float]
-    documents_s: NotRequired[int]
-    settled: Required[bool]
-
-
-class ValidBasis(TypedDict, total=False):
-    "How many items took their world start from each source."
-
-    stated: NotRequired[int]
-    anchor: NotRequired[int]
-    first_write: NotRequired[int]
 
 
 class ConversationSearchSavedMessagesInput(TypedDict, total=False):
@@ -15216,7 +15233,9 @@ class SettledNote(TypedDict, total=False):
 
     upstream_key: Required[str]
     relation: Required[Literal["depends_on", "derived_from"]]
-    change: Required[Literal["revised", "superseded", "retired", "expired", "refuted", "set_aside"]]
+    change: Required[
+        Literal["revised", "superseded", "retired", "expired", "refuted", "set_aside", "reinstated"]
+    ]
     changed_at: Required[str]  # date-time as ISO-8601 text
     rows: Required[list["SettledRow"]]
 
@@ -15819,7 +15838,7 @@ class SpeakerPreviewDocument(TypedDict, total=False):
     revision: Required[int]
     matched_names: Required[list[str]]
     selected_names: Required[list[str]]
-    match_basis: Required[Literal["email", "slack_id", "name_only"]]
+    match_basis: Required[Literal["email", "uid", "slack_id", "name_only"]]
     turns: Required[int]
     turn_sha256s: Required[list[str]]
     participant_only: NotRequired[bool]
@@ -15975,6 +15994,7 @@ class SuppressionEntryOut(TypedDict, total=False):
     created_at: Required[str]  # date-time as ISO-8601 text
     requester: NotRequired[str]
     turns_dropped: Required[int]
+    comments_dropped: NotRequired[int]
     documents_dropped: Required[int]
     last_dropped_at: NotRequired[Optional[str]]
     retitle_later: Required[bool]
@@ -15984,6 +16004,7 @@ class SuppressionIdentifierCounts(TypedDict, total=False):
     emails: Required[int]
     slack_user_ids: Required[int]
     speaker_names: Required[int]
+    upstream_ids: NotRequired[int]
 
 
 class ErasureSuppressionsRemoveInput(TypedDict, total=False):
@@ -20839,6 +20860,7 @@ class KnowledgeSearchInput(TypedDict, total=False):
     glossary: NotRequired[bool]
     glossary_namespaces: NotRequired[list[str]]
     live_sources: NotRequired[list["LiveSourceRef"]]
+    coverage: NotRequired[Literal["summary", "full"]]
     include_hidden: NotRequired[bool]
 
 
@@ -20882,6 +20904,7 @@ class KnowledgeSearchBody(TypedDict, total=False):
     glossary: NotRequired[bool]
     glossary_namespaces: NotRequired[list[str]]
     live_sources: NotRequired[list["LiveSourceRef"]]
+    coverage: NotRequired[Literal["summary", "full"]]
     include_hidden: NotRequired[bool]
 
 
@@ -21106,7 +21129,19 @@ class RuleInput(TypedDict, total=False):
     "One exclusion rule to add."
 
     kind: Required[
-        Literal["title_contains", "participant", "meeting", "occurrence", "thread", "document"]
+        Literal[
+            "title_contains",
+            "participant",
+            "meeting",
+            "occurrence",
+            "thread",
+            "document",
+            "author",
+            "label",
+            "container",
+            "path_prefix",
+            "min_length",
+        ]
     ]
     value: Required[dict[str, str]]
     note: NotRequired[str]
@@ -23620,7 +23655,7 @@ class LearningsReviewOutput(TypedDict, total=False):
 
 
 class LiveSourceAddInput(TypedDict, total=False):
-    "Register a ClickHouse database for live reads, or re-add one to change it. Loom"
+    "Register a ClickHouse database for live reads, or re-add one to change it. Loom runs"
 
     org: Required[str]
     namespace: Required[str]
@@ -23656,7 +23691,7 @@ class LiveLimits(TypedDict, total=False):
 
 
 class LiveSourceAddBody(TypedDict, total=False):
-    "Register a ClickHouse database for live reads, or re-add one to change it. Loom"
+    "Register a ClickHouse database for live reads, or re-add one to change it. Loom runs"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -23685,8 +23720,10 @@ class LiveSourceRow(TypedDict, total=False):
     credential_mode: Required[str]
     generation: Required[int]
     check_state: Required[Literal["pending", "ready", "refused"]]
+    serving: Required[Literal["ready", "pending", "refused", "stale"]]
     checked_at: NotRequired[Optional[str]]
     check_ok_at: NotRequired[Optional[str]]
+    check_expires_at: NotRequired[Optional[str]]
     objects: NotRequired[list[str]]
     cluster_reads: NotRequired[bool]
     active_spec: NotRequired[str]
@@ -23714,6 +23751,22 @@ class LiveCheckItem(TypedDict, total=False):
     statement: NotRequired[str]
     operation: NotRequired[str]
     subject: NotRequired[str]
+
+
+class LiveSourceCheckInput(TypedDict, total=False):
+    "Run a live source's checklist again with its stored credential, and store what it"
+
+    org: Required[str]
+    namespace: Required[str]
+    name: Required[str]
+
+
+class LiveSourceCheckBody(TypedDict, total=False):
+    "Run a live source's checklist again with its stored credential, and store what it"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    name: Required[str]
 
 
 class LiveSourceListInput(TypedDict, total=False):
@@ -23765,7 +23818,7 @@ class LiveSourceRemoveOutput(TypedDict, total=False):
 
 
 class LiveSourceRotateInput(TypedDict, total=False):
-    "Replace a live source's credential. Loom checks the login with the new credential"
+    "Replace a live source's credential. Loom runs the checklist (the host, TLS, the login"
 
     org: Required[str]
     namespace: Required[str]
@@ -23775,7 +23828,7 @@ class LiveSourceRotateInput(TypedDict, total=False):
 
 
 class LiveSourceRotateBody(TypedDict, total=False):
-    "Replace a live source's credential. Loom checks the login with the new credential"
+    "Replace a live source's credential. Loom runs the checklist (the host, TLS, the login"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -24464,7 +24517,9 @@ class UpstreamFlag(TypedDict, total=False):
     "The newest upstream change of a search hit."
 
     key: Required[str]
-    change: Required[Literal["revised", "superseded", "retired", "expired", "refuted", "set_aside"]]
+    change: Required[
+        Literal["revised", "superseded", "retired", "expired", "refuted", "set_aside", "reinstated"]
+    ]
     changed_at: Required[str]  # date-time as ISO-8601 text
     more: NotRequired[int]
 
@@ -24824,7 +24879,9 @@ class UpstreamChange(TypedDict, total=False):
     user_id: Required[str]
     session_id: Required[str]
     relation: Required[Literal["depends_on", "derived_from"]]
-    change: Required[Literal["revised", "superseded", "retired", "expired", "refuted", "set_aside"]]
+    change: Required[
+        Literal["revised", "superseded", "retired", "expired", "refuted", "set_aside", "reinstated"]
+    ]
     changed_at: Required[str]  # date-time as ISO-8601 text
     changed_by: NotRequired[Optional[str]]
     cause: NotRequired[Optional["UpstreamCause"]]
@@ -28695,6 +28752,7 @@ class MemorySearchInput(TypedDict, total=False):
     stated_dates_only: NotRequired[bool]
     since: NotRequired[Optional[str]]
     until: NotRequired[Optional[str]]
+    coverage: NotRequired[Literal["summary", "full"]]
 
 
 class MemorySearchBody(TypedDict, total=False):
@@ -28803,6 +28861,7 @@ class MemorySearchBody(TypedDict, total=False):
     stated_dates_only: NotRequired[bool]
     since: NotRequired[Optional[str]]
     until: NotRequired[Optional[str]]
+    coverage: NotRequired[Literal["summary", "full"]]
 
 
 class MemorySearchOutput(TypedDict, total=False):
@@ -28865,7 +28924,7 @@ class MemorySearchOutput(TypedDict, total=False):
 
 
 class MemorySearchTraceInput(TypedDict, total=False):
-    "Same shape as memory.search; returns the vector leg's per-candidate scoring"
+    "Same shape as memory.search, less `coverage`; returns the vector leg's"
 
     org: Required[str]
     namespace: Required[str]
@@ -28973,7 +29032,7 @@ class MemorySearchTraceInput(TypedDict, total=False):
 
 
 class MemorySearchTraceBody(TypedDict, total=False):
-    "Same shape as memory.search; returns the vector leg's per-candidate scoring"
+    "Same shape as memory.search, less `coverage`; returns the vector leg's"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -31715,6 +31774,7 @@ class WorklistKind(TypedDict, total=False):
     capped: NotRequired[bool]
     groups_total: NotRequired[Optional[int]]
     open_conflicts: NotRequired[Optional[int]]
+    paused_reason: NotRequired[Optional[str]]
 
 
 class WorklistItem(TypedDict, total=False):

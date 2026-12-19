@@ -20,7 +20,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from datetime import datetime
 from typing import Any, NamedTuple
 
-from server.core import pg
+from server.core import governance_journal, pg
 from server.core.ch import sequential_reads
 from server.core.datetimes import as_aware_utc
 
@@ -97,7 +97,13 @@ _PASSED = (
 
 async def run_once(name: str, step: Step) -> int:
     """Run the step `name` from its recorded cursor, under a session advisory lock on its
-    name, unless it has passed; the rows it inserted."""
+    name, unless it has passed; the rows it inserted. A step copies rows between stores and
+    changes no value, so its governance rows write no journal record."""
+    with governance_journal.ungoverned("a one-time step copies rows between stores"):
+        return await _run_once(name, step)
+
+
+async def _run_once(name: str, step: Step) -> int:
     copied = 0
     async with pg.migration_session() as conn:
         # Held until the session ends: a process booting beside this one waits here and
@@ -134,9 +140,10 @@ class StepOpen(RuntimeError):
 
     def __init__(self, step: str) -> None:
         self.step = step
+        # `loom migrate` (without --target) runs every one-time step; a server start would
+        # too, but a restore keeps every server stopped, so the text names the command alone.
         super().__init__(
-            f"the first Postgres-mode boot has not passed its one-time step {step}: start a "
-            "server of this build or run `loom migrate`, then try again"
+            f"the upgrade's one-time step {step} has not passed: run `loom migrate`, then try again"
         )
 
 
@@ -149,7 +156,12 @@ async def require_passed(step: str) -> None:
 
 async def run_split(step: str, split: Split) -> int:
     """Run `step` in chunks, with every process booting beside this one, unless it has
-    passed; the rows this process inserted."""
+    passed; the rows this process inserted. Unjournalled, as `run_once`."""
+    with governance_journal.ungoverned("a one-time step copies rows between stores"):
+        return await _run_split(step, split)
+
+
+async def _run_split(step: str, split: Split) -> int:
     copied = 0
     async with pg.migration_session() as conn:
         await conn.execute(_LOCK, step)

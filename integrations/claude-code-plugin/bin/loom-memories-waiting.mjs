@@ -291,13 +291,16 @@ function suggestionsHeader(total, shown, heldHeader) {
 }
 
 /** The line for the suggestions the list does not show: those naming a
- *  memory the caller cannot read (the server's `hidden`), and those on a held
- *  memory the list does not show, whose accept Loom refuses while it is held.
- *  "more" only after a listed suggestion; "" for none. */
-function unshownLine(unreadable, onHeld, more) {
+ *  memory the caller cannot read, or one that changed or was deleted since the
+ *  suggestion was made (the server's `hidden`), and those on a held memory the
+ *  list does not show, whose accept Loom refuses while it is held. "more" only
+ *  after a listed suggestion; "" for none. */
+function unshownLine(hidden, onHeld, more) {
   const n = (count) => `${count}${more ? " more" : ""} ${plural(count, "suggestion", "suggestions")}`;
   return [
-    unreadable ? `${n(unreadable)} ${plural(unreadable, "names a memory", "name memories")} you cannot read.` : "",
+    hidden
+      ? `${n(hidden)} ${plural(hidden, "names a memory", "name memories")} you cannot read or that changed since.`
+      : "",
     onHeld
       ? `${n(onHeld)} ${plural(onHeld, "is on a memory that waits", "are on memories that wait")} for review and ` +
         `${plural(onHeld, "is", "are")} not listed here; ${plural(onHeld, "it", "they")} can be decided once ` +

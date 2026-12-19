@@ -3011,6 +3011,13 @@
           "type": "integer",
           "description": "Member rows of an org's identity-provider groups, a deleted group's included, past which cost.summary grouped by idp_group answers 422 SCOPE_TOO_LARGE under the Postgres authority; 0 = off. The read sends them all with its statement, about 45 bytes of text a row, and a request's peak in the process is about 100 bytes a row: about 190 MiB at the default."
         },
+        "cost_group_reads_max_concurrent": {
+          "default": 4,
+          "maximum": 64,
+          "minimum": 1,
+          "type": "integer",
+          "description": "How many cost.summary reads by idp_group one process runs at once under the Postgres authority, each holding its org's member table; an org may hold half. Keep it below pg_pool_max_size."
+        },
         "cost_unit_price_cpu_s": {
           "anyOf": [
             {
@@ -3429,6 +3436,13 @@
           "minimum": 1,
           "type": "integer",
           "description": "Bytes of conversation text after which `erasure.export` stops its `conversations` section, marked `truncated`; a page holds up to this plus the turn that crosses it."
+        },
+        "erasure_keep_out_max_entries": {
+          "default": 10000,
+          "maximum": 50000,
+          "minimum": 1000,
+          "type": "integer",
+          "description": "People one namespace keeps out at most (erasures refused at it, writes stopped past it); each sync turn in flight holds the list: about 125 MiB at 10,000 and 620 MiB at 50,000."
         },
         "erasure_ledger_days": {
           "default": 89,
@@ -4706,6 +4720,23 @@
           "default": "",
           "type": "string",
           "description": "Comma-separated hostnames or IP literals, no port, that a live source may reach on a loopback or private address (never a link-local or instance-metadata address)."
+        },
+        "live_registration_check_enabled": {
+          "default": true,
+          "type": "boolean",
+          "description": "Run the live_registration_check worker, which runs each live source's checklist again. Off, no source is checked again, so each stops serving at its check's maximum age."
+        },
+        "live_registration_check_max_age_s": {
+          "default": 7200,
+          "minimum": 60,
+          "type": "integer",
+          "description": "Seconds a live source serves after its last passing checklist run; past it, its calls read unavailable: registration_refused and live.source.list shows it stale. At least live_registration_recheck_s."
+        },
+        "live_registration_recheck_s": {
+          "default": 3600,
+          "minimum": 60,
+          "type": "integer",
+          "description": "Seconds between two checklist runs of one live source; the worker passes every 60 s and checks the sources this spacing makes due."
         },
         "live_sources_max_per_namespace": {
           "default": 50,
@@ -8829,11 +8860,6 @@
           "type": "number",
           "description": "`max_execution_time` on the remote of a read that sends no budget, seconds; the receive timeout is the larger of this and the largest tracker read budget, plus 5 s."
         },
-        "tracker_org": {
-          "default": "",
-          "type": "string",
-          "description": "The loom org the tracker namespaces belong to; empty (default) = none, so no tracker namespace serves and self-service sources are refused until it is set."
-        },
         "tracker_patch_line_timeout_s": {
           "default": 3.0,
           "exclusiveMinimum": 0,
@@ -8906,7 +8932,7 @@
         "tracker_sources_json": {
           "default": "",
           "type": "string",
-          "description": "Every tracker source and the namespaces that read them: {\"sources\": {\"<name>\": {\"host\": \"x.clickhouse.cloud\", \"port\": 8443, \"secure\": true, \"database\": \"loom_tracker\"}}, \"namespaces\": {\"qa-<team>\": {\"source\": \"<name>\", \"repos\": [\"Org/repo\"], \"restricted\": false}}}. A restricted namespace adds \"audience\": {\"containers\": [\"Org/repo\"], \"values\": [\"<value>\"]}, the restricted rows it reads, and serves nothing without one. A namespace naming an unknown source does not serve (one error line, never a guess)."
+          "description": "Every tracker source and the namespaces that read them: {\"sources\": {\"<name>\": {\"host\": \"x.clickhouse.cloud\", \"port\": 8443, \"secure\": true, \"database\": \"loom_tracker\"}}, \"namespaces\": {\"qa-<team>\": {\"org\": \"<org>\", \"source\": \"<name>\", \"repos\": [\"Org/repo\"], \"restricted\": false}}}. Each namespace belongs to its \"org\", and a source serves the one org its namespaces name. A restricted namespace adds \"audience\": {\"containers\": [\"Org/repo\"], \"values\": [\"<value>\"]}, the restricted rows it reads, and serves nothing without one. A namespace naming no org or an unknown source, and a source named by namespaces of two orgs, do not serve (one error line, never a guess)."
         },
         "tracker_sources_refresh_seconds": {
           "default": 60.0,

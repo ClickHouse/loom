@@ -16,15 +16,17 @@ text), all of them or those of the documents a call names, `put` writes one docu
 as the source's copy at the source's own address (`assigned_uri`), and a commit's
 `observations` retire the copies of documents the upstream no longer serves
 (`domain.source_worker_observations`). A copy is the sync's document: its actor is
-`SYNC_WORKER_ACTOR`, set here from the proved turn, and its metadata names the calling
-subject.
+`SYNC_WORKER_ACTOR`, set here from the proved turn, its metadata names the calling
+subject, and it carries its card's tags beside the worker's own (`card_tags.stamp`).
 
 The source's exclusion list (`source_exclusions`) is read by two of them. `put` answers
 `unchanged` for a listed document and stores nothing: a worker that does not know the
 list takes that answer as any other. `claim` retires the copies the source still holds
 of listed documents before it starts a turn, and answers the turn the upstream ids of
 the list it read, which the worker drops from its listing. A list that cannot be read
-starts no turn and ends the one an upload belongs to.
+starts no turn and ends the one an upload belongs to. `put` answers `unchanged` too for
+a version a person erasure's keep-out holds, and retires the copy
+(docs/architecture/speaker-erasure.md#upstream-ids-forms-and-change-history).
 
 Every op requires the assignment: the caller is a service account calling as itself whose
 subject is the row's `worker_subject`. Anyone else is answered as for a source that does
@@ -94,18 +96,21 @@ from server.knowledge.api.models_source_worker import (
     KnowledgeSourceWorkerTurn,
 )
 from server.knowledge.app import (
+    catalog_tags,
     copy_freshness,
+    coverage_sources,
     document_effects,
     document_gate,
     source_claims,
     source_exclusions,
     source_retirements,
+    suppression,
     writes,
 )
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.document_effects import WriteContext
 from server.knowledge.app.mcp_worker_read import MAX_LIVE_TEXT_BYTES
-from server.knowledge.domain import convert
+from server.knowledge.domain import card_tags, convert
 from server.knowledge.domain import source_exclusions as exclusions
 from server.knowledge.domain import source_worker_held as holds
 from server.knowledge.domain import source_worker_observations as observations
@@ -592,6 +597,14 @@ def _reader_report(input: KnowledgeSourceWorkerCommitInput) -> dict[str, Any]:
     return {key: value for key, value in report.items() if value is not None}
 
 
+def _verified(src: KnowledgeSource) -> None:
+    """A turn that ended without an error verified the source: this process reads the
+    new stamp and state on its next request, serves the copies again and lists the
+    source by its new state."""
+    copy_freshness.forget(src.org, src.namespace)
+    coverage_sources.forget(src.org, src.namespace)
+
+
 async def handle_knowledge_source_worker_commit(
     input: KnowledgeSourceWorkerCommitInput,
 ) -> KnowledgeSourceWorkerCommitOutput:
@@ -692,9 +705,7 @@ async def handle_knowledge_source_worker_commit(
             detail=after,
         )
         if input.done:
-            # A turn that ended without an error verified the source: this process
-            # reads the new stamp on its next request and serves the copies again.
-            copy_freshness.forget(src.org, src.namespace)
+            _verified(src)
             answer.next_due_s = _next_due_s(after, src.version, interval, now)
             if not revoked:
                 await _release(lease_name, turn.holder)
@@ -971,6 +982,31 @@ async def _excluded(turn: Turn, uri: str) -> bool:
         raise _lost() from None
 
 
+async def _kept_out(turn: Turn, uri: str, title: str, text: str) -> bool:
+    """Whether a person erasure's keep-out holds this version of the document at `uri`
+    (`suppression.kept_out_by_store`: an entry of the namespace erased it whole and the
+    title or text writes one of the person's forms). The source's copy is then retired
+    under the turn, as a reported one is, a legal hold keeping it with a deferral. A
+    keep-out list that cannot be read ends the turn (CLAIM_LOST, its lease given back), as
+    an unreadable exclusion list does: nothing is stored that could bring the person's
+    words back."""
+    src = turn.src
+    try:
+        if await suppression.kept_out_by_store(src.org, src.namespace, uri, title, text) is None:
+            return False
+    except suppression.SuppressionUnreadable:
+        await _release(domain.turn_lease_name(src.org, src.namespace, src.name), turn.holder)
+        raise _lost() from None
+    item = _retirement(src, retirement_queue.KEPT_OUT)
+    if held := await source_retirements.copies_at(item, [uri]):
+        await _still_current(turn)
+        decided = source_retirements.decided_of(item, src)
+        await source_retirements.retire_listed(
+            item, held, decided=decided, records=source_retirements.Deferrals.of(item, decided)
+        )
+    return True
+
+
 def _checked_upload(input: KnowledgeSourceWorkerPutInput) -> tuple[str, str, str]:
     """The stored link, the stored source date ('' for none) and the stored title of an
     upload, or invalid input. No message echoes a field."""
@@ -1066,8 +1102,8 @@ async def handle_knowledge_source_worker_put(
         raise ValidationError("text_sha256: not the SHA-256 of the payload's text")
     link, modified_at, title = _checked_upload(input)
     uri = assigned_uri(src.source_id, input.document_id)
-    if await _excluded(turn, uri):
-        # No status of its own: a worker that does not know one fails its turn on it.
+    # No status of its own for either: a worker that does not know one fails its turn on it.
+    if await _excluded(turn, uri) or await _kept_out(turn, uri, title, text):
         await _admitted(turn, uri)
         return KnowledgeSourceWorkerPutOutput(status="unchanged", source_uri=uri)
     tags = [
@@ -1088,6 +1124,10 @@ async def handle_knowledge_source_worker_put(
     }
     if modified_at:
         metadata[DATE_KEY] = modified_at
+    # The card's tags: the worker's own put tags stay, whatever the card holds.
+    tags, metadata = card_tags.stamp(
+        await catalog_tags.wanted_for(src), tags, uri=uri, metadata=metadata
+    )
     with sequential_reads():  # a replica behind a person's write would say free
         held = await store.document_at(src.org, src.namespace, uri)
         if held is not None and held["actor"] != SYNC_WORKER_ACTOR:

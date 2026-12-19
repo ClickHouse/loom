@@ -458,6 +458,55 @@ describe("MemoryInspector settles of a row of the four kinds", () => {
     expect(screen.getByText("Active · set aside: out of scope, 15 Dec")).not.toHaveFocus();
   });
 
+  // Fails if a row whose premise holds again is offered Set this aside too or Still holds in
+  // the section, or if a Restore leaves the note it ended showing on a read that lags it.
+  it("offers Keep set aside and Restore under a premise that holds again, and Restore drops that note", async () => {
+    const back = change({
+      key: "hyp:x",
+      memory_id: "u-h",
+      change: "reinstated",
+      changed_at: "2026-12-16 10:00:00",
+      successor: null,
+    });
+    // A row of its own: the settle memory holds what this Restore ends for 20 s.
+    const aside = kindRow({
+      memory_id: "m-back",
+      memory_type: "decision",
+      upstream_changes: [back],
+      kind_state: { ...decided, set_aside: { reason: "premise", note: "hyp:x", on: "2026-12-15" } },
+    });
+    vi.mocked(restoreRow).mockResolvedValue({
+      memory_key: "decisions/db",
+      rows: [{ memory_id: "m-back", agent: "claude-code", user_id: "-", session_id: "-", changed: true }],
+      kind_state: decided,
+      notes_settled: [
+        {
+          upstream_key: "hyp:x",
+          relation: "depends_on",
+          change: "reinstated",
+          changed_at: back.changed_at,
+          rows: [{ memory_id: "m-back", agent: "claude-code", user_id: "-", session_id: "-" }],
+        },
+      ],
+    });
+    const section = await open(aside);
+    expect(
+      within(section)
+        .getAllByRole("button")
+        .map((b) => b.getAttribute("aria-label") ?? b.textContent),
+    ).toEqual([
+      U.lineNames.openUpstream("hyp:x"),
+      U.lineNames.keepSetAside("hyp:x"),
+      U.lineNames.restore("hyp:x"),
+      "Still true",
+    ]);
+    // The Status row's Restore: the read after it still serves the note.
+    await userEvent.click(screen.getByRole("button", { name: "Restore" }));
+    expect(restoreRow).toHaveBeenCalledWith(identity, { ...hitRow, memory_id: "m-back" });
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Restored decisions/db", "ok"));
+    await waitFor(() => expect(screen.queryByRole("region", { name: U.SECTION })).toBeNull());
+  });
+
   it("restores nothing when the confirm is cancelled", async () => {
     vi.mocked(confirmAction).mockResolvedValueOnce(false);
     await open(

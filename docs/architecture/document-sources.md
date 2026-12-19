@@ -955,12 +955,15 @@ caller without the writer role on the namespace is refused by the namespace gate
 
 **The turn ops.** `knowledge.source.worker.put` reads the list after it has proved the
 turn and checked the upload: for a listed address it writes nothing and answers
-`unchanged`, a status every worker already handles. `knowledge.source.worker.claim`
-reads the list under the turn lease before it answers a turn and retires every live
-copy at a listed address in the source's key range. The op does not take the turn
-lease, so an upload that passed its check before the document was listed can still
-write its copy; the claim of the next turn retires it. The same claim retires a copy
-written through a replica that does not read the list.
+`unchanged`, a status every worker already handles. It answers `unchanged` the same way
+for a version a person erasure's keep-out holds, and retires the source's copy at the
+address with the reason `kept_out`
+([speaker erasure](speaker-erasure.md#upstream-ids-forms-and-change-history)).
+`knowledge.source.worker.claim` reads the list under the turn lease before it answers a
+turn and retires every live copy at a listed address in the source's key range. The op
+does not take the turn lease, so an upload that passed its check before the document was
+listed can still write its copy; the claim of the next turn retires it. The same claim
+retires a copy written through a replica that does not read the list.
 
 **What the worker skips.** A claimed turn's `excluded` holds the `document_id` of each
 entry whose address is the one the source stores that id at, from the read of the list
@@ -2745,7 +2748,11 @@ source needs a stale bound longer than the time to list it all. `inspect` and `l
 doctor` report each source's oldest listing start, a mirrored source's to a platform
 admin only (a connected source's owner, and the administrators of the namespace of a
 source no person owns, read the listing state as a code, exception 3). A
-stopped sync hides every mirrored document once the stale bound passes.
+stopped sync hides every mirrored document once the stale bound passes. A search that
+reports coverage counts the hidden copies whose list admits the reader (`acl_stale`)
+from one read beside each ranked read of mirrored copies, closed at that read's page
+size (`ReadPlan.stale_sources`): the source is never searched for the answer, so its
+copies neither crowd the sources served nor cost more than that read.
 
 A crawl lists each eligible person's files with that person's access and publishes only
 when every listing is complete: each copy keeps the file's own permission list, and a copy
@@ -3109,9 +3116,13 @@ Each listed thread parent is admitted in one order before anything is fetched:
    is removed through `privacy_remove` with cause `optout` (deferred while held).
 2. The gate's check of the listing (`slack_domain.listing_meta`): the retention cut-off
    on the thread's last message, then each rule, on the first line, the parent's author
-   and the repliers Slack lists, and the thread's ts. A thread a check keeps out is
-   recorded with `Gate.kept` and not fetched; a stored copy a rule now matches is the
-   governance worker's to remove, through the stored-item hook below.
+   and the repliers Slack lists, the thread's ts, and for an `author` rule who wrote the
+   parent (its member id, else its bot id, the same whether a name was looked up or not;
+   and whether a bot, app or webhook wrote it) and for a `container` rule its channel id.
+   A thread a check keeps out is recorded with `Gate.kept` and not fetched; a stored copy
+   a rule now matches is the governance worker's to remove, through the stored-item hook
+   below. A `min_length` rule is decided before the write, on the rendered text
+   ([field rules](#where-a-kind-checks-a-field-rule)).
 3. Names and emails (`users.info`) are read only for threads that will be fetched, and
    only when a rule matches people by email or name; such a rule makes the turn read the
    replies first when the listing does not name every replier. When a name cannot be
@@ -3152,7 +3163,11 @@ and turn map) and `STORED_PART_METAS["slack"]` (`slack_domain.stored_part_metas`
 per message of a channel-day), so a rule empties a stored day whole (`matches`) or
 shortens it (`partial`). A thread's first line comes from the stored text's first turn,
 never from metadata; a message past the text the sweep reads counts unchecked for a
-`title_contains` rule (`text_not_read`).
+`title_contains` rule (`text_not_read`). An `author` rule reads a stored thread's
+starter, and each stored message's writer, from the turn map; a thread whose first turn
+is not its parent (retention's cut or a speaker's suppression left the parent out)
+names no starter and is unchecked (`no_author`). A `container` or `min_length` rule
+judges a channel-day whole.
 
 **At a hold's release.** The `("slack", "optout")` evaluator in
 `server/knowledge/app/slack_release.py` removes a deferred opt-out removal while the
@@ -3387,7 +3402,9 @@ An update that sends only `kind_options` is a switch, written under the sources 
 the row as it is then. The first option, `author_tags`, records whether the source's
 documents are to be tagged `author:<name>`: `true` every document item type, `false`
 none, unset the kind's default (`kinds.author_types`). Loom stores and answers the
-choice, and no sync writes an `author:` tag.
+choice, and a copy of a covered item type carries `author:<name>` from its stamped
+`source_author`, among the tags its card gives it
+([card tags](source-governance.md#card-tags)).
 
 **Drive spreadsheets, text files and comments.** A `gdrive` source's `include` and a
 filter's `kinds` also take `sheets`, `xlsx`, `md`, `txt`, `csv` and `html`
@@ -3417,6 +3434,64 @@ A comments read the store refuses or fails is not the file's failure: the file i
 without the section and counted in `sync.comments_unread`, and a rate limit on it stops
 the turn as any rate limit does. A Meet export (`meeting_transcript`) reads no comments.
 
+### Where a kind checks a field rule
+
+The exclusion rule kinds `author`, `label`, `container`, `path_prefix` and `min_length`
+each compare one field an item carries ([exclusion
+rules](source-governance.md#exclusion-rules)). A kind takes the ones its native spec
+declares in `KindSpec.admission`, each with where its turn first carries the field, else
+the built-in table `source_rules.STAGE`:
+
+| Kind        | `author`  | `container` | `min_length` | `label`, `path_prefix` |
+| ----------- | --------- | ----------- | ------------ | ---------------------- |
+| `slack`     | listing   | listing     | write        | not taken              |
+| `recording` | not taken | not taken   | write        | not taken              |
+| `gdrive`    | not taken | not taken   | write        | not taken              |
+| `notion`    | not taken | not taken   | write        | not taken              |
+| `linear`    | not taken | not taken   | write        | not taken              |
+
+A rule checked at the listing keeps an item out before its fetch, as every other rule
+does. One checked at write is decided in `source_sync.write_document`, after the fetch
+and before the item is written (`Gate.check_fetched`), on what the fetch read
+(`source_rules.Fetched`): the text's length in characters and the labels the kind's
+`label:<name>` tags name (`kind_tags`). At write, who started an item is what its own
+meta says (a chat thread's from its parent message, whether retention's cut kept it or
+not), never the written turn map's first turn. A listing never counts such a rule
+unchecked. The rules version is read before the check (`source_gate.recheck`), so a
+rule removed during the fetch refuses nothing and one saved during it applies. An item
+one keeps out is recorded in `kept_out` under the rule's id and is not written, and the
+source's stored copy, at any revision, is noted in `rule_stale` for governance to
+remove, since no write replaces it: an edited chat thread keeps its revision, so the
+copy there can hold the text from before the edit. A later write at the address takes
+the note away (`Gate.wrote`), so governance never removes a copy the rules let through.
+A chat read that finds a noted copy current, as for a thread edited back to the text
+its copy holds, writes it again rather than skip it (`Gate.noted`), so that write's
+check keeps or drops the note.
+A `recording` or `gdrive` item is also remembered in the kept items at its item time
+(`REMEMBERED_AT_WRITE`), and a length rule makes those turns read the kept items, so
+the next listing skips it with no describe, download or export while that time is
+unchanged. A chat thread's item time, its newest reply's, does not move on an edit, so
+a refused thread is read again when a listing names it, as is a wiki page or tracker
+issue: at each full listing, and at an incremental one once it changed. An item that
+does not say the field is never matched by the rule: the preview counts it unchecked
+(`no_author`, `no_labels`, `no_container`, `no_path`, `no_chars`) and it stays.
+
+A write records, only when known, the fields the governance sweep and a rule's preview
+judge a stored copy by: `source_container`, `source_labels` (at most 50 labels, `[]`
+for an item known to carry none) and `source_path`. A container or label longer than a
+rule may name (256 and 100 characters) is left out rather than cut, since a cut one
+could match a rule the whole one does not; a path past 1,024 characters is cut to its
+deepest folder within the bound, which the path rules that match the whole path match,
+and no other. Never the author: an `author` rule reads a stored copy's turn map. A
+preview or sweep that holds a `min_length` rule reads each copy's length with its page
+(`lengthUTF8(content)`), and only then. A copy written before these keys existed is
+unchecked for a `label`, `container` or `path_prefix` rule until its next write.
+
+An item that stands for several, a chat's channel-day, is judged by its parts for the
+kinds `participant`, `title_contains`, `author` and `thread` (`source_rules.PART_KINDS`),
+and whole for every other kind, by the gate's `RuleSet.match` and the preview's
+`_judge_parts` alike.
+
 **The fleet gate.** `source_gates.gate_of` names the highest migration the shapes a
 call would write need: the Slack kind, items the id-list config cannot hold, a Drive
 file kind an older build cannot list (`GDRIVE_FORMATS`, named in the config's `include`
@@ -3440,7 +3515,7 @@ requests. That design has to answer what this page found:
   tracker namespace) predicate on every read.
 - A source serves only with `github_issues`, `github_prs` and `edges` ([record
   contract](../features/tracker/record-contract.md)); the contract's `source_id` names a
-  repository; and tracker namespaces belong to `LOOM_TRACKER_ORG` alone.
+  repository; and each tracker namespace and source belongs to one org.
 - An issue of a private team, or read through a person's connected account, is private
   (`is_private = 1`). The contract derives an item's id from `source_id`, which changes
   when an issue moves to another team; the design changes the contract to take the

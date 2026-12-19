@@ -27,6 +27,7 @@ from server.knowledge.app import source_governance as gov
 from server.knowledge.app.document_state import HeadFacts
 from server.knowledge.app.speaker_documents import LoadedDoc
 from server.knowledge.domain import kinds, slack
+from server.knowledge.domain.discussion import ItemMeta
 from server.knowledge.domain.legal_holds import HeldSet
 from server.knowledge.domain.removals import Decided
 from server.knowledge.domain.slack import Person
@@ -89,6 +90,7 @@ class Chat:
     purge_fails: BaseException | None = None
     purge_fails_after: int = 0  # the calls that answer before `purge_fails` does
     write_raises: Exception | None = None  # before anything is committed
+    write_raises_after: int = 0  # the writes that answer before `write_raises` does
     pending: bool = False  # committed, not published: PublicationPending
 
     def thread(
@@ -175,7 +177,7 @@ class Chat:
         async def upsert(body: Any, **kw: Any) -> KnowledgeUpsertOutput:
             w._log("upsert", body.source_uri)
             c.writes.append({"body": body, **kw})
-            if c.write_raises is not None:
+            if c.write_raises is not None and len(c.writes) > c.write_raises_after:
                 raise c.write_raises
             d = c.heads[body.source_uri]
             revision = d.row.revision + 1
@@ -260,7 +262,7 @@ def chat(w: GovWorld, monkeypatch: pytest.MonkeyPatch) -> Chat:
 def _pass() -> tuple[gov.Tally, pass_context.PassContext]:
     ctx = pass_context.begin(gov.WORKER)
     try:
-        tally = asyncio.run(gov.run_once(stop_at=time.monotonic() + 300))
+        tally = asyncio.run(gov.run_once(stop_at=time.monotonic() + 300, reads=gov.PassReads()))
     finally:
         pass_context.clear()
     return tally, ctx
@@ -353,6 +355,67 @@ def test_a_thread_within_retention_and_a_whole_old_one_are_not_rewritten(
     assert chat.writes == [] and chat.purges == []
     assert w.removed() == [old]  # the retention leg removes it whole
     assert w.live(src) == [young]
+
+
+def test_a_cut_shorter_than_a_swept_length_rule_is_removed_under_the_rule(
+    w: GovWorld, chat: Chat
+) -> None:
+    """Fails when a thread retention's cut leaves shorter than a length rule stays served:
+    the rule's sweep passed it while it was long and never judges it again, so the cut
+    notes it in `rule_stale` and the same pass's rule leg removes it. A cut that stays
+    long enough is kept."""
+    src = _source(w)
+    short = chat.thread(src, 1, [40, 35, 2])  # keeps one message
+    kept = chat.thread(src, 2, [40, 3, 2, 1])  # keeps three
+    one = _rendered(chat.messages[short][2:], chat.messages[short][0]["ts"]).text
+    rule_id = w.rule(src, "min_length", {"chars": str(len(one) + 1)})
+    w.row(src, swept_rules=[rule_id])
+    tally, _ = _pass()
+    assert tally.shortened == 2 and w.live(src) == [kept]
+    (call,) = w.removals
+    assert (call["removed"], call["cause"], call["rule_id"]) == ([short], "rule", rule_id)
+    assert w.sync[(src.org, src.namespace, src.name)]["rule_stale"] == {}
+
+
+def test_a_cut_noted_on_one_page_stays_noted_when_a_later_page_fails(
+    w: GovWorld, chat: Chat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a later page's failure drops the note of a cut an earlier page stored
+    shorter than a swept length rule: the cut thread has nothing past retention left, so
+    no later visit notes it again, and it would stay served."""
+    monkeypatch.setattr(gov, "REWRITE_BATCH", 1)
+    src = _source(w)
+    short = chat.thread(src, 2, [40, 35, 2])  # rewritten first: its first message is older
+    chat.thread(src, 1, [40, 3, 2, 1])
+    one = _rendered(chat.messages[short][2:], chat.messages[short][0]["ts"]).text
+    rule_id = w.rule(src, "min_length", {"chars": str(len(one) + 1)})
+    w.row(src, swept_rules=[rule_id])
+    chat.write_raises, chat.write_raises_after = RuntimeError("the write did not answer"), 1
+    _, ctx = _pass()
+    assert ctx.failures and len(chat.writes) == 2 and w.removals == []
+    assert w.sync[(src.org, src.namespace, src.name)]["rule_stale"] == {short: rule_id}
+    chat.write_raises = None
+    w.now += gov.RECHECK_AFTER
+    _pass()
+    assert short not in w.live(src)
+    assert [(c["removed"], c["cause"]) for c in w.removals] == [([short], "rule")]
+
+
+def test_only_a_rule_whose_sweep_passed_a_thread_judges_its_cut(w: GovWorld) -> None:
+    """Fails when a cut is noted for a rule whose sweep is still to reach it, which judges
+    the stored cut itself, or missed for one whose sweep went past it."""
+    src = _source(w)
+    unswept, swept, sweeping = (w.rule(src, "min_length", {"chars": "100"}) for _ in range(3))
+    detail = {"swept_rules": [swept], "sweep_cursor": {sweeping: "slack://b"}}
+    passed = gov._Passed.of(src, w.rules, detail)
+    assert unswept not in {r.rule_id for r in passed.rules.rules}
+    cut = ItemMeta(item_id="t", address="", item_type="slack_thread", item_time=None, title="")
+    short = replace(cut, chars=5, fetched=True)
+    assert passed.matching("slack://a", short) == swept
+    assert passed.matching("slack://a", replace(short, chars=500)) == ""
+    sweeping_only = replace(passed, swept=frozenset())
+    assert sweeping_only.matching("slack://b", short) == sweeping
+    assert sweeping_only.matching("slack://c", short) == ""
 
 
 def test_a_head_that_keeps_no_message_is_removed_whole(w: GovWorld, chat: Chat) -> None:

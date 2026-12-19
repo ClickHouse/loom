@@ -42,10 +42,9 @@ async def take_identity(
     The org is `org`, else the token's, else with no token `fallback_org`. A `*` or
     org-less token whose run names no org acts in the org the server answers for it, as
     MCP does, whatever namespace the run names, so one token never acts in two orgs. A
-    command whose ops act in their plane's org (`plane`: a code op, or a tracker op whose
-    org is optional) sends such a token's call with no org instead, and the server takes
-    the plane's (`LOOM_CODE_ORG`), as MCP does; `code_org` names that org for a command
-    that also sends other ops.
+    command whose ops act in their plane's org (`plane`: a code op) sends such a token's
+    call with no org instead, and the server takes the plane's (`LOOM_CODE_ORG`), as MCP
+    does; `code_org` names that org for a command that also sends other ops.
 
     The namespace is `namespace`, else, when the command `defaults` one, the token's
     default: with no token `local`; with one, the namespace the server names for it in
@@ -99,9 +98,9 @@ async def code_agent(args: argparse.Namespace, base_url: str | None) -> AsyncIte
 
 
 def _plane_org(claims: TokenClaims | None, org: str, fallback_org: str) -> str:
-    """The org a code op names, and a tracker op whose org is optional: `org`, else with no
-    token `fallback_org`, else the token's; '' for a `*` or org-less token, which the
-    server answers in the plane's org (`LOOM_CODE_ORG`), as over MCP."""
+    """The org a code op names: `org`, else with no token `fallback_org`, else the token's;
+    '' for a `*` or org-less token, which the server answers in the plane's org
+    (`LOOM_CODE_ORG`), as over MCP."""
     if org or claims is None:
         return org or fallback_org
     return "" if claims.org in (None, "", "*") else claims.org

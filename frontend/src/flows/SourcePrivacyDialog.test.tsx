@@ -17,6 +17,7 @@ import { toast } from "../components/Toast";
 import { ApiError } from "../lib/errors";
 import { ROLLOUT_LINE } from "../lib/errorWords";
 import type { KnowledgeSourceDetail, RuleOut, RulePreview, WouldDelete } from "../lib/knowledgeSources";
+import { RULE_WORDS } from "../lib/sourceRules";
 import { axeViolations, unlabeledControls } from "../test/axe";
 import { retentionChange, SourcePrivacyDialog } from "./SourcePrivacyDialog";
 
@@ -858,6 +859,7 @@ describe("SourcePrivacyDialog: exclusion rules", () => {
       "Never read meetings attended by…",
       "Never read this series…",
       "Never read one occurrence…",
+      "Never keep transcripts shorter than…",
     ]);
     await user.click(within(rules).getByRole("radio", { name: "Never read this series…" }));
     expect(within(rules).getByRole("textbox", { name: "Meeting ID" })).toHaveAccessibleDescription(
@@ -1258,7 +1260,7 @@ describe("SourcePrivacyDialog: a Slack source", () => {
       within(rules)
         .getAllByRole("radio")
         .map((r) => r.getAttribute("aria-label") ?? r.textContent),
-    ).toHaveLength(3);
+    ).toHaveLength(6);
     await user.click(within(rules).getByRole("radio", { name: "Never read threads with a message from…" }));
     expect(within(rules).getByText(/Matching by email needs the users:read\.email scope\./)).toBeInTheDocument();
     await user.type(
@@ -1308,5 +1310,59 @@ describe("SourcePrivacyDialog: a Slack source", () => {
       add: [{ kind: "thread", value: { permalink: link } }],
       dry_run: true,
     });
+  });
+
+  // Fails when a Slack author rule cannot match any bot, a channel or a length rule is sent
+  // in another shape, or Preview is offered before a length reads as 1 to 1,000,000.
+  it("adds a Slack author, channel or length rule", async () => {
+    vi.mocked(setSourceRules).mockResolvedValue({
+      name: NAME,
+      rules: [],
+      previews: [],
+      would_delete: null,
+      returns_now: 0,
+      returns_now_exact: true,
+      pending_changes: [],
+      removed: "",
+      changed: false,
+    });
+    const { user } = await openSlack();
+    const rules = (await screen.findByRole("heading", { name: "Exclusion rules" })).closest("section") as HTMLElement;
+    const sent = () => vi.mocked(setSourceRules).mock.calls.map(([, , body]) => body);
+    const restart = async () => {
+      await user.click(await within(rules).findByRole("button", { name: /^Cancel/ }));
+      await user.click(within(rules).getByRole("button", { name: "Add a rule" }));
+    };
+
+    await user.click(within(rules).getByRole("button", { name: "Add a rule" }));
+    await user.click(within(rules).getByRole("radio", { name: "Never read threads started by…" }));
+    expect(within(rules).getByRole("textbox", { name: "Member ID" })).toHaveAccessibleDescription(
+      RULE_WORDS.authorHelp,
+    );
+    await user.click(within(rules).getByRole("radio", { name: "Any bot or integration" }));
+    expect(within(rules).queryByRole("textbox", { name: "Member ID" })).not.toBeInTheDocument();
+    await user.click(within(rules).getByRole("button", { name: "Preview" }));
+    await waitFor(() => expect(sent()).toHaveLength(1));
+
+    await restart();
+    await user.click(within(rules).getByRole("radio", { name: "Never read this channel…" }));
+    await user.type(within(rules).getByRole("textbox", { name: "Channel ID" }), "C0123ABCD");
+    await user.click(within(rules).getByRole("button", { name: "Preview" }));
+    await waitFor(() => expect(sent()).toHaveLength(2));
+
+    await restart();
+    await user.click(within(rules).getByRole("radio", { name: "Never keep threads shorter than…" }));
+    const chars = within(rules).getByRole("textbox", { name: "Fewer characters than" });
+    await user.type(chars, "1000001");
+    expect(within(rules).getByRole("button", { name: "Preview" })).toBeDisabled();
+    await user.clear(chars);
+    await user.type(chars, "200");
+    await user.click(within(rules).getByRole("button", { name: "Preview" }));
+    await waitFor(() => expect(sent()).toHaveLength(3));
+    expect(sent()).toEqual([
+      { add: [{ kind: "author", value: { non_human: "true" } }], dry_run: true },
+      { add: [{ kind: "container", value: { container_id: "C0123ABCD" } }], dry_run: true },
+      { add: [{ kind: "min_length", value: { chars: "200" } }], dry_run: true },
+    ]);
   });
 });

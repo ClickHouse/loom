@@ -1,8 +1,8 @@
 """The switches of automatic anchors as their setters store them: the document's sticky
 flag, a repository's options, a namespace's rules (written and focused only when they
 change, behind their lease; a default repository named again by another of its names is
-written and not focused), a source's retag, the body-marks reflag once a changed option
-has settled, and the focus items an erasure scrubs."""
+written and not focused), the body-marks reflag once a changed option has settled, and
+the focus items an erasure scrubs."""
 
 from __future__ import annotations
 
@@ -20,7 +20,6 @@ from server.code.domain.index import repo_documents
 from server.core.errors import ValidationError
 from server.erasure.store.steps_living_documents import _cursor_scrubbed
 from server.knowledge.app.mark_writes import MarkWrites
-from server.knowledge.app.source_retag import retagged
 from server.knowledge.domain import marks
 from server.knowledge.store import document_marks, document_rules, documents
 from server.knowledge.store.document_marks import DocIdentity
@@ -117,16 +116,6 @@ def test_a_changed_switch_records_its_setter_and_body_marks_alone_does_not(
         body_marks=None,
     )
     assert reordered == stored  # the same exclusions in another order change nothing
-
-
-def test_a_retag_replaces_every_repository_tag_and_keeps_the_rest() -> None:
-    tags = ["source-kind:design_doc", "repo:0123456789", "source:drive"]
-    assert retagged(tags, "repo:abcdef0123") == [
-        "source-kind:design_doc",
-        "repo:abcdef0123",
-        "source:drive",
-    ]
-    assert retagged(tags, "") == ["source-kind:design_doc", "source:drive"]
 
 
 def test_a_namespaces_first_rules_row_carries_its_key_and_a_later_one_keeps_the_rest() -> None:

@@ -53,7 +53,8 @@ CALLS = (
 )
 # The form of every id, cursor and name in a recording.
 NEUTRAL = re.compile(r"(scope|doc|cursor|id|name)-\d{4}")
-_UUID = re.compile(
+# A UUID in either spelling, with its dashes or without; group 1 holds the dash.
+UUID_RE = re.compile(
     r"(?<![0-9A-Za-z])[0-9a-fA-F]{8}(-?)[0-9a-fA-F]{4}\1[0-9a-fA-F]{4}\1[0-9a-fA-F]{4}\1"
     r"[0-9a-fA-F]{12}(?![0-9A-Za-z])"
 )
@@ -62,7 +63,7 @@ _SECONDS = 120
 
 def upstream_ids(text: str) -> list[str]:
     """Every UUID in a text, with or without its dashes."""
-    return [match.group(0) for match in _UUID.finditer(text)]
+    return [match.group(0) for match in UUID_RE.finditer(text)]
 
 
 def spellings(value: str) -> list[str]:
@@ -105,7 +106,7 @@ def _read(path: Path) -> Any:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def _write(path: Path, value: Any) -> None:
+def write_json(path: Path, value: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(value, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
@@ -170,7 +171,7 @@ class _Neutral:
 
     @staticmethod
     def _key(value: str) -> str:
-        return value.replace("-", "").lower() if _UUID.fullmatch(value) else value
+        return value.replace("-", "").lower() if UUID_RE.fullmatch(value) else value
 
     def add(self, kind: str, value: str | None) -> None:
         if value and self._key(value) not in self._values:
@@ -188,7 +189,7 @@ class _Neutral:
             return [self.scrub(item) for item in value]
         if not isinstance(value, str):
             return value
-        value = _UUID.sub(self._uuid, value)
+        value = UUID_RE.sub(self._uuid, value)
         for known in sorted(self._values, key=len, reverse=True):
             for spelling in spellings(known):
                 value = value.replace(spelling, self._values[known])
@@ -295,11 +296,11 @@ async def record(
         # Nothing is written while a call still holds what was to be replaced.
         if upstream_ids(text) or any(spelling in text for spelling in held):
             raise SystemExit(f"{name} still holds an upstream id or name")
-    _write(out / "tools.json", [_entry(tool) for tool in tools])
+    write_json(out / "tools.json", [_entry(tool) for tool in tools])
     for name, call in scrubbed.items():
-        _write(out / f"{name}.json", call)
+        write_json(out / f"{name}.json", call)
     made = await expected(mapping, out, neutral.scrub(scope), neutral.scrub(document))
-    _write(out / "expected.json", made)
+    write_json(out / "expected.json", made)
 
 
 def main() -> None:

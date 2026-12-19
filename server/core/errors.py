@@ -584,12 +584,14 @@ class PreconditionFailedError(LoomServerError):
     `erasure.request` with a `speaker` scope answers it with `reason: "preview_stale"` and
     `documents` (each `{namespace, source_uri}`) when the person's words in a selected
     document changed since the preview: show the person's documents again and preview
-    again; and with `reason: "suppressions_full"` when a namespace already keeps 10,000
-    erased people out of later syncs: remove entries no longer needed, then erase again.
+    again; and with `reason: "suppressions_full"`, `namespace` and `setting` when a
+    namespace already keeps `erasure_keep_out_max_entries` erased people out of later
+    syncs: remove entries no longer needed, or have a platform admin raise the setting,
+    then erase again.
     `/v1/admin/settings.set` answers it with `reason: "fleet_not_ready"` and `setting`
     for a value that waits for every live process to run the release that applies it
-    (`outbound_hosts_mode=enforce`, `knowledge_source_max_documents` above 200,000): set it
-    once the rollout ends.
+    (`outbound_hosts_mode=enforce`, `knowledge_source_max_documents` above 200,000,
+    `erasure_keep_out_max_entries` above 10,000): set it once the rollout ends.
     Any other op that answers it names the precondition in its own description, and the
     message says which one failed."""
 
@@ -1318,7 +1320,10 @@ class OverloadedError(LoomServerError):
     rotate or remove while another change of the namespace's live sources holds their
     claim (`retry_after_s` 1; nothing was written); an archive import while the
     org already runs `knowledge_source_archive_jobs_max_per_org` jobs (`reason: "busy"`,
-    `retry_after_s` 60; nothing was written).
+    `retry_after_s` 60; nothing was written); a `cost.summary` grouped by `idp_group` under
+    the Postgres authority while the process's `cost_group_reads_max_concurrent` slots for
+    such reads stayed busy past the op's budget (`reason: "group_reads_busy"`,
+    `retry_after_s` 1).
     Safe to resend on an idempotent op, or when it came before the handler ran;
     `retry_after_s` is the wait."""
 
@@ -1336,7 +1341,8 @@ class OverrideBusyError(OverloadedError):
 
 class RateLimitedError(LoomServerError):
     """429 — the caller is over one of its admission limits (the org's in-flight requests,
-    memory vector scans or knowledge.grep calls), or the assistant's share of the
+    memory vector scans, knowledge.grep calls or cost.summary reads by idp_group under the
+    Postgres authority, `reason: "group_reads_org_busy"`), or the assistant's share of the
     namespace's daily model cost cap is spent (`reason: "daily_cap"`, `retry_after_s`
     3600); `retry_after_s` is the hint the SDK's retry layer honours."""
 
@@ -1661,6 +1667,12 @@ def caller_text(e: BaseException) -> str:
     if isinstance(e, LoomServerError):
         return f"{e.code}: {e.message}" if e.message else e.code
     return type(e).__name__
+
+
+def error_code(e: BaseException) -> str:
+    """An error's code as a coverage leg names it: a Loom error's own, else
+    `INTERNAL_ERROR`, whose text stays in the server log."""
+    return e.code if isinstance(e, LoomServerError) else "INTERNAL_ERROR"
 
 
 def error_kind(e: BaseException) -> str:

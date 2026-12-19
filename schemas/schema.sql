@@ -6682,7 +6682,12 @@ CREATE TABLE IF NOT EXISTS loom.speaker_suppressions
     `created_at` DateTime64(3, 'UTC') DEFAULT now64(3),
     `removed_by` String DEFAULT '',
     `removed_at` Nullable(DateTime64(3, 'UTC')),
-    `version` UInt64
+    `version` UInt64,
+    `uid_sha256` Array(String) DEFAULT [],
+    `added_sha256` Array(String) DEFAULT [],
+    `form_sha256` Array(String) DEFAULT [],
+    `unit_sha256` Array(String) DEFAULT [],
+    `limited` UInt8 DEFAULT 0
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, entry_id)

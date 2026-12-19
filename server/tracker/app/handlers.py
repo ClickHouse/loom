@@ -256,12 +256,10 @@ async def handle_tracker_binding(input: TrackerBindingInput) -> TrackerBindingOu
     the tracker plane never heard of."""
     from server.tracker.app.binding import resolve_binding
 
-    input = common._with_default_org(input)  # the namespace stays as addressed
     return TrackerBindingOutput(**await resolve_binding(input.org, input.namespace))
 
 
 async def handle_tracker_answer(input: TrackerAnswerInput) -> TrackerAnswerOutput:
-    input = common._with_default_org(input)
     linked = await common.linked_trackers(str(input.org), str(input.namespace))
     input = await common._bound_input(input)
     if not input.question.strip() and not any(v for v in input.anchors.values()):
