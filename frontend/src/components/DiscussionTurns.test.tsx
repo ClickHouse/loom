@@ -164,9 +164,9 @@ describe("DiscussionTurns", () => {
     );
     const { container } = show(d);
     const [ana, monitor] = await screen.findAllByRole("listitem");
-    expect(monitor).toHaveTextContent(/^Monitorbot/);
-    expect(ana).not.toHaveTextContent("bot");
-    expect(screen.getAllByText("bot")).toHaveLength(1);
+    expect(monitor).toHaveTextContent(/^MonitorBot/);
+    expect(ana).not.toHaveTextContent("Bot");
+    expect(screen.getAllByText("Bot")).toHaveLength(1);
     expect(await axeViolations(container)).toEqual([]);
   });
 

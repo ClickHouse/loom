@@ -196,7 +196,7 @@ function TurnRow({
     <li className="px-1 py-2 text-xs">
       <div className="flex flex-wrap items-baseline gap-x-2 text-text-muted">
         <strong className="text-text font-medium">{turn.speaker || "(no speaker)"}</strong>
-        {turn.author_kind === "bot" && <Badge text="bot" state="neutral" size="sm" />}
+        {turn.author_kind === "bot" && <Badge text="Bot" state="neutral" size="sm" />}
         {where && <span>{where}</span>}
         <ListTime time={turn.said_at} quiet />
         {link && (

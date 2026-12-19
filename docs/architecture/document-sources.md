@@ -2845,17 +2845,17 @@ A readable channel has two legs, each listing whole UTC days of `conversations.h
 
 Every write goes through one funnel, `discussion_writes.write_item`, which stores the text
 with its turn map (a speaker, time, permalink and author kind per message) and is where a
-suppressor hooks in. The revision `sync_item` compares is the newest reply's time for a thread and
-the last message's time for a channel-day; the item time stored as the source date is the
-last written message's. The description is a fixed sentence, `Slack thread in #<channel>`
-or `Slack messages in #<channel>`: one taken from the text would hold the first message
-and its author. The metadata holds ids, counts and keys, never text, a first line or a
-person: `source_item_type` (`slack_thread` or `slack_channel_day`), `source_team_id`,
-`source_channel_id`, `source_channel_name`, `source_thread_ts` or `source_day`,
-`source_first_message_at`, `source_message_count`, `source_last_message_ts`,
-`source_reply_count`, `source_listing_sha256`, `read_at` and `text_sha256`. `every_copy`
-reads them back, so the next turn compares a listing with the stored copy without reading
-its text.
+suppressor hooks in. The revision `sync_item` compares is the newest reply's time for a
+thread and the last message's time for a channel-day; the item time stored as the source
+date is the last written message's. The description is a fixed sentence,
+`Slack thread in #<channel>` or `Slack messages in #<channel>`: one taken from the text
+would hold the first message and its author. The metadata holds ids, counts and keys,
+never text, a first line or a person: `source_item_type` (`slack_thread` or
+`slack_channel_day`), `source_team_id`, `source_channel_id`, `source_channel_name`,
+`source_thread_ts` or `source_day`, `source_first_message_at`, `source_message_count`,
+`source_last_message_ts`, `source_reply_count`, `source_listing_sha256`, `read_at` and
+`text_sha256`. `every_copy` reads them back, so the next turn compares a listing with the
+stored copy without reading its text.
 
 A message's paragraph (`slack_domain.render`) holds its text, then each attachment that
 is not a link preview (one with `from_url`, `original_url` or `is_app_unfurl`, whose words

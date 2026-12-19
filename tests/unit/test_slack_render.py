@@ -347,6 +347,15 @@ def test_members_named_by_blocks_and_attachments_are_looked_up() -> None:
     assert slack.mentioned([titled]) == slack.listed_ids(titled) == {ANA}
     alone = _msg(AT, "", attachments=[paging])
     assert slack.mentioned([alone]) == slack.listed_ids(alone) == {ANA, BEN}
+    # A button beside a section renders nothing, and a `plain_text` header prints its
+    # text as it is: neither names a member to look up.
+    button = {"type": "button", "text": {"type": "plain_text", "text": f"Ping <@{BEN}>"}}
+    section = {"type": "section", "text": {"type": "mrkdwn", "text": "Deploy done"}}
+    header = {"type": "header", "text": {"type": "plain_text", "text": f"Paged <@{CY}>"}}
+    deploy = _msg(AT, "", blocks=[header, {**section, "accessory": button}])
+    assert slack.mentioned([deploy]) == slack.listed_ids(deploy) == {ANA}
+    out = _render([deploy], people=CREW)
+    assert slack.message_text(out.text, out.turn_map.turns[0]) == f"Paged <@{CY}>\nDeploy done"
 
 
 APP = "U0123APPS"

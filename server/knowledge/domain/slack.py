@@ -21,7 +21,7 @@ from __future__ import annotations
 import hashlib
 import re
 from collections import Counter
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -410,7 +410,6 @@ def readable(message: Mapping[str, Any]) -> bool:
 
 
 MEMBER_RE = re.compile(r"[UW][A-Z0-9]{6,20}")  # a workspace member's id
-_MENTION_RE = re.compile(r"<@([UW][A-Z0-9]{6,20})(?:\|[^>]*)?>")
 _TOKEN_RE = re.compile(r"<([^<>\n]*)>")
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 _BLOCK_START = ("#", "<", "=", "-", ">", "```", "~~~")
@@ -432,14 +431,31 @@ def mentioned(messages: Sequence[Mapping[str, Any]]) -> set[str]:
     return found
 
 
+class _Asked(Mapping[str, Person]):
+    """A directory that knows no one and keeps each id a lookup asks it for: `in`, `[]`
+    and `.get` all read a name through `__getitem__`."""
+
+    def __init__(self) -> None:
+        self.ids: set[str] = set()
+
+    def __getitem__(self, key: str) -> Person:
+        self.ids.add(key)
+        raise KeyError(key)
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(())
+
+    def __len__(self) -> int:
+        return 0
+
+
 def _named(message: Mapping[str, Any]) -> set[str]:
-    """The members a message's paragraph names: `<@U…>` mentions in its text and in the
-    texts its attachments show (`_attachment_texts`), and the members a rendered block
-    names."""
-    found = _block_members(_rendered_blocks(message))
-    for text in (str(message.get("text") or ""), *_attachment_texts(message)):
-        found.update(_MENTION_RE.findall(text))
-    return found
+    """The members a message's paragraph names: the ids its render (`_parts`) looks up, so
+    a mention the render prints as it is (a `plain_text` object, a button) or never shows
+    (a block under a text, the fallback of an attachment that shows more) is not one."""
+    asked = _Asked()
+    _parts(message, asked)
+    return {m for m in asked.ids if MEMBER_RE.fullmatch(m)}
 
 
 def _text(obj: Mapping[str, Any], key: str) -> str:
@@ -458,19 +474,6 @@ def _attachments(message: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     return [a for a in found if not any(a.get(k) for k in _PREVIEW_KEYS)]
 
 
-def _attachment_texts(message: Mapping[str, Any]) -> list[str]:
-    """Every text the attachments a message renders show: their pretexts, titles, texts,
-    fields' titles and values and footers, and the fallback of one that shows none of
-    them (`_parts`)."""
-    found: list[str] = []
-    for a in _attachments(message):
-        found += [_text(a, k) for k in ("pretext", "title", "text", "footer")]
-        found += [_text(f, k) for f in _mappings(a.get("fields")) for k in ("title", "value")]
-        if (fallback := _text(a, "fallback")) and not _attachment_lines(a, {}):
-            found.append(fallback)
-    return found
-
-
 def _shown_blocks(container: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     """The blocks a message or an attachment renders: all of them under an empty text,
     else none. A client's message repeats its text as a block, which is never rendered."""
@@ -485,23 +488,6 @@ def _rendered_blocks(message: Mapping[str, Any]) -> list[Mapping[str, Any]]:
         *_shown_blocks(message),
         *(b for a in _attachments(message) for b in _shown_blocks(a)),
     ]
-
-
-def _block_members(blocks: Iterable[Mapping[str, Any]]) -> set[str]:
-    """The members the rendered blocks name: `user` elements and `<@U…>` in their texts."""
-    found: set[str] = set()
-    stack: list[Any] = [b for b in blocks if b.get("type") in _RENDERED_BLOCKS]
-    while stack:
-        value = stack.pop()
-        if isinstance(value, list):
-            stack += value
-        elif isinstance(value, Mapping):
-            member = _text(value, "user_id")
-            if value.get("type") == "user" and MEMBER_RE.fullmatch(member):
-                found.add(member)
-            found.update(_MENTION_RE.findall(_text(value, "text")))
-            stack += value.values()
-    return found
 
 
 def _machine_authored(message: Mapping[str, Any], who: Person) -> bool:
