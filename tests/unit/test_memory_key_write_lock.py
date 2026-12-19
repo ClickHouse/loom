@@ -476,7 +476,7 @@ async def test_the_owed_checks_of_one_pass_share_one_wait_for_clickhouse(
     monkeypatch.setattr(delete_version_check, "time", clock)
     deadlines: list[float] = []
 
-    async def rerun(check: Any, *, deadline: float, **kw: Any) -> None:
+    async def rerun(check: Any, *, deadline: float) -> None:
         deadlines.append(deadline)
 
     monkeypatch.setattr(handlers, "rerun_delete_check", rerun)

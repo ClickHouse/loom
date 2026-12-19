@@ -1203,17 +1203,15 @@ async def finish_delete_check(
     *,
     tombstone: int | None = None,
     deadline: float | None = None,
-    scope: ReadFilters | None = None,
 ) -> MemoryDeleteVersionOutput:
     """The check memory.delete_version owes after its tombstone (the recorded one, or
     `tombstone` when recovery wrote it again), and its answer: when the key moved on
     (`_key_moved_on`) nothing derived is retired; otherwise the delete stands and what
     `existing` (the removed version) derived retires. The recorded check is then marked
     done. A retry and the delete_version_check worker run it again for a delete whose own
-    run failed or was not marked done; a run under a narrower `scope` than an earlier one
-    retires again a chunk that run put back for a row outside it. `deadline` bounds the wait
-    for ClickHouse (`_history_in_clickhouse`). `scope` bounds the rows the chunk restore
-    counts (`_restore_newer_chunks`): the request's when None."""
+    run failed or was not marked done; a run under a narrower read scope than an earlier one
+    (the worker's) retires again a chunk that run put back for a row outside it. `deadline`
+    bounds the wait for ClickHouse (`_history_in_clickhouse`)."""
     checked = int(check["checked"])
     tombstone = int(check["tombstone"]) if tombstone is None else tombstone
     # Not for the delete's own tombstone: `_after_checked` sets it aside, and one whose
@@ -1224,11 +1222,7 @@ async def finish_delete_check(
         answer = moved_on
     else:
         tombstoned, downgraded = await _retire_derived(
-            existing,
-            version=tombstone,
-            op="memory.delete_version",
-            only_its_chunks=True,
-            scope=scope,
+            existing, version=tombstone, op="memory.delete_version", only_its_chunks=True
         )
         answer = MemoryDeleteVersionOutput(
             tombstoned=True,
@@ -1252,19 +1246,17 @@ async def rerun_delete_check(
     *,
     deadline: float | None = None,
     owes_job: bool = False,
-    scope: ReadFilters | None = None,
 ) -> MemoryDeleteVersionOutput | None:
     """Run an owed check (the caller holds the key lock) and answer as its delete would
     have, or close it and answer None when the removed version was erased since. When the
     tombstone is missing from the key's history (its insert failed), the check runs against
-    another tombstone of this same delete (a retry's), or writes one when nothing came after
-    the removed version, at a new version so the namespace's watermark moves, or otherwise
-    answers how the key moved on. An insert that timed out can still commit: it lands aimed
-    at the same version and counts as this same delete (`_key_moved_on`). `deadline` bounds
-    the waits for ClickHouse (`_history_in_clickhouse`). `owes_job`, under Postgres only: no
-    job of the check exists, so a tombstone written here commits one; a retry and the worker
-    run a check whose job exists. `scope` bounds the rows the chunk restore counts, as for
-    `finish_delete_check`."""
+    another tombstone of this same delete (a retry's), or writes one when nothing came
+    after the removed version, at a new version so the namespace's watermark moves, or
+    otherwise answers how the key moved on. An insert that timed out can still commit: it
+    lands aimed at the same version and counts as this same delete (`_key_moved_on`).
+    `deadline` bounds the waits for ClickHouse (`_history_in_clickhouse`). `owes_job`,
+    under Postgres only: no job of the check exists, so a tombstone written here commits
+    one; a retry and the worker run a check whose job exists."""
     import server.memory.store as memory_repo
 
     checked, tombstone = int(check["checked"]), int(check["tombstone"])
@@ -1304,9 +1296,7 @@ async def rerun_delete_check(
             ):
                 raise BackendUnavailableError("the recovered tombstone no longer matches its check")
             removed = committed.model_copy(update={"version": checked, "tombstoned_at": None})
-    return await finish_delete_check(
-        removed, check, tombstone=tombstone, deadline=deadline, scope=scope
-    )
+    return await finish_delete_check(removed, check, tombstone=tombstone, deadline=deadline)
 
 
 async def _close_check(check: dict[str, Any]) -> None:
@@ -1682,18 +1672,11 @@ async def _write_tombstone_row(
 
 
 async def _retire_derived(
-    existing: Any,
-    *,
-    version: int,
-    op: str,
-    only_its_chunks: bool = False,
-    scope: ReadFilters | None = None,
+    existing: Any, *, version: int, op: str, only_its_chunks: bool = False
 ) -> tuple[int, int]:
     """Retire what was derived from the row a tombstone at `version` removed: its vectors,
     its chunks, a procedure's run ledger, a decision's record, and the summaries built from
-    it. Returns how many consolidated summaries it tombstoned and downgraded. `scope` bounds
-    the rows the chunk restore of a delete held to one version counts: the request's when
-    None."""
+    it. Returns how many consolidated summaries it tombstoned and downgraded."""
     import server.memory.store as memory_repo
 
     ch = get_client()
@@ -1730,12 +1713,7 @@ async def _retire_derived(
             existing, ch=ch, only_its_own=only_its_chunks
         )
         if only_its_chunks:
-            await _restore_newer_chunks(
-                existing,
-                tombstone=version,
-                op=op,
-                scope=request_scope() if scope is None else scope,
-            )
+            await _restore_newer_chunks(existing, tombstone=version, op=op, scope=request_scope())
 
     # A procedure's run ledger must not outlive the procedure.
     # Best-effort: the tombstone above is the erasure of record; a ledger

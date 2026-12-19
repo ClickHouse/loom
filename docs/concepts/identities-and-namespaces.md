@@ -404,8 +404,9 @@ than `namespace`:
   the key (consolidated summaries, records, run ledgers, shared chunks), and the answer
   counts the summaries. `memory.delete_version`, and the forget step of
   `memory.set_from_messages` for an imported transcript, which deletes each row at the
-  version it read, put back a removed chunk only when a row inside the scope serves it, or a
-  row of the deleter's own session when the background worker finishes the delete.
+  version it read, put back a removed chunk only when a row inside the scope serves it; when
+  the `delete_version_check` worker finishes a `memory.delete_version`, only a row of the
+  deleter's own user counts.
 - An op that cannot bound its answer to one user (the entity graph `facts.*`,
   `conversation.*`, namespace exports, admin and curation ops,
   `ops.projection_failures.*`, `erasure.*`, `audit.list`, `cost.agent_summary`,

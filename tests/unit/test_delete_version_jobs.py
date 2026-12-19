@@ -23,6 +23,7 @@ import pytest
 
 import server.memory.store as memory_repo
 from server.core import jobs, pg, rmt_carry
+from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import ReadFilters
 from server.memory.api.models_crud import MemoryDeleteVersionInput, MemoryDeleteVersionOutput
 from server.memory.app import handlers
@@ -430,7 +431,7 @@ def worker(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
 async def test_a_pass_claims_one_job_at_a_time_and_runs_each_under_its_lease(
     monkeypatch: pytest.MonkeyPatch, worker: list[str]
 ) -> None:
-    queued = [_job(org="a"), _job(_check(memory_key="k2", session_id="s1"), org="b"), _job(org="c")]
+    queued = [_job(org="a"), _job(_check(memory_key="k2", user_id="u2"), org="b"), _job(org="c")]
     table = _Jobs(monkeypatch, queued)
     monkeypatch.setattr(settings, "delete_version_check_batch_size", 2)
     monkeypatch.setattr(settings, "pg_projection_wait_ms", 600_000)
@@ -439,15 +440,15 @@ async def test_a_pass_claims_one_job_at_a_time_and_runs_each_under_its_lease(
 
     async def rerun(check: dict[str, Any], **kw: Any) -> Any:
         runs.append((check["memory_key"], kw["deadline"], rmt_carry.lease_end()))
-        scopes.append(kw["scope"])
+        scopes.append(request_scope())
         return STANDS
 
     monkeypatch.setattr(handlers, "rerun_delete_check", rerun)
     assert await delete_version_check.run_pass() == 2
-    # The deleting token's bound is not kept: the restore counts the deleter's session.
+    # The deleting token's bound is not kept: the restore counts the deleter's user.
     assert scopes == [
-        ReadFilters(scope="own_session", user_id="u1", session_id="-"),
-        ReadFilters(scope="own_session", user_id="u1", session_id="s1"),
+        ReadFilters(scope="own_user", user_id="u1", session_id=None),
+        ReadFilters(scope="own_user", user_id="u2", session_id=None),
     ]
     assert [(c["kind"], c["limit"], c["lease_s"], c["after"]) for c in table.claims] == [
         ("delete_version_check", 1, 120.0, None),
