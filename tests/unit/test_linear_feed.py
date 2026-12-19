@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from server.tracker.domain import linear_feed as feed
+from server.tracker.domain.columns import feed_columns
 
 NOW = datetime(2025, 1, 2, tzinfo=UTC)
 TEAM = "6f1d3c1e-2b9a-4c47-9a2e-0d6f2f1b8a11"
@@ -61,6 +62,11 @@ def test_issue_maps_onto_the_github_issue_contract():
     assert row["closed_at"] == feed.EPOCH and row["state_reason"] == ""
     assert row["has_test"] is None and row["is_private"] == 0
     assert row["triage_component"] == "" and row["fix_versions"] == []
+
+
+def test_a_fed_issue_names_only_the_columns_a_feed_table_stores():
+    row = feed.item_row("acme/ENG", issue(), TEAM)
+    assert set(row) == set(feed_columns("github_issues")) and "upstream_id" not in row
 
 
 def test_an_issue_of_another_team_is_refused():

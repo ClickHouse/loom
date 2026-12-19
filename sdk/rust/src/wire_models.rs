@@ -102103,6 +102103,30 @@ impl TrackerSourceAddInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum TrackerSourceCheckOutputIdBasis {
+    #[serde(rename = "upstream_id")]
+    UpstreamId,
+    #[serde(rename = "source_id")]
+    SourceId,
+    #[serde(rename = "")]
+    Empty,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DanglingEdges {
+    #[serde(default = "default_dangling_edges_sampled")]
+    pub sampled: Integer,
+    #[serde(default = "default_dangling_edges_dangling")]
+    pub dangling: Integer,
+    #[serde(default = "default_dangling_edges_by_reason")]
+    pub by_reason: std::collections::HashMap<String, Integer>,
+    #[serde(default = "default_dangling_edges_note")]
+    pub note: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct TrackerSourceCheckOutput {
@@ -102119,6 +102143,12 @@ pub struct TrackerSourceCheckOutput {
     pub audiences: Vec<AudienceCheck>,
     #[serde(default = "default_tracker_source_check_output_readiness")]
     pub readiness: Vec<TemplateReadiness>,
+    #[serde(default = "default_tracker_source_check_output_id_basis")]
+    pub id_basis: TrackerSourceCheckOutputIdBasis,
+    #[serde(default = "default_tracker_source_check_output_id_note")]
+    pub id_note: String,
+    #[serde(default = "default_tracker_source_check_output_dangling_edges")]
+    pub dangling_edges: Option<DanglingEdges>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -121065,6 +121095,27 @@ fn default_tracker_source_check_output_audiences() -> Vec<AudienceCheck> {
 }
 fn default_tracker_source_check_output_readiness() -> Vec<TemplateReadiness> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_tracker_source_check_output_id_basis() -> TrackerSourceCheckOutputIdBasis {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_tracker_source_check_output_id_note() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_dangling_edges_sampled() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_dangling_edges_dangling() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_dangling_edges_by_reason() -> std::collections::HashMap<String, Integer> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_dangling_edges_note() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_tracker_source_check_output_dangling_edges() -> Option<DanglingEdges> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_tracker_source_inspect_output_tables() -> Vec<std::collections::HashMap<String, Value>> {
     serde_json::from_str("[]").expect("schema default")

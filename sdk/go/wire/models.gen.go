@@ -6125,6 +6125,14 @@ type CuratorWithheldOpinion struct {
 	Title     string `json:"title"`
 }
 
+// DanglingEdges is a model used by Loom operations.
+type DanglingEdges struct {
+	Sampled  *int64            `json:"sampled,omitempty"`
+	Dangling *int64            `json:"dangling,omitempty"`
+	ByReason *map[string]int64 `json:"by_reason,omitempty"`
+	Note     *string           `json:"note,omitempty"`
+}
+
 // DatasetClarificationOut is a model used by Loom operations.
 type DatasetClarificationOut struct {
 	Code   string `json:"code"`
@@ -22740,6 +22748,9 @@ type TrackerSourceCheckOutput struct {
 	ViewTemplates *map[string]string          `json:"view_templates,omitempty"`
 	Audiences     *[]AudienceCheck            `json:"audiences,omitempty"`
 	Readiness     *[]TemplateReadiness        `json:"readiness,omitempty"`
+	IDBasis       *string                     `json:"id_basis,omitempty"`
+	IDNote        *string                     `json:"id_note,omitempty"`
+	DanglingEdges Optional[DanglingEdges]     `json:"dangling_edges,omitempty"`
 }
 
 // TrackerSourceInspectInput is the request to tracker.source.inspect.

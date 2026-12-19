@@ -35,10 +35,12 @@ from server.core.listed_names import quoted_name
 from server.identity.api.models import NamespaceDeleteInput
 from server.identity.app import namespace as namespace_ops
 from server.observability import degradations
+from server.observability.metrics import record_tracker_edges_dropped
 from server.operations.base import Role, rank_role
 from server.settings import settings
 from server.tracker.api.models import (
     AudienceCheck,
+    DanglingEdges,
     TemplateReadiness,
     TrackerContractInput,
     TrackerContractOutput,
@@ -1061,14 +1063,20 @@ async def _add_audiences(
     )
 
 
-def _parsed_mapping(raw: Any) -> Any:
-    """A submitted mapping, parsed; None for none."""
+def _parsed_mapping(raw: Any, *, stored: bool = False) -> Any:
+    """A submitted mapping, parsed; None for none. A submitted one may not name what
+    `mapping.deferred` lists, which a replica of the previous release refuses stored; a
+    `stored` one may."""
     from server.tracker.domain import mapping
 
     try:
-        return mapping.parse(raw)
+        mp = mapping.parse(raw)
     except (mapping.MappingError, ValueError, TypeError) as e:
         raise ValidationError(f"mapping: {e}", code="BAD_MAPPING") from None
+    named = [] if stored or mp is None else mapping.deferred(mp)
+    if named:
+        raise ValidationError(f"mapping: {', '.join(named)} may not be mapped", code="BAD_MAPPING")
+    return mp
 
 
 async def handle_tracker_source_inspect(
@@ -1360,19 +1368,19 @@ def _audience_verdict(
     return out
 
 
-async def _administered(org: str, namespaces: Iterable[str]) -> set[str]:
-    """The namespaces among `namespaces` the caller administers; all of them with auth off.
+async def _administered(org: str, entries: Iterable[NamespaceEntry]) -> set[str]:
+    """The namespaces of `entries` the caller administers; all of them with auth off.
     It decides what an answer shows and refuses nothing, so a read it could not make is
     not left noted for a later refusal (`fail_closed`)."""
     from server.auth.fail_closed import reset, unreadable
 
-    names = set(namespaces)
+    flagged = {e.namespace: e.restricted for e in entries}
     auth = current_auth()
     if auth is None:
-        return names
+        return set(flagged)
     was = unreadable()
     try:
-        return {ns for ns in sorted(names) if await _admits(auth, org, ns, flagged=True)}
+        return {ns for ns in sorted(flagged) if await _admits(auth, org, ns, flagged=flagged[ns])}
     finally:
         if not was:
             reset()
@@ -1575,6 +1583,52 @@ async def _viewable_report(org: str, name: str) -> record_contract.ContractRepor
         return None
 
 
+def id_basis(
+    report: record_contract.ContractReport,
+) -> tuple[Literal["upstream_id", "source_id"], str]:
+    """What a source's item ids follow, and what that means for a moved item: the
+    `stable_ids` feature of a source's views (its columns present at their types), or the
+    columns a mapping maps, which sets no feature."""
+    if report.mode == "mapping":
+        stable = record_contract.FEATURES["stable_ids"]
+        upstream = all(report.has_column(t, c) for t, cols in stable.items() for c in cols)
+    else:
+        upstream = report.features.get("stable_ids", False)
+    if upstream:
+        return "upstream_id", ""
+    held = " (item_aliases present)" if report.provides("item_aliases") else ""
+    return "source_id", f"ids follow source_id; moves need item_aliases{held}"
+
+
+async def dangling_edges(
+    name: str, database: str, report: record_contract.ContractReport, *, deadline: float
+) -> DanglingEdges:
+    """The dangling edges of a bounded sample of source `name`'s edges, added to
+    `loom.tracker.edges_dropped` once per check. A read that fails or runs past
+    `deadline` leaves a note."""
+    try:
+        sample = await asyncio.wait_for(
+            source_health.dangling_edge_sample(
+                name,
+                database,
+                report,
+                int(settings.tracker_feature_sample_rows),
+                max_execution_s=_remaining(deadline),
+            ),
+            _remaining(deadline),
+        )
+    except Exception as e:  # noqa: BLE001 — the check reports what it could not read
+        return DanglingEdges(note=f"unchecked: {type(e).__name__}")
+    for reason, n in sorted(sample.by_reason.items()):
+        record_tracker_edges_dropped(reason=reason, n=n)
+    logger.info(
+        "tracker.source.check: %d of %d sampled edges dangle", sample.dangling, sample.sampled
+    )
+    return DanglingEdges(
+        sampled=sample.sampled, dangling=sample.dangling, by_reason=sample.by_reason
+    )
+
+
 async def handle_tracker_source_check(input: TrackerSourceCheckInput) -> TrackerSourceCheckOutput:
     from server.settings import settings
     from server.tracker.app import registry_sources
@@ -1596,7 +1650,7 @@ async def handle_tracker_source_check(input: TrackerSourceCheckInput) -> Tracker
     # One deadline for the contract read and every audience check after it
     deadline = time.monotonic() + float(settings.tracker_source_check_timeout_s)
     entries = [e for e in sources.namespace_entries().values() if e.source == name]
-    admin = await _administered(input.org, (e.namespace for e in entries if e.restricted))
+    admin = await _administered(input.org, entries)
     try:
         rep = await asyncio.wait_for(
             contract.check_shared(name, ep.database), timeout=_remaining(deadline)
@@ -1614,16 +1668,28 @@ async def handle_tracker_source_check(input: TrackerSourceCheckInput) -> Tracker
             ),
             readiness=template_readiness(None),
         )
+    basis, note = id_basis(rep)
+    checks = audience_checks(name, ep.database, rep, entries, admin=admin, deadline=deadline)
+    # the dangling counts describe the source's data: an admin of one of its namespaces
+    # reads them, sampled beside the audience checks under the same deadline
+    dangling: DanglingEdges | None = None
+    if current_auth() is None or admin:
+        audiences, dangling = await asyncio.gather(
+            checks, dangling_edges(name, ep.database, rep, deadline=deadline)
+        )
+    else:
+        audiences = await checks
     return TrackerSourceCheckOutput(
         name=name,
         database=ep.database,
         reachable=True,
         contract=rep.to_dict(),
         view_templates=record_contract.view_templates(rep),
-        audiences=await audience_checks(
-            name, ep.database, rep, entries, admin=admin, deadline=deadline
-        ),
+        audiences=audiences,
         readiness=template_readiness(rep),
+        id_basis=basis,
+        id_note=note,
+        dangling_edges=dangling,
     )
 
 
@@ -1647,7 +1713,7 @@ async def handle_tracker_source_rotate(
         password=str(input.password),
         name=name,
         # a mapped source is checked through its own mapping, as add did
-        mapping=_parsed_mapping(src.mapping_json) if src.mapping_json else None,
+        mapping=_parsed_mapping(src.mapping_json, stored=True) if src.mapping_json else None,
     )
     # Only the credential changes: the new version row carries every other
     # column (the mapping above all) forward

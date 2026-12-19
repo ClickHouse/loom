@@ -16,7 +16,17 @@ public billing PR to the private billing issue. Two pairs of private rows share 
 across the repositories, each joined by an edge from its billing row: issue 8, a
 `duplicate_of` edge between the two issues, and 9, a `fixes` edge from the billing PR to
 the widgets issue. The private widgets issue 8 blames the private billing PR 9 with a
-`caused_by` edge."""
+`caused_by` edge.
+
+Item ids: the public widgets issue 11 moved from `acme/gadgets#4` (`item_aliases`, beside
+eight older moves from `acme/archive#1` to `#8`, and a blank ref and its own listed later),
+and widgets issue 1 names it by that earlier id in a `caused_by` edge and by the eighth
+newest, `acme/archive#7`, in a `related_to` edge. Widgets issue 1 moved from billing issue
+21, which a row holds now, and billing issue 21 names issue 11 in a `duplicate_of` edge.
+The widgets issue 12 was private and is public now: a `caused_by` edge to issue 1 under its
+private id, a `duplicate_of` edge to issue 11 under its public one, and a `related_to` edge
+to issue 11 under each. Issue 1 also names a PR the source does not hold, so a sample of
+the edges finds three dangling: that one, and the two edges under issue 12's private id."""
 
 from __future__ import annotations
 
@@ -24,7 +34,7 @@ import json
 import secrets
 import uuid
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -32,6 +42,8 @@ import pytest
 from tests.integration._resources import ch_target, unique_org
 
 INCIDENTS, CASES = "acme/incidents", "acme/cases"
+MOVED, MOVED_FROM, VISIBLE = "acme/widgets#11", "acme/gadgets#4", "acme/widgets#12"
+REUSED = "acme/billing#21"
 _TYPES = {
     "String": "String",
     "UInt": "UInt64",
@@ -79,7 +91,7 @@ def doc_id(kind: str, source_id: str) -> uuid.UUID:
 
 def _create(ch_client: Any, database: str) -> None:
     from server.tracker.domain.columns import COLUMNS_READ, INSTANCES
-    from server.tracker.domain.contract import FEATURES, REQUIRED
+    from server.tracker.domain.contract import FEATURES, OPTIONAL, REQUIRED
 
     tables: dict[str, dict[str, str]] = {t: dict(cols) for t, cols in REQUIRED.items()}
     for feature in FEATURES.values():
@@ -87,6 +99,7 @@ def _create(ch_client: Any, database: str) -> None:
             tables[table].update(cols)
     for table in ("core_incidents", "support_cases", "slack_incidents", INSTANCES):
         tables[table] = dict(COLUMNS_READ[table])
+    tables["item_aliases"] = dict(OPTIONAL["item_aliases"])
     # the item tables also hold every column a reader reads outside the contract
     for table in ("github_issues", "github_prs"):
         tables[table] = {**COLUMNS_READ[table], **tables[table]}
@@ -96,6 +109,8 @@ def _create(ch_client: Any, database: str) -> None:
         key = next((k for k in ("source_id", "instance_id") if k in cols), "tuple()")
         if table == "edges":
             key = "(from_id, to_id, rel_type)"
+        if table == "item_aliases":
+            key = "(source_id, earlier_source_id)"
         ch_client.command(
             f"CREATE TABLE {database}.{table} ({ddl}, `version` UInt64 DEFAULT 1) "
             f"ENGINE = ReplacingMergeTree(version) ORDER BY {key}"
@@ -114,6 +129,8 @@ def _fill(ch_client: Any, database: str) -> None:
         ("acme/widgets#8", 8, "Widget private duplicate", 1),
         ("acme/billing#8", 8, "Billing private duplicate", 1),
         ("acme/widgets#9", 9, "Widget private fix target", 1),
+        (MOVED, 11, "Widget moved issue", 0),
+        (VISIBLE, 12, "Widget issue made public", 0),
     ]
     ch_client.insert(
         f"{database}.github_issues",
@@ -217,6 +234,21 @@ def _fill(ch_client: Any, database: str) -> None:
         [[1, "26.3", "Example Corp", "billing"]],
         column_names=["instance_id", "clickhouse_version", "org_name", "audience"],
     )
+    # the older moves sort first by key: a read that kept any eight would miss the last; the
+    # blank ref and the item's own, listed last, are left out before the eight are kept
+    older = [[MOVED, f"acme/archive#{n}", now - timedelta(days=n)] for n in range(1, 9)]
+    later = now + timedelta(minutes=1)
+    ch_client.insert(
+        f"{database}.item_aliases",
+        [
+            *older,
+            [MOVED, MOVED_FROM, now],
+            [MOVED, "", later],
+            [MOVED, MOVED, later],
+            ["acme/widgets#1", REUSED, now],
+        ],
+        column_names=["source_id", "earlier_source_id", "moved_at"],
+    )
     ch_client.insert(
         f"{database}.edges",
         [
@@ -258,6 +290,65 @@ def _fill(ch_client: Any, database: str) -> None:
                 "github_pr_private",
                 doc_id("github_issue_private", "acme/widgets#8"),
                 doc_id("github_pr_private", "acme/billing#9"),
+                now,
+            ],
+            [
+                "caused_by",
+                "github_issue",
+                "github_issue",
+                doc_id("github_issue", "acme/widgets#1"),
+                doc_id("github_issue", MOVED_FROM),
+                now,
+            ],
+            [
+                "caused_by",
+                "github_issue_private",
+                "github_issue",
+                doc_id("github_issue_private", VISIBLE),
+                doc_id("github_issue", "acme/widgets#1"),
+                now,
+            ],
+            [
+                "duplicate_of",
+                "github_issue",
+                "github_issue",
+                doc_id("github_issue", VISIBLE),
+                doc_id("github_issue", MOVED),
+                now,
+            ],
+            *(
+                [
+                    "related_to",
+                    kind,
+                    "github_issue",
+                    doc_id(kind, VISIBLE),
+                    doc_id("github_issue", MOVED),
+                    now,
+                ]
+                for kind in ("github_issue_private", "github_issue")
+            ),
+            [
+                "caused_by",
+                "github_issue",
+                "github_pr",
+                doc_id("github_issue", "acme/widgets#1"),
+                doc_id("github_pr", "acme/widgets#404"),
+                now,
+            ],
+            [
+                "related_to",
+                "github_issue",
+                "github_issue",
+                doc_id("github_issue", "acme/widgets#1"),
+                doc_id("github_issue", "acme/archive#7"),
+                now,
+            ],
+            [
+                "duplicate_of",
+                "github_issue",
+                "github_issue",
+                doc_id("github_issue", REUSED),
+                doc_id("github_issue", MOVED),
                 now,
             ],
         ],

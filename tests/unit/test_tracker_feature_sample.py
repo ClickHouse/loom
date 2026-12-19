@@ -223,7 +223,13 @@ def test_a_mapped_sources_features_follow_its_mapped_and_defaulted_columns() -> 
     """A feature column the mapping does not name is a default, so its feature is off
     before any sample; `merged_at`, derived from what the mapping names, is held."""
     rep = rc.diff_mapped("acme", "acme", _acme_mapping(), ACME_LIVE)
-    assert rep.ok and rep.features == {"vector": False, "bisect": False, "merge_time": True}
+    # a mapping names no `upstream_id`, so a mapped source's ids follow `source_id`
+    assert rep.ok and rep.features == {
+        "vector": False,
+        "bisect": False,
+        "merge_time": True,
+        "stable_ids": False,
+    }
     mp, live = _acme_with_vectors()
     assert rc.diff_mapped("acme", "acme", mp, live).features["vector"] is True
 
@@ -254,4 +260,9 @@ async def test_a_mapped_source_is_sampled_through_its_mapping() -> None:
         "vector": {"github_issues": fs.REAL, "github_prs": fs.ZERO},
         "merge_time": {"github_prs": fs.REAL},
     }
-    assert rep.features == {"vector": True, "bisect": False, "merge_time": True}
+    assert rep.features == {
+        "vector": True,
+        "bisect": False,
+        "merge_time": True,
+        "stable_ids": False,
+    }

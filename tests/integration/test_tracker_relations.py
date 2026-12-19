@@ -47,7 +47,7 @@ def record(
     edges between them, which the restricted `widgets` namespace reads, and `none` too
     once its audience reaches the repository."""
     from server.settings import settings
-    from server.tracker.domain.namespaces import doc_id
+    from server.tracker.domain.item_ids import legacy_id
 
     db = tracker_contract_db
     raw = json.loads(settings.tracker_sources_json)
@@ -57,7 +57,7 @@ def record(
     ch_client.insert(
         f"{db.database}.github_prs",
         [
-            [doc_id(_KIND, _ref(n)), _ref(n), n, n, f"Change {n}", 1, now]
+            [str(legacy_id(_KIND, _ref(n))), _ref(n), n, n, f"Change {n}", 1, now]
             for n in (200, 210, 300, 310)
         ],
         column_names=[
@@ -73,7 +73,7 @@ def record(
     ch_client.insert(
         f"{db.database}.edges",
         [
-            [doc_id(_KIND, _ref(a)), _KIND, doc_id(_KIND, _ref(b)), _KIND, rel, now]
+            [str(legacy_id(_KIND, _ref(a))), _KIND, str(legacy_id(_KIND, _ref(b))), _KIND, rel, now]
             for a, b, rel in _EDGES
         ],
         column_names=["from_id", "from_type", "to_id", "to_type", "rel_type", "created_at"],

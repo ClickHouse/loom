@@ -312,9 +312,38 @@ view writes `fixes`, not `Fixes` or `fixed-by`. A spelling that no accepted or r
 relation in the registry maps to is not served, and neither is an inverse such as
 `fixed_by`: write the edge from the PR to the issue as `fixes`.
 
-Loom derives an item's `id` locally and joins `edges` on it, so a view must produce exactly
-that value. ClickHouse has no `uuid5()`; the `loom_uuid5` function `tracker.contract`
+A view writes an item's `id` in the form above, the one writers give an edge's ends,
+because the far end of an edge resolves by row id; [item ids](#item-ids) lists every form a
+reader binds. ClickHouse has no `uuid5()`; the `loom_uuid5` function `tracker.contract`
 returns is the RFC 4122 version-5 construction in SQL, equal to Python's `uuid.uuid5`.
+
+### Item ids
+
+An edge row keeps the id its writer gave each end, so Loom reads an item's edges under
+every id an edge row may name it by:
+
+- the row's `id`;
+- the stable id, `uuid5(TRACKER_ITEM_NS, 'issue:' || key)` (`'change:'` for a pull
+  request), whose key is `upstream_id` when the source has it ([feature
+  columns](#feature-columns)) and `source_id` otherwise; `TRACKER_ITEM_NS` is
+  `uuid5(NAMESPACE_URL, 'loom:tracker-item')`, `09891ca3-7e00-51e5-a5cc-5cdee0d90e71`,
+  and no visibility enters the id;
+- the stable id over `source_id`;
+- the older ids, `uuid5(NAMESPACE_DNS, 'github_issue:' || source_id)` and its
+  `github_issue_private:` twin (`github_pr` for a pull request);
+- the stable and older ids of each earlier `source_id` `item_aliases` lists for a moved
+  item, the eight newest by `moved_at`, a blank one and the item's own left out.
+
+An earlier `source_id` that a current issue or pull request row holds, in the namespace's
+scope or not, names that row's item and is none of the moved item's: a repository renamed
+and its name reused keeps each item's edges its own.
+
+The other end of an edge resolves to an item row in the namespace's scope by its `id`, or
+through `item_aliases` when it names an earlier `source_id` of an item, the one that moved
+from it last when two did; an end that resolves to nothing is dropped with its edge. A
+link held under two ids of an item is answered once. An end written under the other
+visibility form of a current row (while the item was private, read now that it is
+public) resolves to nothing, and [the check](#checking-a-source) counts it as dangling.
 
 ### Optional tables
 
@@ -409,6 +438,7 @@ minimum.
 | `rel_instance_mentions`                      | `from_id`, `instance_id`                                                                                                                                                                               |
 | `slack_incidents`                            | `incident_id`                                                                                                                                                                                          |
 | `qa_bugs`                                    | `source_id`, `title`, `source`, `created_at`                                                                                                                                                           |
+| `item_aliases`                               | `source_id`, `earlier_source_id`, `moved_at`: one row per earlier `source_id` of a moved item ([item ids](#item-ids))                                                                                  |
 
 `core_incidents`, `support_cases`, `slack_threads`, `slack_incidents` and the instance
 table are read only through a restricted namespace. `qa_bugs` is one view of
@@ -474,11 +504,12 @@ for 60 s instead of the full TTL. A sample reads whichever rows come first, so a
 whose first rows are empty and later ones are not reads as empty. A source that fails the
 contract serves no read, so its check samples nothing and advertises no feature.
 
-| Feature      | Columns                                             | Unlocks                                                                   |
-| ------------ | --------------------------------------------------- | ------------------------------------------------------------------------- |
-| `bisect`     | `github_prs.diff`, `github_prs.affected_file_paths` | bisect candidates and culprit scans                                       |
-| `merge_time` | `github_prs.merged_at`                              | merge-time facts                                                          |
-| `vector`     | `github_issues.embedding`, `github_prs.embedding`   | reported only; `tracker.similar` uses the embeddings Loom computes itself |
+| Feature      | Columns                                               | Unlocks                                                                   |
+| ------------ | ----------------------------------------------------- | ------------------------------------------------------------------------- |
+| `bisect`     | `github_prs.diff`, `github_prs.affected_file_paths`   | bisect candidates and culprit scans                                       |
+| `merge_time` | `github_prs.merged_at`                                | merge-time facts                                                          |
+| `vector`     | `github_issues.embedding`, `github_prs.embedding`     | reported only; `tracker.similar` uses the embeddings Loom computes itself |
+| `stable_ids` | `github_issues.upstream_id`, `github_prs.upstream_id` | the key of the stable [item id](#item-ids), which holds across a move     |
 
 ### Aliases
 
@@ -549,6 +580,10 @@ logical column, an expression over that table's columns:
   engines).
 - Loom derives each item's `id` from the mapped `source_id`, and an edge's `from_id` /
   `to_id` from the mapped `from_ref` / `to_ref` (`Org/repo#number`). They are never mapped.
+- `tracker.source.add` and `tracker.source.set_mapping` refuse a mapping that names the
+  `item_aliases` table or an `upstream_id` column (`BAD_MAPPING`), and the proposed
+  mapping leaves them out: a replica of the previous release refuses a stored mapping that
+  names one, and fails the source. A source provides them through its own views.
 - Each mapped table needs its core columns: `github_issues` `source_id`, `number`,
   `title`, `created_at`; `github_prs` `source_id`, `pr_number`, `title`, `created_at`;
   `edges` `from_ref`, `to_ref`, `from_type`, `to_type`, `rel_type`; `core_incidents`
@@ -623,6 +658,20 @@ each restricted namespace it names, under `audiences`; its dry run leaves the co
 unchecked, since the source is not stored yet. `loom tracker-contract-check` prints one line
 per restricted namespace, exits 1 when one declares no audience, and lists them under
 `audiences` with `--json`.
+
+It says what item ids follow (`id_basis`): `upstream_id` when the source has it (the
+`stable_ids` feature, or a mapping that maps both columns), else `source_id`, with the
+note `ids follow source_id; moves need item_aliases` (and `(item_aliases present)` when the
+source holds that table). For an admin of one of the source's namespaces it also counts
+the dangling edges (`dangling_edges`): among the first
+`LOOM_TRACKER_FEATURE_SAMPLE_ROWS` (1,000) rows of `edges`, read in no order, those with an
+end that matches no row of a table an edge type names nor an earlier id of a moved item
+that no current row holds, across every namespace. Each counts once, under the reason of
+its first unmatched end, the `to` end first: `issue`, `change`, `restricted` (an
+incident, case or thread) or `unknown_type`. A sample it could not read is a note. The
+counts are added to the `loom.tracker.edges_dropped` counter; a read drops such an edge
+uncounted. `loom tracker-contract-check` prints both, and lists them under `id_basis`,
+`id_note` and `dangling_edges` with `--json`.
 
 ## Where to use it
 

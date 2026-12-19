@@ -20805,6 +20805,13 @@ export interface TrackerSourceCheckInput {
   name: string;
 }
 
+export interface DanglingEdges {
+  sampled?: number;
+  dangling?: number;
+  by_reason?: Record<string, number>;
+  note?: string;
+}
+
 export interface TrackerSourceCheckOutput {
   name: string;
   database?: string;
@@ -20813,6 +20820,9 @@ export interface TrackerSourceCheckOutput {
   view_templates?: Record<string, string>;
   audiences?: AudienceCheck[];
   readiness?: TemplateReadiness[];
+  id_basis?: "upstream_id" | "source_id" | "";
+  id_note?: string;
+  dangling_edges?: DanglingEdges | null;
 }
 
 export interface TrackerSourceInspectInput {

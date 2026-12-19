@@ -18745,6 +18745,21 @@ fn tracker_source_check() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "tracker.source.check:readiness"
     );
+    assert_eq!(
+        encoded["id_basis"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "tracker.source.check:id_basis"
+    );
+    assert_eq!(
+        encoded["id_note"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "tracker.source.check:id_note"
+    );
+    assert_eq!(
+        encoded["dangling_edges"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "tracker.source.check:dangling_edges"
+    );
 }
 #[test]
 fn tracker_source_rotate() {

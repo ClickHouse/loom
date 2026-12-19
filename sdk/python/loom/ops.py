@@ -36557,6 +36557,18 @@ class TrackerSourceCheckOutput(TypedDict, total=False):
     view_templates: NotRequired[dict[str, str]]
     audiences: NotRequired[list["AudienceCheck"]]
     readiness: NotRequired[list["TemplateReadiness"]]
+    id_basis: NotRequired[Literal["upstream_id", "source_id", ""]]
+    id_note: NotRequired[str]
+    dangling_edges: NotRequired[Optional["DanglingEdges"]]
+
+
+class DanglingEdges(TypedDict, total=False):
+    "Edges of a bounded sample whose end matches no item row the source holds."
+
+    sampled: NotRequired[int]
+    dangling: NotRequired[int]
+    by_reason: NotRequired[dict[str, int]]
+    note: NotRequired[str]
 
 
 class TrackerSourceInspectInput(TypedDict, total=False):

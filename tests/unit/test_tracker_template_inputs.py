@@ -97,11 +97,15 @@ def _pairs(sql: str) -> set[str]:
 
 
 def _minimum(pair: str) -> bool:
-    """A column every source of the table holds, or the `audience` column the scope clause
-    reads, which decides which rows a namespace sees and is no template's input."""
+    """A column every source of the table holds, the `audience` column the scope clause
+    reads, which decides which rows a namespace sees, or the `upstream_id` an item read
+    binds a row's ids by (`stable_ids`); none is a template's input."""
     table, _, col = pair.partition(".")
     return (
-        col == "audience" or col in rc.REQUIRED.get(table, {}) or col in rc.OPTIONAL.get(table, {})
+        col == "audience"
+        or col in rc.REQUIRED.get(table, {})
+        or col in rc.OPTIONAL.get(table, {})
+        or col in rc.FEATURES["stable_ids"].get(table, {})
     )
 
 

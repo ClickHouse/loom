@@ -10,12 +10,11 @@ from typing import Any
 
 from server.tracker.domain.catalogue import RISK_SNAPSHOT
 from server.tracker.domain.contract import REL_DUPLICATE_OF, REL_FIXES, REL_REFERENCES
-from server.tracker.store.source.base import SourceBase, no_rows
+from server.tracker.store.source.base import SourceBase
 from server.tracker.store.source.rows import (
     ISSUE_COLS,
     PR_COLS,
     doc_row,
-    ids_of,
     issue_row,
     pr_row,
     str_list,
@@ -175,38 +174,34 @@ class ItemReads(SourceBase):
     ) -> list[dict[str, Any]]:
         """The graph around `refs` (`repo#number`): edges asserted FROM them
         (`direction = out`) and TO them (`direction = in`), the other end
-        resolved to its `repo#number`. `rel_types` are relation names
+        resolved to its current `repo#number`. `rel_types` are relation names
         (`contract.CONTRACT_RELATIONS`), None every registered one; each edge
         answers its relation name, whichever spelling the view wrote. Rows of
         one (relation, from, to) are one edge. A ref outside the namespace's
-        scope has no edges, and an end outside it is dropped with its edge."""
+        scope has no edges, and an end outside it is dropped with its edge. An
+        item's edges are read under every id an edge row may name it by
+        (`_our_items`)."""
         wanted = sorted({str(r) for r in refs if r})[:64]
         if not wanted:
             return []
         spellings, relations = await self._relation_arrays(*{str(r) for r in rel_types or [] if r})
         if not spellings:
             return []
-        assert self.cfg is not None
-        ours = ids_of(wanted, bool(self.cfg.is_private))
+        budget = budget_ms or self._text_budget()
+        ours = await self._our_items(wanted, budget_ms=budget)
+        if not ours:
+            return []
         ids = sorted(ours)
-        # our ends are derived, then read by key under the scope: one read of
-        # the edges table on both sides, then the other ends resolved. An edge
-        # is ours on the side the scope reached: every ref asked for is derived,
-        # those out of scope too, and an edge one of them asserts is not ours.
-        # The limit counts logical links: the grouping runs over the rows the
-        # scan reads
-        reached = self._reached_ids("github_issues", "github_prs")
+        # the limit counts logical links: the grouping runs over the rows the scan reads
         sql = f"""
             SELECT relation, from_id, to_id, any(from_type) AS from_type,
-                   any(to_type) AS to_type, max(created_at) AS created_at,
-                   any(from_reached) AS from_reached
+                   any(to_type) AS to_type, max(created_at) AS created_at
             FROM (
                 SELECT transform(rel_type, {{spellings:Array(String)}}, {{names:Array(String)}}, '')
                            AS relation,
-                       from_type, to_type, from_id, to_id, created_at,
-                       from_id IN ({reached}) AS from_reached
+                       from_type, to_type, from_id, to_id, created_at
                 FROM {self.db}.edges
-                WHERE (from_reached OR to_id IN ({reached}))
+                WHERE (from_id IN {{ids:Array(UUID)}} OR to_id IN {{ids:Array(UUID)}})
                   AND rel_type IN {{spellings:Array(String)}}
             )
             GROUP BY relation, from_id, to_id
@@ -214,44 +209,42 @@ class ItemReads(SourceBase):
             LIMIT 2000
         """
         # `edges` is keyed (rel_type, from_id, to_id), so a read by our ids is a
-        # scan whatever its shape, and the graph reads under the scan budget.
-        # The lookups of our ends are keyed reads of a granule or so per ref,
-        # built once for the statement
+        # scan whatever its shape, and the graph reads under the scan budget
         raw = await self._rows(
             "edges",
             sql,
-            {"ids": ids, "refs": wanted, "spellings": spellings, "names": relations},
+            {"ids": ids, "spellings": spellings, "names": relations},
             cache_key=[ids, spellings, relations],
-            budget_ms=budget_ms or self._text_budget(),
+            budget_ms=budget,
         )
         edges: list[dict[str, Any]] = []
         for e in raw:
             fid, tid = str(e.get("from_id") or ""), str(e.get("to_id") or "")
-            outward = bool(e.get("from_reached"))
-            mine, far = (fid, tid) if outward else (tid, fid)
-            if mine in ours:
-                edges.append(
-                    {
-                        **e,
-                        "our_ref": ours[mine][0],
-                        "other_id": far,
-                        "direction": "out" if outward else "in",
-                        "other_type": str(e.get("to_type" if outward else "from_type") or ""),
-                    }
-                )
+            outward = fid in ours
+            mine = ours.get(fid if outward else tid)
+            if mine is None:
+                continue
+            edges.append(
+                {
+                    **e,
+                    "our_ref": mine,
+                    "other_id": tid if outward else fid,
+                    "direction": "out" if outward else "in",
+                    "other_type": str(e.get("to_type" if outward else "from_type") or ""),
+                }
+            )
         if not edges:
             return []
-        other_ids = sorted({str(e["other_id"]) for e in edges if e["other_id"]})[:512]
-        kinds = {str(e["other_type"]) for e in edges}
-        resolved = await self._resolve_ids(
-            other_ids, kinds, tag="edge_refs", budget_ms=budget_ms or self._text_budget()
+        far = {str(e["other_id"]): str(e["other_type"]) for e in edges if e["other_id"]}
+        resolved = await self._resolve_far(
+            dict(sorted(far.items())[:512]), tag="edge_refs", budget_ms=budget
         )
-        by_id = {str(r["id"]): str(r["source_id"]) for r in resolved}
-        # two ids can resolve to one ref (an issue's and a PR's, a public and a
-        # private one): one edge per (relation, ends, direction), the newest kept
+        # a source can hold one link under two forms of an end (written while the item
+        # was private and again once public, or before and after a move), and two ids
+        # can resolve to one ref: one edge per (relation, ends, direction), the newest kept
         out: dict[tuple[str, str, str, str], dict[str, Any]] = {}
         for e in edges:
-            other = by_id.get(str(e.get("other_id")))
+            other = resolved.get(str(e.get("other_id")))
             if not other:
                 continue
             outward = e.get("direction") == "out"
@@ -260,7 +253,7 @@ class ItemReads(SourceBase):
                 "src_ref": str(e.get("our_ref") or ""),
                 "rel_type": str(e.get("relation") or ""),
                 "dst_kind": str(e.get("to_type" if outward else "from_type") or ""),
-                "dst_ref": other,
+                "dst_ref": str(other.get("source_id") or ""),
                 "direction": "out" if outward else "in",
                 "observed_at": upstream_dt(e.get("created_at")),
             }
@@ -274,9 +267,9 @@ class ItemReads(SourceBase):
         self, org: str, ns: str, *, number: int, limit: int = 20
     ) -> list[dict[str, Any]]:
         """Issues the graph marks as duplicates of, duplicated by, or
-        referenced by or from `number` (either direction), with their state —
-        the "already reported" answer a triager wants first. `rel_type` is the
-        relation name (`duplicate_of` or `references`)."""
+        referenced by or from the issue or PR `number` (either direction), with
+        their state — the "already reported" answer a triager wants first.
+        `rel_type` is the relation name (`duplicate_of` or `references`)."""
         repos = self.repos()
         if not repos or int(number) <= 0:
             return []
@@ -284,24 +277,25 @@ class ItemReads(SourceBase):
         if not spellings:
             return []
         refs = [f"{repo}#{int(number)}" for repo in repos]
+        ids = sorted(await self._our_items(refs))
+        if not ids:
+            return []
         priv = self._item_scope()
-        assert self.cfg is not None
-        ids = sorted(ids_of(refs, bool(self.cfg.is_private)))
-        reached = self._reached_ids("github_issues", "github_prs")
-        # `me` is derived, then read by key under the scope, and the side an edge
-        # is ours on is the reached one; rows of one relation and other end are
-        # one link, so the limit counts issues
+        # `ids` is every form of the row in scope `number` names, an issue or a PR; the
+        # side an edge is ours on is the one naming one of them. Rows of one relation and
+        # other end are one link, and an issue linked under two of our forms is answered
+        # once, so the limit counts issues
         sql = f"""
             WITH linked AS (
                 SELECT transform(rel_type, {{spellings:Array(String)}}, {{names:Array(String)}},
                                  '') AS relation,
-                       from_id IN ({reached}) AS from_reached,
-                       if(from_reached, 'out', 'in') AS direction,
-                       if(from_reached, to_id, from_id) AS other_id
+                       from_id IN {{ids:Array(UUID)}} AS from_ours,
+                       if(from_ours, 'out', 'in') AS direction,
+                       if(from_ours, to_id, from_id) AS other_id
                 FROM {self.db}.edges
                 WHERE rel_type IN {{spellings:Array(String)}}
-                  AND (from_reached OR to_id IN ({reached}))
-                GROUP BY relation, from_reached, other_id
+                  AND (from_ours OR to_id IN {{ids:Array(UUID)}})
+                GROUP BY relation, from_ours, other_id
             )
             SELECT l.relation AS rel_type, l.direction AS direction, i.source_id AS source_id,
                    i.url AS url, i.title AS title, i.severity_level AS severity_level,
@@ -313,6 +307,7 @@ class ItemReads(SourceBase):
                         FROM {self.db}.github_issues FINAL
                         WHERE {priv}id IN (SELECT other_id FROM linked)) AS i ON i.id = l.other_id
             ORDER BY rel_type = {{duplicate:String}} DESC, created_at DESC
+            LIMIT 1 BY rel_type, direction, source_id
             LIMIT {{limit:UInt32}}
         """
         lim = max(1, min(int(limit), 50))
@@ -321,13 +316,12 @@ class ItemReads(SourceBase):
             sql,
             {
                 "ids": ids,
-                "refs": refs,
                 "spellings": spellings,
                 "names": relations,
                 "duplicate": REL_DUPLICATE_OF,
                 "limit": lim,
             },
-            cache_key=["dups", refs, lim, spellings, relations],
+            cache_key=["dups", ids, lim, spellings, relations],
         )
         return [
             {
@@ -437,12 +431,9 @@ class ItemReads(SourceBase):
         the "blocked but already fixed" list, with assignees. The fixes are a
         part: a source whose PRs carry no merge flag gets the blockers alone, as
         `rows` beside `not_provided` naming the flag."""
-        from server.tracker.domain.namespaces import doc_id as _doc_id
-
         repos = self.repos()
         if not repos:
             return []
-        assert self.cfg is not None
         lim = max(1, min(int(limit), 100))
         blockers = await self._rows(
             "release_blockers",
@@ -458,58 +449,53 @@ class ItemReads(SourceBase):
         if not sids:
             return []
         lacking = await self._parts_lacking("release_blockers")
-        # the blockers' ids are derived: the issue rows by key
-        # and their `fixes` edges read side by side; the fixing PRs by id
-        issue_kind = "github_issue_private" if self.cfg.is_private else "github_issue"
-        id_of = {_doc_id(issue_kind, sid): sid for sid in sids}
+        # the blockers' issue rows by key, which give every id an edge may name each by;
+        # then their `fixes` edges joined to the fixing PRs, whose ids are not in their sort
+        # key: a scan of two narrow columns, under the text budget as `fix_prs_of_issues`
+        issues = await self._item_rows(
+            "blocker_issues",
+            sids,
+            tables=("github_issues",),
+            cols=", url, title, severity_level, primary_component, assignees",
+        )
+        ours = self._forms_of(issues)
+        ids = sorted(ours)
         # a lacking `fixes` part reads no edges, nor the registry that spells them
-        fix_spellings = [] if lacking else await self._spellings(REL_FIXES)
-        issues, fixes = await asyncio.gather(
-            self._rows(
-                "blocker_issues",
-                f"""SELECT source_id, url, title, severity_level, primary_component, assignees
-                    FROM {self.db}.github_issues FINAL
-                    WHERE {self._item_scope()}source_id IN {{refs:Array(String)}}""",
-                {"refs": sids},
-                cache_key=["blocker_issues", sids],
-            ),
-            self._rows(
+        fix_spellings = [] if lacking or not ids else await self._spellings(REL_FIXES)
+        fixes = (
+            f"SELECT DISTINCT to_id, from_id FROM {self.db}.edges"
+            " WHERE rel_type IN {fixes:Array(String)} AND to_id IN {ids:Array(UUID)} LIMIT 1000"
+        )
+        fixed = (
+            await self._rows(
                 "blocker_fixes",
-                f"""SELECT DISTINCT to_id, from_id FROM {self.db}.edges
-                    WHERE rel_type IN {{fixes:Array(String)}} AND to_id IN {{ids:Array(UUID)}}
-                    LIMIT 1000""",
-                {"fixes": fix_spellings, "ids": sorted(id_of)},
-                cache_key=["blocker_fixes", sorted(id_of), fix_spellings],
+                f"""SELECT e.to_id AS to_id, p.source_id AS source_id,
+                           p.is_merged AS is_merged, p.minor_version AS minor_version
+                    FROM ({fixes}) AS e
+                    INNER JOIN (
+                        SELECT id, source_id, is_merged, minor_version
+                        FROM {self.db}.github_prs FINAL
+                        WHERE {self._item_scope()}id IN (SELECT from_id FROM ({fixes}))
+                    ) AS p ON p.id = e.from_id""",
+                {"fixes": fix_spellings, "ids": ids},
+                cache_key=[ids, fix_spellings],
+                budget_ms=self._text_budget(),
             )
             if fix_spellings
-            else no_rows(),
-        )
-        pr_ids = sorted({str(f.get("from_id") or "") for f in fixes if f.get("from_id")})
-        prs = (
-            await self._rows(
-                "blocker_prs",
-                f"""SELECT id, source_id, is_merged, minor_version FROM {self.db}.github_prs FINAL
-                WHERE {self._item_scope()}id IN {{ids:Array(UUID)}}""",
-                {"ids": pr_ids},
-                cache_key=["blocker_prs", pr_ids],
-            )
-            if pr_ids
             else []
         )
-        pr_of = {str(p.get("id")): p for p in prs}
         merged: dict[str, list[str]] = {}
         open_: dict[str, list[str]] = {}
         releases: dict[str, list[str]] = {}
-        for f in fixes:
-            sid = id_of.get(str(f.get("to_id") or ""))
-            pr = pr_of.get(str(f.get("from_id") or ""))
-            if not sid or not pr:
+        for f in fixed:
+            sid = ours.get(str(f.get("to_id") or ""))
+            if sid is None:
                 continue
-            ref = str(pr.get("source_id") or "")
-            if int(pr.get("is_merged") or 0) == 1:
+            ref = str(f.get("source_id") or "")
+            if int(f.get("is_merged") or 0) == 1:
                 merged.setdefault(sid, []).append(ref)
-                if pr.get("minor_version"):
-                    releases.setdefault(sid, []).append(str(pr["minor_version"]))
+                if f.get("minor_version"):
+                    releases.setdefault(sid, []).append(str(f["minor_version"]))
             else:
                 open_.setdefault(sid, []).append(ref)
         out = []
