@@ -276,28 +276,6 @@ async def check_ingestions_drained(ch: Any) -> None:
         )
 
 
-async def check_pending_seeds(state: Any) -> None:
-    """No base build is mid-copy. A paused copy (`authority_copy.PENDING_SEED_PHASES`)
-    holds rows in the pre-copy that its control-state document alone keeps unpublished,
-    and that document lives only in ClickHouse: the switch would start the Postgres
-    authority without it, its reconciliation reads the missing document as published,
-    and the rows stay in ClickHouse with nothing left to retire them. `control_state` is
-    classified empty by design: the mover copies no control documents, and the feature
-    writes its document again in Postgres. The pre-copy pass — this build's only move
-    surface — refuses until each build publishes or gives up; `--apply` rechecks once it
-    exists."""
-    pending = authority_copy.pending_seed_documents(
-        await state.read_prefix(authority_copy.SEED_PREFIX)
-    )
-    if pending:
-        keys = ", ".join(sorted(str(d.key) for d in pending)[:400])
-        raise Refused(
-            f"base builds are mid-copy under the ClickHouse authority: {keys}; the move "
-            "refuses until each publishes or gives up; it copies no control documents, "
-            "and the feature writes its document again in Postgres"
-        )
-
-
 async def check_capacity(ch: Any, capacity_gb: float) -> int:
     """The bytes Postgres will hold, estimated from ClickHouse's uncompressed bytes,
     refused past the operator's capacity with headroom."""
