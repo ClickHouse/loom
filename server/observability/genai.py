@@ -255,15 +255,12 @@ def current_operation() -> str:
     return str((ident or {}).get("operation") or "")
 
 
-def request_org() -> str:
-    """The org of the request this context serves, as the transport recorded
-    it once the token was verified; "" outside a request. A worker's identity
-    is not one: a pass stamps the org of the row it last worked on, which says
-    nothing about whose the next text is."""
-    from server.core.diagnostics import codes_only
-
-    if codes_only():
-        return ""
+def admitted_org() -> str:
+    """The org the request this context serves was admitted for, as the transport
+    recorded it once the token was verified; "" outside a request. A worker's identity
+    is not one: a pass stamps the org of the row it last worked on, which says nothing
+    about whose the next text is. Private work reads the same org: whom its model calls
+    are for, and whether they may be made, are its request's (`server.llm.customer`)."""
     ident = _identity.get() or {}
     op = str(ident.get("operation") or "")
     org = str(ident.get("org") or "")
@@ -272,10 +269,24 @@ def request_org() -> str:
     return org
 
 
-def request_identity() -> dict[str, str]:
+def admitted_identity() -> dict[str, str]:
     """The identity the transport recorded for the request this context serves
-    (its org, namespace and user_id), under `request_org`'s rule; {} outside one."""
-    return dict(_identity.get() or {}) if request_org() else {}
+    (its org, namespace and user_id), under `admitted_org`'s rule; {} outside one."""
+    return dict(_identity.get() or {}) if admitted_org() else {}
+
+
+def request_org() -> str:
+    """`admitted_org` for the model caches' keys: "" under private work (`codes_only`),
+    whose vectors and answers no cache keeps, since a later hit or a row of the shared
+    table would carry what a mirror holds."""
+    from server.core.diagnostics import codes_only
+
+    return "" if codes_only() else admitted_org()
+
+
+def request_identity() -> dict[str, str]:
+    """`admitted_identity` under `request_org`'s rule: {} under private work."""
+    return admitted_identity() if request_org() else {}
 
 
 def set_worker_identity(

@@ -590,10 +590,13 @@ feature that made it (`server/llm/customer.py`). The senders add the headers the
 the shared HTTP client also carries non-model calls, which name no customer.
 
 - **Where the org comes from.** A request: the identity the transport records after the
-  token is verified (`observability.genai`), which is the org the op addresses. A worker or
-  a CLI: `customer.for_org(org)` around the call, from the rows it works on; a CLI command
-  with `--org` is scoped to it. A worker's own identity never counts, since a pass stamps the
-  org of the row it last worked on and the next row's call must not inherit it. The
+  token is verified (`genai.admitted_org`), which is the org the op addresses. Private work
+  reads the same org: its logs, spans and metrics name none, and the model caches skip it
+  (`genai.request_org`), but its calls are switched off, metered and held from an insecure
+  endpoint as the request's. A worker or a CLI: `customer.for_org(org)` around the call,
+  from the rows it works on; a CLI command with `--org` is scoped to it. A worker's own
+  identity never counts, since a pass stamps the org of the row it last worked on and the
+  next row's call must not inherit it. The
   deployment's own calls (the startup embedder probe, the recalibration worker's fixed
   pairs, the provider checks) run under `customer.system()` and name
   `LOOM_INFERENCE_SYSTEM_CUSTOMER`. The sampled retrieval judge sends the judged org's query

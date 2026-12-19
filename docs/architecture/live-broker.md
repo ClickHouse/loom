@@ -264,6 +264,10 @@ which say the same, leave no row. What the row keeps is what readers already see
 actor and time a marked request's own event row shows, and the source, which
 `knowledge.source.list` lists to every reader of its namespace.
 
+A model call made under private work skips the model caches and is otherwise judged as
+the request's: [the switch, the customer and the endpoint check](llm-architecture.md#the-customer-of-a-model-call)
+read the org the request was admitted for.
+
 ## Fresh reads
 
 A fresh read re-reads one cited copy upstream, through its source's own credential, and

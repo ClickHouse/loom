@@ -4,7 +4,8 @@ With `LOOM_INFERENCE_CUSTOMER_HEADER` set, every chat, embedding, rerank and
 classify request names its customer, the org whose data it carries, and
 (with `LOOM_INFERENCE_FEATURE_HEADER`) the feature that made it. A request
 names the org it addresses, as authorized for its token, through the identity
-the transports record for every op (`observability.genai`); a background job
+the transports record for every op (`observability.genai.admitted_org`), also
+under private work, whose diagnostics name no org; a background job
 or a CLI names the org of the rows it works on with `for_org`, never
 inheriting a worker's identity; a call for the deployment itself (its startup
 probe, the recalibration worker's fixed pairs, a provider check) runs under
@@ -200,23 +201,25 @@ def system() -> Iterator[None]:
 
 
 def current() -> str:
-    """The org the current model call is for: `for_org`'s, else the
-    request's (`genai.request_org`); "" when neither names one."""
+    """The org the current model call is for: `for_org`'s, else the org its
+    request was admitted for (`genai.admitted_org`); "" when neither names one."""
     return attribution().org
 
 
 def attribution() -> Attribution:
     """Whom the current model call is for: what `for_org` names, else the
-    request's identity and its token's subject; empty when neither names an org."""
+    request's identity and its token's subject; empty when neither names an org.
+    Under private work too: the switch, the customer and the endpoint check
+    (`endpoint_posture`) judge the call by the org its request was admitted for."""
     named = _attribution.get()
     if named is not None and named.org not in NAMES_NONE:
         return named
-    org = genai.request_org()
+    org = genai.admitted_org()
     if not org:
         return Attribution()
     from server.auth.context import current_auth
 
-    auth, ident = current_auth(), genai.request_identity()
+    auth, ident = current_auth(), genai.admitted_identity()
     return Attribution(
         org=org,
         namespace=ident.get("namespace", ""),

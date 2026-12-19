@@ -4,8 +4,9 @@ Keyed by (org, model, normalized_text): one org never shares an entry, an
 in-flight call or a shared-tier row with another, since a fast answer would
 tell it that someone else embedded the same text. A call made outside a
 request (a worker, a CLI, the startup probe) has no org to scope by and skips
-the cache. Process-local and single-event-loop; no locks (asyncio guarantees
-no mutation between awaits).
+the cache, and so does one made under private work (`genai.request_org`).
+Process-local and single-event-loop; no locks (asyncio guarantees no mutation
+between awaits).
 """
 
 from __future__ import annotations
@@ -121,6 +122,8 @@ async def cached_embed(
     on its telemetry span.
     """
     await customer.require()
+    # `request_org`, not the customer require() checked: "" under private work, whose
+    # vectors neither tier keeps, as for a call outside a request.
     org = request_org()
     if not org:
         _last_tier.set("miss")

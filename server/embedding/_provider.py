@@ -204,8 +204,10 @@ def split_cached(
     results: list[list[float] | None] = [None] * len(texts)
     misses: list[tuple[int, str]] = []
     hits: list[str] = []
+    # `request_org`, not the call's customer: under private work it is "" and nothing
+    # is cached, though the call itself is still made for the request's org.
     org = request_org()
-    if not org:  # no org to scope by: nothing is shared
+    if not org:  # no org to scope by, or private work: nothing is shared
         return results, list(enumerate(texts)), hits
     for i, t in enumerate(texts):
         cached = lookup(batch_key(model, t, org))
