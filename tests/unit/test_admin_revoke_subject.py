@@ -25,6 +25,7 @@ from fastapi.testclient import TestClient
 from server import cli
 from server.auth import revocation
 from server.auth.jwt import TokenError, mint_token, verify_token
+from server.core import org_registry
 from server.core.ch import current_query_tag
 from server.core.errors import GrantBusyError
 from server.identity.app import admin_account_routes
@@ -423,9 +424,10 @@ def test_a_subjects_revocation_is_written_only_for_a_caller_every_org_admits(
     stores a row, marks a token or audits, or when a caller every org admits is refused or
     revokes the subject without the spelling the named org's directory pairs with it.
     Fails too when a body that names an org that refuses the caller is answered anything
-    but that org's 403, or when a subject or an instant the route does not take is
-    answered anything but its 422."""
-    _two_orgs(store, monkeypatch, "globex")
+    but that org's 403, when one that names a suspended org that admits the caller is
+    answered anything but 403 `ORG_SUSPENDED` or after another org was asked, or when a
+    subject or an instant the route does not take is answered anything but its 422."""
+    asked = _two_orgs(store, monkeypatch, "globex")
     bot = mint_token("sa:globex-ci", "globex", ["ns"], ["writer"])
     lee = mint_token("lee", "globex", ["ns"], ["writer"])
     client = _client()
@@ -460,6 +462,18 @@ def test_a_subjects_revocation_is_written_only_for_a_caller_every_org_admits(
         answer = client.post("/v1/admin/revoke_subject", json=body, headers=_as_admin())
         assert answer.status_code == 422, answer.text
         _wrote_nothing(store)
+
+    async def paused_is_suspended() -> dict[str, str]:
+        return {"paused": "suspended"}
+
+    monkeypatch.setattr(org_registry, "local_states", paused_is_suspended)
+    asked.clear()
+    paused = _client_answering_errors().post(
+        "/v1/admin/revoke_subject", json={"org": "paused", "subject": "lee"}, headers=_as_admin()
+    )
+    assert (paused.status_code, paused.json()["detail"]["code"]) == (403, "ORG_SUSPENDED")
+    assert asked == [None, "paused"]  # the gate's own check, then the org the body names
+    _wrote_nothing(store)
 
     _refusing(monkeypatch)
     store.accounts.append(

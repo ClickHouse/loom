@@ -2,10 +2,16 @@
 under `## The rules`, the list is numbered from 1 with no gap and no number twice, and
 every rule ends its sentence. Code and tests cite a rule by its number, and a reader of
 the list reaches no rule that stands under another heading. Each check reads a page and
-returns its faults, so the last case can hand it a wrong page."""
+returns its faults, so the last cases can hand it a made-up page.
+
+On this page a line at column 0 that starts with a number and a full stop is a rule. So a
+numbered list under another heading, and a wrapped line that starts so, fail the first
+check. The ending check reads only the last line of a rule: a rule cut at the end of a
+sentence passes it."""
 
 from __future__ import annotations
 
+import io
 import itertools
 import re
 from collections.abc import Callable
@@ -84,20 +90,47 @@ _SECOND = "2. **A second rule** (no migration): N writes it.\n"
 _CUT = "2. **A second rule** (no migration): the gate does\n"
 
 
+_UNTITLED = "3. A third rule with no bold title holds."
+_CUT_FAULT = "rule 2 ends: 2. **A second rule** (no migration): the gate does"
+
+
 @pytest.mark.parametrize(
-    ("check", "page"),
+    ("check", "page", "fault"),
     [
-        (list_faults, _page(_FIRST, _SECOND, after="A bullet.\n\n3. **A third rule** holds.\n")),
-        (list_faults, _page(_FIRST, _SECOND, after="3. A third rule with no bold title holds.\n")),
-        (list_faults, _page(_FIRST, _SECOND, _SECOND)),
-        (ending_faults, _page(_FIRST, _CUT, after="It checks each rule.\n")),
-        (ending_faults, _page(_FIRST, _CUT, "3. A third rule with no bold title holds.\n")),
+        (
+            list_faults,
+            _page(_FIRST, _SECOND, after="A bullet.\n\n3. **A third rule** holds.\n"),
+            "outside the list: 3. **A third rule** holds.",
+        ),
+        (
+            list_faults,
+            _page(_FIRST, _SECOND, after=f"{_UNTITLED}\n"),
+            f"outside the list: {_UNTITLED}",
+        ),
+        (list_faults, _page(_FIRST, _SECOND, _SECOND), "rule 2 follows rule 2"),
+        (ending_faults, _page(_FIRST, _CUT, after="It checks each rule.\n"), _CUT_FAULT),
+        (ending_faults, _page(_FIRST, _CUT, f"{_UNTITLED}\n"), _CUT_FAULT),
     ],
     ids=["misplaced", "misplaced-untitled", "repeated", "cut", "cut-before-untitled"],
 )
 def test_the_checks_name_a_misplaced_rule_a_repeated_number_and_a_cut_sentence(
-    check: Callable[[Path], list[str]], page: str, tmp_path: Path
+    check: Callable[[Path], list[str]], page: str, fault: str, tmp_path: Path
 ) -> None:
+    """Fails when a check finds no fault on a made-up page that holds one, finds another,
+    or words it otherwise."""
     made_up = tmp_path / "page.md"
     made_up.write_text(page, encoding="utf-8")
-    assert len(check(made_up)) == 1
+    assert check(made_up) == [fault]
+
+
+def test_a_page_is_read_as_utf8_whatever_the_default_encoding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a check decodes the page with the encoding of the locale: a rule that
+    holds a character outside ASCII then matches no text of the list and is reported
+    outside it."""
+    made_up = tmp_path / "page.md"
+    made_up.write_text(_page(_FIRST, "2. **A second rule** (…): N writes it.\n"), encoding="utf-8")
+    # What `Path.read_text` reads with when it is given no encoding.
+    monkeypatch.setattr(io, "text_encoding", lambda encoding, *_: encoding or "latin-1")
+    assert list_faults(made_up) == [] and ending_faults(made_up) == []

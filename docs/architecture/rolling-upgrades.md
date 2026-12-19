@@ -8942,8 +8942,9 @@ in ClickHouse as before.
      `POST /v1/admin/bots.create` with `platform_admin`; no migration): N
      writes a subject's own revocation and its operator cutoff, which hold in every
      org, only for a caller every org admits, and with auth off. Any other token
-     caller answers 403 `AUTH_INSUFFICIENT`, the same for every subject, in a body the
-     route takes whose org admits the caller, and nothing
+     caller answers 403 `AUTH_INSUFFICIENT`, the same for every subject and
+     `issued_before` that are valid (422 otherwise), in a body whose org is active here
+     and admits the caller, and nothing
      is written; the orgs or a decision that cannot be read answer 503. An end user's
      key, `<org>/user:<id>`, is decided in the org it names and, on N, revoked alone;
      N-1 also revokes the spellings the directory of that org pairs with it. An
