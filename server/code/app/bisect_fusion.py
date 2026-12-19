@@ -16,7 +16,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from server.core.background import create_deferred_task
-from server.core.llm_free import reads_llm_free
+from server.core.llm_free import no_llm_call
 from server.llm import customer
 from server.observability import degradations
 from server.settings import settings
@@ -301,8 +301,9 @@ async def rerank_stage(
     (default `code_bisect_rerank_timeout_s`). It runs when the caller asks (`rerank`) or
     when the fused top is weak (see `fu.WEAK_MARGIN` for the measured gain). The wider
     window's `extras` ride along, held back unless the model is confident and they share
-    evidence. Any failure keeps the fused order, and so do LLM-free reads."""
-    if not (force or weak) or not pool or not text.strip() or reads_llm_free():
+    evidence. Any failure keeps the fused order, and so do LLM-free reads and
+    LOOM_LLM_PROVIDER=none."""
+    if not (force or weak) or not pool or not text.strip() or no_llm_call():
         return pool, {}
     from server.llm.client import get_llm_client_for_model
 

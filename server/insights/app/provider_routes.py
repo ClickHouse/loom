@@ -90,6 +90,7 @@ def _status_values(saved: ProviderSetupInput | None) -> dict[str, Any]:
         "source": "dashboard" if saved else "environment",
         "llm_provider": llm_provider,
         "llm_model": saved.llm.model if saved else environment["llm_model"],
+        "environment_llm_provider": environment["llm_provider"],
         "embedding_provider": embedding_provider,
         "embedding_model": saved.embedding.model if saved else environment["embedding_model"],
         "embedding_dimensions": saved.embedding.dimensions
@@ -106,12 +107,13 @@ def _status_values(saved: ProviderSetupInput | None) -> dict[str, Any]:
         if saved
         else {},
         "verification_models": saved.llm.verification_models if saved else None,
-        # Local models, Bedrock and Vertex do not use provider keys.
+        # Local models, Bedrock and Vertex do not use provider keys, and `none` names no
+        # LLM provider to set up.
         "requires_setup": (
-            llm_provider not in ("openai", "anthropic", "local", "bedrock", "vertex")
+            llm_provider not in ("openai", "anthropic", "local", "bedrock", "vertex", "none")
             or embedding_provider not in ("openai", "gemini", "compatible", "local", "bedrock")
             or (
-                llm_provider not in ("local", "bedrock", "vertex")
+                llm_provider not in ("local", "bedrock", "vertex", "none")
                 and not keys.get(llm_provider, False)
             )
             or (

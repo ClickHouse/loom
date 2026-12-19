@@ -35,7 +35,7 @@ import logging
 import time
 from typing import Any
 
-from server.core.llm_free import reads_llm_free
+from server.core.llm_free import no_llm_call
 from server.llm import customer
 from server.observability import capture_consent
 from server.observability.worker_queue import LoopBoundQueue
@@ -253,7 +253,7 @@ def submit(
     Synchronous and non-blocking: the caller is inside a request.
     """
     global _dropped
-    if not enabled() or not trace_id or not query or reads_llm_free():
+    if not enabled() or not trace_id or not query or no_llm_call():
         return False
     if not _sampled(trace_id):
         return False

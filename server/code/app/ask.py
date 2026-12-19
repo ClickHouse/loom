@@ -69,7 +69,10 @@ async def handle_code_ask(input: CodeAskInput) -> CodeAskOutput:
         embedder = None
 
     llm = None
-    if input.synthesize:
+    if input.synthesize and settings.llm_disabled():
+        # The units come back as citations with no answer, and the note says why.
+        degradations.partial("llm", "answer_not_synthesized", "LOOM_LLM_PROVIDER=none")
+    elif input.synthesize:
         from server.llm.client import get_llm_client, get_llm_client_for_model
         from server.observability.budget import namespace_over_cap
 

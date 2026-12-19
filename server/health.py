@@ -200,6 +200,9 @@ def _health_provider_fields(
         "embedding_dim_mismatch": probed_dim != settings.embedding_dim,
         "llm_provider": settings.llm_provider,
         "llm_model": settings.llm_model,
+        # False under LOOM_LLM_PROVIDER=none: no extraction, entity tagging, conflict
+        # judging or answer synthesis runs; search, the code index and the embedder do.
+        "llm_jobs_enabled": not settings.llm_disabled(),
         "providers_degraded": fake_embedding or fake_llm or provider_status["degraded"],
         "fake_embedding": fake_embedding,
         "fake_llm": fake_llm,
