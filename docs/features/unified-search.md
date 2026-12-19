@@ -437,10 +437,10 @@ tag fields or none: the parked memory page holds the rows the first page's filte
 and another filter leaves the memory section `unavailable`.
 
 The coding and tasks tiers' `loom_search` schemas do not list `tags_every` or
-`exclude_tags`; a call that sends them is served. A server that does not know them names them in
-`ignored_args` and answers as if they were not sent, with any one of `tags` and nothing
-left out; the Python, TypeScript, Go, Ruby and Rust SDKs raise `NotAppliedError` on such
-an answer.
+`exclude_tags`; a call that sends them is served. A server that does not know them names
+them in `ignored_args` and answers as if they were not sent, with any one of `tags` and
+nothing left out; the Python, TypeScript, Go, Ruby and Rust SDKs raise `NotAppliedError`
+on such an answer.
 
 ```bash
 curl -s -X POST "$LOOM_BASE_URL/v1/search.query" \

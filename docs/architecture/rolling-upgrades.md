@@ -11279,10 +11279,13 @@ in ClickHouse as before.
      reads `unavailable` while the other sections answer. An N-1 call drops the fields and
      reads any page as parked, so a page N parked under them serves the rows its first
      page's filter kept, while the knowledge leg leaves no tag out. Between a build with
-     rule 523 and not this one and N, that N-1 call is refused instead: it sends the page
-     `tags` alone, which is not the filter N parked under `tags_every` or `exclude_tags`,
-     so its memory section reads `unavailable`. A `knowledge.search` cursor's digest holds
-     `exclude_tags` only when the request sets it, so N-1 refuses with
+     rule 523 and not this one and N, that N-1 call sends the page any one of its `tags`
+     and nothing left out. When it sends `tags`, that filter is not the one N parked under
+     `exclude_tags`, or under `tags_every` over two tags or more, so the call is refused
+     and its memory section reads `unavailable`. Under `tags_every` with one tag and no
+     excluded tag, N parks any one of that tag, the same filter, and the page is served.
+     One that sends no `tags` reads the page as parked. A `knowledge.search` cursor's
+     digest holds `exclude_tags` only when the request sets it, so N-1 refuses with
      `CURSOR_FILTERS_CHANGED` the cursor N issued under the field and N refuses N-1's for
      the same request, while a request without it pages across both. After a rollback
      N-1 ignores the fields again. `tests/unit/test_loom_search_tag_filters.py`,

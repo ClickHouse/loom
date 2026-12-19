@@ -21,8 +21,12 @@ from server.memory.app.loom_search import plan as loom_plan
 
 ORG = "acme"
 HOME = "home"
-FILTER = {"tags": ["kind:decision", "", "service:billing"], "tags_every": True}
-# What each search is asked: the request's tags without the empty one.
+FILTER = {
+    "tags": ["kind:decision", "", "service:billing"],
+    "tags_every": True,
+    "exclude_tags": ["wip", ""],
+}
+# What each search is asked: the request's tags without the empty ones.
 ASKED = (["kind:decision", "service:billing"], True, ["wip"])
 
 
@@ -38,7 +42,7 @@ def test_the_memory_and_knowledge_legs_carry_the_tag_filter() -> None:
     """Fails when the memory or the knowledge leg is built without `tags_every` or
     `exclude_tags`: its section would serve rows carrying any one of the tags, or the
     rows the request left out."""
-    asked = _input(**FILTER, exclude_tags=["wip", ""])
+    asked = _input(**FILTER)
     plan: Any = SimpleNamespace(
         input=asked,
         org=ORG,
@@ -93,7 +97,7 @@ async def test_the_scoped_repositorys_documents_leave_out_the_excluded_tags(
         return SimpleNamespace(namespaces=(inp.namespace,))
 
     monkeypatch.setattr("server.knowledge.app.knowledge_search.resolve_search", resolve_search)
-    know = loom_plan._knowledge_input(_input(**FILTER, exclude_tags=["wip"]), "all_mine")
+    know = loom_plan._knowledge_input(_input(**FILTER), "all_mine")
     await repo_docs.resolve_repo_search(know, repo_namespace="code-kj")
     assert [(i.namespace, _filter(i)) for i in asked] == [
         (HOME, ASKED),
@@ -120,7 +124,7 @@ async def test_a_search_at_another_time_carries_the_tag_filter(
     monkeypatch.setattr(past_time, "search_at", search_at)
     instants: Any = object()
     with pytest.raises(_Asked):
-        await handler._search_at(_input(**FILTER, exclude_tags=["wip"]), instants)
+        await handler._search_at(_input(**FILTER), instants)
     assert [_filter(i) for i in asked] == [ASKED]
 
 

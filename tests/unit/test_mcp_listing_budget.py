@@ -755,7 +755,7 @@ def test_listing_budget_chars_over_four():
     # coverage summary says what was searched (26 tokens, 25 on coding), on every listing
     # here: an agent reads what the search left out before it says nothing exists.
     # `loom_search`'s `tags_every` and `exclude_tags` (55 tokens, 54 on the next listing
-    # and the atomic one), on every listing here and the atomic one: over MCP it is the one
+    # and the atomic one), on both core listings and the atomic one: over MCP it is the one
     # search of memory, so an agent asked for one service's decisions needs every one of
     # two tags, and one told to leave out `wip` or `deprecated` rows needs them gone
     # before they fill its window. The coding listing, at its end-state ceiling, and the
