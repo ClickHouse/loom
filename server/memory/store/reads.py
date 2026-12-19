@@ -1544,6 +1544,62 @@ async def get_many_by_keys(
     return _hydrate_bulk(fetched, max_value_chars)
 
 
+async def head_versions_by_keys(
+    org: str,
+    namespace: str,
+    memory_keys: list[str],
+    *,
+    scope: ReadFilters,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The head `get_many_by_keys` answers for each of `memory_keys` under the wildcard
+    agent with `scope` and `exclude_high_sensitivity`, by its key columns alone:
+    `memory_key`, `version`, `redacted` (whether a redaction rewrote it at that version)
+    and `status`. A version row changes in place only by a redaction, so a head at a
+    version read before, and not redacted, holds the value it held then. Under Postgres,
+    the authority's heads. A miss is read again sequentially, as `get_many_by_keys` reads
+    one."""
+    if not memory_keys:
+        return []
+    if pg.enabled():
+        heads = await pg_memory.heads_for_identity(
+            (org, namespace, "*", "-", "-"),
+            memory_keys,
+            scope=scope,
+            exclude_high_sensitivity=True,
+            retained_only=True,
+        )
+        return [
+            {
+                "memory_key": key,
+                "version": int(head["version"]),
+                "redacted": head.get("redacted_at") is not None,
+                "status": head.get("status") or "active",
+            }
+            for key, head in heads.items()
+        ]
+    ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org, "ns": namespace, "keys": memory_keys}
+    # The wildcard agent opens the '-' user and session axes, as in `get_many_by_keys`;
+    # `scope` bounds them.
+    sql = f"""
+        SELECT memory_key, version, redacted_at IS NOT NULL AS redacted, status
+        FROM loom.memory FINAL
+        WHERE org = {{org:String}}
+          AND namespace = {{ns:String}}
+          AND memory_key IN {{keys:Array(String)}}
+          AND tombstoned_at IS NULL
+          AND sensitivity != 'high'{scope_and(scope, params)}
+        ORDER BY memory_key ASC, {WILDCARD_KEY_ORDER} LIMIT 1 BY memory_key
+    """
+    rows = await ch.query_all(sql, params=params)
+    if len(rows) < len({k for k in memory_keys if k}) and _reads_a_miss_again():
+        again = await ch.query_all(f"{sql}\n        {_SEQUENTIAL}", params=params)
+        if len(again) >= len(rows):
+            rows = again
+    return rows
+
+
 def _hydrate_bulk(rows: list[dict[str, Any]], max_value_chars: int | None) -> list[MemoryRow]:
     """An optional read's body budget is checked before JSON decoding and hashing."""
     if max_value_chars is not None:

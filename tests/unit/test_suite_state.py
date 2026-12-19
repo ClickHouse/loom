@@ -60,6 +60,16 @@ def test_a_drifted_case_leaves_the_outcome_counts() -> None:
     assert suite_state.counts_excluding(["a"], ["pass"], set()) == Counts(1, 0, 0)
 
 
+def test_a_stored_set_is_recounted_only_when_a_case_drifted() -> None:
+    """Fails when `results` and the checks count a stored set apart: without drift the
+    stored counts decide, which a counts read without case ids answers; with drift the
+    outcomes are counted again."""
+    stored = {"passed": 2, "failed": 1, "unavailable": 0}
+    assert suite_state.deciding_counts(stored, frozenset()) == Counts(2, 1, 0)
+    row = {**stored, "case_ids": ["a", "b", "c"], "candidate": ["pass", "fail", "pass"]}
+    assert suite_state.deciding_counts(row, {"b"}) == Counts(2, 0, 0, drifted=1)
+
+
 def test_a_set_with_a_drifted_case_is_never_satisfied() -> None:
     assert suite_state.set_state(Counts(passed=3, failed=0, unavailable=0, drifted=1)) == "missing"
     assert suite_state.set_state(Counts(passed=2, failed=1, unavailable=0, drifted=1)) == "failed"

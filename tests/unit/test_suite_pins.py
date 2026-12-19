@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -174,7 +175,11 @@ def test_a_case_drifts_when_an_item_it_pins_changed_or_is_gone() -> None:
     # a new revision with the same digest is no drift
     current = {_DOC: Current("5", _SHA_A), _KEY: Current("10", _SHA_B)}
     assert suite_pins.drifted(cases, current) == ["changed", "gone"]
-    assert suite_pins.pinned(cases) == {_DOC, _KEY, _FILE}
+    assert suite_pins.pinned(cases) == {
+        _DOC: {"4": _SHA_A},
+        _KEY: {"9": _SHA_A},
+        _FILE: {_COMMIT: _SHA_A},
+    }
 
 
 def _reads(monkeypatch: pytest.MonkeyPatch, held: dict[str, dict[str, Current]]) -> list[Any]:
@@ -182,7 +187,7 @@ def _reads(monkeypatch: pytest.MonkeyPatch, held: dict[str, dict[str, Current]])
     asked: list[Any] = []
 
     def _read(kind: str) -> Any:
-        async def read(org: str, namespace: str, names: list[str]) -> dict[str, Current]:
+        async def read(org: str, namespace: str, names: dict[str, Any]) -> dict[str, Current]:
             asked.append((kind, org, namespace, sorted(names)))
             return {name: held[kind][name] for name in names if name in held.get(kind, {})}
 
@@ -290,7 +295,7 @@ async def test_a_document_pin_reads_the_served_heads_of_the_namespace_alone(
 
     monkeypatch.setattr(pin_reads.document_reads, "document_heads", _heads)
     uris = ["handbook/refunds.md", "handbook/mine.md"]
-    current = await pin_reads._documents("acme", "team", uris)
+    current = await pin_reads._documents("acme", "team", dict.fromkeys(uris, {}))
     assert current == {"handbook/refunds.md": Current("7", _SHA_A)}
     assert asked == [("acme", "team", uris)]
 
@@ -316,7 +321,7 @@ async def test_a_file_pin_stores_the_indexed_commit_and_drifts_when_the_blob_cha
 
     monkeypatch.setattr(pin_reads.memory_links, "CodeRepo", _Repo)
     paths = ["src/billing.py", "src/gone.py"]
-    assert await pin_reads._files("acme", "team", paths) == {
+    assert await pin_reads._files("acme", "team", dict.fromkeys(paths, {})) == {
         "src/billing.py": Current(_COMMIT, "d" * 40)
     }
     assert asked == [("acme", "team", paths)]
@@ -344,7 +349,7 @@ async def test_items_are_read_in_bounded_batches_one_at_a_time(
     running = 0
 
     def _read(kind: str) -> Any:
-        async def read(org: str, namespace: str, names: list[str]) -> dict[str, Current]:
+        async def read(org: str, namespace: str, names: dict[str, Any]) -> dict[str, Current]:
             nonlocal running
             running += 1
             assert running == 1, "two item reads ran at once"
@@ -356,8 +361,10 @@ async def test_items_are_read_in_bounded_batches_one_at_a_time(
         return read
 
     monkeypatch.setattr(pin_reads, "_READS", {kind: _read(kind) for kind in pin_reads._READS})
-    refs = {("memory_version", f"k{i:04d}", "") for i in range(pin_reads._BATCH + 1)}
-    refs.add(("commit", "", "a.py"))
+    refs: dict[Any, dict[str, str]] = {
+        ("memory_version", f"k{i:04d}", ""): {} for i in range(pin_reads._BATCH + 1)
+    }
+    refs[("commit", "", "a.py")] = {}
     assert await pin_reads.current_of("acme", "team", refs) == {
         ("memory_version", "k0000", ""): Current("1", _SHA_A),
         ("commit", "", "a.py"): Current(_COMMIT, "d" * 40),
@@ -406,6 +413,98 @@ async def test_a_memory_pin_reads_the_namespaces_own_served_rows_alone(
     monkeypatch.setattr(memory_repo, "get_many_by_keys", _rows)
     served = await namespace_rows_by_keys("acme", "team", ["a", "b", "c", "d"])
     assert [row.memory_key for row in served] == ["a", "c"]
+
+
+@pytest.mark.asyncio
+async def test_a_drift_read_fetches_only_the_values_of_rows_that_moved(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a drift read fetches the value of a row still at the version its pins
+    stored, or skips the fetch of a row at another version or redacted at the same one
+    (a redaction rewrites a version in place), or when a publish's resolution, which
+    stores no digest yet, reads anything but the values."""
+    from server.core.hashing import served_content_sha256
+    from server.memory.app import handlers
+
+    heads = {"same": (7, False), "moved": (9, False), "redacted": (7, True)}
+    asked: list[tuple[str, list[str]]] = []
+
+    async def _heads(org: str, namespace: str, keys: list[str]) -> dict[str, tuple[int, bool]]:
+        asked.append(("versions", sorted(keys)))
+        return {key: heads[key] for key in keys if key in heads}
+
+    async def _rows(org: str, namespace: str, keys: list[str]) -> list[Any]:
+        asked.append(("values", sorted(keys)))
+        return [SimpleNamespace(memory_key=k, version=heads[k][0], value={"k": k}) for k in keys]
+
+    monkeypatch.setattr(handlers, "namespace_head_versions", _heads)
+    monkeypatch.setattr(handlers, "namespace_rows_by_keys", _rows)
+    stored = {key: {"7": _SHA_A} for key in ("same", "moved", "redacted", "gone")}
+    assert await pin_reads._memories("acme", "team", stored) == {
+        "same": Current("7", _SHA_A),
+        "moved": Current("9", served_content_sha256({"k": "moved"})),
+        "redacted": Current("7", served_content_sha256({"k": "redacted"})),
+    }
+    keys = ["gone", "moved", "redacted", "same"]
+    assert asked == [("versions", keys), ("values", ["moved", "redacted"])]
+    asked.clear()
+    resolved = await pin_reads._memories("acme", "team", {"same": {}})
+    assert resolved == {"same": Current("7", served_content_sha256({"k": "same"}))}
+    assert asked == [("values", ["same"])]
+
+
+@pytest.mark.asyncio
+async def test_the_version_read_picks_the_row_the_value_read_picks_with_no_value(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the read of a pinned key's version filters other rows than the read of
+    its value, in either store, or selects any part of a value: a pin would then be
+    compared with a row the value read does not serve."""
+    from server.core import pg
+    from server.memory.app.handlers import namespace_head_versions, namespace_rows_by_keys
+    from server.memory.store import pg_memory
+    from server.memory.store.reads import WILDCARD_KEY_ORDER
+    from tests.unit.ch_fake import RecordingCH
+
+    rows = [
+        {"memory_key": "a", "version": 7, "redacted": 0, "status": "active"},
+        {"memory_key": "b", "version": 8, "redacted": 1, "status": "conflicted"},
+        {"memory_key": "c", "version": 9, "redacted": 0, "status": "proposed"},
+    ]
+    ch = RecordingCH().on("FROM loom.memory FINAL", rows).install(monkeypatch)
+    versions = await namespace_head_versions("acme", "team", ["a", "b", "c"])
+    assert versions == {"a": (7, False), "b": (8, True)}
+    (locate,) = ch.statements("FROM loom.memory FINAL")
+    assert "user_id = {scope_uid:String}" in locate.sql
+    assert "session_id = {scope_sid:String}" in locate.sql
+    assert (locate.params["scope_uid"], locate.params["scope_sid"]) == ("-", "-")
+    assert "sensitivity != 'high'" in locate.sql and "{agent:String}" not in locate.sql
+    assert f"ORDER BY memory_key ASC, {WILDCARD_KEY_ORDER} LIMIT 1 BY memory_key" in locate.sql
+    assert "value" not in locate.sql
+
+    calls: list[tuple[Any, ...]] = []
+
+    async def _heads(*args: Any, **kwargs: Any) -> dict[str, dict[str, Any]]:
+        calls.append((args, kwargs))
+        return {}
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_memory, "heads_for_identity", _heads)
+    assert await namespace_head_versions("acme", "team", ["a"]) == {}
+    assert await namespace_rows_by_keys("acme", "team", ["a"]) == []
+    versions_call, values_call = calls
+    assert versions_call == values_call
+
+    async def _answered(*_a: Any, **_k: Any) -> dict[str, dict[str, Any]]:
+        return {
+            "a": {"version": 7, "redacted_at": None, "status": "active"},
+            "b": {"version": 8, "redacted_at": datetime(2026, 1, 2), "status": "active"},
+            "c": {"version": 9, "redacted_at": None, "status": "proposed"},
+        }
+
+    monkeypatch.setattr(pg_memory, "heads_for_identity", _answered)
+    versions = await namespace_head_versions("acme", "team", ["a", "b", "c"])
+    assert versions == {"a": (7, False), "b": (8, True)}
 
 
 def test_a_stored_case_parses_back_with_its_pins() -> None:

@@ -154,6 +154,23 @@ describe("SuiteHoldNotice", () => {
     expect(new URLSearchParams(window.location.search).get("suite")).toBe("finance-terms");
   });
 
+  // Fails if a hold with drifted cases asks only for results: a submit cannot clear drift,
+  // so the resent write would be held again.
+  it("a hold with drifted cases names the re-pin before the results", () => {
+    const drifted = { ...HOLD, state: "missing", counts: { passed: 6, failed: 0, unavailable: 0, drifted: 1 } };
+    const view = render(<SuiteHoldNotice scope={SCOPE} hold={drifted} admin retry="save" />);
+    expect(screen.getByRole("alert")).toHaveTextContent("1 drifted: pin current evidence");
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Pin the current evidence on the suite's page first: that publish writes a new revision. " +
+        "Record passing results for this hash at the new revision from a runner, then save again.",
+    );
+    view.rerender(<SuiteHoldNotice scope={SCOPE} hold={drifted} admin={false} retry="save" />);
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "An administrator of the namespace pins the suite's current evidence, then records passing results " +
+        "for this hash at the new revision. Then save again.",
+    );
+  });
+
   it("a narrowed token's notice shows no state", () => {
     render(<SuiteHoldNotice scope={SCOPE} hold={{ ...HOLD, state: "", counts: null }} admin={false} retry="save" />);
     const notice = screen.getByRole("alert");

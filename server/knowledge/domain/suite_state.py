@@ -14,7 +14,7 @@ from __future__ import annotations
 import re
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 
 from server.core.errors import ValidationError
 
@@ -56,6 +56,16 @@ def counts_excluding(
         kept.count("unavailable"),
         len(candidate) - len(kept),
     )
+
+
+def deciding_counts(row: Mapping[str, Any], drifted: Collection[str]) -> Counts:
+    """The counts of one stored set: its stored `passed`, `failed` and `unavailable`, or,
+    when a case drifted, a recount of its `case_ids` and `candidate` with each case of
+    `drifted` counted only in `drifted`. `results` and the checks both count a set with
+    it, so the two agree."""
+    if drifted:
+        return counts_excluding(row["case_ids"], row["candidate"], drifted)
+    return Counts(int(row["passed"]), int(row["failed"]), int(row["unavailable"]))
 
 
 def set_state(of: Counts) -> SetState:

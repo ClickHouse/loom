@@ -209,7 +209,7 @@ async def handle_knowledge_suites_results(
     counts: suite_state.Counts | None = None
     fields: dict[str, Any] = {}
     if deciding is not None:
-        counts = _counts(deciding, drifted)
+        counts = suite_state.deciding_counts(deciding, drifted)
         fields = _deciding_fields(deciding, head, counts, drifted)
     return KnowledgeSuitesResultsOutput(
         covered=True,
@@ -239,15 +239,6 @@ async def sets_for_contents(
         return []
     rows = await suite_stores.newest_counts(org, namespace, [key], target_kind="memory", ch=ch)
     return [row for row in rows if row["content_sha256"] in hashes]
-
-
-def _counts(deciding: dict[str, Any], drifted: frozenset[str]) -> suite_state.Counts:
-    """The deciding set's counts, a case of `drifted` counted in `drifted` alone."""
-    if drifted:
-        return suite_state.counts_excluding(deciding["case_ids"], deciding["candidate"], drifted)
-    return suite_state.Counts(
-        int(deciding["passed"]), int(deciding["failed"]), int(deciding["unavailable"])
-    )
 
 
 def _deciding_fields(

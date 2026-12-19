@@ -487,6 +487,40 @@ def test_a_held_entry_serves_its_drifted_cases_beside_the_counts() -> None:
     )
 
 
+def test_a_drifted_hold_names_the_re_pin_before_the_results() -> None:
+    """Fails when a write held on drifted cases asks for results alone: a submit cannot
+    clear drift, so the same write sent again would be held again. Without drift, and
+    for a token served no counts, the message asks for results alone."""
+    pair = ("o", "ns", "deploy_window", "c" * 64)
+    drifted = Check(_SUITE, _REVISION, "missing", passed=3, drifted=2)
+    held = gate.hold(pair, drifted, high=False, identity=())
+    assert ChecksRequiredError([held]).message == (
+        "'deploy_window' is held by required regression suite 'deploys' (revision 3, "
+        "missing): 2 cases drifted: the pinned evidence changed or is gone. Pin the current "
+        "evidence on the Regression suites page (Pin current evidence), or run "
+        "`loom suites show deploys --namespace <namespace> --out suite.json`, then "
+        "`loom suites publish suite.json --namespace <namespace> --repin --apply`; for "
+        "evidence that is gone, remove its pin or its case from suite.json first; then an "
+        "administrator of the namespace records passing results at the new revision for "
+        f"content hash {'c' * 64} with knowledge.suites.submit_results, then send the same "
+        "write again."
+    )
+    high = gate.hold(pair, Check(_SUITE, _REVISION, "missing", drifted=1), high=True, identity=())
+    assert ChecksRequiredError([high]).message.endswith(
+        "first; then read the row with memory.get_by_id for its content hash; an "
+        "administrator of the namespace records passing results at the new revision for it "
+        "with knowledge.suites.submit_results, then send the same write again."
+    )
+    narrowed = ChecksRequiredError([held], narrowed=True).message
+    undrifted = gate.hold(pair, Check(_SUITE, _REVISION, "missing"), high=False, identity=())
+    for message in (narrowed, ChecksRequiredError([undrifted]).message):
+        assert "drifted" not in message and "new revision" not in message
+        assert message.endswith(
+            f"records passing results for content hash {'c' * 64} with "
+            "knowledge.suites.submit_results, then send the same write again."
+        )
+
+
 @pytest.mark.suite_gate
 async def test_a_write_whose_only_passing_set_has_a_drifted_case_is_held_naming_it(
     monkeypatch: pytest.MonkeyPatch,
@@ -539,6 +573,8 @@ async def test_a_write_whose_only_passing_set_has_a_drifted_case_is_held_naming_
         0,
         1,
     )
+    assert "(revision 3, missing): 1 case drifted: " in refused.value.message
+    assert "records passing results at the new revision for content hash" in refused.value.message
 
 
 def test_a_high_row_the_request_did_not_carry_names_no_hash() -> None:

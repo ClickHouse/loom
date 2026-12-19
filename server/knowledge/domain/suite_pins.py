@@ -48,9 +48,14 @@ def named_by(kind: str) -> str:
     return _ITEM[kind][1]
 
 
-def pinned(cases: Iterable[Case]) -> set[PinRef]:
-    """Every item the pins of `cases` name."""
-    return {ref(pin) for case in cases for pin in case.get("pins") or ()}
+def pinned(cases: Iterable[Case]) -> dict[PinRef, dict[str, str]]:
+    """Every item the pins of `cases` name, with the digest its pins stored at each
+    revision they pinned."""
+    out: dict[PinRef, dict[str, str]] = {}
+    for case in cases:
+        for pin in case.get("pins") or ():
+            out.setdefault(ref(pin), {})[str(pin["revision"])] = str(pin["digest"])
+    return out
 
 
 def _refused(case_id: str, message: str, reason: str, field: str) -> ValidationError:

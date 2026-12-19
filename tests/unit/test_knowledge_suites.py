@@ -895,7 +895,11 @@ def test_the_migration_constant_names_the_file() -> None:
     assert (MIGRATIONS_DIR / f"{suites_app.SUITES_MIGRATION:03d}_knowledge_suites.sql").exists()
 
 
-def test_only_get_and_publish_select_the_cases_column(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_only_get_publish_and_the_pins_read_touch_the_cases_column(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when another read selects the column that holds case text, or when the read
+    of a revision's pins answers more of a case than its id and its pins."""
     ch = RecordingCH().on("FROM loom.knowledge_suites", []).on("FROM loom.agent_runs", [])
     ch.install(monkeypatch, "server.knowledge.app.suites")
 
@@ -927,9 +931,17 @@ def test_only_get_and_publish_select_the_cases_column(monkeypatch: pytest.Monkey
     [row] = ch.inserted("loom.knowledge_suites")
     assert row["revision"] == 1 and json.loads(row["cases"])[0]["case_id"] == "refund-window"
     assert (row["case_ids"], row["case_kinds"]) == (["refund-window"], ["expect"])
-    # the store's own text: one function names the column
+    # The store's own text: `head` alone selects the column, and the pins read extracts
+    # each pinned case's id and pins from it inside the statement.
     source = (ROOT / "server/knowledge/store/suites.py").read_text()
     assert source.count('"cases"') == 1
+    pinned = RecordingCH().on("FROM loom.knowledge_suites", [])
+    asyncio.run(suites_store.pinned_cases("o", "ns", {"billing": 3}, ch=pinned))
+    [pins] = [" ".join(s.sql.split()) for s in pinned.statements("loom.knowledge_suites")]
+    assert "JSONExtractArrayRaw(cases)" in pins and not re.search(r"SELECT[^(]*\bcases\b", pins)
+    assert "JSONExtractRaw(c, 'case_id')" in pins and "JSONExtractRaw(c, 'pins')" in pins
+    for field in ("prompt", "expectation", "withdrawn", "origin"):
+        assert field not in pins
 
 
 def test_a_read_of_one_revision_filters_on_it() -> None:

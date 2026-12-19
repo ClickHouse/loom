@@ -11,6 +11,8 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from server.core.errors import suite_repin_remedy
+
 # The closed set a result's `code` is drawn from: "" for a decided key, else why the key
 # is left as it is. `not_proposed` words its sentence with the status the row holds, and
 # `checks_required` with the suite and what its checks say (`checks_reason`). A writer
@@ -75,13 +77,7 @@ def checks_reason(
     if state == "failed":
         what = f"{cases(failed)} failed for this content"
     elif drifted:
-        what = (
-            f"{cases(drifted)} drifted: the pinned evidence changed or is gone. Pin the "
-            "current evidence on the Regression suites page (Pin current evidence), or run "
-            f"`loom suites show {suite} --namespace <namespace> --out suite.json`, then "
-            "`loom suites publish suite.json --namespace <namespace> --repin --apply`; "
-            "for evidence that is gone, remove its pin or its case from suite.json first"
-        )
+        what = suite_repin_remedy(suite, drifted)
     elif state == "outdated":
         what = "its results are for other content or an earlier revision"
     elif unavailable:

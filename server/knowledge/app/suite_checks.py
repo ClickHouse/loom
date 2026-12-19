@@ -120,12 +120,9 @@ async def _checks(
         if suite != suite_of[key]:
             continue
         group = (str(row["content_sha256"]), int(row["suite_revision"]))
-        drifted = drift.get(suite) if group[1] == revisions[suite] else None
-        groups.setdefault(key, {})[group] = (
-            suite_state.counts_excluding(row["case_ids"], row["candidate"], drifted)
-            if drifted
-            else suite_state.Counts(int(row["passed"]), int(row["failed"]), int(row["unavailable"]))
-        )
+        # Drift is of the current revision's cases; a set at an earlier one decides nothing.
+        drifted = drift.get(suite, frozenset()) if group[1] == revisions[suite] else frozenset()
+        groups.setdefault(key, {})[group] = suite_state.deciding_counts(row, drifted)
     out: dict[tuple[str, str], Checks] = {}
     for key, sha in contents:
         suite = suite_of.get(key)

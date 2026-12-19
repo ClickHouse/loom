@@ -189,13 +189,20 @@ follows the row a read with no agent filter serves, the newest, so a newer write
 agent reads as drift. Under the Postgres authority the document and memory
 reads go to Postgres, so a write ClickHouse has not received yet does not read as drift.
 A memory row is read only for its version and the digest of its value: the value is
-never kept, logged or served. The read fetches each pinned row's value and hashes it as
-`memory.get` does, rather than taking the stored `content_sha256` with no value: the
+never kept, logged or served. A resolution fetches each pinned row's value and hashes it
+as `memory.get` does, rather than taking the stored `content_sha256` with no value: the
 stored hash differs from the served one for some values (an object with a null member),
 and a row stored without a hash has none, so only the served hash gives every pin the
-digest a read of that version answers. The fetch is one statement a batch of 200 keys,
-and its cost grows with the size of the pinned values, which a covered write, an
-acceptance, the proposals listing and `get` each read once.
+digest a read of that version answers. A drift read, which a covered write, an
+acceptance, the proposals listing and `get` each make, first reads each pinned key's
+row by its key columns alone (`namespace_head_versions`), one statement a batch of 200
+keys under the same filters and pick as the value read. A version row changes in place
+only by a redaction, so a row still at a version the pins stored, and not redacted,
+serves the value they hashed, and their digest stands. Only the values of the other
+keys, written, deleted or redacted since the publish, are fetched and hashed. Under the
+ClickHouse authority a pinned key that did not change therefore costs no value read,
+whatever the size of its value; under the Postgres authority the heads come whole from
+Postgres, and an unchanged key's value is not hashed.
 
 A case drifts when an item it pins now holds another digest, or no longer exists; a new
 revision with the same digest is no drift. `knowledge.suites.get` reads the current
@@ -424,7 +431,8 @@ are counted in `drifted`, and a set with one reads `missing` unless another case
 pins the covering suites' current revisions hold, made only when a key or address is
 covered, which extracts each pinned case's id and pins inside the statement and answers
 no case text (`suites.pinned_cases`), then the reads of the items' current digests, one
-a kind and batch of 200, one after another. The read of the sets then takes the
+a kind and batch of 200, one after another, plus the values of the pinned memory rows
+that moved ([evidence pins](#evidence-pins)). The read of the sets then takes the
 deciding set's case ids with its outcomes, as one tuple of one row, so an id is never
 paired with another set's outcome. A suite without pins reads no item and no case id.
 The listing, a held write, an acceptance and a submit's answer read the state through
@@ -497,9 +505,9 @@ halves, and the read fails only when one key alone holds more. `count_only` read
 neither table. The reads are plain: a set recorded on another replica shows on the next
 listing.
 
-The listing never fails on the checks. When either read fails it answers with `checks`
-null on every row and `checks_unread` in `degraded`: an unread state is never served as
-`satisfied`, and the listing decides nothing.
+The listing never fails on the checks. When any of these reads fails it answers with
+`checks` null on every row and `checks_unread` in `degraded`: an unread state is never
+served as `satisfied`, and the listing decides nothing.
 
 ## A required suite
 
@@ -574,8 +582,10 @@ A row more than one of them refuses answers the earliest one's refusal.
 - **The refusal.** 409 `CHECKS_REQUIRED`, raised before any insert under both
   authorities. `detail.held` lists up to 50 held keys with the suite, its revision, the
   state, the counts and the content hash that results are recorded under, and
-  `detail.held_total` counts them all. A token narrowed below the namespace is served no
-  state and no counts, and the hash of a row graded `high` is served only to a request
+  `detail.held_total` counts them all. When the first entry counts drifted cases, the
+  message names the publish that pins the current evidence before the results, which
+  count only at the revision that publish writes: a submit cannot clear drift. A token
+  narrowed below the namespace is served no state and no counts, and the hash of a row graded `high` is served only to a request
   that carried the row's value. Any other request reads it: a copy or a move from the
   row it named, a restore from the key's newest version in `memory.history`, since the
   key holds no live row. No audit row is written for a pass or a refusal: the write's

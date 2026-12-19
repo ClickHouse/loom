@@ -326,7 +326,30 @@ def test_a_held_text_keeps_its_drifted_cases_in_the_refusal_and_the_sync_record(
     from server.knowledge.domain.sources import checks_held_shown
 
     held = _held(state="missing", failed=0, drifted=2)
-    assert ChecksRequiredError([held], narrowed=False).extra["held"][0]["drifted"] == 2
+    error = ChecksRequiredError([held], narrowed=False)
+    assert error.extra["held"][0]["drifted"] == 2
+    # Results cannot clear drift: the message names the re-pin, then results for the
+    # address at the revision it writes.
+    assert (
+        f"'{URI}' is held by required regression suite 'billing' (revision 3, missing): "
+        + ("2 cases drifted: the pinned evidence changed or is gone. Pin the current evidence ")
+        in error.message
+    )
+    assert "`loom suites show billing --namespace <namespace> --out suite.json`" in error.message
+    assert error.message.endswith(
+        "first; then an administrator of the namespace records passing results at the new "
+        f"revision for content hash {NEW} with knowledge.suites.submit_results (source_uri), "
+        "then send the same write again."
+    )
+    for message in (
+        ChecksRequiredError([_held()], narrowed=False).message,
+        ChecksRequiredError([held], narrowed=True).message,  # served no counts, so no drift
+    ):
+        assert "drifted" not in message and "new revision" not in message
+        assert message.endswith(
+            f"records passing results for content hash {NEW} with "
+            "knowledge.suites.submit_results (source_uri), then send the same write again."
+        )
     record = rules.held_record(held, revision="")
     assert record["drifted"] == 2
     (shown,) = checks_held_shown({"checks_held": {"k": record}})["checks_held"]

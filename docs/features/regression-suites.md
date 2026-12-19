@@ -760,7 +760,11 @@ current revision answers 409 `CHECKS_REQUIRED` and stores nothing:
 ```
 
 `held` lists at most 50 keys and `held_total` counts them all. `content_sha256` is the
-hash to send to `knowledge.suites.submit_results`; a client never computes it. A token
+hash to send to `knowledge.suites.submit_results`; a client never computes it.
+`drifted` counts the suite's cases whose [pinned evidence](#evidence-pins) changed or is
+gone. Results cannot clear them, so for an entry with `drifted` above 0 the message
+names first the re-pin that an acceptance's `reason` names above, then results for the
+hash at the new revision that publish writes. A token
 narrowed to one user or session reads `state` as `""` and no counts. For a row graded
 `high` whose value the request did not carry (a restore, a copy, a move) the hash is
 `""`. After a copy or a move, read the row the request named with `memory.get_by_id` for
@@ -816,6 +820,7 @@ The refusal names the address in place of a key, and the hash is always served:
         "passed": 0,
         "failed": 0,
         "unavailable": 0,
+        "drifted": 0,
         "content_sha256": "51c0a7e2…"
       }
     ],

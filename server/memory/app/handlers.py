@@ -655,6 +655,22 @@ async def namespace_rows_by_keys(org: str, namespace: str, keys: list[str]) -> l
     return [row for row in rows if row.status in SERVED_STATUSES]
 
 
+async def namespace_head_versions(
+    org: str, namespace: str, keys: list[str]
+) -> dict[str, tuple[int, bool]]:
+    """The version of the row `namespace_rows_by_keys` answers for each of `keys`, and
+    whether a redaction rewrote it at that version, read with no part of its value: a
+    row at a version read before, and not redacted, serves the value it served then."""
+    import server.memory.store as memory_repo
+
+    rows = await memory_repo.head_versions_by_keys(org, namespace, keys, scope=_NAMESPACE_OWN)
+    return {
+        str(r["memory_key"]): (int(r["version"]), bool(r["redacted"]))
+        for r in rows
+        if r["status"] in SERVED_STATUSES
+    }
+
+
 async def handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
     from server.operations import read_projection
 

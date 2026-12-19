@@ -8,12 +8,14 @@ pin's answer never depends on who asks, and a user's item reads as no item, as d
 copy of an assigned source nobody verified within the bound. Each read goes through the
 store that serves the item, Postgres-aware where the item's store is, so a write
 ClickHouse has not received yet does not read as drift. A memory row is read only to
-find its version and the digest of its value: no value is kept, logged or served.
+find its version and the digest of its value: no value is kept, logged or served. A
+drift read fetches a pinned row's value only when the row is not at a version its pins
+stored, or was redacted: a version row changes in place only by a redaction.
 """
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from itertools import batched
 
 from server.code.app import memory_links
@@ -26,10 +28,13 @@ from server.knowledge.domain.suite_pins import Current, PinRef
 
 # Items one statement names.
 _BATCH = 200  # not a setting: a statement's bound, as `file_rows_for_paths` cuts paths
+# Items by the name their store knows them by, each with the digest its pins stored at
+# each revision they pinned: empty for a publish's resolution, which stores them.
+Stored = Mapping[str, Mapping[str, str]]
 
 
-async def _documents(org: str, namespace: str, uris: list[str]) -> dict[str, Current]:
-    heads = await document_reads.document_heads(org, namespace, uris)
+async def _documents(org: str, namespace: str, stored: Stored) -> dict[str, Current]:
+    heads = await document_reads.document_heads(org, namespace, list(stored))
     return {
         uri: Current(str(head.revision), head.content_sha256)
         for uri, head in heads.items()
@@ -37,18 +42,34 @@ async def _documents(org: str, namespace: str, uris: list[str]) -> dict[str, Cur
     }
 
 
-async def _memories(org: str, namespace: str, keys: list[str]) -> dict[str, Current]:
+async def _memories(org: str, namespace: str, stored: Stored) -> dict[str, Current]:
+    """The current version and served digest of each key. A row still at a version its
+    pins stored, and not redacted, serves the value they hashed, so with stored pins one
+    statement of key columns finds the rows, and only the others' values are fetched."""
     # Imported here: the memory write path reads the suites through this module.
-    from server.memory.app.handlers import namespace_rows_by_keys
+    from server.memory.app.handlers import namespace_head_versions, namespace_rows_by_keys
 
-    rows = await namespace_rows_by_keys(org, namespace, keys)
-    return {
-        row.memory_key: Current(str(row.version), served_content_sha256(row.value)) for row in rows
-    }
+    current: dict[str, Current] = {}
+    moved = list(stored)
+    if any(stored.values()):
+        heads = await namespace_head_versions(org, namespace, moved)
+        moved = []
+        for key, (version, redacted) in heads.items():
+            digest = None if redacted else stored[key].get(str(version))
+            if digest is None:
+                moved.append(key)
+            else:
+                current[key] = Current(str(version), digest)
+    rows = await namespace_rows_by_keys(org, namespace, moved) if moved else []
+    current.update(
+        (row.memory_key, Current(str(row.version), served_content_sha256(row.value)))
+        for row in rows
+    )
+    return current
 
 
-async def _files(org: str, namespace: str, paths: list[str]) -> dict[str, Current]:
-    files = await memory_links.indexed_files(org, namespace, paths)
+async def _files(org: str, namespace: str, stored: Stored) -> dict[str, Current]:
+    files = await memory_links.indexed_files(org, namespace, list(stored))
     return {path: Current(f.indexed_commit, f.blob_sha) for path, f in files.items()}
 
 
@@ -61,18 +82,22 @@ def _name(item: PinRef) -> str:
     return path if suite_pins.named_by(kind) == "path" else key
 
 
-async def current_of(org: str, namespace: str, refs: Collection[PinRef]) -> dict[PinRef, Current]:
+async def current_of(
+    org: str, namespace: str, refs: Mapping[PinRef, Mapping[str, str]]
+) -> dict[PinRef, Current]:
     """The current revision and digest of each of `refs` in the suite's namespace; a
-    ref that names no item of the namespace's own is absent. One read a kind and batch,
-    one after another: a revision's pins hold up to 1,600 items, and the reads run
-    inside a write's gate."""
+    ref that names no item of the namespace's own is absent. Each ref maps to the digest
+    its pins stored at each revision (`suite_pins.pinned`), empty for a resolution. One
+    read a kind and batch, one after another, and for a memory key with stored pins one
+    more: a revision's pins hold up to 1,600 items, and the reads run inside a write's
+    gate."""
     by_kind: dict[str, dict[str, PinRef]] = {}
     for item in refs:
         by_kind.setdefault(item[0], {})[_name(item)] = item
     current: dict[PinRef, Current] = {}
     for kind, items in by_kind.items():
         for part in batched(sorted(items), _BATCH):
-            found = await _READS[kind](org, namespace, list(part))
+            found = await _READS[kind](org, namespace, {name: refs[items[name]] for name in part})
             current.update((items[name], now) for name, now in found.items())
     return current
 
@@ -86,7 +111,8 @@ async def resolve(
     the cases of the revision the publish edits. A refusal names the first pin, in case
     and pin order, that names no item or a revision that is not the current one."""
     planned, wanted = suite_pins.plan(cases, head_cases)
-    current = await current_of(org, namespace, {item for _, _, item in wanted}) if wanted else {}
+    asked: dict[PinRef, Mapping[str, str]] = {item: {} for _, _, item in wanted}
+    current = await current_of(org, namespace, asked) if asked else {}
     by_id = {str(case["case_id"]): case for case in planned}
     for case_id, index, item in wanted:
         pins = by_id[case_id]["pins"]
