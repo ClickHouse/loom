@@ -3204,31 +3204,29 @@ namespace lock would refuse those writes instead of queueing them.
 
 A feature that has to change several values together, or order a change against a reader that
 may not have seen it yet, keeps its control state as one JSON document per subject in
-`loom.control_state` (`server/core/control_state.py`), changed by compare-and-set on the
-document's `rev` and incarnation `gen` (a random hex set at create and carried unchanged by
-every write): of two writers that read one value one lands, and the other reads again and
-decides again (`mutate`). The `rev` is the fence a reader waits on, never a clock. A delete is
-logical: `delete_if` writes the reserved `{"__tombstone__": true}` body at `rev + 1` with the
-same `gen` and keeps the row (a KeeperMap key is never physically removed), while `read` and
-`read_prefix` skip tombstones and a conditional write or delete never matches one. `create`
-revives a tombstoned key with a new `gen` at `rev + 1` past the tombstone, so a key's revision
-keeps climbing across delete and revive; a feature body equal to the tombstone body is
-refused. The contract (`ControlStore`: read, read by prefix ordered by key with a limit, create, compare-and-set, delete at a revision) has one backend per
+`loom.control_state` (`server/core/control_state.py`). The contract (`ControlStore`) is `read`,
+`read_prefix` (ordered by key, with a limit), `create` (a key that is absent), `cas` and
+`delete_if` (at the `rev` and `gen` read), and `mutate`, the loop on top: read, decide the new
+body, write it with one compare-and-set, and when another writer got there first decide again
+from the key as it is then. `rev` is the document's version, the fence a reader waits on and
+never a clock; `gen` is its incarnation, a random hex set at create. Of two writers that read
+one value one lands. A delete removes the key; a key created again has a new `gen` and starts at
+revision 1, so a write that read the earlier document matches nothing. One backend serves each
 authority, chosen where the server starts (`control_state()`, `pg.enabled()`):
 
 1. ClickHouse authority, Loom Lite included: `KeeperControlState`, a key of the KeeperMap table
-   (the `control_state` migration in `schemas/migrations`) under `keeper_map_strict_mode = 1`, as `server/core/leases.py` takes a lease.
-   Keeper runs everywhere and chDB embeds one (`server/core/chdb.py`). A ClickHouse-authority
-   server imports no Postgres backend and opens no Postgres connection.
+   (the `control_state` migration in `schemas/migrations`) under `keeper_map_strict_mode = 1`,
+   as `server/core/leases.py` takes a lease. Keeper runs everywhere and chDB embeds one
+   (`server/core/chdb.py`). A ClickHouse-authority server imports no Postgres backend and opens
+   no Postgres connection. A `create` reads the key back after its insert, whatever the insert
+   answered, and decides from that one read: this call's `gen` there is revision 1, another key
+   is False, and no key raises.
 2. Postgres authority: `pg_control_state.PgControlState`, a row of the table of the same name
-   (the `control_state` migration in `schemas/pg_migrations`) written by `UPDATE … WHERE key = $1 AND rev = $2 AND gen = $3`, imported only under
-   `pg.enabled()`.
+   (the `control_state` migration in `schemas/pg_migrations`) written by
+   `UPDATE … WHERE key = $1 AND rev = $2 AND gen = $3`, imported only under `pg.enabled()`.
 
 A write checks the write deadline once before its statement, and `mutate` calls `before_write`
-(a seeder's entry lease) once before each write. A `create` under ClickHouse authority reads the
-key back after its insert, whatever the insert answered, and decides from that one read: this
-call's `gen` there is revision 1, another incarnation (live or tombstoned) is False, and no key
-raises.
+(a seeder's entry lease) once before each write.
 
 `tests/integration/test_control_state_live_ch.py` holds every backend to the same promises and
 races two writers on each. A deployment that moves from the ClickHouse authority to Postgres

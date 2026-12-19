@@ -5,57 +5,33 @@ reader that may not have seen it yet, keeps its control state as one document pe
 instead of a lease and a row per value. `key` names the feature and its subject
 (`<feature>:<subject>` or `<feature>/<subject>`; the prefix is the feature's), `body` is the
 feature's whole state for the subject, `rev` the document's version, `gen` its incarnation and
-`by` a nonce of the live write that made it (a delete keeps the nonce of the value it
-replaces, so a tombstone names the write it superseded). A change reads the document,
-decides the new body from what it read and writes it with one compare-and-set on
-`(rev, gen)`: of two writers that read
-one value one lands, the other reads again and decides again (`mutate`). `rev` is the fence a
-reader of the key waits on, never a clock. Nothing here knows what a body holds.
+`by` a nonce of the write that made the current value. Nothing here knows what a body holds.
 
-`gen` is a random hex set when the key is created (or revived) and carried unchanged by every
-compare-and-set. A delete is logical: `delete_if` writes a tombstone body
-(`TOMBSTONE_BODY`, the reserved `{"__tombstone__": true}` flag) at `rev + 1` with the same
-`gen` instead of removing the row, so the physical key is never recreated and `rev` never
-restarts. `read` and `read_prefix` skip tombstones (`read` answers None); a conditional write
-or delete never matches a tombstone. `create` revives a tombstoned key by compare-and-set from
-the tombstone's `rev` and `gen` with a new `gen` and `rev = tombstone rev + 1`, so a key
-deleted and created again is another document whose revision is past the first one.
+The contract (`ControlStore`): `read` a key, `read_prefix` the keys under a prefix, `create` a
+key that is absent, `cas` a key at the `rev` and `gen` read, `delete_if` a key at the `rev` and
+`gen` read, and `mutate`, the loop on top: read, decide the new body from what was read, write
+it with one compare-and-set, and when another writer got there first decide again from the key
+as it is then. Of two writers that read one value one lands. A delete removes the key; a key
+created again has a new `gen` and starts at revision 1, so a write that read the earlier
+document matches nothing.
 
-`mutate` retries a decision when a write does not read back as landed. A compare-and-set sent
-through Keeper can land and be superseded by another writer before its read-back observes it,
-and a lost create answer retried by the driver can find its own key at revision 1; in both
-cases `mutate` calls `decide` again on a key that already holds its write's effect. `decide`
-must therefore be a function of the key as read alone: re-deciding after its own write landed
-returns `keep` (or the same body and answer), so the change applies once. A lost answer is not
-a lost write only where the answer is observed. `mutate` writes nothing when `decide` returns
-`keep` or a body equal to the one it read, and answers the revision it read.
+`decide` must be a function of the key as read alone: a compare-and-set can land and be
+superseded before its read-back observes it, and `mutate` then decides again on a key that
+already holds its effect. Re-deciding after its own write landed returns `keep` (or the same
+body and answer), so the change applies once. `mutate` writes nothing when `decide` returns
+`keep` or a body whose JSON text equals the one it read, and answers the revision it read.
 
-One contract, two backends, chosen once by the storage authority (`pg.enabled()`, as
-`server/knowledge/store/documents.py` picks `pg_documents`; `control_state()`):
-
-- ClickHouse authority: `KeeperControlState`, a key of the KeeperMap table
-  `loom.control_state` (the `control_state` migration in `schemas/migrations`) under
-  `keeper_map_strict_mode = 1`, the way `server/core/leases.py` takes a lease and
-  `KeeperLeases.try_claim` (`server/tasks/store/repo.py`) raises `fence`: Keeper checks the
-  znode version in the same multi-op as the write. ClickHouse-only and Lite (chDB embeds a
-  Keeper, `server/core/chdb.py`) run it, and a ClickHouse-authority server opens no Postgres
-  connection.
-- Postgres authority: `pg_control_state.PgControlState`, a row of `loom.control_state`
-  (the `control_state` migration in `schemas/pg_migrations`) with
-  `UPDATE … WHERE rev = $n AND gen = $m`, imported only under `pg.enabled()`.
-
-Both promise what `ControlStore` says; everything above (`mutate`, the features) is written
-once. A compare-and-set, delete or revive answers whether this call's write landed, read back
-by its nonce where the backend cannot say; `create` answers the revision it wrote (1, or the
-tombstone's revision + 1 for a revive), or False when a live key is there. A lost race is an
-answer and any other error is raised.
+One contract, two backends, chosen once by the storage authority (`pg.enabled()`,
+`control_state()`): `KeeperControlState` on the KeeperMap table `loom.control_state` (the
+`control_state` migration in `schemas/migrations`, `keeper_map_strict_mode = 1`: Keeper checks
+the znode version in the same multi-op as the write), and `pg_control_state.PgControlState` on
+a row of `loom.control_state` (`schemas/pg_migrations`), imported only under `pg.enabled()`.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
-import logging
 import random
 import secrets
 from collections.abc import Awaitable, Callable
@@ -65,20 +41,11 @@ from typing import Any, Literal, Protocol
 from server.core import pg, write_deadline
 from server.core.errors import BackendUnavailableError, OverloadedError
 
-log = logging.getLogger(__name__)
-
-# The reserved body a delete writes: `delete_if` posts it at `rev + 1` with the same `gen`,
-# keeping the row (and the Keeper znode) so a physical key is never recreated. A feature body
-# equal to it is refused (`ValueError`).
-TOMBSTONE_BODY: dict[str, Any] = {"__tombstone__": True}
-TOMBSTONE_JSON = json.dumps(TOMBSTONE_BODY, sort_keys=True)
-
 _STRICT = "SETTINGS keeper_map_strict_mode = 1"
 READ = "SELECT key, rev, by, gen, body FROM loom.control_state"
 # `insert_keeper_max_retries = 0`: the KeeperMap sink would otherwise retry its create multi
 # inside the server after a Keeper connection loss, and a retry of a create that landed answers
-# `Node exists`; with it off, `Node exists` on the one attempt `create` sent means the key was
-# already there, and a lost answer surfaces as another error (state (c) of `create`).
+# `Node exists`.
 INSERT = (
     f"INSERT INTO loom.control_state (key, rev, by, gen, body) {_STRICT}, async_insert = 0, "
     "insert_keeper_max_retries = 0 "
@@ -86,26 +53,15 @@ INSERT = (
 )
 # The version and incarnation test sits in the WHERE: it is evaluated on the znode version the
 # write checks, so a write that read an older value or another incarnation changes nothing.
-# The tombstone term keeps a compare-and-set from matching a deleted key. The three mutating
-# statements below spell out the table name so the static ClickHouse mutation inventory
+# The statements spell out the table name so the static ClickHouse mutation inventory
 # (`tests/unit/test_clickhouse_mutation_inventory.py`) sees these KeeperMap writes.
 UPDATE = (
     "ALTER TABLE loom.control_state UPDATE rev = rev + 1, by = {by:String}, body = {body:String} "
-    f"WHERE key = {{key:String}} AND rev = {{rev:UInt64}} AND gen = {{gen:String}} "
-    f"AND body != {{tombstone:String}} {_STRICT}"
+    f"WHERE key = {{key:String}} AND rev = {{rev:UInt64}} AND gen = {{gen:String}} {_STRICT}"
 )
-# A create revives a tombstoned key: a new generation at the tombstone's revision + 1.
-REVIVE = (
-    "ALTER TABLE loom.control_state UPDATE rev = rev + 1, by = {by:String}, gen = {gen:String}, "
-    f"body = {{body:String}} "
-    f"WHERE key = {{key:String}} AND rev = {{rev:UInt64}} AND gen = {{old_gen:String}} "
-    f"AND body = {{tombstone:String}} {_STRICT}"
-)
-# delete_if writes the tombstone at rev + 1 with the same generation; never over a tombstone.
-TOMBSTONE_UPDATE = (
-    "ALTER TABLE loom.control_state UPDATE rev = rev + 1, body = {body:String} "
-    f"WHERE key = {{key:String}} AND rev = {{rev:UInt64}} AND gen = {{gen:String}} "
-    f"AND body != {{tombstone:String}} {_STRICT}"
+DELETE = (
+    "ALTER TABLE loom.control_state DELETE "
+    f"WHERE key = {{key:String}} AND rev = {{rev:UInt64}} AND gen = {{gen:String}} {_STRICT}"
 )
 
 # How often a change decides again after the key moved under it before it answers OVERLOADED.
@@ -114,57 +70,14 @@ ATTEMPTS = 30  # not a setting: bounds a loop that only repeats while other writ
 PAUSE_S = 0.02  # not a setting: spreads the writers that lost together
 
 
-def key_exists(e: BaseException) -> bool:
-    return "Node exists" in str(e)
-
-
 def lost_race(e: BaseException) -> bool:
     return "Bad version" in str(e) or "No node" in str(e)
-
-
-def is_tombstone(body: Any) -> bool:
-    """Whether `body` is the reserved tombstone written by `delete_if`.
-
-    The check is exact on the JSON value: only the single boolean `true` flag matches, so a
-    body such as `{"__tombstone__": 1}` is an ordinary feature body and agrees with both
-    backends' exact JSON comparison.
-    """
-    return (
-        isinstance(body, dict)
-        and len(body) == 1
-        and type(body.get("__tombstone__")) is bool
-        and body.get("__tombstone__") is True
-    )
-
-
-def _reject_tombstone_body(body: dict[str, Any]) -> None:
-    if is_tombstone(body):
-        raise ValueError("the reserved tombstone body cannot be written as a feature body")
-
-
-def _landed(now: Versioned | None, rev: int, by: str, gen: str) -> bool:
-    """Whether the key as read back after a compare-and-set on `rev` and `gen` carries
-    evidence that this write landed: at `rev + 1` with this write's nonce, or a tombstone
-    of this incarnation past `rev + 1` that keeps this write's nonce. A delete keeps the
-    nonce of the value it replaced, so a tombstone naming this write proves this write
-    was the value the delete superseded; the caller must still be told it landed, or a
-    change deciding again would create the key again and revive the deleted one. A
-    tombstone naming another writer (another writer's compare-and-set landed at
-    `rev + 1`, then a delete tombstoned it at `rev + 2`), a live key past `rev + 1`,
-    another incarnation or no key at all answers not landed: the caller reads again and
-    decides again from what is there, so `decide` must be idempotent given the key as read."""
-    if now is None:
-        return False
-    if (now.rev, now.by, now.gen) == (rev + 1, by, gen):
-        return True
-    return now.rev > rev + 1 and now.by == by and now.gen == gen and is_tombstone(now.body)
 
 
 @dataclass(frozen=True)
 class Versioned:
     """A key as one read returned it: `rev` is its version, `gen` its incarnation, `by` the
-    nonce of the last live write that made it (a tombstone keeps the replaced write's), `body`
-    the feature's state."""
+    nonce of the write that made the value, `body` the feature's state."""
 
     key: str
     rev: int
@@ -177,53 +90,34 @@ class ControlStore(Protocol):
     """What a backend promises. Each write is atomic with its version and incarnation test."""
 
     async def read(self, key: str) -> Versioned | None:
-        """The key as it reads now, None when it holds none or is tombstoned."""
+        """The key as it reads now, None when it holds none."""
         ...
 
     async def read_prefix(self, prefix: str, *, limit: int | None = None) -> list[Versioned]:
-        """Every live key that starts with `prefix` (up to `limit`), sorted by key;
-        tombstones are skipped."""
+        """Every key that starts with `prefix` (up to `limit`), sorted by key."""
         ...
 
     async def create(self, key: str, body: dict[str, Any]) -> int | Literal[False]:
-        """Make the key at revision 1 with a fresh `gen`, or revive a tombstoned key at its
-        tombstone's revision + 1 with a fresh `gen`. The revision written (1, or the tombstone's
-        revision + 1), or False when a live key is there. False can also mean this call's
-        create or revive landed and a later incarnation superseded it before the read-back;
-        as with `cas`, a caller deciding again must decide idempotently from the key it
-        reads next."""
+        """Make the key at revision 1 with a fresh `gen`: 1, or False when a key is there
+        (False can also mean this call's create landed and was deleted or replaced before the
+        read-back; a caller deciding again must decide idempotently from the key it reads
+        next)."""
         ...
 
     async def cas(self, key: str, rev: int, gen: str, body: dict[str, Any]) -> bool:
-        """Replace the body of a live `key` while it is at `rev` and `gen`, raising `rev` by
-        one; True when this write landed, False when the key had moved on, is gone or is
-        another incarnation. A tombstone is never matched. A caller that decides again after
-        False must decide idempotently from the key it reads next: this write may have landed
-        and been superseded."""
+        """Replace the body of `key` while it is at `rev` and `gen`, raising `rev` by one;
+        True when this write landed, False when the key had moved on, is gone or is another
+        incarnation. A caller that decides again after False must decide idempotently from
+        the key it reads next: this write may have landed and been superseded."""
         ...
 
     async def delete_if(self, key: str, rev: int, gen: str) -> bool:
-        """Tombstone a live `key` at `rev + 1` (same `gen`) while it is at `rev` and `gen`;
-        True when it is gone (tombstoned by this write or an earlier one). A tombstone is
-        never matched."""
+        """Remove the key while it is at `rev` and `gen`; True when it is gone."""
         ...
-
-
-class Keyed(Protocol):
-    """What `mutate` asks of a backend: the read and the two writes of a key."""
-
-    async def read(self, key: str) -> Versioned | None: ...
-
-    async def create(self, key: str, body: dict[str, Any]) -> int | Literal[False]:
-        """As `ControlStore.create`: False can also mean this write landed and was
-        superseded before the read-back."""
-        ...
-
-    async def cas(self, key: str, rev: int, gen: str, body: dict[str, Any]) -> bool: ...
 
 
 def control_state(ch: Any = None) -> ControlStore:
-    """The backend of this deployment's storage authority, chosen where the server starts."""
+    """The backend of the deployment's storage authority."""
     if pg.enabled():
         from server.core.pg_control_state import PgControlState
 
@@ -239,6 +133,12 @@ def _versioned(r: dict[str, Any]) -> Versioned:
 
 def _nonce() -> str:
     return secrets.token_hex(8)
+
+
+def _body_text(body: dict[str, Any]) -> str:
+    """The JSON text both stores write for `body`, and the one a body is compared by: sorted
+    keys, no NaN or infinity."""
+    return json.dumps(body, sort_keys=True, allow_nan=False)
 
 
 def _client(ch: Any) -> Any:
@@ -259,145 +159,79 @@ class KeeperControlState:
     def ch(self) -> Any:
         return _client(self._arg)
 
-    async def _read_raw(self, key: str) -> Versioned | None:
+    async def read(self, key: str) -> Versioned | None:
         from server.core.ch import decision_reads, sequential_reads
 
         with sequential_reads(), decision_reads():
             row = await self.ch.query_one(f"{READ} WHERE key = {{key:String}}", {"key": key})
         return None if row is None else _versioned(row)
 
-    async def read(self, key: str) -> Versioned | None:
-        now = await self._read_raw(key)
-        return None if now is None or is_tombstone(now.body) else now
-
     async def read_prefix(self, prefix: str, *, limit: int | None = None) -> list[Versioned]:
         from server.core.ch import decision_reads, sequential_reads
 
-        sql = f"{READ} WHERE startsWith(key, {{prefix:String}}) AND body != {{tombstone:String}}"
-        params: dict[str, Any] = {"prefix": prefix, "tombstone": TOMBSTONE_JSON}
-        sql += " ORDER BY key"
+        sql = f"{READ} WHERE startsWith(key, {{prefix:String}}) ORDER BY key"
+        params: dict[str, Any] = {"prefix": prefix}
         if limit is not None:
             sql += " LIMIT {limit:UInt64}"
             params["limit"] = int(limit)
         with sequential_reads(), decision_reads():
             rows = await self.ch.query_all(sql, params)
-        live = []
-        for r in rows:
-            v = _versioned(r)
-            if not is_tombstone(v.body):
-                live.append(v)
-        return sorted(live, key=lambda v: v.key)
+        return sorted((_versioned(r) for r in rows), key=lambda v: v.key)
 
     async def create(self, key: str, body: dict[str, Any]) -> int | Literal[False]:
-        """Create `key` with `body`, one write at most.
-
-        The key is read first. (1) A tombstone: the create revives it by compare-and-set from
-        that revision and generation, with a new `gen`; the revive answers the revision
-        written, or False when another writer moved the key first (a lost race). (2) A live
-        key: False, nothing sent. (3) No key: an insert, whatever it answers (success, an
-        error, `Node exists` included: the client library may resend a request on its own),
-        and then one read of the key decides: this call's `gen` there (live, or tombstoned by
-        a delete, which keeps `gen`) answers revision 1; another incarnation, live or
-        tombstoned, answers False (a tombstone is never revived after an insert: this call
-        cannot prove its own insert did not land), and `mutate` decides again from what is
-        there (`decide` must be idempotent given the key as read); no key raises the insert's
-        error, or `BackendUnavailableError` when the insert answered success. The write
-        deadline is checked before the insert and before the revive. False can also mean this
-        call's write landed and a later incarnation superseded it before the read-back."""
-        _reject_tombstone_body(body)
-        by = _nonce()
+        """Insert the key, whatever the insert answers (success, an error, `Node exists`
+        included: the client library may resend a request on its own), and then one read of
+        the key decides: this call's `gen` there answers revision 1; another key answers
+        False; no key raises the insert's error, or `BackendUnavailableError` when the insert
+        answered success. The write deadline is checked before the insert."""
         gen = _nonce()
-        params = {"key": key, "by": by, "gen": gen, "body": _body_text(body)}
+        params = {"key": key, "by": _nonce(), "gen": gen, "body": _body_text(body)}
         write_deadline.check("a control-state create")
-        before = await self._read_raw(key)
-        if before is not None:
-            if is_tombstone(before.body):
-                return await self._revive(key, before, by, gen, body)
-            return False
         failed: Exception | None = None
         try:
             await self.ch.execute(INSERT, params=params)
         except Exception as e:  # noqa: BLE001 - the read-back decides, the error is kept
             failed = e
-        now = await self._read_raw(key)
+        now = await self.read(key)
         if now is not None:
             return 1 if now.gen == gen else False
         if failed is not None:
             raise failed
         raise BackendUnavailableError("a control-state create was answered and wrote no row")
 
-    async def _revive(
-        self, key: str, tombstone: Versioned, by: str, gen: str, body: dict[str, Any]
-    ) -> int | Literal[False]:
-        params = {
-            "key": key,
-            "rev": tombstone.rev,
-            "old_gen": tombstone.gen,
-            "gen": gen,
-            "by": by,
-            "tombstone": TOMBSTONE_JSON,
-            "body": _body_text(body),
-        }
-        write_deadline.check("a control-state revive")
-        written = tombstone.rev + 1
-        try:
-            await self.ch.execute(REVIVE, params=params)
-        except Exception as e:
-            if not lost_race(e):
-                now = await self._read_raw(key)
-                if now is not None and now.gen == gen:
-                    return written
-                raise
-        now = await self._read_raw(key)
-        return written if now is not None and now.gen == gen else False
-
     async def cas(self, key: str, rev: int, gen: str, body: dict[str, Any]) -> bool:
-        """Landed when the key reads back at `rev + 1` with this write's nonce and `gen`.
-        Where it has moved past `rev + 1` the write may have landed and been replaced since: the
-        caller reads again and decides again from what is there, so `decide` must be idempotent
-        given the key as read. The read-back reads tombstones too: a delete that lands right
-        after this write hides its nonce from `read`, and answering False there would let
-        `mutate` create the key again and revive the deleted one."""
-        _reject_tombstone_body(body)
+        """Landed when the key reads back at `rev + 1` with this write's nonce and `gen`."""
         by = _nonce()
-        params = {
-            "key": key,
-            "rev": rev,
-            "gen": gen,
-            "by": by,
-            "tombstone": TOMBSTONE_JSON,
-            "body": _body_text(body),
-        }
+        params = {"key": key, "rev": rev, "gen": gen, "by": by, "body": _body_text(body)}
         write_deadline.check("a control-state write")
         try:
             await self.ch.execute(UPDATE, params=params)
         except Exception as e:
             if not lost_race(e):
-                if _landed(await self._read_raw(key), rev, by, gen):
+                if _landed(await self.read(key), rev, by, gen):
                     return True
                 raise
-        return _landed(await self._read_raw(key), rev, by, gen)
+        return _landed(await self.read(key), rev, by, gen)
 
     async def delete_if(self, key: str, rev: int, gen: str) -> bool:
-        """Post a tombstone at `rev + 1` with the same `gen` while the key is at `rev` and
-        `gen`, keeping the replaced value's `by` so the tombstone names the write it
-        superseded; True when it is gone (tombstoned by this write or an earlier one)."""
-        params = {
-            "key": key,
-            "rev": rev,
-            "gen": gen,
-            "body": TOMBSTONE_JSON,
-            "tombstone": TOMBSTONE_JSON,
-        }
+        params = {"key": key, "rev": rev, "gen": gen}
         write_deadline.check("a control-state delete")
         try:
-            await self.ch.execute(TOMBSTONE_UPDATE, params=params)
+            await self.ch.execute(DELETE, params=params)
         except Exception as e:
             if not lost_race(e):
                 if await self.read(key) is None:
                     return True
                 raise
         return await self.read(key) is None
+
+
+def _landed(now: Versioned | None, rev: int, by: str, gen: str) -> bool:
+    """Whether the key as read back after a compare-and-set on `rev` and `gen` is this write:
+    at `rev + 1` with this write's nonce. Anything else (another nonce, a key past `rev + 1`,
+    another incarnation, no key) answers not landed: the caller reads again and decides again
+    from what is there."""
+    return now is not None and (now.rev, now.by, now.gen) == (rev + 1, by, gen)
 
 
 @dataclass(frozen=True)
@@ -413,9 +247,7 @@ class Change[T]:
 class Done[T]:
     """The answer of a change, and the key's revision after it: this call's write (`create`
     returns the revision it wrote; a compare-and-set answers its `rev + 1`), or the revision
-    it found when it had nothing to write. A compare-and-set that landed and was superseded
-    before its read-back answers False and decides again, so the `rev` a change reports can
-    be a later writer's: a fence a waiter may over-wait on, never an under-count."""
+    it found when it had nothing to write."""
 
     result: T
     rev: int
@@ -429,43 +261,25 @@ def keep[T](result: T) -> Change[T]:
     return Change(None, result)
 
 
-def _body_text(body: dict[str, Any]) -> str:
-    """The JSON text both stores write for `body`, and the one a body is compared by: sorted
-    keys, no NaN or infinity."""
-    return json.dumps(body, sort_keys=True, allow_nan=False)
-
-
 async def mutate[T](
-    state: Keyed,
+    state: ControlStore,
     key: str,
     decide: Callable[[Versioned | None], Awaitable[Change[T]]],
     *,
     before_write: Callable[[], None] | None = None,
 ) -> Done[T]:
     """Change `key`: read it, `decide` the new body, write it with one compare-and-set on the
-    `rev` and `gen` read (a create when there is no key, or a revive of a tombstone). A write
-    that lost to another writer's decides again from the key as it is then; `OverloadedError`
-    (retry) when it keeps losing.
-
-    `decide` must be a function of the key as read alone: re-deciding after a write of its own
-    landed (a third writer superseded it before the read-back) is a no-op — `keep`, or the same
-    body and answer — so the change applies once. A body equal to the current body (compared as
-    its sorted JSON text) is a no-op too: nothing is written and the answer carries the
-    revision read.
-    `decide` runs between the read
-    and the write and may wait on
-    anything: what it saw is only used if the key is still at the `rev` and `gen` it was read
-    at when the write lands. The body read is snapshotted before `decide`, so a decision may
-    edit the object it was handed in place: the comparison is against the body as read.
-    `before_write` is called before each write is sent, for a caller
-    that must know the write may land from there on whatever the answer."""
+    `rev` and `gen` read (a create when there is no key). A write that lost to another
+    writer's decides again from the key as it is then; `OverloadedError` (retry) when it keeps
+    losing. `decide` runs between the read and the write and may wait on anything: what it saw
+    is only used if the key is still at the `rev` and `gen` it was read at when the write
+    lands. `before_write` is called before each write is sent, for a caller that must know the
+    write may land from there on whatever the answer."""
     for attempt in range(ATTEMPTS):
         cur = await state.read(key)
         original = None if cur is None else _body_text(cur.body)
         change = await decide(cur)
         body = change.body
-        if body is not None:
-            _reject_tombstone_body(body)
         if body is None or (cur is not None and _body_text(body) == original):
             return Done(change.result, cur.rev if cur is not None else 0)
         if before_write is not None:
@@ -484,16 +298,13 @@ async def mutate[T](
 
 
 __all__ = [
-    "TOMBSTONE_BODY",
     "Change",
     "ControlStore",
     "Done",
     "KeeperControlState",
     "Versioned",
     "control_state",
-    "is_tombstone",
     "keep",
-    "key_exists",
     "lost_race",
     "mutate",
     "write",

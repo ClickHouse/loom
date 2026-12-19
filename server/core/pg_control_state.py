@@ -5,16 +5,10 @@ The Postgres authority's backend of `server/core/control_state.py`, imported onl
 `pg.enabled()` (`control_state.control_state`), so a ClickHouse-authority server opens no
 Postgres connection. A write is one statement whose WHERE tests the version and incarnation,
 so it lands or it does not and says which: `UPDATE … WHERE key = $1 AND rev = $2 AND gen = $3
-RETURNING` for a compare-and-set, `INSERT … ON CONFLICT DO NOTHING RETURNING` for a create,
-and an `UPDATE` that writes the reserved tombstone body at `rev + 1` (same `gen`, keeping
-the replaced value's `by`) for a delete. A row is never physically deleted:
-`read`/`read_prefix` skip tombstones, `create` revives a tombstone by `UPDATE` from its
-revision and generation with a new `gen` and
-`rev = tombstone rev + 1`, and `cas`/`delete_if` never match a tombstone, so a key's revision
-never restarts. Each statement is its own short transaction on the pool (`pg.fetchrow`), and no
-ClickHouse call waits inside one. Every write (the insert, the revive, a compare-and-set and a
-delete) is refused past the request's write deadline, so a revive cannot make a tombstone live
-after erasure assumed writes stopped.
+RETURNING` for a compare-and-set, `INSERT … ON CONFLICT DO NOTHING RETURNING` for a create and
+`DELETE … WHERE key = $1 AND rev = $2 AND gen = $3` for a delete. Each statement is its own
+short transaction on the pool (`pg.fetchrow`). Every write is refused past the request's write
+deadline.
 """
 
 from __future__ import annotations
@@ -24,12 +18,7 @@ import secrets
 from typing import Any, Literal
 
 from server.core import pg, write_deadline
-from server.core.control_state import (
-    TOMBSTONE_BODY,
-    Versioned,
-    _body_text,
-    is_tombstone,
-)
+from server.core.control_state import Versioned, _body_text
 
 READ = "SELECT key, rev, by, gen, body FROM loom.control_state"
 INSERT = (
@@ -39,17 +28,9 @@ INSERT = (
 )
 UPDATE = (
     "UPDATE loom.control_state SET rev = rev + 1, by = $4, body = $5::text::jsonb "
-    "WHERE key = $1 AND rev = $2 AND gen = $3 AND body <> $6::jsonb RETURNING rev"
+    "WHERE key = $1 AND rev = $2 AND gen = $3 RETURNING rev"
 )
-REVIVE = (
-    "UPDATE loom.control_state SET rev = rev + 1, by = $4, gen = $5, body = $6::text::jsonb "
-    "WHERE key = $1 AND rev = $2 AND gen = $3 AND body = $7::jsonb RETURNING rev"
-)
-# delete_if writes the tombstone at rev + 1 with the same generation; never over a tombstone.
-TOMBSTONE_UPDATE = (
-    "UPDATE loom.control_state SET rev = rev + 1, body = $4 "
-    "WHERE key = $1 AND rev = $2 AND gen = $3 AND body <> $5::jsonb RETURNING rev"
-)
+DELETE = "DELETE FROM loom.control_state WHERE key = $1 AND rev = $2 AND gen = $3 RETURNING rev"
 
 
 def _versioned(r: Any) -> Versioned:
@@ -57,88 +38,39 @@ def _versioned(r: Any) -> Versioned:
     return Versioned(str(r["key"]), int(r["rev"]), str(r["gen"]), str(r["by"]), body)
 
 
-def _reject_tombstone_body(body: dict[str, Any]) -> None:
-    if is_tombstone(body):
-        raise ValueError("the reserved tombstone body cannot be written as a feature body")
-
-
 class PgControlState:
     """The Postgres backend of the control-state contract."""
 
-    async def _read_raw(self, key: str) -> Versioned | None:
+    async def read(self, key: str) -> Versioned | None:
         row = await pg.fetchrow(f"{READ} WHERE key = $1", key)
         return None if row is None else _versioned(row)
 
-    async def read(self, key: str) -> Versioned | None:
-        now = await self._read_raw(key)
-        return None if now is None or is_tombstone(now.body) else now
-
     async def read_prefix(self, prefix: str, *, limit: int | None = None) -> list[Versioned]:
-        sql = f"{READ} WHERE starts_with(key, $1) AND body <> $2::jsonb"
-        args: list[Any] = [prefix, TOMBSTONE_BODY]
-        sql += " ORDER BY key"
+        sql = f"{READ} WHERE starts_with(key, $1) ORDER BY key"
+        args: list[Any] = [prefix]
         if limit is not None:
             args.append(int(limit))
             sql += f" LIMIT ${len(args)}"
-        rows = await pg.fetch(sql, *args)
-        live = []
-        for row in rows:
-            v = _versioned(row)
-            if not is_tombstone(v.body):
-                live.append(v)
-        return live
+        return [_versioned(r) for r in await pg.fetch(sql, *args)]
 
     async def create(self, key: str, body: dict[str, Any]) -> int | Literal[False]:
-        """As the contract: False when a live key is there, and also when a revive this call
-        sent was superseded by another incarnation before the read-back. The insert is one
-        statement: its answer is a row (created), no row (`DO NOTHING` met a key, so this
-        insert did not land and a tombstone read back is the one in the way, revived once) or
-        an error, which is raised before any read-back: a lost answer never revives a key
-        another writer deleted after the insert landed."""
-        _reject_tombstone_body(body)
-        body_text = _body_text(body)
-        by = secrets.token_hex(8)
-        gen = secrets.token_hex(8)
+        """1 when this insert made the key, False when a key is there: the insert is one
+        statement, its answer is a row (created) or no row (`DO NOTHING` met a key), and an
+        error is raised."""
         write_deadline.check("a control-state create")
-        row = await pg.fetchrow(INSERT, key, by, gen, body_text)
-        if row is not None:
-            return int(row["rev"])
-        current = await self._read_raw(key)
-        if current is None:
-            return False
-        if current.gen == gen:
-            return 1
-        if is_tombstone(current.body):
-            return await self._revive(key, current, by, gen, body)
-        return False
-
-    async def _revive(
-        self, key: str, tombstone: Versioned, by: str, gen: str, body: dict[str, Any]
-    ) -> int | Literal[False]:
-        body_text = _body_text(body)
-        write_deadline.check("a control-state revive")
         row = await pg.fetchrow(
-            REVIVE, key, tombstone.rev, tombstone.gen, by, gen, body_text, TOMBSTONE_BODY
+            INSERT, key, secrets.token_hex(8), secrets.token_hex(8), _body_text(body)
         )
-        if row is not None:
-            return int(row["rev"])
-        now = await self._read_raw(key)
-        return tombstone.rev + 1 if now is not None and now.gen == gen else False
+        return int(row["rev"]) if row is not None else False
 
     async def cas(self, key: str, rev: int, gen: str, body: dict[str, Any]) -> bool:
-        _reject_tombstone_body(body)
-        body_text = _body_text(body)
         write_deadline.check("a control-state write")
-        row = await pg.fetchrow(
-            UPDATE, key, rev, gen, secrets.token_hex(8), body_text, TOMBSTONE_BODY
-        )
+        row = await pg.fetchrow(UPDATE, key, rev, gen, secrets.token_hex(8), _body_text(body))
         return row is not None
 
     async def delete_if(self, key: str, rev: int, gen: str) -> bool:
-        """Tombstone while the row is at `rev` and `gen`."""
+        """Remove the row while it is at `rev` and `gen`; True when it is gone."""
         write_deadline.check("a control-state delete")
-        args = (key, rev, gen, TOMBSTONE_BODY, TOMBSTONE_BODY)
-        row = await pg.fetchrow(TOMBSTONE_UPDATE, *args)
-        if row is not None:
+        if await pg.fetchrow(DELETE, key, rev, gen) is not None:
             return True
         return await self.read(key) is None

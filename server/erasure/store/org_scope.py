@@ -105,7 +105,7 @@ ORG_LESS: dict[str, tuple[OrgLessClass, str]] = {
     "loom.control_state": (
         "deployment",
         "versioned control state of a feature, one key per subject; names and ids only; its "
-        "owning feature tombstones a subject's key (the key name stays as a tombstone row).",
+        "owning feature deletes a subject's key.",
     ),
     "loom.deployment_config": ("deployment", "the deployment's own configuration rows."),
     "loom.embedder_calibration": ("deployment", "the embedder's measured distribution."),

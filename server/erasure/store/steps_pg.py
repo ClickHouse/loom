@@ -3059,8 +3059,7 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     "loom.control_state": (
         "versioned control state of a feature, one JSON document per key (names and ids): no "
-        "memory content; the owning feature tombstones its subject's key (the key name stays as a "
-        "tombstone row)."
+        "memory content; the owning feature deletes its subject's key."
     ),
     "loom.cell_readers": (
         "each process's last read of the cell state and the org change it had applied; "

@@ -2859,10 +2859,8 @@ versions.
 - **Control state** (`loom.control_state`, KeeperMap) holds one versioned JSON document
   per key: names and ids of what the feature controls, no memory or source content. A
   write is a strict-mode compare-and-set keyed on the `rev` and `gen` read: an `INSERT`
-  for a new key, otherwise an `ALTER … UPDATE`; a create revives a tombstoned key with
-  an `ALTER … UPDATE` at the tombstone's next revision, and `delete_if` writes the
-  reserved tombstone body at the next revision, keeping the key and its row (a tombstone
-  is never reclaimed today). All are Keeper key operations, not MergeTree mutations.
+  for a new key, otherwise an `ALTER … UPDATE` or `ALTER … DELETE`. All are Keeper key
+  operations, not MergeTree mutations.
 - **Upstream budgets** (`loom.upstream_budgets_km`, KeeperMap) hold one key per budget
   under the ClickHouse authority. A write is an `ALTER … UPDATE` of the key under strict
   mode whose `throwIf` raises unless the key still holds the fencing token the writer
