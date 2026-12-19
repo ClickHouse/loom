@@ -268,12 +268,8 @@ def emit_agent_event(
     if startup_recall():
         return
     from server.observability import cost_accumulator, sli
-    from server.observability.event_args import (
-        bounded_error,
-        project_args,
-        project_result,
-        response_tokens_of,
-    )
+    from server.observability.event_args import bounded_error, project_args, project_result
+    from server.observability.token_estimate import estimate_value
     from server.operations.registry import OPERATIONS_BY_NAME, retains_no_payload
 
     # A payload-free op's row keeps only its closed outcome status; the error still sets
@@ -315,6 +311,7 @@ def emit_agent_event(
 
             record_response_counts(projected_result)
     _add_request_work(args)
+    _add_source(args)
     # The mentor hint this response carried, so "was the
     # hinted op called later in the session" is one query per code.
     _hint = current_hint_code()
@@ -371,7 +368,7 @@ def emit_agent_event(
         consumer=attribution["consumer"],
         # What the agent has to read, from the result both
         # transports already hand this function; 0 on failure.
-        response_tokens=(response_tokens_of(result) if success else 0),
+        response_tokens=(estimate_value(result) if success else 0),
         traffic_class=attribution["traffic_class"],
         transport=transport,
         slo_class=slo_class,
@@ -421,6 +418,15 @@ def _add_request_work(args: dict[str, str]) -> None:
                 args.update(request_work_stage_columns(_bag))
     except Exception:  # noqa: BLE001 — telemetry never drops the event
         pass
+
+
+def _add_source(args: dict[str, str]) -> None:
+    """The source the request proved (`source_context.note`), unless its arguments
+    already name one."""
+    from server.core import source_context
+
+    if "source_id" not in args:
+        args.update(source_context.ledger_args())
 
 
 def _record_cost_metrics(op_name: str, acc: Any, success: bool) -> None:

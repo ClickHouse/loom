@@ -5,11 +5,14 @@ the funnel stored it.
 A defect these fail on: an `expected_revision` that makes a participant-only plan store
 nothing, a write over a newer version, an audit row for a write that stored nothing, a
 revision guessed instead of read from the answer, and a rewrite whose title or text
-still holds a removed turn's words.
+still holds a removed turn's words, and a removed author left in `source_author` or in
+their `author:` tag.
 """
 
 from __future__ import annotations
 
+import dataclasses
+import json
 from typing import Any
 
 import pytest
@@ -140,3 +143,27 @@ async def test_the_same_words_in_a_kept_turn_are_no_leak(funnel: Funnel) -> None
     d = sw.meeting(URI, [("Ana Ruiz", SHIP), ("Ben Ode", SHIP)])
     r = await _rewrite(d)
     assert r.written and not r.leaked
+
+
+def _authored(d: Any, author: str) -> Any:
+    """`d` stamped with `author` and tagged with them and one other tag."""
+    metadata = {**json.loads(d.row.metadata), "source_author": author}
+    tags = [*d.row.tags, f"author:{author}", "topic:planning"]
+    row = d.row.model_copy(update={"metadata": json.dumps(metadata), "tags": tags})
+    return dataclasses.replace(d, row=row)
+
+
+async def test_a_removed_author_leaves_the_metadata_and_takes_their_tag(funnel: Funnel) -> None:
+    d = _authored(sw.meeting(URI, [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)]), "Ana Ruiz")
+    await _rewrite(d)
+    [(body, _kw)] = funnel.calls
+    assert body.metadata == {"ingested_format": "transcript"}
+    assert body.tags == ["source:zoom", "topic:planning"]
+
+
+async def test_a_kept_author_keeps_the_metadata_and_their_tag(funnel: Funnel) -> None:
+    d = _authored(sw.meeting(URI, [("Ana Ruiz", SHIP), ("Ben Ode", DEMO)]), "Ben Ode")
+    await _rewrite(d)
+    [(body, _kw)] = funnel.calls
+    assert body.metadata == {"ingested_format": "transcript", "source_author": "Ben Ode"}
+    assert body.tags == ["source:zoom", "author:Ben Ode", "topic:planning"]

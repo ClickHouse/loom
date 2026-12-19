@@ -257,12 +257,13 @@ type pastTimeOperation struct {
 }
 
 // CodePastTimeNotAnswered is the Code of the Error a call returns when its request
-// asked for another time and the answer carries no coverage block.
+// asked for another time and the answer carries no coverage block for that time.
 const CodePastTimeNotAnswered = "PAST_TIME_NOT_ANSWERED"
 
 // requireCoverage returns an Error when the request asked op for another time and the
-// answer has no coverage block: a server that did not read the time field served
-// today's state. An operation whose answer never carries the block is not checked.
+// answer has no past-time coverage block, one whose clock is set: a server that did not
+// read the time field served today's state. An operation whose answer never carries the
+// block is not checked.
 func requireCoverage(op string, body []byte, out any, requestID string) error {
 	asked, ok := pastTimeOperations[op]
 	if !ok {
@@ -285,12 +286,14 @@ func requireCoverage(op string, body []byte, out any, requestID string) error {
 	if raw, err := json.Marshal(out); err == nil {
 		_ = json.Unmarshal(raw, &answer)
 	}
-	if present(answer[asked.block]) {
+	// Some ops answer a present-time block on every request, so the block alone proves nothing.
+	var block map[string]json.RawMessage
+	if present(answer[asked.block]) && json.Unmarshal(answer[asked.block], &block) == nil && present(block["clock"]) {
 		return nil
 	}
 	return &Error{
 		Op: op, Status: http.StatusOK, Code: CodePastTimeNotAnswered,
-		Message: fmt.Sprintf("was sent %s and its answer carries no %s: the server that answered did not read "+
+		Message: fmt.Sprintf("was sent %s and its answer carries no %s for that time: the server that answered did not read "+
 			"the time field and served today's state. Send the request again; during a rolling upgrade "+
 			"an older build answers this way.", strings.Join(sent, ", "), asked.block),
 		Category: CategoryDependency, Retryable: true, RequestID: requestID,

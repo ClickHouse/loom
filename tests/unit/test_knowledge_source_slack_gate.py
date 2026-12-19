@@ -15,11 +15,13 @@ import httpx
 import pytest
 
 from server.code.app.index.pass_budget import PassBudget
+from server.core.errors import OverloadedError
 from server.knowledge.app import source_gate, source_sync, source_sync_slack
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain.discussion import ItemMeta
 from server.knowledge.domain.legal_holds import HeldSet
 from server.knowledge.domain.source_rules import Rule, RuleSet, parse_rule
+from server.knowledge.store import source_governance as gov_store
 from tests.unit.slack_fake import SCOPES, refused
 from tests.unit.test_knowledge_source_slack import DESIGN, LEADERSHIP, T0, _added, _turn, _World
 from tests.unit.test_knowledge_source_slack import fake as fake  # the fixtures
@@ -27,6 +29,7 @@ from tests.unit.test_knowledge_source_slack import world as world
 from tests.unit.test_knowledge_source_sync_slack import (
     ANA,
     BEN,
+    _archived,
     _day_uri,
     _Docs,
     _msg,
@@ -117,6 +120,115 @@ def test_with_retention_a_stored_thread_started_before_the_cut_off_is_read_alone
         ("optout", [_thread_uri(DESIGN, opted)]),
         ("store_deleted", [_thread_uri(DESIGN, gone)]),
     ]
+
+
+def test_with_retention_a_stored_thread_is_written_without_its_messages_past_it(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a thread whose last message is within retention is written with a
+    message past it, the purge of its older version is not owed in the governance row
+    (the turn's queue drops an entry past its bound or under a hold), a held thread loses
+    a message, or a thread with the reaction is removed as retention rather than as an
+    opt-out."""
+    src = _added(world, backfill_days=200)
+    world.set_controls(src, retention_days=30, optout_reaction=REACTION)
+    _with_reactions(world)
+    start = world.now[0] - timedelta(days=100)
+    recent = world.now[0] - timedelta(days=2)
+    cut = _thread(world, DESIGN, start, [start + timedelta(hours=1), recent])
+    held = _thread(world, DESIGN, start + timedelta(hours=2), [recent])
+    opted = _thread(world, DESIGN, start + timedelta(hours=4), [recent])
+    _reacted(world.slack.threads[(DESIGN, opted)][0])
+    for ts in (cut, held, opted):
+        docs.put(_thread_uri(DESIGN, ts), f"{DESIGN}/{ts}")
+    docs.rows[_thread_uri(DESIGN, cut)]["first_message_at"] = start.isoformat()
+    world.held = HeldSet({}, {_thread_uri(DESIGN, held): (1,)})
+    result = _turn(world, src, monkeypatch)
+    items = {i.meta.address: i for _, i, _ in docs.items}
+    kept = items[_thread_uri(DESIGN, cut)]
+    assert "the plan" not in kept.text and "reply 0" not in kept.text and "reply 1" in kept.text
+    assert [t.said_at for t in kept.turn_map.turns] == [recent]
+    assert kept.metadata["source_first_message_at"] == recent.isoformat()
+    # The version that held them is owed the purge below the new head, never queued.
+    assert world.owed == {src.name: {_thread_uri(DESIGN, cut): 2}}
+    assert _thread_uri(DESIGN, cut) not in result.kind_state["slack_purge_below"]
+    assert len(items[_thread_uri(DESIGN, held)].turn_map.turns) == 2  # a hold keeps it whole
+    assert docs.removals == [("optout", [_thread_uri(DESIGN, opted)])]
+
+
+def test_with_retention_a_cut_thread_keeps_its_start_and_a_starter_still_in_it(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a thread whose parent retention cut is stamped with its first kept
+    message's time or writer instead of its parent's, or names a starter with no message
+    left in it: the retention rewrite keeps the parent's time and drops such a starter."""
+    src = _added(world, backfill_days=200)
+    world.set_controls(src, retention_days=30)
+    start = world.now[0] - timedelta(days=100)
+    recent = world.now[0] - timedelta(days=2)
+    left = _thread(world, DESIGN, start, [recent])  # Ana's parent is cut, Ben's reply kept
+    stays = _thread(world, DESIGN, start + timedelta(hours=1), [recent, recent])
+    world.slack.threads[(DESIGN, stays)][2]["user"] = ANA  # Ana replies within retention
+    for ts in (left, stays):
+        docs.put(_thread_uri(DESIGN, ts), f"{DESIGN}/{ts}")
+        docs.rows[_thread_uri(DESIGN, ts)]["first_message_at"] = start.isoformat()
+    _turn(world, src, monkeypatch)
+    listed = {item.meta.address: (f, item) for f, item, _ in docs.items}
+    f, item = listed[_thread_uri(DESIGN, left)]
+    assert "the plan" not in item.text
+    assert (f["createdTime"], f["author"]) == (start.isoformat(), "")
+    f, _ = listed[_thread_uri(DESIGN, stays)]
+    assert f["createdTime"] == (start + timedelta(hours=1)).isoformat()
+    assert f["author"] == "Ana Lima"
+
+
+def test_with_retention_a_cut_whose_purge_cannot_be_owed_writes_nothing(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the sync writes a thread without its messages past retention while the
+    purge of its older version is not owed: once the head is cut no pass selects the
+    thread again, and that version would keep the messages."""
+    src = _added(world, backfill_days=200)
+    world.set_controls(src, retention_days=30)
+    start = world.now[0] - timedelta(days=100)
+    ts = _thread(world, DESIGN, start, [world.now[0] - timedelta(days=2)])
+    uri = _thread_uri(DESIGN, ts)
+    docs.put(uri, f"{DESIGN}/{ts}")
+    docs.rows[uri]["first_message_at"] = start.isoformat()
+
+    async def busy(*args: Any, **kw: Any) -> dict[str, Any]:
+        raise OverloadedError("the namespace's sources are busy")
+
+    monkeypatch.setattr(gov_store, "update_state", busy)
+    result = _turn(world, src, monkeypatch)
+    assert docs.written() == [] and docs.heads[uri].revision == 1
+    assert result.waits[f"{DESIGN}/{ts}"][2] == "write_failed:OverloadedError"
+
+
+def test_with_retention_a_thread_another_held_source_tags_is_written_whole(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the sync cuts, and owes the purge of, a thread whose stored copy a hold
+    covers through another source's tag, which the governance pass leaves as it is."""
+    src = _added(world, backfill_days=200)
+    world.set_controls(src, retention_days=30)
+    start = world.now[0] - timedelta(days=100)
+    recent = world.now[0] - timedelta(days=2)
+    tagged = _thread(world, DESIGN, start, [recent])
+    free = _thread(world, DESIGN, start + timedelta(hours=2), [recent])
+    for ts in (tagged, free):
+        docs.put(_thread_uri(DESIGN, ts), f"{DESIGN}/{ts}")
+        docs.rows[_thread_uri(DESIGN, ts)]["first_message_at"] = start.isoformat()
+    uri = _thread_uri(DESIGN, tagged)
+    docs.rows[uri]["last_message_ts"] = slack_domain.ts_of(recent)  # as its write stored it
+    docs.heads[uri] = docs.heads[uri]._replace(tags=(f"source:{src.name}", "source:board-chat"))
+    world.held = HeldSet({"board-chat": (3,)}, {})
+    result = _turn(world, src, monkeypatch)
+    items = {i.meta.address: i for _, i, _ in docs.items}
+    assert len(items[uri].turn_map.turns) == 2
+    assert len(items[_thread_uri(DESIGN, free)].turn_map.turns) == 1
+    assert world.owed == {src.name: {_thread_uri(DESIGN, free): 2}}
+    assert uri not in result.kind_state["slack_purge_below"]
 
 
 def _removed_days(
@@ -242,6 +354,24 @@ def test_a_thread_with_the_reaction_is_never_read_and_its_copy_is_removed(
     world.advance(900)
     _turn(world, src, monkeypatch)
     assert len(docs.removals) == 1  # the deferred one is not handed on again
+
+
+def test_an_archived_copy_with_the_reaction_is_removed_as_any_other(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the guard that keeps an archived copy on an absence answer also keeps it
+    from a person's opt-out."""
+    src = _added(world)
+    world.set_controls(src, optout_reaction=REACTION)
+    _with_reactions(world)
+    day = world.now[0] - timedelta(hours=3)
+    ts = _thread(world, DESIGN, day, [day + timedelta(minutes=5)])
+    _reacted(world.slack.threads[(DESIGN, ts)][0])
+    uri = _thread_uri(DESIGN, ts)
+    docs.put(uri, f"{DESIGN}/{ts}")
+    _archived(docs, uri)
+    _turn(world, src, monkeypatch)
+    assert docs.removals == [("optout", [uri])]
 
 
 def test_a_lost_reactions_scope_fails_the_turn_before_any_listing(

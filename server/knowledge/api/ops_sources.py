@@ -65,10 +65,12 @@ from server.knowledge.app.sources import (
     handle_knowledge_source_rotate,
     handle_knowledge_source_sync_now,
     handle_knowledge_source_update,
+    sent_options,
     source_add_audit_subject,
     source_rotate_audit_subject,
     source_update_audit_subject,
 )
+from server.knowledge.domain import kinds
 from server.operations.base import Operation, Role
 
 
@@ -77,6 +79,7 @@ def _update_person_fields(input: KnowledgeSourceUpdateInput) -> tuple[str, ...]:
     # A new reaction removes stored threads; clearing one ('' or ':') removes nothing.
     if input.optout_reaction and input.optout_reaction.strip(" :"):
         named.append("optout_reaction")
+    named += sorted(k for k in sent_options(input.kind_options) if k in kinds.PERSON_ONLY)
     return tuple(named)
 
 

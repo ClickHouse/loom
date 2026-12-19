@@ -122,7 +122,7 @@ async def test_memory_schema_register_stamps_the_caller(
         async def query_all(self, *_a: Any, **_k: Any) -> list[dict[str, Any]]:
             return []
 
-    monkeypatch.setattr(h, "get_client", lambda: _CH())
+    monkeypatch.setattr("server.core.ch.get_client", lambda: _CH())
     await h.handle_memory_schema_register(
         MemorySchemaRegisterInput(
             org="o",
@@ -148,11 +148,10 @@ async def test_memory_schema_approve_stamps_the_reviewer(
         async def insert(self, table: str, rows: list[dict[str, Any]], **_k: Any) -> None:
             inserted.extend(rows)
 
-    async def _row(*_a: Any) -> dict[str, Any]:
-        return {"schema_id": "00000000-0000-4000-8000-000000000001", "description": ""}
+        async def query_one(self, *_a: Any, **_k: Any) -> dict[str, Any]:
+            return {"schema_id": "00000000-0000-4000-8000-000000000001", "description": ""}
 
-    monkeypatch.setattr(h, "get_client", lambda: _CH())
-    monkeypatch.setattr(h, "_schema_by_name", _row)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: _CH())
     await h.handle_memory_schema_approve(
         MemorySchemaDecisionInput(
             org="o", namespace="n", name="ticket", decision="approve", reviewed_by="mallory"

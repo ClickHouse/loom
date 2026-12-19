@@ -9,7 +9,9 @@ sweep's reads and its fill, the read of the versions whose chunks are gone, and 
 what knowledge.search's ranked lexical leg reads of a namespace whose postings are
 complete: the ranking, the keys of the ranked ids, the statement that orders one tie
 group by distance, and the count of chunk rows a search compares with the namespace's
-chunks before it trusts the postings. Last, it holds what a report of the postings
+chunks before it trusts the postings. A namespace large enough to prune adds the seed
+that bounds the window's score and the horizon of a capped ranking
+(`domain.bm25_prune`). Last, it holds what a report of the postings
 reads (`knowledge.inspect`, `loom lexical-postings-status`), whose two counts are the
 ones a search compares, built from the same fragments, and the `terms_reset` row,
 which `loom lexical-postings-reset` alone writes.
@@ -36,6 +38,7 @@ from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.vectors.index import pg_state
 from server.core.vectors.index.state import STATE_WRITE_SETTINGS, age_ms_sql, write_layered_sql
 from server.core.vectors.search_settings import vector_search_settings
+from server.knowledge.domain.bm25_prune import Pruning
 from server.knowledge.domain.chunk_terms import (
     CHECKED_AT,
     CHUNK_ROWS,
@@ -560,6 +563,54 @@ def _candidates(*, shared_only: bool, include_hidden: bool, key_set: Sequence[st
     return " AND ".join(terms)
 
 
+def _weight_sql(index: int) -> str:
+    """The weight of one posting row on the query's token at `index`: the term's
+    element of `score_sql`, over the row's own count and length."""
+    return bm25.bm25_term_sql(
+        "toUInt64(term_count)",
+        f"{{idfs:Array(Float32)}}[{index + 1}]",
+        dl="toUInt64(doc_len)",
+        avgdl="{avgdl:Float32}",
+    )
+
+
+def _pruned_where(pruning: Pruning | None) -> tuple[list[str], dict[str, Any]]:
+    """The terms a pruned ranking adds to its candidates, and their parameters.
+
+    Capped: each namespace with a horizon is read below it, an exhaustive ranking of
+    the postings under that key. Otherwise, with a positive `theta`: the chunks that
+    hold an essential term at or above its floor, from the postings of those terms
+    alone; that set applies no request filter, which the candidates apply. With
+    neither, nothing: every posting of the query's terms is a candidate."""
+    if pruning is None:
+        return [], {}
+    if pruning.horizons:
+        terms: list[str] = []
+        bound: dict[str, Any] = {}
+        for j, (namespace, (version_id, chunk_idx)) in enumerate(sorted(pruning.horizons.items())):
+            terms.append(
+                f"(namespace != {{hn{j}:String}} OR version_id < {{hv{j}:UInt64}} "
+                f"OR (version_id = {{hv{j}:UInt64}} AND chunk_idx < {{hc{j}:UInt32}}))"
+            )
+            bound |= {f"hn{j}": namespace, f"hv{j}": version_id, f"hc{j}": chunk_idx}
+        return terms, bound
+    plan = pruning.plan
+    if plan.theta <= 0:
+        return [], {}
+    if not plan.essential:
+        # No chunk reaches a `theta` above every term's bound.
+        return ["0"], {}
+    reaching = " OR ".join(
+        f"(term = {{t{i}:String}} AND {_weight_sql(i)} >= {{floor{i}:Float64}})"
+        for i in plan.essential
+    )
+    held = (
+        "(version_id, chunk_idx) IN (SELECT version_id, chunk_idx FROM loom.chunk_terms "
+        f"WHERE {_IN_NAMESPACES} AND ({reaching}))"
+    )
+    return [held], {f"floor{i}": float(plan.floors[i]) for i in plan.essential}
+
+
 async def ranked(
     ch: lexical._Reader,
     params: dict[str, Any],
@@ -570,17 +621,28 @@ async def ranked(
     include_hidden: bool = False,
     key_set: Sequence[str] = (),
     after: RankedRow | None = None,
+    pruning: Pruning | None = None,
 ) -> list[dict[str, Any]]:
     """The first `window` candidates of the namespaces bound as `nss` by score, then by
     version id and chunk, after the row `after` when a window was read before: each
     one's id, its score and the score's bits. It reads the postings of the query's
     tokens and the ids of the retired versions; no column of loom.chunks without
     `key_set`. `params` binds the scope, `token_params`, `idfs` and `avgdl`, and what
-    `key_set` names."""
-    having = f"HAVING {_AFTER_ROW}" if after else ""
-    bound = lexical._without(params, "q", "top_k") | {"window": int(window)}
+    `key_set` names.
+
+    With `pruning`, the candidates are those `_pruned_where` keeps, and a row scores at
+    least the plan's `min_score` unless the ranking is capped: the rows are the ones
+    scoring every posting returns, bit for bit. A capped ranking returns those of the
+    postings below each namespace's horizon."""
+    pruned, bound = _pruned_where(pruning)
+    having = []
+    if pruned and pruning is not None and not pruning.horizons:
+        having.append("lexical >= {min_score:Float64}")
+        bound["min_score"] = float(pruning.plan.min_score)
     if after:
+        having.append(f"({_AFTER_ROW})")
         bound |= {"after_bits": after[0], "after_id": after[1], "after_idx": after[2]}
+    bound |= lexical._without(params, "q", "top_k") | {"window": int(window)}
     candidates = _candidates(
         shared_only=shared_only, include_hidden=include_hidden, key_set=key_set
     )
@@ -589,15 +651,115 @@ async def ranked(
         SELECT version_id, chunk_idx, {score_sql(tokens)} AS lexical,
             reinterpretAsUInt64(lexical) AS lexical_bits
         FROM loom.chunk_terms
-        WHERE {candidates}
+        WHERE {" AND ".join([candidates, *pruned])}
         GROUP BY version_id, chunk_idx
-        {having}
+        {f"HAVING {' AND '.join(having)}" if having else ""}
         ORDER BY lexical DESC, version_id, chunk_idx
         LIMIT {{window:UInt32}}
         """,
         params=bound,
         **lexical.text_index_settings(list(key_set)),
     )
+
+
+def _namespace_params(branches: Sequence[tuple[str, int]]) -> tuple[list[str], dict[str, Any]]:
+    """The namespaces of `branches`, each bound once as `pn{j}`."""
+    namespaces = list(dict.fromkeys(namespace for namespace, _ in branches))
+    return namespaces, {f"pn{j}": namespace for j, namespace in enumerate(namespaces)}
+
+
+def _leading(
+    branches: Sequence[tuple[str, int]], namespaces: list[str], limit: str, *, block: int = 0
+) -> str:
+    """The first `limit` postings in key order of each `(namespace, token index)` of
+    `branches`, one `UNION ALL` branch each: a key range of one term, read in order, so
+    a branch stops one block past `limit` in each part whatever the term's length.
+    `block`, when set, is that block's size in rows: a literal, since a setting takes
+    no parameter, of a number the caller computed."""
+    tail = f" SETTINGS max_block_size = {int(block)}" if block else ""
+    return " UNION ALL ".join(
+        "(SELECT namespace, term, version_id, chunk_idx FROM loom.chunk_terms "
+        f"WHERE org = {{org:String}} AND namespace = {{pn{namespaces.index(namespace)}:String}} "
+        f"AND term = {{t{index}:String}} ORDER BY version_id, chunk_idx LIMIT {limit}{tail})"
+        for namespace, index in branches
+    )
+
+
+# A read of a term's leading postings uses the key's order.
+_IN_ORDER = {"optimize_read_in_order": 1}
+
+
+async def seed_scores(
+    ch: lexical._Reader,
+    params: dict[str, Any],
+    *,
+    tokens: int,
+    seeds: Sequence[tuple[str, int]],
+    depth: int,
+    seed_rows: int,
+    shared_only: bool = False,
+    include_hidden: bool = False,
+    key_set: Sequence[str] = (),
+) -> list[float]:
+    """The `depth` best exact scores among the chunks of the first `seed_rows` postings
+    of each `(namespace, token index)` of `seeds`, under the ranking's own candidates,
+    best first. The chunks are candidates of the ranking, so the `depth`-th score is a
+    lower bound on the ranking's at that depth. A branch reads blocks of `seed_rows`, so
+    it reads about that many postings and the granules at their ends in each part.
+    `params` binds what `ranked`'s does."""
+    namespaces, named = _namespace_params(seeds)
+    candidates = _candidates(
+        shared_only=shared_only, include_hidden=include_hidden, key_set=key_set
+    )
+    rows = await ch.query_all(
+        f"""
+        SELECT {score_sql(tokens)} AS lexical
+        FROM loom.chunk_terms
+        WHERE {candidates}
+          AND (version_id, chunk_idx) IN (
+              SELECT version_id, chunk_idx
+              FROM ({_leading(seeds, namespaces, "{seed_rows:UInt32}", block=seed_rows)}))
+        GROUP BY version_id, chunk_idx
+        ORDER BY lexical DESC
+        LIMIT {{depth:UInt32}}
+        """,
+        params=lexical._without(params, "q", "top_k")
+        | named
+        | {"seed_rows": int(seed_rows), "depth": int(depth)},
+        settings=_IN_ORDER | lexical.text_index_settings(list(key_set)).get("settings", {}),
+    )
+    return [float(r["lexical"]) for r in rows]
+
+
+async def horizons(
+    ch: lexical._Reader,
+    params: dict[str, Any],
+    *,
+    terms: Sequence[tuple[str, int]],
+    cap: int,
+) -> dict[str, tuple[int, int]]:
+    """Each namespace's horizon: the least key `(version_id, chunk_idx)` below which a
+    term of `terms`, `(namespace, token index)` pairs, holds exactly `cap` postings,
+    for the namespaces where one holds more. Every token then has at most `cap`
+    postings below its namespace's horizon. The ids are hashes of the document
+    versions, so the chunks below it are an even sample of the namespace's."""
+    namespaces, named = _namespace_params(terms)
+    tokens = {f"t{index}": params[f"t{index}"] for _, index in terms}
+    rows = await ch.query_all(
+        f"""
+        SELECT namespace, count() AS n, max((version_id, chunk_idx)) AS upto
+        FROM ({_leading(terms, namespaces, "{cap1:UInt32}")})
+        GROUP BY namespace, term
+        """,
+        params={"org": params["org"], "cap1": int(cap) + 1} | tokens | named,
+        settings=_IN_ORDER,
+    )
+    found: dict[str, tuple[int, int]] = {}
+    for r in rows:
+        if int(r["n"]) > cap:
+            namespace, upto = str(r["namespace"]), (int(r["upto"][0]), int(r["upto"][1]))
+            found[namespace] = min(found.get(namespace, upto), upto)
+    return found
 
 
 async def keys(
@@ -633,14 +795,18 @@ async def group_nearest(
     places: int,
     shared_only: bool = False,
     include_hidden: bool = False,
+    pruning: Pruning | None = None,
 ) -> list[dict[str, Any]]:
     """The `places` nearest chunks under `where` whose score has exactly `bits`, as
     `lexical.tie_group` orders them: by distance alone, rows and not keys. The group's
-    ids come from the postings, by the ranking's own aggregate."""
+    ids come from the postings, by the ranking's own aggregate, over the candidates of
+    the ranking's `pruning`: the group scores at least the ranking's depth, so a
+    pruned ranking's candidates hold every chunk of it."""
+    pruned, bound = _pruned_where(pruning)
     candidates = _candidates(shared_only=shared_only, include_hidden=include_hidden)
     tied = (
         f"({VERSION_ID_SQL}, chunk_idx) IN (SELECT version_id, chunk_idx "
-        f"FROM loom.chunk_terms WHERE {candidates} "
+        f"FROM loom.chunk_terms WHERE {' AND '.join([candidates, *pruned])} "
         "GROUP BY version_id, chunk_idx "
         f"HAVING reinterpretAsUInt64({score_sql(tokens)}) = {{bits:UInt64}})"
     )
@@ -653,7 +819,9 @@ async def group_nearest(
         LIMIT {{places:UInt32}}
         {vector_search_settings(limit=places, table="loom.chunks")}
         """,
-        params=lexical._without(params, "top_k") | {"bits": int(bits), "places": int(places)},
+        params=lexical._without(params, "top_k")
+        | bound
+        | {"bits": int(bits), "places": int(places)},
         **lexical.text_index_settings(where),
     )
 

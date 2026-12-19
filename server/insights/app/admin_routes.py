@@ -19,6 +19,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 
 from server.auth import authz
 from server.auth.authz import unwielded_note
+from server.clients._http import new_client
 from server.core import pg
 from server.core.ch import set_query_tag
 from server.core.error_summary import error_summary
@@ -67,8 +68,12 @@ from server.insights.app.admin_models import (
     SettingWarning,
     TenantInflightSetInput,
     TenantInflightSetOutput,
+    TenantQuotaListInput,
+    TenantQuotaListOrg,
+    TenantQuotaListOutput,
     TenantQuotaSetInput,
     TenantQuotaSetOutput,
+    TenantQuotaStanding,
     TokenMintInput,
     TokenMintOutput,
     WorkersStatusOutput,
@@ -876,6 +881,63 @@ async def admin_tenant_quota_set(
     )
 
 
+@admin_router.post("/v1/admin/tenant_quota.list")
+async def admin_tenant_quota_list(
+    input: TenantQuotaListInput, info: Annotated[Any, Depends(require_admin)] = None
+) -> TenantQuotaListOutput:
+    """Each named org's limits beside what it holds, of the orgs the caller may read
+    (docs/architecture/org-quotas.md).
+
+    An org that refuses the caller is left out, as if it were not named. The own limits are
+    read from the stored overrides, so a list that follows a set shows it whichever process
+    answers; when they cannot be read, this process's limits answer. A count that cannot be
+    read is answered as a null usage marked `usage_unread`: memories and documents when
+    Postgres does not answer, code_repos when the repository registry does not.
+    """
+    from server.code.app.index import repo_registry
+    from server.core import org_quota
+
+    set_query_tag("admin.tenant_quota_list")
+    readable = await admitted_orgs(info, input.orgs)
+    counted, registered, own = await asyncio.gather(
+        _unless_unread(org_quota.counted_usages(readable), "org usage counts"),
+        _unless_unread(repo_registry.active_counts(readable), "repository counts"),
+        _unless_unread(org_quota.stored_limits(), "stored org limits"),
+    )
+    unread = {
+        *(org_quota.COUNTED_UNITS if counted is None else ()),
+        *((org_quota.CODE_REPOS,) if registered is None else ()),
+    }
+    units: dict[str, list[TenantQuotaStanding]] = {org: [] for org in readable}
+    for s in org_quota.standings(readable, counted or {}, registered or {}, own):
+        units[s.org].append(
+            TenantQuotaStanding(
+                unit=s.unit,
+                own=s.own,
+                default=s.default,
+                limit=s.limit,
+                usage=s.usage,
+                usage_unread=s.unit in unread,
+                ratio=s.ratio,
+                enforced=s.enforced,
+            )
+        )
+    return TenantQuotaListOutput(
+        orgs=[TenantQuotaListOrg(org=org, units=u) for org, u in units.items()],
+        authority="postgres" if pg.enabled() else "clickhouse",
+        near_ratio=org_quota.NEAR_RATIO,
+    )
+
+
+async def _unless_unread[T](read: Awaitable[T], what: str) -> T | None:
+    """What `read` answers, or None when it fails."""
+    try:
+        return await read
+    except Exception as e:  # noqa: BLE001 — an unread count or stored limit must not fail the list
+        log.warning("admin: the %s were not read (%s)", what, type(e).__name__)
+        return None
+
+
 @admin_router.post("/v1/admin/tenant_inflight.set")
 async def admin_tenant_inflight_set(
     input: TenantInflightSetInput, info: Annotated[Any, Depends(require_admin)] = None
@@ -1103,7 +1165,7 @@ async def admin_prompts_evaluate(input: PromptsEvaluateInput) -> PromptsEvaluate
     )
     tag = f"prompt:{name}:{version}"
     try:
-        async with httpx.AsyncClient(timeout=settings.langfuse_timeout_s) as c:
+        async with new_client(timeout=settings.langfuse_timeout_s) as c:
             trace_ids = await backend.find_trace_ids(c, tags=[tag], first=_EVAL_TRACES)
             scores = await _rubric_scores(c, backend, trace_ids, rubric)
     except (ErasureBackendError, httpx.HTTPError, ValueError) as e:

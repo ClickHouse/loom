@@ -94,16 +94,6 @@ LEGACY: dict[tuple[str, str], str] = {
         "stable; the sections a deadline cut, which legs `cut_off` with reason `deadline` name"
     ),
     ("context.pack", "partial_reason"): "stable; why `partial` is set",
-    ("search.query", "withheld"): "experimental; moves into `coverage.withheld`",
-    ("search.query", "namespaces_skipped"): (
-        "experimental; moves into the `namespaces` of a `fanout_limit` leg"
-    ),
-    ("conversation.search", "namespaces_skipped"): (
-        "experimental; moves into the `namespaces` of a `fanout_limit` leg"
-    ),
-    ("skill.list", "namespaces_skipped"): (
-        "experimental; moves into the `namespaces` of a `fanout_limit` leg"
-    ),
     ("skill.list", "next_cursor"): "experimental; cursor paging until the list adopts `cut.next`",
 }
 

@@ -20,6 +20,14 @@ Two statements rank, and a namespace takes one of them (`bm25.postings_namespace
 Both score a chunk by the same expression over the same counts and length, so a request
 that reads namespaces of both kinds merges the two pages in the leg's order.
 
+A postings ranking over a namespace of at least `knowledge_bm25_prune_min_chunks` live
+chunks (`bm25.pruned_namespaces`) reads only the postings that can reach each window
+(`domain.bm25_prune`): an exact seed bounds the window's score, and the rows are those
+scoring every posting returns. A needed word with more postings in a namespace than
+`knowledge_bm25_capped_blocks_max` blocks makes the ranking read the postings below a
+horizon of the namespace, a sample: the page is `capped`, and the answer names
+`knowledge: lexical_capped` in `degraded`.
+
 A fused search (`q.rows_after_fusion`) takes the leg's order and no row: the hits are
 keys and scores, and the only vectors read are those of hits that share a score, whose
 distances order them. The rows of the hits the fused page keeps are read afterwards
@@ -34,19 +42,24 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import dataclasses
+import logging
 from collections import Counter
-from collections.abc import Awaitable, Callable, Iterator, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
+from server.core import request_work
 from server.core.repo_base import _default_client
 from server.knowledge.app import bm25 as knowledge_bm25
 from server.knowledge.app import copy_freshness, search
-from server.knowledge.domain import ranked_page
+from server.knowledge.domain import bm25_prune, ranked_page
 from server.knowledge.domain.chunk_terms import TERM_MAX_BYTES
 from server.knowledge.store import chunk_terms, lexical, source_candidates
 from server.observability import degradations
+from server.settings import settings
+
+log = logging.getLogger(__name__)
 
 # The ranking returns this many times the page: a tie group that ends inside it is
 # ordered by exact distance, and it bounds the row read at that many keys.
@@ -71,6 +84,18 @@ _UNREAD_DISTANCE = float("inf")
 # A ranked chunk of the postings: its version id and its position in the version.
 _Id = tuple[int, int]
 
+# How a lexical page scored its candidates: `pruned` (from the postings that can reach
+# the page, with the rows scoring every posting returns), `exhaustive` (every posting or
+# every chunk's text) or `capped` (a sample of a namespace's postings). The first held
+# names a merged page or a request.
+LexicalPath = Literal["capped", "pruned", "exhaustive"]
+_PATHS: tuple[LexicalPath, ...] = ("capped", "pruned", "exhaustive")
+
+
+def _first_path(paths: Iterable[LexicalPath | None]) -> LexicalPath | None:
+    held = set(paths)
+    return next((path for path in _PATHS if path in held), None)
+
 
 @dataclass(frozen=True)
 class LexicalPage:
@@ -81,6 +106,9 @@ class LexicalPage:
     # What ranked the page's namespaces: `postings`, `text` or both, in that order; none
     # when no ranking statement ran. `keys` for the exact-key leg's page.
     methods: tuple[str, ...] = ()
+    # How the page scored its candidates; none for the exact-key leg's page and when no
+    # ranking statement ran.
+    lexical: LexicalPath | None = None
 
 
 @dataclass
@@ -95,6 +123,11 @@ class Report:
 
     def lexical_methods(self) -> list[str]:
         return sorted({method for page in self.pages.values() for method in page.methods})
+
+    def lexical_path(self) -> LexicalPath | None:
+        """How the lexical legs scored: `capped` when a page ranked a sample, else
+        `pruned`, else `exhaustive`; none when no lexical page was ranked."""
+        return _first_path(page.lexical for page in self.pages.values())
 
     def tie_shortlisted_legs(self) -> list[str]:
         """The legs whose tie group at the page's cut was ordered through the short list."""
@@ -174,14 +207,21 @@ async def rank(q: search.HybridSearchQuery, *, ch: search._CHClient | None = Non
     from_text = tuple(ns for ns in q.namespaces if ns not in posted)
     _count_ranked("postings", len(from_postings))
     _count_ranked("text", len(from_text))
+    pruned: tuple[str, ...] = ()
+    if from_postings:
+        # The corpus read `postings_namespaces` made is kept: no statement.
+        large = await knowledge_bm25.pruned_namespaces(
+            ch, org=q.org, namespaces=list(from_postings), embedding_model=q.embedding_model
+        )
+        pruned = tuple(ns for ns in from_postings if ns in large)
     if not from_postings:
         parts = [await _text_page(q, ch)]
     elif not from_text:
-        parts = [await _postings_page(q, ch)]
+        parts = [await _postings_page(q, ch, pruned)]
     else:
         parts = list(
             await asyncio.gather(
-                _postings_page(dataclasses.replace(q, namespaces=from_postings), ch),
+                _postings_page(dataclasses.replace(q, namespaces=from_postings), ch, pruned),
                 _text_page(dataclasses.replace(q, namespaces=from_text), ch),
             )
         )
@@ -196,6 +236,7 @@ async def rank(q: search.HybridSearchQuery, *, ch: search._CHClient | None = Non
             hits,
             shortlisted=any(_group_served(part, hits) for part in parts),
             methods=tuple(method for part in parts for method in part.methods),
+            lexical=_first_path(part.lexical for part in parts),
         )
     report = _report.get()
     if report is not None:
@@ -370,6 +411,7 @@ async def _text_page(q: search.HybridSearchQuery, ch: search._CHClient) -> Lexic
         rows={},
         scope=(where, common),
         unread=q.rows_after_fusion,
+        lexical="exhaustive",
     )
 
 
@@ -386,11 +428,26 @@ class _Postings:
     params: dict[str, Any]
     # The WHERE holds a term the postings do not carry: the ranking takes it as a key set.
     narrowed: bool
+    # The namespaces large enough to prune: with any, each window reads only the
+    # postings that can reach it, and these give its seed and its horizons.
+    pruned: tuple[str, ...] = ()
     # The size of the next window, and whether the last one was full: rows may follow it.
     window: int = 0
     windows: int = 0
     full: bool = True
     after: chunk_terms.RankedRow | None = None
+    # The rows the windows read so far, the last one's included: its bound's depth.
+    depth: int = 0
+    # The last window's plan, which the tie group's statement reads under.
+    pruning: bm25_prune.Pruning | None = None
+    # Each namespace's horizon, read the first time a window is capped and kept, so
+    # every later window ranks the same sample; empty when no term held more postings
+    # than the cap after all.
+    horizons: dict[str, tuple[int, int]] | None = None
+    # Each token's frequency in each pruned namespace and its bound, read for the first
+    # window: the statistics do not change between the windows of one search.
+    dfs: dict[tuple[str, str], int] | None = None
+    bounds: list[bm25_prune.TermBound] = field(default_factory=list)
     keys: dict[_Id, source_candidates.VersionKey] = field(default_factory=dict)
     rows: dict[source_candidates.VersionKey, dict[str, Any]] = field(default_factory=dict)
 
@@ -398,10 +455,23 @@ class _Postings:
         """Whether the ranking may hold rows after the last window and may be asked."""
         return self.full and self.windows < _WINDOWS
 
+    @property
+    def key_set(self) -> Sequence[str]:
+        return self.where if self.narrowed else ()
+
+    @property
+    def lexical(self) -> LexicalPath:
+        if self.horizons:
+            return "capped"
+        return "pruned" if self.pruned else "exhaustive"
+
     async def next(self) -> list[dict[str, Any]]:
         """The ranking's next window: twice the page first, then twice the one before,
         after the last row of that one."""
         self.window = 2 * self.window or _PAGES_RANKED * int(self.q.top_k)
+        self.depth += self.window
+        if self.pruned:
+            self.pruning = await self._prune()
         rows = await chunk_terms.ranked(
             self.ch,
             self.params,
@@ -409,8 +479,9 @@ class _Postings:
             window=self.window,
             shared_only=self.q.shared_only,
             include_hidden=self.q.include_hidden,
-            key_set=self.where if self.narrowed else (),
+            key_set=self.key_set,
             after=self.after,
+            pruning=self.pruning,
         )
         self.windows += 1
         self.full = len(rows) == self.window
@@ -418,6 +489,60 @@ class _Postings:
             last = rows[-1]
             self.after = (int(last["lexical_bits"]), *_id(last))
         return rows
+
+    async def _prune(self) -> bm25_prune.Pruning:
+        """The plan of the next window, whose last row is at `depth`: each token's bound
+        and largest frequency in a pruned namespace (kept from the statistics read),
+        the seed's exact scores, and the horizons the first time an essential token
+        holds more postings than the cap. Once the horizons are read, a window ranks
+        below them and reads under no plan: it sends no seed."""
+        if self.horizons and self.pruning is not None:
+            return self.pruning
+        q = self.q
+        cap = settings.knowledge_bm25_capped_blocks_max * bm25_prune.POSTINGS_PER_BLOCK
+        if self.dfs is None:
+            self.dfs = dfs = await knowledge_bm25.dfs(
+                self.ch, org=q.org, namespaces=list(self.pruned), tokens=q.tokens
+            )
+            self.bounds = [
+                bm25_prune.TermBound(
+                    i, bm25_prune.upper_bound(idf), max(dfs[ns, token] for ns in self.pruned)
+                )
+                for i, (token, idf) in enumerate(zip(q.tokens, q.idfs, strict=True))
+            ]
+        dfs, bounds = self.dfs, self.bounds
+        seeds = bm25_prune.seed_terms(bounds, self.depth, cap)
+        scores = await chunk_terms.seed_scores(
+            self.ch,
+            self.params,
+            tokens=len(q.tokens),
+            seeds=[(ns, i) for ns in self.pruned for i in seeds],
+            depth=self.depth,
+            seed_rows=bm25_prune.SEED_PER_PLACE * self.depth,
+            shared_only=q.shared_only,
+            include_hidden=q.include_hidden,
+            key_set=self.key_set,
+        )
+        plan = bm25_prune.plan(bounds, bm25_prune.theta_from(scores, self.depth), cap)
+        if plan.capped and self.horizons is None:
+            # The horizon bounds every token past the cap, so a later window with
+            # other essential tokens reads at most the cap of each.
+            over = [
+                (ns, i)
+                for i, token in enumerate(q.tokens)
+                for ns in self.pruned
+                if dfs[ns, token] > cap
+            ]
+            self.horizons = await chunk_terms.horizons(self.ch, self.params, terms=over, cap=cap)
+        log.debug(
+            "pruned keyword window at depth %d: theta %.6g, %d of %d tokens essential, capped %s",
+            self.depth,
+            plan.theta,
+            len(plan.essential),
+            len(bounds),
+            bool(self.horizons),
+        )
+        return bm25_prune.Pruning(plan, self.horizons or None)
 
     async def read(self, ranked: list[dict[str, Any]]) -> None:
         """Read the key of each of `ranked` not read yet, then the rows at those keys
@@ -458,10 +583,28 @@ def _plan(ranked: list[dict[str, Any]], top_k: int, *, full: bool) -> ranked_pag
     return ranked_page.plan(bits, top_k=top_k, window=len(bits) + (0 if full else 1))
 
 
-async def _postings_page(q: search.HybridSearchQuery, ch: search._CHClient) -> LexicalPage:
+async def _postings_reads(
+    q: search.HybridSearchQuery, ch: search._CHClient, pruned: tuple[str, ...]
+) -> _Postings:
+    """The reads of a postings ranking of `q`, none sent yet: the request's scope over
+    loom.chunks and the ranking's parameters."""
+    where, common = await search._where(q, ch)
+    params = (
+        common
+        | chunk_terms.token_params(q.tokens)
+        | {"idfs": [float(x) for x in q.idfs], "avgdl": float(q.avgdl)}
+    )
+    return _Postings(q, ch, where, common, params, await _narrowed(q, ch), pruned=pruned)
+
+
+async def _postings_page(
+    q: search.HybridSearchQuery, ch: search._CHClient, pruned: tuple[str, ...] = ()
+) -> LexicalPage:
     """The page of namespaces ranked from their postings. One ranking statement, one
     key read and one row read when every id the page needs has its row; a tie group
-    that runs past the ranked ids adds the statement that orders it by distance.
+    that runs past the ranked ids adds the statement that orders it by distance. With
+    `pruned`, the namespaces large enough to prune, each window adds its seed and the
+    first capped one the horizons' read.
 
     An id the row read does not return (a chunk under another model, a version retired
     since, a posting whose chunk is gone) is skipped: every id of the window is then
@@ -470,13 +613,8 @@ async def _postings_page(q: search.HybridSearchQuery, ch: search._CHClient) -> L
     returned short, counted and named in the answer's `degraded`
     (`knowledge: lexical_page_short`). The text statement is never sent for these
     namespaces."""
-    where, common = await search._where(q, ch)
-    params = (
-        common
-        | chunk_terms.token_params(q.tokens)
-        | {"idfs": [float(x) for x in q.idfs], "avgdl": float(q.avgdl)}
-    )
-    reads = _Postings(q, ch, where, common, params, await _narrowed(q, ch))
+    reads = await _postings_reads(q, ch, pruned)
+    where, common, params = reads.where, reads.common, reads.params
     top_k = int(q.top_k)
 
     async def group(plan: ranked_page.Plan) -> list[dict[str, Any]]:
@@ -489,6 +627,7 @@ async def _postings_page(q: search.HybridSearchQuery, ch: search._CHClient) -> L
             places=plan.places,
             shared_only=q.shared_only,
             include_hidden=q.include_hidden,
+            pruning=reads.pruning,
         )
 
     ranked = await reads.next()
@@ -517,6 +656,9 @@ async def _postings_page(q: search.HybridSearchQuery, ch: search._CHClient) -> L
             # A state of the namespace's postings, no provider's failure.
             degradations.partial("knowledge", "lexical_page_short")
     _count(plan.resolution)
+    if reads.horizons:
+        # A ranking of a sample, no provider's failure.
+        degradations.partial("knowledge", "lexical_capped")
 
     async def tie_group() -> list[dict[str, Any]]:
         return nearest if nearest is not None else await group(plan)
@@ -534,6 +676,7 @@ async def _postings_page(q: search.HybridSearchQuery, ch: search._CHClient) -> L
         rows=reads.rows,
         scope=(where, common),
         unread=q.rows_after_fusion,
+        lexical=reads.lexical,
     )
 
 
@@ -553,6 +696,7 @@ async def _page(
     fields: str = _FIELDS,
     hit: Callable[[source_candidates.VersionKey, dict[str, Any], float], search.ChunkHit]
     | None = None,
+    lexical: LexicalPath | None = None,
 ) -> LexicalPage:
     """The hits of a page `method` ranked: the keys of `head`, and the tie group's places
     filled from `tied` (the group's ranked keys) by exact distance, or from the rows
@@ -564,7 +708,8 @@ async def _page(
     `unread` reads none: the hits are the keys of `head` and of the whole tie group with
     their scores, and the caller, which reads the distances of the hits that share a
     score, cuts the page (`rank`). A key the `group` statement returned at the group's
-    score carries the distance that statement computed."""
+    score carries the distance that statement computed. `lexical` is how the ranking
+    scored, which the page carries."""
     near: dict[source_candidates.VersionKey, float] = {}
     if plan.resolution == "shortlist":
         nearest = await group()
@@ -584,6 +729,7 @@ async def _page(
             ],
             shortlisted=plan.resolution == "shortlist",
             methods=(method,),
+            lexical=lexical,
         )
     wanted = [key for key in dict.fromkeys([*head, *tied]) if key not in rows]
     rows = rows | await _rows(ch, wanted, *scope, fields)
@@ -595,7 +741,9 @@ async def _page(
     kept.sort(key=lambda key: (-scores[key], float(rows[key]["distance"]), key))
     make = hit or _hit
     hits = [make(key, rows[key], scores[key]) for key in kept]
-    return LexicalPage(hits, shortlisted=plan.resolution == "shortlist", methods=(method,))
+    return LexicalPage(
+        hits, shortlisted=plan.resolution == "shortlist", methods=(method,), lexical=lexical
+    )
 
 
 async def _rows(
@@ -668,27 +816,38 @@ def _key_hit(
 
 _COUNTERS: dict[str, Any] = {}
 _DESCRIPTIONS = {
-    "lexical_tie_group": "Ranked lexical pages of knowledge.search, by how the tie "
-    "group at the page's cut was ordered (none|rows|shortlist)",
-    "keys_tie_group": "Ranked exact-key pages of knowledge.search, by how the tie "
-    "group at the page's cut was ordered (none|rows|shortlist)",
-    "lexical_rank": "Namespaces the lexical leg of knowledge.search ranked, by what "
-    "ranked them (postings|text)",
-    "lexical_page_short": "Lexical pages of knowledge.search returned short: the "
-    "postings ranked more ids without a row than the windows of one search read",
+    "loom.knowledge.lexical_tie_group": "Ranked lexical pages of knowledge.search, by how "
+    "the tie group at the page's cut was ordered (none|rows|shortlist)",
+    "loom.knowledge.keys_tie_group": "Ranked exact-key pages of knowledge.search, by how "
+    "the tie group at the page's cut was ordered (none|rows|shortlist)",
+    "loom.knowledge.lexical_rank": "Namespaces the lexical leg of knowledge.search ranked, "
+    "by what ranked them (postings|text)",
+    "loom.knowledge.lexical_page_short": "Lexical pages of knowledge.search returned short: "
+    "the postings ranked more ids without a row than the windows of one search read",
+    "loom.search.lexical_capped": "Searches whose keyword ranking read a sample: a needed "
+    "word held more postings in a namespace than knowledge_bm25_capped_blocks_max blocks",
 }
 
 
-def _add(name: str, n: int, attributes: dict[str, str] | None = None) -> None:
-    """Add `n` to the counter `loom.knowledge.<name>`. Never raises."""
+def _add(
+    name: str,
+    n: int,
+    attributes: dict[str, str] | None = None,
+    *,
+    meter: str = "loom.knowledge",
+    unit: str = "1",
+) -> None:
+    """Add `n` to the counter `<meter>.<name>`, made in `unit` the first time. Never
+    raises."""
+    counter = f"{meter}.{name}"
     try:
-        if name not in _COUNTERS:
+        if counter not in _COUNTERS:
             from opentelemetry import metrics as _metrics
 
-            _COUNTERS[name] = _metrics.get_meter("loom.knowledge").create_counter(
-                name=f"loom.knowledge.{name}", description=_DESCRIPTIONS[name], unit="1"
+            _COUNTERS[counter] = _metrics.get_meter(meter).create_counter(
+                name=counter, description=_DESCRIPTIONS[counter], unit=unit
             )
-        _COUNTERS[name].add(n, attributes=attributes)
+        _COUNTERS[counter].add(n, attributes=attributes)
     except Exception:  # noqa: BLE001 — telemetry must never fail the search
         pass
 
@@ -714,3 +873,11 @@ def _count_ranked(method: str, namespaces: int) -> None:
 def _count_short() -> None:
     """One `loom.knowledge.lexical_page_short` count."""
     _add("lexical_page_short", 1)
+
+
+def count_lexical_capped() -> None:
+    """One `loom.search.lexical_capped` count for the request: a search whose keyword
+    ranking read a sample of a namespace's postings, counted once however many of the
+    request's searches did (`request_work.count_once`). Never raises."""
+    if request_work.count_once("loom.search.lexical_capped"):
+        _add("lexical_capped", 1, meter="loom.search", unit="{search}")

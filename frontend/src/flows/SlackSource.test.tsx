@@ -678,10 +678,13 @@ describe("a slack source's stopped channels", () => {
     expect(await axeViolations(document.body)).toEqual([]);
   });
 
-  it("offers a reader no action", async () => {
+  it("offers a reader no action: Coverage shows the progress line alone", async () => {
     vi.mocked(inspectKnowledgeSource).mockResolvedValue(STOPPED);
     details({ ...ADMIN, admin: false, writer: false });
-    await screen.findByText(`#design (${DESIGN})`);
+    const coverage = (await screen.findByRole("heading", { name: "Coverage" })).closest("section") as HTMLElement;
+    expect(within(coverage).getByText("Progress", { selector: "dt" })).toBeInTheDocument();
+    expect(within(coverage).queryByRole("heading", { name: /^Channels/ })).toBeNull();
+    expect(screen.queryByText(`#design (${DESIGN})`)).toBeNull();
     expect(screen.queryByRole("button", { name: /^Read .* again$/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /from this source$/ })).toBeNull();
   });

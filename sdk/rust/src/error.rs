@@ -92,7 +92,7 @@ impl ErrorKind {
             "WRONG_CELL" => Self::WrongCell,
             "IDEMPOTENT_IN_PROGRESS" => Self::IdempotentInProgress,
             "PRECONDITION_FAILED" => Self::PreconditionFailed,
-            // ClickHouse refused to store an override: no precondition.
+            // The store refused an override: no precondition.
             "OVERRIDE_NOT_STORED" => Self::Other,
             "BACKEND_UNAVAILABLE"
             | "OVERLOADED"
@@ -120,13 +120,16 @@ impl ErrorKind {
 }
 
 /// 5xx codes the SDK never resends, with their class.
-const NEVER_RETRIED: [(&str, ErrorCategory); 7] = [
+const NEVER_RETRIED: [(&str, ErrorCategory); 10] = [
     ("ANALYSIS_UNAVAILABLE", ErrorCategory::Configuration),
     ("ASSISTANT_UNAVAILABLE", ErrorCategory::Configuration),
     ("CODED_WIDTH_MISMATCH", ErrorCategory::Configuration),
+    ("EGRESS_REFUSED", ErrorCategory::Configuration),
     ("GATEWAY_REQUIRED", ErrorCategory::Configuration),
     ("MODEL_CALL_UNATTRIBUTED", ErrorCategory::Internal),
+    ("MODEL_ENDPOINT_INSECURE", ErrorCategory::Configuration),
     ("PUBLICATION_PENDING", ErrorCategory::Dependency),
+    ("RETRY_BUDGET_EXHAUSTED", ErrorCategory::Dependency),
     ("TENANCY_REFUSED", ErrorCategory::Configuration),
 ];
 
@@ -379,12 +382,12 @@ pub enum Error {
     #[display("{_0}")]
     Api(Box<ApiError>),
     /// The request asked the operation for another time (`known_as_of`, `as_of` or
-    /// `version`) and the answer carries no coverage block: the server that answered
-    /// did not read the time field, as an older build during a rolling upgrade does
-    /// not, and served today's state. The answer is not one for the time asked; send
+    /// `version`) and the answer carries no coverage block for that time: the server that
+    /// answered did not read the time field, as an older build during a rolling upgrade
+    /// does not, and served today's state. The answer is not one for the time asked; send
     /// the request again. `fields` names the time fields the request sent.
     #[display(
-        "{op} was sent {fields} and its answer carries no coverage block: the server that answered did not read the time field and served today's state"
+        "{op} was sent {fields} and its answer carries no coverage block for that time: the server that answered did not read the time field and served today's state"
     )]
     #[non_exhaustive]
     PastTimeNotAnswered { op: String, fields: String },
@@ -784,9 +787,12 @@ mod tests {
             ("ANALYSIS_UNAVAILABLE", ErrorCategory::Configuration),
             ("ASSISTANT_UNAVAILABLE", ErrorCategory::Configuration),
             ("CODED_WIDTH_MISMATCH", ErrorCategory::Configuration),
+            ("EGRESS_REFUSED", ErrorCategory::Configuration),
             ("GATEWAY_REQUIRED", ErrorCategory::Configuration),
             ("MODEL_CALL_UNATTRIBUTED", ErrorCategory::Internal),
+            ("MODEL_ENDPOINT_INSECURE", ErrorCategory::Configuration),
             ("PUBLICATION_PENDING", ErrorCategory::Dependency),
+            ("RETRY_BUDGET_EXHAUSTED", ErrorCategory::Dependency),
             ("TENANCY_REFUSED", ErrorCategory::Configuration),
         ] {
             let error = api(503, json!({"code": code}));

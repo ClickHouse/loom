@@ -42,8 +42,10 @@ from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime
 from typing import Any, Literal, NamedTuple
 
-from server.core import ch_params, leases, pg, pg_cursors, pg_registry
-from server.core.ch import own_write_reads, sequential_reads
+from clickhouse_connect.driver.external import ExternalData
+
+from server.core import ch_params, leases, pg, pg_cursors, pg_grants, pg_registry
+from server.core.ch import decision_reads, own_write_reads, sequential_reads
 from server.core.datetimes import as_aware_utc, naive_utc_now_seconds, to_naive_utc
 from server.core.grant_sql import LIVE_GRANT
 from server.core.hashing import hash_text
@@ -56,7 +58,11 @@ from server.knowledge.domain.assigned_source import (
     copy_source_sql,
     decode_assigned_source,
 )
-from server.knowledge.domain.live_chunks import has_live_chunks_sql, live_chunk_sql
+from server.knowledge.domain.live_chunks import (
+    has_live_chunks_sql,
+    live_chunk_keys_sql,
+    live_chunk_sql,
+)
 from server.knowledge.domain.mcp_worker_source import decode_worker_source
 from server.knowledge.domain.restore import RestoreRefused
 from server.knowledge.domain.source_bindings import (
@@ -71,6 +77,7 @@ from server.knowledge.domain.source_crawl import Options
 from server.knowledge.domain.source_exclusions import STATE_KEY_PREFIX as EXCLUSIONS_PREFIX
 from server.knowledge.domain.source_links import MAX_SLACK_TEAMS
 from server.knowledge.domain.sources import (
+    BUDGET_UNAVAILABLE,
     DOCUMENT_MAPS,
     MIRRORED_ACCESS,
     NAMESPACE_ACCESS,
@@ -100,8 +107,17 @@ STATE_TABLE = "loom.code_index_state"
 # Documents `knowledge.source.inspect` lists, at most.
 # not a setting: the op's wire contract (its description says 200)
 DOCUMENTS_LIMIT = 200
-# Rows one statement of a revision read returns; the read pages by address to the end.
-REVISIONS_PAGE = 10_000  # not a setting: a bound on one statement
+# Addresses one page of a revision read covers; the read pages by address to the end. A
+# page's statements each read at least one granule of every part they touch, the chunks'
+# and their side table's too, so a page spans many granules to read near its own rows.
+REVISIONS_PAGE = 50_000  # not a setting: a bound on one statement's rows
+# Copies one statement of a read that checks pictures reads, at most: the check reads
+# each copy's text, which FINAL holds in memory, so a page's copies are read in ranges of
+# this many addresses, and a statement's memory stays bounded whatever the page.
+PICTURES_PAGE = 10_000  # not a setting: a bound on the text one statement holds
+# Which copies a revision read answers: those whose chunks are live (`only`), every copy
+# flagged `searchable` (`flag`), or every copy (`ignore`).
+Searchable = Literal["only", "flag", "ignore"]
 # Liveness of the chunks a statement here reads: those of the namespace it binds as `ns`.
 _LIVE_SQL = live_chunk_sql(namespace="ns")
 
@@ -272,6 +288,13 @@ def _crawl_options(row: dict[str, Any]) -> dict[str, Any]:
         return {}
 
 
+def _kind_options(native: dict[str, Any]) -> dict[str, Any]:
+    """A native row's kind options as stored, a key this build does not know kept, so a
+    later build's options survive this build's rewrite."""
+    stored = native.get("kind_options")
+    return dict(stored) if isinstance(stored, dict) else {}
+
+
 def _source(row: dict[str, Any]) -> KnowledgeSource:
     created = row.get("created_at")
     updated = row.get("updated_at")
@@ -320,6 +343,7 @@ def _source(row: dict[str, Any]) -> KnowledgeSource:
         # Off only where a native row's options say so: a row without the key mines.
         mine_decisions=native.get("mine_decisions") is not False,
         repo=str(native.get("repo") or ""),
+        kind_options=_kind_options(native),
         created_by=str(row.get("created_by") or ""),
         active=bool(row.get("active")),
         pending_delete=bool(row.get("pending_delete")),
@@ -376,6 +400,25 @@ async def sources_in(
         params={"org": org, "names": namespaces},
     )
     return [(str(r["namespace"]), str(r["name"])) for r in rows]
+
+
+async def names_by_id(
+    org: str, source_ids: list[str], *, ch: _CHClient | None = None
+) -> list[tuple[str, str, str]]:
+    """`(source_id, namespace, name)` of each of `source_ids` the registry holds, active
+    or not, as the latest row of its name records it. One statement, the ids bound in as
+    many parameters as they need, each within one form field (`ch_params.one_of`)."""
+    if not source_ids:
+        return []
+    if pg.enabled():
+        return await pg_sources.names_by_id(org, source_ids)
+    ids, bound = ch_params.one_of("toString(source_id)", source_ids, "ids")
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT toString(source_id) AS source_id, namespace, name FROM {TABLE} FINAL "
+        f"WHERE org = {{org:String}} AND {ids}",
+        params={"org": org, **bound},
+    )
+    return [(str(r["source_id"]), str(r["namespace"]), str(r["name"])) for r in rows]
 
 
 async def active_sources_in(
@@ -740,6 +783,7 @@ def _raw_columns(src: KnowledgeSource) -> dict[str, str]:
         stored = {
             **({"mine_decisions": False} if not src.mine_decisions else {}),
             **({"repo": src.repo} if src.repo else {}),
+            **({"kind_options": src.kind_options} if src.kind_options else {}),
         }
     return {
         "kind": src.kind if id_list_config(src) is not None else "",
@@ -845,6 +889,13 @@ async def lent_by(org: str, namespace: str, subject: str, *, ch: _CHClient | Non
     """Whether the namespace holds a live grant `subject` made to another subject
     (`grants.share_agent` writes the lending agent as `granted_by`). The admin grant an
     agent's own namespace starts with names the agent on both sides and is no share."""
+    if pg.enabled():
+        return await pg_grants.exists(
+            f"org = $1 AND namespace = $2 AND granted_by = $3 AND subject <> $3 AND {LIVE_GRANT}",
+            org,
+            namespace,
+            subject,
+        )
     row = await (ch or _default_client()).query_one(
         "SELECT 1 AS x FROM loom.namespace_grants FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} "
@@ -1282,30 +1333,37 @@ async def slack_team_ids(
     """The distinct team ids of the namespace's Slack sources, sorted, MAX_SLACK_TEAMS at
     most: a source's row's and its sync state's copy, the empty one left out. On ClickHouse
     one statement over both tables, each leg on its sorting-key prefix; the prefix's colon
-    keeps out the governance, exclusions and retirement rows. In Postgres mode the copies
-    are read from the namespace's heads of loom.cursors."""
-    params: dict[str, Any] = {"org": org, "ns": namespace, "lim": MAX_SLACK_TEAMS}
-    legs = _ROW_TEAMS
-    if not pg.enabled():
-        legs += f" UNION ALL {_STATE_TEAMS}"
-        params["p"] = STATE_KEY_PREFIX
-    rows = await (ch or _default_client()).query_all(
-        f"SELECT DISTINCT team_id FROM ({legs}) WHERE team_id != '' "
-        "ORDER BY team_id LIMIT {lim:UInt32}",
-        params=params,
-    )
-    teams = {str(r["team_id"]) for r in rows}
+    keeps out the governance, exclusions and retirement rows. In Postgres mode the rows
+    are the namespace's rows of the Postgres registry, active or removed, and the copies
+    its heads of loom.cursors."""
     if pg.enabled():
         await pg_cursors.require_done(SYNC_STATE_COPY)
+        configs = await pg_sources.configs(org, namespace)
         details = await pg_cursors.details(SYNC_STATE_CONSUMER, org, namespace)
-        teams.update(map(_state_team, details))
+        teams = {_team(json_object(c)) for c in configs}
+        teams.update(_team(json_object(d).get("slack_config")) for d in details)
+    else:
+        rows = await (ch or _default_client()).query_all(
+            f"SELECT DISTINCT team_id FROM ({_ROW_TEAMS} UNION ALL {_STATE_TEAMS}) "
+            "WHERE team_id != '' ORDER BY team_id LIMIT {lim:UInt32}",
+            params={"org": org, "ns": namespace, "lim": MAX_SLACK_TEAMS, "p": STATE_KEY_PREFIX},
+        )
+        teams = {str(r["team_id"]) for r in rows}
     return tuple(sorted(teams - {""})[:MAX_SLACK_TEAMS])
 
 
-def _state_team(detail: str) -> str:
-    """The team id of a sync state's `slack_config` copy; '' when it holds none."""
-    copy = json_object(detail).get("slack_config")
-    team = copy.get("team_id") if isinstance(copy, dict) else None
+async def slack_follow_details(*, limit: int) -> list[str]:
+    """The sync state `detail` of every active Slack source, `limit` at most, under the
+    Postgres authority (`loom.knowledge.slack_follow_lag_seconds`). On ClickHouse the
+    probe's own statement reads them."""
+    await pg_cursors.require_done(SYNC_STATE_COPY)
+    return await pg_sources.slack_follow_details(SYNC_STATE_CONSUMER, limit=limit)
+
+
+def _team(config: Any) -> str:
+    """The team id of a Slack config, a source row's or its sync state's copy; '' when it
+    holds none."""
+    team = config.get("team_id") if isinstance(config, dict) else None
     return team if isinstance(team, str) else ""
 
 
@@ -1471,8 +1529,10 @@ async def sources_with_gap_above(
 
 
 # The statuses of a last turn that did not fail, in both modes: `provider_removed` ends
-# only a meet recording source's turn, which the sync does not count as failed.
-_PASSED_STATUSES = ("", "ok", "provider_removed")
+# only a meet recording source's turn, which the sync does not count as failed, and
+# `upstream_budget_unavailable` a turn that sent nothing while the budget store did not
+# answer, which the next pass tries again.
+_PASSED_STATUSES = ("", "ok", "provider_removed", BUDGET_UNAVAILABLE)
 
 
 # The org's sources shown to every reader of their namespace (`domain.served`) whose last
@@ -1785,12 +1845,17 @@ _INLINE_PICTURE = r"(?m)^ {0,3}\[[^\]\n]+\]:[ \t]*<?data:"
 
 
 async def every_copy(
-    org: str, namespace: str, tag: str, *, ch: _CHClient | None = None
+    org: str, namespace: str, tag: str, *, pictures: bool = False, ch: _CHClient | None = None
 ) -> list[dict[str, str]]:
     """Every live document the sync wrote under `tag`, as `source_revisions` reads
     them, each with `searchable` ("1" or "") saying whether its chunks are live and its
-    permission list (`access_json`); one read where a mirrored turn needs both."""
-    return await _revisions(org, namespace, tag, searchable="flag", pictures=False, ch=ch)
+    permission list (`access_json`): one read where a turn needs the searchable copies
+    and every copy. With `pictures`, also whether the stored text still holds a picture's
+    bytes as a reference definition (`inline_pictures`, "1" or ""), as a native document
+    stored by an earlier conversion does, and the SHA-256 of the stored text
+    (`stored_content_sha256`): that reads every document's text, so only a full listing
+    asks; the hash is computed only for a flagged copy."""
+    return await _revisions(org, namespace, tag, searchable="flag", pictures=pictures, ch=ch)
 
 
 async def source_revisions(
@@ -1799,19 +1864,14 @@ async def source_revisions(
     tag: str,
     *,
     searchable_only: bool = True,
-    pictures: bool = False,
     ch: _CHClient | None = None,
 ) -> list[dict[str, str]]:
     """Each live document the sync wrote under `tag` (`domain.home`): its address, the
     store's file id it came from, the revision stamp of the ingested copy, and for a kind
-    that keeps them (else "") when the copy was read (`read_at`) and the exact hash of what
-    was written (`text_sha256`). With `pictures`, also whether the stored text still holds a
-    picture's bytes as a reference definition (`inline_pictures`, "1" or ""), as a native
-    document stored by an earlier conversion does, and the SHA-256 of the stored text
-    (`stored_content_sha256`): that reads every document's text, so only a full listing
-    asks; the hash is computed only for a flagged copy. A tag filter over the namespace's
-    key prefix like `source_documents`, read in pages of `REVISIONS_PAGE` by address, so no
-    document is left out.
+    that keeps them (else "") when the copy was read (`read_at`), the exact hash of what
+    was written (`text_sha256`) and the archive import job that wrote it (`import_job`).
+    A tag filter over the namespace's key prefix like `source_documents`, read in pages
+    of addresses (`_revisions`), so no document is left out.
 
     With `searchable_only`, only a document whose chunks are live counts: a write cut
     between its document row and its chunks leaves a version nobody can search, and
@@ -1819,8 +1879,49 @@ async def source_revisions(
     version or of its revision, since a rewrite of the row alone (a new list, a
     metadata edit) keeps the revision and its chunks. Without it every live document
     counts, which is what removal needs."""
-    searchable: Literal["only", "ignore"] = "only" if searchable_only else "ignore"
-    return await _revisions(org, namespace, tag, searchable=searchable, pictures=pictures, ch=ch)
+    searchable: Searchable = "only" if searchable_only else "ignore"
+    return await _revisions(org, namespace, tag, searchable=searchable, pictures=False, ch=ch)
+
+
+# The live copies the sync wrote under one source's tag.
+_TAGGED_COPIES = (
+    "WHERE org = {org:String} AND namespace = {ns:String} AND has(tags, {tag:String}) "
+    "AND actor = {actor:String} AND superseded_at IS NULL"
+)
+# The addresses of one page of `_revisions` or `revalidation_page`, and of one batch of
+# `revisions_at`.
+_PAGE_RANGE = "source_uri > {after:String} AND source_uri <= {last:String}"
+_LISTED = "source_uri IN (SELECT source_uri FROM listed)"
+# A read in key order stops near its LIMIT only in blocks of one granule of
+# loom.documents (index_granularity 64) and without buffering: by default each part's
+# first block runs to max_block_size rows, and buffering reads further ahead.
+_IN_ORDER = {"max_block_size": 64, "read_in_order_use_buffering": 0}
+
+
+def _revision_params(org: str, namespace: str, tag: str, pictures: bool) -> dict[str, Any]:
+    return {
+        "org": org,
+        "ns": namespace,
+        "tag": tag,
+        "actor": SYNC_WORKER_ACTOR,
+        **({"pic": _INLINE_PICTURE} if pictures else {}),
+    }
+
+
+async def page_addresses(
+    org: str, namespace: str, tag: str, after: str, page: int, *, ch: _CHClient | None = None
+) -> list[str]:
+    """The next `page` addresses past `after` that hold a copy the sync wrote under
+    `tag`, in address order. Without FINAL, in key order, so the read stops after the
+    page: a retired copy's older row may still name an address, which only moves the
+    page's end, and the caller reads the page's copies under FINAL."""
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT DISTINCT source_uri FROM loom.documents {_TAGGED_COPIES} "
+        "AND source_uri > {after:String} ORDER BY source_uri LIMIT {page:UInt32}",
+        params={**_revision_params(org, namespace, tag, False), "after": after, "page": page},
+        settings=_IN_ORDER,
+    )
+    return [str(r["source_uri"]) for r in rows]
 
 
 async def _revisions(
@@ -1828,28 +1929,125 @@ async def _revisions(
     namespace: str,
     tag: str,
     *,
-    searchable: Literal["only", "flag", "ignore"],
+    searchable: Searchable,
     pictures: bool,
     ch: _CHClient | None,
 ) -> list[dict[str, str]]:
-    """`source_revisions` and `every_copy`: the copies whose chunks are live
-    (`only`), every copy flagged `searchable` (`flag`), or every copy (`ignore`)."""
-    has_live_chunks = has_live_chunks_sql(
-        "org = {org:String} AND namespace = {ns:String} AND has(tags, {tag:String}) "
-        "AND source_uri > {after:String}",
-        _LIVE_SQL,
-    )
-    only = f"AND {has_live_chunks} " if searchable == "only" else ""
-    # A mirror's flagged read also takes each copy's list, which no other caller reads.
-    flag = f"{has_live_chunks} AS searchable, access_json, " if searchable == "flag" else ""
+    """`source_revisions` and `every_copy`, in address order, a page of at most
+    `REVISIONS_PAGE` addresses at a time. A page is three statements: its addresses
+    (`page_addresses`), its copies in the closed range (after, last] under FINAL, and,
+    unless `ignore`, the live chunk keys of the same range. Each reads its own range, so
+    the read is linear in the copies and their chunks. With `pictures` the page's copies
+    are read in ranges of `PICTURES_PAGE` addresses, so no statement reads the text of
+    more copies than that.
+
+    A copy retired between the first statement and the second is left out; one whose
+    chunks are retired between the second and the third reads as not searchable, so the
+    next turn fetches it again. Decision statements: the answer decides what is absent,
+    the room left and what is unchanged."""
+    client = ch or _default_client()
+    params = _revision_params(org, namespace, tag, pictures)
+    step = PICTURES_PAGE if pictures else REVISIONS_PAGE
+    found: list[dict[str, str]] = []
+    after = ""
+    with decision_reads():
+        while uris := await page_addresses(org, namespace, tag, after, REVISIONS_PAGE, ch=client):
+            rows: list[dict[str, Any]] = []
+            start = after
+            # The ranges' last addresses: every `step`th of the page, and the page's last.
+            for last in [*uris[step - 1 : -1 : step], uris[-1]]:
+                part = params | {"after": start, "last": last}
+                rows += await _copy_rows(client, _PAGE_RANGE, part, searchable, pictures)
+                start = last
+            page = params | {"after": after, "last": uris[-1]}
+            found += await _with_liveness(client, rows, _PAGE_RANGE, page, searchable)
+            if len(uris) < REVISIONS_PAGE:
+                break
+            after = uris[-1]
+    return found
+
+
+async def revalidation_page(
+    org: str, namespace: str, tag: str, after: str, limit: int, *, ch: _CHClient | None = None
+) -> tuple[list[dict[str, Any]], str]:
+    """One page of the live copies the sync wrote under `tag` (`domain.home`), in address
+    order past `after`, at most `limit`: each copy's address, when its live version was
+    written and its metadata (which holds its item id, revision and link), never its text;
+    and the page's last address, '' when no address past `after` holds a copy. Two
+    statements: the page's addresses (`page_addresses`), then the copies of the closed
+    range (after, last] under FINAL, so neither reads past the page. A copy retired
+    between the two is left out, so a page may hold fewer rows than addresses, or none,
+    while its last address still moves the reader past them. Decision statements: the
+    page decides which copies are re-read and where the reader's cursor moves."""
+    client = ch or _default_client()
+    with decision_reads():
+        uris = await page_addresses(org, namespace, tag, after, limit, ch=client)
+        if not uris:
+            return [], ""
+        rows = await client.query_all(
+            "SELECT source_uri, ingested_at, metadata "
+            f"FROM loom.documents FINAL {_TAGGED_COPIES} AND {_PAGE_RANGE} ORDER BY source_uri",
+            params={
+                **_revision_params(org, namespace, tag, False),
+                "after": after,
+                "last": uris[-1],
+            },
+        )
+    return rows, uris[-1]
+
+
+async def revisions_at(
+    org: str,
+    namespace: str,
+    tag: str,
+    uris: Collection[str],
+    *,
+    ch: _CHClient | None = None,
+) -> list[dict[str, str]]:
+    """The searchable copies at `uris` alone, as `source_revisions` answers them, two
+    statements per `REVISIONS_PAGE` of them: the copies, and their live chunk keys. The
+    addresses travel as the external table `listed`, so no form field bounds them and
+    the statement's text in `system.query_log` holds none."""
+    client = ch or _default_client()
+    params = _revision_params(org, namespace, tag, False)
+    wanted = sorted(set(uris))
+    found: list[dict[str, str]] = []
+    with decision_reads():
+        for i in range(0, len(wanted), REVISIONS_PAGE):
+            listed = ExternalData(
+                file_name="listed",
+                data="\n".join(
+                    json.dumps({"source_uri": u}) for u in wanted[i : i + REVISIONS_PAGE]
+                ).encode(),
+                fmt="JSONEachRow",
+                structure=["source_uri String"],
+            )
+            rows = await _copy_rows(client, _LISTED, params, "only", False, listed)
+            found += await _with_liveness(client, rows, _LISTED, params, "only", listed)
+    return found
+
+
+async def _copy_rows(
+    client: _CHClient,
+    where: str,
+    params: dict[str, Any],
+    searchable: Searchable,
+    pictures: bool,
+    listed: ExternalData | None = None,
+) -> list[dict[str, Any]]:
+    """The copies at the addresses `where` names, under FINAL, in address order."""
     checks = (
         "match(content, {pic:String}) AS inline_pictures, "
         "if(inline_pictures, lower(hex(SHA256(content))), '') AS stored_content_sha256"
         if pictures
         else "0 AS inline_pictures, '' AS stored_content_sha256"
     )
-    sql = (
-        "SELECT source_uri, JSONExtractString(metadata, 'ingested_from') AS file_id, "
+    # A flagged read also takes each copy's permission list: the mirrored, crawled and
+    # connected `linear` turns compare it, and outside a mirror it is empty.
+    access = "access_json, " if searchable == "flag" else ""
+    return await client.query_all(
+        "SELECT source_uri, version, revision, "
+        "JSONExtractString(metadata, 'ingested_from') AS file_id, "
         "JSONExtractString(metadata, 'source_revision') AS source_revision, "
         "JSONExtractString(metadata, 'read_at') AS read_at, "
         "JSONExtractString(metadata, 'text_sha256') AS text_sha256, "
@@ -1859,33 +2057,37 @@ async def _revisions(
         "JSONExtractString(metadata, 'source_last_message_ts') AS last_message_ts, "
         "JSONExtractString(metadata, 'source_first_message_at') AS first_message_at, "
         "JSONExtractString(metadata, 'source_listing_sha256') AS listing_sha256, "
-        f"{flag}{checks} "
-        "FROM loom.documents FINAL "
-        "WHERE org = {org:String} AND namespace = {ns:String} AND has(tags, {tag:String}) "
-        "AND actor = {actor:String} AND superseded_at IS NULL "
-        "AND source_uri > {after:String} "
-        f"{only}ORDER BY source_uri LIMIT {REVISIONS_PAGE}"
+        # The archive import job that wrote the copy; '' for one live sync wrote.
+        "JSONExtractString(metadata, 'source_import_job') AS import_job, "
+        f"{access}{checks} FROM loom.documents FINAL {_TAGGED_COPIES} AND {where} "
+        "ORDER BY source_uri",
+        params=params,
+        external_data=listed,
     )
-    params = {
-        "org": org,
-        "ns": namespace,
-        "tag": tag,
-        "actor": SYNC_WORKER_ACTOR,
-        **({"pic": _INLINE_PICTURE} if pictures else {}),
-    }
-    client = ch or _default_client()
-    rows: list[dict[str, Any]] = []
-    after = ""
-    while True:
-        page = await client.query_all(sql, params={**params, "after": after})
-        rows.extend(page)
-        if len(page) < REVISIONS_PAGE:
-            break
-        after = str(page[-1]["source_uri"])
+
+
+async def _with_liveness(
+    client: _CHClient,
+    rows: list[dict[str, Any]],
+    where: str,
+    params: dict[str, Any],
+    searchable: Searchable,
+    listed: ExternalData | None = None,
+) -> list[dict[str, str]]:
+    """The copies `rows` at the addresses `where` names, as `_revisions` answers them;
+    unless `ignore`, tested against the live chunk keys of the same addresses."""
+    keys: set[tuple[str, str, int]] = set()
+    if searchable != "ignore" and rows:
+        keys = await _live_chunk_keys(client, where, params, listed)
     found = []
     for r in rows:
+        uri, version, revision = str(r["source_uri"]), int(r["version"]), int(r["revision"])
+        # The test `has_live_chunks_sql` states, on the keys of the page's live chunks.
+        live = (uri, "version", version) in keys or (uri, "revision", revision) in keys
+        if searchable == "only" and not live:
+            continue
         doc = {
-            "source_uri": str(r.get("source_uri") or ""),
+            "source_uri": uri,
             "file_id": str(r.get("file_id") or ""),
             "source_revision": str(r.get("source_revision") or ""),
             "read_at": str(r.get("read_at") or ""),
@@ -1895,26 +2097,49 @@ async def _revisions(
             "last_message_ts": str(r.get("last_message_ts") or ""),
             "first_message_at": str(r.get("first_message_at") or ""),
             "listing_sha256": str(r.get("listing_sha256") or ""),
+            "import_job": str(r.get("import_job") or ""),
             "inline_pictures": "1" if r.get("inline_pictures") else "",
             "stored_content_sha256": str(r.get("stored_content_sha256") or ""),
         }
         if searchable == "flag":
-            doc["searchable"] = "1" if r.get("searchable") else ""
+            doc["searchable"] = "1" if live else ""
             doc["access_json"] = str(r.get("access_json") or "")
         found.append(doc)
     return found
 
 
+async def _live_chunk_keys(
+    client: _CHClient, where: str, params: dict[str, Any], listed: ExternalData | None
+) -> set[tuple[str, str, int]]:
+    """(address, "version" or "revision", value) of each live chunk of the source's
+    copies at the addresses `where` names (`live_chunk_keys_sql`): the retired
+    ingestions are read at those addresses alone too, so a page reads its own range of
+    `loom.chunk_supersessions`, not the namespace's."""
+    chunks = live_chunk_keys_sql(
+        "org = {org:String} AND namespace = {ns:String} AND has(tags, {tag:String}) "
+        f"AND {where}",
+        live_chunk_sql(namespace="ns", addresses=where),
+    )
+    keys: set[tuple[str, str, int]] = set()
+    for r in await client.query_all(
+        f"SELECT DISTINCT * FROM ({chunks})", params=params, external_data=listed
+    ):
+        kind, value = r["key"]
+        keys.add((str(r["source_uri"]), str(kind), int(value)))
+    return keys
+
+
 async def count_documents(
     org: str, namespace: str, tag: str, *, ch: _CHClient | None = None
 ) -> int:
-    """How many live documents the sync wrote under `tag` (`domain.home`)."""
-    row = await (ch or _default_client()).query_one(
-        "SELECT count() AS n FROM loom.documents FINAL "
-        "WHERE org = {org:String} AND namespace = {ns:String} AND has(tags, {tag:String}) "
-        "AND actor = {actor:String} AND superseded_at IS NULL",
-        params={"org": org, "ns": namespace, "tag": tag, "actor": SYNC_WORKER_ACTOR},
-    )
+    """How many live documents the sync wrote under `tag` (`domain.home`). A decision
+    statement: the count decides an incremental turn's room for new documents, and
+    whether a removal left a copy."""
+    with decision_reads():
+        row = await (ch or _default_client()).query_one(
+            f"SELECT count() AS n FROM loom.documents FINAL {_TAGGED_COPIES}",
+            params=_revision_params(org, namespace, tag, False),
+        )
     return int((row or {}).get("n") or 0)
 
 
@@ -2206,12 +2431,15 @@ __all__ = [
     "lent_by",
     "list_sources",
     "member_entry",
+    "page_addresses",
     "pending_delete_sources",
     "read_backfill_state",
     "read_states",
     "read_states_across",
     "read_states_by_id",
     "read_states_of",
+    "revalidation_page",
+    "revisions_at",
     "source_documents",
     "source_revisions",
     "sources_changed_since",

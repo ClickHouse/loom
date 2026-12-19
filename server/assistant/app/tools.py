@@ -11,6 +11,7 @@ from typing import Any
 import httpx
 
 from server.assistant.domain import context
+from server.clients._http import new_client
 from server.core import request_work, shielded
 from server.core.errors import AssistantUpstreamError
 from server.observability.cost_accumulator import CostWatch, watch_costs
@@ -119,6 +120,19 @@ class Tools:
             )
         return tools
 
+    def code_scope(self) -> tuple[str, str]:
+        """The (org, namespace) a code read finds its text in: the default code namespace
+        a call naming none reads, in the answer's org (`call` sends no namespace);
+        `endpoint_posture.UNNAMED` where that default is refused or not read yet."""
+        from server.code.domain.index.repos import RegistryUnread, default_code_namespace
+        from server.core.errors import ValidationError
+        from server.llm.endpoint_posture import UNNAMED
+
+        try:
+            return self.org, default_code_namespace(self.org) or UNNAMED
+        except (RegistryUnread, ValidationError):
+            return self.org, UNNAMED
+
     async def call(self, name: str, raw: dict[str, Any], *, origin: str) -> Receipt:
         op = self.operations.get(name)
         if op is None:
@@ -206,9 +220,10 @@ class Tools:
         return receipt
 
     async def _request(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-        async with httpx.AsyncClient(
+        async with new_client(
             transport=httpx.ASGITransport(app=_app, raise_app_exceptions=False),
-            # A host the auth-off DNS-rebinding check accepts (`server.main.web_refusal`).
+            # A host the auth-off DNS-rebinding check accepts (`server.main.web_refusal`), and
+            # loopback, which the egress check never refuses.
             base_url="http://localhost",
             headers={
                 "Authorization": f"Bearer {self.token}",

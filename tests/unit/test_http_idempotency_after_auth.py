@@ -18,7 +18,7 @@ from fastapi.testclient import TestClient
 
 import server.auth.bearer as bearer_mod
 from server.auth.jwt import AuthInfo, TokenError
-from server.core import idempotency
+from server.core import idempotency, request_work
 from server.operations.base import Role
 from server.transport import gates
 
@@ -42,6 +42,8 @@ def client(monkeypatch: pytest.MonkeyPatch) -> tuple[TestClient, dict[str, Any],
 
     async def _handler(inp: Any) -> Any:
         ran.append(inp.memory_key)
+        if inp.memory_key == "committed":  # answered from what an earlier send committed
+            request_work.mark_replayed()
         return base.output_model.model_construct(unlocked=True)
 
     tokens = {"alice": _principal("alice"), "bob": _principal("bob"), "eve": _principal("eve", "p")}
@@ -126,6 +128,48 @@ def test_another_principal_or_tenant_with_the_same_key_gets_no_replay(client) ->
         r = _post(c, token)
         assert r.status_code == 200 and "X-Idempotent-Replay" not in r.headers
     assert ran == ["k", "k", "k"] and len(rows) == 3
+
+
+def test_a_store_that_cannot_answer_refuses_the_keyed_call_and_files_its_row(
+    client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.transport import http as http_mod
+
+    c, _, ran = client
+    filed: list[tuple[str, bool]] = []
+
+    async def _down(key: str, body_hash: str) -> idempotency.CacheResult:
+        raise idempotency.unanswered()
+
+    def _emit(*_a: Any, success: bool, error_code: str, **_k: Any) -> None:
+        filed.append((error_code, success))
+
+    monkeypatch.setattr(idempotency, "check", _down)
+    monkeypatch.setattr(http_mod, "_emit_event", _emit)
+    r = _post(c, "alice")
+    assert r.status_code == 503 and r.headers["Retry-After"] == "1"
+    assert r.json()["detail"]["code"] == "BACKEND_UNAVAILABLE"
+    assert r.json()["detail"]["retryable"] is True
+    assert ran == [] and filed == [("BACKEND_UNAVAILABLE", False)]
+
+
+def test_a_handler_that_answered_a_committed_replay_is_marked_one(client) -> None:
+    """A keyed memory update's resend answered from the revision its key recorded carries
+    the replay headers a stored answer does; a call that ran carries none. The rebuilt
+    answer is not stored, so the next resend is rebuilt and marked the same way."""
+    c, rows, ran = client
+    ran_fresh = _post(c, "alice")
+    assert "X-Idempotent-Replay" not in ran_fresh.headers
+    for _ in range(2):
+        replayed = c.post(
+            "/v1/memory.unlock",
+            json={**BODY, "memory_key": "committed"},
+            headers={"Authorization": "Bearer alice", "Idempotency-Key": "idem-2"},
+        )
+        assert replayed.status_code == 200, replayed.text
+        assert replayed.headers["X-Idempotent-Replay"] == "true"
+        assert replayed.headers["X-Loom-Idempotent-Replay"] == "committed"
+    assert ran == ["k", "committed", "committed"] and len(rows) == 1
 
 
 def test_scoped_keys_differ_by_every_part() -> None:

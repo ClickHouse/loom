@@ -286,6 +286,21 @@ async def test_another_org_admits_through_the_one_owner_that_holds_the_address_v
     assert await refused(asked)
 
 
+async def test_another_inactive_user_holds_the_subject_its_email_reaches(people: People) -> None:
+    # The answers the Postgres authority gives on the same rows: test_scim_users_pg.py.
+    owner, contact = people.email("held-owner"), people.email("held")
+    await people.account(owner, contact)
+    other = scim.user_id(people.email("someone"))
+    await people.provision(contact, active=False)
+    assert await scim._held_by_another_inactive(other, owner)
+    await people.provision(contact)
+    assert not await scim._held_by_another_inactive(other, owner)
+    # The user itself is not another.
+    await people.provision(contact, active=False)
+    assert not await scim._held_by_another_inactive(scim.user_id(contact), owner)
+    assert not await scim._held_by_another_inactive(other, people.email("nobody"))
+
+
 @pytest.mark.parametrize("count,refused", [(1024, False), (1025, True)])
 async def test_native_contact_aggregate_does_not_accept_a_truncated_prefix(
     people: People, count: int, refused: bool

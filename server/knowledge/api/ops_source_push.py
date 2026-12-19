@@ -25,6 +25,8 @@ OPERATIONS = [
         required_role=Role.ADMIN,
         audit=True,
         audit_subject=audit_subject,
+        # The answer names a pending challenge: the idempotency cache never keeps it.
+        replays=False,
     ),
     Operation(
         name="knowledge.source.push_status",
@@ -32,9 +34,10 @@ OPERATIONS = [
         input_model=PushStatusInput,
         output_model=PushStatusOutput,
         handler=handle_status,
-        # A pending challenge must never enter the ordinary idempotency cache.
         idempotent=False,
         required_role=Role.ADMIN,
+        # The answer names a pending challenge: the idempotency cache never keeps it.
+        replays=False,
     ),
     Operation(
         name="knowledge.source.push_confirm",
@@ -46,5 +49,7 @@ OPERATIONS = [
         required_role=Role.ADMIN,
         audit=True,
         audit_subject=audit_subject,
+        # The answer names a pending challenge: the idempotency cache never keeps it.
+        replays=False,
     ),
 ]

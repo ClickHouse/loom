@@ -185,7 +185,9 @@ that files the report. The mark is a hint:
   marked in this one.
 - A passage hit is recorded under its parent row's key, so a passage sent by its own key
   is not marked.
-- A search that read a mirrored source writes no receipt, so none of its hits is marked.
+- A search that read a mirrored source writes its receipts to
+  `loom.read_receipts_private`, which the statement does not read, so none of its hits
+  is marked.
 - With authentication off every caller has the empty subject, so a receipt any caller
   left under the request id marks the hit.
 - With `read_receipts_enabled` off no statement runs and nothing is marked. A read of

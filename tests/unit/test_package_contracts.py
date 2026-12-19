@@ -38,6 +38,7 @@ DOMAINS = frozenset(
         "insights",
         "assistant",
         "help",
+        "live",
     }
 )
 LAYERS = ("api", "app", "domain", "store", "workers")
@@ -69,10 +70,13 @@ CORE_IO = (
     "server.core.hosts",
     "server.core.webhooks",
     "server.core.leases",
+    "server.core.governance_journal",
+    "server.core.store",
     "server.core.object_store",
     "server.core.vectors.index.state",
     "server.core.vectors.index.pg_state",
     "server.core.vectors.index.build",
+    "server.core.vectors.index.budget",
     "server.core.vectors.index.methods",
 )
 

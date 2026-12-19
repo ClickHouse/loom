@@ -20,6 +20,7 @@ from server.knowledge.store import chunks as knowledge_repo
 from server.knowledge.store import datasets as datasets_repo
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.documents import DocumentRow
+from tests.unit.embedder_tokens import CountsTokens
 from tests.unit.schema_ddl import column_names
 from tests.unit.source_claims_fake import claims as claims  # the fixture
 
@@ -451,7 +452,7 @@ def test_a_delete_retires_older_chunks_even_when_its_count_saw_none(monkeypatch)
     assert seen == [True]
 
 
-class _FakeEmbedder:
+class _FakeEmbedder(CountsTokens):
     model_name = "fake"
     dim = 4
 

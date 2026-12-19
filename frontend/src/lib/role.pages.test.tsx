@@ -11,6 +11,7 @@ import { Orgs } from "../views/admin/Orgs";
 import { Transfers } from "../views/admin/Transfers";
 import { resetNamespaceRoleCache } from "./namespaceRole";
 import { useStore } from "./state";
+import { EMPTY_NAMESPACE_HEALTH } from "../test/namespaceHealth";
 
 // A token can hold platform_admin without wielding it: a scoped or delegated token, or one a
 // third-party client's sign-in issued. The server counts the role as writer there
@@ -94,7 +95,16 @@ beforeEach(() => {
     vi.fn(
       async () =>
         new Response(
-          JSON.stringify({ rows: [], workers: {}, transfers: [], orgs: [], settings: [], changes: [], entries: [] }),
+          JSON.stringify({
+            rows: [],
+            workers: {},
+            transfers: [],
+            orgs: [],
+            settings: [],
+            changes: [],
+            entries: [],
+            ...EMPTY_NAMESPACE_HEALTH,
+          }),
           {
             status: 200,
           },

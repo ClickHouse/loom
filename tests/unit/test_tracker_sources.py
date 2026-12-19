@@ -68,7 +68,7 @@ def _cfg(monkeypatch):
     src.reset_cache_for_tests()
 
 
-def _with_sources(monkeypatch) -> None:
+def _with_sources(monkeypatch, audience: dict[str, list[str]] | None = None) -> None:
     monkeypatch.setattr(settings, "tracker_org", ORG)
     monkeypatch.setattr(
         settings,
@@ -76,6 +76,7 @@ def _with_sources(monkeypatch) -> None:
         tracker_sources_json(
             {REPO: PUB, PREPO: PRIV},
             restricted=PRIV,
+            audience=audience,
             extra_sources=SOURCES["sources"],
             extra_namespaces=SOURCES["namespaces"],
         ),
@@ -243,7 +244,7 @@ def _hidden_catalogue(
     denied = RuntimeError("Code: 497. DB::Exception: Not enough privileges. (ACCESS_DENIED)")
 
     async def _q(sql, params=None, *, credential="qa", **kw):
-        if "system.columns" in sql:
+        if "system.columns" in sql or "AS sampled" in sql:  # the check's sample reads no row
             return []
         if sql.startswith("DESCRIBE TABLE"):
             table = sql.rsplit(".", 1)[-1]
@@ -321,6 +322,8 @@ class _Schema:
         self.calls = 0
 
     async def __call__(self, sql, params=None, *, credential="qa", **kw):
+        if "AS sampled" in sql:  # the check's feature sample: no row
+            return []
         self.calls += 1
         assert "system.columns" in sql and credential == "clickstack"
         assert params["db"] == "loom_qa"

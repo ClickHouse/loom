@@ -24,6 +24,7 @@ from datetime import date, datetime, timedelta
 from typing import Any
 
 from server.core.errors import BadConfigError
+from server.settings import settings
 from server.tracker.domain.sources import SOURCE_NAME_RE
 
 # The kinds a source may be. Each has a config parser here and a probe in
@@ -74,6 +75,23 @@ MAX_BACKFILL_DAYS = 365  # not a setting: the wire bound of backfill_days
 # changed only once every live process runs it, since an older build's sync would run
 # its folder turn on the row.
 SLACK_SOURCE_MIGRATION = 237
+# The migration whose build first reads a document bound above DOCUMENTS_BEFORE_GATE, in
+# `knowledge_source_max_documents` or in an assignment. Until every live process runs
+# it, `settings.set` refuses such a bound (`server.insights.app.setting_gates`), and a
+# repository's documents read it as the older build does
+# (`server.code.app.index.repo_documents`).
+MAX_DOCUMENTS_MIGRATION = 281  # not a setting: the number of the gate migration
+# The largest document bound a build before MAX_DOCUMENTS_MIGRATION reads, in its setting
+# and in an assignment it decodes.
+DOCUMENTS_BEFORE_GATE = 200_000  # not a setting: the bound of the previous release
+# The migration whose build first knows the removal cause `credential_revoked`: a Slack
+# source whose token stays revoked has its copies removed with it only once every live
+# process runs it, since an older build's `knowledge.restore` cannot answer the cause.
+REVOKED_PURGE_MIGRATION = 282
+# The migration whose build first keeps `kind_options` in a source's options: they are
+# stored only once every live process runs it, since an older build rewrites the options
+# from the fields it knows and would drop them.
+KIND_OPTIONS_MIGRATION = 287
 
 # A source's items, at most.
 MAX_ITEMS = 300  # not a setting: the add and update ops' wire contract
@@ -212,6 +230,10 @@ class KnowledgeSource:
     # The repository id its documents are tagged `repo:<id>` with, so their names written
     # as code anchor there; '' none. Stored only when set.
     repo: str = ""
+    # The options of its native kind (`server.knowledge.domain.kinds`), each as given; an
+    # absent key takes the kind's default. A key this build does not know (a later
+    # build's) is kept as stored. Stored only when set.
+    kind_options: dict[str, Any] = field(default_factory=dict)
     created_by: str = ""
     active: bool = True
     # On an inactive row: an admin asked for the source's documents to be retired.
@@ -929,6 +951,10 @@ CUT_RATE_LIMITED = "rate_limited"  # the source limited the requests
 CUT_READER_BOUND = "reader_bound"
 CUT_REASONS = (CUT_DOCUMENTS, CUT_TIME, CUT_RATE_LIMITED, CUT_READER_BOUND)
 
+# A turn's status when the upstream budget store did not answer: nothing more was sent,
+# no item is charged a pass for it, and the next pass tries again.
+BUDGET_UNAVAILABLE = "upstream_budget_unavailable"
+
 # The files of one source whose write a required regression suite holds are recorded
 # in its sync state up to this many; past it a held file is counted and not recorded.
 CHECKS_HELD_RECORDED = 500  # not a setting: it bounds one source's stored sync state
@@ -960,12 +986,14 @@ SYNC_FIELDS: dict[str, type] = {
     "extract_error": str,
     "checks_held": list,
     "checks_held_total": int,
-    # A Slack source's: when its next request may go out after Slack limited it, and
-    # up to when its follow-the-store legs reflect Slack's changes.
-    "next_due_at": str,
+    # A rate-limited turn's: when the source's upstream budget lets the next request out.
+    "paused_until": str,
+    # A Slack source's: up to when its follow-the-store legs reflect Slack's changes.
     "slack_changes_reflected_at": str,
     "slack_reply_edits_reflected_at": str,
     "slack_old_reply_edits_reflected_at": str,
+    # A Slack source's: since when every turn found its token revoked; '' while it is not.
+    "revoked_since": str,
 }
 
 
@@ -1038,6 +1066,7 @@ def _held_entry(record: dict[str, Any]) -> dict[str, Any]:
         "passed": int(record.get("passed") or 0),
         "failed": int(record.get("failed") or 0),
         "unavailable": int(record.get("unavailable") or 0),
+        "drifted": int(record.get("drifted") or 0),
         "content_sha256": str(record.get("content_sha256") or ""),
     }
 
@@ -1075,11 +1104,36 @@ _MIRRORED_SYNC_SHOWN = frozenset({"requested_at", "last_synced_at", "status"})
 _WAITING_TO_BE_MINED = frozenset({"pending_extract", "extract_error"})
 
 
+def revoked_purge_at(since: Any, days: int) -> datetime | None:
+    """When the copies of a source whose token stays revoked are deleted for good: `days`
+    after `since`, the first refusal of the run (`revoked_since`); None without one."""
+    at = _aware(since)
+    return at + timedelta(days=days) if at is not None else None
+
+
+# The sync-state keys of one run of a source's revoked-token refusals: when it began and
+# when its purge's receipt was written, cleared together.
+REVOKED_CLOCK_KEYS = ("revoked_since", "revoked_purged_at")
+
+
+def revoked_clock_cleared(detail: Mapping[str, Any]) -> dict[str, str]:
+    """The keys that stop the revoked-token clock in the sync state `detail`, {} when no
+    key of it is set."""
+    if any(detail.get(k) for k in REVOKED_CLOCK_KEYS):
+        return dict.fromkeys(REVOKED_CLOCK_KEYS, "")
+    return {}
+
+
 def sync_shown(src: KnowledgeSource, detail: str) -> dict[str, Any]:
-    """The sync state the namespace's readers are shown for `src` (`sync_of`)."""
+    """The sync state the namespace's readers are shown for `src` (`sync_of`), with when a
+    revoked token's copies are deleted for good (`revoked_purge_at`), derived from the
+    setting as it is now and never stored."""
     shown = sync_of(detail)
     if not served(src):
         return {k: v for k, v in shown.items() if k in _MIRRORED_SYNC_SHOWN}
+    days = settings.knowledge_source_revoked_purge_days
+    if (due := revoked_purge_at(shown.get("revoked_since"), days)) is not None:
+        shown["revoked_purge_at"] = due.isoformat()
     if not src.mine_decisions:
         return {k: v for k, v in shown.items() if k not in _WAITING_TO_BE_MINED}
     return shown
@@ -1088,6 +1142,7 @@ def sync_shown(src: KnowledgeSource, detail: str) -> dict[str, Any]:
 __all__ = [
     "ASSIGNED_SOURCE_MIGRATION",
     "BACKFILL_KEY_PREFIX",
+    "BUDGET_UNAVAILABLE",
     "CHECKS_HELD_RECORDED",
     "CHECKS_HELD_SHOWN",
     "CUT_DOCUMENTS",
@@ -1096,16 +1151,19 @@ __all__ = [
     "CUT_REASONS",
     "CUT_TIME",
     "DEFAULT_BACKFILL_DAYS",
+    "DOCUMENTS_BEFORE_GATE",
     "DOCUMENT_MAPS",
     "GDRIVE_DEFAULT_INCLUDE",
     "GDRIVE_MIME_TYPES",
     "ITEM_FIELDS",
     "KINDS",
+    "KIND_OPTIONS_MIGRATION",
     "LISTING_TITLE_RE",
     "LIMIT_GROUPS_NOT_EXPANDED",
     "LIMIT_LINK_SHARES_NOT_READ",
     "LIMIT_SELECTED_GROUPS_ONLY",
     "MAX_DEPTH",
+    "MAX_DOCUMENTS_MIGRATION",
     "MAX_FOLDERS",
     "MAX_BACKFILL_DAYS",
     "MAX_ITEMS",
@@ -1127,6 +1185,8 @@ __all__ = [
     "REASON_WORKER_COPIES_OFF",
     "REASON_WORKER_PAUSED",
     "RECORDING_ID_RE",
+    "REVOKED_CLOCK_KEYS",
+    "REVOKED_PURGE_MIGRATION",
     "SAMPLE_ITEMS",
     "SLACK_CHANNEL_ID_RE",
     "SLACK_SOURCE_MIGRATION",
@@ -1167,6 +1227,8 @@ __all__ = [
     "parse_include",
     "parse_items",
     "prompt_not_before",
+    "revoked_clock_cleared",
+    "revoked_purge_at",
     "served",
     "shown",
     "source_id_tag",

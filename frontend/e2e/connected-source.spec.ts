@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { boxOf, installApi, isRecord, MIN_TARGET_PX } from "./fixtures";
+import { boxOf, installApi, isRecord, MIN_TARGET_PX, settled } from "./fixtures";
 import { violations } from "./axe";
 
 const DESTINATION = "col-research";
@@ -415,12 +415,17 @@ async function arrowTo(page: Page, key: string, radio: Locator) {
   await page.keyboard.up(key);
 }
 
-/** A section of a dialog, by its heading. */
+/** A section of a dialog, by its heading: the innermost, since a source's details hold
+ *  their blocks in sections of their own. */
 function sectionOf(page: Page, dialog: Locator, heading: string) {
-  return dialog.locator("section").filter({ has: page.getByRole("heading", { name: heading, exact: true }) });
+  return dialog
+    .locator("section")
+    .filter({ has: page.getByRole("heading", { name: heading, exact: true }) })
+    .filter({ hasNot: page.locator("section") });
 }
 
 async function checkLayout(page: Page, dialog: Locator, width: number) {
+  await settled(dialog);
   expect(await violations(page)).toEqual([]);
   expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
@@ -534,7 +539,8 @@ for (const width of [1400, 375]) {
       const sources = page.getByRole("button", { name: "Sources", exact: true });
       await sources.focus();
       await page.keyboard.press("Enter");
-      await expect(page.getByRole("heading", { name: "Sources", exact: true })).toBeFocused();
+      // The toggle keeps the focus, so a second press closes the panel it opened.
+      await expect(sources).toBeFocused();
       const opener = page.getByRole("button", { name: "Add a source", exact: true });
       await opener.focus();
       await page.keyboard.press("Enter");
@@ -770,7 +776,8 @@ for (const width of [1400, 375]) {
       const sources = page.getByRole("button", { name: "Sources", exact: true });
       await sources.focus();
       await page.keyboard.press("Enter");
-      await expect(page.getByRole("heading", { name: "Sources", exact: true })).toBeFocused();
+      // The toggle keeps the focus, so a second press closes the panel it opened.
+      await expect(sources).toBeFocused();
       const opener = page.getByRole("button", { name: "Add a source", exact: true });
       await opener.focus();
       await page.keyboard.press("Enter");

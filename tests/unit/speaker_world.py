@@ -16,10 +16,11 @@ from typing import Any
 
 import pytest
 
-from server.erasure.app import hold_waits, speaker_entries, speaker_saga
+from server.auth import aliases
+from server.erasure.app import hold_waits, saga_steps, speaker_entries, speaker_saga
 from server.erasure.domain import scopes
 from server.erasure.domain import speaker_match as sm
-from server.erasure.store import speaker_suppressions
+from server.erasure.store import speaker_suppressions, steps_ledgers, steps_memory
 from server.erasure.store.speaker_items import SpeakerItems
 from server.knowledge.app import document_removals, legal_holds, source_rules, speaker_documents
 from server.knowledge.app.removal_audit import address_sha256
@@ -121,6 +122,7 @@ def request(
     *,
     emails: Sequence[str] = (EMAIL,),
     names: Sequence[str] = (),
+    slack_ids: Sequence[str] = (),
     namespaces: Sequence[str] = (NS,),
     selection: Mapping[str, Mapping[str, Sequence[str]]] | None = None,
     titles: Mapping[str, Mapping[str, str]] | None = None,
@@ -130,7 +132,11 @@ def request(
     """A speaker scope's request form."""
     return {
         "namespaces": list(namespaces),
-        "identifiers": {"emails": list(emails), "speaker_names": list(names)},
+        "identifiers": {
+            "emails": list(emails),
+            "speaker_names": list(names),
+            **({"slack_user_ids": list(slack_ids)} if slack_ids else {}),
+        },
         "selection": {
             ns: {u: list(v) for u, v in d.items()} for ns, d in (selection or {}).items()
         },
@@ -246,6 +252,13 @@ class World:
     purged_keys: list[list[MemoryKey]] = field(default_factory=list)
     rewritten: list[str] = field(default_factory=list)
     calls: list[str] = field(default_factory=list)
+    # The receipts and ledger rows: the values they name people by, each namespace's
+    # mirrors, the addresses of Loom principals, and the rows naming the person per table.
+    receipt_values: list[str] = field(default_factory=list)
+    mirrors: dict[str, str] = field(default_factory=dict)
+    principals: set[str] = field(default_factory=set)
+    receipt_rows: dict[str, int] = field(default_factory=dict)
+    receipt_scopes: list[tuple[list[str], list[str]]] = field(default_factory=list)
 
     def add(self, *docs: LoadedDoc, deleted: bool = False) -> None:
         for d in docs:
@@ -470,6 +483,42 @@ class World:
         async def save() -> None:
             return None
 
+        async def mirrors_of(org: str, namespace: Any, **kw: Any) -> dict[str, str]:
+            w.calls.append(f"mirrors:{','.join(namespace)}:{kw.get('live_only', False)}")
+            return dict(w.mirrors)
+
+        async def speaker_values(org: str, namespaces: Sequence[str], **kw: Any) -> list[str]:
+            return list(w.receipt_values)
+
+        async def held_by_loom_principal(org: str, email: str, **kw: Any) -> bool:
+            w.calls.append(f"held:{email}")
+            return email in w.principals
+
+        async def delete_speaker_receipts(
+            org: str, namespaces: Sequence[str], spellings: Sequence[str], **kw: Any
+        ) -> int:
+            w.calls.append("receipts")
+            w.receipt_scopes.append((list(namespaces), list(spellings)))
+            return sum(w.receipt_rows.pop(t, 0) for t in steps_ledgers.RECEIPT_TABLES)
+
+        async def scrub_speaker_events(
+            org: str, namespaces: Sequence[str], spellings: Sequence[str], **kw: Any
+        ) -> int:
+            w.calls.append("events")
+            tables = (*steps_memory.EVENT_TABLES, "loom.agent_spend_hourly")
+            return sum(w.receipt_rows.pop(t, 0) for t in tables)
+
+        async def count_speaker_rows(
+            org: str, namespaces: Sequence[str], spellings: Sequence[str], **kw: Any
+        ) -> dict[str, int]:
+            return {t: n for t, n in w.receipt_rows.items() if n and spellings}
+
+        monkeypatch.setattr(saga_steps, "mirrors_of", mirrors_of)
+        monkeypatch.setattr(steps_ledgers, "speaker_values", speaker_values)
+        monkeypatch.setattr(steps_ledgers, "delete_speaker_receipts", delete_speaker_receipts)
+        monkeypatch.setattr(steps_ledgers, "count_speaker_rows", count_speaker_rows)
+        monkeypatch.setattr(steps_memory, "scrub_speaker_events", scrub_speaker_events)
+        monkeypatch.setattr(aliases, "held_by_loom_principal", held_by_loom_principal)
         monkeypatch.setattr(speaker_saga, "insert_items", insert_items)
         monkeypatch.setattr(speaker_saga.pg, "enabled", lambda: False)
         monkeypatch.setattr(speaker_suppressions, "entry", entry)

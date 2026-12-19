@@ -13,10 +13,13 @@ from typing import TYPE_CHECKING, Any
 
 from server.core import pg, pg_lease
 from server.core.datetimes import naive_utc_now
+from server.core.errors import ValidationError
 from server.core.listed_names import quoted_name, quoted_scope
+from server.core.naming import WILDCARD_REFUSED
 from server.core.vectors import codes_state
 from server.embedding import get_embedder
 from server.embedding.documents import document_vectors
+from server.identity.app.namespace_autoregister import refuse_new_name
 from server.identity.app.policy_gate import gate_row
 from server.identity.app.request_scope import request_scope
 from server.memory.api.models_lifecycle import (
@@ -315,6 +318,8 @@ async def handle_memory_cross_promote(
     from server.core.errors import NotFoundError
     from server.memory.app.blacklist_guard import enforce_on_insert
 
+    if input.to_namespace == "*":
+        raise ValidationError(WILDCARD_REFUSED)
     ch = _get_client()
     caller = _resolve_subject_local()
 
@@ -331,6 +336,8 @@ async def handle_memory_cross_promote(
                 input.from_org,
                 ns,
             )
+    # A copy starts its target as a first write does, judged once the caller may write it.
+    await refuse_new_name(input.from_org, input.to_namespace)
     await gate_row("memory.cross_promote")
 
     # In from_namespace, the one the ADMIN check above covered: a row of the id in any
@@ -433,6 +440,8 @@ async def handle_memory_copy_to(
     from server.memory.app.blacklist_guard import enforce_on_insert
     from server.observability import audit as _audit
 
+    if input.to_namespace == "*":
+        raise ValidationError(WILDCARD_REFUSED)
     ch = _get_client()
     caller = _resolve_subject_local()
 
@@ -455,6 +464,8 @@ async def handle_memory_copy_to(
             input.from_org,
             input.to_namespace,
         )
+    # A copy starts its target as a first write does, judged once the caller may write it.
+    await refuse_new_name(input.from_org, input.to_namespace)
     await gate_row("memory.copy_to")
 
     identity = memory_repo.Identity(
@@ -533,7 +544,6 @@ def _resolve_subject_local() -> str:
     """The caller's subject (`acting_subject`: the token's, or the single user of a
     single-user server only this machine reaches); refuses a caller with none."""
     from server.auth.single_user import acting_subject
-    from server.core.errors import ValidationError
 
     subject = acting_subject()
     if subject:

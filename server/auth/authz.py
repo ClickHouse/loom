@@ -93,6 +93,13 @@ ORG_HOST_NOTE = (
     " calls across orgs run on the deployment's own host."
 )
 
+# How a person comes to hold org_admin, for a refusal of an org's own op.
+ORG_ADMIN_HOW = (
+    "an admin of every namespace is not an org admin: make the person one in the dashboard"
+    " (Users → Make org admin) or with org.admin.add, then sign in again, or on a deployment"
+    " with no sign-in mint their token with `loom mint-token --roles org_admin`"
+)
+
 
 def is_platform_admin(auth: AuthInfo | None) -> bool:
     """A token that wields platform_admin (`AuthorizationClaims.wielded_roles`)."""
@@ -644,13 +651,7 @@ async def _check_authorized_claims(
             and required_role is Role.ORG_ADMIN
             and not org_admin_of(auth, scope_org)
         ):
-            raise _refusal(
-                f"an org admin of org {quoted_name(scope_org)} required; principal "
-                f"{quoted_name(auth.subject)} holds the role on a token of org "
-                f"{quoted_name(auth.org)}",
-                wielding_admits(auth),
-                auth,
-            )
+            raise _refusal(_not_org_admin_of(auth, scope_org), wielding_admits(auth), auth)
         return
 
     # Grants are per-namespace; with no (org, namespace) to bind one to,
@@ -658,8 +659,9 @@ async def _check_authorized_claims(
     if org is None or namespace is None:
         if not auth.has_role(required_role):
             wielded = [r.name for r in auth.wielded_roles]
+            how = f"; {ORG_ADMIN_HOW}" if required_role is Role.ORG_ADMIN else ""
             raise _refusal(
-                f"role {required_role.name} required; principal has {wielded}",
+                f"role {required_role.name} required; principal has {wielded}{how}",
                 wielding_admits(auth),
                 auth,
             )
@@ -1202,6 +1204,24 @@ def org_reach(auth: AuthorizationClaims, org: str) -> bool:
     )
 
 
+def _not_org_admin_of(auth: AuthorizationClaims, org: str) -> str:
+    """Why `auth`, which holds org_admin, administers none of `org`'s ops that name no
+    namespace (`org_admin_of`): a token of `*` administers no org, and one of another org
+    administers that org alone."""
+    if auth.org in ORG_FREE:
+        why = f"a token of org {quoted_name(auth.org)} administers no org"
+        if org in ORG_FREE:
+            return f"{why}: use a token of the org you administer"
+        return (
+            f"an org admin of org {quoted_name(org)} required; {why}: use a token of org "
+            f"{quoted_name(org)}"
+        )
+    return (
+        f"an org admin of org {quoted_name(org)} required; principal "
+        f"{quoted_name(auth.subject)} holds the role on a token of org {quoted_name(auth.org)}"
+    )
+
+
 def org_admin_of(auth: AuthorizationClaims, org: str) -> bool:
     """Whether `auth` holds an org admin's authority over the ops of `org` that name no
     namespace: a token that wields platform_admin, or a token of `org` itself that holds
@@ -1589,9 +1609,20 @@ async def read_grant_role(org: str, namespace: str, spellings: list[str]) -> Rol
     (`grant_cache`). Pending grants are excluded: an unapproved writer-request must not
     elevate."""
     from server.auth.aliases import lowered
+    from server.core import pg, pg_grants
     from server.core.ch import get_client
 
     subjects = lowered(spellings)
+    if pg.enabled():
+        found = await pg.fetch_rows(
+            "SELECT role FROM loom.namespace_grants WHERE org = $1 AND namespace = $2"
+            f" AND lower(subject) = ANY($3::text[]) AND {LIVE_GRANT}"
+            f" ORDER BY {pg_grants.RANK} DESC LIMIT 1",
+            org,
+            namespace,
+            subjects,
+        )
+        return grant_role(found[0]["role"]) if found else None
     row = await get_client().query_one(
         """
         SELECT role FROM loom.namespace_grants FINAL

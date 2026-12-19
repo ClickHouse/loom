@@ -15,6 +15,7 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
+from server.core import governance_journal
 from server.core.ch import own_write_reads
 from server.core.ch_writes import batched_insert_settings, committed_insert_settings
 from server.core.repo_base import _CHClient, _default_client
@@ -449,9 +450,10 @@ async def clear_outbox(ch: _CHClient) -> None:
     """Submit the delete of every outbox and attempt row, not waited for: under the
     Postgres authority no path reads either table once the first boot copied the events
     not delivered."""
-    await ch.execute(
-        "ALTER TABLE loom.memory_webhook_outbox DELETE WHERE 1 SETTINGS mutations_sync = 0"
-    )
-    await ch.execute(
-        "ALTER TABLE loom.memory_webhook_attempts DELETE WHERE 1 SETTINGS mutations_sync = 0"
-    )
+    with governance_journal.not_journalled("store.settled"):
+        await ch.execute(
+            "ALTER TABLE loom.memory_webhook_outbox DELETE WHERE 1 SETTINGS mutations_sync = 0"
+        )
+        await ch.execute(
+            "ALTER TABLE loom.memory_webhook_attempts DELETE WHERE 1 SETTINGS mutations_sync = 0"
+        )

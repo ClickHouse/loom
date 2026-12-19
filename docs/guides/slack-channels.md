@@ -201,11 +201,19 @@ the source's row, and with the SDK CLI's `loom sources retention` and `loom sour
 Each is checked on what Slack lists, before a thread is read.
 
 - **Retention** counts from a thread's last message. A thread whose last message is older
-  is not read, and a stored one is removed; a channel-day is kept or removed whole. The
-  daily read of a channel starts no earlier than the retention allows. A thread Loom
-  removed for retention that gets a new reply is read again within about a week, for 120
-  days after its removal; a thread Loom never held is not read, even when people reply
-  to it later.
+  is not read, and a stored one is removed; a channel-day is kept or removed whole. A
+  thread Loom keeps loses its messages older than the retention: a read of the thread
+  leaves them out, and the next pass of the retention worker removes them from the stored
+  thread, from every earlier version, its chunks and its vectors too. A thread on legal
+  hold keeps them until the hold ends. A retention preview counts these threads apart
+  from the documents it deletes (`would_delete.shortened`, "N threads lose older
+  messages"), and the held ones apart again (`would_delete.shortened_on_hold`). A change
+  that shortens threads, held ones included, is confirmed with the source's name and
+  waits an hour before it applies, as one that deletes documents does, so Cancel on the
+  source's row stops it. The daily read of a channel starts no earlier than the retention
+  allows. A thread Loom removed for retention that gets a new reply is read again within
+  about a week, for 120 days after its removal; a thread Loom never held is not read, even
+  when people reply to it later.
 - **Exclusion rules**: a thread (its link from **Copy link**), a person (an email, which
   needs the `users:read.email` scope, a name, which needs `users:read`, or a Slack member
   ID, which needs neither), or words in the first 200 characters of a thread's first
@@ -223,9 +231,10 @@ Each is checked on what Slack lists, before a thread is read.
 ### The opt-out reaction
 
 A thread whose first message carries the opt-out reaction, from anyone, is not read, and
-is removed with its decisions if Loom holds it; an unthreaded message that carries it is
-left out of its day. The token needs `reactions:read`; setting a reaction on a token
-without it is refused with `BAD_CONFIG`, `reason` `scope_missing`.
+is removed with its decisions if Loom holds it, its messages inside the retention
+included; an unthreaded message that carries it is left out of its day. The token needs
+`reactions:read`; setting a reaction on a token without it is refused with `BAD_CONFIG`,
+`reason` `scope_missing`.
 
 Setting a new reaction is confirmed with the source's name: Loom cannot count the threads
 that carry it before it reads Slack, so the confirmation names how many documents the
@@ -272,7 +281,7 @@ agent on MCP cannot set a reaction: MCP refuses `optout_reaction` with `OP_NOT_O
 | `CREDENTIAL_REFUSED`, `reason` `not_a_bot_token` | The credential is not an `xoxb-` token.                                                                                                                     |
 | `CREDENTIAL_REFUSED`, `reason` `other_workspace` | The token belongs to another workspace than the source's.                                                                                                   |
 | `SOURCE_UNREACHABLE`, `detail.channels`          | Each channel that cannot be read: `not_in_channel` (invite `@<detail.bot_name>`), `channel_private`, `channel_external`, `channel_not_found` or `archived`. |
-| `SOURCE_UNREACHABLE`, `reason` `rate_limited`    | Slack limited the requests: retry after `detail.retry_after_s`.                                                                                             |
+| `SOURCE_UNREACHABLE`, `reason` `rate_limited`    | Slack limited the requests, or the source's upstream budget refused one for longer than the check waits: retry after `detail.retry_after_s`.                |
 | 503 `OVERLOADED`                                 | Not every Loom process runs the build that knows Slack sources yet.                                                                                         |
 
 ## Sync
@@ -300,8 +309,12 @@ source's `sync` block, each '' until it is first known:
 | `slack_reply_edits_reflected_at`     | reply edits in threads with a message in the last 7 days                 |
 | `slack_old_reply_edits_reflected_at` | reply edits in older threads                                             |
 
-When Slack asks Loom to wait, the turn ends `rate_limited`, the source shows the time
-its next request goes out, and the next turn sends nothing before then.
+When Slack asks Loom to wait, or the source's
+[upstream budget](../architecture/upstream-budgets.md) refuses a request for longer than
+the turn may wait, the turn ends `rate_limited` and the source's `sync.paused_until` shows
+when that method's next request goes out. The pause holds back only that method: until
+then a turn still sends the other methods' requests, and ends `rate_limited` again at the
+paused method's first, which it does not send.
 
 ## When a channel changes
 
@@ -334,6 +347,39 @@ prints the notice and the command to run once it is posted, ending in
 deleted, archived or without the app is refused with `SOURCE_UNREACHABLE`, naming it.
 After Read again, Loom still follows deletions in Slack of the threads it kept from
 before.
+
+## When the token is revoked
+
+A turn whose token Slack refuses with `token_revoked`, `account_inactive` or
+`team_access_not_granted` starts a clock, `sync.revoked_since`, and every later turn
+refused with one of those words keeps it running. Slack answers these words for a token
+whose app was removed from the workspace, whose bot user or workspace was deleted, or
+that the workspace no longer lets in. After a day of such turns the source's status is
+`credential_revoked`, its Sources row reads **Credential revoked**, and `ops.incidents`
+lists it among the org's failing sources.
+
+Once the clock has run `LOOM_KNOWLEDGE_SOURCE_REVOKED_PURGE_DAYS` (10 days by default, at
+most 14), Loom deletes the source's live copies for good, as a privacy removal with the
+cause `credential_revoked`: they leave every read at once, and `knowledge.restore`
+answers `purged`. A document under a legal hold waits for the hold's end. A copy the
+source had already retired, such as a document of a channel you removed from the source,
+is not live: it stays restorable until its restore window ends, and its versions are
+deleted 90 days after it was retired. When no live copy is left, Loom writes one
+`knowledge.source.copies_purged` row to the audit log, naming the source, the cause and
+how many documents were removed and deferred: the receipt. `sync.revoked_purge_at` says
+when the deletion is due, and `loom knowledge source list` prints it on standard error
+with the command that stops it:
+
+```bash
+loom knowledge source rotate --namespace eng --name eng-slack --credential-file app-token.txt
+```
+
+A rotation before then clears the clock and deletes nothing, and so does a turn whose
+token passes or is refused with any other word, such as `invalid_auth`, which Slack also
+answers for a call from outside the workspace's allowed IP ranges. A turn that gets no
+answer about the token, a rate limit or a Slack outage, keeps the clock. Once the
+deletion has begun, a rotation stops it and lets Loom read the source again, and
+`knowledge.restore` cannot bring back what it deleted.
 
 ## Sizing
 

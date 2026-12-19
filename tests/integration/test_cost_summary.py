@@ -240,24 +240,67 @@ async def test_summary_date_window_excludes_past(control_plane_url: str, ch_clie
     assert result["rows"] == []
 
 
+@pytest.mark.asyncio
+async def test_scan_rows_sum_the_estimated_response_tokens(
+    control_plane_url: str, ch_client
+) -> None:
+    """A scan row's `response_tokens` is the sum of its ledger rows' estimates and names
+    its basis; a roll-up row carries none."""
+    from loom import Agent
+
+    ns = f"cost-rt-{uuid.uuid4().hex[:6]}"
+    async with Agent(org="cost-test", namespace=ns, agent="w", base_url=control_plane_url) as a:
+        for i in range(3):
+            await a.memory.set(
+                f"k{i}", {"v": "a value long enough to fill a row " * i}, memory_type="semantic"
+            )
+        await _wait_for_events(ch_client, ns, expected_min=3)
+        today = _utc_today()
+        scanned = await a.cost.summary(
+            from_date=today, to_date=today, group_by=["operation", "build_commit"]
+        )
+        rolled = await a.cost.summary(from_date=today, to_date=today, group_by=["operation"])
+    stored = ch_client.query(
+        "SELECT sum(toUInt64(response_tokens)), min(response_tokens) FROM loom.agent_events "
+        "WHERE org = 'cost-test' AND namespace = {ns:String} AND operation = 'memory.set'",
+        parameters={"ns": ns},
+    ).result_rows[0]
+    sets = [r for r in scanned["rows"] if r["operation"] == "memory.set"]
+    assert sets and stored[1] > 0
+    assert sum(r["response_tokens"] for r in sets) == stored[0]
+    assert {r["response_tokens_basis"] for r in scanned["rows"]} == {"estimated_bytes_by_class"}
+    assert rolled["rows"] and all(r["response_tokens"] is None for r in rolled["rows"])
+    assert {r["response_tokens_basis"] for r in rolled["rows"]} == {"estimated_bytes_by_class"}
+
+
 # One op's ledger row as the server writes it after an op that called two LLM models and
-# an embedder: `{prefix}-large` carried it, so the row's `model` names it.
+# an embedder: `{prefix}-large` carried it, so the row's `model` names it. With `unpriced`,
+# each LLM model's call had no price.
 _THREE_MODELS = (
     "INSERT INTO loom.agent_events (ts, org, namespace, agent, user_id, session_id, "
     "operation, request_id, latency_ms, success, kind, model, llm_calls, input_tokens, "
-    "output_tokens, embedding_tokens, upstream_cost_usd, cost_by_model) VALUES "
+    "output_tokens, embedding_tokens, upstream_cost_usd, unpriced_calls, cost_by_model) VALUES "
     "(now64(3), {org:String}, {ns:String}, 'w', '-', '-', 'memory.ask', {request:String}, "
     "10, true, 'request', concat({prefix:String}, '-large'), 2, 1300, 120, 2000, 0.03, "
-    "[(concat({prefix:String}, '-large'), 'llm', 1, 900, 0, 0, 80, 0.024, 0), "
+    "2 * {unpriced:UInt16}, "
+    "[(concat({prefix:String}, '-large'), 'llm', 1, 900, 0, 0, 80, 0.024, {unpriced:UInt16}), "
     "(concat({prefix:String}, '-embed'), 'embedding', 1, 2000, 0, 0, 0, 0.004, 0), "
-    "(concat({prefix:String}, '-small'), 'llm', 1, 400, 0, 0, 40, 0.002, 0)])"
+    "(concat({prefix:String}, '-small'), 'llm', 1, 400, 0, 0, 40, 0.002, {unpriced:UInt16})])"
 )
 
 
-def _three_model_op(ch_client: Any, org: str, ns: str, prefix: str) -> None:
+def _three_model_op(
+    ch_client: Any, org: str, ns: str, prefix: str, *, unpriced: bool = False
+) -> None:
     ch_client.command(
         _THREE_MODELS,
-        parameters={"org": org, "ns": ns, "request": uuid.uuid4().hex, "prefix": prefix},
+        parameters={
+            "org": org,
+            "ns": ns,
+            "request": uuid.uuid4().hex,
+            "prefix": prefix,
+            "unpriced": int(unpriced),
+        },
     )
 
 
@@ -327,3 +370,78 @@ async def test_by_model_org_wide_reads_only_the_tokens_namespaces(
     other = await _by_model(control_plane_url, token, org=org, namespace="team-b")
     assert other.status_code == 403, other.text
     assert "b-large" not in other.text
+
+
+@pytest.mark.asyncio
+async def test_an_op_with_unpriced_calls_is_counted_on_every_summary_path(
+    control_plane_url: str, ch_client, mint_test_token
+) -> None:
+    """The roll-up path, the events scan and the model breakdown each count the op whose
+    calls had no price; by model only under its unpriced models, and once in the totals.
+    Another org's unpriced op is not read. Each read filters on the inserted operation,
+    since the test's own reads are ledger rows of the namespace too."""
+    from tests.integration._resources import unique_org
+
+    org, rival = unique_org("cost-unpriced"), unique_org("cost-unpriced")
+    _three_model_op(ch_client, org, "team-a", "a", unpriced=True)
+    _three_model_op(ch_client, org, "team-a", "a")
+    _three_model_op(ch_client, rival, "team-a", "r", unpriced=True)
+    token = mint_test_token(org=org, namespaces=["*"], roles=["viewer"])
+
+    scope = {"org": org, "namespace": "team-a", "operation": "memory.ask"}
+    by_model = await _by_model(control_plane_url, token, **scope)
+    assert by_model.status_code == 200, by_model.text
+    out = by_model.json()
+    assert {row["model"]: row["unpriced_ops"] for row in out["rows"]} == {
+        "a-large": 1,
+        "a-embed": 0,
+        "a-small": 1,
+    }
+    assert (out["total_ops"], out["total_unpriced_ops"]) == (2, 1)
+    for group_by in (["operation"], ["day", "agent", "operation"], ["user_id"]):
+        r = await _by_model(control_plane_url, token, **scope, group_by=group_by)
+        assert r.status_code == 200, r.text
+        (row,) = r.json()["rows"]
+        assert (row["ops"], row["unpriced_ops"]) == (2, 1), group_by
+        assert r.json()["total_unpriced_ops"] == 1, group_by
+
+
+@pytest.mark.asyncio
+async def test_budget_status_reports_partial_spend(
+    control_plane_url: str, ch_client, mint_test_token
+) -> None:
+    """An op in the window that called a model with no price makes a namespace's and the
+    org's spend partial; a namespace without one is not."""
+    import httpx
+
+    from tests.integration._resources import unique_org
+
+    org = unique_org("cost-partial")
+    _three_model_op(ch_client, org, "team-a", "a", unpriced=True)
+    _three_model_op(ch_client, org, "team-b", "b")
+    # Named namespaces: these are not registered, so a `*` claim resolves to none of
+    # them and the org-wide form would read nothing.
+    token = mint_test_token(org=org, namespaces=["team-a", "team-b"], roles=["viewer"])
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=30.0) as c:
+
+        async def status(**scope: str) -> dict[str, Any]:
+            r = await c.post(
+                "/v1/cost.budget_status",
+                json={"org": org, **scope},
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            assert r.status_code == 200, r.text
+            return r.json()
+
+        team_a, team_b, whole = (
+            await status(namespace="team-a"),
+            await status(namespace="team-b"),
+            await status(),
+        )
+    assert (team_a["partial"], team_a["unpriced_ops"], team_a["spent_24h_usd"]) == (True, 1, 0.03)
+    assert (team_b["partial"], team_b["unpriced_ops"]) == (False, 0)
+    assert (whole["partial"], whole["unpriced_ops"], whole["namespaces_with_spend"]) == (
+        True,
+        1,
+        2,
+    )

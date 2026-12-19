@@ -72,15 +72,19 @@ class BackendUnavailable(LoomError):
 
 #: 5xx codes never resent, with their category: a deployment's configuration (the
 #: operator's fix is named in the error, /v1/health or loom doctor), a model call that names
-#: no customer (a server path to fix, not a passing fault), and a write already
-#: committed whose rows are still on their way.
+#: no customer (a server path to fix, not a passing fault), a write already committed
+#: whose rows are still on their way, and a model provider past the server's retry share
+#: (a resend adds to the load the share sheds).
 _NEVER_RETRIED: Mapping[str, ErrorCategory] = {
     "ANALYSIS_UNAVAILABLE": "configuration",
     "ASSISTANT_UNAVAILABLE": "configuration",
     "CODED_WIDTH_MISMATCH": "configuration",
+    "EGRESS_REFUSED": "configuration",
     "GATEWAY_REQUIRED": "configuration",
     "MODEL_CALL_UNATTRIBUTED": "internal",
+    "MODEL_ENDPOINT_INSECURE": "configuration",
     "PUBLICATION_PENDING": "dependency",
+    "RETRY_BUDGET_EXHAUSTED": "dependency",
     "TENANCY_REFUSED": "configuration",
 }
 
@@ -212,10 +216,10 @@ def _fallback_class(e: LoomError) -> tuple[ErrorCategory, bool]:
 
 class PastTimeNotAnswered(LoomError):
     """A request asked an op for another time (`known_as_of`, `as_of` or `version`) and
-    the answer carries no coverage block: the server that answered did not read the
-    time field, as an older build during a rolling upgrade does not, and served today's
-    state. The answer is not one for the time asked; send the request again. `.fields`
-    names the time fields the request sent."""
+    the answer carries no coverage block for that time: the server that answered did not
+    read the time field, as an older build during a rolling upgrade does not, and served
+    today's state. The answer is not one for the time asked; send the request again.
+    `.fields` names the time fields the request sent."""
 
     code = "PAST_TIME_NOT_ANSWERED"
     _sdk_class = ("dependency", True)
@@ -349,7 +353,7 @@ ERROR_CODES: dict[str, type[LoomError]] = {
     "DRAFT_LIMIT": PreconditionFailed,
     "DRAFT_OUTDATED": PreconditionFailed,
     "WRONG_CELL": WrongCell,
-    # ClickHouse refused to store an override: no precondition, and not retried.
+    # The store refused an override: no precondition, and not retried.
     "OVERRIDE_NOT_STORED": LoomError,
 }
 

@@ -2308,6 +2308,24 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::KnowledgeSourceSetRulesOutput>, crate::CallFailure> {
         self.call("knowledge.source.set_rules", &request, options)
     }
+    /// Call `knowledge.source.import_archive`.
+    pub fn knowledge_source_import_archive(
+        &self,
+        request: crate::KnowledgeSourceImportArchiveInput,
+    ) -> Result<crate::KnowledgeSourceImportArchiveOutput, crate::Error> {
+        self.knowledge_source_import_archive_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.source.import_archive` with per-request options and metadata.
+    pub fn knowledge_source_import_archive_with_options(
+        &self,
+        request: crate::KnowledgeSourceImportArchiveInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeSourceImportArchiveOutput>, crate::CallFailure>
+    {
+        self.call("knowledge.source.import_archive", &request, options)
+    }
     /// Call `knowledge.legal_hold.place`.
     pub fn knowledge_legal_hold_place(
         &self,
@@ -8175,6 +8193,23 @@ impl crate::blocking::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::TrackerSourceSetMappingOutput>, crate::CallFailure> {
         self.call("tracker.source.set_mapping", &request, options)
+    }
+    /// Call `tracker.source.set_audience`.
+    pub fn tracker_source_set_audience(
+        &self,
+        request: crate::TrackerSourceSetAudienceInput,
+    ) -> Result<crate::TrackerSourceSetAudienceOutput, crate::Error> {
+        self.tracker_source_set_audience_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `tracker.source.set_audience` with per-request options and metadata.
+    pub fn tracker_source_set_audience_with_options(
+        &self,
+        request: crate::TrackerSourceSetAudienceInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::TrackerSourceSetAudienceOutput>, crate::CallFailure> {
+        self.call("tracker.source.set_audience", &request, options)
     }
     /// Call `tracker.source.add`.
     pub fn tracker_source_add(

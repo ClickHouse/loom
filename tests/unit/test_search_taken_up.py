@@ -549,6 +549,8 @@ async def test_a_taken_up_namespace_is_read_in_one_statement(
 
     # the probe of the namespace's key reuse is cached, and is not this read's statement
     monkeypatch.setattr(settings, "memory_search_key_axis", "off")
+    # nor is the patch-part probe a codes-first fact read sends first: the read is exact
+    monkeypatch.setattr(settings, "vector_search_quantized_codes", False)
     world.namespace("t1", ("a", 0.9))
     ch = _Statements([_dense_row("t1", "a")])
     faked = retrieval.vector_search
@@ -640,6 +642,8 @@ async def test_a_recency_weight_and_a_hard_tag_add_no_statement_to_a_taken_up_re
     from server.settings import settings
 
     monkeypatch.setattr(settings, "memory_search_key_axis", "off")
+    # nor is the patch-part probe a codes-first fact read sends first: the read is exact
+    monkeypatch.setattr(settings, "vector_search_quantized_codes", False)
     world.namespace("t1", ("a", 0.9))
     ch = _Statements([_dense_row("t1", "a")])
     faked = retrieval.vector_search

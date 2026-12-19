@@ -39,7 +39,7 @@ import {
 import type { StewardTarget } from "../api/stewardship";
 import type { ReportProblemProps } from "../flows/ReportProblemDialog";
 import { ASK_TO_REMOVE } from "../lib/reportWords";
-import { sharedTagVocabulary } from "../lib/sharedReads";
+import { sharedTagVocabulary } from "../lib/tagVocabulary";
 import { readSession, writeSession } from "../lib/afterPaint";
 import {
   applyEverywhere,
@@ -531,7 +531,7 @@ export function MemoryInspector({
         exact: verifyWriter,
       }));
   const readMemory = useCallback(async (): Promise<MemoryDetail> => {
-    const row = await getMemory(identity, memoryKey, { include_recall_breakdown: true });
+    const row = await getMemory(identity, memoryKey, { include_recall_breakdown: true, include_shared: true });
     // A key lookup can fall back to a namesake if the selected writer's row disappeared.
     if (
       verifyWriter &&
@@ -837,8 +837,8 @@ export function MemoryInspector({
   const judgeReason = why("memory.outcome");
   const reportReason = why("knowledge.reports.submit");
   const removalReason = why("knowledge.reports.request_removal");
-  // The value, its tags and its expiry are memory.set; Delete and Verify their own ops. Copy to
-  // is checked without the namespace (memory.copy_to skips namespace authz): the transport wants
+  // The value, its tags and its expiry are memory.set; Delete and Verify their own ops. A live
+  // copy is checked without the namespace (memory.copy_to skips namespace authz): the transport wants
   // the token's flat writer claim, which a token scoped per namespace never passes, and the
   // handler the source readable and the target writable, which the dialog's targets are.
   const copyReason = !whoami
@@ -1312,10 +1312,12 @@ export function MemoryInspector({
       const approved = detail.memory_type === "definition" ? detail.content_sha256 : undefined;
       const r = await shareMemory(rowIdentity(identity, detail), memoryKey, approved);
       toast(`Shared as ${r.shared_memory_key}`, "ok");
-      onChanged();
     } catch (e) {
       toastError("Share failed", e);
+      return;
     }
+    // The menu offers Stop sharing from the row's `shared`.
+    await reread();
   };
 
   const onUnshare = async () => {
@@ -1329,10 +1331,11 @@ export function MemoryInspector({
     try {
       const r = await unshareMemory(identity, memoryKey);
       toast(r.demoted ? "No longer shared" : "This memory was not shared", "ok");
-      onChanged();
     } catch (e) {
       toastError("Stop sharing failed", e);
+      return;
     }
+    await reread();
   };
 
   // Copy the whole memory — key, value, and every metadata field + tags —
@@ -1713,12 +1716,12 @@ export function MemoryInspector({
             onSelect: () => void onApplyEverywhere(),
           },
         !repository && {
-          label: "Copy to…",
+          label: "Copy live to namespace…",
           icon: "folder-open",
           reason: copyReason,
           onSelect: handOff(() => setCopyOpen(true)),
         },
-        // Reviewed in the other namespace, where Copy to lands live: the target list holds
+        // Reviewed in the other namespace, where a live copy is not: the target list holds
         // only the namespaces the person writes.
         !repository && {
           label: "Propose to namespace…",
@@ -1736,7 +1739,14 @@ export function MemoryInspector({
             reason: shareReason,
             onSelect: () => void onShare(),
           },
-        !repository && { label: "Stop sharing", icon: "user", reason: unshareReason, onSelect: () => void onUnshare() },
+        // Only while the namespace shares the key; a server that does not say offers it always.
+        !repository &&
+          detail.shared !== false && {
+            label: "Stop sharing",
+            icon: "user",
+            reason: unshareReason,
+            onSelect: () => void onUnshare(),
+          },
         !repository &&
           !editing &&
           !valueLocked && {
@@ -1749,7 +1759,7 @@ export function MemoryInspector({
               setRenaming(true);
             }),
           },
-        { label: "Copy", icon: "copy", onSelect: onCopyAll },
+        { label: "Copy as text", icon: "copy", onSelect: onCopyAll },
         // The Runs page lists the page's namespace: a memory read in another has no such list.
         !repository &&
           !elsewhere && {

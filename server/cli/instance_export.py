@@ -18,10 +18,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from server.auth import pg_machines, pg_revocation, pg_scim, pg_service_accounts
+from server.auth import pg_machines, pg_revocation, pg_scim, pg_service_accounts, pg_sso_links
 from server.auth.revocation import SCIM_PREFIX
 from server.cli.instance_bundle import BundleWriter, TransferRefused
-from server.core import pg, pg_code_repos, pg_registry
+from server.core import pg, pg_code_repos, pg_grants, pg_registry
 from server.core.ch import sequential_reads
 from server.core.ch_stream import stream_rows
 from server.core.grant_sql import LIVE_GRANT
@@ -34,6 +34,7 @@ from server.knowledge.store import pg_sources
 from server.memory.domain.entity_identity import PERSON_KINDS
 from server.memory.domain.temporal_sql import TYPE_HOLDER_SQL
 from server.memory.domain.trust import subject_of
+from server.memory.store import pg_record_schemas
 
 # SCIM's revocation key prefix as a SQL literal: its NUL escaped, as ClickHouse reads it.
 _SCIM = SCIM_PREFIX.replace("\x00", "\\0")
@@ -208,8 +209,18 @@ async def _table(
     params: dict[str, Any],
     keep: Callable[[Mapping[str, Any]], bool] | None = None,
 ) -> None:
+    await _section(w, section, stream_rows(ch, sql, params), keep)
+
+
+async def _section(
+    w: BundleWriter,
+    section: str,
+    rows: AsyncIterator[Mapping[str, Any]],
+    keep: Callable[[Mapping[str, Any]], bool] | None = None,
+) -> None:
+    """Each of `rows` that `keep` keeps (every one without it), written as `section`."""
     with w.section(section) as sink:
-        async for r in stream_rows(ch, sql, params):
+        async for r in rows:
             if keep is None or keep(r):
                 sink.write(r)
 
@@ -369,14 +380,17 @@ async def _identity_sections(
         {**p, "kinds": list(PERSON_KINDS)},
         written("actor", "revoked_by"),
     )
-    await _table(
-        w,
-        ch,
-        "sso_links",
-        f"SELECT * FROM loom.sso_links FINAL WHERE {in_orgs} AND linked = 1",
-        p,
-        with_row,
-    )
+    if pg.enabled():
+        await _section(w, "sso_links", pg_sso_links.export_rows(orgs), with_row)
+    else:
+        await _table(
+            w,
+            ch,
+            "sso_links",
+            f"SELECT * FROM loom.sso_links FINAL WHERE {in_orgs} AND linked = 1",
+            p,
+            with_row,
+        )
     # Listed for their owners to set up again: credentials the source issued or encrypted,
     # and trust it placed in an outside issuer, never move.
     if pg.enabled():
@@ -670,10 +684,14 @@ _PG_LEFT_BEHIND = {
     "tasks": "loom.tasks",
     "conflict_allowlist": "loom.conflict_allowlist",
     "shared": "loom.shared_current",
+    "memory_schemas": "loom.record_schemas",
 }
 # The live rows of a `_PG_LEFT_BEHIND` table that holds others: a demote leaves the key's
-# head as a tombstone.
-_PG_LIVE = {"loom.shared_current": "row IS NOT NULL AND row->>'tombstoned_at' IS NULL"}
+# head as a tombstone, and a record schema's row stays once tombstoned.
+_PG_LIVE = {
+    "loom.shared_current": "row IS NOT NULL AND row->>'tombstoned_at' IS NULL",
+    "loom.record_schemas": pg_record_schemas.LIVE,
+}
 
 
 async def _left_behind(
@@ -787,14 +805,21 @@ async def _export(
         rows = [
             r async for r in stream_rows(ch, f"SELECT * FROM loom.namespaces FINAL {in_orgs}", p)
         ]
-    grants = [
-        r
-        async for r in stream_rows(
-            ch,
-            f"SELECT * FROM loom.namespace_grants FINAL {in_orgs} AND {LIVE_GRANT}",
-            p,
+    if pg.enabled():
+        grants = await pg.fetch_rows(
+            f"SELECT {', '.join(pg_grants.NAMES)} FROM loom.namespace_grants"
+            f" WHERE org = ANY($1::text[]) AND {LIVE_GRANT}",
+            orgs,
         )
-    ]
+    else:
+        grants = [
+            r
+            async for r in stream_rows(
+                ch,
+                f"SELECT * FROM loom.namespace_grants FINAL {in_orgs} AND {LIVE_GRANT}",
+                p,
+            )
+        ]
     selected = select_namespaces(rows, grants, namespaces)
     # An account pulled in for the grants it holds brings its row, not its content.
     content = {

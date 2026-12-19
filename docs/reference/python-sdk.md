@@ -128,6 +128,12 @@ caller's namespaces the search did not read (address one by name to search it), 
 stock stack's fake providers this runs end to end; `memory.ask` synthesizes an answer only
 with a real LLM provider configured.
 
+Where an `agent.memory` method returns the op's answer as a dict, the dict is typed with
+the op's output `TypedDict` from `loom.ops`: `memory.get` returns `MemoryGetOutput`, or
+None for a missing key; `memory.list` returns `MemoryListOutput`; and `memory.set`
+returns `MemorySetResult`, which is `MemorySetOutput` plus `coalesced`. A type checker
+then refuses a key the op never sends, and reading `got["value"]` works as before.
+
 ## Construction
 
 ```python
@@ -299,7 +305,7 @@ process.
   `cursor=`. With a time field `get` and `get_by_id`
   return the whole answer, never `None`: read `verdict` and `coverage`
   ([past-time reads](../features/memory/past-time-reads.md)). An answer to such a
-  request that carries no `coverage` raises `PastTimeNotAnswered` (`.fields` names
+  request whose `coverage` has no `clock` raises `PastTimeNotAnswered` (`.fields` names
   the time fields sent): the server that answered did not read the time field and
   served today's state, as an older build does during a rolling upgrade. The error
   is retryable; `Agent.call` and `Transport.post` raise it too. `knowledge.get` takes
@@ -346,7 +352,7 @@ its `agent` reads every agent's rows by default), `OpName` (a
 `Required[...]` on the fields the server requires. A `…Body` type is the input
 with the identity keys optional, which is what you write when `call` stamps the
 identity. The SDK stays dict-in, dict-out; the types are for editors and type
-checkers:
+checkers, and `agent.memory` methods return the output types:
 
 ```python
 from loom.ops import OPS, MemorySearchBody
@@ -755,13 +761,16 @@ whose body has neither, or one the SDK raised itself:
   `capacity`), `auth` when the caller is not signed in, else `input`;
 - a code the SDK never retries is `configuration` (a 503 an operator must fix, as the
   [errors reference](./errors.md) classes it), `internal` (`MODEL_CALL_UNATTRIBUTED`) or
-  `dependency` (`PUBLICATION_PENDING`: the write is committed and its rows follow), not
-  retryable;
+  `dependency` (`PUBLICATION_PENDING`: the write is committed and its rows follow;
+  `RETRY_BUDGET_EXHAUSTED`: the server's retries to a model provider are past their share,
+  and a resend adds to that load), not retryable;
 - a 5xx on an op that is not idempotent is not retryable, since the call may have written,
-  unless its code proves the handler never ran (`AUTH_UNAVAILABLE`). This is stricter than
-  the server, which also keeps a refusal it makes before dispatch retryable
-  (`CONFIG_DRIFT`, `MODEL_CHANGE_IN_PROGRESS`, an `OVERLOADED` from the auth gate): a body
-  without the fields does not say where it came from;
+  unless its code proves the handler never ran (`AUTH_UNAVAILABLE`, or `BACKEND_UNAVAILABLE`
+  with `reason: "idempotency_unavailable"`, the refusal of a keyed call whose idempotency
+  store did not answer). This is stricter than the server, which also keeps a refusal it
+  makes before dispatch retryable (`CONFIG_DRIFT`, `MODEL_CHANGE_IN_PROGRESS`, an
+  `OVERLOADED` from the auth gate): a body without the fields does not say where it came
+  from;
 - any other code is classed by its HTTP status alone, so one the server lists with its own
   class (the [error codes](./errors.md#error-codes) say which) can read differently there.
 
@@ -824,14 +833,15 @@ The retry policy is one frozen dataclass, `RetryPolicy`, set on the Agent and
 overridable per call with a `RetryPolicy` or a dict of its fields; every field
 is validated and named when wrong. Defaults: 3 attempts; 0.1 s backoff doubling
 to 5 s with jitter; 408 and 5xx retried for registry-idempotent ops (any other
-op only on a 408 or a 503 `AUTH_UNAVAILABLE`, which the server answers before
-running it), except an answer the server classes `configuration`, which only an
-operator's fix ends; connection errors retried; a call that may have run (timed
-out, cut off or broken off) retried only for idempotent ops that are not
-read-only (`retry_timeouts="idempotent"`), since the server deduplicates their
-`Idempotency-Key` (a timed-out `memory.ask` is not run twice); a `Retry-After`
-on a retried status honoured up to 60 s. A 429 is paced, not retried. An op of
-kind `idempotent, no replay` in the
+op only on a 408, a 503 `AUTH_UNAVAILABLE` or a 503 `BACKEND_UNAVAILABLE` with
+reason `idempotency_unavailable`, which the server answers before running it; the
+resend carries the same `Idempotency-Key`), except an answer the server classes
+`configuration`, which only an operator's fix ends; connection errors retried; a
+call that may have run (timed out, cut off or broken off) retried only for
+idempotent ops that are not read-only (`retry_timeouts="idempotent"`), since the
+server deduplicates their `Idempotency-Key` (a timed-out `memory.ask` is not run
+twice); a `Retry-After` on a retried status honoured up to 60 s. A 429 is paced,
+not retried. An op of kind `idempotent, no replay` in the
 [operations reference](./operations.md#reading-the-table) is resent by the same
 rules and runs again, since the server stores no answer of it.
 

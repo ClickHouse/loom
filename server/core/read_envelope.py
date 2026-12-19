@@ -12,6 +12,12 @@ and an item whose access list excludes the caller is counted nowhere.
 `principal_set_digest` names who asks, so a stored continuation is served to that
 principal set only; the caller-side builder is `server.auth.context.principal_of`.
 
+`ABSENCE_SENTENCE`, `NARROWING_REASONS`, `LEG_WORDS`, `LIVE_LEG_WORDS`, `REASON_WORDS` and
+`STATE_WORDS` are the one wording of coverage, here and outside the server:
+`scripts/codegen/coverage_words.py` copies them, with ports of `leg_words` and
+`leg_phrase`, to the dashboard's module and to the phrase fixture its ports test against,
+so a change to any of them reruns it.
+
 No I/O: every plane's domain and api code may import this module.
 """
 
@@ -19,7 +25,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from datetime import datetime
 from typing import Any, Final, Literal, get_args
 
@@ -41,8 +47,13 @@ LegState = Literal[
 # selected and never makes the answer incomplete. A corpus the request did not ask for
 # is not listed at all.
 NARROWING_REASONS: Final[frozenset[str]] = frozenset(
-    {"filtered_out", "no_query", "not_at_record_time", "identity", "order_recent"}
+    {"filtered_out", "no_query", "not_at_record_time", "identity", "owner", "order_recent"}
 )
+# A leg in one of these states served its read, `partial` with a part left unread.
+SERVED_STATES: Final[frozenset[str]] = frozenset({"searched", "partial"})
+# A leg partly searched for one of these reasons names, in `namespaces`, the readable
+# namespaces a limit left unread.
+UNREAD_REASONS: Final[frozenset[str]] = frozenset({"fanout_limit", "scope_ceiling"})
 SourceState = Literal["current", "behind", "not_syncing", "paused", "unknown"]
 WithheldReason = Literal[
     "unverified_copy",
@@ -67,8 +78,8 @@ SUMMARY_NAMES_MAX = 5
 
 # The one wording of the absence rule; tool descriptions that state it start with it.
 ABSENCE_SENTENCE: Final = "An empty result is not evidence of absence."
-# A leg as the summary sentence names it. `live:<name>` reads "live source <name>", and
-# a leg with no entry reads as its own name.
+# A leg as the summary sentence names it. `live:<name>` reads `LIVE_LEG_WORDS` and the
+# name, and a leg with no entry reads as its own name.
 LEG_WORDS: Final = {
     "memory": "memory",
     "knowledge": "documents",
@@ -76,8 +87,10 @@ LEG_WORDS: Final = {
     "conversations": "conversations",
     "tracker": "issues and releases",
     "catalog": "the catalogue",
+    "skills": "skills",
     "live": "live sources",
 }
+LIVE_LEG_WORDS: Final = "live source"
 # Why a leg is in the state it is, in words. A leg that failed may carry an error code
 # instead, which has no words and adds none.
 REASON_WORDS: Final = {
@@ -98,10 +111,20 @@ REASON_WORDS: Final = {
     "scope_ceiling": "past the scope limit",
     "not_configured": "not configured",
     "sources_unread": "source states could not be read",
+    "lexical_capped": "very common words ranked over a sample",
+    "budget": "too many live calls at once",
+    "registration_refused": "its checks failed",
+    "reach_unverified": "access could not be verified",
+    "upstream_error": "the source answered with an error",
+    "mapping_changed": "its tool changed and needs approval",
+    "owner": "another person's connected account",
+    "kind": "its kind is not searched live",
+    "source_limit": "past the live source limit",
 }
 # The leg reasons: a new one is a new entry of `REASON_WORDS`, so every reason has words.
 LEG_REASONS: Final[frozenset[str]] = frozenset(REASON_WORDS)
-_STATE_WORDS: Final = {
+# A leg state in words. `searched` and `partial` have none: each has its own clause.
+STATE_WORDS: Final = {
     "cut_off": "cut off",
     "rate_limited": "rate limited",
     "unavailable": "unavailable",
@@ -158,7 +181,7 @@ class Applied(BaseModel):
     requested: Any
     # The value the read used.
     served: Any
-    # The setting that bounded it, when one did.
+    # The setting that bounded it, when one did, by its settings field name.
     setting: str | None = None
     # Why it was served differently, as a code (`no_query`).
     reason: str | None = None
@@ -406,9 +429,10 @@ def finish_coverage(
     The answer is complete exactly when every selected leg was searched, every source
     is current, nothing was withheld and `past_complete` is not false; a trim never
     makes it incomplete. `empty` says the answer holds no item. The summary view lists
-    only the sources that are not current, counting the rest in `sources_current`,
-    drops the vector entries that used `vector_method` (the configured method) and were
-    not skipped, then cuts names into the `*_more` counts and sources and legs to their
+    only the sources that are not current, counting the rest in `sources_current`, and
+    only the live sources' legs that were not searched (`_folded_live_sources`), drops
+    the vector entries that used `vector_method` (the configured method) and were not
+    skipped, then cuts names into the `*_more` counts and sources and legs to their
     codes until the block fits (`_FITTING`). No cut drops a leg or the summary, so more
     legs, legs not searched or long source names can keep a block above the bound."""
     out = cov.model_copy(deep=True)
@@ -426,7 +450,31 @@ def finish_coverage(
     return out
 
 
+def fanout_leg(
+    leg: str, unread: Sequence[str], *, reason: str = "fanout_limit", hits: int | None = None
+) -> LegCoverage:
+    """Leg `leg` of a read over the caller's namespaces: searched, or partly searched
+    when a limit (`reason`, one of `UNREAD_REASONS`) left the readable `unread` names
+    out. `hits` counts what the answer holds, when the leg reports it."""
+    if unread:
+        return LegCoverage(leg=leg, state="partial", reason=reason, hits=hits, namespaces=[*unread])
+    return LegCoverage(leg=leg, state="searched", hits=hits)
+
+
+def fanout_coverage(
+    leg: str, *, unread: Sequence[str], hits: int, view: CoverageView = "summary"
+) -> Coverage:
+    """The finished coverage (`view`) of a read with one leg over the caller's
+    namespaces (`fanout_leg`, cut by the fan-out's limit). `hits` counts what the answer
+    holds."""
+    one = fanout_leg(leg, unread, hits=hits)
+    return finish_coverage(
+        Coverage(complete=True, legs=[one], summary=""), empty=hits == 0, view=view
+    )
+
+
 def _summary_view(cov: Coverage, vector_method: str | None) -> None:
+    cov.legs = _folded_live_sources(cov.legs)
     if cov.sources:
         current = sum(s.state == "current" for s in cov.sources)
         cov.sources_current = (cov.sources_current or 0) + current
@@ -508,15 +556,18 @@ _FITTING: Final = (
 def leg_words(leg: str) -> str:
     """The leg named `leg` as the summary sentence names it."""
     if leg.startswith("live:"):
-        return f"live source {leg.removeprefix('live:')}"
+        return f"{LIVE_LEG_WORDS} {leg.removeprefix('live:')}"
     return LEG_WORDS.get(leg, leg)
 
 
-def _leg_phrase(leg: LegCoverage, state: str | None = None) -> str:
-    """A leg in words, with its state's and reason's words in parentheses."""
-    detail = ": ".join(p for p in (state, REASON_WORDS.get(leg.reason or "")) if p)
-    words = leg_words(leg.leg)
-    return f"{words} ({detail})" if detail else words
+def leg_phrase(leg: str, state: str | None, reason: str | None) -> str:
+    """`<leg words> (<state words>[: <reason words>])`. A state with no words
+    (`searched`, `partial` or None) and a reason with no words (an error code or None)
+    add nothing; with neither, the parenthesis is left out."""
+    detail = ": ".join(
+        p for p in (STATE_WORDS.get(state or ""), REASON_WORDS.get(reason or "")) if p
+    )
+    return f"{leg_words(leg)} ({detail})" if detail else leg_words(leg)
 
 
 def _clause(lead: str, items: list[str]) -> str:
@@ -529,21 +580,35 @@ def _names(names: list[str]) -> str:
     return f"{shown} and {more} more" if more > 0 else shown
 
 
+def _folded_live_sources(legs: list[LegCoverage]) -> list[LegCoverage]:
+    """`legs` less each live source's leg (`live:<name>`) that was searched, when the
+    `live` leg is among them: its state and hits stand for those sources."""
+    if not any(leg.leg == "live" for leg in legs):
+        return legs
+    return [leg for leg in legs if leg.state != "searched" or not leg.leg.startswith("live:")]
+
+
 def _legs_clauses(legs: list[LegCoverage]) -> list[str]:
     selected = _selected(legs)
     searched = [leg_words(leg.leg) for leg in selected if leg.state == "searched"]
-    partly = [_leg_phrase(leg) for leg in selected if leg.state == "partial"]
+    partly = [leg_phrase(leg.leg, None, leg.reason) for leg in selected if leg.state == "partial"]
     missed = [
-        _leg_phrase(leg, _STATE_WORDS[leg.state])
+        leg_phrase(leg.leg, leg.state, leg.reason)
         for leg in selected
-        if leg.state not in ("searched", "partial")
+        if leg.state not in SERVED_STATES
     ]
-    lead = f"Searched {', '.join(searched)}." if searched else "Searched nothing."
+    narrowed = [leg_phrase(leg.leg, None, leg.reason) for leg in legs if _narrowed(leg)]
+    if searched:
+        lead = f"Searched {', '.join(searched)}."
+    else:
+        # With no leg searched whole, the "Partly searched" clause opens the block: those
+        # legs were searched, so "Searched nothing." would be false.
+        lead = "" if partly else "Searched nothing."
     return [
         lead if legs else "",
         _clause("Partly searched", partly),
         _clause("Not searched", missed),
-        _clause("Skipped by the request", [_leg_phrase(leg) for leg in legs if _narrowed(leg)]),
+        _clause("Skipped by the request", narrowed),
     ]
 
 
@@ -570,11 +635,12 @@ def summary_sentence(cov: Coverage, *, empty: bool) -> str:
     searched and skipped by the request, the sources that are not current, the
     withheld and trimmed counts, and `ABSENCE_SENTENCE` when the answer is empty or
     not complete. It names legs and reasons in words, never as codes, and names only
-    readable things. `empty` says the answer holds no item."""
+    readable things; a live source searched is named only through the `live` leg
+    (`_folded_live_sources`). `empty` says the answer holds no item."""
     withheld = {r: cov.withheld.get(r, 0) for r in get_args(WithheldReason)}
     trimmed = {r: cov.trimmed.get(r, 0) for r in get_args(TrimmedReason)}
     clauses = [
-        *_legs_clauses(cov.legs),
+        *_legs_clauses(_folded_live_sources(cov.legs)),
         _sources_clause(cov.sources),
         _counts_clause("Withheld", withheld, _WITHHELD_WORDS),
         _counts_clause("Trimmed by request options", trimmed, _TRIMMED_WORDS),

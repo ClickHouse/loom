@@ -374,7 +374,8 @@ read 512 deep. The depth is bounded while the answer is parsed, so every value
 of a key written twice counts. With a store a deeper answer is withheld; without
 one, decoding it into a type that keeps the nested value fails with
 `Error::Protocol`. An escape for half of a surrogate pair is read as U+FFFD, and
-a number of any length keeps its digits as written.
+a number of any length keeps its digits as written. A typed `f64` field holds the
+double nearest the number's digits, the value the other Loom clients read.
 
 `client.with_automatic_capture()` returns a client for what the application
 sends on its own: a hook, a callback, a background flush. Once the store reads

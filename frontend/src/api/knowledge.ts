@@ -1,11 +1,22 @@
 // The API client is split by plane behind the `api.ts` barrel, so a view's client rides
 // in that view's chunk and the shell evaluates only the functions it calls. Importers
 // still import from `api.ts`.
-import { LONG_CALL_MS, getResponse, post, postFile } from "../api";
+import { LONG_CALL_MS, post, readJson, request } from "../api";
 import type { Coverage, Identity, KnowledgeInspection, RequestOpts } from "../api";
 import type { Draft, OpenDraft } from "./documentDrafts";
 import { ApiError } from "../lib/errors";
 import type { Locator } from "../lib/locator";
+
+/** POST a file's bytes as the body (`/v1/knowledge.upload?...`), parsed as JSON. Pass a
+ *  `signal` for a large file: without one the call is bounded like any other. */
+export async function postFile<T>(path: string, file: Blob, signal?: AbortSignal): Promise<T> {
+  return readJson(await request("POST", path, file, signal));
+}
+
+/** A GET whose body is not JSON (a download): the ok Response, for the caller to read. */
+export async function getResponse(path: string, opts: RequestOpts = {}): Promise<Response> {
+  return request("GET", path, undefined, opts.signal);
+}
 
 // ===== Knowledge =====
 
@@ -693,7 +704,14 @@ export type RestoreRefusal =
   | "moved";
 
 /** What deleted a document for good for privacy (`knowledge.restore`'s `purge_cause`). */
-export type PurgeCause = "retention" | "store_deleted" | "rule" | "channel_change" | "optout" | "erasure";
+export type PurgeCause =
+  | "retention"
+  | "store_deleted"
+  | "rule"
+  | "channel_change"
+  | "optout"
+  | "erasure"
+  | "credential_revoked";
 
 export type KnowledgeRestoreResult = {
   doc_id: string;
@@ -883,6 +901,9 @@ export interface HiddenPassage {
 export interface DiscussionTurn {
   turn_id: number;
   speaker: string;
+  /** Who wrote the turn: "bot" for an integration or app account; "" when the store does not
+   *  say (absent from an older server). */
+  author_kind?: "" | "person" | "bot" | "agent";
   /** From the start of the turn's own recording file; null for chat and section precision. */
   offset_start_ms: number | null;
   offset_end_ms: number | null;
@@ -1358,13 +1379,14 @@ export type VectorSearchMethod = "brute_force" | "hnsw";
 export interface VectorSearchStatus {
   /** What was chosen; `brute_force` for a namespace that never set it. */
   method: VectorSearchMethod;
-  /** `off` (no index), `building`, `ready` or `failed`. */
+  /** `off` (no index), `building` (a queued or held build among them), `ready` or
+   *  `failed`. */
   state: string;
   /** Whether a search that sets only its query uses the index now. */
   serving: boolean;
   /** The word for why such a search does not use the index (`building`, `merging`,
    *  `page_size`, `filtered`, `unverified`, `erasure`, `fleet_upgrading`,
-   *  `recall_check_failed`, `cache_too_small`, `disabled`); "" when it does. The control
+   *  `recall_check_failed`, `queued`, `held`, `disabled`); "" when it does. The control
    *  shows `detail`, the sentence for it. */
   reason?: string;
   /** One sentence on why such a search does not use the index; "" when it does. */
@@ -1386,9 +1408,16 @@ export interface VectorSearchStatus {
   built_at?: string | null;
   /** When the index build last verified the index; null unless the state is `ready`. */
   verified_at?: string | null;
-  /** The index's bytes on disk, and the bytes of its graphs in ClickHouse's memory. */
+  /** The index's bytes on disk, and the bytes its graphs take loaded in ClickHouse's
+   *  vector index cache. */
   index_bytes?: number;
   memory_bytes?: number;
+  /** How `memory_bytes` was counted: `observed` (the cache's growth when the build loaded
+   *  the graphs) or `block_capacity` (the allocator's block model of their parts). A
+   *  server one release behind answers neither. */
+  memory_counted_by?: "observed" | "block_capacity";
+  /** The setting that queues or holds the build; "" when none does. */
+  budget_limit?: string;
   /** What an index of the namespace's live chunks would take. */
   estimate: { storage_bytes: number; memory_bytes: number; build_seconds: number };
   /** The benchmark row nearest the namespace's size at the deployment's vector width, for

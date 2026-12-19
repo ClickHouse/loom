@@ -221,7 +221,10 @@ async def _pick_default(
     delegated = bool(auth and auth.creator)
 
     def memory(names: list[str]) -> list[str]:
-        return [ns for ns in dict.fromkeys(names) if ns and is_memory_home(kinds, ns)]
+        # `*` is no namespace, whichever step holds it: a claim, a grant or a saved pick.
+        return [
+            ns for ns in dict.fromkeys(names) if ns not in ("", "*") and is_memory_home(kinds, ns)
+        ]
 
     def writable_homes(names: list[str]) -> list[str]:
         return [ns for ns in names if not (delegated and is_collection(ns))]
@@ -318,6 +321,13 @@ async def _gate_view(auth: Any, org: str, home: str) -> tuple[Admits, list[str]]
         return gate.admits_without_reach, fallback
     candidates = await delegated_candidates(auth, org, gate)
     return _among(candidates, gate.admits), candidates
+
+
+async def reaches(auth: Any, org: str, namespace: str) -> bool:
+    """Whether `auth` may read `namespace` in `org` by its claims and grants, the reach a
+    saved default is read with (`_gate_view`: no platform reach)."""
+    gate, _ = await _gate_view(auth, org, home_subject(auth) or "you")
+    return await gate(namespace, Role.VIEWER)
 
 
 def _among(candidates: list[str], admits: Admits) -> Admits:

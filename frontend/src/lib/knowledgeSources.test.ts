@@ -55,13 +55,16 @@ import {
   effectiveRetentionLine,
   keptWithoutRetention,
   noRetentionLabel,
+  pendingChangeLine,
   previewDeletes,
   previewSentences,
   retentionClause,
   retentionDaysProblem,
+  retentionSavedToast,
   retentionSentence,
   retentionSummary,
   retireRetentionLines,
+  waitingLine,
 } from "./knowledgeSources";
 
 function sync(over: Partial<KnowledgeSourceSync> = {}): KnowledgeSourceSync {
@@ -101,6 +104,29 @@ describe("syncBadge", () => {
     const tip = syncBadge(sync({ status: "credential_invalid" }), "crawl").tip;
     expect(tip).toContain("Check the source and its delegation");
     expect(tip).toContain("knowledge.source.rotate");
+  });
+
+  it("names a revoked token with when its copies are deleted", () => {
+    const revoked = sync({
+      status: "credential_revoked",
+      revoked_since: "2026-12-13T10:00:00+00:00",
+      revoked_purge_at: "2026-12-23T10:00:00+00:00",
+    });
+    const before = Date.parse("2026-12-20T00:00:00Z");
+    expect(syncBadge(revoked, undefined, 0, "", before)).toEqual({
+      text: "Credential revoked",
+      tone: "danger",
+      tip: "Slack revoked this source's token on Dec 13, 2026, 10:00 UTC. Rotate it before Dec 23, 2026, 10:00 UTC, or Loom deletes the source's copies then.",
+    });
+    // Past the deletion time a rotation no longer saves the copies.
+    const after = Date.parse("2026-12-23T10:00:00Z");
+    expect(syncBadge(revoked, undefined, 0, "", after).tip).toBe(
+      "Slack revoked this source's token on Dec 13, 2026, 10:00 UTC. Loom has been deleting the source's copies since Dec 23, 2026, 10:00 UTC; rotate it to read the source again.",
+    );
+    // An older server answers the status without the times.
+    expect(syncBadge(sync({ status: "credential_revoked" })).tip).toBe(
+      "Slack revoked this source's token. Rotate it, or Loom deletes the source's copies.",
+    );
   });
 
   it("directs retired Meet sources to Google Drive without suggesting credential rotation", () => {
@@ -157,6 +183,15 @@ describe("syncBadge", () => {
     );
   });
 
+  it("reads a turn that sent nothing while the budget store did not answer as waiting, never the code", () => {
+    const waiting = sync({ status: "upstream_budget_unavailable", error: "upstream_budget_unavailable" });
+    expect(syncBadge(waiting)).toEqual({
+      text: "Waiting to sync",
+      tone: "warn",
+      tip: "Loom could not check the upstream's rate limit, so it sent nothing; the next pass tries again.",
+    });
+  });
+
   it("no text of the error decides the badge", () => {
     for (const error of ["pass bound reached", "listing: incomplete search", "listing: an item listed nothing"]) {
       expect(syncBadge(sync({ status: "ok", error }))).toEqual({
@@ -179,6 +214,20 @@ describe("syncBadge", () => {
       tone: "warn",
       tip: "Stopped by the source's rate limit; continues at the next sync pass.",
     });
+    // Any kind's budget pause is the time the next request goes out while it is ahead.
+    const paused = sync({ status: "rate_limited", error: "rate_limited", paused_until: "2026-03-01T12:30:00+00:00" });
+    expect(syncBadge(paused, "shared", 0, "", Date.parse("2026-03-01T12:00:00Z")).tip).toBe(
+      "Stopped by the source's rate limit; continues at Mar 1, 2026, 12:30 UTC.",
+    );
+    expect(syncBadge(paused, "shared", 0, "", Date.parse("2026-03-01T13:00:00Z")).tip).toBe(
+      "Stopped by the source's rate limit; continues at the next sync pass.",
+    );
+    // An older server's answer for a chat source names its back-off in next_due_at alone: a
+    // past one is never shown as the time the source goes on.
+    const older = sync({ status: "rate_limited", error: "rate_limited", next_due_at: "2026-03-01T12:30:00+00:00" });
+    expect(syncBadge(older, "shared", 0, "", Date.parse("2026-03-01T13:00:00Z")).tip).toBe(
+      "Stopped by the source's rate limit; continues at the next sync pass.",
+    );
     const limited = sync({
       status: "failed",
       reason: "rate_limited",
@@ -1503,6 +1552,47 @@ describe("a source's retention in words", () => {
     ]);
     expect(previewDeletes({ ...W, documents: 0, documents_on_hold: 2 })).toBe(true);
     expect(previewDeletes({ ...W, documents: 0, documents_on_hold: 0 })).toBe(false);
+  });
+
+  // Fails when a chat thread that loses its older messages goes unsaid, reads as kept, or
+  // is saved without the typed confirm and the hour its deletion waits.
+  it("says which chat threads lose their older messages", () => {
+    const quiet = { ...W, documents: 0, by_type: {}, decisions_deleted: 0, decisions_kept: 0 };
+    const none = { ...quiet, documents_on_hold: 0, unknown_time: 0 };
+    expect(previewSentences({ ...none, shortened: 1 }, "slack", "", 30)).toEqual([
+      "1 thread keeps its newer messages. Its messages older than 30 days will be deleted 1 hour after you confirm, from every earlier version too, and cannot be restored. Until then, Cancel on the source's row stops it.",
+    ]);
+    const days = { ...none, documents: 2, by_type: { slack_thread: 2 }, shortened: 3 };
+    expect(previewSentences(days, "slack", "", 1)[1]).toBe(
+      "3 threads keep their newer messages. Their messages older than 1 day will be deleted 1 hour after you confirm, from every earlier version too, and cannot be restored.",
+    );
+    expect(previewSentences({ ...none, shortened: 0 }, "slack", "", 30)).toEqual([]);
+    expect(previewDeletes({ ...none, shortened: 3 })).toBe(true);
+    expect(previewDeletes({ ...none, shortened: 0 })).toBe(false);
+    // A held thread loses them at the release: said, and confirmed like a held document.
+    expect(previewSentences({ ...none, shortened_on_hold: 2 }, "slack", "", 30)).toEqual([
+      "2 threads on legal hold lose their messages older than 30 days when the hold is released.",
+    ]);
+    expect(previewDeletes({ ...none, shortened_on_hold: 1 })).toBe(true);
+    const change = { id: "pc_2", cause: "retention", deletes_at: "2999-01-01T00:00:00Z", documents: 0, by_type: {} };
+    expect(retentionSavedToast(30, change, "slack", 3)).toMatch(
+      /^Retention set to 30 days\. Older messages of 3 threads will be deleted on .+\. Until then, Cancel on the source's row stops it\.$/,
+    );
+  });
+
+  // Fails when a pending change that only cuts threads reads as "0 documents will be
+  // deleted", which tells an admin nothing goes while a cut that cannot be undone waits.
+  it("words a pending change that cuts threads as the cut", () => {
+    const cut = { cause: "retention", deletes_at: "2999-01-01T00:00:00Z", documents: 0, by_type: {} };
+    expect(pendingChangeLine(cut, "slack")).toMatch(
+      /^Older messages of chat threads past retention will be deleted on .+\.$/,
+    );
+    expect(waitingLine(cut, "slack")).toMatch(
+      /^A deletion is pending: older messages of chat threads past retention will be deleted on .+\. Stop it/,
+    );
+    const days = { ...cut, documents: 2, by_type: { slack_thread: 2 } };
+    expect(pendingChangeLine(days, "slack")).toMatch(/^2 Slack threads will be deleted on /);
+    expect(pendingChangeLine(cut, "recording")).toMatch(/^0 documents will be deleted on /);
   });
 
   // Fails when a source with no retention says nothing of what keeps its documents, or the

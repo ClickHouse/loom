@@ -385,8 +385,9 @@ async def _clickhouse_parts_check(ch: Any) -> OpsHealthCheck:
             repair = (
                 "merges are failing: read system.part_log for the exception; a skip index the "
                 "server cannot build is excluded with ALTER TABLE … MODIFY SETTING "
-                "exclude_materialize_skip_indexes_on_merge; parts near the "
-                "insert limit refuse writes with TOO_MANY_PARTS"
+                "exclude_materialize_skip_indexes_on_merge (for loom.chunks' content_text or "
+                "context_text, set LOOM_KNOWLEDGE_TEXT_INDEX_MERGES=false and run loom "
+                "migrate); parts near the insert limit refuse writes with TOO_MANY_PARTS"
             )
         else:
             status = "ok" if max_parts < PARTS_WARN_AT else "warn"
@@ -412,6 +413,47 @@ async def _clickhouse_parts_check(ch: Any) -> OpsHealthCheck:
             detail=_probe_error("clickhouse_parts", e),
             repair="check system.parts permissions",
         )
+
+
+# Memory search's text indexes (migration 275). Parts written before it lack them until
+# scripts/ops/materialize_partitions.py builds them.
+MEMORY_TEXT_INDEXES = {
+    "content_excerpt_text": "content_excerpt_lc",
+    "content_excerpt_stem_text": "content_excerpt_stem",
+    "content_excerpt_lemma_text": "content_excerpt_lemma",
+}
+MEMORY_TEXT_BUILD_COMMAND = (
+    "python -P -m scripts.ops.materialize_partitions --table memory_embeddings"
+    " --index content_excerpt_text --index content_excerpt_stem_text"
+    " --index content_excerpt_lemma_text --yes"
+)
+
+
+async def _memory_text_index_check(ch: Any) -> OpsHealthCheck:
+    """`warn` while an active part of loom.memory_embeddings lacks one of memory search's
+    text indexes: memory.search's lexical pool reads such a part whole."""
+    try:
+        lacking = await ops_store.parts_lacking("memory_embeddings", MEMORY_TEXT_INDEXES, ch=ch)
+    except Exception as e:  # noqa: BLE001 — a failing probe is a fail check; the others still run
+        return OpsHealthCheck(
+            name="memory_text_indexes",
+            status="fail",
+            detail=_probe_error("memory_text_indexes", e),
+            repair="check SELECT on loom.memory_embeddings and migration 275",
+        )
+    gaps = {name: n for name, n in lacking.items() if n}
+    return OpsHealthCheck(
+        name="memory_text_indexes",
+        status="warn" if gaps else "ok",
+        detail=(
+            "partial: memory word search — old parts of loom.memory_embeddings lack "
+            + ", ".join(f"{name} ({n})" for name, n in gaps.items())
+            if gaps
+            else "every part of loom.memory_embeddings carries memory search's text indexes"
+        ),
+        data={"parts_lacking": lacking},
+        repair=f"build them out of band: {MEMORY_TEXT_BUILD_COMMAND}" if gaps else "",
+    )
 
 
 # Session search's text indexes (migration 199), per table. Parts written before it lack
@@ -600,6 +642,7 @@ async def handle_ops_health(input: OpsHealthInput) -> OpsHealthOutput:
             )
 
     checks.append(await _clickhouse_parts_check(ch))
+    checks.append(await _memory_text_index_check(ch))
     checks.extend(await session_search_checks(ch))
 
     if counted != "read":
@@ -822,6 +865,7 @@ async def handle_projection_failures_retry(
 
 async def handle_ops_capabilities(input: OpsCapabilitiesInput) -> OpsCapabilitiesOutput:
     from server.knowledge.app import extractors
+    from server.observability import egress
     from server.observability.budgets import held_budget_ms
     from server.observability.consumer import current_consumer
     from server.operations.capabilities import capability_snapshot
@@ -855,4 +899,5 @@ async def handle_ops_capabilities(input: OpsCapabilitiesInput) -> OpsCapabilitie
         hidden_text_unchecked=sorted(
             {f for r in routes if r.hidden_text is False for f in r.formats}
         ),
+        egress=await egress.egress_state(),
     )

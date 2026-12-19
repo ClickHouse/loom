@@ -381,7 +381,6 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.ingest_run._rechecked": "writer",
     "knowledge.app.ingest_run._rechunk_or_reflag": "writer",
     "knowledge.app.ingest_run._refuse_early": "writer",
-    "knowledge.app.ingest_run._vectors": "writer",
     "knowledge.app.inspect._Inspect.chunks": "count",
     "knowledge.app.inspect._Inspect.decisions": "count",
     "knowledge.app.inspect._Inspect.documents": "count",
@@ -420,6 +419,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.restore_reconcile.held_sources": "offline",
     "knowledge.app.restore_reconcile.hold_documents_behind": "offline",
     "knowledge.app.source_claims.heads_under_claim": "writer",
+    "knowledge.app.source_governance._purge_owed": "retirement and sync",
     "knowledge.app.source_retag._retag_one": "retirement and sync",
     "knowledge.app.source_retag.retag_repository": "retirement and sync",
     "knowledge.app.source_retirements._owed": "retirement and sync",
@@ -450,8 +450,12 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.turn_backfill._zoom_one": "retirement and sync",
     "knowledge.app.source_worker_turns._keeps_chunks": "worker",
     "knowledge.app.tune.document_drafts": "count",
+    # A write's stored vectors of the inputs it embeds: a vector, never a document's text.
+    "knowledge.app.vector_reuse._lookup": "writer",
     "knowledge.app.writes._bulk_delete": "writer",
+    "knowledge.app.writes._bulk_delete_judged": "writer",
     "knowledge.app.writes._delete": "writer",
+    "knowledge.app.writes._delete_found": "writer",
     "knowledge.app.writes._duplicate_of": "writer",
     "knowledge.app.writes._rebuild": "writer",
     "knowledge.app.writes._replaced_now": "writer",
@@ -470,18 +474,23 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.workers.pg_retention_sweep.sweeps": "count",
 }
 
-# Modules that name `loom.documents` or `loom.chunks`: `store` (walked above),
-# `listed` (functions of it are in APPLIES or EXEMPT), `text` (it names the table in
-# prose, a setting or DDL and holds no statement that reads its rows), or, separated
+# Modules that name `loom.documents` or `loom.chunks`: `store` (walked above), `listed`
+# (functions of it are in APPLIES or EXEMPT), `text` (it names the table in prose, a
+# constant, a setting or DDL and holds no statement that reads its rows), or, separated
 # by commas, one part for each kind of statement it holds: `through: <function>` (the
-# statements take their WHERE from that APPLIES function, or their keys from a
-# statement that did) and reasons of REASONS.
+# statements take their WHERE from that APPLIES function, or their keys from a statement
+# that did) and reasons of REASONS.
 TABLE_MODULES: dict[str, str] = {
     "server/cli/instance_export.py": "offline",
     "server/cli/instance_import.py": "offline",
+    # The governance journal names the tables a removal path deletes from; it reads none.
+    "server/core/governance_journal.py": "text",
     "server/core/hashing.py": "text",
     "server/core/retention_stamps.py": "text",
+    "server/core/schema/migrate.py": "text",
+    "server/core/schema/chunks_text_index_merges.py": "text",
     "server/core/vectors/codes_state.py": "text",
+    "server/core/vectors/index/classes.py": "text",
     "server/core/vectors/placeholders.py": "text",
     "server/erasure/app/saga_steps.py": "erasure",
     # A speaker erasure's residue names the tables as its census keys; it reads documents
@@ -502,6 +511,7 @@ TABLE_MODULES: dict[str, str] = {
     "server/erasure/store/steps_living_documents.py": "erasure",
     "server/erasure/store/steps_memory.py": "erasure",
     "server/erasure/store/steps_pg.py": "erasure",
+    "server/insights/app/ops.py": "text",
     "server/insights/store/mentor.py": "count",
     "server/insights/store/provider_index.py": "text",
     "server/knowledge/api/models_knowledge.py": "text",
@@ -527,6 +537,7 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/domain/assigned_source.py": "text",
     "server/knowledge/domain/chunk_metadata.py": "text",
     "server/knowledge/domain/chunk_terms.py": "text",
+    "server/knowledge/domain/docset.py": "text",
     "server/knowledge/domain/legal_holds.py": "hold",
     "server/knowledge/domain/list_order.py": "text",
     "server/knowledge/domain/live_chunks.py": "text",
@@ -534,7 +545,13 @@ TABLE_MODULES: dict[str, str] = {
     # given revision, and its text names the table for that row.
     "server/knowledge/domain/serving.py": "text",
     "server/knowledge/domain/vector_index.py": "text",
+    # An archive import's undo pages the live copies its job wrote, under the source's
+    # key range, to remove them.
+    "server/knowledge/store/archive_imports.py": "retirement and sync",
     "server/knowledge/store/blobs.py": "writer",
+    # A worker source's card check asks which of the hosts it names its copies' links
+    # name: a flag per asked host, never a document.
+    "server/knowledge/store/catalog.py": "count",
     # The lexical leg's key set and its tie group are read under a search's scope.
     "server/knowledge/store/chunk_terms.py": "retirement and sync, count, "
     "through: knowledge.app.search._where",

@@ -207,8 +207,9 @@ async def handle_copy_rule_set(input: MemoryCopyRuleSetInput) -> MemoryCopyRuleS
     conditions as they are is not refused for them."""
     if input.from_namespace == input.namespace:
         raise ValidationError("a copy rule reads another namespace than the one it writes into")
-    for name in (input.namespace, input.from_namespace):
-        refuse_unwritable_name(name)
+    refuse_unwritable_name(input.namespace)
+    if input.from_namespace != "*":  # rows stored under `*` may be copied out
+        refuse_unwritable_name(input.from_namespace)
     owner = _rule_person()
     if not owner:
         raise AuthInsufficientError("a person saves a copy rule")

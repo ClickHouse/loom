@@ -348,6 +348,7 @@ _NO_NOTES = {
     "cli_review._would_send": "prints the body a review would send, before any request",
     "cli_runs_active._failed_frame": "prints a poll that failed, which has no answer",
     "cli_stewardship._usage_error": "a refusal made before any request",
+    "cli_worklist._call": "reads `--json` to skip the join-requests read and prints nothing",
 }
 
 _Function = ast.FunctionDef | ast.AsyncFunctionDef
@@ -867,7 +868,7 @@ def test_op_help_a_capsule_withholds_gives_the_installed_table(
     printed = _printed()
     assert printed.splitlines()[:2] == [
         "memory.set",
-        "POST /v1/memory.set (role writer, idempotent)",
+        "POST /v1/memory.set (role writer, idempotent, stable)",
     ]
     assert "WITHHELD" not in printed + stderr.getvalue()
     assert stderr.getvalue() == (

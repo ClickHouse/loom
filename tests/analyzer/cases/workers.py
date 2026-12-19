@@ -424,6 +424,16 @@ async def _authority_record(ch: RecordingCH, c: dict[str, Any]) -> None:
     await pg_profile._ch_holds_memory(ch)
 
 
+async def _offload_rows(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """Context offloads under the Postgres authority: the read of an offload's bytes from
+    its row, the reconcile's check of the rows a restore kept, and the boot copy's page."""
+    from server.memory.store import offload_rows
+
+    await offload_rows.content(ORG, NS, "#offload/" + "a" * 32, "b" * 64, ch=ch)
+    await offload_rows.held(ORG, [(NS, "tool/log", "b" * 64)], ch=ch)
+    await offload_rows.copy_page((ORG, NS, "tool/log"), 2000, pages="page/", ch=ch)
+
+
 async def _held_documents(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The delivery pass's read of the search documents ClickHouse already holds."""
     from server.memory.store import pg_publish
@@ -440,6 +450,7 @@ async def _retired_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
     without and with the namespaces whose held documents stay."""
     from datetime import datetime
 
+    from server.knowledge.domain.legal_holds import held_params
     from server.knowledge.store import discussion_turns, document_purge
     from server.knowledge.store import retired_purge as store
 
@@ -451,8 +462,9 @@ async def _retired_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.purgeable_documents(
         ch, ORG, NS, ["doc://a"], deleted_before=before, written_before=written
     )
+    held = held_params(ORG, [NS], owners={})
     await store.purgeable_documents(
-        ch, ORG, NS, ["doc://a"], deleted_before=before, written_before=written, held=True
+        ch, ORG, NS, ["doc://a"], deleted_before=before, written_before=written, holds=held
     )
     await store.holds_postings(ch, ORG, NS)
     await store.delete_chunks(ch, ORG, NS, versions)
@@ -463,7 +475,7 @@ async def _retired_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
     await discussion_turns.revisions_of(ch, ORG, NS, ["doc://a"])
     await discussion_turns.delete_revisions(ch, ORG, NS, [("doc://a", 2)])
     await document_purge.purge_page(ORG, "loom.document_parses", None, ch=ch)
-    await document_purge.purge_page(ORG, "loom.document_parses", None, held_ns=[NS], ch=ch)
+    await document_purge.purge_page(ORG, "loom.document_parses", None, holds=held, ch=ch)
 
 
 async def _parse_currency(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -525,6 +537,7 @@ async def _document_removals(ch: RecordingCH, c: dict[str, Any]) -> None:
     keyset pages by state with each filter, the purge worker's walk and lag, the hold
     release's reads, a rewrite and the finished records' selection and delete."""
     from server.knowledge.app.removal_audit import address_sha256
+    from server.knowledge.domain.legal_holds import held_params
     from server.knowledge.domain.removals import Removal
     from server.knowledge.store import document_removals as R
 
@@ -547,7 +560,8 @@ async def _document_removals(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await R.deferred_uris(ORG, NS, source_name="drive", ch=ch)
     await R.deferred_namespaces(ch=ch)
-    await R.free_deferred(ORG, NS, after=("", ""), upto="g", limit=1000, ch=ch)
+    held = held_params(ORG, [NS], owners={})
+    await R.free_deferred(ORG, NS, holds=held, after=("", ""), upto="g", limit=1000, ch=ch)
     await R.due_for_purge(("", "", "", ""), 10, ch=ch)
     await R.oldest_removed_age_s(ch=ch)
     record = Removal(
@@ -956,6 +970,7 @@ def cases() -> list[Case]:
         ),
         Case("workers.audit_publish", "server.memory.store.pg_publish", _audit_publish, {}),
         Case("workers.held_documents", "server.memory.store.pg_publish", _held_documents, {}),
+        Case("memory.offload_rows", "server.memory.store.offload_rows", _offload_rows, {}),
         Case(
             "workers.graph_relink",
             "server.memory.store.graph_relink",

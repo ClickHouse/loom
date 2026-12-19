@@ -15,6 +15,8 @@ const DECIDED_AT = "2026-09-20 11:00:00";
 const SHA = "d".repeat(64);
 /** The line a session's context lists the skill by, as the server cuts it. */
 const LINE = `- ${NAMESPACE}/deploy-notes: How this team deploys.`;
+/** The coverage of a skill list that read every namespace of the caller. */
+const SEARCHED = { legs: [{ leg: "skills", state: "searched" }], summary: "Searched skills." };
 
 interface Held {
   name: string;
@@ -91,9 +93,9 @@ async function installSkills(
     // draft is open, and no built-in one.
     if (body(route).open_draft_only) {
       const waiting = rows.filter((row) => "open_draft" in row);
-      return json(route, { skills: waiting, total: waiting.length, next_cursor: "", namespaces_skipped: [] });
+      return json(route, { skills: waiting, total: waiting.length, next_cursor: "", coverage: SEARCHED });
     }
-    return json(route, { skills: [...rows, builtin], total: rows.length + 1, next_cursor: "", namespaces_skipped: [] });
+    return json(route, { skills: [...rows, builtin], total: rows.length + 1, next_cursor: "", coverage: SEARCHED });
   });
   await page.route("**/v1/skill.check", (route) =>
     json(route, {

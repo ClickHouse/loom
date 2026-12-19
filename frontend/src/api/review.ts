@@ -1,9 +1,15 @@
 // The Review queue's conflict decisions, and its duplicate, proposal and revision reads and
 // decisions.
 import { LONG_CALL_MS, post } from "../api";
-import type { Identity, MemoryStage, RequestOpts } from "../api";
+import type { Identity, MemoryStage, RequestOpts, ReviewCounts } from "../api";
 
 export type Scope = Pick<Identity, "org" | "namespace">;
+
+/** The open conflicts a count says wait, as a person counts them, or the conflicted rows
+ *  from a replica a release behind, which answers no `open_conflicts`; null when it says
+ *  neither. */
+export const openConflicts = (r: Pick<ReviewCounts, "total" | "open_conflicts">): number | null =>
+  r.open_conflicts ?? r.total ?? null;
 
 // ===== Conflicts (the decisions, and the pairs allowed to differ) =====
 
@@ -458,6 +464,9 @@ export interface SuiteChecks {
   passed: number;
   failed: number;
   unavailable: number;
+  /** The current revision's cases whose pinned evidence changed or is gone, left out of
+   *  the counts, with or without a deciding set; absent from a server a release behind. */
+  drifted?: number;
   /** Whether an accept needs the checks satisfied; absent from a server a release behind. */
   required?: boolean;
 }

@@ -245,7 +245,7 @@ def heading(answer: Mapping[str, Any], ask: _Ask, *, since: str = "") -> str:
     if (answer.get("coverage") or {}).get("receipts") == "off":
         why = "catch-up positions are not saved on this deployment"
     else:
-        why = "no catch-up of yours here in the last 190 days"
+        why = "no catch-up of yours is still saved here"
     return f"Since {at}, the last 30 days ({why}), {scope}"
 
 

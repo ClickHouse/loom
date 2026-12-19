@@ -11,7 +11,7 @@ from fastapi import APIRouter, Request, Response
 from server.auth import tenancy
 from server.core import write_deadline
 from server.core.ch import set_query_tag
-from server.core.errors import ORG_REFUSED
+from server.core.errors import ORG_REFUSED, OverloadedError
 from server.knowledge.app.source_push import receive
 from server.knowledge.domain.source_push import MAX_BODY_BYTES, DeliveryRefused
 
@@ -24,8 +24,9 @@ async def notification(
     request: Request, org: str, namespace: str, source_id: UUID, generation: UUID
 ) -> Response:
     set_query_tag("knowledge.source.push")
+    deadline = asyncio.timeout(CALLBACK_TIMEOUT_S)
     try:
-        async with asyncio.timeout(CALLBACK_TIMEOUT_S):
+        async with deadline:
             # Public callbacks may use an existing placement, never create one, and
             # write nothing for an org the registry refuses.
             if not await tenancy.is_held(org):
@@ -45,6 +46,10 @@ async def notification(
             )
     except DeliveryRefused:
         return Response(status_code=403)
+    except TimeoutError as exc:
+        if not deadline.expired():
+            raise
+        raise OverloadedError("the provider callback did not finish in time; retry") from exc
     return Response(status_code=200)
 
 

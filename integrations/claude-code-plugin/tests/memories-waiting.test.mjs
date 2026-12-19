@@ -386,6 +386,14 @@ test("buildList: incoming wording", () => {
   );
 });
 
+test("buildList: a decision replacing another reads replaces", () => {
+  const items = [suggestion(1, { relation: "supersedes" }), suggestion(2, { relation: "supersedes", direction: "in" })];
+  assert.deepEqual(
+    itemsOf(buildList(page([]), NS, answer(items)).out).map((i) => i.line),
+    ['replaces "…" (said by the assistant)', '"…" replaces this (said by the assistant)'],
+  );
+});
+
 test("buildList: said by you", () => {
   const items = [suggestion(1, { said_by: "user", said_by_person: "ana", said_by_you: true })];
   assert.deepEqual(itemsOf(buildList(page([]), NS, answer(items)).out), [
@@ -1224,17 +1232,23 @@ test("apply: each code prints its words, never the code", async () => {
   }
 });
 
-test("apply: not_permitted names the kind for a kind, and the token for a link", async () => {
+test("apply: not_permitted names the kind for a kind, the token for a link, and the older decision it replaces", async () => {
   const server = await standIn({
     "memory.proposals": () => page([]),
-    "memory.suggestions": () => answer([kindSuggestion(1), suggestion(2)]),
-    "memory.suggestion_decide": decideBy({ [wireId(1)]: "not_permitted", [wireId(2)]: "not_permitted" }),
+    "memory.suggestions": () => answer([kindSuggestion(1), suggestion(2), suggestion(3, { relation: "supersedes" })]),
+    "memory.suggestion_decide": decideBy({
+      [wireId(1)]: "not_permitted",
+      [wireId(2)]: "not_permitted",
+      [wireId(3)]: "not_permitted",
+    }),
   });
   const h = scratchHome();
   try {
-    assert.deepEqual(await listThenApply(server, h, { accept: ["1.1", "1.2"] }), {
+    assert.deepEqual(await listThenApply(server, h, { accept: ["1.1", "1.2", "1.3"] }), {
       code: 0,
-      text: "2 suggestions not applied (only its writer can set this kind; this token cannot add links here).",
+      text:
+        "3 suggestions not applied (only its writer can set this kind; this token cannot add links here; " +
+        "this token cannot add links here, or you may not retire the older decision alone).",
     });
   } finally {
     server.close();

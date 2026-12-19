@@ -17,11 +17,21 @@ from pydantic import (
 
 from server.code.domain.index.remote import OptionalRepoReference, RepoReference
 from server.core.input_bounds import ClosedModel
+from server.knowledge.api.models_archive_import import KnowledgeSourceArchiveImport
+from server.knowledge.api.models_catalog import (
+    AuthorityField,
+    CardDescriptionField,
+    CardTagsField,
+    ItemDescriptionsField,
+    ItemTagsField,
+    SourceCardSummary,
+)
 from server.knowledge.api.models_inspect import CascadeCounts
 from server.knowledge.api.models_knowledge import DocumentChecksHeld
 from server.knowledge.api.models_legal_holds import HOLD_FIELDS, omit_none
 from server.knowledge.domain.assigned_source import (
     DEFAULT_MAX_DOCUMENTS,
+    MAX_ASSIGNED_DOCUMENTS,
     MAX_ASSIGNED_ITEMS,
     MAX_ITEM_ID_BYTES,
 )
@@ -122,6 +132,17 @@ class WouldDelete(BaseModel):
     unknown_time: int = Field(
         ..., description="Documents in scope with no item time, which retention never deletes."
     )
+    shortened: int = Field(
+        0,
+        description="Chat threads kept with their newer messages that lose those past "
+        "retention when the change applies, every earlier version included; held threads "
+        "are counted in shortened_on_hold instead.",
+    )
+    shortened_on_hold: int | None = Field(
+        None,
+        description="Chat threads under a legal hold that lose their messages past "
+        "retention when the hold is released; namespace admins only.",
+    )
     as_of: AwareDatetime = Field(..., description="The moment the counts describe, UTC.")
     expires_at: AwareDatetime = Field(
         ..., description="When the preview's hash stops confirming the change, UTC."
@@ -197,11 +218,11 @@ class SourceRetentionInput(BaseModel):
 
 class KnowledgeSourceSetRetentionInput(BaseModel):
     """Set, preview or cancel one source's retention: a partial update. A change that
-    deletes stored documents needs `confirm` equal to the source's name and the
-    `preview_sha256` of an unexpired dry run, and waits one hour as a pending change that
-    `cancel_pending` cancels. Turning `follow_store` on takes two steps: `start_store_check`
-    first, then, once the check is done, a dry run and a confirm of the transcripts it found
-    Zoom deleted. Namespace admin; not served on MCP."""
+    deletes stored documents, or older messages of a chat thread it keeps, needs `confirm`
+    equal to the source's name and the `preview_sha256` of an unexpired dry run, and waits
+    one hour as a pending change that `cancel_pending` cancels. Turning `follow_store` on
+    takes two steps: `start_store_check` first, then, once the check is done, a dry run and
+    a confirm of the transcripts it found Zoom deleted. Namespace admin; not served on MCP."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")
@@ -228,7 +249,8 @@ class KnowledgeSourceSetRetentionInput(BaseModel):
     confirm: str = Field(
         "",
         max_length=64,
-        description="The source's name; needed when the change deletes at least one document.",
+        description="The source's name; needed when the change deletes at least one document "
+        "or older messages of a chat thread.",
     )
     preview_sha256: str = Field(
         "", max_length=64, description="The hash of an unexpired dry run of the same values."
@@ -519,6 +541,16 @@ _SOURCE_PARTICIPANTS = (
     "first sync pass."
 )
 _MISSING_SCOPE = "With participants `unavailable`: the scope the credential lacks; '' otherwise."
+_CARD_WRITTEN = (
+    "The source's card as stored after the call, with this call's lint advice; null when "
+    "the call set no card field. A call that sets the card answers the items, `include`, "
+    "`config` and `recording_links` of a shared source, and leaves them empty for a "
+    "connected, crawl or worker source."
+)
+_CARD_ADDED = (
+    "The card the add stores, with this call's lint advice; a dry run answers the card it "
+    "would store. Null when the call set no card field."
+)
 _RECORDING_LINKS = (
     "Recording source only: whether citations of its transcripts carry the meeting's Zoom "
     "share link with no passcode; false for other kinds."
@@ -572,13 +604,15 @@ class KnowledgeSourceSync(BaseModel):
     requested_at: str = ""
     # When the worker last finished a sync pass on the source, ISO UTC; '' = never.
     last_synced_at: str = ""
-    # How that sync pass ended: ok, failed, rate_limited or credential_invalid, or
-    # blocked while Loom cannot read what governs the source's documents (nothing is
-    # fetched, written or deleted until it can); for a source assigned to a worker subject
-    # ok, importing (the listing goes on in the next sync pass), failed (retried by
-    # itself), needs_reconnect or blocked (a person must act, then ask for a sync) or
-    # revoked (access was withdrawn at the provider: assign the source again); '' = never
-    # run.
+    # How that sync pass ended: ok, failed, rate_limited, credential_invalid,
+    # credential_revoked (a Slack token refused as revoked for a day: see
+    # `revoked_purge_at`), upstream_budget_unavailable (the budget store did not answer,
+    # so nothing was sent; the next pass retries), or blocked while Loom cannot read what
+    # governs the source's documents (nothing is fetched, written or deleted until it
+    # can); for a source assigned to a worker subject ok, importing (the listing goes on
+    # in the next sync pass), failed (retried by itself), needs_reconnect or blocked (a
+    # person must act, then ask for a sync) or revoked (access was withdrawn at the
+    # provider: assign the source again); '' = never run.
     status: str = ""
     # Why the source is `blocked`: retention_unreadable, exclusion_rules_unreadable,
     # holds_unreadable or suppression_unreadable for a source whose copies live in the
@@ -656,9 +690,13 @@ class KnowledgeSourceSync(BaseModel):
     next_due_at: str = Field(
         default="",
         description="For a source assigned to a worker subject: when its next sync pass is "
-        "due, ISO UTC; empty while it waits for a person or is paused. For a source whose "
-        "last sync pass ended rate_limited (a Slack source): the earliest time its next "
-        "request goes out. Empty for every other source.",
+        "due, ISO UTC; empty while it waits for a person or is paused. Empty for every "
+        "other source.",
+    )
+    paused_until: str = Field(
+        default="",
+        description="When the last sync pass ended rate_limited: when the source's upstream "
+        "budget lets the next request out, ISO UTC. Empty otherwise.",
     )
     slack_changes_reflected_at: str = Field(
         default="",
@@ -677,6 +715,18 @@ class KnowledgeSourceSync(BaseModel):
         default="",
         description="Slack only: the same for threads with no message in the last 7 days; "
         "usually 7 days or more behind now.",
+    )
+    revoked_since: str = Field(
+        default="",
+        description="Slack only: since when every sync pass found the source's token "
+        "revoked, ISO UTC; the status reads credential_revoked once that is a day ago. "
+        "Empty while the token is not refused as revoked, and after a rotation.",
+    )
+    revoked_purge_at: str = Field(
+        default="",
+        description="With `revoked_since`: when the source's copies are deleted for good "
+        "unless the token is rotated first, `revoked_since` plus "
+        "LOOM_KNOWLEDGE_SOURCE_REVOKED_PURGE_DAYS, ISO UTC. Empty otherwise.",
     )
     # Files the sync pass's listing returned (every file on a full listing, else those
     # changed since the last complete one).
@@ -855,6 +905,15 @@ class KnowledgeSourceAssignment(BaseModel):
     changed_since: bool
 
 
+_CARD = (
+    "The source's card: the admin's description, tags and grade, and to a namespace admin "
+    "the lint findings on its description; null when it could not be read."
+)
+_CARD_INSPECTED = (
+    "The source's card: the admin's description, tags and grade, and to a namespace admin "
+    "its item descriptions, item tags and the lint findings on it; null when it could not "
+    "be read."
+)
 # `copies` on an answer that changes a worker source, a closed set: `kept` (the action
 # removes no stored copy and starts no expiry), `retiring` (the stored copies are being
 # removed), `expiring` (the copies stay until two times pass, which the answer carries),
@@ -862,6 +921,31 @@ class KnowledgeSourceAssignment(BaseModel):
 _COPIES = (
     "What the call does to a worker source's stored copies: `kept`, `retiring`, `expiring` "
     "or `none`; '' for any other source."
+)
+
+
+class KnowledgeSourceKindOptions(ClosedModel):
+    """Options of a shared source of a native kind.
+
+    The native kinds are `gdrive`, `linear`, `notion`, `recording` and `slack`. Each null
+    keeps the stored value on update and takes the kind's default on add."""
+
+    author_tags: bool | None = Field(
+        default=None,
+        description="Whether the source's documents are to be tagged `author:<name>`, a "
+        "choice stored and answered that no sync writes a tag from; null keeps the stored value "
+        "on update.",
+    )
+
+
+_KIND_OPTIONS = (
+    "A shared source of a native kind's options, each as stored, null where the kind's "
+    "default applies; None for a source that takes none (connected, crawl, a worker "
+    "source) and for a caller not shown the items."
+)
+_AUTHOR_TAG_TYPES = (
+    "The document item types (metadata `source_item_type`, '' for a kind's plain "
+    "documents) the stored `author_tags` choice covers; None when `kind_options` is."
 )
 
 
@@ -932,6 +1016,8 @@ class KnowledgeSourceEntry(BaseModel):
     mine_decisions: bool = False
     # The repository id the source's documents are tagged `repo:<id>` with; '' none.
     repo: str = ""
+    kind_options: KnowledgeSourceKindOptions | None = Field(default=None, description=_KIND_OPTIONS)
+    author_tag_types: list[str] | None = Field(default=None, description=_AUTHOR_TAG_TYPES)
     # A source worker's registration: how it reads and what it runs on; None for every other
     # source.
     worker: KnowledgeSourceWorker | None = None
@@ -977,8 +1063,9 @@ class KnowledgeSourceEntry(BaseModel):
     )
     retention_pending: int = Field(
         0,
-        description="Documents past retention and not deleted yet, as of the source's last "
-        "governance pass; held documents count for namespace admins only.",
+        description="Documents past retention and not deleted yet, and held chat threads "
+        "that lose their messages past it once the hold ends, as of the source's last "
+        "governance pass; held ones count for namespace admins only.",
     )
     pending_changes: list[PendingChange] = Field(
         default_factory=list,
@@ -1012,6 +1099,7 @@ class KnowledgeSourceEntry(BaseModel):
         "for good or kept after their document was removed; null when the counts could not "
         "be read.",
     )
+    card: SourceCardSummary | None = Field(default=None, description=_CARD)
 
     @model_serializer(mode="wrap")
     def _omit_admin_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -1215,6 +1303,12 @@ class KnowledgeSourceAddInput(BaseModel):
         "(a repository id, `owner/name` or a remote URL you read); each document is tagged "
         "with it, so the names it writes as code become anchors there. Default none.",
     )
+    kind_options: KnowledgeSourceKindOptions | None = Field(
+        default=None,
+        description="Shared credential and a native kind only: the kind's options (BAD_CONFIG "
+        "with reason `kind_options` for another source, a key the kind does not take, or a "
+        "value its option refuses); default each kind's.",
+    )
     members_notified: bool = Field(
         False,
         description="slack only: true says the person adding the source posted the notice (the "
@@ -1248,6 +1342,11 @@ class KnowledgeSourceAddInput(BaseModel):
         "meeting's Zoom share link with no passcode; default false. The dashboard's form "
         "sends true.",
     )
+    description: CardDescriptionField = None
+    tags: CardTagsField = None
+    item_descriptions: ItemDescriptionsField = None
+    item_tags: ItemTagsField = None
+    authority: AuthorityField = None
     dry_run: bool = Field(False, description="Probe and write nothing.")
 
 
@@ -1274,6 +1373,8 @@ class KnowledgeSourceAddOutput(BaseModel):
     access_rule: KnowledgeSourceAccessRule | None = None
     # The repository id the source's documents are tagged `repo:<id>` with; '' none.
     repo: str = ""
+    kind_options: KnowledgeSourceKindOptions | None = Field(default=None, description=_KIND_OPTIONS)
+    author_tag_types: list[str] | None = Field(default=None, description=_AUTHOR_TAG_TYPES)
     # Slack only: each channel with its name and status; a real add also says when
     # reading started. [] for other kinds.
     channels: list[KnowledgeSourceChannel] = Field(default_factory=list)
@@ -1287,6 +1388,7 @@ class KnowledgeSourceAddOutput(BaseModel):
         "thread. '' for other kinds, and when it could not be built.",
     )
     recording_links: bool = Field(default=False, description=_RECORDING_LINKS)
+    card: SourceCardSummary | None = Field(default=None, description=_CARD_ADDED)
 
 
 class KnowledgeSourceUpdateInput(BaseModel):
@@ -1302,10 +1404,14 @@ class KnowledgeSourceUpdateInput(BaseModel):
     crawl update requires org and namespace administration and reapproves its exact
     selectors, items and credential for a fresh generation; it probes the delegation,
     not the items, which each sync pass checks as each selected person. `paused` alone
-    pauses or resumes a worker source, the only change this operation makes to one: a source
-    worker's registration for its owner, with writer, or a namespace admin, and a source
-    assigned to a worker subject for the subject that assigned it
-    (SOURCE_MANAGED_BY_REGISTRANT for anyone else), whose resume also needs admin."""
+    pauses or resumes a worker source, the only other change this operation makes to one: a
+    source worker's registration for its owner, with writer, or a namespace admin, and a
+    source assigned to a worker subject for the subject that assigned it
+    (SOURCE_MANAGED_BY_REGISTRANT for anyone else), whose resume also needs admin. The card
+    fields (`description`, `tags`, `item_descriptions`, `item_tags`, `authority`) set the
+    source's card, of any kind, for a namespace admin, sent with no other change; a text
+    that instructs agents or links to another origin, or a tag Loom sets itself, is
+    refused and nothing is written."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")
@@ -1373,6 +1479,12 @@ class KnowledgeSourceUpdateInput(BaseModel):
         "it; '' clears it and None keeps it. Its live documents are tagged again over the "
         "next sync passes, their text untouched.",
     )
+    kind_options: KnowledgeSourceKindOptions | None = Field(
+        default=None,
+        description="Shared source of a native kind only: the options to set, each null or "
+        "absent kept as stored (BAD_CONFIG with reason `kind_options` for another source, a "
+        "key the kind does not take, or a value its option refuses); default unchanged.",
+    )
     members_notified: bool | None = Field(
         None,
         description="slack only: true says the caller posted the notice in each channel "
@@ -1409,6 +1521,11 @@ class KnowledgeSourceUpdateInput(BaseModel):
         description="The source's name, to confirm a change that exposes or lets content "
         "back in (turning recording links on), or to set a Slack source's `optout_reaction`.",
     )
+    description: CardDescriptionField = None
+    tags: CardTagsField = None
+    item_descriptions: ItemDescriptionsField = None
+    item_tags: ItemTagsField = None
+    authority: AuthorityField = None
 
 
 class KnowledgeSourceUpdateOutput(BaseModel):
@@ -1428,6 +1545,8 @@ class KnowledgeSourceUpdateOutput(BaseModel):
     removed: list[dict[str, Any]] = Field(default_factory=list)
     # The repository id the source's documents are tagged `repo:<id>` with; '' none.
     repo: str = ""
+    kind_options: KnowledgeSourceKindOptions | None = Field(default=None, description=_KIND_OPTIONS)
+    author_tag_types: list[str] | None = Field(default=None, description=_AUTHOR_TAG_TYPES)
     # What the probe of the added items found, or with none added, of the kept file items
     # a changed `include` probes; nothing checked when neither ran.
     probe: KnowledgeSourceProbe = Field(default_factory=KnowledgeSourceProbe)
@@ -1459,6 +1578,7 @@ class KnowledgeSourceUpdateOutput(BaseModel):
         "meeting's Zoom share link with no passcode, as in force after the call; false for "
         "other kinds.",
     )
+    card: SourceCardSummary | None = Field(default=None, description=_CARD_WRITTEN)
 
 
 class KnowledgeSourceParseLinksInput(BaseModel):
@@ -1622,6 +1742,8 @@ class KnowledgeSourceInspectOutput(BaseModel):
     mine_decisions: bool = False
     # The repository id the source's documents are tagged `repo:<id>` with; '' none.
     repo: str = ""
+    kind_options: KnowledgeSourceKindOptions | None = Field(default=None, description=_KIND_OPTIONS)
+    author_tag_types: list[str] | None = Field(default=None, description=_AUTHOR_TAG_TYPES)
     # A source worker's registration: how it reads and what it runs on; None for every other
     # source.
     worker: KnowledgeSourceWorker | None = None
@@ -1670,8 +1792,9 @@ class KnowledgeSourceInspectOutput(BaseModel):
     )
     retention_pending: int = Field(
         0,
-        description="Documents past retention and not deleted yet, as of the source's last "
-        "governance pass; held documents count for namespace admins only.",
+        description="Documents past retention and not deleted yet, and held chat threads "
+        "that lose their messages past it once the hold ends, as of the source's last "
+        "governance pass; held ones count for namespace admins only.",
     )
     pending_changes: list[PendingChange] = Field(
         default_factory=list,
@@ -1714,6 +1837,12 @@ class KnowledgeSourceInspectOutput(BaseModel):
     # delete, and those a person stands behind that would stay. Approximate: a row a
     # person edited counts as unfrozen here; knowledge.inspect `decisions_of` is exact.
     decisions: SourceDecisions = Field(default_factory=SourceDecisions)
+    card: SourceCardSummary | None = Field(default=None, description=_CARD_INSPECTED)
+    archive_imports: list[KnowledgeSourceArchiveImport] = Field(
+        default_factory=list,
+        description="A chat source's newest five archive import jobs, newest first; namespace "
+        "admins only, [] for anyone else.",
+    )
 
     @model_serializer(mode="wrap")
     def _omit_admin_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -2009,7 +2138,7 @@ class KnowledgeSourceWorkerAssignInput(BaseModel):
     max_documents: int = Field(
         DEFAULT_MAX_DOCUMENTS,
         description="The documents the source keeps, at most; from 1 to the deployment's "
-        "LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS.",
+        f"LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS, and never above {MAX_ASSIGNED_DOCUMENTS:,}.",
     )
     paused: bool = Field(False, description="Keep the assignment and stop its sync.")
 

@@ -172,6 +172,7 @@ reproduction command.
 | [Memory versus full history](#with-and-without-loom)                                  | Answer the same long-conversation question from retrieved memories or from the complete conversation history.                                                                                                                                                                                 | Paired seed-13 sample of 100 LongMemEval-S questions.                                                                                                                                                                                                                                                                                                                                                                                                                          | Same `gpt-5` reader sees either `memory.search` top 200 or the full history.                                                                                                                                                                                                                                                                                                                     | Official-judge accuracy and prompt tokens: reader prompts for full history, reader and judge prompts for retrieval. Memory construction is counted separately.                                                                                                                                                                                                                                                               |
 | [Coding agents on ClickHouse: with Loom vs without Loom](#with-and-without-loom)      | Answer a ClickHouse developer's question: explain a mechanism, list the callers a change must update, find the change behind a behaviour, trace a bug to its fix, find the tests that cover a change.                                                                                         | 48 answer-graded questions × 3 paired runs and 36 conceptual questions × 10 paired runs; checkouts without git history at the verified commit.                                                                                                                                                                                                                                                                                                                                 | Same headless `claude-sonnet-5` in a stock session; baseline has Bash, Read, Grep and Glob, the Loom arm adds the Loom plugin and its MCP `coding` toolset.                                                                                                                                                                                                                                      | Judged key points of a verified reference answer, right file among the up to three the agent is asked to name; model cost, turns and wall time per run.                                                                                                                                                                                                                                                                      |
 | [Long-task issue fixes: with Loom vs without Loom](#long-task-issue-fixes)            | Fix a public repository's issue from its text alone, with no hint; the task's tests are given only to the grader.                                                                                                                                                                             | 23 issue fixes (19 graded) in six public Python repositories that an earlier session without Loom needed 15 or more model requests for, in two groups read apart (5 older, 18 newer); order seeds 104 (warm-up) and 800904 (counted repetitions), bootstrap seed 20261215; one uncounted warm-up of the Loom arm and five counted repetitions of both arms, 253 sessions.                                                                                                      | Same headless `claude-sonnet-5-5` in its own container; the Loom arm adds the Loom plugin at its defaults except conversation capture and working memory, which are off, a code index of the repository at the task's base commit, and a memory namespace that starts a repetition with at most three repository rows the plugin stored in the warm-up.                                          | Resolved: the tests the fix must turn green pass and no passing test breaks. Whole-bill dollars and wall seconds, a session and per resolved issue; an agent outcome and efficiency, with a decision rule fixed before the run.                                                                                                                                                                                              |
+| [Issue-fix timeline: with Loom vs without Loom](#issue-fix-timeline)                  | Fix a public repository's issue from its text alone, with no hint, in the order the repository's issues were fixed; the task's tests are given only to the grader.                                                                                                                            | 153 issue fixes (149 graded) in eight public Python repositories, each repository in the order of its base commits; bootstrap seed 20261216; two repetitions of both arms, 612 sessions.                                                                                                                                                                                                                                                                                       | Same headless `claude-sonnet-5-5` in its own container; the Loom arm adds the Loom plugin at its defaults, a code index of the repository at the task's base commit, and one memory namespace a repository that starts a repetition empty and gathers what each session stores.                                                                                                                  | Resolved: the task's hidden tests pass on the session's patch. Whole-bill dollars and wall seconds, per resolved issue and a session; an agent outcome and efficiency, with rules and predictions fixed before the run.                                                                                                                                                                                                      |
 | [Definitions and callers versus grep](#with-and-without-loom)                         | Find a symbol's definition or all expected callers using Loom or repository text search.                                                                                                                                                                                                      | The same 10 definition and 4 caller questions from the ClickHouse code-intelligence set.                                                                                                                                                                                                                                                                                                                                                                                       | Loom's code index versus `git grep`: whole-word bare name and literal substring (`Class::name` where available, bare name otherwise).                                                                                                                                                                                                                                                            | Loom's first path under the expected directory prefix, expected caller measures and estimated output tokens.                                                                                                                                                                                                                                                                                                                 |
 | [`code.ask` production cache](#with-and-without-loom)                                 | Measure how often repeated real questions reuse a cached answer and what one hit saves.                                                                                                                                                                                                       | 673 non-benchmark calls from one deployment over 30 days; 20 cache hits.                                                                                                                                                                                                                                                                                                                                                                                                       | Normal `code.ask` traffic using the shipped cache guard and threshold.                                                                                                                                                                                                                                                                                                                           | Observed hit rate, answer tokens avoided and latency; this is an operational observation, not a controlled quality comparison.                                                                                                                                                                                                                                                                                               |
 | [`code.ask` cache threshold](#codeask-answer-cache-threshold)                         | Determine whether paraphrased questions can share an answer without sharing across materially different questions.                                                                                                                                                                            | 42 paraphrase pairs, 43 different-question pairs, 22 one-identifier near-misses and 2 unlabelled pairs.                                                                                                                                                                                                                                                                                                                                                                        | About 130 embedding calls for each tested embedding model; cosine sweep with and without the identifier guard.                                                                                                                                                                                                                                                                                   | Paraphrase hits versus false hits at each threshold; the shipped threshold requires zero false hits on the 65 labelled different pairs.                                                                                                                                                                                                                                                                                      |
@@ -827,6 +828,264 @@ the 2.5% and 97.5% points of 10,000 bootstrap draws over distinct tasks.
   readings shown apart do. The command reads the rows; it does not run a session. The harness
   that ran the sessions is not in this repository, and the sessions' transcripts are not
   published: they hold the repositories' code.
+
+### Issue-fix timeline
+
+Claude Code (`claude-sonnet-5-5`) fixes 153 issues of eight public Python repositories from
+the issue text alone, in each repository in the order the issues were really fixed, without
+a plugin and with the Loom plugin at its defaults, twice a side. With Loom, one memory
+namespace a repository starts empty and gathers what each session leaves for the next. The
+tasks, the measures, the rules and the predictions were committed in
+`bench/issue_fix_timeline/preregistration.txt` and its errata before any session of this
+benchmark ran; the [protocol page](./issue-fix-timeline.md) describes them. Dollars are the whole bill: the
+agent's model dollars plus the server's own, which were zero in this run.
+
+| Reading                | Tasks | Resolved sessions, without → with Loom | Dollars per resolved issue | Seconds per resolved issue | Dollars a session    | Seconds a session     | Requests a session    |
+| ---------------------- | ----- | -------------------------------------- | -------------------------- | -------------------------- | -------------------- | --------------------- | --------------------- |
+| All eight repositories | 153   | 123 → 130 of 290                       | −1.2% [−9.2, +6.6]         | −15.5% [−29.3, +0.6]       | +4.5% [+0.7, +8.4]   | −9.7% [−22.3, +5.0]   | −11.9% [−16.2, −7.1]  |
+| Multi-file fixes       | 90    | 45 → 50 of 170                         | −8.0% [−22.7, +5.6]        | −24.5% [−42.7, −2.6]       | +2.5% [−2.2, +7.5]   | −14.5% [−29.1, +3.3]  | −13.0% [−18.1, −7.0]  |
+| Long tasks             | 23    | 14 → 13 of 37                          | −7.3% [−19.1, +8.9]        | −30.9% [−47.8, −7.1]       | −11.6% [−18.7, −3.4] | −31.9% [−47.2, −11.2] | −24.3% [−31.0, −16.8] |
+
+Every figure is Loom over no Loom, less one, on the task-repetitions that count in both
+arms: a per-session figure on the arms' sums over the 297 that count, a per-resolved figure
+on the 290 of them that are graded, each arm's sum divided by the sessions it resolved. The brackets are the 2.5% and 97.5% points of 10,000
+bootstrap draws of tasks inside their repositories. "of 290" counts the graded
+task-repetitions a side. The second and third rows are subsets the pre-registration marked
+before the run, and it gives them no verdict.
+
+- **A lower cost per resolved issue is not shown.** The rule asked for 10% fewer dollars per
+  resolved issue, an interval below zero and p below 0.025 in the sign-flip test over the
+  eight repositories. The run reads −1.2% [−9.2, +6.6] with p 0.68. Loom resolved 7 more of
+  the 290 graded task-repetitions (interval −1 to +16) and a session cost 4.5% more, which
+  lies inside the instrument's own spread: the arm without Loom, second repetition over
+  first, reads +5.8% [−0.6, +12.8] dollars a session.
+- **Loom's sessions make fewer model requests, in every repository.** Requests a session
+  read −11.9% [−16.2, −7.1], lower in all eight repositories (p 0.004, the smallest the test
+  can give). The dollars do not follow: on the rows that count, a request costs 0.0159
+  dollars with Loom and 0.0134 without.
+- **Seconds read lower with Loom, inside wide intervals.** Seconds per
+  resolved issue read −15.5% [−29.3, +0.6] and seconds a session −9.7% [−22.3, +5.0]. The arm
+  without Loom took +40.6% [+11.6, +79.2] more seconds a session in the second repetition
+  than in the first, so wall time moved more between the repetitions than between the arms.
+- **Dollars a session read higher in the last third; neither a fall nor a rise along the
+  timeline is shown.** By thirds of each repository's order:
+
+  | Third  | Tasks | Resolved sessions, without → with Loom | Dollars a session    | Fix records a namespace held at a session's start (mean) |
+  | ------ | ----- | -------------------------------------- | -------------------- | -------------------------------------------------------- |
+  | First  | 50    | 36 → 39                                | +2.0% [−4.1, +9.1]   | 1.36                                                     |
+  | Middle | 53    | 47 → 49                                | +1.5% [−2.8, +5.8]   | 5.20                                                     |
+  | Last   | 50    | 40 → 42                                | +12.0% [+8.6, +15.4] | 9.54                                                     |
+
+  The last third less the first reads +9.9 points [+1.6, +17.5], with p 0.098 over the
+  repositories for a rise. The rule asked for five points lower, so "Loom's reading improves
+  along the timeline" is not shown. A rise is not shown either: its p is above 0.025, the
+  thirds do not rise in step, and the bootstrap over tasks understates the spread of a
+  timeline. All nine task-repetitions that do not count (8 set aside, 1 left out) are in the
+  last third, where 91 of 100 count. A task's position is also the date of its fix, and the
+  server check named below failed more often the longer a server had run, so the run does
+  not show that the gathered memory is the cause. The hooks' text was not withheld late in a
+  timeline: in the last third the prompt hook's recall reached all 99 valid Loom sessions
+  and its index pointers 97.
+
+- **Long and multi-file tasks.** On the 23 long tasks a session with Loom costs −11.6%
+  [−18.7, −3.4] and takes −31.9% [−47.2, −11.2], and Loom resolves one session fewer (13
+  against 14), so dollars per resolved issue read −7.3% [−19.1, +8.9]. On the 90 multi-file
+  tasks seconds per resolved issue read −24.5% [−42.7, −2.6] and dollars per resolved issue
+  −8.0% [−22.7, +5.6]. The test over repositories is below 0.025 for none of these figures.
+- **By repository.** The intervals of one repository are wide; the table shows where the
+  result differs.
+
+  | Repository        | Tasks | Requests a session without Loom | Resolved sessions, without → with Loom | Dollars per resolved issue | Dollars a session    | Seconds a session     |
+  | ----------------- | ----- | ------------------------------- | -------------------------------------- | -------------------------- | -------------------- | --------------------- |
+  | pylint-dev/pylint | 30    | 6.6                             | 32 → 32 of 53                          | +8.3% [−5.8, +27.6]        | +8.3% [+2.6, +14.6]  | +10.6% [−7.1, +26.9]  |
+  | sympy/sympy       | 27    | 9.2                             | 18 → 21 of 50                          | −14.7% [−40.1, +6.9]       | +0.4% [−8.8, +12.1]  | −17.2% [−34.9, +8.7]  |
+  | pydata/xarray     | 21    | 6.6                             | 20 → 24 of 42                          | −7.2% [−35.1, +14.5]       | +11.4% [+4.7, +17.9] | +26.6% [+13.0, +39.2] |
+  | django/django     | 19    | 5.3                             | 20 → 20 of 38                          | +11.7% [+7.0, +17.2]       | +11.7% [+7.0, +17.2] | +15.5% [+1.3, +37.0]  |
+  | pytest-dev/pytest | 18    | 5.4                             | 14 → 14 of 36                          | +12.1% [+8.6, +15.6]       | +12.1% [+8.6, +15.6] | +36.6% [+11.1, +63.7] |
+  | python/mypy       | 16    | 18.4                            | 11 → 11 of 30                          | −9.1% [−19.8, +3.0]        | −7.4% [−18.0, +4.6]  | −32.2% [−55.4, +5.4]  |
+  | psf/black         | 13    | 9.6                             | 4 → 4 of 25                            | +5.5% [−6.7, +21.2]        | +5.5% [−7.5, +21.0]  | +0.7% [−23.1, +53.3]  |
+  | astropy/astropy   | 9     | 7.0                             | 4 → 4 of 16                            | +11.9% [−46.7, +133.3]     | +6.7% [−3.8, +20.8]  | −22.4% [−58.4, +46.7] |
+
+  In django/django and pytest-dev/pytest, where a session without Loom makes five requests,
+  a session costs 12% more with Loom, with an interval above zero and outside the
+  instrument's spread. pylint-dev/pylint and pydata/xarray read higher too, inside the
+  spread of their own repository. In python/mypy, where a session makes 18 requests, it
+  costs less, with an interval that reaches zero. Loom resolves more sessions in sympy/sympy
+  and pydata/xarray and as many in the other six.
+
+- **What the Loom arm was handed.** `bench/results/issue_fix_timeline_hook_text.tsv` counts,
+  for each of the 305 valid Loom sessions, the kinds of text its hooks gave the model. The
+  reader's own count: 281 of the 297 Loom sessions that count were handed a row an earlier
+  session of the repetition stored. Of the 305, the prompt hook gave index pointers to 297
+  and a recall block to 283. A block of memories reached 271 sessions (66 of 100 in the first
+  third, all 106 and all 99 in the middle and the last). Passages of earlier sessions'
+  turns were cited to 83 sessions: 63 in the first third, 15 in the middle and 5 in the
+  last. A line of memories anchored to a file the session
+  touched reached 49 sessions (4, 14 and 31 by third).
+- **The three counts the errata promised.** Hand-overs: those of all 305 valid Loom sessions
+  were stored, 289 before the next session of their repository started, and the other 16
+  are the last of their repository; none was stored late. One hand-over was never stored,
+  that of the Loom session of `sympy__sympy-16498` the host cut in the first repetition: the
+  next session of its repository started in a namespace that had gained no turn from it and
+  held the tool-call rows it had sent. The one prompt with a cue about the
+  past (`psf__black-3855`) was handed no excerpt of earlier turns in either repetition. Of
+  the five advisories, only the line that counts conflicting memories was handed on, to 62
+  sessions (none of 100 in the first third, 26 of 106 in the middle, 36 of 99 in the last);
+  no session got a mentor hint at its start or after a Loom tool, a health block at its
+  start or a health line at its stop. The file's other columns are every other kind of text
+  a hook gave the model.
+- **Exclusions and failures.** Nine sessions made a request to a code host that was not
+  blocked, 6 without Loom and 3 with; they set aside 8 task-repetitions, 7 of them in
+  pylint-dev/pylint. No other reason set a session aside. 20 later Loom sessions ran in a
+  namespace after a Loom session that was set aside or left out, since what a session stored
+  stays. The host stopped answering during step 24 of the first repetition and was started
+  again. The run was taken up at that step as the errata's item 7 states: the server was
+  started again, and the two sessions of `sympy__sympy-16498` that were running, a task that
+  is not graded, were not run again. They are not valid, their task-repetition is in no
+  figure, and their rows hold the flat 0.75 dollars the errata gives a session the spend
+  cuts, applied here to a session the host cut. No session reached the one-hour limit, and
+  no task-repetition was left out for a grader failure.
+- **What the instrument does to the Loom arm.** The stage's server ran with
+  `LOOM_BOOT_MIGRATE=false`, so it held no record of the kind its boot migration writes, and
+  its check of stopped processes never retired one and timed out more often the longer the
+  server had run. That work fell on the Loom arm's server alone; its effect on the Loom
+  arm's seconds was not measured. 29 of the 610 valid sessions started or ended while the
+  host's one-minute load was above its core count, 15 without Loom and 14 with, a count no
+  committed file holds.
+- **The predictions made before the run.** They were set knowing what earlier stages that
+  ran both arms on these tasks had read, as the pre-registration states. Dollars per
+  resolved issue: −3% (−12 to +6), not
+  shown; the run reads −1.2%, not shown. Dollars a session: +2% (−4 to +8); +4.5%. Seconds a
+  session: −6% (−15 to +3); −9.7%. Issues resolved: 2 to 12 more with Loom; 7 more. These
+  held. Requests a session: −6%; the run reads −11.9%. The long tasks: dollars a session −5%
+  and seconds −15%; the run reads −11.6% and −31.9%. Along the timeline the prediction
+  missed in direction: the last third was to read about 4 points better than the first, and
+  it reads 9.9 points worse.
+
+- **Models and configuration:** agent CLI 2.1.332 and `claude-sonnet-5-5` in both arms; plugin
+  1.2.518 at its defaults, with no variable of the plugin set; server embeddings
+  `local:bge-small`. `bench/results/issue_fix_timeline_settings.txt` is the list the run
+  printed before its first session: every server setting that differs from the product's
+  default at the pin, with its reason. `bench/issue_fix_timeline/preregistration-errata.txt` names the
+  pin. This run does not record its settings in `bench/results/models.json`. The server
+  spent no model dollar: its ledger holds none.
+- **Cost:** the committed rows hold all 612 sessions: $71.04, of which $69.54 is the agents'
+  model spend of the 610 valid sessions and $1.50 the flat amount of the two cut sessions.
+- **Artifacts:** `bench/results/issue_fix_timeline_sessions.tsv` (one row a session: task,
+  repository, position, arm, repetition, state, the reason it was set aside, dollars,
+  seconds, requests, graded, resolved, and for the Loom arm the rows its namespace held at
+  the start and the kinds a hook handed it),
+  `bench/results/issue_fix_timeline_hook_text.tsv` (one row a valid Loom session: each kind
+  of text its hooks gave the model, its citations of passages, and when its hand-over was
+  stored), `bench/results/issue_fix_timeline.txt` (the result as the run's own reader
+  printed it, with every repository, the instrument's spread and the rows held by third),
+  `bench/results/issue_fix_timeline_settings.txt` (the server's settings off their defaults,
+  as the run printed them), `bench/issue_fix_timeline/read.py`, `tasks.json`,
+  `preregistration.txt` and `preregistration-errata.txt`.
+- **Reproduce the figures:**
+  `python3 bench/issue_fix_timeline/read.py bench/results/issue_fix_timeline_sessions.tsv bench/issue_fix_timeline/tasks.json`
+  prints `bench/results/issue_fix_timeline.txt` byte for byte. The reader's bytes are the
+  ones whose SHA-256 the errata names, written before any session ran. The command reads the
+  rows; it does not run a session. The harness that ran the sessions is not in this
+  repository, and the sessions' transcripts are not published: they hold the repositories'
+  code.
+
+### Long tasks, task by task
+
+The 23 long tasks are the issues an earlier session without Loom needed 15 or more model
+requests for. Two published runs hold them, and the tables below give each task in each run:
+the mean dollars and seconds of a session, without and with Loom, over the repetitions that
+count in both arms. Dollars are the whole bill.
+
+**In the [issue-fix timeline](#issue-fix-timeline) run**: two repetitions a side, the plugin
+at its defaults, and a memory namespace that gathers along each repository's order.
+
+| Task                       | Repetitions | Dollars a session, without → with Loom | Change | Seconds a session, without → with Loom | Change |
+| -------------------------- | ----------- | -------------------------------------- | ------ | -------------------------------------- | ------ |
+| `astropy__astropy-18914`   | 2           | 0.192 → 0.166                          | −14%   | 77 → 61                                | −22%   |
+| `astropy__astropy-8946`    | 2           | 0.133 → 0.111                          | −17%   | 189 → 30                               | −84%   |
+| `psf__black-3855`          | 2           | 0.233 → 0.161                          | −31%   | 128 → 90                               | −30%   |
+| `psf__black-3926`          | 2           | 0.228 → 0.187                          | −18%   | 173 → 85                               | −51%   |
+| `psf__black-4231`          | 2           | 0.172 → 0.184                          | +7%    | 234 → 162                              | −31%   |
+| `pydata__xarray-10338`     | 2           | 0.153 → 0.160                          | +5%    | 50 → 84                                | +66%   |
+| `pylint-dev__pylint-11295` | 2           | 0.163 → 0.165                          | +1%    | 154 → 173                              | +13%   |
+| `pylint-dev__pylint-9126`  | 1           | 0.192 → 0.226                          | +18%   | 130 → 64                               | −51%   |
+| `python__mypy-11347`       | 2           | 0.145 → 0.134                          | −8%    | 193 → 85                               | −56%   |
+| `python__mypy-12358`       | 2           | 0.173 → 0.210                          | +22%   | 65 → 82                                | +26%   |
+| `python__mypy-12776`       | 2           | 0.176 → 0.129                          | −27%   | 330 → 196                              | −41%   |
+| `python__mypy-19110`       | 2           | 0.268 → 0.241                          | −10%   | 138 → 108                              | −22%   |
+| `python__mypy-20608`       | 2           | 0.347 → 0.393                          | +13%   | 273 → 225                              | −18%   |
+| `python__mypy-21102`       | 2           | 0.305 → 0.210                          | −31%   | 363 → 96                               | −74%   |
+| `python__mypy-21273`       | 2           | 0.282 → 0.184                          | −35%   | 315 → 111                              | −65%   |
+| `python__mypy-21528`       | 2           | 0.325 → 0.308                          | −5%    | 275 → 506                              | +84%   |
+| `python__mypy-21866`       | 2           | 0.332 → 0.223                          | −33%   | 650 → 182                              | −72%   |
+| `sympy__sympy-16498`       | 1           | 0.154 → 0.179                          | +17%   | 235 → 198                              | −16%   |
+| `sympy__sympy-23983`       | 2           | 0.161 → 0.176                          | +10%   | 207 → 272                              | +31%   |
+| `sympy__sympy-30268`       | 2           | 0.330 → 0.211                          | −36%   | 410 → 220                              | −46%   |
+| `sympy__sympy-30387`       | 2           | 0.573 → 0.479                          | −16%   | 464 → 398                              | −14%   |
+| `sympy__sympy-30714`       | 2           | 0.152 → 0.124                          | −18%   | 124 → 79                               | −36%   |
+| `sympy__sympy-pr30601`     | 2           | 0.220 → 0.267                          | +22%   | 329 → 254                              | −23%   |
+| All long tasks             | 44          | 0.238 → 0.210                          | −12%   | 242 → 165                              | −32%   |
+
+**In the [long-task benchmark](#long-task-issue-fixes)**: five counted repetitions a side,
+the plugin with conversation capture and working memory off, and the tasks in an order drawn
+at random.
+
+| Task                       | Repetitions | Dollars a session, without → with Loom | Change | Seconds a session, without → with Loom | Change |
+| -------------------------- | ----------- | -------------------------------------- | ------ | -------------------------------------- | ------ |
+| `astropy__astropy-18914`   | 5           | 0.203 → 0.136                          | −33%   | 99 → 57                                | −43%   |
+| `astropy__astropy-8946`    | 5           | 0.182 → 0.138                          | −24%   | 226 → 122                              | −46%   |
+| `psf__black-3855`          | 5           | 0.223 → 0.194                          | −13%   | 153 → 134                              | −13%   |
+| `psf__black-3926`          | 5           | 0.187 → 0.201                          | +8%    | 132 → 114                              | −14%   |
+| `psf__black-4231`          | 5           | 0.167 → 0.175                          | +5%    | 176 → 173                              | −2%    |
+| `pydata__xarray-10338`     | 5           | 0.146 → 0.150                          | +3%    | 55 → 66                                | +19%   |
+| `pylint-dev__pylint-11295` | 5           | 0.161 → 0.148                          | −8%    | 119 → 91                               | −24%   |
+| `pylint-dev__pylint-9126`  | 3           | 0.183 → 0.103                          | −44%   | 110 → 27                               | −76%   |
+| `python__mypy-11347`       | 5           | 0.126 → 0.130                          | +3%    | 124 → 99                               | −20%   |
+| `python__mypy-12358`       | 5           | 0.165 → 0.184                          | +12%   | 68 → 83                                | +22%   |
+| `python__mypy-12776`       | 5           | 0.188 → 0.190                          | +1%    | 248 → 300                              | +21%   |
+| `python__mypy-19110`       | 5           | 0.261 → 0.245                          | −6%    | 140 → 156                              | +12%   |
+| `python__mypy-20608`       | 5           | 0.383 → 0.409                          | +7%    | 365 → 345                              | −6%    |
+| `python__mypy-21102`       | 5           | 0.166 → 0.212                          | +28%   | 129 → 116                              | −10%   |
+| `python__mypy-21273`       | 3           | 0.197 → 0.185                          | −6%    | 197 → 160                              | −19%   |
+| `python__mypy-21528`       | 5           | 0.331 → 0.332                          | +0%    | 345 → 248                              | −28%   |
+| `python__mypy-21866`       | 5           | 0.213 → 0.316                          | +49%   | 286 → 367                              | +28%   |
+| `sympy__sympy-16498`       | 5           | 0.185 → 0.165                          | −11%   | 416 → 245                              | −41%   |
+| `sympy__sympy-23983`       | 5           | 0.161 → 0.184                          | +15%   | 278 → 222                              | −20%   |
+| `sympy__sympy-30268`       | 5           | 0.492 → 0.292                          | −41%   | 535 → 342                              | −36%   |
+| `sympy__sympy-30387`       | 5           | 0.351 → 0.353                          | +1%    | 314 → 319                              | +2%    |
+| `sympy__sympy-30714`       | 5           | 0.134 → 0.139                          | +3%    | 120 → 116                              | −3%    |
+| `sympy__sympy-pr30601`     | 5           | 0.295 → 0.277                          | −6%    | 551 → 385                              | −30%   |
+| All long tasks             | 111         | 0.223 → 0.214                          | −4%    | 228 → 190                              | −17%   |
+
+- **Cost.** In the timeline run a session with Loom costs less in 14 of the 23 tasks and
+  more in 9; over all long tasks the reader gives −11.6% [−18.7, −3.4], with p 0.078 in its
+  test over repositories, and the arm without Loom differs from itself between the two
+  repetitions by +12.8% [−2.9, +32.9] on 21 of these tasks. In the long-task benchmark a
+  session costs less in 10 tasks and more in 13, and cost is level: its reader prints both
+  groups together as −4.2% [−13.8, +5.3], a reading it shows apart and never as the result.
+- **Time.** In the timeline run a session with Loom takes less time in 18 of the 23 tasks
+  and more in 5; over all long tasks the reader gives −31.9% [−47.2, −11.2], with p 0.109
+  in its test over repositories, and the arm without Loom differs from itself by +42.7%
+  [+4.1, +97.0] seconds on 21 of these tasks. In the long-task benchmark a session takes
+  less time in 17 tasks and more in 6, and its reader prints both groups together as −16.9%
+  [−26.0, −5.7], shown apart. That run's section calls its time result weak evidence: the
+  noise floor of its newer group reads +26.8% [+1.1, +48.4], larger than the effect.
+- **Quality.** The two arms resolve roughly the same sessions in both runs: the hidden
+  tests pass on about as many patches with Loom as without, and the difference is inside
+  the run-to-run noise. Each run's own section gives its resolved sessions. The dollars and
+  seconds here are of every counted session, whether or not it resolved its issue.
+- **What a row is.** A task's row is a mean over one to five repetitions and has no
+  interval; it is not a result on its own. The direction of a task's change is the same in
+  both runs for 11 of the 23 tasks in dollars and for 16 in seconds. The long tasks are a
+  subset the timeline's pre-registration marked before the run and gives no verdict. On all
+  153 tasks of that run a session costs +4.5% [+0.7, +8.4] more with Loom, and a lower cost
+  per resolved issue is not shown.
+- **Reproduce the tables:**
+  `python3 bench/issue_fix_long/by_task.py bench/results/issue_fix_timeline_sessions.tsv` and
+  `python3 bench/issue_fix_long/by_task.py bench/results/issue_fix_long_sessions.tsv` print
+  the rows of the two tables from the committed sessions. The commands read rows; they run
+  no session.
 
 ### `code.ask` answer-cache threshold
 

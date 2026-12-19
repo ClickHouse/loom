@@ -318,6 +318,17 @@ def test_assist_flags_reference_keys_the_handler_actually_writes() -> None:
     assert not missing, f"assist counter reads retrieval_work keys nothing writes: {missing}"
 
 
+def test_knowledge_windows_count_by_class_and_nothing_when_none_was_planned(
+    monkeypatch,
+) -> None:
+    rec = _Recorder()
+    monkeypatch.setattr(m, "_knowledge_windows", rec)
+    m.record_knowledge_windows("prose", 3)
+    m.record_knowledge_windows("", 5)  # a recheck that copied its chunks cut none
+    m.record_knowledge_windows("code", 0)
+    assert rec.calls == [(3, {"content_class": "prose"})]
+
+
 def test_non_search_response_is_ignored(instruments) -> None:
     """Duck-typed on the search shape, so non-search ops cost nothing."""
     m.record_search_quality("memory.set", namespace="ns", result={"ok": True})
@@ -827,6 +838,27 @@ def test_store_check_recording_never_raises(monkeypatch) -> None:
     m.record_store_check(mode="check", verdict="unknown")
 
 
+def test_revalidation_counts_by_kind_and_outcome_only(monkeypatch) -> None:
+    counter = _Recorder()
+    monkeypatch.setattr(m, "_revalidation", counter)
+    m.record_revalidation("k" * 40, {"checked": 3, "changed": 1, "gone": 0, "partial": 0})
+    m.record_revalidation("notion", {"error": 1})
+    assert counter.calls == [
+        (3, {"kind": "k" * 32, "outcome": "checked"}),
+        (1, {"kind": "k" * 32, "outcome": "changed"}),
+        (1, {"kind": "notion", "outcome": "error"}),
+    ]
+
+
+def test_revalidation_recording_never_raises(monkeypatch) -> None:
+    class Broken:
+        def add(self, *_: object, **__: object) -> None:
+            raise RuntimeError("the exporter broke")
+
+    monkeypatch.setattr(m, "_revalidation", Broken())
+    m.record_revalidation("notion", {"checked": 1})
+
+
 def test_admission_sheds_are_exported_by_criticality_only() -> None:
     """The request pool's refusals by class: one series per class, whatever was refused,
     read from the process's own counts with no store touched."""
@@ -849,3 +881,28 @@ def test_admission_sheds_are_exported_by_criticality_only() -> None:
     assert {p.attributes["criticality"]: p.value for p in points} == (
         admission.reading()["shed_total"]
     )
+
+
+def test_idempotency_outcomes_are_exported_by_op_and_result_only() -> None:
+    """One series per (op, result) the process counted, read with no store touched; no
+    key, caller or tenant reaches the series."""
+    from server.core import idempotency
+
+    gauges: dict[str, Any] = {}
+
+    class _Meter:
+        def __getattr__(self, kind: str) -> Any:
+            def create(*, name: str, callbacks: list[Any] | None = None, **_: Any) -> Any:
+                gauges[name] = callbacks
+                return _Recorder()
+
+            return create
+
+    idempotency.note("memory.update", "store_failed")
+    metrics_gauges._register_process_gauges(_Meter())
+    (callback,) = gauges["loom.idempotent.replays_total"]
+    points = list(callback(None))
+    assert {key for p in points for key in p.attributes} == {"loom.operation", "result"}
+    assert {
+        (p.attributes["loom.operation"], p.attributes["result"]): p.value for p in points
+    } == idempotency.outcomes()
