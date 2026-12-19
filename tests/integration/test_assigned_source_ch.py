@@ -824,7 +824,11 @@ def test_a_preview_writes_no_row_no_state_and_no_audit_entry(
 
     stored = wait_until(audited, description="the assignment's and the sync's audit rows")
     assert [row[0] for row in stored["registry"]] == ["notes"]
-    assert stored["state"] and stored["replay"] == [("knowledge.source.sync_now",)]
+    # Both keyed writes leave a replay row: the assignment's and the sync's.
+    assert stored["state"] and stored["replay"] == [
+        ("knowledge.source.sync_now",),
+        (ASSIGN,),
+    ]
     assert (ASSIGN, f"as-{run}") in stored["audit"]
 
     change = {**body, "items": [{"id": "page-0"}, {"id": "page-9"}]}
@@ -839,11 +843,13 @@ def test_a_preview_writes_no_row_no_state_and_no_audit_entry(
 
     # Every statement of the three previews is a read, and none names the lease table;
     # the assignment's statements do, so a preview that took the lease would show here.
+    # The keyed assignment takes two leases: its key's in-progress claim and the sources
+    # lease.
     previews = _statements(ch_client, PREVIEW, f"pv-{run}-")
     assert previews and {kind for kind, _tables in previews} == {"Select"}, previews
     assert not [tables for _kind, tables in previews if LOCK_TABLE in tables]
     assigned = _statements(ch_client, ASSIGN, f"as-{run}")
-    assert _inserts(assigned, LOCK_TABLE) == 1, assigned
+    assert _inserts(assigned, LOCK_TABLE) == 2, assigned
     assert _inserts(assigned, "loom.knowledge_sources") == 1, assigned
 
 

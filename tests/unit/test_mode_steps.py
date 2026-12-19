@@ -1,9 +1,9 @@
 """The one-time steps of the first boot under the Postgres authority: a step copies once,
 resumes from its last committed page, submits its clear before its pass is recorded and
 leaves an unfinished saga's scope out; the boot runs the steps under the Postgres
-authority only; the CLI refuses a saga, and only a saga, until every step has passed
-(server/core/mode_steps.py, server/boot.py `carry_moved_queues`, server/cli/_ch.py
-`check_mode_steps`)."""
+authority only; the CLI refuses a saga, an instance export and an instance import until
+every step has passed, and no other write waits (server/core/mode_steps.py, server/boot.py
+`carry_moved_queues`, server/cli/_ch.py `check_mode_steps`)."""
 
 from __future__ import annotations
 
@@ -11,9 +11,11 @@ import argparse
 import ast
 import asyncio
 import importlib
+import re
 from collections.abc import AsyncIterator, Callable, Coroutine
 from contextlib import asynccontextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -592,6 +594,60 @@ def test_erasure_re_verify_resume_and_erase_are_refused_while_a_step_is_open(
     assert _re_verify(monkeypatch, resume=True, erase=True) == ["re-verify"]
 
 
+@pytest.mark.parametrize("command", ["export", "import"])
+def test_an_instance_transfer_refuses_at_its_entry_while_a_step_is_open(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, command: str
+) -> None:
+    """The export reads, and the import's plan decides from, tables the first boot's steps
+    copy, the grants among them: with the grants' step open either refuses before its first
+    read of the stores."""
+    from server.cli import instance, instance_bundle, instance_export, instance_import
+    from server.core import org_quota, pg_grants
+    from server.knowledge.store import pg_conversation_states, pg_threads
+
+    still_open = [pg_grants.STEP]
+    ran: list[str] = []
+
+    async def fetch(sql: str, steps: list[str]) -> list[dict[str, str]]:
+        assert "FROM loom.mode_step_passes" in sql
+        return [{"step": s} for s in steps if s not in still_open]
+
+    async def ended() -> bool:
+        return True
+
+    async def export(*_: Any, **__: Any) -> dict[str, Any]:
+        ran.append("export")
+        return {"namespaces": {}, "sections": {}, "originals": 0}
+
+    async def plan_import(*_: Any) -> Any:
+        ran.append("import")
+        return SimpleNamespace(plan=SimpleNamespace(problems=[], digest="d1"), lines=[])
+
+    async def no_limits() -> None:
+        return None
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    monkeypatch.setattr(pg_threads, "copy_ended", ended)
+    monkeypatch.setattr(pg_conversation_states, "copy_ended", ended)
+    monkeypatch.setattr(_ch, "run_connected", lambda run, **_: asyncio.run(run(object())))
+    monkeypatch.setattr(instance_export, "export", export)
+    monkeypatch.setattr(instance_import, "plan_import", plan_import)
+    monkeypatch.setattr(instance_bundle.Bundle, "open", lambda _path: object())
+    monkeypatch.setattr(org_quota, "load_once", no_limits)
+    bundle = tmp_path / "bundle"
+    args = argparse.Namespace(
+        orgs=["acme"], namespaces=None, out=bundle, bundle=bundle, map=None, dry_run=True
+    )
+    cmd = instance._cmd_export if command == "export" else instance._cmd_import
+    with pytest.raises(_ch.ModeStepsOpen, match=pg_grants.STEP):
+        cmd(args)
+    assert ran == []
+    still_open.clear()
+    assert cmd(args) == 0
+    assert ran == [command]
+
+
 # The functions that run an erasure saga, by module.
 SAGA_ENTRIES = {
     ("server.erasure.app.saga", "run_saga"),
@@ -702,3 +758,13 @@ def test_every_cli_command_that_runs_a_saga_waits_for_the_steps() -> None:
     assert {"hygiene.py:_cmd_namespaces_gc", "hygiene.py:_cmd_erasure_re_verify"} <= gated
     # Each exemption names a command that still reaches a saga.
     assert ungated == UNGATED.keys()
+
+
+def test_the_rolling_upgrade_rule_names_every_step() -> None:
+    page = (ROOT / "docs/architecture/rolling-upgrades.md").read_text()
+    rule = page[page.index("**The one-time steps of the first Postgres-mode boot**") :]
+    rule = rule[: rule.index("\n\n")]
+    # By a step name's shape, not by `MODE_STEPS`, so a name it no longer holds fails too.
+    step = re.compile(r"\w+_(copied|carried|copy|unpartition)(:\w+)?")
+    named = [n for n in re.findall(r"`([^`]+)`", rule) if step.fullmatch(n)]
+    assert named == list(boot.MODE_STEPS)

@@ -612,6 +612,8 @@ class _Run:
             source=self.src,
             change_id=self.change_id,
             deletes_at=None,
+            # The store answered each transcript missing when asked for it.
+            decided=document_removals.decided_for(self.src, "lookup"),
         )
         if self.mode == "check":
             self.state = replace(

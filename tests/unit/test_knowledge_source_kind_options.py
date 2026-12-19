@@ -29,7 +29,9 @@ from server.knowledge.app import sources as app
 from server.knowledge.domain import kinds
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.sources import (
+    BACKFILL_GATED_ABOVE,
     KIND_OPTIONS_MIGRATION,
+    SLACK_BACKFILL_MIGRATION,
     SLACK_SOURCE_MIGRATION,
     KnowledgeSource,
 )
@@ -100,12 +102,17 @@ ROLLOUT = ("OVERLOADED", "rollout_incomplete", 30)
 def test_the_gate_names_the_highest_migration_a_call_s_shapes_need() -> None:
     folder = [{"type": "folder", "id": FOLDER, "recursive": False}]
     recursive = [{"type": "folder", "id": FOLDER, "recursive": True}]
-    assert source_gates.gate_of("gdrive", folder, {}) == 0
-    assert source_gates.gate_of("gdrive", recursive, {}) == source_gates.ITEMS_MIGRATION
-    assert source_gates.gate_of("recording", [], {}) == 0
-    assert source_gates.gate_of("slack", [], {}) == SLACK_SOURCE_MIGRATION
-    assert source_gates.gate_of("gdrive", folder, ON) == KIND_OPTIONS_MIGRATION
-    assert source_gates.gate_of("slack", [], ON) == KIND_OPTIONS_MIGRATION
+    assert source_gates.gate_of("gdrive", folder, {}, {}) == 0
+    assert source_gates.gate_of("gdrive", recursive, {}, {}) == source_gates.ITEMS_MIGRATION
+    assert source_gates.gate_of("recording", [], {}, {}) == 0
+    assert source_gates.gate_of("slack", [], {}, {}) == SLACK_SOURCE_MIGRATION
+    assert source_gates.gate_of("gdrive", folder, ON, {}) == KIND_OPTIONS_MIGRATION
+    assert source_gates.gate_of("slack", [], ON, {}) == KIND_OPTIONS_MIGRATION
+    # The config the call would store: a Slack window an older build cannot read.
+    wide = {"backfill_days": BACKFILL_GATED_ABOVE + 1}
+    assert source_gates.gate_of("slack", [], {}, wide) == SLACK_BACKFILL_MIGRATION
+    known = {"backfill_days": BACKFILL_GATED_ABOVE}
+    assert source_gates.gate_of("slack", [], {}, known) == SLACK_SOURCE_MIGRATION
 
 
 def test_an_option_s_own_gate_fires_when_it_is_sent(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -116,8 +123,8 @@ def test_an_option_s_own_gate_fires_when_it_is_sent(monkeypatch: pytest.MonkeyPa
     )
     monkeypatch.setattr(kinds, "SPECS", {**kinds.SPECS, "gdrive": gated})
     folder = [{"type": "folder", "id": FOLDER, "recursive": False}]
-    assert source_gates.gate_of("gdrive", folder, ON) == later
-    assert source_gates.gate_of("gdrive", folder, {}) == 0
+    assert source_gates.gate_of("gdrive", folder, ON, {}) == later
+    assert source_gates.gate_of("gdrive", folder, {}, {}) == 0
 
 
 def test_the_gate_migration_is_a_comment_only_file() -> None:
@@ -157,11 +164,11 @@ def _gated_on(monkeypatch: pytest.MonkeyPatch, item_id: str) -> list[list[dict[s
     seen: list[list[dict[str, Any]]] = []
     real = source_gates.gate_of
 
-    def gate_of(kind: str, items: Any, kind_options: Any) -> int:
+    def gate_of(kind: str, items: Any, kind_options: Any, config: Any) -> int:
         seen.append([dict(i) for i in items])
-        return (
-            LATER if any(i.get("id") == item_id for i in items) else real(kind, items, kind_options)
-        )
+        if any(i.get("id") == item_id for i in items):
+            return LATER
+        return real(kind, items, kind_options, config)
 
     async def fleet_at(ch: Any, migration: int) -> bool:
         return migration < LATER
@@ -338,7 +345,8 @@ def test_the_row_holds_the_options_and_keeps_a_key_this_build_does_not_know() ->
     row = {"org": ORG, "namespace": NS, "name": "design-decks", "source_id": "s1", **columns}
     back = store._source(row)
     assert back.kind_options == {**ON, "later_option": "kept"}
-    assert kinds.entry_options(back) == ON  # the answer names only declared options
+    # The answer names only declared options, each unset one at its default.
+    assert kinds.entry_options(back) == {**ON, "include_comments": False}
     plain = dataclasses.replace(src, kind_options={})
     assert json.loads(store._raw_columns(plain)["options_json"]) == {}
 

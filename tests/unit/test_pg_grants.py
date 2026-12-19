@@ -216,6 +216,12 @@ async def test_the_copy_pages_in_key_order_and_leaves_clickhouse_as_it_is() -> N
     assert all(sql.startswith("SELECT") for sql in ch.sent)
 
 
+def test_the_boot_runs_the_copy_under_the_step_its_readers_wait_for() -> None:
+    from server import boot
+
+    assert boot.MODE_STEPS[pg_grants.STEP] is boot._copy_grants
+
+
 # -- ClickHouse-only: what it sends, as ever ---------------------------------------------
 
 

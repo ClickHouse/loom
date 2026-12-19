@@ -336,6 +336,21 @@ async def _published(pg_conn: Any, org: str, ns: str | None = None) -> None:
     await eventually(landed, description="the org's deliveries published")
 
 
+async def _projected(pg_conn: Any, org: str, ns: str) -> None:
+    """Wait until no entity graph projection a memory.set of `ns` started is in flight: it
+    runs on after the write answers (server/memory/app/graph_write_marks.py)."""
+
+    async def landed() -> bool:
+        left = await pg_conn.fetchval(
+            "SELECT count(*) FROM loom.graph_inflight WHERE org = $1 AND namespace = $2",
+            org,
+            ns,
+        )
+        return left == 0
+
+    await eventually(landed, description="the namespace's graph projections landed")
+
+
 async def _published_or_delivered(pg_conn: Any, org: str) -> int:
     """`_published`, for a server too loaded to publish its writes within their lease:
     this process publishes the deliveries of `org` that are due, as a lane would. Returns
@@ -8744,6 +8759,10 @@ async def test_a_restore_leaves_out_the_memories_an_erasure_removed_while_eviden
             settings.pg_erasure_evidence_hours,
         )
 
+    # An erasure that meets a graph projection of the user's write still landing fails its
+    # name prune, for a resumed saga to finish; this test's subject is the restore.
+    await _published(pg_conn, org, ns)
+    await _projected(pg_conn, org, ns)
     await _erase()
     rejected = await call(
         "memory.reject", {"namespace": ns, "agent": "a", "memory_key": "k2", "user_id": "other"}

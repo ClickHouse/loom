@@ -261,6 +261,12 @@
     {"leg": "catalog", "state": "unavailable", "reason": null, "phrase": "the catalogue (unavailable)"},
     {"leg": "skills", "state": "unavailable", "reason": null, "phrase": "skills (unavailable)"},
     {"leg": "live", "state": "unavailable", "reason": null, "phrase": "live sources (unavailable)"},
+    {"leg": "other_namespaces", "state": "unavailable", "reason": null, "phrase": "other namespaces (unavailable)"},
+    {"leg": "working_memory", "state": "unavailable", "reason": null, "phrase": "working memory (unavailable)"},
+    {"leg": "namespace_health", "state": "unavailable", "reason": null, "phrase": "namespace health (unavailable)"},
+    {"leg": "namespace_guide", "state": "unavailable", "reason": null, "phrase": "the namespace guide (unavailable)"},
+    {"leg": "mentor", "state": "unavailable", "reason": null, "phrase": "mentor notes (unavailable)"},
+    {"leg": "memory_stack", "state": "unavailable", "reason": null, "phrase": "the memory stack (unavailable)"},
     {"leg": "live:team-wiki", "state": "unavailable", "reason": null, "phrase": "live source team-wiki (unavailable)"},
     {"leg": "unlisted-leg", "state": "unavailable", "reason": null, "phrase": "unlisted-leg (unavailable)"}
   ]

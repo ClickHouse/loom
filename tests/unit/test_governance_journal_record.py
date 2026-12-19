@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from server.core import ch, governance_journal
+from server.core import ch, governance_fields, governance_journal
 from server.core.errors import GovernanceOutboxUnavailable
 from server.core.governance_journal import Change
 from server.core.logging_config import request_id_var
@@ -159,7 +159,7 @@ def test_the_outbox_migration_constant_names_its_file():
         for path in MIGRATIONS_DIR.glob("*.sql")
         if "CREATE TABLE IF NOT EXISTS loom.governance_outbox" in path.read_text(encoding="utf-8")
     ]
-    assert made == [f"{governance_journal.OUTBOX_MIGRATION:03d}_governance_outbox.sql"]
+    assert made == [f"{governance_fields.OUTBOX_MIGRATION:03d}_governance_outbox.sql"]
 
 
 def test_stable_record_ids_are_pinned():

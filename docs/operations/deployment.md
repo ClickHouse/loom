@@ -887,6 +887,50 @@ Read what you need from a table, then run its statement. ClickHouse refuses to d
 table larger than `max_table_size_to_drop` (50 GB by default): end that table's
 statement with `SETTINGS max_table_size_to_drop = 0`.
 
+### Analyst queries apart from serving
+
+`insights.query` statements and SQL-surface reads scan wide and can hold ClickHouse's
+threads that memory reads and writes need. Three settings keep them apart:
+
+| Variable                  | Default | Set it to                                                                                         |
+| ------------------------- | ------- | ------------------------------------------------------------------------------------------------- |
+| `LOOM_CH_PROFILE_ANALYST` | unset   | A settings profile of your own that the analyst and SQL-surface profiles inherit first.           |
+| `LOOM_CH_ANALYST_HOST`    | unset   | A second compute that shares the serving one's storage and access entities.                       |
+| `LOOM_CH_PROFILE_LIVE`    | unset   | A settings profile every [live ClickHouse](../guides/live-clickhouse-registration.md) user holds. |
+
+Create the profile as a ClickHouse admin, with the workload and priority your scheduler
+uses, and name it on every replica:
+
+```sql
+CREATE SETTINGS PROFILE analyst_work SETTINGS workload = 'analyst', priority = 5;
+```
+
+```bash
+LOOM_CH_PROFILE_ANALYST=analyst_work
+```
+
+The next write of the analyst's entities (a boot, a probe's repair or `loom ch-setup`)
+puts it first in the analyst's main profile, and the next `loom sql-access grant` puts it
+first in the two SQL-surface profiles; Loom's own pins and caps come after it and win. The
+name is a ClickHouse identifier, never one of Loom's own profiles (`loom_analyst`,
+`loom_analyst_caps`, `loom_sql_surface`, `loom_sql_surface_views`), which the server
+refuses at start. Every replica holds the same value: a replica with another rewrites the
+profile to its own. A profile that does not exist, or that pins a setting against one of
+Loom's (a `CONST` Loom cannot override), fails the write and leaves `insights.query`
+unavailable, named by `loom doctor`, until the profile is fixed.
+
+`LOOM_CH_ANALYST_HOST` sends every statement run as the analyst to that host, on the
+serving connection's port, user and TLS, and keeps every other statement on
+`LOOM_CH_HOST`. On ClickHouse Cloud that is a second compute group of the same service.
+Point SQL-surface clients at the same host. While the host does not answer,
+`insights.query` answers 503 (`BACKEND_UNAVAILABLE`, or `OVERLOADED` until a probe reaches
+the host), which a client retries; Loom never runs the analyst's statements on the serving
+compute in its place. When the host refuses the analyst's login while the serving
+ClickHouse accepts it, `loom doctor` names `LOOM_CH_ANALYST_HOST`: the host must share the
+serving one's access entities. When both refuse it, the probe writes the analyst user
+again, as it does without the setting. Loom Lite (`LOOM_STORAGE=chdb`) refuses the
+setting.
+
 ## Providers
 
 For ready-to-use configurations and the distinction between agent subscriptions and
@@ -1045,7 +1089,7 @@ Each is off until configured; `.env.example` has a commented block for each.
 | Area                     | Start with                                                                                                         | Read                                                                                                        |
 | ------------------------ | ------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------- |
 | Code index               | `LOOM_CODE_REPO` or `LOOM_CODE_REPOS_JSON`, `LOOM_MCP_CODE_TOOLS`                                                  | [Repositories](../features/code-index/repositories.md), [code-index operations](./code-index-operations.md) |
-| Tracker records          | `LOOM_TRACKER_ORG`, `LOOM_TRACKER_SOURCES_JSON`, `LOOM_TRACKER_CREDENTIALS_JSON`                                   | [Tracker](../features/tracker/overview.md)                                                                  |
+| Tracker records          | `LOOM_TRACKER_SOURCES_JSON` (an `org` per namespace), `LOOM_TRACKER_CREDENTIALS_JSON`                              | [Tracker](../features/tracker/overview.md)                                                                  |
 | Telemetry                | `LOOM_OTEL_EXPORTER`: `ch` (the `otel_*` tables), `otlp` (a collector); empty picks `otlp` when an endpoint is set | [Telemetry](../features/observability/telemetry.md)                                                         |
 | Erasure in other systems | `LOOM_LANGFUSE_URL`, `LOOM_CLICKSTACK_DATABASE` and their credentials                                              | [Retention and erasure](../features/memory/retention-and-erasure.md)                                        |
 

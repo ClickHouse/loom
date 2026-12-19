@@ -467,7 +467,7 @@ async def test_blacklist_repo_insert_list_tombstone(
     assert found is not None
     assert str(found["pattern_id"]) == pid
 
-    await blacklist_repo.tombstone_pattern(pid, now, ch=ch)
+    await blacklist_repo.tombstone_pattern(found, now, ch=ch)
     gone = await blacklist_repo.find_active_pattern(pid, org=org, ch=ch)
     assert gone is None
 

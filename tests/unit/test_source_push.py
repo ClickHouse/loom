@@ -273,6 +273,16 @@ async def test_a_second_delivery_past_the_marker_read_reads_no_state(env: Simple
 
 
 @pytest.mark.asyncio
+async def test_a_request_that_is_no_delivery_stamps_no_delivery_time(
+    env: SimpleNamespace,
+) -> None:
+    await app.request_sync(env.src, delivered=False)
+    [(_, changes)] = env.requests
+    assert set(changes) == {"requested_at", "full"}
+    assert "push_delivered_at" not in json.loads(env.sync["detail"])
+
+
+@pytest.mark.asyncio
 async def test_a_delivery_that_fails_its_proof_costs_the_setup_read_only(
     env: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -594,11 +604,30 @@ async def test_a_renewal_refused_past_its_provider_timeout_is_the_drive_s_rate_l
     assert list(upstream_budgets.rows) == [key]
 
 
-def test_pending_secret_read_cannot_enter_idempotency_replay_storage() -> None:
+@pytest.mark.asyncio
+async def test_pending_secret_read_cannot_enter_idempotency_replay_storage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a keyed push_status reaches the replay store: its answer can carry the
+    pending verification token, which `replays=False` keeps out of `loom.idempotency`.
+    The read is idempotent, so a resend reads the setup again."""
+    from server.core import idempotency
     from server.knowledge.api.ops_source_push import OPERATIONS
+    from server.transport import gates
 
+    async def stored(*_: object) -> idempotency.CacheResult:
+        raise AssertionError("push_status reached the replay store")
+
+    monkeypatch.setattr(idempotency, "check", stored)
+    monkeypatch.setattr(idempotency, "check_owned", stored)
     status = next(op for op in OPERATIONS if op.name.endswith(".push_status"))
-    assert not status.idempotent
+    assert status.idempotent and not status.read_only
+    target = gates.Target(
+        org="org", namespace="docs", named_namespace="docs", register_namespace="docs"
+    )
+    body = PushStatusInput(org="org", namespace="docs", name="source", reveal_challenge=True)
+    replay = await gates.idempotency_check(status, None, target, "k", body, transport="http")
+    assert replay == gates.Replay()
 
 
 def test_setup_audit_accepts_response_and_omits_secrets() -> None:

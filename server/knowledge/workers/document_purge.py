@@ -163,17 +163,7 @@ def _rows(org: str, namespace: str, group: Sequence[Removal], uris: set[str]) ->
     for r in group:
         if r.source_uri in uris and r.source_uri not in seen:
             seen.add(r.source_uri)
-            rows.append(
-                RemovedRow(
-                    org=org,
-                    namespace=namespace,
-                    source_uri=r.source_uri,
-                    item_type=r.item_type,
-                    item_time=r.item_time,
-                    cause=r.cause,
-                    source_name=r.source_name,
-                )
-            )
+            rows.append(RemovedRow.of(org, namespace, r))
     return rows
 
 

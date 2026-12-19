@@ -233,10 +233,12 @@ def test_knowledge_floor_drops_the_far_hits_and_keeps_the_rest() -> None:
         ],
         "embedding_model": "m",
     }
-    out = loom_search_fanout.knowledge_above_floor(know, 0.30)
+    out, dropped = loom_search_fanout.knowledge_above_floor(know, 0.30)
     assert [h["source_uri"] for h in out["results"]] == ["b", "c"]
     assert out["embedding_model"] == "m"
-    assert loom_search_fanout.knowledge_above_floor(know, 0.0) is know, "no floor, no copy"
+    assert dropped == 1
+    assert loom_search_fanout.knowledge_above_floor(know, 0.0) == (know, 0)
+    assert loom_search_fanout.knowledge_above_floor(know, 0.0)[0] is know, "no floor, no copy"
 
 
 def test_lean_drops_the_per_hit_bookkeeping() -> None:

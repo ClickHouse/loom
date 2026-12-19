@@ -24,6 +24,7 @@ from server.knowledge.app import source_retirements as cleanup
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain.assigned_source import assigned_prefix
 from server.knowledge.domain.legal_holds import HeldSet
+from server.knowledge.domain.removals import Decided
 from server.knowledge.domain.source_controls import Change, removal_change
 from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
@@ -182,6 +183,7 @@ def test_namespace_retirement_clears_a_crawl_approval_on_a_worker_marked_row(
 
 
 _MIRROR = "mirror-of-the-namespace"
+REMOVED_BY = Decided("source_removed")
 
 
 def _remove_worker(
@@ -334,6 +336,7 @@ def work(monkeypatch: pytest.MonkeyPatch) -> Any:
         audits=[],
         # The change a removal for good wrote, by source id; none: a restorable removal.
         removals={},
+        decided=[],  # how each retirement of a mirrored entry's documents was decided
     )
 
     def row(item: queue.Retirement) -> dict[str, Any]:
@@ -425,10 +428,11 @@ def work(monkeypatch: pytest.MonkeyPatch) -> Any:
     async def count(org: str, ns: str, tag: str) -> int:
         return len(await docs(org, ns, tag))
 
-    async def retire(src: Any, uri: str) -> bool:
+    async def retire(src: Any, uri: str, *, decided: Any) -> bool:
         key = (src.org, src.mirror, "source-id:" + src.source_id)
         world.docs[key].remove(uri)
         world.retired.append((key, uri))
+        world.decided.append(decided)
         return True
 
     async def owed(org: str, ns: str, suffix: str) -> str:
@@ -596,18 +600,19 @@ def test_a_removed_sources_owed_copy_is_retired_in_the_request(work: Any) -> Non
     late = _owed(work, item, "late")
     assert asyncio.run(cleanup.retire_removed(item.source())) == 0
     assert work.pages == [late]
-    assert work.audits == [
-        (
-            "knowledge.delete",
-            {
-                "source_id": item.source_id,
-                "source_name": item.name,
-                "documents": 1,
-                "reason": queue.REMOVED,
-                "address_sha256s": [address_sha256(late[0])],
-            },
-        )
-    ]
+    ((event, subject),) = work.audits
+    assert subject.pop("pass_id").startswith("p_")  # the pass its records name
+    assert (event, subject) == (
+        "knowledge.delete",
+        {
+            "source_id": item.source_id,
+            "source_name": item.name,
+            "documents": 1,
+            "reason": queue.REMOVED,
+            "mechanism": "source_removed",
+            "address_sha256s": [address_sha256(late[0])],
+        },
+    )
 
 
 @pytest.mark.usefixtures("postgres")
@@ -616,7 +621,7 @@ def test_retire_copies_pages_clickhouse_then_postgres(work: Any) -> None:
     prefix = assigned_prefix(item.source_id)
     _put_assigned(work, item, prefix + "a")
     _owed(work, item, "a", "b")  # a's newest commit is owed too
-    assert asyncio.run(cleanup.retire_copies(item, lambda: False))
+    assert asyncio.run(cleanup.retire_copies(item, lambda: False, REMOVED_BY))
     assert _reads(work) == [
         "assigned_copies",
         ("bulk_delete", [prefix + "a"]),
@@ -626,9 +631,9 @@ def test_retire_copies_pages_clickhouse_then_postgres(work: Any) -> None:
     # Out of time after a full page of owed copies: the next call goes on past it.
     work.pages.clear()
     _owed(work, item, *(f"{n:04d}" for n in range(cleanup.ASSIGNED_PAGE + 1)))
-    assert not asyncio.run(cleanup.retire_copies(item, lambda: bool(work.pages)))
+    assert not asyncio.run(cleanup.retire_copies(item, lambda: bool(work.pages), REMOVED_BY))
     assert [len(page) for page in work.pages] == [cleanup.ASSIGNED_PAGE]
-    assert asyncio.run(cleanup.retire_copies(item, lambda: False))
+    assert asyncio.run(cleanup.retire_copies(item, lambda: False, REMOVED_BY))
     assert work.pages[-1] == [prefix + f"{cleanup.ASSIGNED_PAGE:04d}"]
     assert work.owed_copies[prefix] == []
 
@@ -652,9 +657,9 @@ def test_the_owed_pages_wait_for_time_left(work: Any) -> None:
     prefix = assigned_prefix(item.source_id)
     _put_assigned(work, item, prefix + "a")
     owed = _owed(work, item, "b")
-    assert not asyncio.run(cleanup.retire_copies(item, lambda: bool(work.pages)))
+    assert not asyncio.run(cleanup.retire_copies(item, lambda: bool(work.pages), REMOVED_BY))
     assert _reads(work) == ["assigned_copies", ("bulk_delete", [prefix + "a"])]
-    assert asyncio.run(cleanup.retire_copies(item, lambda: False))
+    assert asyncio.run(cleanup.retire_copies(item, lambda: False, REMOVED_BY))
     assert work.pages[-1] == owed
 
 
@@ -662,7 +667,7 @@ def test_clickhouse_alone_reads_nothing_owed(work: Any) -> None:
     item = _assigned(age=0)
     prefix = assigned_prefix(item.source_id)
     _put_assigned(work, item, prefix + "a")
-    assert asyncio.run(cleanup.retire_copies(item, lambda: True))
+    assert asyncio.run(cleanup.retire_copies(item, lambda: True, REMOVED_BY))
     assert _reads(work) == ["assigned_copies", ("bulk_delete", [prefix + "a"])]
 
 
@@ -1026,10 +1031,10 @@ def test_failed_source_reports_only_a_code_and_other_cleanup_continues(
     _put(work, second, "removed")
     retire = cleanup.source_sync.retire
 
-    async def fail(src: Any, uri: str) -> bool:
+    async def fail(src: Any, uri: str, **kw: Any) -> bool:
         if src.source_id == first.source_id:
             raise ValueError("private-file-a")
-        return bool(await retire(src, uri))
+        return bool(await retire(src, uri, **kw))
 
     monkeypatch.setattr(cleanup.source_sync, "retire", fail)
     asyncio.run(cleanup.run_once())
@@ -1658,7 +1663,8 @@ def test_an_entry_of_a_removal_for_good_removes_its_copies_for_privacy(
     work.removals[item.source_id] = _removal_change(item)
     calls: list[tuple[str, str, bool]] = []
 
-    async def for_good(src: Any, change: Any, *, assigned: bool, run: Any) -> Any:
+    async def for_good(src: Any, change: Any, *, decided: Decided, assigned: bool, run: Any) -> Any:
+        assert decided.mechanism == "source_removed"
         calls.append((src.mirror, change.change_id, assigned))
         work.docs[(item.org, item.home, "source-id:" + item.source_id)].clear()
         return cleanup.ForGood(done=True, removed=1)
@@ -1736,6 +1742,7 @@ def test_a_removal_for_good_pages_the_copies_and_leaves_the_held_ones_to_the_rel
         mirror="acl-" + "a" * 24,
     )
     change = _removal_change(_item(), reason="legal")
+    decided = Decided("source_removed")
     copies = [f"https://x/{n:04}#{src.source_id}" for n in range(1500)]
     removed: list[list[str]] = []
     counted: list[dict[str, Any]] = []
@@ -1755,6 +1762,7 @@ def test_a_removal_for_good_pages_the_copies_and_leaves_the_held_ones_to_the_rel
 
     async def privacy_remove(org: str, namespace: str, uris: list[str], **kw: Any) -> Any:
         assert (kw["cause"], kw["change_id"], namespace) == ("source_removed", "pc_9", src.mirror)
+        assert kw["decided"] == decided
         removed.append(list(uris))
         held = [u for u in uris if kw["held"].covers([], u)]
         return SimpleNamespace(removed=[u for u in uris if u not in held], deferred=held)
@@ -1771,7 +1779,7 @@ def test_a_removal_for_good_pages_the_copies_and_leaves_the_held_ones_to_the_rel
         cleanup.metrics, "record_governance_removals", lambda **kw: counted.append(kw)
     )
     # A request: pages of the removal call's bound until the copies end.
-    out = asyncio.run(cleanup.remove_for_good(src, change))
+    out = asyncio.run(cleanup.remove_for_good(src, change, decided=decided))
     assert (out.done, out.removed, out.held) == (True, 1498, 2)
     assert [len(p) for p in removed] == [999, 500] and copies[0] not in removed[0]
     assert pages[0] == (src.mirror, "source-id:" + src.source_id, "")
@@ -1787,12 +1795,14 @@ def test_a_removal_for_good_pages_the_copies_and_leaves_the_held_ones_to_the_rel
     # lowers its bound, and the leg stops once the bound is reached.
     removed.clear()
     run = pass_of(700)
-    out = asyncio.run(cleanup.remove_for_good(src, change, run=run))
+    out = asyncio.run(cleanup.remove_for_good(src, change, decided=decided, run=run))
     assert (out.done, out.removed, run.left) == (False, 700, 0)
     assert [len(p) for p in removed] == [699, 2]  # 700 read: one deferred before, one held
     # A pass whose time is spent reads no page.
     pages.clear()
-    out = asyncio.run(cleanup.remove_for_good(src, change, run=pass_of(5000, seconds=0)))
+    out = asyncio.run(
+        cleanup.remove_for_good(src, change, decided=decided, run=pass_of(5000, seconds=0))
+    )
     assert not out.done and pages == []
 
 
@@ -1842,7 +1852,8 @@ def test_a_removal_for_good_records_the_copies_an_earlier_removal_left_restorabl
     monkeypatch.setattr(cleanup.document_removals, "removed_records_of", records)
     monkeypatch.setattr(cleanup.document_removals, "privacy_remove", privacy_remove)
     monkeypatch.setattr(cleanup.metrics, "record_governance_removals", lambda **kw: None)
-    out = asyncio.run(cleanup.remove_for_good(src, change, assigned=True))
+    decided = Decided("source_removed")
+    out = asyncio.run(cleanup.remove_for_good(src, change, decided=decided, assigned=True))
     assert (out.done, out.removed, out.held) == (True, 1, 0)
     assert removed == [[old]]  # the purged one is covered, the held one waits on its hold
     [kw] = asked
@@ -1886,7 +1897,8 @@ def test_a_removal_for_good_records_no_copy_an_earlier_source_of_its_name_delete
     monkeypatch.setattr(cleanup.gov_store, "stored_addresses", nothing)
     monkeypatch.setattr(cleanup.store, "deleted_copies", deleted)
     monkeypatch.setattr(cleanup.document_removals, "removed_records_of", no_records)
-    assert asyncio.run(cleanup.remove_for_good(src, _removal_change(_item()))).done
+    decided = Decided("source_removed")
+    assert asyncio.run(cleanup.remove_for_good(src, _removal_change(_item()), decided=decided)).done
     [kw] = asked
     assert (kw["tag"], kw["prefix"]) == ("source:decks", "")
     if registered < cleanup.RESTORE_WINDOW:

@@ -171,6 +171,9 @@ DOC_FILTER_EXEMPT: dict[str, str] = {
         "lineage of memory rows, which holds never cover; a decision mined from a held "
         "document follows the cascade's rules"
     ),
+    "loom.decision_proposals": (
+        "versions of memory rows awaiting review, which holds never cover, as their lineage edges"
+    ),
 }
 _DOC_FILTER: contextvars.ContextVar[DocFilter | None] = contextvars.ContextVar(
     "loom_erasure_doc_filter", default=None
@@ -424,6 +427,7 @@ LIGHTWEIGHT_PURGE_TABLES: frozenset[str] = frozenset(
         "loom.document_drafts",
         # Wide rows (quotes of document text), no projection.
         "loom.decision_sources",
+        "loom.decision_proposals",
         "loom.erasure_hold_waits",  # a wait row goes by whole key
     }
 )

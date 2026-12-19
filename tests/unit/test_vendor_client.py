@@ -54,6 +54,18 @@ def _google_reason(reason: str) -> dict[str, Any]:
         ),
         (
             403,
+            _google_reason("insufficientFilePermissions"),
+            _vendor.CredentialRefused,
+            "thing: http_403",
+        ),
+        (
+            403,
+            _google_reason("exportSizeLimitExceeded"),
+            _vendor.TooLarge,
+            "thing: export_too_large",
+        ),
+        (
+            403,
             {"code": "restricted_resource", "message": SECRET},
             _vendor.CredentialRefused,
             "thing: http_403",
@@ -239,6 +251,10 @@ def test_a_capped_get_reads_the_error_body_to_tell_a_rate_limit_from_a_refusal()
     refused = _client(_answer(403, _google_reason("cannotDownloadFile")))
     with pytest.raises(_vendor.CredentialRefused, match="^download: http_403$"):
         asyncio.run(_vendor.get_capped(refused, URL, "tok", "download", max_bytes=10))
+    # An export past the store's own limit is too large, not a refused credential.
+    over = _client(_answer(403, _google_reason("exportSizeLimitExceeded")))
+    with pytest.raises(_vendor.TooLarge, match="^export: export_too_large$"):
+        asyncio.run(_vendor.get_capped(over, URL, "tok", "export", max_bytes=10))
 
 
 def test_a_capped_get_without_a_token_sends_no_authorization() -> None:

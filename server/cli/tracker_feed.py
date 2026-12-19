@@ -90,26 +90,22 @@ def _configured_token(args: argparse.Namespace, application: Application | None)
     return ""
 
 
-async def _registered(args: argparse.Namespace) -> tuple[Any, set[str], set[str], str]:
-    """The registered endpoint, its allowlisted repositories, those listed in a standard
-    namespace, and its reader."""
-    from server.settings import settings
-    from server.tracker.app import registry_sources
+def _registered(args: argparse.Namespace) -> tuple[Any, set[str], set[str], str]:
+    """The org's registered endpoint of `--source`, its allowlisted repositories, those
+    listed in a standard namespace, and its reader."""
     from server.tracker.domain import sources
 
-    if not settings.tracker_org or args.org != settings.tracker_org:
-        raise FeedInputError("feed organization must match the configured tracker organization")
-    # This is a new CLI process: an unsuccessful refresh cannot inherit a
-    # previously cached registered source.
-    await registry_sources.refresh_db_sources(force=True)
-    endpoint = sources.endpoint(args.source)
+    key = sources.key_for(args.org, args.source)
+    if key is None:
+        raise FeedInputError(f"{args.source!r} is not a tracker source of org {args.org!r}")
+    endpoint = sources.endpoint(key)
     if endpoint is None or endpoint.mapping_json:
         raise FeedInputError("feed requires a registered source exposing the contract views")
-    reader, _password = sources.credentials_for(args.source)
+    reader, _password = sources.credentials_for(key)
     if not reader or args.writer_user == reader:
         raise FeedInputError("feed writer and registered reader must be separate credentials")
     entries = [
-        entry for entry in sources.namespace_entries().values() if entry.source == args.source
+        entry for entry in sources.namespace_entries_for(args.org).values() if entry.source == key
     ]
     repos = {repo for entry in entries for repo in entry.repos}
     if not repos:
@@ -272,13 +268,11 @@ async def _run(args: argparse.Namespace) -> dict[str, Any]:
     from types import SimpleNamespace
 
     from server.cli._ch import check_acceptance, connect_verified, disconnect
+    from server.cli.tracker import resolve_tracker_org
     from server.core.ch import get_client, set_query_tag
     from server.insights.app.provider_command import model_command
-    from server.settings import settings
     from server.tracker.store import github_feed as store
 
-    if not settings.tracker_org or args.org != settings.tracker_org:
-        raise FeedInputError("feed organization must match the configured tracker organization")
     # Before any connection: a missing id or key file reads and writes nothing.
     application = _application(args) if args.feed_command in ("configure", "sync") else None
     set_query_tag(f"cli.tracker-feed.{args.feed_command}")
@@ -289,6 +283,7 @@ async def _run(args: argparse.Namespace) -> dict[str, Any]:
         await connect_verified(deployment)
         async with model_command():
             try:
+                await resolve_tracker_org(args)
                 await check_acceptance(orgs=(args.org,))
                 owner = await store.database_uuid(deployment)
                 allowed: set[str] = set()
@@ -301,7 +296,7 @@ async def _run(args: argparse.Namespace) -> dict[str, Any]:
                         database=args.database,
                     )
                 else:
-                    endpoint, allowed, open_repos, _reader = await _registered(args)
+                    endpoint, allowed, open_repos, _reader = _registered(args)
                     report = args.feed_command == "sync"
                 record = await _connection(args, endpoint, deployment)
                 result = await _work(args, record, owner, allowed, open_repos, application)
@@ -386,8 +381,11 @@ def register_tracker_feed(sub: Any) -> None:
         command = commands.add_parser(name, help=helps[name])
         command.add_argument(
             "--org",
-            required=True,
-            help="Loom organization of the tracker record; must match LOOM_TRACKER_ORG",
+            default="",
+            help=(
+                "Loom organization of the tracker record; the source is this org's "
+                "(default: the one org the tracker sources name)"
+            ),
         )
         command.add_argument(
             "--writer-user", required=True, help="ClickHouse user that writes the record"

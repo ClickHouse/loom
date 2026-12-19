@@ -207,7 +207,8 @@ loom cell attach --cell <cell> \
 ```
 
 It places the configured orgs of both values of its pair (`oidc_jit_org`, the
-`self_signup_org` of a cell with signup on, its code and tracker orgs), past its closed mark
+`self_signup_org` of a cell with signup on, its code orgs and its tracker entries' orgs),
+past its closed mark
 and `placements_max`; an end user's org is placed at its first sign-in. Prepare refuses a
 configured org another cell holds, and another spelling of one. One another cell took since
 prepare refuses the attach before any placement, naming the org and the cell; recover with

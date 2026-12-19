@@ -38,7 +38,7 @@ import jwt
 
 from server.auth import pg_machines
 from server.auth.keyring import MIN_RSA_BITS
-from server.core import mode_steps, pg, pg_registry, star_patterns
+from server.core import governance_journal, mode_steps, pg, pg_registry, star_patterns
 from server.core.ch import get_client, own_write_reads
 from server.core.errors import GrantBusyError, OverloadedError
 from server.core.repo_base import _CHClient
@@ -299,8 +299,6 @@ async def listed() -> list[dict[str, Any]]:
 
 
 async def save(m: Machine, *, by: str, active: bool, ch: Any = None) -> None:
-    from server.auth.authz import forget_ended
-
     row = {
         **m,
         "platform_admin": int(m.get("platform_admin", False)),
@@ -308,23 +306,36 @@ async def save(m: Machine, *, by: str, active: bool, ch: Any = None) -> None:
         "updated_by": by,
         "updated_at": datetime.now(UTC),
     }
+    await governance_journal.governed_write(
+        TABLE,
+        [row],
+        lambda: _save(row, ch=ch),
+        # Postgres keys a name's row by its org too.
+        stored=lambda: governance_journal.one_row(_stored(m["name"], active_only=False, ch=ch)),
+    )
+
+
+async def _save(row: dict[str, Any], *, ch: Any) -> None:
+    from server.auth.authz import forget_ended
+
+    name = row["name"]
     if pg.enabled():
         # In place, the name's row in another org deleted with it.
-        forget_ended("bot", m["name"])
+        forget_ended("bot", name)
         try:
             await pg_machines.save(row)
         finally:  # a write that raised may have landed
-            forget_ended("bot", m["name"])
+            forget_ended("bot", name)
         return
     # Past the name's newest row, whichever replica's clock wrote it: under
     # FINAL a later change with a lower version would be lost.
     ch = ch or get_client()
-    version = await next_version(ch, TABLE, {"name": m["name"]})
-    forget_ended("bot", m["name"])
+    version = await next_version(ch, TABLE, {"name": name})
+    forget_ended("bot", name)
     try:
         await ch.insert(TABLE, [{**row, "version": version}])
     finally:  # a write that raised may have landed
-        forget_ended("bot", m["name"])
+        forget_ended("bot", name)
 
 
 async def verify_assertion(
