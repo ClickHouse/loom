@@ -19,6 +19,8 @@ describe("serverShown", () => {
     ["https://loom.example/%40team", "https://loom.example/%40team"],
     // `URL` ends the host at a backslash: a %40 after it stands in the path.
     ["https://git.example\\%40acme", "https://git.example\\%40acme"],
+    // `URL` reads the host before the path: a %40 in a path it reads is the @ of a path.
+    ["https:/git.example//a%40b", "https:/git.example//a%40b"],
     ["https://ci:made-up@LOOM.example:443/Base", "https://LOOM.example:443/Base"],
     ["HTTPS://ci:made-up@loom.example/base", "HTTPS://loom.example/base"],
     // A %40 inside the user:password@ is cut with it.
@@ -42,9 +44,16 @@ describe("serverShown", () => {
     "https://ci:made-up%40git.example",
     "https://ci%40git.example/acme",
     "//ci%40git.example",
-    // `URL` skips every slash and backslash before the authority: the host part starts after them.
+    // `URL` starts the authority of an http(s) address after any run of slashes and
+    // backslashes behind the scheme, an empty run included.
     "https://\\ci:made-up%40git.example",
     "https:////ci:made-up%40git.example",
+    "https:\\\\ci:made-up%40git.example",
+    "https:/\\ci:made-up%40git.example",
+    "https:/ci:made-up%40git.example",
+    "https:ci:made-up%40git.example",
+    // A value with %40 that is no http(s) address.
+    "ci:made-up%40git.example",
   ])("shows the placeholder for %s, which it cannot tell an address in", (given) => {
     expect(serverShown(given)).toBe(SERVER_PLACEHOLDER);
   });
@@ -56,8 +65,10 @@ describe("serverShown", () => {
       "https://loom.example/@team",
       "https://ci:made-up@LOOM.example:443/Base",
       "not a url",
-      // What is left of it once its query is cut holds %40 after a `//`.
+      // What is left of it once its query is cut holds %40 in a path `URL` reads.
       "https:/git.example//a%40b?x",
+      "https://me%40corp:made-up@loom.example/%40team?x",
+      "https:\\\\ci:made-up%40git.example",
     ])
       expect(serverShown(serverShown(given))).toBe(serverShown(given));
   });
@@ -84,6 +95,7 @@ describe("checkBaseUrl", () => {
     ["https://me%40corp:made-up@loom.example/base", ""],
     // Nor is a %40 in the host part.
     ["https://ci:made-up%40git.example", ""],
+    ["https:\\\\ci:made-up%40git.example", ""],
     ["https://loom.example/base?key=word", ""],
     ["https://loom.example/base#frag", ""],
     ["not a url", ""],

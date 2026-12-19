@@ -101,7 +101,9 @@ same way when it is built. A session of the Python or TypeScript SDK stored
 under an address that holds an `@`, or `%40` in its host part, is sent
 nothing: reading its token, a call through it and a `loom` command that takes
 it name the `loom login` to run again, and signing out forgets it without
-asking the server.
+asking the server. The TypeScript SDK leaves the host part to `URL`, the
+parser its requests are sent with: a session stored under an address that
+holds `%40` and that `URL` does not read is sent nothing.
 
 A command `loom` prints for you to run next repeats the `--server` you gave as
 the address without any `user:password@`, query or fragment. Where it cannot

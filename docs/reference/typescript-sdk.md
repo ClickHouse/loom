@@ -63,9 +63,11 @@ as the Python SDK does, and `login()` refuses that profile's placeholder `<name>
 `login()` answers what `whoami()` does, with the `profile` it signed in.
 `login()` takes the server's address alone, an `@` in its path written `%40`,
 and refuses any other before it sends a request: one that holds a
-`user:password@`, a query or a fragment, or `%40` in its host part, where it
-would read as an `@`. A session stored under an address that holds an `@`, or
-`%40` in its host part, is sent nothing: reading its token, renewing it,
+`user:password@`, a query or a fragment, or one that holds `%40` and that
+`URL`, the parser a request is sent with, does not read as an http(s) address,
+as it reads none with `%40` in its host part, where it would read as an `@`.
+A session stored under an address that holds an `@`, or one that holds `%40`
+and that `URL` does not read, is sent nothing: reading its token, renewing it,
 `whoami()` and a client given its `profile` raise an `AuthError` that names
 the `loom login` to run, and `logout()` forgets it here, asks the server
 nothing and returns `false`. A

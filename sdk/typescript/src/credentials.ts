@@ -15,10 +15,10 @@
  * `%40`, and refuses any other before it sends a request: one that holds a
  * `user:password@`, a query or a fragment, or `%40` in its host part, where it
  * would read as an `@`. Every message here that names a server, and the
- * `server` that `whoami()` answers, show the address without them
- * (`serverShown`). A session stored under an address that holds an `@`, or
- * `%40` in its host part, is sent nothing: its token is not read, renewed or
- * revoked, and the error names the sign-in command.
+ * `server` that `whoami()` answers, show the address without `user:password@`,
+ * query or fragment (`serverShown`). A session stored under an address that
+ * holds an `@`, or `%40` in its host part, is sent nothing: its token is not
+ * read, renewed or revoked, and the error names the sign-in command.
  *
  * No sign-in request follows a redirect: one answered a redirect raises its
  * sign-in's error with the transport's sentence for one, which holds nothing of
@@ -41,7 +41,7 @@
  * pulls them; in a browser a client never looks for a stored login.
  */
 
-import { atInHostPart, checkBaseUrl, SERVER_PLACEHOLDER, serverShown } from "./address.js";
+import { checkBaseUrl, escapedAtUnread, SERVER_PLACEHOLDER, serverShown } from "./address.js";
 import {
   AuthError,
   BackendUnavailable,
@@ -1016,12 +1016,12 @@ function usable(entry: Entry, refused: string): boolean {
 
 /**
  * Whether a session's stored address holds an `@` (user information, or an `@` no text
- * can tell from one), or `%40` in its host part, where it would read as an `@`. No
- * request goes to it.
+ * can tell from one), or holds `%40` and is one `URL` does not read, as one with `%40`
+ * in its host part, where it would read as an `@`. No request goes to it.
  */
 function addressRefused(server: string): boolean {
   const stored = String(server);
-  return stored.includes("@") || atInHostPart(stored);
+  return stored.includes("@") || escapedAtUnread(stored);
 }
 
 /**

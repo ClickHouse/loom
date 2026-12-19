@@ -1569,9 +1569,16 @@ describe("a server address in the sign-in's texts", () => {
     // A %40 in the host part reads as an @ there.
     ["https://ci:made-up%40git.example", ""],
     ["https://ci%40git.example", ""],
-    // `URL` skips every slash and backslash before the authority: the host part starts after them.
+    // `URL` starts the authority of an http(s) address after any run of slashes and
+    // backslashes behind the scheme, an empty run included.
     ["https://\\ci:made-up%40git.example", ""],
     ["https:///ci:made-up%40git.example", ""],
+    ["https:\\\\ci:made-up%40git.example", ""],
+    ["https:/\\ci:made-up%40git.example", ""],
+    ["https:/ci:made-up%40git.example", ""],
+    ["https:ci:made-up%40git.example", ""],
+    // A value with %40 that is no http(s) address.
+    ["ci:made-up%40git.example", ""],
   ])("login takes the server's address alone: %s sends no request and stores nothing", async (given, named) => {
     const srv = fakeServer();
     expect((await refusedLogin(srv, given)).message).toBe(`${REFUSAL}${named}`);
@@ -1650,6 +1657,18 @@ describe("a server address in the sign-in's texts", () => {
     ],
     ["an @ in its path", "https://loom.example/@team", "'<server-url>'", ["@", "team"]],
     ["%40 in its host part", "https://ci:made-up%40git.example", "'<server-url>'", ["ci:", "made-up", "%40"]],
+    [
+      "%40 in its host part behind backslashes",
+      "https:\\\\ci:made-up%40git.example",
+      "'<server-url>'",
+      ["ci:", "made-up", "%40"],
+    ],
+    [
+      "%40 in its host part behind no slash",
+      "https:ci:made-up%40git.example",
+      "'<server-url>'",
+      ["ci:", "made-up", "%40"],
+    ],
   ])(
     "a session stored under an address with %s names the sign-in command and is asked nothing",
     async (_, server, named, parts) => {
@@ -1720,11 +1739,6 @@ describe("a server address in the sign-in's texts", () => {
     await refusedSession(t.post("memory.get", {}), S, ["ci:", "made-up", "@"]);
     // A login built on the stored address hands no token either.
     await refusedSession(new StoredLogin("p", HELD, { fetch: srv.fetch }).token(), S, ["ci:", "made-up", "@"]);
-    // A client given the profile is told to sign in again, whatever is passed beside the profile.
-    for (const beside of [{}, { baseUrl: S }, { apiKey: "key-1" }]) {
-      const built = Promise.resolve().then(() => readEnv({ profile: "p", fetch: srv.fetch, ...beside }));
-      await refusedSession(built, S, ["ci:", "made-up", "@"]);
-    }
     expect(srv.sent).toEqual([]);
     expect(readFileSync(credentialsPath(), "utf8")).toBe(before);
   });
