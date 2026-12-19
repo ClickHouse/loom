@@ -178,12 +178,13 @@ async def scan_table(org: str, dims: Sequence[str]) -> ExternalData | None:
     `memberships`; None otherwise. A table goes in the request's body, which no form field
     limit bounds and the query log does not keep. A request builds it once and passes it to
     each of its reads (`summary_rows`, `usage_measures.compute_rows`). An org past
-    `cost_group_members_ceiling_rows` member rows is refused, so a request's time and the
-    text it holds stay bounded."""
+    `cost_group_members_ceiling_rows` member rows (0: no ceiling) is refused on a count of
+    them, before their text is built, so a request's time and the text it holds stay
+    bounded."""
     if "idp_group" not in dims or not pg.enabled():
         return None
     ceiling = settings.cost_group_members_ceiling_rows
-    text = await pg_groups.memberships(org, at_most=ceiling)
+    text = await pg_groups.memberships(org, at_most=ceiling or None)
     if text is None:
         raise ScopeTooLargeError(
             f"The org's identity-provider groups hold more than {ceiling:,} member rows, too "

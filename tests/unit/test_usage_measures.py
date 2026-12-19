@@ -548,7 +548,7 @@ def test_compute_by_group_under_postgres_joins_the_heads_memberships(
     """The head holds the groups and the ClickHouse rows stopped at its copy: Bob left eng
     and Carol joined sre after it, in the head alone, and the compute rows follow the head."""
 
-    async def memberships(org: str, *, at_most: int) -> str:
+    async def memberships(org: str, *, at_most: int | None) -> str:
         assert org == "acme"
         # As Postgres writes the text.
         return (
@@ -574,7 +574,7 @@ def test_a_summary_by_group_with_compute_reads_the_heads_memberships_once(
     read from the head once for the request."""
     read: list[str] = []
 
-    async def memberships(org: str, *, at_most: int) -> str:
+    async def memberships(org: str, *, at_most: int | None) -> str:
         read.append(org)
         return (
             f'{{"member" : "{ALICE}", "group_id" : "eng"}}\n'

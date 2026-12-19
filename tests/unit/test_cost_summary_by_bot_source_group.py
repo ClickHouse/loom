@@ -159,7 +159,7 @@ def test_by_group_under_postgres_the_groups_are_the_heads(
     """The head holds the groups and the ClickHouse rows stopped at its copy: Bob left eng
     and Carol joined sre after it, in the head alone."""
 
-    async def memberships(org: str, *, at_most: int) -> str:
+    async def memberships(org: str, *, at_most: int | None) -> str:
         assert org == "acme"
         return HEAD_MEMBERSHIPS
 
@@ -182,7 +182,7 @@ def test_by_group_and_model_under_postgres_the_groups_are_the_heads(
 ) -> None:
     """The scan by model joins the head's memberships as the plain scan does."""
 
-    async def memberships(org: str, *, at_most: int) -> str:
+    async def memberships(org: str, *, at_most: int | None) -> str:
         return HEAD_MEMBERSHIPS
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
@@ -197,8 +197,9 @@ def test_by_group_and_model_under_postgres_the_groups_are_the_heads(
 
 class _Head:
     """The head's member rows, (group id, member, group deleted), on one pooled connection
-    that answers each page of `pg_groups.memberships` as its statement does: the next rows
-    past the key in key order, the live groups' as text a line."""
+    that answers the count and each page of `pg_groups.memberships` as their statements do:
+    the rows counted up to the limit; the next rows past the key in key order, the live
+    groups' as text a line."""
 
     def __init__(self, *rows: tuple[str, str, bool]) -> None:
         self.rows = sorted(rows)
@@ -211,6 +212,9 @@ class _Head:
     @asynccontextmanager
     async def transaction(self, **options: Any) -> AsyncIterator[None]:
         yield
+
+    async def fetchval(self, sql: str, org: str, limit: int) -> int:
+        return min(len(self.rows), limit)
 
     async def fetchrow(
         self, sql: str, org: str, group_id: str, member: str, limit: int
@@ -250,10 +254,11 @@ class _NoClickHouse:
 
 @sql_test
 def test_by_group_under_postgres_an_org_past_the_member_ceiling_is_refused(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """Refused at the first page past the ceiling, before any ClickHouse statement; a
-    deleted group's rows count. ClickHouse-only joins its own table and is not bounded."""
+    """Refused on the count, before any page or ClickHouse statement; a deleted group's
+    rows count. At 0 the ceiling is off. ClickHouse-only joins its own table and is not
+    bounded."""
     head = _Head(("eng", ALICE, False), ("old", BOB, True), ("sre", CAROL, False))
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "connection", head.connection)
@@ -262,7 +267,12 @@ def test_by_group_under_postgres_an_org_past_the_member_ceiling_is_refused(
     with pytest.raises(ScopeTooLargeError) as refused:
         _summary(monkeypatch, ["idp_group"], _NoClickHouse())
     assert refused.value.extra == {"field": "group_by", "ceiling": 2}
-    assert head.pages == 3
+    assert head.pages == 0
+
+    monkeypatch.setattr(settings, "cost_group_members_ceiling_rows", 0)
+    out = _summary(monkeypatch, ["idp_group"], KeptCH(tmp_path, *_setup()))
+    assert {r.idp_group: r.ops for r in out.rows} == {"group:eng": 1, "group:sre": 1, "": 3}
+    assert head.pages == 4
 
     monkeypatch.setattr(pg, "enabled", lambda: False)
     monkeypatch.setattr(settings, "cost_group_members_ceiling_rows", 1)
@@ -274,7 +284,7 @@ def test_by_group_under_postgres_an_org_past_the_member_ceiling_is_refused(
 def test_by_group_under_postgres_an_org_with_no_live_group_reads_one_row(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    async def memberships(org: str, *, at_most: int) -> str:
+    async def memberships(org: str, *, at_most: int | None) -> str:
         return ""
 
     monkeypatch.setattr(pg, "enabled", lambda: True)

@@ -353,13 +353,17 @@ async def test_postgres_reads_the_live_groups_with_a_member_and_the_tree_from_th
 
 
 class _Pages:
-    """A pooled connection that answers the memberships pages in turn, recording each
-    checkout, transaction and page asked for."""
+    """A pooled connection that answers the count of the org's `rows` member rows and the
+    memberships pages in turn, each within its transaction, recording each checkout,
+    transaction, count and page asked for."""
 
-    def __init__(self, *pages: dict[str, Any]) -> None:
+    def __init__(self, rows: int, *pages: dict[str, Any]) -> None:
+        self.rows = rows
         self.pages = list(pages)
         self.checkouts = 0
         self.transactions: list[dict[str, Any]] = []
+        self.in_transaction = False
+        self.counted: list[tuple[Any, ...]] = []
         self.asked: list[tuple[Any, ...]] = []
 
     @asynccontextmanager
@@ -370,10 +374,19 @@ class _Pages:
     @asynccontextmanager
     async def transaction(self, **options: Any) -> AsyncIterator[None]:
         self.transactions.append(options)
-        yield
+        self.in_transaction = True
+        try:
+            yield
+        finally:
+            self.in_transaction = False
+
+    async def fetchval(self, sql: str, org: str, limit: int) -> int:
+        assert sql == pg_groups._MEMBER_ROWS and self.in_transaction
+        self.counted.append((org, limit))
+        return min(self.rows, limit)
 
     async def fetchrow(self, sql: str, *args: Any) -> dict[str, Any]:
-        assert sql == pg_groups._MEMBERSHIPS
+        assert sql == pg_groups._MEMBERSHIPS and self.in_transaction
         self.asked.append(args)
         return self.pages.pop(0)
 
@@ -386,8 +399,10 @@ AMY_OPS = '{"member" : "user:amy", "group_id" : "ops"}'
 async def test_an_orgs_memberships_are_read_in_key_order_pages_on_one_connection(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Five member rows, at a ceiling of five: counted up to six, then read."""
     monkeypatch.setattr(pg_groups, "_MEMBERSHIPS_PAGE", 2)
     head = _Pages(
+        5,
         {"n": 2, "last": ["finance", "user:bob"], "body": f"{AMY_FINANCE}\n{BOB_FINANCE}"},
         # A deleted group's rows alone: no text, and the next page starts past them.
         {"n": 2, "last": ["gone", "user:cat"], "body": ""},
@@ -396,6 +411,7 @@ async def test_an_orgs_memberships_are_read_in_key_order_pages_on_one_connection
     monkeypatch.setattr(pg, "connection", head.connection)
     whole = await pg_groups.memberships(ORG, at_most=5)
     assert whole == f"{AMY_FINANCE}\n{BOB_FINANCE}\n{AMY_OPS}"
+    assert head.counted == [(ORG, 6)]
     assert head.asked == [
         (ORG, "", "", 2),
         (ORG, "finance", "user:bob", 2),
@@ -404,29 +420,26 @@ async def test_an_orgs_memberships_are_read_in_key_order_pages_on_one_connection
     assert head.checkouts == 1
     assert head.transactions == [{"isolation": "repeatable_read", "readonly": True}]
 
-    # A full last page: the page after it reads no row, and ends the read.
+    # A full last page: the page after it reads no row, and ends the read. No ceiling: no
+    # count.
     head = _Pages(
+        2,
         {"n": 2, "last": ["finance", "user:bob"], "body": f"{AMY_FINANCE}\n{BOB_FINANCE}"},
         {"n": None, "last": None, "body": ""},
     )
     monkeypatch.setattr(pg, "connection", head.connection)
-    assert await pg_groups.memberships(ORG, at_most=2) == f"{AMY_FINANCE}\n{BOB_FINANCE}"
-    assert len(head.asked) == 2 and head.checkouts == 1
+    assert await pg_groups.memberships(ORG, at_most=None) == f"{AMY_FINANCE}\n{BOB_FINANCE}"
+    assert head.counted == [] and len(head.asked) == 2 and head.checkouts == 1
 
 
-async def test_an_orgs_memberships_past_the_ceiling_are_refused_at_the_first_page_past_it(
+async def test_an_orgs_memberships_past_the_ceiling_are_refused_before_any_page(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The rows of a deleted group count: the read pays for them."""
-    monkeypatch.setattr(pg_groups, "_MEMBERSHIPS_PAGE", 2)
-    head = _Pages(
-        {"n": 2, "last": ["finance", "user:bob"], "body": f"{AMY_FINANCE}\n{BOB_FINANCE}"},
-        {"n": 2, "last": ["gone", "user:cat"], "body": ""},
-        {"n": 1, "last": ["ops", "user:amy"], "body": AMY_OPS},
-    )
+    """Counted in the pages' transaction, so the count and the pages read one snapshot."""
+    head = _Pages(5)
     monkeypatch.setattr(pg, "connection", head.connection)
-    assert await pg_groups.memberships(ORG, at_most=3) is None
-    assert len(head.asked) == 2 and head.checkouts == 1
+    assert await pg_groups.memberships(ORG, at_most=4) is None
+    assert head.counted == [(ORG, 5)] and head.asked == [] and head.checkouts == 1
 
 
 class _Writing:

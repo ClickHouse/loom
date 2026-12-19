@@ -146,7 +146,8 @@ is the process that wrote the row. A bench run with a service-account token is
   scope, with each call counted once. A call by a caller in no group, or by no caller
   (a worker), reads `''`. Under the Postgres authority the summary sends the org's
   memberships with its read: past `LOOM_COST_GROUP_MEMBERS_CEILING_ROWS` member rows
-  (2,000,000 by default, a deleted group's included) it answers 422 `SCOPE_TOO_LARGE`.
+  (2,000,000 by default, a deleted group's included; 0 = off) it answers 422
+  `SCOPE_TOO_LARGE`.
 
 ### Storage, index memory and compute
 

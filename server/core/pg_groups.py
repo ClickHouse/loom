@@ -219,32 +219,41 @@ _MEMBERSHIPS = """
 """
 
 
-async def memberships(org: str, *, at_most: int) -> str | None:
+# The org's member rows, a deleted group's included, counted up to $2: about 0.1 s a
+# million rows, so an org past the ceiling is refused before any page is built.
+_MEMBER_ROWS = """
+    SELECT count(*) FROM (
+        SELECT 1 FROM loom.principal_group_members WHERE org = $1 LIMIT $2
+    ) AS r
+"""
+
+
+async def memberships(org: str, *, at_most: int | None) -> str | None:
     """Each (member, group id) of the live groups of `org`, a JSON object a line ('' for
     none), as text Postgres builds, so the server does no work per pair; None when the org
-    holds more than `at_most` member rows, a deleted group's included. One statement over
-    millions of rows would outlast the statement timeout and hold the whole text in the
-    backend's memory, so the rows are read in pages of `_MEMBERSHIPS_PAGE`, on one
-    connection and at one snapshot, and the read stops at the first page past `at_most`."""
+    holds more than `at_most` member rows, a deleted group's included (None: no bound),
+    counted before any page is read. One statement over millions of rows would outlast the
+    statement timeout and hold the whole text in the backend's memory, so the rows are read
+    in pages of `_MEMBERSHIPS_PAGE`, on one connection and at one snapshot."""
     if pg.unstorable(org):
         return ""
     bodies: list[str] = []
-    read = 0
     # Before every key: a group id is never empty (`group_values`), and COLLATE "C" sorts
     # the empty text before any other.
     after = ["", ""]
     async with pg.connection() as conn:
         try:
             async with conn.transaction(isolation="repeatable_read", readonly=True):
+                if (
+                    at_most is not None
+                    and await conn.fetchval(_MEMBER_ROWS, org, at_most + 1) > at_most
+                ):
+                    return None
                 while True:
                     page = await conn.fetchrow(_MEMBERSHIPS, org, *after, _MEMBERSHIPS_PAGE)
-                    n = page["n"] or 0
-                    read += n
-                    if read > at_most:
-                        return None
                     if page["body"]:
                         bodies.append(page["body"])
-                    if n < _MEMBERSHIPS_PAGE:
+                    if (page["n"] or 0) < _MEMBERSHIPS_PAGE:
                         break
                     after = page["last"]
         except Exception as e:
