@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import uuid
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
@@ -638,26 +638,16 @@ async def write_record(input: MemoryRecordWriteInput) -> MemoryRecordWriteOutput
     await get_client().insert(
         "loom.memory_records",
         [
-            {
-                "record_id": record_id,
-                "org": input.org,
-                "namespace": input.namespace,
-                "schema_id": schema_id,
-                "schema_name": input.schema_name,
-                "memory_key": memory_key,
-                "memory_id": input.memory_id,
-                "identity_agent": input.agent,
-                "user_id": input.user_id,
-                "session_id": input.session_id,
-                "record_json": json.dumps(record_json, sort_keys=True, default=str),
-                "status": "active",
-                "valid_at": input.valid_at,
-                "valid_to": input.valid_to,
-                "version": version,
-                "created_at": now,
-                "updated_at": now,
-                "tombstoned_at": None,
-            }
+            _record_row(
+                input,
+                schema_id=schema_id,
+                memory_key=memory_key,
+                record_id=record_id,
+                record_json=record_json,
+                status="active",
+                version=version,
+                now=now,
+            )
         ],
     )
     rows = _record_field_rows(input, field_map, record_id=record_id, version=version, now=now)
@@ -680,17 +670,45 @@ async def write_record(input: MemoryRecordWriteInput) -> MemoryRecordWriteOutput
     return out
 
 
-async def write_closed_record(
+def _record_row(
     input: MemoryRecordWriteInput,
     *,
-    status: Literal["superseded"] = "superseded",
-    valid_at: datetime | None,
-    valid_to: datetime | None,
-) -> str:
-    """Insert a record version that is not the key's active one, with `status` and the
-    given validity and its field rows, at `next_version()`; it supersedes nothing. Its
-    fields are checked as `write_record` checks them. A closed version lives in ClickHouse
-    under either memory authority. Answers the record id."""
+    schema_id: str,
+    memory_key: str,
+    record_id: str,
+    record_json: Mapping[str, Any],
+    status: Literal["active", "superseded"],
+    version: int,
+    now: datetime,
+) -> dict[str, Any]:
+    """The `memory_records` row of a new record of `input`, with its validity."""
+    return {
+        "record_id": record_id,
+        "org": input.org,
+        "namespace": input.namespace,
+        "schema_id": schema_id,
+        "schema_name": input.schema_name,
+        "memory_key": memory_key,
+        "memory_id": input.memory_id,
+        "identity_agent": input.agent,
+        "user_id": input.user_id,
+        "session_id": input.session_id,
+        "record_json": json.dumps(record_json, sort_keys=True, default=str),
+        "status": status,
+        "valid_at": input.valid_at,
+        "valid_to": input.valid_to,
+        "version": version,
+        "created_at": now,
+        "updated_at": now,
+        "tombstoned_at": None,
+    }
+
+
+async def write_closed_record(input: MemoryRecordWriteInput) -> str:
+    """Insert a `superseded` record version beside the key's active one, with the input's
+    validity and its field rows, at `next_version()`; it supersedes nothing. Its fields are
+    checked as `write_record` checks them. A closed version lives in ClickHouse under
+    either memory authority. Answers the record id."""
     schema_id, field_defs, field_map = await _active_schema(
         input.org, input.namespace, input.schema_name
     )
@@ -700,33 +718,19 @@ async def write_closed_record(
     now = naive_utc_now()
     version = next_version()
     record_json = {name: field.value for name, field in input.fields.items()}
-    await get_client().insert(
-        "loom.memory_records",
-        [
-            {
-                "record_id": record_id,
-                "org": input.org,
-                "namespace": input.namespace,
-                "schema_id": schema_id,
-                "schema_name": input.schema_name,
-                "memory_key": memory_key,
-                "memory_id": input.memory_id,
-                "identity_agent": input.agent,
-                "user_id": input.user_id,
-                "session_id": input.session_id,
-                "record_json": json.dumps(record_json, sort_keys=True, default=str),
-                "status": status,
-                "valid_at": valid_at,
-                "valid_to": valid_to,
-                "version": version,
-                "created_at": now,
-                "updated_at": now,
-                "tombstoned_at": None,
-            }
-        ],
+    row = _record_row(
+        input,
+        schema_id=schema_id,
+        memory_key=memory_key,
+        record_id=record_id,
+        record_json=record_json,
+        status="superseded",
+        version=version,
+        now=now,
     )
+    await get_client().insert("loom.memory_records", [row])
     rows = _record_field_rows(input, field_map, record_id=record_id, version=version, now=now)
-    await record_rewrites.insert_fields(rows)
+    await get_client().insert("loom.memory_record_fields", rows)
     return record_id
 
 
@@ -822,15 +826,18 @@ def _restamped_fields(
 
 def _restamped(
     held: record_rewrites.StoredRecord, change: RecordChange, now: datetime
-) -> tuple[str, str, datetime | None, datetime | None]:
-    """The values a rewrite changes: the record's JSON, status, valid_to and tombstoned_at."""
+) -> record_rewrites.Restamp:
+    """The values a rewrite of `held` writes."""
     status, tombstoned_at = held.status, held.row["tombstoned_at"]
     if change.status is not UNSET:
         status = change.status
         tombstoned_at = now if change.status == "tombstoned" else None
-    valid_to = held.row["valid_to"] if change.valid_to is UNSET else change.valid_to
-    text = json.dumps(dict(change.record_json), sort_keys=True, default=str)
-    return text, status, valid_to, tombstoned_at
+    return record_rewrites.Restamp(
+        record_json=json.dumps(dict(change.record_json), sort_keys=True, default=str),
+        status=status,
+        valid_to=held.row["valid_to"] if change.valid_to is UNSET else change.valid_to,
+        tombstoned_at=tombstoned_at,
+    )
 
 
 async def restamp_records(
@@ -852,14 +859,16 @@ async def restamp_records(
     the write is checked as `write_record`'s. A change that makes a record active while
     another record of the key stays active is refused (`SecondActiveRecordError`). Under the
     Postgres authority the key's held head and the pending `record.publish` rows of the
-    records are rewritten first, under the key's record lock. Answers the records
-    rewritten: one stored at a version other than its change's `read_version`, or moved
-    during the call, is left and logged, so its caller reads again."""
+    records are rewritten first, under the key's record lock, and a record the authority
+    holds at another version than the one read, or made active while the head is a record
+    the call leaves, is left (`pg_records.restamp_heads`). Answers the records rewritten:
+    one stored at a version other than its change's `read_version`, or moved during the
+    call, is left and logged, so its caller reads again."""
     if not changes:
         return 0
     _schema_id, field_defs, field_map = await _active_schema(org, namespace, schema)
     stored, active, fields = await record_rewrites.stored(
-        org, namespace, schema, memory_key, changes
+        org, namespace, schema, memory_key, changes, field_map
     )
     todo = {
         rid: c
@@ -869,7 +878,7 @@ async def restamp_records(
     now = naive_utc_now()
     values = {rid: _restamped(stored[rid], c, now) for rid, c in todo.items()}
     live = (active - set(values)) | {
-        rid for rid, (_j, status, _v, gone) in values.items() if status == "active" and gone is None
+        rid for rid, v in values.items() if v.status == "active" and v.tombstoned_at is None
     }
     if len(live) > 1 and any(c.status == "active" for c in todo.values()):
         raise SecondActiveRecordError(f"the key would hold {len(live)} active records")
@@ -887,44 +896,62 @@ async def restamp_records(
         for rid, put in inputs.items():
             named = {n: RecordFieldInput() for n in todo[rid].record_json} | put.fields
             _check_record_fields(put.model_copy(update={"fields": named}), field_defs, field_map)
-    version = max([next_version(), *(stored[rid].version + 1 for rid in values)])
+    read_versions = {rid: stored[rid].version for rid in values}
+    version = max([next_version(), *(v + 1 for v in read_versions.values())])
     field_rows = {
         rid: _record_field_rows(put, field_map, record_id=rid, version=version, now=now)
         for rid, put in inputs.items()
     }
     if values and pg.enabled():
         rows = [
-            {**stored[rid].row, "record_json": text, "status": status, "valid_to": valid_to}
-            | {"tombstoned_at": gone, "version": version, "updated_at": now}
-            for rid, (text, status, valid_to, gone) in values.items()
+            {**stored[rid].row, **v._asdict(), "version": version, "updated_at": now}
+            for rid, v in values.items()
         ]
-        leases = await pg_records.restamp_heads(
-            org, namespace, schema, memory_key, rows, field_rows, scrub=scrub
+        held = await pg_records.restamp_heads(
+            org, namespace, schema, memory_key, rows, field_rows, read_versions, scrub=scrub
         )
+        values = {rid: v for rid, v in values.items() if rid not in held.left}
         if scrub:
-            await pg.wait_out(leases)
+            await pg.wait_out(held.leases)
     landed = (
         await record_rewrites.restamp(
-            org,
-            namespace,
-            schema,
-            memory_key,
-            values,
-            {rid: stored[rid].version for rid in values},
-            version=version,
-            now=now,
+            org, namespace, schema, memory_key, values, read_versions, version=version, now=now
         )
         if values
         else set()
     )
-    await record_rewrites.insert_fields([r for rid in sorted(landed) for r in field_rows[rid]])
+    if landed:
+        await get_client().insert(
+            "loom.memory_record_fields", [r for rid in sorted(landed) for r in field_rows[rid]]
+        )
     if scrub:
         await record_rewrites.delete_below(
-            org, namespace, schema, memory_key, landed, version=version
+            org,
+            namespace,
+            schema,
+            memory_key,
+            landed,
+            _named_fields(field_map, (stored[rid].row["record_json"] for rid in landed)),
+            version=version,
         )
     if left := len(changes) - len(landed):
         log.warning("record rewrite left %d of %d records of a key", left, len(changes))
     return len(landed)
+
+
+def _named_fields(field_map: Mapping[str, Any], held: Iterable[str]) -> list[str]:
+    """The field names records may hold rows of: the schema's, and every key of the
+    records' stored JSON, which names a field a schema registered again under the name no
+    longer holds."""
+    names = set(field_map)
+    for text in held:
+        try:
+            parsed = json.loads(text or "{}")
+        except ValueError:
+            continue
+        if isinstance(parsed, dict):
+            names.update(str(k) for k in parsed)
+    return sorted(names)
 
 
 async def _records_by_ids(

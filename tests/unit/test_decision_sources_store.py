@@ -5,6 +5,7 @@ form field."""
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import replace
 from typing import Any
@@ -177,6 +178,49 @@ async def test_the_erasure_form_deletes_the_keys_then_reads_what_is_left() -> No
     assert delete.sql.lstrip().startswith("DELETE FROM loom.decision_sources")
     assert "version <= {now:UInt64}" in delete.sql and delete.params["keys"] == ["decision:k"]
     assert "FINAL" not in read.sql
+
+
+def _said(text: str, record_id: str = "") -> Quote:
+    return Quote(text, None, "", None, None, None, "", record_id=record_id)
+
+
+def _stamped(edge: LineageEdge, ids: list[str], active: str | None = None) -> Any:
+    """The quotes' texts and the speaker a version stamp leaves, None when untouched."""
+    values = store._unstamped(edge, ids, active, "redact")
+    if values is None:
+        return None
+    quotes, _flags, speaker, keys, _cause = values
+    return [q["text"] for q in json.loads(quotes)], speaker, keys
+
+
+def test_a_version_stamp_takes_each_quote_whose_versions_it_names_all_of() -> None:
+    """Fails when a stamp keeps a quote that supports only stamped versions (an untagged
+    one included), takes one another version still holds, or keeps the speaker once no
+    quote is left or no other version is supported."""
+    tagged = _edge(
+        quotes=(_said("two", "v1"), _said("one", "v2")),
+        record_ids=("v1", "v2"),
+        speaker="Ben",
+        speaker_keys=("k-ben",),
+    )
+    assert _stamped(tagged, ["v1"]) == (["one"], "Ben", ["k-ben"])
+    once = replace(tagged, quotes=(_said("one", "v2"),))
+    # One version at a time: once no quote is left, the speaker goes too.
+    assert _stamped(once, ["v2"]) == ([], "", [])
+    assert _stamped(tagged, ["v3"]) is None
+
+    # An untagged quote supports the edge's versions: it goes with the last of them.
+    shared = replace(tagged, quotes=(_said("both"),))
+    assert _stamped(shared, ["v1"]) == (["both"], "Ben", ["k-ben"])
+    assert _stamped(shared, ["v1", "v2"]) == ([], "", [])
+    alone = replace(tagged, quotes=(_said("only"),), record_ids=("v1",))
+    assert _stamped(alone, ["v1"]) == ([], "", [])
+
+    # An edge naming no version supports the key's active one.
+    early = _edge(quotes=(_said("ship it"),), speaker="Ana", speaker_keys=("k-ana",))
+    assert _stamped(early, ["v9"], active="v9") == ([], "", [])
+    assert _stamped(early, ["v9"], active="v8") is None
+    assert _stamped(early, ["v9"]) is None
 
 
 async def test_rewrite_edges_is_one_statement_and_one_read_back_a_slice() -> None:

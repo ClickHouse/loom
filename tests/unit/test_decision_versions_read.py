@@ -81,17 +81,19 @@ def _sha(outcome: str) -> str:
     return sha256_value(memory_value(_payload(outcome)))
 
 
-def test_current_is_the_version_said_latest_ingest_time_breaking_ties() -> None:
+def test_versions_order_by_said_time_then_ingest_time_and_the_active_one_is_current() -> None:
     later = datetime(2031, 1, 1, tzinfo=UTC)
     stamps = [
-        dv.VersionStamp("old", None, later + timedelta(days=9)),
+        # No said time: its ingest time stands in, as the record history reads it.
+        dv.VersionStamp("unsaid", None, later + timedelta(hours=2)),
         dv.VersionStamp("a", later, later),
         dv.VersionStamp("b", later, later + timedelta(hours=1)),
         dv.VersionStamp("c", later - timedelta(days=1), later + timedelta(days=2)),
     ]
-    assert [s.record_id for s in dv.place(stamps)] == ["old", "c", "a", "b"]
-    assert dv.current(stamps) == "b"
-    assert dv.current([]) is None
+    assert [s.record_id for s in dv.oldest_first(stamps)] == ["c", "a", "b", "unsaid"]
+    assert dv.current(stamps, active_id=None) == "unsaid"
+    assert dv.current(stamps, active_id="a") == "a"
+    assert dv.current([], active_id=None) is None
 
 
 def test_an_edge_supports_the_versions_it_names_and_an_untagged_one_the_active() -> None:
@@ -140,12 +142,13 @@ def test_versions_map_to_their_edges_and_the_current_one_by_said_time() -> None:
     assert all(v.said_at is not None and v.said_at.tzinfo is UTC for v in out)
 
 
-def test_an_unsaid_version_sorts_first_and_rejected_ones_are_not_versions() -> None:
-    v0 = _record("r0", "Use cron", at=T0 + timedelta(days=5))
-    v1 = _record("r1", "Use the queue", status="active", said=T0, at=T0)
-    gone = _record("r9", "Use files", status="tombstoned", said=T0 + timedelta(days=9))
-    out = key_versions(EXTRACTOR_AGENT, [v0, v1, gone], [], [], {})
-    assert [(v.version_id, v.current) for v in out] == [("r0", False), ("r1", True)]
+def test_an_active_record_with_no_said_time_stays_current_beside_a_dated_one() -> None:
+    """Fails when a superseded version said after the active record's write reads as
+    current while the record history answers the active record."""
+    active = _record("r1", "Use the queue", status="active", at=T0)
+    dated = _record("r0", "Use cron", said=T0 + timedelta(days=2), at=T0 + timedelta(days=3))
+    out = key_versions(EXTRACTOR_AGENT, [dated, active], [], [], {})
+    assert [(v.version_id, v.current) for v in out] == [("r1", True), ("r0", False)]
 
 
 def test_memory_versions_are_those_written_with_a_record_or_stating_it() -> None:

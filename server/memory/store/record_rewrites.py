@@ -10,7 +10,7 @@ keeps them unless the erasure form deletes them."""
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Mapping
 from datetime import datetime
 from typing import Any, Final, NamedTuple
 
@@ -37,14 +37,18 @@ SELECT toString(record_id) AS rid
 FROM loom.memory_records FINAL
 WHERE {_KEY} AND status = 'active' AND tombstoned_at IS NULL
 LIMIT {{lim:UInt32}}"""
-# The field rows of the records, by the org, namespace and schema prefix and the ids.
-_FIELDS: Final = """
+# The field rows of the records over the whole sort key of loom.memory_record_fields: the
+# org, namespace and schema, the field names and the ids.
+_FIELD_ROWS: Final = (
+    "org = {org:String} AND namespace = {ns:String} AND schema_name = {schema:String}"
+    " AND field_name IN {names:Array(String)} AND record_id IN {ids:Array(UUID)}"
+)
+_FIELDS: Final = f"""
 SELECT toString(record_id) AS rid, field_name, value_string, toString(value_state) AS state,
   toString(evidence_id) AS evidence
 FROM loom.memory_record_fields FINAL
-WHERE org = {org:String} AND namespace = {ns:String} AND schema_name = {schema:String}
-  AND record_id IN {ids:Array(UUID)}
-LIMIT {lim:UInt32}"""
+WHERE {_FIELD_ROWS}
+LIMIT {{lim:UInt32}}"""
 # Each record again from its stored row, while that row is still at the version read: the
 # values the call changes come from {vals}, one tuple per id. Computed columns take new
 # names, so no expression or filter reads a shadowed column.
@@ -78,13 +82,22 @@ _SYNC: Final = " SETTINGS lightweight_deletes_sync = 2"
 _BELOW: Final = f"{_IDS} AND version < {{ver:UInt64}}"
 _SCRUBS: Final = (
     f"DELETE FROM loom.memory_records WHERE {_KEY} AND {_BELOW}{_SYNC}",
-    "DELETE FROM loom.memory_record_fields WHERE org = {org:String} AND namespace = {ns:String}"
-    f" AND schema_name = {{schema:String}} AND {_BELOW}{_SYNC}",
+    f"DELETE FROM loom.memory_record_fields WHERE {_FIELD_ROWS} AND version < {{ver:UInt64}}"
+    f"{_SYNC}",
     f"DELETE FROM loom.memory_record_versions WHERE {_KEY} AND {_BELOW}{_SYNC}",
     f"DELETE FROM loom.memory_record_conflicts WHERE {_KEY}"
     " AND (prior_record_id IN {ids:Array(UUID)} OR incoming_record_id IN {ids:Array(UUID)})"
     f"{_SYNC}",
 )
+
+
+class Restamp(NamedTuple):
+    """The values a rewrite writes over a record's stored row."""
+
+    record_json: str
+    status: str
+    valid_to: datetime | None
+    tombstoned_at: datetime | None
 
 
 class StoredRecord(NamedTuple):
@@ -112,18 +125,22 @@ async def stored(
     schema: str,
     memory_key: str,
     record_ids: Collection[str],
+    field_names: Collection[str],
     *,
     ch: _CHClient | None = None,
 ) -> tuple[dict[str, StoredRecord], set[str], dict[str, dict[str, StoredField]]]:
     """Read sequentially: the records `record_ids` of the key, any status; the key's active
-    record ids; and each record's field rows by name."""
+    record ids; and each record's field rows of `field_names` by name."""
     client = ch or _default_client()
     ids = sorted(set(record_ids))
     params = _params(org, namespace, schema, memory_key) | {"ids": ids}
+    names = sorted(set(field_names))
     with own_write_reads():
         rows = await client.query_all(_STORED, params | {"lim": len(ids)})
         active = await client.query_all(_ACTIVE, params | {"lim": 1_000})
-        fields = await client.query_all(_FIELDS, params | {"lim": 1_000 * len(ids)})
+        fields = await client.query_all(
+            _FIELDS, params | {"names": names, "lim": len(names) * len(ids)}
+        )
     records = {
         str(r["rid"]): StoredRecord(
             str(r["state"]),
@@ -146,21 +163,20 @@ async def restamp(
     namespace: str,
     schema: str,
     memory_key: str,
-    values: Mapping[str, tuple[str, str, datetime | None, datetime | None]],
+    values: Mapping[str, Restamp],
     read_versions: Mapping[str, int],
     *,
     version: int,
     now: datetime,
     ch: _CHClient | None = None,
 ) -> set[str]:
-    """Write each record of `values` (record id -> its JSON, status, valid_to and
-    tombstoned_at) again at `version`, only while it is still at its version in
-    `read_versions`. Answers the ids whose row landed."""
+    """Write each record of `values` again at `version` with its new values, only while it
+    is still at its version in `read_versions`. Answers the ids whose row landed."""
     client = ch or _default_client()
     ids = sorted(values)
     params = _params(org, namespace, schema, memory_key) | {
         "ids": ids,
-        "vals": [values[i] for i in ids],
+        "vals": [tuple(values[i]) for i in ids],
         "vers": [read_versions[i] for i in ids],
         "ver": version,
         "now": now,
@@ -171,28 +187,26 @@ async def restamp(
     return {str(r["rid"]) for r in back}
 
 
-async def insert_fields(rows: Sequence[dict[str, Any]], *, ch: _CHClient | None = None) -> None:
-    if rows:
-        await (ch or _default_client()).insert("loom.memory_record_fields", list(rows))
-
-
 async def delete_below(
     org: str,
     namespace: str,
     schema: str,
     memory_key: str,
     record_ids: Collection[str],
+    field_names: Collection[str],
     *,
     version: int,
     ch: _CHClient | None = None,
 ) -> None:
     """The erasure form: every row of `record_ids` below `version` in the three record
-    tables, and every conflict row naming one, one statement per table for all of them."""
+    tables (in `loom.memory_record_fields`, those of `field_names`), and every conflict row
+    naming one, one statement per table for all of them."""
     if not record_ids:
         return
     client = ch or _default_client()
     params = _params(org, namespace, schema, memory_key) | {
         "ids": sorted(set(record_ids)),
+        "names": sorted(set(field_names)),
         "ver": version,
     }
     with governance_journal.not_journalled("store.superseded"):

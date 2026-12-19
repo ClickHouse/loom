@@ -827,9 +827,12 @@ _CENSUS: tuple[Substrate, ...] = (
         speaker_step="speaker.decisions",
     ),
     # Proposed versions of mined decisions awaiting review: a record and quotes of a
-    # document. A namespace's rows are its decisions' and those quoting its documents; a
-    # user's, those quoting a document the user wrote, found as the edges are. Every
-    # version goes.
+    # document, each quote with its speaker. A namespace's rows are its decisions' and
+    # those quoting its documents; a user's, those quoting a document the user wrote, found
+    # as the edges are. Every version goes. The speaker scope does not count the table: a
+    # speaker erasure reaches a proposal only through its key, whose purge deletes the
+    # key's proposals. No writer stores a proposal yet, and one needs the speaker erasure
+    # to judge a proposal by its own quotes first.
     Substrate(
         "loom.decision_proposals",
         user_pred=USER_DOC_EDGE_MATCH,

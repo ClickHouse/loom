@@ -1,7 +1,11 @@
-"""The people read's statement: the decision keys whose live memory rows carry any of a set
-of people tags (`decision:owner:<key>`, `decision:maker:<key>`), served by the `tags_skip`
-bloom index of `loom.memory` (docs/architecture/decision-lineage.md, Versions and their
-sources)."""
+"""The people read's statement: the decision keys whose memory rows not deleted carry any of
+a set of people tags (`decision:owner:<key>`, `decision:maker:<key>`), served by the
+`tags_skip` bloom index of `loom.memory` (docs/architecture/decision-lineage.md, Versions
+and their sources).
+
+A row a person's tag stays on until it is deleted counts, whether or not it is served now
+(an expired row, one whose stated end passed, a superseded one): an erasure of the person
+must reach it, and a read that serves decisions applies its own liveness to the keys."""
 
 from __future__ import annotations
 
@@ -42,8 +46,8 @@ async def tagged(
     after: tuple[str, str],
     ch: _CHClient | None = None,
 ) -> list[Tagged]:
-    """The decision keys of `namespaces` whose live rows carry any of `tags`, at most
-    `limit`, ordered by (namespace, key) after `after`."""
+    """The decision keys of `namespaces` whose rows not deleted carry any of `tags`, at
+    most `limit`, ordered by (namespace, key) after `after`."""
     if not namespaces or not tags or limit <= 0:
         return []
     rows = await (ch or _default_client()).query_all(

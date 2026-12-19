@@ -625,27 +625,31 @@ _STAMP_BACK: Final = f"""SELECT {_KEY_COLUMNS}, version, quotes
 
 
 def _unstamped(
-    edge: LineageEdge, record_ids: Collection[str], cause: str
+    edge: LineageEdge, record_ids: Collection[str], active_id: str | None, cause: str
 ) -> tuple[Any, ...] | None:
-    """`edge`'s `_STAMPED` values with the quotes tagged with `record_ids` gone, with the
-    check flags on them, and with no speaker once the edge supports no other version;
-    None when the edge names none of `record_ids`."""
+    """`edge`'s `_STAMPED` values with every quote whose versions are all of `record_ids`
+    gone, with the check flags on them, and with no speaker once no quote remains or the
+    edge supports no other version; None when the edge supports none of `record_ids`. A
+    quote naming no version supports the edge's versions: its `record_ids`, or the key's
+    active one (`active_id`) on an edge that names none."""
     gone = set(record_ids)
-    tagged = {n for n, q in enumerate(edge.quotes) if q.record_id in gone}
-    if not tagged and gone.isdisjoint(edge.record_ids):
+    versions = set(edge.record_ids) or ({active_id} if active_id else set())
+    held = [{q.record_id} if q.record_id else versions for q in edge.quotes]
+    supported = versions.union(*held)
+    if supported.isdisjoint(gone):
         return None
-    kept = [q for n, q in enumerate(edge.quotes) if n not in tagged]
+    dropped = {n for n, of in enumerate(held) if of and of <= gone}
+    kept = [q for n, q in enumerate(edge.quotes) if n not in dropped]
     moved = {
-        old: new for new, old in enumerate(n for n in range(len(edge.quotes)) if n not in tagged)
+        old: new for new, old in enumerate(n for n in range(len(edge.quotes)) if n not in dropped)
     }
     flags = [
         f if f.quote_index is None else replace(f, quote_index=moved[f.quote_index])
         for f in edge.check_flags
         if f.quote_index is None or f.quote_index in moved
     ]
-    others = set(edge.record_ids) - gone
-    others |= {q.record_id for q in kept if q.record_id}
-    speaker, keys = (edge.speaker, list(edge.speaker_keys)) if others else ("", [])
+    labelled = bool(kept) and bool(supported - gone)
+    speaker, keys = (edge.speaker, list(edge.speaker_keys)) if labelled else ("", [])
     return (quotes_to_json(kept), flags_to_json(flags), speaker, keys, cause)
 
 
@@ -663,20 +667,23 @@ async def stamp_versions(
     key: MemoryKey,
     record_ids: Collection[str],
     *,
+    active_id: str | None,
     cause: str,
     ch: _CHClient | None = None,
 ) -> int:
-    """Empty, over the version each edge of `key` was read at, the quotes tagged with one of
-    `record_ids` (and the check flags on them), and the speaker and its person keys of an
-    edge that supports no other version; each edge keeps its address and state and takes
-    `cause`. Answers the edges whose stamp landed: an edge rewritten since its read is left
-    for the caller's next read."""
+    """Empty, over the version each edge of `key` was read at, the quotes that support only
+    versions of `record_ids` (and the check flags on them), and the speaker and its person
+    keys of an edge left with no quote or supporting no other version; each edge keeps its
+    address, state and `record_ids` and takes `cause`. A quote naming no version supports
+    its edge's versions, the key's active record (`active_id`) on an edge that names none.
+    Answers the edges whose stamp landed: an edge rewritten since its read is left for the
+    caller's next read."""
     if not record_ids:
         return 0
     client = ch or _default_client()
     with own_write_reads():
         edges = (await edges_of_decisions(org, [key], ch=client)).get(key, [])
-    items = [(e, v) for e in edges if (v := _unstamped(e, record_ids, cause)) is not None]
+    items = [(e, v) for e in edges if (v := _unstamped(e, record_ids, active_id, cause))]
     sql = _rewrite_sql(_STAMP_VALUES, row=_STAMP_ROW)
     written = 0
     for part in ch_params.chunks_multi(items, widths=_stamp_widths):

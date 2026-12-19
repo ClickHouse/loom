@@ -4,11 +4,14 @@ reads (docs/architecture/decision-lineage.md, Versions and their sources).
 
 A key's versions are its writer's active and superseded records; its writer is the one
 whose record is active, so a key no active record holds answers none. A version's said
-time is its record's `valid_at`, and the current version is the one said latest, ingest
-time breaking ties. Every statement runs as a decision statement (`ch.decision_reads`)."""
+time is its record's `valid_at`; versions are listed by said time (the write time of one
+that stores none), then write time, and the current version is the active record, as the
+key's record history answers it. Every statement runs as a decision statement
+(`ch.decision_reads`), the independent reads of a page at once."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -100,17 +103,17 @@ def key_versions(
     first: Mapping[str, int],
 ) -> list[VersionRead]:
     """One key's versions, oldest first: its writer's `held` records (active and
-    superseded), the `edges` of the key, the key's memory `history` of that writer and each
-    record's first version (`first`; its stored one when the history holds none)."""
+    superseded, as `records.kind_record_history` reads them), the `edges` of the key, the
+    key's memory `history` of that writer and each record's first version (`first`; its
+    stored one when the history holds none)."""
     stamps = [
         decision_versions.VersionStamp(
             r.record_id, as_aware_utc(r.valid_at), as_aware_utc(r.created_at)
         )
         for r in held
-        if r.status in decision_versions.STANDING
     ]
-    current = decision_versions.current(stamps)
     active = next((r.record_id for r in held if r.status == "active"), None)
+    current = decision_versions.current(stamps, active_id=active)
     held_versions = versions_of_records(
         history,
         [
@@ -120,7 +123,7 @@ def key_versions(
     )
     by_id = {r.record_id: r for r in held}
     out = []
-    for stamp in decision_versions.place(stamps):
+    for stamp in decision_versions.oldest_first(stamps):
         r = by_id[stamp.record_id]
         record = _record(r.record_json)
         out.append(
@@ -190,6 +193,12 @@ async def versions(
     return out
 
 
+async def _pending(
+    org: str, namespace: str, keys: list[str], wanted: bool
+) -> dict[str, list[Proposal]]:
+    return await decision_proposals.pending_of(org, namespace, keys) if wanted else {}
+
+
 async def _page(
     org: str, namespace: str, keys: list[str], with_proposals: bool
 ) -> dict[str, list[VersionRead]]:
@@ -200,16 +209,14 @@ async def _page(
     if not writers:
         return {}
     named = sorted(writers)
-    held = await records.kind_record_history(
-        org, namespace, SCHEMA_NAME, [(k, *writers[k]) for k in named]
-    )
     member: list[MemoryKey] = [(namespace, *writers[k], k) for k in named]
-    edges = await decision_sources.edges_of_decisions(org, member)
-    ladder, _cut = await upstream_reads.ladder_versions(
-        org, namespace, named, scope=WHOLE_NAMESPACE, states=False
+    held, edges, (ladder, _cut), first, proposals = await asyncio.gather(
+        records.kind_record_history(org, namespace, SCHEMA_NAME, [(k, *writers[k]) for k in named]),
+        decision_sources.edges_of_decisions(org, member),
+        upstream_reads.ladder_versions(org, namespace, named, scope=WHOLE_NAMESPACE, states=False),
+        records.first_versions(org, namespace, SCHEMA_NAME, named),
+        _pending(org, namespace, named, with_proposals),
     )
-    first = await records.first_versions(org, namespace, SCHEMA_NAME, named)
-    proposals = await decision_proposals.pending_of(org, namespace, named) if with_proposals else {}
     by_key: dict[str, list[KindRecord]] = {}
     for r in held:
         if r.identity == writers[r.memory_key]:

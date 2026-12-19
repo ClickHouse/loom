@@ -193,7 +193,7 @@ USER_DOC_EDGES = f"({EDGE_TEXT} AND {USER_DOC_EDGE_MATCH})"
 # quotes the namespace's documents, and to an erased user when it quotes a document the
 # user wrote (USER_DOC_EDGE_MATCH). PROPOSAL_NS_EQ contains NS_EQ, so a namespace list
 # rewrites it to `IN` the same way.
-PROPOSAL_NS_EQ = f"({NS_EQ} OR doc_{NS_EQ})"
+PROPOSAL_NS_EQ = f"({NS_EQ} OR doc_namespace = {{ns:String}})"
 USER_MEMORY_KEYS = f"hasAny(memory_keys, {USER_QUOTED_KEY_LIST})"
 MEMORY_KEYS_IN = "hasAny(memory_keys, {keys:Array(String)})"
 # A community row names an entity (and a label — the highest-degree member of

@@ -297,11 +297,11 @@ LIMIT {lim:UInt32}"""
 # Every record version of the keys, read as each record's latest row: the newest record
 # and the ordinal a link names. The newest record is the active one, else the one said
 # latest (its stated time, else its write time), then the one first written latest; its
-# version is the one it was first written at, so a rewrite of a record that changes no
-# statement moves nothing. The ordinal is the highest `revision` a record stores, else the
-# record ids written at the key (one per decision.record or decision.outcome write). No
-# FINAL: a version read twice is the same (record_id, version). No Nullable column is an
-# argMax argument: argMax skips a NULL one.
+# version is the one it was first written at, so a rewrite in place never moves it. The
+# ordinal is the highest `revision` a record stores, else the record ids written at the
+# key (one per decision.record or decision.outcome write). No FINAL: a version read twice
+# is the same (record_id, version). No Nullable column is an argMax argument: argMax skips
+# a NULL one.
 _DECISION_RECORD_HISTORY = """
 SELECT memory_key,
   if(max(revision) > 0, max(revision), count()) AS ordinal,

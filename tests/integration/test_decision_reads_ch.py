@@ -113,9 +113,8 @@ async def _closed(
             memory_key=key,
             agent=AGENT,
             fields=fields,
-        ),
-        valid_at=said.replace(tzinfo=None, microsecond=0),
-        valid_to=None,
+            valid_at=said.replace(tzinfo=None, microsecond=0),
+        )
     )
 
 
@@ -193,8 +192,9 @@ async def test_a_single_version_decision_reads_as_one_current_version_with_its_e
 async def test_naming_finds_a_key_by_its_owner_tag_through_the_bloom_index_and_pages(
     org: str, ch_client: Any
 ) -> None:
-    """Fails when the people read misses a key whose live row carries an owner tag, finds a
-    deleted one, does not use the tags index, or repeats or skips a key across pages."""
+    """Fails when the people read misses a key whose row carries an owner tag, an expired
+    row included, finds a deleted one, does not use the tags index, or repeats or skips a
+    key across pages."""
     from server.memory.api.models_crud import MemoryDeleteInput
     from server.memory.app.handlers import handle_memory_delete
     from server.memory.store import lifecycle
@@ -202,6 +202,8 @@ async def test_naming_finds_a_key_by_its_owner_tag_through_the_bloom_index_and_p
     keys = sorted(
         [await _decide(org, f"Who owns step {n} {uuid.uuid4().hex[:6]}") for n in range(3)]
     )
+    # The second key's row has expired: an erasure of the person must still reach it.
+    expired = {keys[1]: {"expires_at": datetime.now(UTC).replace(tzinfo=None) - timedelta(days=1)}}
     for key in keys:
         row = await get_client().query_one(
             "SELECT toString(memory_id) AS id, tags FROM loom.memory FINAL"
@@ -209,9 +211,10 @@ async def test_naming_finds_a_key_by_its_owner_tag_through_the_bloom_index_and_p
             {"org": org, "ns": NS, "key": key},
         )
         assert row is not None
-        tags = [*row["tags"], f"{OWNER_TAG}k-ana"]
+        update: dict[str, Any] = {"tags": [*row["tags"], f"{OWNER_TAG}k-ana"]}
+        update |= expired.get(key, {})
         assert await lifecycle.write_versions_by_ids(
-            org, [row["id"]], lambda _r, tags=tags: {"tags": tags}, namespace=NS
+            org, [row["id"]], lambda _r, update=update: update, namespace=NS
         )
     await handle_memory_delete(
         MemoryDeleteInput(org=org, namespace=NS, agent=AGENT, memory_key=keys[2])
@@ -244,7 +247,7 @@ async def test_a_closed_record_joins_the_key_and_leaves_its_active_one(org: str)
     """Fails when a closed record replaces or closes the active one, lands without its
     field rows, or does not read as an earlier, not current, version."""
     scenario = f"Which queue holds retries {uuid.uuid4().hex[:6]}"
-    key = await _decide(org, scenario, valid_at=utc_now())
+    key = await _decide(org, scenario)
     rid, record = await _active(org, key)
     said = utc_now() - timedelta(days=3)
     closed = await _closed(org, key, record, said=said, outcome="One queue a tenant")
@@ -267,6 +270,16 @@ async def test_a_closed_record_joins_the_key_and_leaves_its_active_one(org: str)
         (closed, "superseded", False),
         (rid, "active", True),
     ]
+    # A closed record said after the active one's write stays behind it: the active
+    # record is current, as the record history answers it.
+    later = await _closed(org, key, record, said=utc_now() + timedelta(days=1))
+    read = (await versions(org, NS, [key]))[key]
+    assert [(v.version_id, v.current) for v in read] == [
+        (closed, False),
+        (rid, True),
+        (later, False),
+    ]
+    assert json.loads((await _history(org, key)).newest_json) == record
 
 
 async def test_a_rewrite_keeps_the_id_and_sets_only_what_it_names(org: str) -> None:
@@ -314,9 +327,9 @@ async def test_a_rewrite_queues_no_mutation_and_the_record_time_history_keeps_th
     org: str, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Fails when a rewrite sends a mutation, leaves FINAL serving two rows of a record or
-    a field, changes what a read at an earlier record time serves, overwrites a record
-    stored at another version than the one its change was built from, or empties a
-    required field."""
+    a field, changes what a read at an earlier record time serves or which records its
+    filter matches, overwrites a record stored at another version than the one its change
+    was built from, or empties a required field."""
     key = await _decide(org, f"How long traces are kept {uuid.uuid4().hex[:6]}")
     rid, record = await _active(org, key)
     await asyncio.sleep(0.05)
@@ -355,6 +368,15 @@ async def test_a_rewrite_queues_no_mutation_and_the_record_time_history_keeps_th
     ).rows
     assert (now.record_id, now.record["outcome"]) == (rid, "Thirty days")
     assert (then.record_id, then.record["outcome"]) == (rid, "Blue-green")
+    # A field filter at the earlier time judges the record as it served it then.
+    for outcome, at, found in (
+        ("Blue-green", before, [rid]),
+        ("Thirty days", before, []),
+        ("Thirty days", None, [rid]),
+    ):
+        filtered = query.model_copy(update={"filters": {"outcome": outcome}, "known_as_of": at})
+        rows = (await record_app.handle_memory_record_query(filtered)).rows
+        assert [r.record_id for r in rows] == found, (outcome, at)
 
     stale = record_app.RecordChange(record | {"outcome": "Ninety days"}, read_version=held)
     with caplog.at_level(logging.WARNING, logger=record_app.__name__):
@@ -452,9 +474,9 @@ async def test_the_erasure_form_deletes_every_lower_row_with_one_statement_a_tab
 
 
 async def test_stamp_versions_empties_only_the_quotes_of_the_versions_named(org: str) -> None:
-    """Fails when a version stamp leaves a quote tagged with a stamped version, empties
-    another version's quote, empties the speaker while the edge supports another version,
-    or keeps it once the edge supports none other."""
+    """Fails when a version stamp leaves a quote that supports only stamped versions, empties
+    another version's quote, empties the speaker while a quote of another version stays,
+    or keeps it once no quote is left."""
     key = await _decide(org, f"Who reviews schema changes {uuid.uuid4().hex[:6]}")
     rid, record = await _active(org, key)
     closed = await _closed(org, key, record, said=utc_now() - timedelta(days=1))
@@ -467,18 +489,20 @@ async def test_stamp_versions_empties_only_the_quotes_of_the_versions_named(org:
         speaker_keys=("k-ben",),
     )
 
-    assert await decision_sources.stamp_versions(org, edge.key, [closed], cause="redact") == 1
+    stamp = decision_sources.stamp_versions
+    assert await stamp(org, edge.key, [closed], active_id=rid, cause="redact") == 1
     (once,) = (await decision_sources.edges_of_decisions(org, [edge.key]))[edge.key]
     assert [(q.text, q.record_id) for q in once.quotes] == [("One reviewer", rid)]
     assert (once.speaker, once.speaker_keys, once.cause) == ("Ben", ("k-ben",), "redact")
-    # The edge still names the first version, so its speaker stays.
-    assert await decision_sources.stamp_versions(org, edge.key, [rid], cause="redact") == 1
-    (twice,) = (await decision_sources.edges_of_decisions(org, [edge.key]))[edge.key]
-    assert (twice.quotes, twice.speaker) == ((), "Ben")
-    assert await decision_sources.stamp_versions(org, edge.key, [closed, rid], cause="redact") == 1
+    # The last quote goes with the second version, and the speaker with it.
+    assert await stamp(org, edge.key, [rid], active_id=rid, cause="redact") == 1
     (twice,) = (await decision_sources.edges_of_decisions(org, [edge.key]))[edge.key]
     assert (twice.quotes, twice.speaker, twice.speaker_keys) == ((), "", ())
-    assert (twice.state, twice.source_uri) == (edge.state, edge.source_uri)
+    assert (twice.state, twice.source_uri, twice.record_ids) == (
+        edge.state,
+        edge.source_uri,
+        (closed, rid),
+    )
 
 
 async def test_the_newest_record_and_ordinal_hold_across_a_closed_record_and_a_rewrite(

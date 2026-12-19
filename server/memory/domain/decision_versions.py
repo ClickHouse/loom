@@ -1,5 +1,6 @@
-"""A decision key's versions: which one is current, and which lineage edges support each
-(docs/architecture/decision-lineage.md, Versions and their sources). Pure: no I/O."""
+"""A decision key's versions: their order, which one is current, and which lineage edges
+support each (docs/architecture/decision-lineage.md, Versions and their sources). Pure: no
+I/O."""
 
 from __future__ import annotations
 
@@ -9,32 +10,31 @@ from datetime import datetime
 
 from server.memory.domain.lineage import LineageEdge
 
-# The statuses of a version that may be current: a rejected or retired one never is.
-STANDING: tuple[str, ...] = ("active", "superseded")
-
 
 @dataclass(frozen=True, slots=True)
 class VersionStamp:
     record_id: str
-    said_at: datetime | None  # None for a version written before said times: oldest
+    said_at: datetime | None  # None when the record stores no said time
     ingested_at: datetime
 
 
-def _order(stamp: VersionStamp) -> tuple[bool, datetime, datetime]:
-    said = stamp.said_at or stamp.ingested_at
-    return (stamp.said_at is not None, said, stamp.ingested_at)
+def _order(stamp: VersionStamp) -> tuple[datetime, datetime]:
+    return (stamp.said_at or stamp.ingested_at, stamp.ingested_at)
 
 
-def place(stamps: Sequence[VersionStamp]) -> list[VersionStamp]:
-    """`stamps` oldest first: by said time (a version with none before every one with
-    one), then by ingest time."""
+def oldest_first(stamps: Sequence[VersionStamp]) -> list[VersionStamp]:
+    """`stamps` oldest first: by said time (its ingest time for a version that stores
+    none), then by ingest time, the order the key's record history reads its records in."""
     return sorted(stamps, key=_order)
 
 
-def current(stamps: Sequence[VersionStamp]) -> str | None:
-    """The record id of the version said latest, ingest time breaking ties; None for
+def current(stamps: Sequence[VersionStamp], *, active_id: str | None) -> str | None:
+    """The record id of the version the key serves: its active record, as the record
+    history answers it; else the version said latest, ingest time breaking ties; None for
     none."""
-    placed = place(stamps)
+    if active_id is not None:
+        return active_id
+    placed = oldest_first(stamps)
     return placed[-1].record_id if placed else None
 
 

@@ -33,10 +33,12 @@ async def naming(
     limit: int,
     after: tuple[str, str] | None = None,
 ) -> list[Named]:
-    """The decision keys of `namespaces` whose live rows name any of `person_keys` in one
-    of `fields` (`owner`, `decision_maker`), each with the fields that match, at most
-    `limit`, ordered by (namespace, key) after the keyset cursor `after`. A namespace list
-    longer than `NAMESPACES_PAGE` is read a page at a time."""
+    """The decision keys of `namespaces` whose rows not deleted name any of `person_keys`
+    in one of `fields` (`owner`, `decision_maker`), each with the fields that match, at
+    most `limit`, ordered by (namespace, key) after the keyset cursor `after`. A row need
+    not be served now (an expired one counts): a caller that serves decisions applies its
+    own liveness. A namespace list longer than `NAMESPACES_PAGE` is read a page at a
+    time."""
     unknown = fields - set(FIELD_TAGS)
     if unknown:
         raise ValueError(f"no people field {sorted(unknown)}")

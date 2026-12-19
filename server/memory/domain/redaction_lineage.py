@@ -99,8 +99,8 @@ def records_of_versions(
     racing write left, never the head's own. The ids come back in the order of
     `records`, each once."""
     seen: dict[int, str] = {}
-    for held in history:
-        seen.setdefault(held.version, held.content_sha256)
+    for v in history:
+        seen.setdefault(v.version, v.content_sha256)
     ordered = sorted(seen)
     named = set(redacted)
     spans = [(v, next((s for s in ordered if s > v), None)) for v in sorted(named)]

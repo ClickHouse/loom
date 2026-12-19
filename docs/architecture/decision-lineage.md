@@ -455,10 +455,14 @@ no decision row: a decision in another namespace mined from an erased document s
 [extract decisions from a document](../features/tasks-and-decisions.md#extract-decisions-from-a-document)
 says of `--into repo`.
 
-`loom.decision_proposals` holds versions a source stated, with their quotes:
-`decision_proposals.delete` deletes every version of the proposals of the namespace's
-decisions and of those quoting its documents, and `decision_proposals.delete_by_user`
-those quoting a document the user wrote, found as the edges are.
+`loom.decision_proposals` holds versions a source stated, with their quotes and each
+quote's speaker: `decision_proposals.delete` deletes every version of the proposals of
+the namespace's decisions and of those quoting its documents, and
+`decision_proposals.delete_by_user` those quoting a document the user wrote, found as the
+edges are. The speaker scope does not count the table: a speaker erasure reaches a
+proposal only through its key, whose purge deletes the key's proposals. No writer stores
+a proposal yet, and one needs the speaker erasure to judge a proposal by its own quotes
+first.
 
 `loom erasure-re-verify --completed-since <time> --resume` repairs an erasure that a
 build with no step for the table completed: it counts the edges the census would count
@@ -710,8 +714,8 @@ decision keeps the digests of its last record. The record history
 (`records.decision_record_history`) reads each record's latest row and answers the newest
 record: the active one, else the one said latest (its `valid_at`, else when it was
 written), then the one first written latest, with the version it was first written at.
-A rewrite of a record that changes no statement moves neither that version nor the
-ordinal. Liveness and departures follow the
+A rewrite in place keeps that version, and keeps the ordinal unless it changes the
+record's stored `revision`. Liveness and departures follow the
 upstream rule (`server/memory/domain/upstream.py`), the one memory notes use: a row that
 lapsed in a span it was live in expired, else the version that ended it superseded or
 retired it. A fingerprint over the versions read (each row version, the Postgres heads,
@@ -804,9 +808,10 @@ lists them.
 ## Versions and their sources
 
 A decision key's versions are the records of its writer: the active one and the
-superseded ones, each with its `valid_at` (when it was said) and when it was written. The
-current version is the one said latest, the write time breaking ties; a version with no
-said time sorts before every one with one.
+superseded ones, each with its `valid_at` (when it was said) and when it was written.
+They are ordered by said time, the write time standing in for a version with none, then
+by write time, as the record history orders a key's records. The current version is the
+active record, the one the record history answers as the key's newest.
 
 | Store                                                        | What it holds                                                                                                                                                                                                                                                                        |
 | ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -832,10 +837,12 @@ Two reads serve every consumer, each as a decision statement (`ch.decision_reads
   version) and the memory versions that hold its text (the one written with its record and
   every one stating it, `redaction_lineage.versions_of_records`), and optionally the
   key's pending proposals after them.
-- `decision_people_read.naming` answers the decision keys of some namespaces whose live
-  rows carry a people tag of any of a set of person keys, with the fields that matched,
-  by `(namespace, key)` after a keyset cursor, served by the `tags_skip` bloom index, 500
-  namespaces a statement.
+- `decision_people_read.naming` answers the decision keys of some namespaces whose rows
+  not deleted carry a people tag of any of a set of person keys, with the fields that
+  matched, by `(namespace, key)` after a keyset cursor, served by the `tags_skip` bloom
+  index, 500 namespaces a statement. An expired row, or one whose stated end passed,
+  counts: an erasure of the person must reach it, and a read that serves decisions applies
+  its own liveness to the keys.
 
 Two record writers sit beside `write_record`. `write_closed_record` inserts a version
 that is not the key's active one and supersedes nothing. `restamp_records` rewrites
@@ -850,8 +857,12 @@ naming them are then deleted, one lightweight `DELETE` per table for the call, a
 emptied required field is written `absent`. A change that would leave the key two active
 records is refused. Under the Postgres memory authority the key's held head and the
 pending `record.publish` rows of the records are rewritten first, under the key's record
-lock. `decision_sources.stamp_versions` empties the quotes tagged with some versions and,
-on an edge that supports no other version, the speaker and its person keys.
+lock, and a record the authority holds at another version than the one read, or one
+made active while the head is a record the call leaves, is left for its caller to read
+again. `decision_sources.stamp_versions` empties the quotes that support only some
+versions (a quote naming no version supports its edge's versions, or the key's active
+record on an edge that names none) and, on an edge left with no quote or supporting no
+other version, the speaker and its person keys.
 
 ## Storage and rolling upgrades
 
