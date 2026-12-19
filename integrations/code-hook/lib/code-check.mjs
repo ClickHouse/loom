@@ -215,7 +215,7 @@ function lookupWords(lookup) {
     case "no_token":
       return ["WARN", "no Loom token, so the hook looks nothing up and every call runs. Fix: the token line."];
     case "no_remote":
-      return ["PASS", "no git remote to match an index by: every call runs"];
+      return ["PASS", "no git remote that names a repository to match an index by: every call runs"];
     case "unanswered":
       return ["WARN", "the repository lookup got no answer, so every call runs until it does. Fix: the server line."];
     case "unreadable":

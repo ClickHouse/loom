@@ -349,6 +349,15 @@ test("outside a git checkout, a named repository stands in for the remotes", asy
   ]);
   assert.equal(scopeKey(null, named), "code-repo:clickhouse/clickhouse");
   assert.equal(scopeKey("/some/checkout", named), "/some/checkout");
+  // The key is of the value as it is read, and a value with no repository identity has none.
+  assert.equal(
+    scopeKey(null, { LOOM_CODE_REPO: "https://ci:made-up@git.example/Acme/Api.git" }),
+    "code-repo:https://git.example/acme/api.git",
+  );
+  for (const unnamed of ["acme/api@v2", "git.example/acme/api?name=made-up", "ci:made/up@git.example/acme/api"]) {
+    assert.equal(scopeKey(null, { LOOM_CODE_REPO: unnamed }), null, unnamed);
+    assert.equal(scopeKey("/some/checkout", { LOOM_CODE_REPO: unnamed }), "/some/checkout", unnamed);
+  }
   // the plugin option works the same way
   assert.deepEqual(checkoutRepoSlugs(null, { CLAUDE_PLUGIN_OPTION_CODE_REPO: "o/n" }), ["o/n"]);
   const { calls, post } = server([{ ...CH, matched_via: "candidate", checkout_slug: "clickhouse/clickhouse" }]);
@@ -364,6 +373,15 @@ test("outside a git checkout, a named repository stands in for the remotes", asy
   const none = server([]);
   assert.equal((await resolveIndexedRepo(null, { env: NO_OVERRIDE, token: "t", post: none.post, tmp })).indexed, false);
   assert.equal(none.calls.length, 0);
+  // nor for a named value with no repository identity: nothing is asked and no file is kept
+  const unnamed = { LOOM_CODE_REPO: "git.example/acme/api?name=made-up" };
+  const kept = fs.mkdtempSync(path.join(os.tmpdir(), "loom-unnamed-cache-"));
+  const asked = { env: unnamed, token: "t", post: none.post, tmp: kept };
+  assert.equal((await resolveIndexedRepo(null, asked)).indexed, false);
+  const looked = await lookupIndexedRepo(null, asked);
+  assert.deepEqual([looked.remotes, looked.entry.indexed], [[], false]);
+  assert.equal(none.calls.length, 0);
+  assert.deepEqual(fs.readdirSync(kept), []);
 });
 
 test("inside an indexed checkout, the checkout's own index wins over LOOM_CODE_REPO", async () => {
@@ -505,6 +523,17 @@ test("a remote's host and path are one string for every form of its URL", () => 
   for (const local of ["C:/repo/app", "C:\\repo\\app"]) assert.equal(remoteAt(local), "", local);
   // An alias of the SSH configuration is the host the URL spells: not the repository's.
   assert.equal(remoteAt("git@work:acme/app.git"), "work/acme/app");
+  // A path that holds an `@` is the path of no host: the text before its `:` is no host.
+  for (const url of ["ci:made-up@git.example/acme/api", "ci:made-up@git.example/api"]) {
+    assert.equal(remoteAt(url), "", url);
+  }
+  // The login of `user@host:path` is no part of it, whatever the login holds.
+  assert.equal(remoteAt("ci:made-up@git.example:acme/api.git"), "git.example/acme/api");
+  // The path is the one the server keys an index entry by: its dot segments
+  // folded, and the digits after the `:` of `user@host:path` kept.
+  assert.equal(remoteAt("https://git.example/acme/./api.git"), "git.example/acme/api");
+  assert.equal(remoteAt("https://git.example/team/../acme/api.git"), "git.example/acme/api");
+  assert.equal(remoteAt("git@git.example:7999/acme/api.git"), "git.example/7999/acme/api");
   // A local path, a file URL and a bare name are at no host.
   for (const url of ["/srv/git/app.git", "../app", "file:///srv/git/app.git", "app", "", undefined]) {
     assert.equal(remoteAt(url), "", String(url));
@@ -661,9 +690,16 @@ test("the configured repository is read without the user info of its URL", () =>
   assert.deepEqual(checkoutRemotes(null, { LOOM_CODE_REPO: "https://ci:made-up@git.example/api.git" }), [
     { slug: "git.example/api", stated: "git.example/api", via: "configured", name: "git.example/api" },
   ]);
-  // A value with no owner and name is the candidate as it is read, lower-cased.
+  // A value with no owner and name is the bare name it reduces to, in its own letter case.
   assert.deepEqual(checkoutRemotes(null, { LOOM_CODE_REPO: "https://ci:made-up@Api" }), [
-    { slug: "https://api", stated: "https://api", via: "configured", name: "https://Api" },
+    { slug: "api", stated: "api", via: "configured", name: "Api" },
+  ]);
+  // A login before the host is no part of the candidate, with a scheme or without one.
+  assert.deepEqual(checkoutRemotes(null, { LOOM_CODE_REPO: "acme@corp/api" }), [
+    { slug: "corp/api", stated: "corp/api", via: "configured", name: "corp/api" },
+  ]);
+  assert.deepEqual(checkoutRemotes(null, { LOOM_CODE_REPO: "ci:made-up@Git.Example:Api.git" }), [
+    { slug: "git.example/api", stated: "git.example/api", via: "configured", name: "git.example/api" },
   ]);
 });
 

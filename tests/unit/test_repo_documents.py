@@ -1859,6 +1859,27 @@ async def test_an_entry_whose_remote_names_no_id_keeps_no_documents(world: World
     assert not world.calls
 
 
+async def test_an_entry_whose_remote_path_holds_an_at_sign_keeps_its_id_and_its_documents(
+    world: World,
+) -> None:
+    """Fails when an entry whose remote path holds an `@` holds another id than its
+    remote derives, or when a pass under it brings no document, retires one or names
+    another id in its head row: the id of an entry is the registry's own, whatever its
+    remote holds."""
+    rid = world.move("https://git.example/team/name@v2.git")
+    assert rid == "884bf4d01f"
+    world.commit(_TREE)
+    world.option()
+    await world.run()
+    brought = [docs.address(rid, p) for p in _FILES]
+    assert len(brought) == 3 and sorted(world.docs) == sorted(brought)
+    assert sorted(world.written) == sorted(brought) and not world.retired
+    assert world.brought.repo_id == rid
+
+    await world.run()
+    assert not world.written and not world.retired and sorted(world.docs) == sorted(brought)
+
+
 async def test_the_head_row_names_the_id_the_documents_were_brought_under() -> None:
     """Fails when the head row's detail loses the id, when a row written without it, or
     with a value that is no string, reads as naming one, or when such a row loses its
