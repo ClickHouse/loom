@@ -80,6 +80,7 @@ from server.memory.domain.record_kinds import KINDS
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.resolved_head import assert_head_at
 from server.memory.domain.served import served_totals
+from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.domain.webhook_events import memory_change
 from server.memory.store import key_write_lock, pg_delete_checks
 from server.memory.store.delete_checks import checked_state_sha256
@@ -632,6 +633,26 @@ async def rows_by_keys(org: str, namespace: str, keys: list[str]) -> list[Any]:
 
     wide = memory_repo.Identity(org=org, namespace=namespace, agent="*")
     return await memory_repo.get_many_by_keys(wide, keys, scope=request_scope())
+
+
+# The namespace's own rows: those stored under no user and no session.
+_NAMESPACE_OWN = ReadFilters(scope="own_session", user_id=SENTINEL, session_id=SENTINEL)
+
+
+async def namespace_rows_by_keys(org: str, namespace: str, keys: list[str]) -> list[Any]:
+    """The served row of each of `keys` the namespace itself holds, under no user and no
+    session, whichever agent wrote it, picked as `rows_by_keys` picks one. The request's
+    read scope does not narrow it, so its answer is the same for every caller. A key held
+    only by a user's or a session's row, by a row graded `high`, or by a row no read
+    serves (a pending proposal) is absent. No receipt, audit row or exposure is
+    recorded: the caller serves no value."""
+    import server.memory.store as memory_repo
+
+    wide = memory_repo.Identity(org=org, namespace=namespace, agent="*")
+    rows = await memory_repo.get_many_by_keys(
+        wide, keys, scope=_NAMESPACE_OWN, exclude_high_sensitivity=True
+    )
+    return [row for row in rows if row.status in SERVED_STATUSES]
 
 
 async def handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:

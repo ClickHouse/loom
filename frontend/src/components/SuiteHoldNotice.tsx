@@ -39,7 +39,7 @@ export interface SuiteHold {
   /** "" for a token narrowed below the namespace, which is served no state. */
   state: string;
   /** The deciding set's cases; null when the refusal served none. */
-  counts: { passed: number; failed: number; unavailable: number } | null;
+  counts: { passed: number; failed: number; unavailable: number; drifted: number } | null;
   /** "" when the refusal served no hash: `message` then names the read that answers it. */
   contentSha256: string;
   /** Every key or document the write held, the first included. */
@@ -58,7 +58,8 @@ export function suiteHold(err: unknown): SuiteHold | null {
   const { held, held_total: total } = err.detail;
   const first: unknown = Array.isArray(held) ? held[0] : null;
   if (!isRecord(first)) return null;
-  const { memory_key, source_uri, suite, revision, state, passed, failed, unavailable, content_sha256 } = first;
+  const { memory_key, source_uri, suite, revision, state, passed, failed, unavailable, drifted, content_sha256 } =
+    first;
   if (!(text(memory_key) || text(source_uri)) || !text(suite)) return null;
   const counted = typeof passed === "number" && typeof failed === "number" && typeof unavailable === "number";
   return {
@@ -67,7 +68,8 @@ export function suiteHold(err: unknown): SuiteHold | null {
     suite: text(suite),
     revision: typeof revision === "number" ? revision : 0,
     state: text(state),
-    counts: counted ? { passed, failed, unavailable } : null,
+    // A server a release behind serves no `drifted`: no case drifted.
+    counts: counted ? { passed, failed, unavailable, drifted: typeof drifted === "number" ? drifted : 0 } : null,
     contentSha256: text(content_sha256),
     total: typeof total === "number" ? total : 1,
     message: err.serverMessage,

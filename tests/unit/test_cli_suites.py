@@ -403,6 +403,39 @@ def test_show_of_a_revision_sends_it_and_prints_no_drafts(
     assert not any("drafts" in line for line in lines)
 
 
+# The evidence `refund-window` pins: a document, at the revision and digest stored.
+PIN = {
+    "kind": "document_revision",
+    "namespace": "",
+    "key": "docs/refunds.md",
+    "path": "",
+    "revision": "4",
+    "digest": "c" * 64,
+}
+FILE_PIN = {**PIN, "kind": "commit", "key": "", "path": "src/refunds.py", "revision": "d" * 40}
+PINNED = {**REFUND, "pins": [PIN]}
+
+
+def test_show_marks_a_drifted_case_and_prints_each_pin(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    pinned = {**REFUND, "pins": [PIN, FILE_PIN]}
+    server.suites["finance"] = _suite(cases=[pinned, OLD], drifted=["refund-window"])
+    code, out, err = _run(capsys, "show", "finance")
+    assert (code, err) == (0, "")
+    lines = out.split("\n")
+    assert lines[8:15] == [
+        "  cases              2, 1 drifted",
+        "    refund-window  expect  drifted",
+        "      prompt       How long does a customer have to ask for a refund?",
+        "      expectation  Thirty days from delivery.",
+        f"      origin       run team/run-1; report team/{REPORT}",
+        "      pin          document_revision docs/refunds.md @ 4 cccccccccccc",
+        f"      pin          commit src/refunds.py @ {'d' * 40} cccccccccccc",
+    ]
+    assert lines[15] == "    old-refund-window  must_not_state"
+
+
 def test_show_of_a_missing_suite_exits_1(
     server: _Server, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -613,6 +646,42 @@ def test_publish_dry_run_marks_a_waiting_draft_the_file_takes(
         APPLY_HINT,
         "",
     ]
+
+
+def test_publish_dry_run_compares_pins_and_repin_empties_them(
+    server: _Server, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a dry run calls a file that keeps every pin a change, misses a pin
+    added or a drifted case re-pinned, or when `--repin` leaves a revision or a digest
+    in the body."""
+    server.suites["finance"] = _suite(cases=[PINNED, OLD], drifted=["refund-window"])
+    # what `show --out` wrote: every pin as stored
+    path = _written(tmp_path, _file(cases=[PINNED, OLD]))
+    code, out, _ = _run(capsys, "publish", path)
+    assert (
+        code == 0
+        and out == "finance: the file is revision 5 already; --apply would publish nothing\n"
+    )
+    code, out, _ = _run(capsys, "publish", path, "--repin")
+    assert code == 0 and out.split("\n")[5:8] == [
+        "  cases              2 -> 2: 0 added, 0 removed, 1 changed",
+        "    ~ refund-window (drifted)",
+        "  required           kept (the file does not name it)",
+    ]
+    # a pin added to a case that holds none is a change
+    added = _written(tmp_path, _file(cases=[PINNED, {**OLD, "pins": [FILE_PIN]}]), "added.json")
+    code, out, _ = _run(capsys, "publish", added)
+    assert code == 0 and "    ~ old-refund-window" in out.split("\n")
+    server.calls.clear()
+    code, _, err = _run(capsys, "publish", path, "--repin", "--apply")
+    assert (code, err) == (0, "")
+    ((op, sent),) = server.calls
+    emptied = {**PIN, "revision": "", "digest": ""}
+    assert op == PUBLISH and sent["cases"] == [{**PINNED, "pins": [emptied]}, OLD]
+    # an empty revision on a case that did not drift pins what is stored
+    server.suites["finance"] = _suite(cases=[PINNED, OLD])
+    code, out, _ = _run(capsys, "publish", path, "--repin")
+    assert code == 0 and "already" in out
 
 
 def test_publish_dry_run_of_a_new_suite(
@@ -1092,6 +1161,26 @@ def test_results_of_a_memory_key_print_one_line_per_case(
     code, out, err = _run(capsys, *asked, "--json")
     assert (code, err) == (0, "")
     assert json.loads(out) == KnowledgeSuitesResultsOutput(**RECORDED).model_dump(mode="json")
+
+
+def test_results_mark_a_drifted_case_and_count_it_apart(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cases = [{**RECORDED["cases"][0], "drifted": True}, RECORDED["cases"][1]]
+    server.results = {
+        **RECORDED,
+        "state": "missing",
+        "failed": 0,
+        "drifted": 1,
+        "cases": cases,
+    }
+    code, out, err = _run(capsys, "results", "--key", "billing/refund-window", "--sha256", HASH)
+    assert (code, err) == (0, "")
+    assert out.split("\n")[:3] == [
+        "finance revision 5: missing; 1 passed, 0 failed, 0 unavailable, 1 drifted; required",
+        "  fail  refund-window      expect          baseline pass  regressed    drifted",
+        "  pass  old-refund-window  must_not_state  baseline -     no_baseline",
+    ]
 
 
 def test_results_of_a_document_send_its_address(

@@ -1,0 +1,312 @@
+"""The evidence pins of a regression suite's cases: which pins a publish refuses before
+any read, which it keeps as stored and which it resolves, what a revision stores, and
+which cases drifted."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+import pydantic
+import pytest
+
+from server.core.errors import ValidationError
+from server.knowledge.api.models_suites import SuiteCase, SuitePin
+from server.knowledge.app import suite_pins as pin_reads
+from server.knowledge.domain import suite_pins, suites
+from server.knowledge.domain.suite_pins import Current
+
+_DOC = ("document_revision", "handbook/refunds.md", "")
+_KEY = ("memory_version", "billing/refunds", "")
+_FILE = ("commit", "", "src/billing.py")
+_SHA_A, _SHA_B = "a" * 64, "b" * 64
+_COMMIT = "c" * 40
+
+
+def _pin(kind: str, key: str = "", path: str = "", **fields: str) -> dict[str, str]:
+    pin = {"kind": kind, "namespace": "", "key": key, "path": path}
+    return {**pin, "revision": "", "digest": "", **fields}
+
+
+def _case(case_id: str, *pins: dict[str, str]) -> dict[str, Any]:
+    return {
+        "case_id": case_id,
+        "kind": "expect",
+        "prompt": "What is the refund window?",
+        "expectation": "30 days",
+        "withdrawn": "",
+        "origin": [],
+        "pins": list(pins),
+    }
+
+
+def _refusal(case: dict[str, Any], namespace: str = "team") -> ValidationError:
+    with pytest.raises(ValidationError) as refused:
+        suite_pins.check_pins([case], namespace)
+    return refused.value
+
+
+def test_a_pin_of_the_suites_namespace_or_with_none_is_accepted() -> None:
+    cases = [
+        _case("a", _pin(*_DOC), _pin(*_KEY, namespace="team")),
+        _case("b", _pin(*_FILE)),
+        _case("c"),
+    ]
+    suite_pins.check_pins(cases, "team")
+
+
+def test_a_pin_of_another_namespace_is_refused_before_any_read() -> None:
+    refused = _refusal(_case("a", _pin(*_DOC), _pin(*_KEY, namespace="other")))
+    assert refused.extra["reason"] == "pin_outside_namespace"
+    assert refused.extra["field"] == "pins[1].namespace"
+    assert refused.extra["case_id"] == "a"
+    assert str(refused).startswith("case 'a': ")
+
+
+@pytest.mark.parametrize(
+    ("pin", "field"),
+    [
+        (_pin("document_revision"), "pins[0].key"),
+        (_pin("memory_version", path="src/a.py"), "pins[0].key"),
+        (_pin("commit", key="src/a.py"), "pins[0].path"),
+        (_pin("document_revision", key="a.md", path="a.md"), "pins[0].path"),
+        (_pin("commit", key="k", path="src/a.py"), "pins[0].key"),
+    ],
+)
+def test_a_pin_without_its_kinds_field_or_with_the_other_is_refused(
+    pin: dict[str, str], field: str
+) -> None:
+    refused = _refusal(_case("a", pin))
+    assert (refused.extra["reason"], refused.extra["field"]) == ("pin_shape", field)
+
+
+def test_a_pin_that_repeats_one_of_its_case_is_refused() -> None:
+    again = _pin(*_DOC, revision="3")
+    refused = _refusal(_case("a", _pin(*_DOC), _pin(*_KEY), again))
+    assert (refused.extra["reason"], refused.extra["field"]) == ("pin_repeated", "pins[2]")
+    # the same item pinned by two cases is two pins
+    suite_pins.check_pins([_case("a", _pin(*_DOC)), _case("b", _pin(*_DOC))], "team")
+
+
+def test_a_case_without_pins_stores_the_text_a_build_without_them_stores() -> None:
+    """Fails when a case with no pins stores a `pins` key: every published revision
+    would change its text, and a build without pins would serve the key."""
+    case = _case("a")
+    without = {name: value for name, value in case.items() if name != "pins"}
+    assert suite_pins.stored(case) == without
+    assert suites.canonical([suite_pins.stored(case)]) == suites.canonical([without])
+
+
+def test_a_stored_pin_names_the_suites_own_namespace_by_an_empty_one() -> None:
+    case = _case("a", _pin(*_KEY, namespace="team", revision="7", digest=_SHA_A))
+    (pin,) = suite_pins.stored(case)["pins"]
+    assert pin == _pin(*_KEY, revision="7", digest=_SHA_A)
+
+
+def test_a_pin_with_its_stored_revision_is_kept_as_stored_with_no_read() -> None:
+    """A republish of what `get` served keeps each pin, digest included: an unchanged
+    suite resolves nothing, and a drifted pin stays drifted."""
+    held = _pin(*_DOC, revision="4", digest=_SHA_A)
+    head = [_case("a", held, _pin(*_KEY, revision="9", digest=_SHA_B))]
+    # as a CLI edits it: the digest dropped, the revision kept
+    sent = [_case("a", _pin(*_DOC, revision="4"), _pin(*_KEY, revision="9"))]
+    planned, wanted = suite_pins.plan(sent, head)
+    assert wanted == []
+    assert planned == head
+
+
+def test_a_pin_with_no_revision_another_revision_or_no_stored_twin_is_resolved() -> None:
+    head = [_case("a", _pin(*_DOC, revision="4", digest=_SHA_A))]
+    sent = [
+        _case("a", _pin(*_DOC), _pin(*_KEY, revision="9")),  # re-pinned, and new
+        _case("b", _pin(*_DOC, revision="4")),  # the same item, but not this case's pin
+        _case("c", _pin(*_FILE, revision="5")),  # a revision the head does not hold
+    ]
+    planned, wanted = suite_pins.plan(sent, head)
+    assert wanted == [("a", 0, _DOC), ("a", 1, _KEY), ("b", 0, _DOC), ("c", 0, _FILE)]
+    assert [case["pins"] for case in planned] == [case["pins"] for case in sent]
+
+
+def test_a_resolved_pin_stores_the_current_revision_and_digest() -> None:
+    now = Current("12", _SHA_B)
+    assert suite_pins.resolved("a", 0, _pin(*_KEY), now) == _pin(
+        *_KEY, revision="12", digest=_SHA_B
+    )
+    # the current revision asked for by name
+    assert suite_pins.resolved("a", 0, _pin(*_KEY, revision="12"), now)["digest"] == _SHA_B
+
+
+def test_a_pin_of_no_item_is_not_found_and_of_another_revision_is_not_current() -> None:
+    with pytest.raises(ValidationError) as missing:
+        suite_pins.resolved("a", 1, _pin(*_FILE), None)
+    assert (missing.value.extra["reason"], missing.value.extra["field"]) == (
+        "pin_not_found",
+        "pins[1].path",
+    )
+    assert "names no indexed file of this namespace" in str(missing.value)
+    with pytest.raises(ValidationError) as stale:
+        suite_pins.resolved("a", 0, _pin(*_FILE, revision=_COMMIT), Current("d" * 40, _SHA_A))
+    assert (stale.value.extra["reason"], stale.value.extra["field"]) == (
+        "pin_not_current",
+        "pins[0].revision",
+    )
+
+
+def test_a_case_drifts_when_an_item_it_pins_changed_or_is_gone() -> None:
+    cases = [
+        _case("same", _pin(*_DOC, revision="4", digest=_SHA_A)),
+        _case("changed", _pin(*_KEY, revision="9", digest=_SHA_A)),
+        _case("gone", _pin(*_FILE, revision=_COMMIT, digest=_SHA_A)),
+        _case("unpinned"),
+    ]
+    # a new revision with the same digest is no drift
+    current = {_DOC: Current("5", _SHA_A), _KEY: Current("10", _SHA_B)}
+    assert suite_pins.drifted(cases, current) == ["changed", "gone"]
+    assert suite_pins.pinned(cases) == {_DOC, _KEY, _FILE}
+
+
+def _reads(monkeypatch: pytest.MonkeyPatch, held: dict[str, dict[str, Current]]) -> list[Any]:
+    """Each item store's read answers from `held` by kind, recording what it was asked."""
+    asked: list[Any] = []
+
+    def _read(kind: str) -> Any:
+        async def read(org: str, namespace: str, names: list[str]) -> dict[str, Current]:
+            asked.append((kind, org, namespace, sorted(names)))
+            return {name: held[kind][name] for name in names if name in held.get(kind, {})}
+
+        return read
+
+    monkeypatch.setattr(pin_reads, "_READS", {kind: _read(kind) for kind in pin_reads._READS})
+    return asked
+
+
+@pytest.mark.asyncio
+async def test_a_publish_resolves_each_pin_with_one_read_a_kind(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asked = _reads(
+        monkeypatch,
+        {
+            "document_revision": {_DOC[1]: Current("4", _SHA_A)},
+            "memory_version": {_KEY[1]: Current("9", _SHA_B)},
+        },
+    )
+    sent = [_case("a", _pin(*_DOC), _pin(*_KEY, namespace="team")), _case("b", _pin(*_DOC))]
+    out = await pin_reads.resolve("acme", "team", sent, [])
+    assert sorted(asked) == [
+        ("document_revision", "acme", "team", [_DOC[1]]),
+        ("memory_version", "acme", "team", [_KEY[1]]),
+    ]
+    assert out == [
+        _case(
+            "a",
+            _pin(*_DOC, revision="4", digest=_SHA_A),
+            _pin(*_KEY, revision="9", digest=_SHA_B),
+        ),
+        _case("b", _pin(*_DOC, revision="4", digest=_SHA_A)),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_pin_of_a_missing_item_refuses_the_publish(monkeypatch: pytest.MonkeyPatch) -> None:
+    _reads(monkeypatch, {"memory_version": {}})
+    with pytest.raises(ValidationError) as refused:
+        await pin_reads.resolve("acme", "team", [_case("a", _pin(*_KEY))], [])
+    assert refused.value.extra["reason"] == "pin_not_found"
+    assert str(refused.value) == "case 'a': `pins[0].key` names no memory key of this namespace"
+
+
+@pytest.mark.asyncio
+async def test_a_revision_without_pins_reads_no_item(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked = _reads(monkeypatch, {})
+    assert await pin_reads.drifted_ids("acme", "team", [_case("a"), _case("b")]) == []
+    assert await pin_reads.resolve("acme", "team", [_case("a")], []) == [
+        suite_pins.stored(_case("a"))
+    ]
+    assert asked == []
+
+
+@pytest.mark.asyncio
+async def test_drift_is_read_from_the_pins_of_each_suites_revision(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One read of the pins the named revisions hold, one read a kind of their items,
+    and only the suites with a drifted case answered."""
+    pins_asked: list[Any] = []
+
+    async def _pinned(org: str, namespace: str, revisions: dict[str, int], **_k: Any) -> Any:
+        pins_asked.append((org, namespace, revisions))
+        return {
+            "billing": [
+                _case("ok", _pin(*_DOC, revision="4", digest=_SHA_A)),
+                _case("moved", _pin(*_KEY, revision="9", digest=_SHA_A)),
+            ],
+            "returns": [_case("ok", _pin(*_DOC, revision="4", digest=_SHA_A))],
+        }
+
+    monkeypatch.setattr(pin_reads.suite_stores, "pinned_cases", _pinned)
+    asked = _reads(
+        monkeypatch,
+        {
+            "document_revision": {_DOC[1]: Current("4", _SHA_A)},
+            "memory_version": {_KEY[1]: Current("10", _SHA_B)},
+        },
+    )
+    drift = await pin_reads.drift_by_suite("acme", "team", {"billing": 3, "returns": 1})
+    assert drift == {"billing": frozenset({"moved"})}
+    assert pins_asked == [("acme", "team", {"billing": 3, "returns": 1})]
+    assert len(asked) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_document_pin_reads_the_served_heads_of_the_namespace_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the document read skips the read that leaves out the copies no read
+    serves, or keeps a user's document: either would make a pin's answer differ from
+    what a reader of the namespace is served."""
+    from server.knowledge.store.documents import DocumentHead
+
+    asked: list[Any] = []
+
+    async def _heads(org: str, namespace: str, uris: list[str]) -> dict[str, DocumentHead]:
+        asked.append((org, namespace, uris))
+        return {
+            "handbook/refunds.md": DocumentHead(3, _SHA_A, "-", 7),
+            "handbook/mine.md": DocumentHead(1, _SHA_B, "u-1", 2),
+        }
+
+    monkeypatch.setattr(pin_reads.document_reads, "document_heads", _heads)
+    uris = ["handbook/refunds.md", "handbook/mine.md"]
+    current = await pin_reads._documents("acme", "team", uris)
+    assert current == {"handbook/refunds.md": Current("7", _SHA_A)}
+    assert asked == [("acme", "team", uris)]
+
+
+@pytest.mark.asyncio
+async def test_items_are_read_in_bounded_batches(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked = _reads(monkeypatch, {})
+    refs = {("memory_version", f"k{i:04d}", "") for i in range(pin_reads._BATCH + 1)}
+    assert await pin_reads.current_of("acme", "team", refs) == {}
+    assert sorted(len(names) for *_, names in asked) == [1, pin_reads._BATCH]
+
+
+def test_a_stored_case_parses_back_with_its_pins() -> None:
+    case = suite_pins.stored(_case("a", _pin(*_KEY, revision="9", digest=_SHA_A)))
+    (parsed,) = json.loads(suites.canonical([case]))
+    assert parsed["pins"] == [_pin(*_KEY, revision="9", digest=_SHA_A)]
+
+
+def test_a_stored_pin_of_each_kind_is_served_back() -> None:
+    """Fails when `get` cannot serve a pin a publish stored: a file's digest is its git
+    blob id, 40 hex characters, and a document's or a memory value's is a SHA-256."""
+    pins = [
+        _pin(*_DOC, revision="4", digest=_SHA_A),
+        _pin(*_KEY, revision="18446744073709551615", digest=_SHA_B),
+        _pin(*_FILE, revision=_COMMIT, digest="d" * 40),
+    ]
+    case = SuiteCase.model_validate(suite_pins.stored(_case("a", *pins)))
+    assert [pin.model_dump() for pin in case.pins] == pins
+    for wrong in ({"digest": "d" * 39}, {"revision": "v1"}, {"digest": "D" * 64}):
+        with pytest.raises(pydantic.ValidationError):
+            SuitePin.model_validate({**pins[2], **wrong})

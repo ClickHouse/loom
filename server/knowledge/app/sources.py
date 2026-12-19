@@ -587,7 +587,7 @@ def _held_as_read(shown: dict[str, Any]) -> dict[str, Any]:
     a state or a count, as in the refusal of a write a suite holds."""
     if not shown.get("checks_held") or not request_narrowed():
         return shown
-    withheld = {"state", "passed", "failed", "unavailable"}
+    withheld = {"state", "passed", "failed", "unavailable", "drifted"}
     held = [{k: v for k, v in entry.items() if k not in withheld} for entry in shown["checks_held"]]
     return {**shown, "checks_held": held}
 

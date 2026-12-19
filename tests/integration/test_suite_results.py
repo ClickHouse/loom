@@ -62,6 +62,7 @@ _NOT_COVERED = {
     "passed": 0,
     "failed": 0,
     "unavailable": 0,
+    "drifted": 0,
     "runner": "",
     "config": {},
     "recorded_at": None,

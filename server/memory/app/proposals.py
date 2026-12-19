@@ -335,7 +335,12 @@ def _undecided(
     memory_id = "" if row is None else str(row.memory_id)
     if code == triage.CHECKS_REQUIRED and checks is not None:
         reason = triage.checks_reason(
-            checks.suite, checks.revision, checks.state, checks.failed, checks.unavailable
+            checks.suite,
+            checks.revision,
+            checks.state,
+            checks.failed,
+            checks.unavailable,
+            checks.drifted,
         )
     else:
         reason = triage.REASONS[code]

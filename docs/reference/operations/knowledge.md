@@ -2299,7 +2299,7 @@ Dismiss pending drafts of one suite.
 
 ## `knowledge.suites.get`
 
-One revision of a suite with its cases; the current one by default, and with it the suite's pending drafts.
+One revision of a suite with its cases; the current one by default, and with it the suite's pending drafts, and the ids of its cases whose pinned evidence drifted.
 
 `POST /v1/knowledge.suites.get` · not served over MCP · role `admin` · idempotent · experimental
 
@@ -2323,6 +2323,7 @@ One revision of a suite with its cases; the current one by default, and with it 
 | `written_at` | `datetime \| None` | When the revision was published (UTC); None when it does not exist. |
 | `drafts` | `list[SuiteDraft]` | The suite's pending drafts, oldest first: filed by `add_draft`, not dismissed and in no revision. |
 | `required` | `bool` | Whether accepting a proposal on a key the suite covers needs satisfied checks, as of the revision read. |
+| `drifted` | `list[str]` | The ids of the revision's cases whose pinned evidence changed or is gone, sorted. |
 
 ## `knowledge.suites.list`
 
@@ -2386,9 +2387,10 @@ The state of one content of a memory key or of a document under the suite that c
 | `revision` | `int` |  |
 | `required` | `bool` | Whether accepting a proposal on this key needs the state `satisfied` for the proposal's content. |
 | `state` | `Literal['satisfied', 'failed', 'missing', 'outdated', '']` | `satisfied`, `failed` and `missing` describe the newest result set for this content at the current revision; `missing` is also the state when the key or the document has no result set, and `outdated` when its only sets are for other… |
-| `passed` | `int` | Cases of the deciding set by their outcome with the candidate; zeros without one. |
+| `passed` | `int` | Cases of the deciding set by their outcome with the candidate, a drifted case left out; zeros without one. |
 | `failed` | `int` |  |
 | `unavailable` | `int` |  |
+| `drifted` | `int` | The current revision's cases whose pinned evidence changed or is gone. |
 | `runner` | `str` | The actor that recorded the deciding set, what it said produced the outcomes, and when the server stored it (UTC); empty and None without one. |
 | `config` | `dict[str, str]` |  |
 | `recorded_at` | `datetime \| None` |  |

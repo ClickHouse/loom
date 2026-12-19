@@ -101,6 +101,10 @@ class ProposalChecks(BaseModel):
     # True when the suite is required: `memory.proposal_decide` then accepts the proposal
     # only in the state `satisfied`.
     required: bool = False
+    # The deciding set's cases left out of the counts because their pinned evidence
+    # changed; with no failing case they keep the state `missing` until the suite pins
+    # the current evidence.
+    drifted: int = 0
 
 
 class CitedDocument(BaseModel):

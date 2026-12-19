@@ -1159,6 +1159,7 @@ type ChecksHeld struct {
 	Passed        Optional[int64] `json:"passed,omitempty"`
 	Failed        Optional[int64] `json:"failed,omitempty"`
 	Unavailable   Optional[int64] `json:"unavailable,omitempty"`
+	Drifted       Optional[int64] `json:"drifted,omitempty"`
 	ContentSHA256 *string         `json:"content_sha256,omitempty"`
 }
 
@@ -6687,6 +6688,7 @@ type DocumentChecksHeld struct {
 	Passed        Optional[int64] `json:"passed,omitempty"`
 	Failed        Optional[int64] `json:"failed,omitempty"`
 	Unavailable   Optional[int64] `json:"unavailable,omitempty"`
+	Drifted       Optional[int64] `json:"drifted,omitempty"`
 	ContentSHA256 *string         `json:"content_sha256,omitempty"`
 }
 
@@ -11403,6 +11405,7 @@ type KnowledgeSuitesGetOutput struct {
 	WrittenAt         Optional[string]   `json:"written_at,omitempty"`
 	Drafts            *[]SuiteDraft      `json:"drafts,omitempty"`
 	Required          *bool              `json:"required,omitempty"`
+	Drifted           *[]string          `json:"drifted,omitempty"`
 }
 
 // KnowledgeSuitesListInput is the request to knowledge.suites.list.
@@ -11469,6 +11472,7 @@ type KnowledgeSuitesResultsOutput struct {
 	Passed        *int64             `json:"passed,omitempty"`
 	Failed        *int64             `json:"failed,omitempty"`
 	Unavailable   *int64             `json:"unavailable,omitempty"`
+	Drifted       *int64             `json:"drifted,omitempty"`
 	Runner        *string            `json:"runner,omitempty"`
 	Config        *map[string]string `json:"config,omitempty"`
 	RecordedAt    Optional[string]   `json:"recorded_at,omitempty"`
@@ -18430,6 +18434,7 @@ type ProposalChecks struct {
 	Failed      int64  `json:"failed"`
 	Unavailable int64  `json:"unavailable"`
 	Required    *bool  `json:"required,omitempty"`
+	Drifted     *int64 `json:"drifted,omitempty"`
 }
 
 // ProposalCitationCheck is a model used by Loom operations.
@@ -21597,6 +21602,7 @@ type SuiteCase struct {
 	Expectation *string        `json:"expectation,omitempty"`
 	Withdrawn   *string        `json:"withdrawn,omitempty"`
 	Origin      *[]SuiteOrigin `json:"origin,omitempty"`
+	Pins        *[]SuitePin    `json:"pins,omitempty"`
 }
 
 // SuiteCaseDraft is a model used by Loom operations.
@@ -21622,6 +21628,7 @@ type SuiteCaseResult struct {
 	Baseline  string `json:"baseline"`
 	Candidate string `json:"candidate"`
 	Change    string `json:"change"`
+	Drifted   *bool  `json:"drifted,omitempty"`
 }
 
 // SuiteDraft is a model used by Loom operations.
@@ -21652,6 +21659,16 @@ type SuiteOrigin struct {
 	Namespace string  `json:"namespace"`
 	RunID     *string `json:"run_id,omitempty"`
 	ReportID  *string `json:"report_id,omitempty"`
+}
+
+// SuitePin is a model used by Loom operations.
+type SuitePin struct {
+	Kind      string  `json:"kind"`
+	Namespace *string `json:"namespace,omitempty"`
+	Key       *string `json:"key,omitempty"`
+	Path      *string `json:"path,omitempty"`
+	Revision  *string `json:"revision,omitempty"`
+	Digest    *string `json:"digest,omitempty"`
 }
 
 // SupersedeSkipped is a model used by Loom operations.

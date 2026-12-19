@@ -10695,6 +10695,25 @@ in ClickHouse as before.
      `tests/integration/test_sso_links_pg.py` check N's side; the mixed-version gate does
      not check this rule.
 
+520. **A case's evidence pins** (migration `288_suite_case_pins_gate.sql`, no statement;
+     `SuiteCase.pins` inside `cases` of `loom.knowledge_suites` and
+     `loom.suite_revisions`, `drifted` on the suite reads): N-1 parses a case without
+     `pins` and drops the key when it copies a case, so `knowledge.suites.publish` with
+     a pin answers 503 `OVERLOADED` with `retry_after_s: 30` and the reason
+     `rollout_incomplete` until every live replica of every deployment on the store runs
+     the migration (`PINS_MIGRATION`, `machines.fleet_at`), and while the fleet cannot be
+     read. A publish without pins lands on either build with the same stored text,
+     because N stores no empty `pins`. N-1 answers `knowledge.suites.get` and
+     `knowledge.suites.results`, a proposal's `checks` and a held write's entries without
+     `drifted`, and N's clients read the absent field as no drift; while both serve, an
+     N-1 replica counts a drifted case's outcome where N leaves it out, so the two may
+     answer another state for one content until the rollout ends. After a rollback, a
+     publish made from N-1's `get` drops the pins of the cases it sends, and the stored
+     pins of earlier revisions apply again once N serves.
+     `tests/unit/test_knowledge_suites.py` checks the gate and the constant against the
+     migration's file name, and the mixed-version gate does not check this rule
+     ([regression suites](regression-suites.md#rolling-upgrades)).
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

@@ -1460,6 +1460,7 @@ $ loom suites list --namespace <ns>
 $ loom suites show finance --namespace <ns> --out suite.json
 $ loom suites publish suite.json --namespace <ns>
 $ loom suites publish suite.json --namespace <ns> --apply
+$ loom suites publish suite.json --namespace <ns> --repin --apply
 $ loom suites results --key <key> --sha256 <hash> --namespace <ns>
 $ loom suites results --source-uri <address> --sha256 <hash> --namespace <ns>
 $ loom suites submit results.json --namespace <ns> --apply
@@ -1476,6 +1477,11 @@ the cases went for one content of a memory key (`--key`) or of a document
 (`--source-uri`), named by the hash the server served for it. `retire` publishes the
 suite's cases with nothing covered, and a dismissed draft cannot be brought back. Every
 action needs the admin role on the namespace.
+
+`show` marks a case whose [pinned evidence](../features/regression-suites.md#evidence-pins)
+changed since it was published `drifted` and prints each pin, and `results` counts the
+drifted cases apart. `publish --repin` sends every pin with an empty revision and digest,
+so the publish pins the current evidence and clears the drift.
 
 The same calls through `loom call`, for a script:
 

@@ -4113,6 +4113,7 @@ def test_a_held_file_is_recorded_with_its_address_and_hash(
             "passed": 0,
             "failed": 0,
             "unavailable": 0,
+            "drifted": 0,
         }
     }
     # Held is neither a failure nor given up: the turn is ok and the stamp moves.
@@ -4131,6 +4132,7 @@ def test_a_held_file_is_recorded_with_its_address_and_hash(
             "passed": 0,
             "failed": 0,
             "unavailable": 0,
+            "drifted": 0,
             "content_sha256": sha,
         }
     ]

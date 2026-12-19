@@ -55,12 +55,16 @@ REASONS: dict[str, str] = {
 Head = Mapping[str, Any]
 
 
-def checks_reason(suite: str, revision: int, state: str, failed: int, unavailable: int) -> str:
+def checks_reason(
+    suite: str, revision: int, state: str, failed: int, unavailable: int, drifted: int = 0
+) -> str:
     """The sentence of `checks_required`: the required suite that covers the key, at its
     current revision, and what its checks say of the proposed content. `state` is the
-    content's state under the suite, not `satisfied`; `failed` and `unavailable` count
-    the deciding set's cases. A set with a case that could not run and no set at all both
-    read `missing`, and the sentence tells them apart."""
+    content's state under the suite, not `satisfied`; `failed`, `unavailable` and
+    `drifted` count the deciding set's cases. A set with a case that could not run, one
+    with a case whose pinned evidence drifted and no set at all all read `missing`, and
+    the sentence tells them apart. Drift comes before a case that could not run: only a
+    new pin clears it, and the next refusal names what still needs results."""
 
     def cases(n: int) -> str:
         return f"{n} case" if n == 1 else f"{n} cases"
@@ -69,6 +73,13 @@ def checks_reason(suite: str, revision: int, state: str, failed: int, unavailabl
         what = f"{cases(failed)} failed for this content"
     elif state == "outdated":
         what = "its results are for other content or an earlier revision"
+    elif drifted:
+        what = (
+            f"{cases(drifted)} drifted: their pinned evidence changed. Pin the current "
+            "evidence on the Regression suites page (Pin current evidence), or run "
+            f"`loom suites show {suite} --namespace <namespace> --out suite.json`, then "
+            "`loom suites publish suite.json --namespace <namespace> --repin --apply`"
+        )
     elif unavailable:
         what = f"{cases(unavailable)} could not run for this content"
     else:

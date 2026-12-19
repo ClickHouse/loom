@@ -48,6 +48,22 @@ def test_counts_are_of_the_candidate_outcomes() -> None:
     assert suite_state.counts([]) == Counts(0, 0, 0)
 
 
+def test_a_drifted_case_leaves_the_outcome_counts() -> None:
+    """A case whose pinned evidence changed is no evidence: its outcome, pass or fail,
+    is counted only as drifted."""
+    counts = suite_state.counts_excluding(
+        ["a", "b", "c", "d"], ["pass", "fail", "unavailable", "pass"], {"b", "x"}
+    )
+    assert counts == Counts(passed=2, failed=0, unavailable=1, drifted=1)
+    assert suite_state.counts_excluding(["a"], ["pass"], set()) == Counts(1, 0, 0)
+
+
+def test_a_set_with_a_drifted_case_is_never_satisfied() -> None:
+    assert suite_state.set_state(Counts(passed=3, failed=0, unavailable=0, drifted=1)) == "missing"
+    assert suite_state.set_state(Counts(passed=2, failed=1, unavailable=0, drifted=1)) == "failed"
+    assert suite_state.set_state(Counts(passed=3, failed=0, unavailable=0)) == "satisfied"
+
+
 @pytest.mark.parametrize(
     ("baseline", "candidate", "want"),
     [

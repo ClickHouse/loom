@@ -25,6 +25,9 @@ export interface SuiteCaseResult {
   candidate: SuiteOutcome;
   /** `unavailable`: either arm could not run. `no_baseline`: the runner sent no baseline. */
   change: "fixed" | "regressed" | "same" | "unavailable" | "no_baseline";
+  /** Whether the case's pinned evidence changed since the revision was published: its
+   *  outcome is left out of the counts. Absent from a server a release behind. */
+  drifted?: boolean;
 }
 
 export interface SuiteResults {
@@ -45,6 +48,9 @@ export interface SuiteResults {
   passed: number;
   failed: number;
   unavailable: number;
+  /** The deciding set's cases left out of the counts because their pinned evidence changed
+   *  since the revision was published; absent from a server a release behind. */
+  drifted?: number;
   /** Who recorded the deciding set, what it said produced the outcomes, and when; empty
    *  and null without one. */
   runner: string;

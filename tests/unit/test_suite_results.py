@@ -29,6 +29,7 @@ from server.knowledge.api.models_suites import (
 from server.knowledge.app import suite_checks
 from server.knowledge.app import suite_results as app
 from server.knowledge.app.suites import DOCUMENTS_MIGRATION
+from server.knowledge.domain.suite_pins import Current
 from server.knowledge.store import suite_results as store
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.operations.toolsets import _MCP_HIDDEN_OPS
@@ -60,6 +61,8 @@ HEAD = {
     "case_kinds": ["decline", "must_not_state", "expect"],
     "written_by": "human:lead@example.com",
     "written_at": datetime(2026, 10, 21, 12, 0, 0),
+    # The revision's pinned cases as `pinned_cases` reads them: none.
+    "pinned": [],
 }
 # The gate itself: the `ch` fixture replaces it on the module the handler reads.
 _FLEET_AT = machines.fleet_at
@@ -455,6 +458,7 @@ def test_a_key_no_suite_covers_reads_not_covered(ch: RecordingCH) -> None:
         "passed": 0,
         "failed": 0,
         "unavailable": 0,
+        "drifted": 0,
         "runner": "",
         "config": {},
         "recorded_at": None,
@@ -473,8 +477,10 @@ def test_a_covered_key_with_no_set_reads_missing(ch: RecordingCH) -> None:
     assert (out.passed, out.failed, out.unavailable, out.cases) == (0, 0, 0, [])
     assert (out.runner, out.config, out.recorded_at) == ("", {}, None)
     assert out.kinds == {"decline": 1, "expect": 1, "must_not_state": 1}
-    heads, sets = ch.statements()
+    heads, sets, pins = ch.statements()
     assert "suite = {suite:String}" not in heads.sql and "case_ids" in heads.sql
+    # the pins of the covering revision, by its name and number
+    assert pins.params["revisions"] == [("billing", 5)] and "AS pinned" in pins.sql
     assert sets.params == {
         "org": "o",
         "ns": "ns",
@@ -527,6 +533,7 @@ def test_the_deciding_set_is_served_with_each_case_and_its_change(
             "baseline": "pass",
             "candidate": "fail",
             "change": "regressed",
+            "drifted": False,
         },
         {
             "case_id": "old-window",
@@ -534,6 +541,7 @@ def test_the_deciding_set_is_served_with_each_case_and_its_change(
             "baseline": "pass",
             "candidate": "unavailable",
             "change": "unavailable",
+            "drifted": False,
         },
         {
             "case_id": "refund-window",
@@ -541,10 +549,63 @@ def test_the_deciding_set_is_served_with_each_case_and_its_change(
             "baseline": "fail",
             "candidate": "pass",
             "change": "fixed",
+            "drifted": False,
         },
     ]
     # a kind the revision has no case of is named with 0
     assert out.kinds == {"decline": 3, "expect": 0, "must_not_state": 0}
+
+
+def test_a_drifted_case_leaves_the_counts_and_the_set_reads_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a case whose pinned evidence changed counts as a failure or a pass:
+    its outcome is no evidence until a publish pins the current item."""
+    pin = {
+        "kind": "memory_version",
+        "namespace": "",
+        "key": KEY,
+        "path": "",
+        "revision": "7",
+        "digest": "1" * 64,
+    }
+    pinned = json.dumps({"case_id": "card-number", "pins": [pin]})
+    deciding = {
+        "content_sha256": SHA,
+        "suite_revision": 5,
+        "sets": 1,
+        "failed_sets": 1,
+        "case_ids": ["card-number", "old-window", "refund-window"],
+        "candidate": ["fail", "pass", "pass"],
+        "baseline": ["pass", "pass", "pass"],
+        "config": {"model": "m-1"},
+        "runner": "process:suite-runner",
+        "recorded_at": datetime(2026, 10, 22, 9, 30, 0),
+        "passed": 2,
+        "failed": 1,
+        "unavailable": 0,
+    }
+    fake = RecordingCH().on("FROM loom.knowledge_suites", [{**HEAD, "pinned": [pinned]}])
+    fake.on("FROM loom.knowledge_suite_results", [deciding])
+    fake.install(monkeypatch, "server.knowledge.app.suite_results")
+
+    async def _changed(org: str, namespace: str, keys: list[str]) -> dict[str, Current]:
+        return {KEY: Current("8", "2" * 64)}
+
+    monkeypatch.setattr(app.suite_pins, "_READS", {"memory_version": _changed})
+    out = _results()
+    assert (out.state, out.passed, out.failed, out.unavailable, out.drifted) == (
+        "missing",
+        2,
+        0,
+        0,
+        1,
+    )
+    assert [(c.case_id, c.candidate, c.drifted) for c in out.cases] == [
+        ("card-number", "fail", True),
+        ("old-window", "pass", False),
+        ("refund-window", "pass", False),
+    ]
 
 
 def test_a_set_for_other_content_alone_reads_outdated(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -694,8 +755,9 @@ async def test_for_documents_reads_the_address_selection(monkeypatch: pytest.Mon
         }
 
     async def _counts(
-        _org: str, _ns: str, keys: Any, *, target_kind: str, ch: Any = None
+        _org: str, _ns: str, keys: Any, *, target_kind: str, cases: bool, ch: Any = None
     ) -> list[dict[str, Any]]:
+        assert cases is False  # no case of either suite pins its evidence
         counted.append((sorted(keys), target_kind))
         stored = [
             group(ADDRESS, "handbook", SHA, 3, 0),
@@ -705,7 +767,11 @@ async def test_for_documents_reads_the_address_selection(monkeypatch: pytest.Mon
         ]
         return [row for row in stored if row["memory_key"] in keys]
 
+    async def _no_pins(*_a: Any, **_k: Any) -> dict[str, list[str]]:
+        return {}
+
     monkeypatch.setattr(suite_checks.suite_stores.suites_repo, "selections", _selections)
+    monkeypatch.setattr(suite_checks.suite_stores.suites_repo, "pinned_cases", _no_pins)
     monkeypatch.setattr(suite_checks.suite_stores.suite_results, "newest_counts", _counts)
     leave = policies + "leave"
     asked = [

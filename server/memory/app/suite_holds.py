@@ -45,6 +45,7 @@ async def read_required(
                 passed=c.passed,
                 failed=c.failed,
                 unavailable=c.unavailable,
+                drifted=c.drifted,
             )
             for (key, sha), c in read.items()
         },

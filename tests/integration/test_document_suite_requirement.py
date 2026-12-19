@@ -242,6 +242,7 @@ def test_upsert_is_refused_then_written_after_results(space: _Space) -> None:
             "passed": 0,
             "failed": 0,
             "unavailable": 0,
+            "drifted": 0,
             "content_sha256": sha,
         }
     ]
@@ -336,6 +337,7 @@ def test_bulk_add_writes_the_rest_and_lists_the_held_addresses(space: _Space) ->
             "passed": 0,
             "failed": 0,
             "unavailable": 0,
+            "drifted": 0,
             "content_sha256": sha,
         }
         for uri, sha in ((POLICY, _sha(TITLE, TEXT)), (PAGES + "returns", _sha("Returns", REVISED)))
@@ -484,6 +486,7 @@ def test_a_worker_put_a_suite_holds_answers_the_refusal_and_stores_nothing(
             "passed": 0,
             "failed": 0,
             "unavailable": 0,
+            "drifted": 0,
             "content_sha256": sha,
         }
     ]
@@ -584,6 +587,7 @@ def test_an_assigned_sources_status_lists_the_put_a_suite_holds(
         "passed": 0,
         "failed": 0,
         "unavailable": 0,
+        "drifted": 0,
         "content_sha256": sha,
     }
     listed = _worker_sync(control_plane_url, viewer, org)
@@ -991,6 +995,7 @@ async def test_a_sync_records_the_held_file_and_writes_the_others(
         "passed": 0,
         "failed": 0,
         "unavailable": 0,
+        "drifted": 0,
         "content_sha256": sha,
     }
     assert len(sha) == 64
@@ -1047,6 +1052,7 @@ async def test_the_source_status_lists_the_held_files_with_their_hashes(
             "passed": passed,
             "failed": failed,
             "unavailable": 0,
+            "drifted": 0,
             "content_sha256": shas[uri],
         }
         for uri, state, passed, failed in (
@@ -1057,7 +1063,7 @@ async def test_the_source_status_lists_the_held_files_with_their_hashes(
     viewer = _status(space)
     assert (viewer["checks_held"], viewer["checks_held_total"]) == (entries, 2)
     narrowed = _status(space, "narrowed")
-    withheld = {"state": "", "passed": None, "failed": None, "unavailable": None}
+    withheld = {"state": "", "passed": None, "failed": None, "unavailable": None, "drifted": None}
     assert narrowed["checks_held"] == [{**entry, **withheld} for entry in entries]
     assert narrowed["checks_held_total"] == 2
 
@@ -1127,7 +1133,8 @@ async def test_a_write_reads_the_suites_once_and_adds_little(
     space: _Space, connected: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """One read of the suites for a write to an address no required suite covers and
-    no read of the result sets; one of each for a covered address. Prints the median
+    no read of the result sets; for a covered address one more of the suites, for the
+    covering revision's pins, and one of the result sets. Prints the median
     the read adds to `knowledge.upsert` and fails when it is above its bound."""
     space.publish()
 
@@ -1143,7 +1150,7 @@ async def test_a_write_reads_the_suites_once_and_adds_little(
         await writes.handle_knowledge_upsert(_input(space.org, POLICY, TEXT))
     set_query_tag("")
     assert await reads.of(connected, f"{tag}-free") == {"suites": 1, "results": 0}
-    assert await reads.of(connected, f"{tag}-covered") == {"suites": 1, "results": 1}
+    assert await reads.of(connected, f"{tag}-covered") == {"suites": 2, "results": 1}
 
     # The added median: the same writes with the read answering "not covered",
     # interleaved.

@@ -394,7 +394,11 @@ async def test_required_only_reads_no_counts_for_a_key_no_required_suite_covers(
         counted.append(sorted(keys))
         return []
 
+    async def _no_pins(*_a: Any, **_k: Any) -> dict[str, list[str]]:
+        return {}
+
     monkeypatch.setattr(suite_checks.suite_stores.suites_repo, "selections", _selections)
+    monkeypatch.setattr(suite_checks.suite_stores.suites_repo, "pinned_cases", _no_pins)
     monkeypatch.setattr(suite_checks.suite_stores.suite_results, "newest_counts", _counts)
     sha = "a" * 64
     uncovered = [("notes/style", sha), ("free", sha)]
@@ -465,6 +469,20 @@ def test_a_narrowed_token_gets_no_state_and_no_counts() -> None:
     ]
     assert f"(revision {_REVISION})" in detail["message"]
     assert "failed" not in detail["message"]
+
+
+def test_a_held_entry_serves_its_drifted_cases_beside_the_counts() -> None:
+    """Fails when the cases left out because their pinned evidence changed are lost
+    between the suite's check and the refusal."""
+    check = Check(_SUITE, _REVISION, "missing", passed=3, drifted=2)
+    held = gate.hold(("o", "ns", "deploy_window", "c" * 64), check, high=False, identity=())
+    (entry,) = ChecksRequiredError([held]).to_detail()["held"]
+    assert (entry["state"], entry["passed"], entry["failed"], entry["drifted"]) == (
+        "missing",
+        3,
+        0,
+        2,
+    )
 
 
 def test_a_high_row_the_request_did_not_carry_names_no_hash() -> None:

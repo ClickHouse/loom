@@ -314,8 +314,26 @@ def test_the_refusal_names_the_address_the_suite_and_the_hash() -> None:
         "passed": 2,
         "failed": 1,
         "unavailable": 0,
+        "drifted": 0,
         "content_sha256": NEW,
     }
+
+
+def test_a_held_text_keeps_its_drifted_cases_in_the_refusal_and_the_sync_record() -> None:
+    """Fails when the cases left out because their pinned evidence changed are served
+    by the refusal and lost from the record a source's status reads."""
+    from server.knowledge.domain import document_gate as rules
+    from server.knowledge.domain.sources import checks_held_shown
+
+    held = _held(state="missing", failed=0, drifted=2)
+    assert ChecksRequiredError([held], narrowed=False).extra["held"][0]["drifted"] == 2
+    record = rules.held_record(held, revision="")
+    assert record["drifted"] == 2
+    (shown,) = checks_held_shown({"checks_held": {"k": record}})["checks_held"]
+    assert (shown["state"], shown["drifted"]) == ("missing", 2)
+    # a record a build without the field wrote reads no drift
+    del record["drifted"]
+    assert checks_held_shown({"checks_held": {"k": record}})["checks_held"][0]["drifted"] == 0
 
 
 def test_a_narrowed_token_gets_no_state_and_no_counts(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -76,10 +76,12 @@ class ChecksHeld(BaseModel):
     # The state of the entry's text under that revision; '' for a token narrowed below
     # the namespace, which also reads no counts (null).
     state: str = ""
-    # The deciding result set's cases by outcome.
+    # The deciding result set's cases by outcome, and those left out because their
+    # pinned evidence changed: only a publish that pins the current evidence clears them.
     passed: int | None = None
     failed: int | None = None
     unavailable: int | None = None
+    drifted: int | None = None
     # The hash to record results under with knowledge.suites.submit_results; the same
     # entry is then written.
     content_sha256: str = ""

@@ -80,11 +80,66 @@ A case:
 | `expectation` | The expected behaviour, or the rubric a grader follows, at most 4,000 characters. Required for `expect`.                                |
 | `withdrawn`   | The statement the answer must not make, at most 2,000 characters. Required for `must_not_state` and refused on the other kinds.         |
 | `origin`      | The runs and reports the case was written from: at most 8 entries, each a `namespace` with a `run_id` or a `report_id`.                 |
+| `pins`        | The evidence the case rests on: at most 8 items of the suite's namespace ([evidence pins](#evidence-pins)).                             |
 
 Keep a case's id when you reword the case: the id is what ties a result on one revision
 to a result on the next. An id that starts with `draft-` is kept for ids the server
 issues to drafts, so a publish adds a case under one only when it is the id of a pending
 draft of the suite. A revision names at most 16 distinct origin namespaces.
+
+### Evidence pins
+
+A case may pin the items it was written against, so that a change to one of them is
+seen before the case's results are trusted again. A pin names one item of the suite's
+own namespace:
+
+| Field       | Meaning                                                                                                                                                                    |
+| ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `kind`      | `document_revision`: a document, by its address in `key`. `memory_version`: a memory key, in `key`. `commit`: an indexed file of the namespace's repository, by `path`.    |
+| `namespace` | Empty, or the suite's namespace. A pin of another namespace is refused.                                                                                                    |
+| `key`       | The document's address or the memory key; empty for `commit`.                                                                                                              |
+| `path`      | The indexed file's path; empty for the other kinds.                                                                                                                        |
+| `revision`  | The item's revision when it was pinned: the document's revision, the memory row's version, or the commit the file was indexed at. Empty in a publish pins the current one. |
+| `digest`    | Set by the server: the SHA-256 of the document's title and text or of the memory value as a read serves it, or the file's git blob id.                                     |
+
+Only the namespace's own items are pinned: a document of a user, a memory row of a user
+or a session, a memory row graded `high` and a pending proposal are no pin targets, so a
+pin reads the same whoever publishes or reads the suite.
+
+A publish stores each pin at its item's current revision and digest. A pin sent with the
+revision the edited revision stores for the same case and item is kept as stored, so a
+file made from `get` publishes again unchanged; a pin with an empty `revision` is stored
+at the current one. To add a pin, add `pins` to the case in the suite file and publish it
+with `loom suites publish`:
+
+```json
+{
+  "case_id": "refund-window",
+  "kind": "expect",
+  "prompt": "How long does a customer have to ask for a refund?",
+  "expectation": "Thirty days from delivery.",
+  "pins": [{ "kind": "document_revision", "key": "https://docs.example.com/policies/refunds" }]
+}
+```
+
+A case drifts when an item it pins now holds another digest, or no longer exists.
+`knowledge.suites.get` serves the ids of the revision's drifted cases in `drifted`. A
+drifted case's outcome is no evidence: [the results](#read-the-results-of-a-proposal)
+leave it out of `passed`, `failed` and `unavailable` and count it in `drifted`, and a set
+with a drifted case is never `satisfied`. A new revision of an item with the same digest
+is no drift. A drifted case stays drifted until a publish pins the current evidence: send
+its pins with an empty `revision` (`loom suites publish --repin`, or **Pin current
+evidence** in the dashboard), and record results for the new revision.
+
+A pin is refused with 422 and the case and the field named, before anything is stored:
+
+| `reason`                | When                                                                                     |
+| ----------------------- | ---------------------------------------------------------------------------------------- |
+| `pin_outside_namespace` | The pin names another namespace. It is refused before any read, whatever that one holds. |
+| `pin_shape`             | The pin lacks the field its kind names it by, or sets the field its kind does not use.   |
+| `pin_repeated`          | The pin repeats an earlier pin of its case.                                              |
+| `pin_not_found`         | The namespace holds no such item of its own.                                             |
+| `pin_not_current`       | The pin asks for a revision that is neither the current one nor the one the case stores. |
 
 ## Maintain a suite from a file
 
@@ -147,11 +202,11 @@ again once that server is upgraded.
 
 A publish that is refused writes nothing:
 
-| Status | When                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 422    | Two cases share an id; a case lacks the field its kind needs, or has `withdrawn` on another kind; the first revision covers nothing; a suite that covers a key or a document has no case; a new case id starts with `draft-` and is not a pending draft's; an `origin` entry is added to a case already stored or drafted, names neither a run nor a report, or names both; a `run_id` starts with `report:`; the namespace is a personal collection. |
-| 409    | The selection overlaps another suite's, or the namespace already holds 200 suites.                                                                                                                                                                                                                                                                                                                                                                    |
-| 503    | Another publish to the namespace's suites is being saved, a rolling upgrade is not finished ([rules 86, 102 and 192](../architecture/rolling-upgrades.md#the-rules); a publish with an entry in `source_uris` or `source_uri_prefixes` waits until every replica stores a document selection), or the record of a change to the requirement could not be written. Retry after `retry_after_s`.                                                        |
+| Status | When                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 422    | Two cases share an id; a case lacks the field its kind needs, or has `withdrawn` on another kind; the first revision covers nothing; a suite that covers a key or a document has no case; a new case id starts with `draft-` and is not a pending draft's; an `origin` entry is added to a case already stored or drafted, names neither a run nor a report, or names both; a `run_id` starts with `report:`; a pin is refused ([evidence pins](#evidence-pins)); the namespace is a personal collection. |
+| 409    | The selection overlaps another suite's, or the namespace already holds 200 suites.                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| 503    | Another publish to the namespace's suites is being saved, a rolling upgrade is not finished ([rules 86, 102, 192 and 520](../architecture/rolling-upgrades.md#the-rules); a publish with an entry in `source_uris` or `source_uri_prefixes` waits until every replica stores a document selection, and one with a pin until every replica stores pins), or the record of a change to the requirement could not be written. Retry after `retry_after_s`.                                                   |
 
 `knowledge.suites.get` with `revision` set reads a past revision, and
 `knowledge.suites.list` lists every suite of the namespace with what it covers and its
@@ -295,7 +350,16 @@ The case form lists the origin the server served the reader under **Origin runs*
 **Origin reports**: each origin run is a link to the Runs page and each origin report a
 link to the Review queue's Reports tab. The id of a case that a published revision holds cannot
 be changed, as
-[What a suite holds](#what-a-suite-holds) explains.
+[What a suite holds](#what-a-suite-holds) explains. The case form of a published case
+lists its [evidence pins](#evidence-pins) under **Evidence**, each with its kind, its
+address, key or path, its revision and the start of its digest; pins are added in the
+suite file, not in the page.
+
+A case whose pinned evidence drifted is marked **Drifted**, and the Cases heading counts
+them. **Pin current evidence** in such a case's menu adds the re-pin to the unpublished
+changes and opens the Publish confirmation, which lists the case under **Evidence
+re-pinned**; the publish sends the case's pins with an empty revision. A past revision
+marks its drifted cases and offers no action.
 
 The suite's page lists its pending drafts under **Draft cases**: each draft's prompt,
 its kind, who drafted it and when, and the origin runs and reports the server served.
@@ -441,12 +505,12 @@ submit that is refused stores nothing:
 that exact content. For a key no suite covers it answers `covered: false` and nothing
 else. For a covered key it names the suite and its current revision and gives a state:
 
-| State       | Meaning                                                                                          | What clears it                                                     |
-| ----------- | ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------ |
-| `satisfied` | The newest result set for this content at the current revision has every case passed.            | Nothing to clear.                                                  |
-| `failed`    | The newest set has a failed case.                                                                | The proposer edits the content, or the runner records a newer set. |
-| `missing`   | No set names this key, or the newest set has no failed case and at least one that could not run. | The runner records a set in which every case ran.                  |
-| `outdated`  | The only sets for this key are for other content or for an earlier revision of the suite.        | The runner runs the current revision against this content.         |
+| State       | Meaning                                                                                                     | What clears it                                                                                                         |
+| ----------- | ----------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `satisfied` | The newest result set for this content at the current revision has every case passed.                       | Nothing to clear.                                                                                                      |
+| `failed`    | The newest set has a failed case.                                                                           | The proposer edits the content, or the runner records a newer set.                                                     |
+| `missing`   | No set names this key, or the newest set has no failed case and at least one that could not run or drifted. | The runner records a set in which every case ran; a drifted case needs a publish that pins the current evidence first. |
+| `outdated`  | The only sets for this key are for other content or for an earlier revision of the suite.                   | The runner runs the current revision against this content.                                                             |
 
 The newest set decides. Of two sets stored at the same millisecond, the worse one
 decides: one with a failed case first, then one with a case that could not run.
@@ -457,7 +521,11 @@ revision: both leave the recorded sets in place and make them `outdated`.
 
 With a deciding set the answer also carries `passed`, `failed` and `unavailable`, the
 `runner` that recorded it, its `config`, `recorded_at` (the server's clock), and one row
-per case:
+per case. A case whose [pinned evidence](#evidence-pins) drifted is left out of the three
+counts and counted in `drifted`, and its row says `drifted: true`; its outcome stays in
+the row. The counts of the current revision leave drifted cases out wherever they are
+read: the state on each pending proposal, a refusal that holds a write, and the
+acceptance of a required suite.
 
 | `change`      | Meaning                                                               |
 | ------------- | --------------------------------------------------------------------- |
@@ -480,7 +548,7 @@ Results are the suite's cases for this exact content.
 
 [`memory.proposals`](memory/writing.md#proposals) lists the same state on each proposal
 it returns, as `checks`: the suite, its current revision, the state and the deciding
-set's `passed`, `failed` and `unavailable`, for the content hash stored with the row,
+set's `passed`, `failed`, `unavailable` and `drifted`, for the content hash stored with the row,
 and `required`, whether the suite [requires](#require-passing-results) them. A
 `high` row, whose hash the listing does not serve, lists its state too. `checks` is null
 for a key no suite covers. The listing serves it to every reader of the namespace and
@@ -500,15 +568,16 @@ In the dashboard the **Proposals** tab of the
 [Review queue](dashboard.md#the-review-queue) shows it in a **Suite checks** column,
 beside **Graded runs**. The column is drawn when a listed proposal has checks:
 
-| `checks`                        | The cell says        | Drawn as                             |
-| ------------------------------- | -------------------- | ------------------------------------ |
-| null                            | nothing              | an empty cell                        |
-| `satisfied`                     | **4 of 4 passed**    | a neutral mark, never a success      |
-| `failed`                        | **1 failed**         | a danger mark                        |
-| `missing`, no set               | **No results yet**   | a warning mark                       |
-| `missing`, a case could not run | **1 could not run**  | a warning mark                       |
-| `outdated`                      | **Results outdated** | a warning mark                       |
-| not read (`checks_unread`)      | Checks unavailable   | plain text, on every row of the list |
+| `checks`                        | The cell says                       | Drawn as                             |
+| ------------------------------- | ----------------------------------- | ------------------------------------ |
+| null                            | nothing                             | an empty cell                        |
+| `satisfied`                     | **4 of 4 passed**                   | a neutral mark, never a success      |
+| `failed`                        | **1 failed**                        | a danger mark                        |
+| `missing`, no set               | **No results yet**                  | a warning mark                       |
+| `missing`, a case could not run | **1 could not run**                 | a warning mark                       |
+| `missing`, a case drifted       | **1 drifted: pin current evidence** | a warning mark                       |
+| `outdated`                      | **Results outdated**                | a warning mark                       |
+| not read (`checks_unread`)      | Checks unavailable                  | plain text, on every row of the list |
 
 A cell of a required suite ends with **· required**, as in **No results yet ·
 required**.
@@ -605,12 +674,19 @@ the suite's current revision. Otherwise the key answers the code `checks_require
 stays pending, the other keys of the call are decided, and `reason` names the suite, its
 revision and what the results say:
 
-| State                           | `reason` ends with                                         |
-| ------------------------------- | ---------------------------------------------------------- |
-| `failed`                        | `1 case failed for this content`, or `2 cases failed …`    |
-| `outdated`                      | `its results are for other content or an earlier revision` |
-| `missing`, a case could not run | `1 case could not run for this content`, or `2 cases …`    |
-| `missing`, no set               | `no results for this content`                              |
+| State                           | `reason` ends with                                                 |
+| ------------------------------- | ------------------------------------------------------------------ |
+| `failed`                        | `1 case failed for this content`, or `2 cases failed …`            |
+| `outdated`                      | `its results are for other content or an earlier revision`         |
+| `missing`, a case drifted       | `1 case drifted: their pinned evidence changed. …`, or `2 cases …` |
+| `missing`, a case could not run | `1 case could not run for this content`, or `2 cases …`            |
+| `missing`, no set               | `no results for this content`                                      |
+
+A drifted case is named before a case that could not run: the sentence says to pin the
+current evidence on the Regression suites page (**Pin current evidence**), or to run
+`loom suites show <suite> --namespace <namespace> --out suite.json`, then
+`loom suites publish suite.json --namespace <namespace> --repin --apply`. The next
+refusal names what still needs results.
 
 The check comes after the other refusals of an acceptance, so a key answers
 `checks_required` only when nothing else holds it. When the checks cannot be read the
@@ -655,6 +731,7 @@ current revision answers 409 `CHECKS_REQUIRED` and stores nothing:
         "passed": 0,
         "failed": 0,
         "unavailable": 0,
+        "drifted": 0,
         "content_sha256": "390a6187…"
       }
     ],
@@ -802,6 +879,11 @@ namespace erasure deletes the namespace's suites, every result set recorded for 
 and every draft filed for them, dismissed ones included. A user's erasure does not reach
 a suite, a result set or a draft, because a case belongs to the namespace and names no
 user. Do not put a person's data in a case, a draft or a `config` value.
+
+A case's evidence pins are stored in the case, in the revision that holds it: the item's
+address, key or path, its revision and its digest, and no document text or memory value.
+They are erased with the suite. Reading whether a case drifted reads each pinned item's
+current revision and digest and stores nothing.
 
 A result set about a document holds the document's address and the hash of one
 revision's title and text, and no title or text. Deleting the document, or erasing a

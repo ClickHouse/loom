@@ -40,7 +40,8 @@ const HOLD: SuiteHold = {
   suite: "finance-terms",
   revision: 4,
   state: "failed",
-  counts: { passed: 5, failed: 2, unavailable: 0 },
+  // A refusal from a server a release behind serves no `drifted`: no case drifted.
+  counts: { passed: 5, failed: 2, unavailable: 0, drifted: 0 },
   contentSha256: SHA,
   total: 1,
   message: MESSAGE,
@@ -101,6 +102,14 @@ describe("suiteHold", () => {
     // A narrowed token is served no state and no counts.
     const { passed: _p, failed: _f, unavailable: _u, ...narrowed } = { ...entry, state: "" };
     expect(suiteHold(refusal({ held: [narrowed], held_total: 1 }))).toEqual({ ...HOLD, state: "", counts: null });
+    // The cases left out because their pinned evidence changed.
+    const drifted = { ...entry, state: "missing", failed: 0, drifted: 2 };
+    expect(suiteHold(refusal({ held: [drifted] }))?.counts).toEqual({
+      passed: 5,
+      failed: 0,
+      unavailable: 0,
+      drifted: 2,
+    });
   });
 
   it("answers null for another error and for a refusal with no held list", () => {
