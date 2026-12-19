@@ -411,3 +411,26 @@ async def test_a_copy_after_a_postgres_restore_brings_an_erased_user_back_nowher
     assert again is not None and again["members"] == ["user:amy"]
     copied = await pg_groups.collection(org, "col-a")
     assert copied is not None and copied["owner"] == ""
+
+
+@pytest.mark.usefixtures("ch_target_required")
+async def test_any_member_text_is_one_memberships_line_that_clickhouse_reads_back(
+    dsn: str, client: CHClient
+) -> None:
+    """A member holding a quote, a backslash, a newline, a line separator or non-ASCII text
+    is one line of `memberships`: Postgres escapes what JSON needs and leaves U+2028 raw,
+    so the text splits on newlines alone, as ClickHouse splits JSONEachRow, and the scan's
+    external table reads each pair back as written."""
+    from server.insights.store import cost
+
+    org = unique_org("groups-text")
+    odd = sorted(['user:a"b', "user:c\\d", "user:e\nf", "user:g h", "user:é"])
+    await pg_groups.write_group(_group(org=org, members=odd))
+    text = await pg_groups.memberships(org)
+    assert sorted(json.loads(line)["member"] for line in text.split("\n")) == odd
+    table = await cost.scan_table(org, ["idp_group"])
+    assert table is not None
+    rows = await client.query_all(
+        "SELECT member, group_id FROM memberships ORDER BY member", external_data=table
+    )
+    assert [(r["member"], r["group_id"]) for r in rows] == [(m, "finance") for m in odd]
