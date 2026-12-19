@@ -1,10 +1,12 @@
 """The statements ops.incidents reads, on clickhouse-local over the production tables:
 the failure streaks of this deployment's enabled workers, the org's calls per SLO class
 that failed on the server (with, in the ClickHouse-only mode, the objectives' windows),
-and the org's document sources whose last turn failed."""
+the org's document sources whose last turn failed, and its Slack sources whose oldest
+followed channel waits for its notice past the cutoff."""
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import pytest
@@ -310,3 +312,142 @@ async def test_the_sources_read_leaves_out_the_collections_the_caller_cannot_rea
         assert (failing, names) == (4, ["minutes", "runbooks", "decks", "broke"])
     else:
         assert (failing, names) == (3, ["runbooks", "decks", "broke"])
+
+
+# Sources whose oldest followed channel waits for its notice: (namespace, source, access,
+# credential mode, active, the time its oldest channel began to wait; '' for none).
+_FOLLOWING = [
+    ("team", "past", "namespace", "shared", 1, "2026-03-01T08:00:00+00:00"),
+    ("team", "inside", "namespace", "shared", 1, "2026-03-05T00:00:00+00:00"),
+    ("team", "edge", "namespace", "shared", 1, "2026-03-02T00:00:00+00:00"),
+    ("team", "settled", "namespace", "shared", 1, ""),  # none waits: an empty object
+    ("ops", "older", "namespace", "shared", 1, "2026-02-27T00:00:00+00:00"),
+    ("paused", "idle", "namespace", "shared", 1, "2026-02-01T00:00:00+00:00"),
+    ("col-board", "minutes", "namespace", "shared", 1, "2026-02-28T00:00:00+00:00"),
+    ("team", "mirrored", "mirrored", "shared", 1, "2026-02-01T00:00:00+00:00"),
+    ("team", "removed", "namespace", "shared", 0, "2026-02-01T00:00:00+00:00"),
+    (_MIRROR, "copy", "namespace", "shared", 1, "2026-02-01T00:00:00+00:00"),
+]
+_CUTOFF = "2026-03-02T00:00:00+00:00"
+
+
+def _waiting_rows() -> list[str]:
+    registry = ", ".join(
+        f"('o1', '{ns}', '{name}', '{access}', '{mode}', 'slack', {active}, 1)"
+        for ns, name, access, mode, active, _ in _FOLLOWING
+    )
+
+    def detail(name: str, since: str) -> str:
+        oldest = {"id": f"C0{name.upper()}", "name": f"eng-{name}", "since": since}
+        return json.dumps({"status": "ok", "follow_pending_oldest": oldest if since else {}})
+
+    states = ", ".join(
+        f"('o1', '{ns}', 'knowledge_source:{name}', '{detail(name, since)}', 1)"
+        for ns, name, _, _, _, since in _FOLLOWING
+    )
+    return [
+        ddl("knowledge_sources"),
+        ddl("code_index_state"),
+        ddl("namespaces"),
+        "INSERT INTO loom.knowledge_sources (org, namespace, name, source_id, access, "
+        "credential_mode, source_kind, active, version) "
+        "SELECT o, ns, n, generateUUIDv4(), a, m, k, act, v FROM values("
+        "'o String, ns String, n String, a String, m String, k String, act Bool, v UInt64', "
+        f"{registry})",
+        f"INSERT INTO loom.code_index_state (org, namespace, state_key, detail, version) "
+        f"VALUES {states}",
+        "INSERT INTO loom.namespaces (org, namespace, owner_email, active) VALUES "
+        "('o1', 'team', '', true), ('o1', 'paused', '', false)",
+    ]
+
+
+async def test_the_waiting_read_names_each_served_source_past_the_cutoff_the_longest_first() -> (
+    None
+):
+    """Fails when a source inside the cutoff, one with no channel waiting, a mirrored or
+    removed source, a mirror's own state or an inactive namespace's source is named, or
+    when the sample is not the longest waiting first."""
+    from server.knowledge.store import sources
+
+    ch: Any = LocalCH(*_waiting_rows())
+
+    waiting, sample = await sources.notice_waiting_sources(
+        "o1", sample=5, cutoff=_CUTOFF, scope="", scope_params={}, ch=ch
+    )
+
+    assert waiting == 4
+    assert sample == [
+        {
+            "namespace": "ops",
+            "name": "older",
+            "channel_id": "C0OLDER",
+            "channel_name": "eng-older",
+            "waiting_since": "2026-02-27T00:00:00+00:00",
+        },
+        {
+            "namespace": "col-board",
+            "name": "minutes",
+            "channel_id": "C0MINUTES",
+            "channel_name": "eng-minutes",
+            "waiting_since": "2026-02-28T00:00:00+00:00",
+        },
+        {
+            "namespace": "team",
+            "name": "past",
+            "channel_id": "C0PAST",
+            "channel_name": "eng-past",
+            "waiting_since": "2026-03-01T08:00:00+00:00",
+        },
+        {
+            "namespace": "team",
+            "name": "edge",
+            "channel_id": "C0EDGE",
+            "channel_name": "eng-edge",
+            "waiting_since": "2026-03-02T00:00:00+00:00",
+        },
+    ]
+    waiting, sample = await sources.notice_waiting_sources(
+        "o1", sample=1, cutoff="2026-02-27T23:59:59+00:00", scope="", scope_params={}, ch=ch
+    )
+    assert (waiting, [s["name"] for s in sample]) == (1, ["older"])
+    assert await sources.notice_waiting_sources(
+        "o2", sample=5, cutoff=_CUTOFF, scope="", scope_params={}, ch=ch
+    ) == (0, [])
+
+
+@pytest.mark.parametrize("readable", [[], ["col-board"]], ids=["no-grant", "granted"])
+async def test_the_waiting_read_leaves_out_the_collections_the_caller_cannot_read(
+    monkeypatch: pytest.MonkeyPatch, readable: list[str]
+) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from server.auth import context
+    from server.knowledge.store import sources
+
+    admin = SimpleNamespace(has_role=lambda role: False)
+    monkeypatch.setattr(context, "current_auth", lambda: admin)
+    monkeypatch.setattr("server.auth.sharing.readable", AsyncMock(return_value=readable))
+    where, params = await context.collection_clause("o1")
+    ch: Any = LocalCH(*_waiting_rows())
+
+    waiting, sample = await sources.notice_waiting_sources(
+        "o1", sample=5, cutoff=_CUTOFF, scope=where, scope_params=params, ch=ch
+    )
+
+    names = [s["name"] for s in sample]
+    assert (waiting, names) == (
+        (4, ["older", "minutes", "past", "edge"]) if readable else (3, ["older", "past", "edge"])
+    )
+
+
+def test_the_waiting_and_failing_reads_share_one_served_source_filter() -> None:
+    """Fails when one of the two statements drifts from the filter that holds them to the
+    sources every reader of their namespace sees, on either authority."""
+    from server.knowledge.store import pg_sources, sources
+
+    scope = " AND namespace != 'x'"
+    for build in (sources._failing_sources_sql, sources._notice_waiting_sql):
+        assert f"{scope}{sources._SERVED_STATES}" in build(scope)
+    served = pg_sources._served(scope)
+    assert served in pg_sources._failing(scope) and served in pg_sources._notice_waiting(scope)

@@ -36,6 +36,7 @@ import { needsRole } from "../lib/namespaceRole";
 import { useStore } from "../lib/state";
 import { NO_REPO, repoValue } from "../lib/readableRepos";
 import type { SourceDestination } from "./KnowledgeSourceDialog";
+import { FollowPatterns } from "./FollowPatterns";
 import { RetentionFields } from "./RetentionFields";
 import { SourceAuthorTags } from "./SourceAuthorTags";
 import { SourceComments } from "./SourceComments";
@@ -139,15 +140,41 @@ function SourceFields({ form, set }: { form: SourceForm; set: SetField }) {
   }
 }
 
-/** A slack source's channels, its window of earlier threads, and a contact the notice
- *  carries, which stays in the form. */
+/** The Follow channels switch's label and what the form says under it. */
+export const FOLLOW_CHANNELS_LABEL =
+  "Follow channels: read every public channel the app is in, each after its notice is confirmed";
+export const FOLLOW_NOTHING_READ =
+  "Nothing is read until you confirm each channel's notice under Channels waiting for their notice.";
+
+/** A slack source's channels, its follow patterns, its window of earlier threads, and a
+ *  contact the notice carries, which stays in the form. */
 function SlackFields({ form, set }: { form: SourceForm; set: SetField }) {
   return (
     <>
       <div>
+        <Switch
+          label={FOLLOW_CHANNELS_LABEL}
+          checked={form.follow}
+          onCheckedChange={(on) => set("follow", on === true)}
+          aria-describedby="ksrc-follow-note"
+        />
+        <p id="ksrc-follow-note" className="mt-1 text-xs text-text-muted">
+          {FOLLOW_NOTHING_READ}
+        </p>
+      </div>
+      {form.follow && (
+        <FollowPatterns
+          idPrefix="ksrc"
+          include={form.followInclude}
+          exclude={form.followExclude}
+          onInclude={(v) => set("followInclude", v)}
+          onExclude={(v) => set("followExclude", v)}
+        />
+      )}
+      <div>
         <TextAreaField
           id="ksrc-channels"
-          label="Channels"
+          label={form.follow ? "Channels (optional)" : "Channels"}
           rows={3}
           className="font-mono"
           value={form.channels}

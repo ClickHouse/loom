@@ -119,6 +119,7 @@ from server.knowledge.app import (
 )
 from server.knowledge.app.code_readers import readable_repo
 from server.knowledge.domain import kinds
+from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain import source_controls as controls_domain
 from server.knowledge.domain import source_exclusions as exclusions
 from server.knowledge.domain import source_worker_schedule as schedule
@@ -1128,6 +1129,23 @@ async def failing_sources(
     failure first. A mirrored source is not counted. The caller decides who may read
     them: they span every namespace of the org."""
     return await store.failing_sources(org, sample=sample, scope=scope, scope_params=scope_params)
+
+
+async def notice_waiting_sources(
+    org: str, *, sample: int, cutoff: datetime, scope: str, scope_params: dict[str, Any]
+) -> tuple[int, list[dict[str, str]]]:
+    """How many of the org's sources that every reader of their namespace sees have a
+    followed channel waiting for its notice since `cutoff` or earlier, and `sample` of them
+    ({namespace, name, channel_id, channel_name, waiting_since}, the channel the one
+    waiting longest), the longest waiting first. A mirrored source is not counted. The
+    caller decides who may read them: they span every namespace of the org."""
+    return await store.notice_waiting_sources(
+        org,
+        sample=sample,
+        cutoff=slack_domain.iso_second(cutoff),
+        scope=scope,
+        scope_params=scope_params,
+    )
 
 
 async def slack_team_ids(org: str, namespace: str) -> tuple[str, ...]:
@@ -3624,6 +3642,7 @@ __all__ = [
     "document_address",
     "document_addresses_in",
     "failing_sources",
+    "notice_waiting_sources",
     "retire_sources_of",
     "request_full_sync",
     "save_sync_detail",

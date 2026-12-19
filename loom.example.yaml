@@ -4092,6 +4092,10 @@ settings:
   # (follow_capped) and not read, the copies of one read before kept. [live]
   # knowledge_source_follow_max_channels: 500
 
+  # Days a followed Slack channel may wait for its notice before ops.incidents names its
+  # source and the Slack follow gauge's notice_overdue check rises above 0. [live]
+  # knowledge_source_pending_notice_incident_days: 3
+
   # Phrases a source or item description on a source card may not contain,
   # comma-separated and matched case-insensitively; `<op>` and `<tool>` stand for an
   # operation name or a `loom_` word. At most 100, each 1-80 characters. [live]

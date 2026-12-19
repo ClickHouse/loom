@@ -972,6 +972,9 @@ document_draft: 1 waiting, settled by writer (knowledge.draft_decide)
 suite_draft: 1 waiting, settled by admin (knowledge.suites.publish)
   An agent filed a draft case for the regression suite, and nobody has taken or dismissed it. A draft is in no revision of the suite until an admin publishes a case under its id; an admin who dismisses it ends the wait too.
   read one with `loom suites show REF --namespace support` (REF: a row's first cell, listed with `--kind suite_draft`)
+channel_pending_notice: 2 waiting, settled by admin (knowledge.source.update)
+  The source's app joined a channel its follow item matches, and nothing of the channel is read until a namespace admin posts the source's notice in it and confirms it with knowledge.source.update confirm_channels and members_notified. A channel not to be read leaves the list, with nothing read, after two syncs once the app is removed from it, or at once under an exclude pattern.
+  settle one with `loom knowledge source update --namespace support --name SOURCE --confirm-channel REF --members-notified` (REF: a row's first cell, listed with `--kind channel_pending_notice`; SOURCE: its target key, the Slack source. Post the source's notice in the channel first. It is the server CLI's command (the server package or image); without it, confirm in the dashboard: Document sources → the source → Channels waiting for their notice. Not to be read? Remove the app from the channel (it leaves this list after two syncs, nothing read), or add an exclude pattern)
 question: 2 waiting, settled by writer (question.answer)
   An agent asked a person a question and waits for the answer. A writer of the namespace answers it with question.answer, or dismisses it with task.cancel; the list holds the questions for the caller and for anyone.
   settle one with `loom call question.answer --namespace support` (add `--help` for its fields; this command's `--json` prints each row's ids)
@@ -987,8 +990,10 @@ conflict: 2 of 12 listed
 ```
 
 A kind's third line names the command that reads one of its rows, or `loom call` on the
-operation that settles one where no command reads it. `REF` stands for a row's first
-cell as `--kind` lists it. Under `link_suggestion` a fourth line says when no new
+operation that settles one where no command reads it; for `channel_pending_notice` it is
+the server CLI's `loom knowledge source update` that confirms a channel's notice, with
+`SOURCE` for the row's target key. `REF` stands for a row's first cell as `--kind` lists
+it. Under `link_suggestion` a fourth line says when no new
 suggestions are being made: they are off, or their cost limit is reached.
 
 A kind that was not read for you is printed under `not listed` with its cause, `not

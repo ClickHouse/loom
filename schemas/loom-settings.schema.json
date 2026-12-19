@@ -4388,6 +4388,13 @@
           "type": "integer",
           "description": "Documents one pass fetches, writes and retires for the mirrored sources, apart from the namespace sources' per-pass bound, so a mirror's size never takes their share."
         },
+        "knowledge_source_pending_notice_incident_days": {
+          "default": 3,
+          "maximum": 30,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Days a followed Slack channel may wait for its notice before ops.incidents names its source and the Slack follow gauge's notice_overdue check rises above 0."
+        },
         "knowledge_source_probe_timeout_s": {
           "default": 20.0,
           "exclusiveMinimum": 0,

@@ -29,9 +29,10 @@ async def run_pass() -> PassResult:
 
 
 async def _read_slack_follow() -> None:
-    """The active Slack sources' follow times for `loom.knowledge.slack_follow_lag_seconds`:
-    under the Postgres authority they are in Postgres, which the probe's thread does not
-    read, and the ClickHouse rows are the first boot's frozen copy."""
+    """The active Slack sources' follow times, and since when each one's oldest followed
+    channel waits for its notice, for `loom.knowledge.slack_follow_lag_seconds`: under the
+    Postgres authority they are in Postgres, which the probe's thread does not read, and the
+    ClickHouse rows are the first boot's frozen copy."""
     from server.observability import otel_probes
 
     try:
@@ -45,10 +46,15 @@ async def _read_slack_follow() -> None:
             (
                 str(d.get("slack_changes_reflected_at") or ""),
                 str(d.get("slack_reply_edits_reflected_at") or ""),
+                str(_object(d.get("follow_pending_oldest")).get("since") or ""),
             )
             for d in details
         ]
     )
+
+
+def _object(value: object) -> dict[str, object]:
+    return value if isinstance(value, dict) else {}
 
 
 def outcome(result: PassResult) -> dict[str, int | bool | str]:

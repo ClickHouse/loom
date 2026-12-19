@@ -413,6 +413,42 @@ def test_a_channel_the_app_left_stops_after_two_turns_and_is_read_again_on_rejoi
     assert docs.written() == [uri]
 
 
+def test_a_waiting_channel_the_app_left_leaves_the_work_list_after_two_turns_nothing_read(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Removing the app from a channel settles its wait without a notice: fails when the
+    channel is read or looked up, still waits after two turns, or still counts in the
+    pending count, the oldest wait or the admin work list."""
+    from server.knowledge.app import worklist as knowledge_worklist
+
+    src = _following(world)
+    _turn(world, src, monkeypatch)
+    world.slack.channel(ENG_API, "eng-api", member=False)
+    world.advance(900)
+    _turn(world, _stored(world), monkeypatch)
+    assert _entries(world)[ENG_API]["follow"] == "pending_notice"
+    world.advance(900)
+    _turn(world, _stored(world), monkeypatch)
+
+    assert ENG_API not in _entries(world)
+    assert ENG_API not in {
+        r.url.params.get("channel")
+        for method in ("conversations.history", "conversations.info", "conversations.replies")
+        for r in _requests_of(world, method)
+    }
+    detail = _detail(world)
+    assert detail["follow_pending_count"] == 1
+    assert detail["follow_pending_oldest"]["id"] == ENG_WEB
+    assert docs.items == []
+    monkeypatch.setattr(knowledge_worklist, "sources_store", world.store)
+    total, capped, entries = asyncio.run(knowledge_worklist.channels_waiting(ORG, NS, 10, None))
+    assert (total, capped, [(e.target_key, e.ref) for e in entries]) == (
+        1,
+        False,
+        [("eng-slack", ENG_WEB)],
+    )
+
+
 def test_a_followed_channel_deleted_is_removed_as_a_deleted_channel(
     world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
 ) -> None:

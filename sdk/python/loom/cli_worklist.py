@@ -18,8 +18,11 @@ on how many changed upstream keys or, for `conflict`, in how many open conflicts
 role and the operation that settle it; why its rows wait; and the command to run next.
 That is the command that reads one row of the kind (for `duplicate`, the listing that
 holds the ids its settling operation takes; for `link_suggestion`, the listing that holds
-the hash an accept takes), or `loom call <operation>` on its settling operation where no
-command reads one, to which `--help` adds the operation's fields. When no new suggestions
+the hash an accept takes), or the command that settles one: for `channel_pending_notice`
+the server CLI's `loom knowledge source update` that confirms a channel's notice, with the
+dashboard place to use without it and how to settle a channel without reading it, and for
+any other kind `loom call <operation>` on its settling operation, to which `--help` adds
+the operation's fields. When no new suggestions
 are being made, a fourth line under `link_suggestion` says why: they are off, or their
 cost limit is reached. Nothing is listed. One line counts the kinds with
 nothing waiting, `nothing waiting in the other N kinds`, or, when nothing waits at all,
@@ -27,8 +30,9 @@ nothing waiting, `nothing waiting in the other N kinds`, or, when nothing waits 
 each with its reason, and `--kind` prints the kind it names either way.
 
 In a printed command `REF` stands for the first cell of a row as `--kind` lists it,
-`KIND` and `AGENT` for the row's target kind and the agent in its brackets, `SEEDER` for
-the producer a learning names after its reference, and `N` for its revision.
+`KIND` and `AGENT` for the row's target kind and the agent in its brackets, `SOURCE` for
+its target key, `SEEDER` for the producer a learning names after its reference, and `N`
+for its revision.
 
 A kind that was not read is printed under `not listed` with its cause and never with a
 number: `not shown to your role` names the role that lists it, and `could not be read`
@@ -149,6 +153,22 @@ READ_COMMANDS: Mapping[str, tuple[str, str]] = {
     "suite_draft": ("suites show REF --namespace {ns}", ""),
 }
 
+# The command that settles one row of a kind, when `loom call` on its settling op is not
+# what a person runs: its words after the program, with `{ns}` for the namespace, and what
+# its header says about the placeholders besides REF. It is the server CLI's `loom` (the
+# server package or image), whatever program this command was run as (`_server_command`).
+SETTLE_COMMANDS: Mapping[str, tuple[str, str]] = {
+    "channel_pending_notice": (
+        "knowledge source update --namespace {ns} --name SOURCE --confirm-channel REF"
+        " --members-notified",
+        "; SOURCE: its target key, the Slack source. Post the source's notice in the channel"
+        " first. It is the server CLI's command (the server package or image); without it,"
+        " confirm in the dashboard: Document sources → the source → Channels waiting for"
+        " their notice. Not to be read? Remove the app from the channel (it leaves this list"
+        " after two syncs, nothing read), or add an exclude pattern",
+    ),
+}
+
 # Under `link_suggestion`, why no new suggestions are being made, by the kind's
 # `paused_reason`; another value prints `PAUSED_ANY`.
 PAUSED_LINES: Mapping[str, str] = {
@@ -236,6 +256,14 @@ def _command_line(
     return cli_output.printed_command([*program, *placed], session, after)
 
 
+def _server_command(namespace: str, session: Sequence[str], words: Sequence[str]) -> str:
+    """A command of the server CLI as a shell takes it: `loom`, whatever program this
+    command was run as, then `words` with the namespace in place of `{ns}` and the session
+    flags this run was given."""
+    placed = [word.replace("{ns}", namespace) for word in words]
+    return cli_output.printed_command(["loom", *placed], session)
+
+
 def _upstreams(count: object) -> str:
     """`count` changed upstream keys, in words."""
     return f"{_line(count)} changed upstream{'' if count == 1 else 's'}"
@@ -247,7 +275,8 @@ def _kind_lines(
     """One kind: its name, its total and, under `upstream_changed`, on how many changed
     upstream keys or, under `conflict`, in how many open conflicts, who settles it with
     which operation, why its rows wait, then the command that reads one of them or, with
-    none, settles one, and why no new suggestions are made when the kind says so."""
+    none, settles one (its own command, else `loom call` on its settling op), and why no
+    new suggestions are made when the kind says so."""
     name, settle_op = _line(kind.get("kind")), str(kind.get("settle_op") or "")
     floor = "at least " if kind.get("capped") else ""
     total = f"{floor}{_line(kind.get('total', 0))} waiting"
@@ -266,6 +295,12 @@ def _kind_lines(
         lines.append(
             f"  read one with `{_command_line(program, namespace, session, words)}`"
             f" ({said if 'REF' in read[0] else more})"
+        )
+    elif settle := SETTLE_COMMANDS.get(str(kind.get("kind"))):
+        command = _server_command(namespace, session, settle[0].split())
+        lines.append(
+            f"  settle one with `{command}`"
+            f" (REF: a row's first cell, listed with `--kind {name}`{settle[1]})"
         )
     elif settle_op:
         words = ["call", settle_op, "--namespace", "{ns}"]

@@ -1592,23 +1592,12 @@ async def sources_with_gap_above(
     ]
 
 
-# The org's sources shown to every reader of their namespace (`domain.served`) whose last
-# turn failed, newest failure first, each row with how many there are. The state of a
-# removed source stays, so the registry's active row is joined in; a mirror's own state rows
-# and a mirrored or worker source's are left out. `pg_sources._failing` repeats these
-# filters for the Postgres read: a filter changed here changes there too.
-def _failing_sources_sql(scope: str) -> str:
-    return f"""
-SELECT
-    namespace,
-    substring(state_key, {{start:UInt64}}) AS source_name,
-    JSONExtractString(detail, 'status') AS status,
-    count() OVER () AS failing
-FROM {STATE_TABLE} FINAL
-WHERE org = {{org:String}}
-  AND startsWith(state_key, {{prefix:String}})
-  AND {not_reserved_sql()}{scope}
-  AND JSONExtractString(detail, 'status') NOT IN {{passed:Array(String)}}
+# The sync states of the org's sources shown to every reader of their namespace
+# (`domain.served`), after a statement's own `not_reserved_sql()` and scope terms. The state
+# of a removed source stays, so the registry's active row is joined in; a mirrored or
+# worker source's and an inactive namespace's are left out. `pg_sources._served` repeats
+# these filters for the Postgres reads: a filter changed here changes there too.
+_SERVED_STATES = f"""
   AND (namespace, state_key) IN (
       SELECT namespace, concat({{prefix:String}}, name)
       FROM {TABLE} FINAL
@@ -1619,8 +1608,48 @@ WHERE org = {{org:String}}
   AND namespace NOT IN (
       SELECT namespace FROM loom.namespaces FINAL
       WHERE org = {{org:String}} AND active = false
-  )
+  )"""
+
+
+# The served sources whose last turn failed, newest failure first, each row with how many
+# there are.
+def _failing_sources_sql(scope: str) -> str:
+    return f"""
+SELECT
+    namespace,
+    substring(state_key, {{start:UInt64}}) AS source_name,
+    JSONExtractString(detail, 'status') AS status,
+    count() OVER () AS failing
+FROM {STATE_TABLE} FINAL
+WHERE org = {{org:String}}
+  AND startsWith(state_key, {{prefix:String}})
+  AND JSONExtractString(detail, 'status') NOT IN {{passed:Array(String)}}
+  AND {not_reserved_sql()}{scope}{_SERVED_STATES}
 ORDER BY JSONExtractString(detail, 'last_synced_at') DESC, namespace, source_name
+LIMIT {{limit:UInt64}}
+"""
+
+
+# The served sources whose oldest followed channel waits for its notice since `cutoff` or
+# earlier, the longest waiting first, each row with how many there are. The sync turn and a
+# confirmation keep `follow_pending_oldest` ({id, name, since}, `since` ISO UTC to the
+# second), so text order is time order.
+def _notice_waiting_sql(scope: str) -> str:
+    return f"""
+SELECT
+    namespace,
+    substring(state_key, {{start:UInt64}}) AS source_name,
+    JSONExtractString(detail, 'follow_pending_oldest', 'id') AS channel_id,
+    JSONExtractString(detail, 'follow_pending_oldest', 'name') AS channel_name,
+    JSONExtractString(detail, 'follow_pending_oldest', 'since') AS waiting_since,
+    count() OVER () AS waiting
+FROM {STATE_TABLE} FINAL
+WHERE org = {{org:String}}
+  AND startsWith(state_key, {{prefix:String}})
+  AND JSONExtractString(detail, 'follow_pending_oldest', 'since') != ''
+  AND JSONExtractString(detail, 'follow_pending_oldest', 'since') <= {{cutoff:String}}
+  AND {not_reserved_sql()}{scope}{_SERVED_STATES}
+ORDER BY waiting_since, namespace, source_name
 LIMIT {{limit:UInt64}}
 """
 
@@ -1666,18 +1695,72 @@ async def failing_sources(
 async def _pg_failing_sources(
     org: str, sample: int, scope: str, scope_params: dict[str, Any]
 ) -> tuple[int, list[dict[str, str]]]:
-    # The Postgres statement spells `collection_clause`'s scope again from its two
-    # parameters; any other scope refuses rather than reading past it.
-    if scope and scope_params.keys() != {"col_prefix", "col_readable"}:
-        raise ValueError("failing_sources takes collection_clause's scope alone")
     await pg_cursors.require_done(SYNC_STATE_COPY)
     return await pg_sources.failing_sources(
         org,
         SYNC_STATE_CONSUMER,
-        readable=scope_params if scope else None,
+        readable=_pg_readable(scope, scope_params),
         passed=PASSED_STATUSES,
         limit=sample,
     )
+
+
+def _pg_readable(scope: str, scope_params: dict[str, Any]) -> dict[str, Any] | None:
+    """The collections a Postgres read of the served sources keeps: the Postgres statement
+    spells `collection_clause`'s scope again from its two parameters, and any other scope
+    refuses rather than reading past it. None for a caller that reads every one."""
+    if not scope:
+        return None
+    if scope_params.keys() != {"col_prefix", "col_readable"}:
+        raise ValueError("a served-source read takes collection_clause's scope alone")
+    return scope_params
+
+
+async def notice_waiting_sources(
+    org: str,
+    *,
+    sample: int,
+    cutoff: str,
+    scope: str,
+    scope_params: dict[str, Any],
+    ch: _CHClient | None = None,
+) -> tuple[int, list[dict[str, str]]]:
+    """How many of the org's sources shown to their namespace's readers have a followed
+    channel waiting for its notice since `cutoff` (ISO UTC to the second) or earlier, and
+    `sample` of them ({namespace, name, channel_id, channel_name, waiting_since}, the
+    channel the one waiting longest), the longest waiting first. `scope` and
+    `scope_params` as `failing_sources` takes them."""
+    if pg.enabled():
+        await pg_cursors.require_done(SYNC_STATE_COPY)
+        return await pg_sources.notice_waiting_sources(
+            org,
+            SYNC_STATE_CONSUMER,
+            readable=_pg_readable(scope, scope_params),
+            cutoff=cutoff,
+            limit=sample,
+        )
+    rows = await (ch or _default_client()).query_all(
+        _notice_waiting_sql(scope),
+        params={
+            **scope_params,
+            "org": org,
+            "prefix": STATE_KEY_PREFIX,
+            "start": len(STATE_KEY_PREFIX) + 1,
+            "cutoff": cutoff,
+            "limit": sample,
+        },
+    )
+    waiting = int(rows[0]["waiting"]) if rows else 0
+    return waiting, [
+        {
+            "namespace": str(r["namespace"]),
+            "name": str(r["source_name"]),
+            "channel_id": str(r["channel_id"]),
+            "channel_name": str(r["channel_name"]),
+            "waiting_since": str(r["waiting_since"]),
+        }
+        for r in rows
+    ]
 
 
 async def write_state(

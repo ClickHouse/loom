@@ -3001,6 +3001,19 @@ them only at the next turn. A list or inspect answer, which builds the notice, c
 waiting channels itself, from the entries and the confirmations against the notice as it
 reads now, so a confirmation or a notice change shows at once. A channel item the patterns match is read as the item.
 
+Three readers take the waiting channels from the sync state. The namespace worklist's
+`channel_pending_notice` kind lists each one to an admin of the namespace, from the
+entries less the confirmations given since each began to wait
+(`slack_follow.waiting`), and leaves out at once a named channel the current patterns no
+longer match, so neither a confirmation nor a new `exclude` pattern waits for a turn.
+`ops.incidents` reads `follow_pending_oldest` of the org's served Slack sources and
+names each whose oldest wait began
+`knowledge_source_pending_notice_incident_days` ago or earlier (`notice_waiting`). Under
+the Postgres authority that read casts only the extracted `follow_pending_oldest` object
+to `jsonb`, as the rest of the detail may hold text `jsonb` refuses. The gauge
+`loom.knowledge.slack_follow_lag_seconds` reads the same time for its `notice_overdue`
+check, the seconds past that bound.
+
 ### Reading and following a channel
 
 A readable channel has two legs, each listing whole UTC days of `conversations.history`
@@ -3392,7 +3405,7 @@ source's turns come once per sweep of the rotation rather than once per pass, it
 times stop advancing, and `LoomSlackFollowBehind` fires; the remedies are more Slack apps,
 a longer `knowledge_source_sync_max_pass_seconds`, or a shorter
 `knowledge_source_sync_full_interval_seconds` ([sizing](../guides/slack-channels.md#sizing)).
-The gauge `loom.knowledge.slack_follow_lag_seconds` (`check`: `walk` or `recent_replies`)
+The gauge `loom.knowledge.slack_follow_lag_seconds` (`check`: `walk` or `recent_replies`; `notice_overdue` is the notice wait described above)
 reads the oldest follow time of the active Slack sources from their sync state. Under the
 Postgres authority the source sync worker reads those times from Postgres after each pass,
 since the ClickHouse rows are the first boot's frozen copy. The process that runs the

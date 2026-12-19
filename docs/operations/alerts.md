@@ -273,7 +273,10 @@ hours, for an hour (gauge `loom.knowledge.slack_follow_lag_seconds`, by `check`:
 reads `slack_changes_reflected_at`, the oldest finished daily walk of the source's
 channels; `recent_replies` reads `slack_reply_edits_reflected_at`, the recent reply
 round's served time). Messages of today and the two UTC days before still leave at the
-next sync; older deletions and edits wait for the walk.
+next sync; older deletions and edits wait for the walk. It also fires when a channel a
+Slack source follows by name has waited for its notice longer than
+`knowledge_source_pending_notice_incident_days`, for an hour (check `notice_overdue`: the
+seconds past that bound); nothing of such a channel is read yet.
 
 First step: `loom knowledge source list` (`knowledge.source.list`) prints a line per Slack
 source with its follow times, and names the one past 26 hours. Its `status` and `error`
@@ -298,6 +301,13 @@ Causes and remedies:
 - **A walk that grows with the source's age.** The walk lists every message since each
   channel was added, so an old, busy source's walk needs more turns each month
   ([sizing](../guides/slack-channels.md#sizing)).
+- **Channels waiting for their notice** (`notice_overdue`). `ops.incidents` names the
+  sources in `notice_waiting_sample`, and `loom worklist --namespace <ns> --kind
+channel_pending_notice` lists the channels to a namespace admin, who posts the notice
+  in each and confirms it from the source's details on the dashboard or with
+  `loom knowledge source update --confirm-channel`. A channel not to be read is settled
+  by removing the app from it (it leaves the list after two syncs, nothing read) or by
+  an `exclude` pattern ([follow channels by name](../guides/slack-channels.md#follow-channels-by-name)).
 
 ## LoomCodeTiersFailing
 
