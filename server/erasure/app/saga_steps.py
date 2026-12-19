@@ -17,11 +17,11 @@ from server.auth.grant_claims import account_change, collections_change, group_c
 from server.code.app.index import erasing
 from server.code.app.index.retire import code_tables_keyed_by_namespace, refresh_code_views
 from server.core import grant_cache, pg, pg_groups
-from server.core.ch import get_client, sequential_reads
+from server.core.ch import sequential_reads
 from server.core.errors import caller_text
 from server.core.naming import is_mirror_name
 from server.core.principals import personal_name
-from server.core.repo_base import _CHClient
+from server.core.repo_base import _CHClient, _default_client
 from server.core.vectors.index import pg_state
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.domain import (
@@ -962,7 +962,7 @@ async def _step_prune_entity_names_by_user(org: str, user_id: str) -> int:
     after the prune's recount, its rows would keep a name only the user's text held. One
     that begins after the tombstone finds no row and writes nothing. Each wait ends at
     `STALE_PENDING_S`, past which a projection's record no longer counts."""
-    ch = get_client()
+    ch = _default_client()
     for ns in sorted(await memory_steps.user_namespaces(org, user_id, ch=ch)):
         await graph_write_marks.last_write(org, ns, wait_s=graph_write_marks.STALE_PENDING_S)
     return await memory_steps.prune_entity_names_by_user(org, user_id, ch=ch)
