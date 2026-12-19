@@ -5322,10 +5322,10 @@ DEFAULT_LOCAL_EMBEDDING_MODEL = "bge-small"
 # `builtin:local:<alias>` cross-encoder rerankers: alias -> fastembed's model name.
 # `builtin:local` alone is DEFAULT_LOCAL_RERANK_MODEL.
 LOCAL_RERANK_MODELS: dict[str, str] = {
-    "minilm-l6": "Xenova/ms-marco-MiniLM-L-6-v2",
-    "minilm-l12": "Xenova/ms-marco-MiniLM-L-12-v2",
+    "jina-v1-tiny": "jinaai/jina-reranker-v1-tiny-en",
+    "jina-v1-turbo": "jinaai/jina-reranker-v1-turbo-en",
 }
-DEFAULT_LOCAL_RERANK_MODEL = "minilm-l6"
+DEFAULT_LOCAL_RERANK_MODEL = "jina-v1-tiny"
 
 
 def _comma_list(value: str) -> tuple[str, ...]:
@@ -5371,8 +5371,8 @@ class ModelSettings(BaseModel):
     # (relative: under the working directory), one directory per alias and revision; a
     # missing file is fetched there. The image sets it by env.
     local_embedding_model_dir: str = "var/models"
-    # The `builtin:local` aliases this deployment serves, comma-separated (minilm-l6,
-    # minilm-l12); a name outside it is refused, and "" turns builtin:local off.
+    # The `builtin:local` aliases this deployment serves, comma-separated (jina-v1-tiny,
+    # jina-v1-turbo); a name outside it is refused, and "" turns builtin:local off.
     local_rerankers: str = DEFAULT_LOCAL_RERANK_MODEL
     # Texts per local ONNX inference batch; smaller values reduce peak memory.
     # Every input is still embedded, in order; this does not limit input count or length.
