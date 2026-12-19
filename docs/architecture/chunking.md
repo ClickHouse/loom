@@ -132,6 +132,16 @@ the embedder cannot be built to read its limit (`embedder_unavailable`). `namesp
 drafts a larger window for the class with the most documents when the window cuts too
 many of their sections ([document drafts](../features/namespaces-and-sharing.md#document-drafts)).
 
+### Defaults
+
+Each class's window defaults to 400 tokens. A class's default moves only to the size
+`bench/window_classes.py` chooses for it: of the sizes no more than 3 points worse than the
+1,500-character windows of the release before token windows, on nDCG@10 and on recall@10
+over the class's queries by the paired bootstrap's lower bound, the one with the best
+nDCG@10. A class with fewer than 300 queries, or with no such size, keeps its default, and
+the chosen sizes must keep `loom_search` replies within 10% of their length at the character
+windows ([running it](../benchmarks/running.md#windows-per-content-class)).
+
 ## Changing the embedder
 
 A value stored under one embedder can be past a later one's bound. Such a value is used
