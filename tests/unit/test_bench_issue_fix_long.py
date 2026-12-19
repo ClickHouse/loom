@@ -130,14 +130,12 @@ def test_the_task_by_task_tables_on_the_page_are_what_the_rows_give() -> None:
     def cells(line: str) -> list[str]:
         return [c.strip() for c in line.strip().strip("|").split("|")]
 
-    page = (ROOT / "docs/benchmarks/results.md").read_text(encoding="utf-8").splitlines()
-    on_page = [cells(x) for x in page if x.startswith("| ")]
-    for rows, total in (
-        ("issue_fix_timeline_sessions.tsv", ["44", "0.238 → 0.210", "−12%", "242 → 165", "−32%"]),
-        ("issue_fix_long_sessions.tsv", ["111", "0.223 → 0.214", "−4%", "228 → 190", "−17%"]),
+    page = (ROOT / "docs/benchmarks/results.md").read_text(encoding="utf-8")
+    for lead_in, rows in (
+        ("**In the [issue-fix timeline]", "issue_fix_timeline_sessions.tsv"),
+        ("**In the [long-task benchmark]", "issue_fix_long_sessions.tsv"),
     ):
+        block = page.split(lead_in)[1].split("\n\n")[1].splitlines()[2:]  # under the header rows
         cmd = [sys.executable, str(BENCH / "by_task.py"), str(ROOT / "bench/results" / rows)]
         out = subprocess.run(cmd, capture_output=True, text=True, check=True).stdout.splitlines()
-        assert len(out) == 24 and cells(out[-1])[1:] == total
-        for line in out:
-            assert cells(line) in on_page, line
+        assert len(out) == 24 and [cells(x) for x in block] == [cells(x) for x in out]

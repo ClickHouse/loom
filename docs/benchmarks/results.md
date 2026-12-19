@@ -1058,24 +1058,29 @@ at random.
 | `sympy__sympy-pr30601`     | 5           | 0.295 → 0.277                          | −6%    | 551 → 385                              | −30%   |
 | All long tasks             | 111         | 0.223 → 0.214                          | −4%    | 228 → 190                              | −17%   |
 
-- **Cost.** A session with Loom costs less in 14 of the 23 tasks in the timeline run and in
-  10 of the 23 in the long-task benchmark; over all long tasks it costs 12% and 4% less. The
-  timeline run's reader gives the first figure as −11.6% [−18.7, −3.4]. The long-task
-  benchmark reads its two groups apart, and neither group's dollars a session has an
-  interval below zero.
-- **Time.** A session with Loom takes less time in 18 of the 23 tasks in the timeline run
-  and in 17 in the long-task benchmark; over all long tasks it takes 32% and 17% less. The
-  timeline run's reader gives −31.9% [−47.2, −11.2].
+- **Cost.** In the timeline run a session with Loom costs less in 14 of the 23 tasks and
+  more in 9; over all long tasks the reader gives −11.6% [−18.7, −3.4], with p 0.078 in its
+  test over repositories, and the arm without Loom differs from itself between the two
+  repetitions by +12.8% [−2.9, +32.9] on 21 of these tasks. In the long-task benchmark a
+  session costs less in 10 tasks and more in 13, and cost is level: its reader prints both
+  groups together as −4.2% [−13.8, +5.3], a reading it shows apart and never as the result.
+- **Time.** In the timeline run a session with Loom takes less time in 18 of the 23 tasks
+  and more in 5; over all long tasks the reader gives −31.9% [−47.2, −11.2], with p 0.109
+  in its test over repositories, and the arm without Loom differs from itself by +42.7%
+  [+4.1, +97.0] seconds on 21 of these tasks. In the long-task benchmark a session takes
+  less time in 17 tasks and more in 6, and its reader prints both groups together as −16.9%
+  [−26.0, −5.7], shown apart. That run's section calls its time result weak evidence: the
+  noise floor of its newer group reads +26.8% [+1.1, +48.4], larger than the effect.
 - **Quality.** The two arms resolve roughly the same sessions in both runs: the hidden
   tests pass on about as many patches with Loom as without, and the difference is inside
   the run-to-run noise. Each run's own section gives its resolved sessions. The dollars and
   seconds here are of every counted session, whether or not it resolved its issue.
 - **What a row is.** A task's row is a mean over one to five repetitions and has no
-  interval; it is not a result on its own. In the timeline run the arm without Loom took
-  +42.7% [+4.1, +97.0] more seconds a session on these tasks in its second repetition than
-  in its first. The long tasks are a subset the timeline's pre-registration marked before
-  the run and gives no verdict; on all 153 tasks of that run a lower cost per resolved issue
-  is not shown.
+  interval; it is not a result on its own. The direction of a task's change is the same in
+  both runs for 11 of the 23 tasks in dollars and for 16 in seconds. The long tasks are a
+  subset the timeline's pre-registration marked before the run and gives no verdict. On all
+  153 tasks of that run a session costs +4.5% [+0.7, +8.4] more with Loom, and a lower cost
+  per resolved issue is not shown.
 - **Reproduce the tables:**
   `python3 bench/issue_fix_long/by_task.py bench/results/issue_fix_timeline_sessions.tsv` and
   `python3 bench/issue_fix_long/by_task.py bench/results/issue_fix_long_sessions.tsv` print
