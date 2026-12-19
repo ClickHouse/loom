@@ -8,6 +8,7 @@ from typing import Any
 from server.core import deployment_config, embedding_space, settings_overrides
 from server.core.background import drain_task_sets
 from server.core.ch import get_client, set_query_tag
+from server.core.hosts import is_loopback_host
 from server.core.llm_provider import provider_of
 from server.core.model_work_gate import get_model_work_gate
 from server.core.provider_keys import install_provider_keys
@@ -25,10 +26,12 @@ from server.insights.domain.provider_setup import (
 from server.insights.store.provider_configuration import configurations, generation
 from server.llm import client as llm_client
 from server.settings import settings
+from server.settings.catalog import parse_insecure_allowed, url_host
 
 log = logging.getLogger(__name__)
 
 _applied_version = ""
+_LLM_FIELDS = set(llm_setup_settings("", "", {}, []))
 _environment_settings: dict[str, Any] | None = None
 # Why the stored configuration was not applied ('' when it was): /v1/health says so.
 _refused = ""
@@ -43,12 +46,8 @@ def environment_settings() -> dict[str, Any]:
     """
     global _environment_settings
     if _environment_settings is None:
-        fields = set(llm_setup_settings("", "", {}, [])) | {
-            "embedding_provider",
-            "embedding_model",
-            "embedding_dim",
-            "embedding_base_url",
-            "embedding_send_dimensions",
+        fields = _LLM_FIELDS | {
+            *embedding_space.FIELDS,
             "require_real_providers",
             "code_vector_tables",
             "code_search_vector_models",
@@ -91,6 +90,8 @@ def apply_environment_configuration() -> None:
     _refused = ""  # the environment's settings passed the gateway check at load
     for name, value in environment_settings().items():
         setattr(settings, name, value)
+    settings._dashboard_embedding = False
+    settings._dashboard_local_llm_root = ""
     install_provider_keys({})
     llm_client.reset()
     embedder.reset()
@@ -104,23 +105,34 @@ def current_embedding() -> embedding_space.Identity:
     return embedding_space.identity(settings.model_dump())
 
 
+def local_llm_allowed(url: str) -> bool:
+    """A keyless server outside loopback needs an explicit host exception."""
+    host = url_host(url)
+    return is_loopback_host(host) or host in parse_insecure_allowed(
+        settings.model_endpoint_insecure_allowed
+    )
+
+
 def gateway_refusal(setup: ProviderSetupInput) -> str:
     """Apply the gateway policy to every route in the proposed saved setup."""
-    embedding = setup.embedding
+    llm, embedding = setup.llm, setup.embedding
+    if llm and llm.provider == "local" and not local_llm_allowed(llm.base_url):
+        return (
+            "Use a loopback host or list the local LLM host in LOOM_MODEL_ENDPOINT_INSECURE_ALLOWED"
+        )
     refusal = settings.gateway_refusal(
         {
-            "llm_provider": setup.llm.provider,
+            "llm_provider": llm.provider if llm else environment_settings()["llm_provider"],
             "embedding_provider": embedding.provider,
             "embedding_model": embedding.model,
             "embedding_base_url": embedding.base_url,
-        }
+        },
+        local_llm_root=llm.base_url if llm else "",
     )
-    if refusal or not settings.gateway_required():
+    if refusal or not settings.gateway_required() or llm is None:
         return refusal
-    models = [*setup.llm.overrides.values(), *(setup.llm.verification_models or [])]
-    if any(
-        provider_of(model, setup.llm.model, setup.llm.provider) == "bedrock" for model in models
-    ):
+    models = [*llm.overrides.values(), *(llm.verification_models or [])]
+    if any(provider_of(model, llm.model, llm.provider) == "bedrock" for model in models):
         return (
             f"{settings.gateway_required_by()} refuses native Bedrock model overrides: "
             "use the inference gateway"
@@ -140,13 +152,20 @@ def apply_configuration(setup: ProviderSetupInput) -> None:
     transition. Embedding changes must not be applied to a live old-model index.
     Its callers have run the gateway check (`_refuse`, `_save_locked`).
     """
-    environment_settings()
-    values = llm_setup_settings(
-        setup.llm.provider,
-        setup.llm.model,
-        {str(name): model for name, model in setup.llm.overrides.items()},
-        setup.llm.verification_models,
-    )
+    environment = environment_settings()
+    llm = setup.llm
+    if llm is None:
+        values = {name: environment[name] for name in _LLM_FIELDS}
+        settings._llm_provider_source = environment["_llm_provider_source"]
+    else:
+        values = llm_setup_settings(
+            llm.provider,
+            llm.model,
+            {str(name): model for name, model in llm.overrides.items()},
+            llm.verification_models,
+        )
+        settings._llm_provider_source = "dashboard"
+    settings._dashboard_local_llm_root = llm.base_url if llm else ""
     for name, value in values.items():
         setattr(settings, name, value)
     settings.embedding_provider = setup.embedding.provider
@@ -154,8 +173,8 @@ def apply_configuration(setup: ProviderSetupInput) -> None:
     settings.embedding_dim = setup.embedding.dimensions
     settings.embedding_base_url = setup.embedding.base_url
     settings.embedding_send_dimensions = setup.embedding.send_dimensions
+    settings._dashboard_embedding = True
     settings.require_real_providers = True
-    settings._llm_provider_source = "dashboard"
     install_provider_keys(
         {provider: secret.get_secret_value() for provider, secret in setup.keys.items()}
     )
