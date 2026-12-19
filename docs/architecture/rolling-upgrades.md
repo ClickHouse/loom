@@ -6616,12 +6616,14 @@ in ClickHouse as before.
      namespace grants into their Postgres head and leaves the ClickHouse rows frozen (rule
      496), `head_copied:principal_groups` and `head_copied:collections`, which copy the
      groups with their members and the collection tree into their Postgres heads and leave
-     the ClickHouse rows frozen, `table_copied:runtime_overrides`, which copies the rate
-     limits, budgets and live settings and leaves the ClickHouse table unread,
-     `table_copied:provider_configuration`, which copies the provider configuration unless
-     a `loom migrate` the migration fence admitted already has, and keeps the ClickHouse
-     table, `table_copied:org_model_calls`, which copies each org's model-call switch but
-     those of orgs deleting or deleted, `heads_copied:knowledge_sources`, `heads_copied:knowledge_source_push` and
+     the ClickHouse rows frozen (rule 504), `table_copied:runtime_overrides`, which copies
+     every runtime override (rate limits, budgets, live settings, org quotas and in-flight
+     caps) and leaves the ClickHouse table unread, `table_copied:provider_configuration`,
+     which copies the provider configuration and keeps the ClickHouse table (when a boot
+     or `loom migrate` applies migration files, the migration fence runs it first, ahead
+     of the other steps), `table_copied:org_model_calls`, which copies each org's
+     model-call switch but those of orgs deleting or deleted,
+     `heads_copied:knowledge_sources`, `heads_copied:knowledge_source_push` and
      `heads_copied:knowledge_mirrors`, the document-source registry's copies (rule 454),
      `heads_copied:knowledge_source_retirements` and
      `heads_copied:knowledge_source_exclusions`, the retirement queue's and the exclusion
