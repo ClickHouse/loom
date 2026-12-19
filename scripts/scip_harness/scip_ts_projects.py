@@ -320,15 +320,27 @@ class _Tree:
         return self.configs.get(posix_path(rel))
 
 
-def load_tree(checkout: Path, typescript: str | None = None) -> _Tree:
+def load_tree(
+    checkout: Path,
+    typescript: str | None = None,
+    extra_configs: list[str] | None = None,
+) -> _Tree:
     """Parse every tsconfig of the checkout once. A tree with `fallback` set is
     the conservative reading: raw JSON for references, empty file sets. A
     reference or an extends chain may name a config no tsconfig is named
     (`app/hub/build.json`, `packages/base.json`): the parsed paths name those
     files, and a second pass reads them too, so discovery and delta selection
-    see them whatever their name."""
+    see them whatever their name. `extra_configs` seeds the scan with configs
+    the caller named explicitly (`SCIP_TS_PROJECTS=app/build.json`): the tree
+    scan never sees one no tsconfig references, and an owner map without it
+    would identify no project for its files."""
     checkout = checkout.resolve()
     paths = _tsconfig_paths(checkout)
+    for rel in extra_configs or ():
+        rel = posix_path(rel)
+        if rel.endswith(".json") and (checkout / rel).is_file() and rel not in paths:
+            paths.append(rel)
+    paths = sorted(set(paths))
     payload = run_oracle(checkout, paths, typescript)
     if payload is None:
         return _Tree(configs={}, fallback="the oracle could not read the tree")
@@ -421,7 +433,10 @@ def read_tree_file(path: Path) -> _Tree | None:
 
 
 def load_or_build_tree(
-    checkout: Path, tree_path: Path | None = None, typescript: str | None = None
+    checkout: Path,
+    tree_path: Path | None = None,
+    typescript: str | None = None,
+    extra_configs: list[str] | None = None,
 ) -> _Tree:
     """Read the pass's persisted tree, or run the oracle once and persist it.
     A tree whose config fingerprint no longer matches the checkout (a config
@@ -434,7 +449,7 @@ def load_or_build_tree(
             and saved.fingerprint == _tree_fingerprint(checkout, saved)
         ):
             return saved
-    tree = load_tree(checkout, typescript)
+    tree = load_tree(checkout, typescript, extra_configs)
     tree.fingerprint = _tree_fingerprint(checkout, tree)
     if tree_path is not None:
         save_tree(tree, tree_path)
@@ -537,7 +552,12 @@ def _extract_base_archive(checkout: Path, base_rev: str, temp: Path) -> tuple[bo
     return True, ""
 
 
-def build_base_tree(checkout: Path, base_rev: str, typescript: str | None = None) -> _Tree:
+def build_base_tree(
+    checkout: Path,
+    base_rev: str,
+    typescript: str | None = None,
+    extra_configs: list[str] | None = None,
+) -> _Tree:
     """Parse the BASE revision of the checkout from a `git archive` extraction,
     so the delta reads the compiler's own BASE file sets without writing `.git`
     (production mounts it read-only). The temp tree is removed before
@@ -551,7 +571,7 @@ def build_base_tree(checkout: Path, base_rev: str, typescript: str | None = None
             _log(f"the BASE tree could not be built from {base_rev}: {detail}")
             return _Tree(configs={}, fallback="the BASE tree could not be built")
         base_checkout = Path(temp)
-        tree = load_tree(base_checkout, typescript)
+        tree = load_tree(base_checkout, typescript, extra_configs)
         tree.rev = base_rev
         if not tree.fallback:
             expanded: set[str] = set()
@@ -668,8 +688,13 @@ def _member_config(project: str, checkout: Path | None = None) -> str:
 
 
 def posix_path(path: str) -> str:
-    """Normalize slashes and a `./` prefix; keep a leading hidden-directory dot."""
+    """Normalize slashes and a `./` prefix; keep a leading hidden-directory dot.
+
+    A bare `./` is the checkout root spelled with a prefix: it normalizes to
+    `.`, the same identity `.` carries, never to the empty string."""
     path = path.replace("\\", "/")
+    if path == "./":
+        return "."
     while path.startswith("./"):
         path = path[2:]
     return path
@@ -1581,6 +1606,60 @@ _MANIFEST_RESOLUTION_FIELDS = (
 )
 
 
+def _base_canonical_rel(checkout: Path | None, rev: str, rel: str) -> str | None:
+    """The checkout-relative path a BASE spelling resolves to, following the
+    symlinks the BASE tree itself tracks (the HEAD filesystem may have lost
+    the link the window changed). Reads git objects only; None when a path
+    component is not in the BASE tree."""
+    if checkout is None:
+        return None
+    current = ""
+    for part in posix_path(rel).split("/"):
+        current = f"{current}/{part}" if current else part
+        listed = subprocess.run(
+            ["git", "-C", str(checkout), "ls-tree", "-z", rev, "--", current],
+            capture_output=True,
+            check=False,
+        )
+        if listed.returncode != 0:
+            return None
+        wanted = os.fsencode(current)
+        mode = kind = b""
+        seen = False
+        for record in listed.stdout.split(b"\0"):
+            if not record or b"\t" not in record:
+                continue
+            meta, _, name = record.partition(b"\t")
+            if name != wanted:
+                seen = True  # a listing beneath it: a directory
+                continue
+            fields = meta.split(b" ")
+            mode, kind = fields[0], fields[1]
+            break
+        if kind == b"blob" and mode == b"120000":
+            link = subprocess.run(
+                ["git", "-C", str(checkout), "show", f"{rev}:{current}"],
+                capture_output=True,
+                check=False,
+            )
+            if link.returncode != 0:
+                return None
+            target = posix_path(os.fsdecode(link.stdout).strip())
+            parent = str(PurePosixPath(current).parent)
+            current = (
+                posix_path(os.path.normpath(f"{parent}/{target}" if parent != "." else target))
+                if target and not target.startswith("/")
+                else None
+            )
+            if current is None or current.startswith("../") or current == "/":
+                return None
+        elif kind == b"blob":
+            return current  # a regular file ends the walk
+        elif kind != b"tree" and not seen:
+            return None  # nothing at this component in the BASE tree
+    return current
+
+
 def _base_revision_reader(checkout: Path, rev: str) -> Callable[[str], bytes | None]:
     """A BASE revision's file reader: `git show <rev>:<path>` reads objects
     without touching the HEAD checkout's files or writing in `.git`."""
@@ -1661,6 +1740,58 @@ def _enclosing_manifest_members(
     return out
 
 
+def _compiled_manifest_members(
+    tree: _Tree,
+    projects: list[str],
+    checkout: Path | None,
+    path: str,
+    read: Callable[[str], bytes | None] | None = None,
+) -> list[str]:
+    """Members that compile a source whose nearest package manifest is this
+    package.json — the walk a member's own directory never sees: NodeNext
+    resolves a source's `#imports` through the nearest manifest of the
+    *source*, which may sit outside the member's directory (a root config
+    including `../pkg/sub/*.ts`). `read` defaults to the HEAD checkout's
+    files; a BASE-revision reader walks the tree as it stood at BASE. A
+    metadata-only manifest resolves nothing a source consumes, as in
+    `_enclosing_manifest_members`."""
+    if checkout is None or tree.fallback:
+        return []
+    manifest = posix_path(path)
+    if PurePosixPath(manifest).name != "package.json":
+        return []
+    if read is None:
+
+        def read(rel: str) -> bytes | None:
+            file = checkout / rel
+            return file.read_bytes() if file.is_file() else None
+
+    if not _manifest_has_resolution_fields(read, manifest):
+        return []
+
+    def exists(rel: str) -> bool:
+        return read(rel) is not None
+
+    out: list[str] = []
+    for project in projects:
+        for config in _closure_configs(tree, project, checkout):
+            entry = tree.entry(config)
+            if entry is None or not entry["parsed"]:
+                continue
+            for name in entry["fileNames"]:
+                if not is_typescript_path(name):
+                    continue
+                if _nearest_package_manifest(str(PurePosixPath(name).parent), None, exists) == (
+                    manifest
+                ):
+                    if project not in out:
+                        out.append(project)
+                    break
+            if project in out:
+                break
+    return out
+
+
 def _competing_member_targets(
     tree: _Tree,
     checkout: Path | None,
@@ -1728,9 +1859,16 @@ def _reachable_files(
     return files
 
 
-def _base_reach_members(base_tree: _Tree, projects: list[str] | None) -> list[str] | None:
+def _base_reach_members(
+    base_tree: _Tree, projects: list[str] | None, explicit: bool = False
+) -> list[str] | None:
     """BASE reachability uses the discovered BASE members, or the caller's
-    explicit project set when BASE discovery found no umbrella root."""
+    explicit project set when BASE discovery found no umbrella root. With
+    `explicit` the caller named every side itself: the same list drives BASE
+    even when BASE discovery found other members (a root config that
+    references only some of them)."""
+    if explicit and projects:
+        return projects
     if base_tree.members:
         return base_tree.members
     return projects
@@ -1741,13 +1879,14 @@ def _dropped_project_files(
     head_tree: _Tree,
     checkout: Path | None,
     head_members: list[str] | None = None,
+    explicit: bool = False,
 ) -> list[str]:
     """Files a project's closure parsed at BASE that no HEAD member's closure
     parses: a removed config, a removed projectReference, or a shrink."""
     if base_tree.fallback:
         return []
     base_reachable = _reachable_files(
-        base_tree, checkout, _base_reach_members(base_tree, head_members)
+        base_tree, checkout, _base_reach_members(base_tree, head_members, explicit)
     )
     head_reachable = _reachable_files(head_tree, checkout, head_members)
     dropped: set[str] = set()
@@ -1779,6 +1918,7 @@ def select_projects_for_delta(
     dropped_files: list[str] | None = None,
     aliased_changed: list[str] | None = None,
     deleted_paths: list[str] | None = None,
+    explicit_projects: bool = False,
 ) -> list[str]:
     if not projects:
         return []
@@ -1807,7 +1947,8 @@ def select_projects_for_delta(
             selected.append(project)
 
     if (
-        base_tree is not None
+        not explicit_projects
+        and base_tree is not None
         and not base_tree.fallback
         and base_tree.members is not None
         and {project_identity(p, checkout) for p in _base_reach_members(base_tree, projects) or []}
@@ -1830,7 +1971,9 @@ def select_projects_for_delta(
             target_canon = _canonical_rel(checkout, path)
             prefix = path.rstrip("/") + "/"
             base_reach = (
-                _reachable_files(base_tree, checkout, _base_reach_members(base_tree, projects))
+                _reachable_files(
+                    base_tree, checkout, _base_reach_members(base_tree, projects, explicit_projects)
+                )
                 or set()
             )
             head_reach = _reachable_files(tree, checkout, projects) or set()
@@ -1869,7 +2012,9 @@ def select_projects_for_delta(
                 if entry is None or not entry["parsed"]:
                     return list(projects)
             if base_tree is not None and not base_tree.fallback:
-                for dropped in _dropped_project_files(base_tree, tree, checkout, projects):
+                for dropped in _dropped_project_files(
+                    base_tree, tree, checkout, projects, explicit_projects
+                ):
                     owner = head_owners.get(dropped)
                     covered = (
                         _select_owner_members(tree, owner, projects, checkout) if owner else []
@@ -1881,7 +2026,11 @@ def select_projects_for_delta(
                     elif is_typescript_path(dropped) and dropped not in dropped_deleted:
                         dropped_deleted.append(dropped)
                 base_reach = (
-                    _reachable_files(base_tree, checkout, _base_reach_members(base_tree, projects))
+                    _reachable_files(
+                        base_tree,
+                        checkout,
+                        _base_reach_members(base_tree, projects, explicit_projects),
+                    )
                     or set()
                 )
                 head_reach = _reachable_files(tree, checkout, projects) or set()
@@ -1911,6 +2060,13 @@ def select_projects_for_delta(
                 for project in _select_owner_members(tree, head_owner, projects, checkout):
                     add(project)
             base_owner = base_owners.get(path) if base_owners else None
+            if base_owner is None and base_owners and base_tree is not None:
+                # the document may live under a symlinked spelling at BASE:
+                # that alias's owner is the member whose rows this path moves
+                for alias in path_aliases(base_tree, checkout, path, base_owners):
+                    base_owner = base_owners.get(alias)
+                    if base_owner is not None:
+                        break
             if base_owner is not None:
                 for project in _select_owner_members(base_tree, base_owner, projects, checkout):
                     add(project)
@@ -1936,12 +2092,83 @@ def select_projects_for_delta(
                     for project in _enclosing_manifest_members(projects, checkout, path, base_read):
                         if project not in touched:
                             touched.append(project)
+                # a compiled source's nearest manifest may sit outside every
+                # member's directory: check it on both revisions, so a
+                # resolution change reindexes the member that compiles it
+                for project in _compiled_manifest_members(tree, projects, checkout, path):
+                    if project not in touched:
+                        touched.append(project)
+                if base_tree is not None and base_tree.rev:
+                    base_read = _base_revision_reader(checkout, base_tree.rev)
+                    for project in _compiled_manifest_members(
+                        base_tree, projects, checkout, path, base_read
+                    ):
+                        if project not in touched:
+                            touched.append(project)
             for project in touched:
                 add(project)
             for project in _competing_member_targets(
                 tree, checkout, projects, touched, head_owners
             ):
                 add(project)
+    if (
+        checkout is not None
+        and base_tree is not None
+        and not base_tree.fallback
+        and not tree.fallback
+    ):
+        # A changed or deleted directory link retires its emitted spelling
+        # while the same physical file survives under another one: compare
+        # the emitted spellings on both sides, select the new owner, and
+        # carry the surviving spelling to the convert window, so the wrapper
+        # runs the indexer on the combined changed list.
+        link_base_reach = (
+            _reachable_files(
+                base_tree, checkout, _base_reach_members(base_tree, projects, explicit_projects)
+            )
+            or set()
+        )
+        link_head_reach = _reachable_files(tree, checkout, projects) or set()
+        head_canons: dict[str, str] = {}
+        for spelling in sorted(link_base_reach | link_head_reach):
+            if not is_typescript_path(spelling):
+                continue
+            if base_owners.get(spelling) == head_owners.get(spelling):
+                continue
+            head_owner = head_owners.get(spelling)
+            if os.path.lexists(os.path.join(str(checkout), spelling)):
+                if head_owner is None or spelling not in link_head_reach:
+                    continue
+                if aliased_changed is not None and spelling not in aliased_changed:
+                    aliased_changed.append(spelling)
+                for project in _select_owner_members(tree, head_owner, projects, checkout):
+                    if project not in selected:
+                        selected.append(project)
+                continue
+            if spelling not in dropped_deleted:
+                dropped_deleted.append(spelling)
+            # the same physical file may survive under another spelling; at
+            # BASE it resolved through the link the window changed, so its
+            # canonical path is read from the BASE tree's own objects
+            base_canon = (
+                _base_canonical_rel(checkout, base_tree.rev, spelling) if base_tree.rev else None
+            )
+            if base_canon is None:
+                continue
+            if not head_canons:
+                for other in link_head_reach:
+                    canon = _canonical_rel(checkout, other)
+                    if canon is not None:
+                        head_canons.setdefault(canon, other)
+            survivor = head_canons.get(base_canon)
+            survivor_owner = head_owners.get(survivor) if survivor else None
+            if survivor is None or survivor_owner is None:
+                continue
+            if aliased_changed is not None and survivor not in aliased_changed:
+                aliased_changed.append(survivor)
+            for project in _select_owner_members(tree, survivor_owner, projects, checkout):
+                if project not in selected:
+                    selected.append(project)
     unowned_ts = [
         path
         for path in paths
@@ -2151,10 +2378,18 @@ def _indexer_config(checkout: Path, root: str) -> Path:
 
 
 def _checkout_rel(checkout: Path, path: Path) -> str:
-    try:
-        return posix_path(str(path.resolve().relative_to(checkout)))
-    except ValueError:
-        return posix_path(str(path))
+    """`path` as a checkout-relative key of the oracle tree. The tree is keyed
+    against the resolved checkout (`load_tree` resolves it before the oracle
+    runs), so resolve the checkout too: under a symlinked checkout (macOS
+    `/tmp`, a linked workdir) an unresolved `relative_to` raises on the
+    resolved path and the caller reads a tree it does not key."""
+    base = Path(os.path.realpath(str(checkout)))
+    for candidate in (path.resolve(), path):
+        try:
+            return posix_path(str(candidate.relative_to(base)))
+        except ValueError:
+            continue
+    return posix_path(str(path))
 
 
 def _walk_references(
@@ -2481,6 +2716,12 @@ def main(argv: list[str] | None = None) -> int:
         help="emitted spellings of changed files through symlinks or aliases",
     )
     filt.add_argument("--checkout", type=Path, help="checkout to parse and read BASE configs from")
+    filt.add_argument(
+        "--explicit-projects",
+        action="store_true",
+        help="the caller named the member set itself; use it on both sides even "
+        "when BASE discovery finds other members",
+    )
     filt.add_argument("projects", nargs="*")
 
     shared = sub.add_parser(
@@ -2514,9 +2755,20 @@ def main(argv: list[str] | None = None) -> int:
     config.add_argument("--checkout", type=Path)
     config.add_argument("--tree", type=Path)
     config.add_argument("--base-tree", type=Path)
+    config.add_argument(
+        "--explicit-projects",
+        action="store_true",
+        help="accepted for the same call shape as `filter`; the projects are explicit here",
+    )
     config.add_argument("projects", nargs="*")
 
     args = parser.parse_args(argv)
+
+    def explicit_configs(names: list[str]) -> list[str]:
+        # A member named by a config file is a config the tree scan may never
+        # see: seed both oracle trees with it so its owner map names it.
+        return [posix_path(name) for name in names if posix_path(name).endswith(".json")]
+
     if args.cmd == "discover":
         tree = load_or_build_tree(args.checkout, args.tree)
         expanded: set[str] = set()
@@ -2526,10 +2778,11 @@ def main(argv: list[str] | None = None) -> int:
         if args.tree is not None:
             save_tree(tree, args.tree)
     elif args.cmd == "plan":
+        extra = explicit_configs(list(args.targets) + list(args.known_project))
         tree = (
-            load_or_build_tree(args.checkout, args.tree)
+            load_or_build_tree(args.checkout, args.tree, extra_configs=extra)
             if args.tree is not None
-            else load_tree(args.checkout)
+            else load_tree(args.checkout, extra_configs=extra)
         )
         for record in write_plan(
             args.checkout, list(args.targets), args.known_project or None, tree
@@ -2542,12 +2795,13 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if any(is_shared_change(path) for path in changed) else 1
     elif args.cmd == "has-config":
         changed = _read_lines(args.changed_file_list) + _read_lines(args.deleted_file_list)
-        projects = list(args.projects)
+        projects = [posix_path(project) for project in args.projects]
+        extra = explicit_configs(projects)
         tree = None
         base_tree = None
         expanded = None
         if args.checkout is not None:
-            tree = load_or_build_tree(args.checkout, args.tree)
+            tree = load_or_build_tree(args.checkout, args.tree, extra_configs=extra)
             expanded = expanded_config_paths(args.checkout, tree=tree)
             if args.base_tree is not None:
                 base_tree = read_tree_file(args.base_tree)
@@ -2565,9 +2819,12 @@ def main(argv: list[str] | None = None) -> int:
         changed = _read_lines(args.changed_file_list) + _read_lines(args.deleted_file_list)
         deleted_paths = [posix_path(path) for path in _read_lines(args.deleted_file_list)]
         changed = [posix_path(path) for path in changed]
-        projects = list(args.projects)
+        # `./` and `.` name the same member: one spelling reaches ownership,
+        # generated membership and the project scope.
+        projects = [posix_path(project) for project in args.projects]
+        extra = explicit_configs(projects)
         if args.checkout is not None:
-            tree = load_or_build_tree(args.checkout, args.tree)
+            tree = load_or_build_tree(args.checkout, args.tree, extra_configs=extra)
             expanded = expanded_config_paths(args.checkout, tree=tree)
         else:
             tree = _Tree(configs={}, fallback="no tree")
@@ -2577,7 +2834,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.base_rev and args.checkout is not None:
             base_tree = read_tree_file(args.base_tree) if args.base_tree is not None else None
             if base_tree is None:
-                base_tree = build_base_tree(args.checkout, args.base_rev)
+                base_tree = build_base_tree(args.checkout, args.base_rev, None, extra)
                 if args.base_tree is not None:
                     save_tree(base_tree, args.base_tree)
             if tree.fallback and base_tree.fallback:
@@ -2605,6 +2862,7 @@ def main(argv: list[str] | None = None) -> int:
             dropped,
             aliases,
             deleted_paths,
+            explicit_projects=args.explicit_projects,
         )
         if args.dropped_file_list is not None:
             args.dropped_file_list.write_bytes(

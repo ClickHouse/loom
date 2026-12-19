@@ -136,6 +136,20 @@ def owned_by(
     if checkout is not None and tree is not None and not tree.fallback:
         owner_map = _ts_projects.ownership_of(tree, checkout, known_projects) or {}
         failed_ids = {_ts_projects.project_identity(member, checkout) for member in members}
+        emitted: set[str] = set()
+        for member in members:
+            if _member_id(member) not in failed:
+                continue
+            for config in _ts_projects._closure_configs(tree, member, checkout):
+                entry = tree.entry(config)
+                if entry is not None and entry["parsed"]:
+                    emitted.update(entry["fileNames"])
+        # The Git candidate list holds tracked paths only; a symlinked
+        # directory emits a spelling the commit does not hold, and that
+        # document is the failed member's to keep as much as its real path.
+        for name in sorted(emitted):
+            if posix_path(name) not in {posix_path(path) for path in paths}:
+                paths = [*paths, name]
         out = []
         for path in paths:
             if path.encode("utf-8", "surrogateescape") in kept:

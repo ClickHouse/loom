@@ -45,8 +45,10 @@ SCIP_TS_PATHS=${SCIP_TS_PATHS:-1}
 TS_GLOBS=('*.ts' '*.tsx' '*.mts' '*.cts' '*.js' '*.jsx' '*.mjs' '*.cjs')
 
 PROJECTS=()
+EXPLICIT_PROJECTS=0
 if [[ -n "${SCIP_TS_PROJECTS:-}" ]]; then
   read -r -a PROJECTS <<<"$SCIP_TS_PROJECTS"
+  EXPLICIT_PROJECTS=1 # the caller named both sides; discovery never overrides the list
   WORKSPACES=""   # every target below has a tsconfig; inference would write one into the tree
   SCIP_TS_PATHS=0 # the dist-export rewrite is for an unbuilt workspace, not named projects
 elif "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" discover --tree "$WORK/tree.json" "$CHECKOUT" >"$WORK/discovered" \
@@ -407,6 +409,7 @@ if [[ "$BASE" != "--full" ]]; then
     mkdir -p "$WORK/project-window"
     window_files "$WORK/project-window" "$BASE" "$HEAD_SHA"
     filter_args=()
+    [[ "$EXPLICIT_PROJECTS" == 1 ]] && filter_args+=(--explicit-projects)
     [[ -s "$WORK/project-window/changed.txt" ]] && filter_args+=(--changed-file-list "$WORK/project-window/changed.txt")
     [[ -s "$WORK/project-window/deleted.txt" ]] && filter_args+=(--deleted-file-list "$WORK/project-window/deleted.txt")
     "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" filter "${filter_args[@]}" \
@@ -477,7 +480,8 @@ else
   CONVERT_ARGS+=(--full)
 fi
 
-if [[ "$BASE" != "--full" && ! -s "$WORK/changed.txt" && "$CONFIG_ONLY_REBUILD" != "1" ]]; then
+if [[ "$BASE" != "--full" && ! -s "${CHANGED_LIST:-$WORK/changed.txt}" \
+  && "$CONFIG_ONLY_REBUILD" != "1" ]]; then
   # nothing to read from an index: a zero-byte file is an empty Index, and
   # the delta carries only the window's deletions
   : >"$WORK/index.scip"

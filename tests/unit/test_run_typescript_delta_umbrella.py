@@ -1756,3 +1756,205 @@ def test_deleting_only_a_symlink_alias_runs_a_deletion_delta(tmp_path: Path) -> 
     assert "no TypeScript changes" not in proc.stdout
     delta = json.loads((tmp_path / "delta.json").read_text())
     assert "link/src/x.ts" in delta["deleted_files"]
+
+
+# --- wave 6 wrapper tests (findings A, D, E, F) -----------------------------
+
+
+def _link_switch_repo(tmp_path: Path) -> tuple[Path, str]:
+    """`a` compiles `local.ts` and `../link/src`, `b` compiles `../real/src`,
+    `link` is a tracked symlink to `real`; deleting only `link` moves the
+    winner from `a` to `b`."""
+    repo = tmp_path / "repo"
+    files = {
+        "tsconfig.json": json.dumps({"files": [], "references": [{"path": "a"}, {"path": "b"}]}),
+        "a/tsconfig.json": json.dumps({"include": ["local.ts", "../link/src"]}),
+        "a/local.ts": "export const a = 1;\n",
+        "b/tsconfig.json": json.dumps({"include": ["../real/src"]}),
+        "real/src/x.ts": "export const x = 1;\n",
+    }
+    for rel, text in files.items():
+        path = repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    os.symlink("real", repo / "link")
+    _git(tmp_path, "init", "-q", str(repo))
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    base = _git(repo, "rev-parse", "HEAD")
+    (repo / "link").unlink()
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "delete link")
+    return repo, base
+
+
+def test_deleting_a_directory_link_reindexes_the_new_winning_project(
+    tmp_path: Path,
+) -> None:
+    """Wave 6 A: deleting only `link` kept `link/src/x.ts` from `a` before the
+    deletion and `real/src/x.ts` from `b` afterwards. The wrapper must select
+    `b` and run the indexer on the combined changed list, not write an empty
+    window, and the emitted spelling must retire."""
+    repo, base = _link_switch_repo(tmp_path)
+    head = _git(repo, "rev-parse", "HEAD")
+    proc, log = _run_status(tmp_path, repo, base, head, {"REAL_CONVERT": "1"})
+    assert proc.returncode == 0, proc.stderr
+    assert "no TypeScript changes" not in proc.stdout
+    assert _targets(_runs(log)) == ["b"]
+    delta = json.loads((tmp_path / "delta.json").read_text())
+    assert "link/src/x.ts" in delta["deleted_files"]
+
+
+def test_a_failed_member_keeps_documents_under_another_spelling(tmp_path: Path) -> None:
+    """Wave 6 B: `a` compiles `link/src/x.ts` and fails; the Git candidate
+    list holds only `real/src/x.ts`. The failed list must carry both
+    spellings, or a full pass retires the live `link/src/x.ts` document."""
+    repo = tmp_path / "repo"
+    files = {
+        "tsconfig.json": json.dumps({"files": [], "references": [{"path": "a"}, {"path": "b"}]}),
+        "a/tsconfig.json": json.dumps({"include": ["../link/src"]}),
+        "b/tsconfig.json": json.dumps({"include": ["src"]}),
+        "b/src/y.ts": "export const y = 1;\n",
+        "real/src/x.ts": "export const x = 1;\n",
+    }
+    for rel, text in files.items():
+        path = repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    os.symlink("real", repo / "link")
+    _git(tmp_path, "init", "-q", str(repo))
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    head = _git(repo, "rev-parse", "HEAD")
+    proc, log = _run_status(
+        tmp_path, repo, "--full", head, {"FAIL_TARGET": "a", "REAL_CONVERT": "1"}
+    )
+    assert proc.returncode == 0, proc.stderr
+    delta = json.loads((tmp_path / "delta.json").read_text())
+    assert "real/src/x.ts" in delta["skipped_files"]
+    assert "link/src/x.ts" in delta["skipped_files"]
+
+
+def test_delta_manifest_outside_the_member_reindexes_the_compiling_member(
+    tmp_path: Path,
+) -> None:
+    """Wave 6 C: `a` (NodeNext) compiles `../pkg/sub/*.ts`; only
+    `pkg/package.json` changes, switching `#shared`. The nearest manifest of
+    each compiled source is checked on both revisions so `a` is reindexed."""
+    repo = tmp_path / "repo"
+    files = {
+        "tsconfig.json": json.dumps({"files": [], "references": [{"path": "a"}]}),
+        "a/tsconfig.json": json.dumps(
+            {
+                "compilerOptions": {"module": "NodeNext", "moduleResolution": "NodeNext"},
+                "include": ["../pkg/sub/*.ts"],
+            }
+        ),
+        "pkg/package.json": json.dumps(
+            {"name": "pkg", "type": "module", "imports": {"#shared": "./sub/one.js"}}
+        ),
+        "pkg/sub/a.ts": 'import { value } from "#shared";\nexport const a = value;\n',
+        "pkg/sub/one.ts": "export const value = 1;\n",
+        "pkg/sub/two.ts": "export const value = 2;\n",
+    }
+    for rel, text in files.items():
+        path = repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    _git(tmp_path, "init", "-q", str(repo))
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    base = _git(repo, "rev-parse", "HEAD")
+    (repo / "pkg/package.json").write_text(
+        json.dumps({"name": "pkg", "type": "module", "imports": {"#shared": "./sub/two.js"}})
+    )
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "switch #shared")
+    head = _git(repo, "rev-parse", "HEAD")
+    log = _run(tmp_path, repo, base, head)
+    assert _targets(_runs(log)) == ["a"]
+    assert (tmp_path / "delta.json").is_file()
+
+
+def test_explicit_project_survives_base_discovery_finding_other_members(
+    tmp_path: Path,
+) -> None:
+    """Wave 6 D: the root solution references only `b`, the caller names
+    `a`. After deleting `real/src/x.ts` the wrapper must retire
+    `link/src/x.ts` too — the explicit list drives both sides."""
+    repo = tmp_path / "repo"
+    files = {
+        "tsconfig.json": json.dumps({"files": [], "references": [{"path": "b"}]}),
+        "a/tsconfig.json": json.dumps({"include": ["../link/src"]}),
+        "b/tsconfig.json": json.dumps({"include": ["src"]}),
+        "b/src/y.ts": "export const y = 1;\n",
+        "real/src/x.ts": "export const x = 1;\n",
+    }
+    for rel, text in files.items():
+        path = repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    os.symlink("real", repo / "link")
+    _git(tmp_path, "init", "-q", str(repo))
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    base = _git(repo, "rev-parse", "HEAD")
+    (repo / "real/src/x.ts").unlink()
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "delete x")
+    head = _git(repo, "rev-parse", "HEAD")
+    proc, log = _run_status(
+        tmp_path,
+        repo,
+        base,
+        head,
+        {"SCIP_TS_PROJECTS": "a", "REAL_CONVERT": "1"},
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "no TypeScript changes" not in proc.stdout
+    delta = json.loads((tmp_path / "delta.json").read_text())
+    assert "real/src/x.ts" in delta["deleted_files"]
+    assert "link/src/x.ts" in delta["deleted_files"]
+
+
+def test_explicit_config_file_reindexes_on_its_own_source_edit(tmp_path: Path) -> None:
+    """Wave 6 E: `SCIP_TS_PROJECTS=app/build.json` with no other config. The
+    full pass runs `app/build.json`; editing only `app/src/x.ts` must run the
+    indexer — both oracle trees hold the explicitly named config."""
+    repo = tmp_path / "repo"
+    _git(tmp_path, "init", "-q", str(repo))
+    (repo / "app").mkdir()
+    (repo / "app/build.json").write_text(json.dumps({"include": ["src"]}))
+    (repo / "app/src").mkdir()
+    (repo / "app/src/x.ts").write_text("export const x = 1;\n")
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    base = _git(repo, "rev-parse", "HEAD")
+    (repo / "app/src/x.ts").write_text("export const x = 2;\n")
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "edit x")
+    head = _git(repo, "rev-parse", "HEAD")
+    log = _run(tmp_path, repo, base, head, {"SCIP_TS_PROJECTS": "app/build.json"})
+    assert _targets(_runs(log)) == ["app/build.json"]
+    assert (tmp_path / "delta.json").is_file()
+
+
+def test_root_spelling_dot_slash_indexes_like_the_dot(tmp_path: Path) -> None:
+    """Wave 6 F: `SCIP_TS_PROJECTS=./` generated `./tsconfig.scip.json` on a
+    full run, yet editing only `a.js` ran no indexer while `.` did. `posix_path`
+    normalized the bare `./` to the empty string; both spellings now name the
+    root member."""
+    repo = tmp_path / "repo"
+    _git(tmp_path, "init", "-q", str(repo))
+    (repo / "a.js").write_text("module.exports = 1;\n")
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    base = _git(repo, "rev-parse", "HEAD")
+    (repo / "a.js").write_text("module.exports = 2;\n")
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "edit a.js")
+    head = _git(repo, "rev-parse", "HEAD")
+    for spelling in (".", "./"):
+        log = _run(tmp_path, repo, base, head, {"SCIP_TS_PROJECTS": spelling})
+        assert _targets(_runs(log)) == ["./tsconfig.scip.json"], spelling
+        assert (tmp_path / "delta.json").is_file(), spelling

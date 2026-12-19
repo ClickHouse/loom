@@ -3408,3 +3408,412 @@ def test_an_explicit_root_project_without_tsconfig_selects_its_source_edit(
     )
     assert [name for name in proc.stdout.split(b"\0") if name] == [b"."]
     assert dropped.read_bytes() == b""
+
+
+# --- wave 6 tests (findings A-G) -------------------------------------------
+
+
+def _link_owner_repo(tmp_path: Path) -> str:
+    """`a` compiles `local.ts` and `../link/src`, `b` compiles `../real/src`,
+    and `link` is a tracked symlink to `real` — two spellings of one file."""
+    _repo(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps(
+                {"files": [], "references": [{"path": "a"}, {"path": "b"}]}
+            ),
+            "a/tsconfig.json": json.dumps({"include": ["local.ts", "../link/src"]}),
+            "a/local.ts": "export const a = 1;\n",
+            "b/tsconfig.json": json.dumps({"include": ["../real/src"]}),
+            "real/src/x.ts": "export const x = 1;\n",
+        },
+    )
+    os.symlink("real", tmp_path / "link")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "symlink")
+    return _git(tmp_path, "rev-parse", "HEAD")
+
+
+def _run_filter(
+    tmp_path: Path,
+    work: Path,
+    base: str,
+    changed: bytes,
+    deleted: bytes,
+    projects: list[str],
+    aliases: bool = False,
+) -> tuple[list[str], list[str], list[str]]:
+    work.mkdir(exist_ok=True)
+    changed_file = work / "changed.txt"
+    changed_file.write_bytes(changed)
+    deleted_file = work / "deleted.txt"
+    deleted_file.write_bytes(deleted)
+    dropped = work / "dropped.txt"
+    extra = work / "aliases.txt"
+    argv = [
+        sys.executable,
+        str(_SCRIPT),
+        "filter",
+        "--changed-file-list",
+        str(changed_file),
+        "--deleted-file-list",
+        str(deleted_file),
+        "--base-rev",
+        base,
+        "--checkout",
+        str(tmp_path),
+        "--dropped-file-list",
+        str(dropped),
+    ]
+    if aliases:
+        argv += ["--extra-changed-list", str(extra)]
+    proc = subprocess.run(argv + ["--", *projects], capture_output=True, check=True)
+    names = [name.decode() for name in proc.stdout.split(b"\0") if name]
+    dropped_names = [name.decode() for name in dropped.read_bytes().split(b"\0") if name]
+    alias_names = (
+        [name.decode() for name in extra.read_bytes().split(b"\0") if name] if aliases else []
+    )
+    return names, dropped_names, alias_names
+
+
+def test_deleting_the_link_spelling_selects_the_new_winning_project(
+    tmp_path: Path, compiler: str
+) -> None:
+    """Finding A (P1 4986790003): deleting only `link` moves the winner from
+    `a` (which compiled `link/src/x.ts`) to `b` (which compiles
+    `real/src/x.ts`). The old owner's emitted spelling retires and the new
+    owner is selected, so the wrapper's combined window reindexes `b`."""
+    base = _link_owner_repo(tmp_path)
+    (tmp_path / "link").unlink()
+    _commit(tmp_path, "delete link")
+    members = _MOD.discover_umbrella_projects(tmp_path)
+    assert members == ["a", "b"]
+    work = tmp_path.parent / f"{tmp_path.name}-link-owner"
+    selected, dropped, aliases = _run_filter(
+        tmp_path, work, base, b"", b"link\0", members, aliases=True
+    )
+    assert selected == ["b"]
+    assert "link/src/x.ts" in dropped
+    assert "real/src/x.ts" in aliases
+    tree = _MOD.load_tree(tmp_path)
+    full = _merged(tmp_path, members, tree=tree)
+    assert full["kept"]["real/src/x.ts"] == "b"
+    delta = _merged(tmp_path, selected, members, tree)
+    assert delta["kept"] == {"real/src/x.ts": "b"}
+
+
+def test_retargeting_the_link_selects_its_new_owner(tmp_path: Path, compiler: str) -> None:
+    """Finding A's second spelling: retargeting `link` to a second tracked
+    directory with different contents must select the member that now
+    compiles through the link and retire the old emitted spelling."""
+    base = _link_owner_repo(tmp_path)
+    _write(tmp_path, "other/src/y.ts", "export const y = 1;\n")
+    (tmp_path / "link").unlink()
+    os.symlink("other", tmp_path / "link")
+    _commit(tmp_path, "retarget link")
+    members = _MOD.discover_umbrella_projects(tmp_path)
+    work = tmp_path.parent / f"{tmp_path.name}-link-retarget"
+    selected, dropped, aliases = _run_filter(
+        tmp_path, work, base, b"link\0other/src/y.ts\0", b"", members, aliases=True
+    )
+    assert "a" in selected
+    assert "link/src/x.ts" in dropped
+    assert "link/src/y.ts" in aliases
+
+
+def test_a_failed_member_retires_no_document_through_another_spelling(
+    tmp_path: Path, compiler: str
+) -> None:
+    """Finding B (P1 4986790004): `a` compiles `link/src/x.ts` while `b`
+    compiles `y.ts`. With `a`'s indexer failing, the failed list must carry
+    the emitted spelling `link/src/x.ts` too, or a full pass retires that
+    live document."""
+    _repo(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps(
+                {"files": [], "references": [{"path": "a"}, {"path": "b"}]}
+            ),
+            "a/tsconfig.json": json.dumps({"include": ["../link/src"]}),
+            "b/tsconfig.json": json.dumps({"include": ["src"]}),
+            "b/src/y.ts": "export const y = 1;\n",
+            "real/src/x.ts": "export const x = 1;\n",
+        },
+    )
+    os.symlink("real", tmp_path / "link")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "symlink")
+    members = _MOD.discover_umbrella_projects(tmp_path)
+    assert members == ["a", "b"]
+    tree = _MOD.load_tree(tmp_path)
+    # The Git candidate list holds the real spelling only: a symlink is one
+    # tracked name, and `link/src/x.ts` is not a path the commit holds.
+    candidates = ["real/src/x.ts", "b/src/y.ts"]
+    failed = _MERGE.owned_by(candidates, ["a"], members, set(), tmp_path, tree)
+    assert "real/src/x.ts" in failed
+    assert "link/src/x.ts" in failed
+
+
+def _manifest_outside_fixture(root: Path) -> str:
+    """Finding C's fixture: `a` (NodeNext) compiles `../pkg/sub/*.ts`, and
+    `pkg/package.json` carries the `#shared` import map — outside `a`'s
+    directory, above neither member's scope."""
+    _repo(
+        root,
+        {
+            "tsconfig.json": json.dumps({"files": [], "references": [{"path": "a"}]}),
+            "a/tsconfig.json": json.dumps(
+                {
+                    "compilerOptions": {
+                        "module": "NodeNext",
+                        "moduleResolution": "NodeNext",
+                    },
+                    "include": ["../pkg/sub/*.ts"],
+                }
+            ),
+            "pkg/package.json": json.dumps(
+                {"name": "pkg", "type": "module", "imports": {"#shared": "./sub/one.js"}}
+            ),
+            "pkg/sub/a.ts": 'import { value } from "#shared";\nexport const a = value;\n',
+            "pkg/sub/one.ts": "export const value = 1;\n",
+            "pkg/sub/two.ts": "export const value = 2;\n",
+        },
+    )
+    return _git(root, "rev-parse", "HEAD")
+
+
+def test_a_manifest_change_outside_the_config_dir_selects_the_compiling_member(
+    tmp_path: Path, compiler: str
+) -> None:
+    """Finding C (P1 4986790008): `pkg/package.json` is the nearest manifest
+    of the sources `a` compiles, though it sits outside `a`'s directory. A
+    `#shared` switch flips `pkg/sub/a.ts` from `one.ts` to `two.ts`; the
+    nearest manifest of each compiled source is checked on both revisions so
+    `a` is reindexed."""
+    base = _manifest_outside_fixture(tmp_path)
+    _write(
+        tmp_path,
+        "pkg/package.json",
+        json.dumps({"name": "pkg", "type": "module", "imports": {"#shared": "./sub/two.js"}}),
+    )
+    _commit(tmp_path, "switch #shared target")
+    assert _resolve_manifest_import(
+        tmp_path, compiler, "a/tsconfig.json", "pkg/sub/a.ts", "#shared"
+    ) == ("pkg/sub/two.ts")
+    members = _MOD.discover_umbrella_projects(tmp_path)
+    assert members == ["a"]
+    _members, selected, dropped, tree, _base_tree = _selection(tmp_path, base, ["pkg/package.json"])
+    assert selected == ["a"]
+    assert dropped == []
+
+
+def test_a_deleted_manifest_outside_the_config_dir_selects_the_compiling_member(
+    tmp_path: Path, compiler: str
+) -> None:
+    """Finding C's BASE side: deleting that manifest leaves `#shared`
+    unresolved for `pkg/sub/a.ts`; the BASE nearest-manifest walk still names
+    the member that compiled it."""
+    base = _manifest_outside_fixture(tmp_path)
+    (tmp_path / "pkg" / "package.json").unlink()
+    _commit(tmp_path, "delete the manifest")
+    assert _resolve_manifest_import(
+        tmp_path, compiler, "a/tsconfig.json", "pkg/sub/a.ts", "#shared"
+    ) == ("UNRESOLVED")
+    _members, selected, _dropped, _tree, _base_tree = _selection(
+        tmp_path, base, ["pkg/package.json"]
+    )
+    assert selected == ["a"]
+
+
+def test_an_explicit_list_on_both_sides_survives_base_discovery(
+    tmp_path: Path, compiler: str
+) -> None:
+    """Finding D (P2 4986790010): the root solution references only `b`,
+    while the caller explicitly names `a`. After deleting `real/src/x.ts`,
+    BASE discovery substitutes `b` for `a`; the explicit list must be used on
+    both sides, so `a` is selected and `link/src/x.ts` retires."""
+    _repo(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps({"files": [], "references": [{"path": "b"}]}),
+            "a/tsconfig.json": json.dumps({"include": ["../link/src"]}),
+            "b/tsconfig.json": json.dumps({"include": ["src"]}),
+            "b/src/y.ts": "export const y = 1;\n",
+            "real/src/x.ts": "export const x = 1;\n",
+        },
+    )
+    os.symlink("real", tmp_path / "link")
+    base = _commit(tmp_path, "base explicit list")
+    (tmp_path / "real" / "src" / "x.ts").unlink()
+    _commit(tmp_path, "delete real target")
+    assert _MOD.discover_umbrella_projects(tmp_path) == ["b"]
+    work = tmp_path.parent / f"{tmp_path.name}-explicit-both"
+    work.mkdir()
+    changed = work / "changed.txt"
+    changed.write_bytes(b"")
+    deleted = work / "deleted.txt"
+    deleted.write_bytes(b"real/src/x.ts\0")
+    dropped = work / "dropped.txt"
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(_SCRIPT),
+            "filter",
+            "--changed-file-list",
+            str(changed),
+            "--deleted-file-list",
+            str(deleted),
+            "--base-rev",
+            base,
+            "--base-tree",
+            str(work / "tree.base.json"),
+            "--checkout",
+            str(tmp_path),
+            "--dropped-file-list",
+            str(dropped),
+            "--explicit-projects",
+            "--",
+            "a",
+        ],
+        capture_output=True,
+        check=True,
+    )
+    assert [name for name in proc.stdout.split(b"\0") if name] == [b"a"]
+    assert b"link/src/x.ts\0" in dropped.read_bytes()
+
+
+def test_an_explicit_config_file_selects_its_member_on_a_source_edit(
+    tmp_path: Path, compiler: str
+) -> None:
+    """Finding E (P2 4986790012): `SCIP_TS_PROJECTS=app/build.json` with no
+    other config. The compiler lists `app/src/x.ts` and the full pass runs
+    `app/build.json`; editing just `x.ts` must select that member — both
+    oracle trees are seeded with the explicit config even though no tsconfig
+    references it."""
+    _repo(
+        tmp_path,
+        {
+            "app/build.json": json.dumps({"include": ["src"]}),
+            "app/src/x.ts": "export const x = 1;\n",
+        },
+    )
+    base = _git(tmp_path, "rev-parse", "HEAD")
+    _write(tmp_path, "app/src/x.ts", "export const x = 2;\n")
+    _commit(tmp_path, "edit the only source")
+    work = tmp_path.parent / f"{tmp_path.name}-explicit-config"
+    work.mkdir()
+    changed = work / "changed.txt"
+    changed.write_bytes(b"app/src/x.ts\0")
+    deleted = work / "deleted.txt"
+    deleted.write_bytes(b"")
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(_SCRIPT),
+            "filter",
+            "--changed-file-list",
+            str(changed),
+            "--deleted-file-list",
+            str(deleted),
+            "--base-rev",
+            base,
+            "--base-tree",
+            str(work / "tree.base.json"),
+            "--tree",
+            str(work / "tree.json"),
+            "--checkout",
+            str(tmp_path),
+            "--",
+            "app/build.json",
+        ],
+        capture_output=True,
+        check=True,
+    )
+    assert [name for name in proc.stdout.split(b"\0") if name] == [b"app/build.json"]
+    head_tree = _MOD.read_tree_file(work / "tree.json")
+    base_tree = _MOD.read_tree_file(work / "tree.base.json")
+    assert head_tree is not None and not head_tree.fallback
+    assert base_tree is not None and not base_tree.fallback
+    for tree in (head_tree, base_tree):
+        entry = tree.entry("app/build.json")
+        assert entry is not None and entry["parsed"]
+        assert "app/src/x.ts" in entry["fileNames"]
+
+
+def test_the_generated_root_selects_its_source_edit_for_both_root_spellings(
+    tmp_path: Path, compiler: str
+) -> None:
+    """Finding F (P2 4986790014): `./` and `.` name the same generated root
+    member; `posix_path` stripped the whole `./` argument, so `./` matched no
+    member and the root's own edit ran no indexer."""
+    assert _MOD.posix_path("./") == "."
+    assert _MOD.project_scope("./") == "."
+    assert _MOD.project_identity("./") == "."
+    assert _MOD._member_config("./") == "tsconfig.json"
+    assert _MOD._member_stop_config("./") == "tsconfig.json"
+    _repo(tmp_path, {"a.js": "module.exports = 1;\n"})
+    base = _git(tmp_path, "rev-parse", "HEAD")
+    _write(tmp_path, "a.js", "module.exports = 2;\n")
+    _commit(tmp_path, "edit js in root")
+    assert _MOD._is_generated_member("./", tmp_path) is True
+    for spelling in (".", "./"):
+        work = tmp_path.parent / f"{tmp_path.name}-root-{spelling.replace('/', '_')}"
+        work.mkdir()
+        changed = work / "changed.txt"
+        changed.write_bytes(b"a.js\0")
+        deleted = work / "deleted.txt"
+        deleted.write_bytes(b"")
+        dropped = work / "dropped.txt"
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(_SCRIPT),
+                "filter",
+                "--changed-file-list",
+                str(changed),
+                "--deleted-file-list",
+                str(deleted),
+                "--base-rev",
+                base,
+                "--checkout",
+                str(tmp_path),
+                "--dropped-file-list",
+                str(dropped),
+                "--",
+                spelling,
+            ],
+            capture_output=True,
+            check=True,
+        )
+        assert [name for name in proc.stdout.split(b"\0") if name] == [b"."], spelling
+        assert dropped.read_bytes() == b""
+
+
+def test_plan_lookup_survives_a_symlinked_checkout(tmp_path: Path, compiler: str) -> None:
+    """Finding G (Cursor Medium 4986793340): `_checkout_rel` resolved the
+    config path and called `relative_to` on the unresolved checkout. Under a
+    symlinked checkout (macOS `/tmp`, a linked workdir) that raised, the
+    lookup returned an absolute path the oracle tree does not key, and a
+    covered umbrella was planned as a full project."""
+    root = tmp_path / "realroot"
+    root.mkdir()
+    _repo(
+        root,
+        {
+            "tsconfig.json": json.dumps({"include": ["src", "packages"]}),
+            "src/root.ts": "export const r = 1;\n",
+            "packages/child/tsconfig.json": json.dumps({"include": ["src"]}),
+            "packages/child/src/c.ts": "export const c = 1;\n",
+        },
+    )
+    link = tmp_path / "linkroot"
+    link.symlink_to(root, target_is_directory=True)
+    tree = _MOD.load_tree(link)
+    members = _MOD.discover_umbrella_projects(link, tree=tree)
+    assert members == ["packages/child", "."]
+    runs, _pairs = _MOD.plan_project_runs(link, members, members, tree)
+    root_runs = [run for run in runs if run.target == "."]
+    assert root_runs and root_runs[0].residual_files == ("src/root.ts",)
+    configs = {_MOD._checkout_rel(link, run.config) for run in runs}
+    assert all(not config.startswith("/") for config in configs)
+    assert "packages/child/tsconfig.json" in configs
