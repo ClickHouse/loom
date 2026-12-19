@@ -162,6 +162,7 @@ class _ClickHouse:
         tier: str,
         leased: Callable[[], AbstractAsyncContextManager[Any]],
         late: bool,
+        late_base: str,
     ) -> scip_delta.ScipApplyStats:
         for n in range(self.phases):
             async with leased():
