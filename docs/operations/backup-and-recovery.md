@@ -1172,7 +1172,12 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   the copy holds, those written since too, and so does the recovery worker once the
   deployment runs when the copy holds the saga unfinished. A speaker's saga fences no
   write, so one requested before that time is not carried in such a copy either. In a copy
-  that holds none it runs again. A checkpoint later than `--backup-end`'s whole second and
+  that holds none it runs again. A completed row of the saga that the copy holds stands
+  for the erasure only when it completed no earlier than the file's time for it, both
+  stamped to the second: the recovery worker can run a saga again that it listed failed
+  before a resume completed it, and that later run deleted what the scope wrote since the
+  completion. An earlier run's row names none of that run's steps: every step runs again,
+  under the same rule of the backup's end. A checkpoint later than `--backup-end`'s whole second and
   those 5 seconds
   is in no copy of that backup: the apply and its dry run refuse it, with
   `--checkpoints-after-point` too, and name it, for a wrong `--backup-end` or a store that

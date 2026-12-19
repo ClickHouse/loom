@@ -2956,8 +2956,8 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
     a census of the copy. A copy from after that run's census, which found the session
     empty, holds its deletes and the turns written since, which it kept: no step runs,
     and its receipt and completed row are written (`saga.complete_session_carried`). A
-    completed row of a session saga from before the point stands only for its last run
-    (`_last_run_in_copy`). When that run, from its start to its census, overlaps the
+    completed row from before the point stands only for the last run, and its steps for
+    no later one (`_last_run_in_copy`). When that run, from its start to its census, overlaps the
     backup, from the clocks' skew before the point to that after its end, the copy's rows
     of the session may be turns that run deleted or turns written since, and no clock
     tells which: a copy that holds any is not carried, and no step runs
@@ -2984,7 +2984,7 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
     )
     completed = trusted is not None and trusted["status"] == "completed"
     during = _run_in_backup(run, e)
-    if completed and _last_run_in_copy(run, e):
+    if completed and _last_run_in_copy(run, e, trusted):
         return "skipped: completed in the copy"
     # The live ledger leaves out a request older than its window, an apply's rows too.
     applied = {"id": erasure_id, "org": org, "actor": run.actor}
@@ -3035,7 +3035,9 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
             "`erasure.request` again for the scope its line in the record names, which "
             "deletes them all" + await _resumed(run, erasure_id)
         )
-    done = set(trusted["done"]) if trusted is not None and e["scope_type"] != "session" else set()
+    # An earlier run's completed row names none of the last run's steps.
+    resumed = trusted is not None and not completed and e["scope_type"] != "session"
+    done = set(trusted["done"]) if trusted is not None and resumed else set()
     verified_at = None if unproven else census
     if not run.apply:
         if verified_at is not None:
@@ -3132,16 +3134,22 @@ def _ledger_unproven(e: dict[str, Any], trusted: dict[str, Any] | None) -> bool:
     return trusted is None or not SESSION_CARRIED_STEPS <= set(trusted["done"])
 
 
-def _last_run_in_copy(run: _Apply, e: dict[str, Any]) -> bool:
+def _last_run_in_copy(run: _Apply, e: dict[str, Any], trusted: dict[str, Any]) -> bool:
     """Whether the copy holds what the last run of erasure `e` deleted, so that its
-    completed row from before the point stands for that run. Every saga but a session's
-    fences its scope's writes. A session saga fences none, and the recovery worker can
-    resume one it listed before a run completed it: that later run deletes the turns
-    written since. The copy holds its deletes when the last census is before the point
-    less the clocks' skew. With no census time in the file (a receipt of it names none, or
-    the audit log holds no receipt of a saga the ledger holds), the erasure's time there,
-    which follows every census, stands for it."""
-    return e["scope_type"] != "session" or _before_point(run, _last_census(e))
+    completed row from before the point, `trusted`, stands for that run. The recovery
+    worker can run a saga again that it listed failed before a resume completed it, and
+    that later run deletes what its scope wrote since the completion: every saga but a
+    session's fences its scope's writes only while it runs. The copy's row stands for the
+    last run when it completed no earlier than the file names, both stamped to the second
+    by that run's completed row. A session saga fences none, and the copy holds its last
+    run's deletes when its last census is before the point less the clocks' skew. With no
+    census time in the file (a receipt of it names none, or the audit log holds no receipt
+    of a saga the ledger holds), the erasure's time there, which follows every census,
+    stands for it."""
+    if e["scope_type"] != "session":
+        done_at = trusted["completed_at"]
+        return done_at is not None and _at(done_at) >= _at(e["at"]).replace(microsecond=0)
+    return _before_point(run, _last_census(e))
 
 
 def _after_backup(run: _Apply, at: datetime) -> bool:

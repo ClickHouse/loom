@@ -872,13 +872,17 @@ def test_a_carried_delete_tombstones_only_an_older_live_head(
 def test_held_rows_are_skipped_and_a_partly_held_refusal_writes_the_rest(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    # The erasure completed within the margin before the point, by the copy's own row.
+    completed = POINT - timedelta(seconds=CLOCK_MARGIN_S + 1)
+    held_run = _ledger("completed", []) | {"completed_at": completed.replace(tzinfo=None)}
     ch = RecordingCH()
     ch.on("FROM loom.blacklist WHERE pattern_id", [{"pid": _pattern(AFTER)["pattern_id"]}])
-    ch.on("AND (last_checkpoint_at < {before:DateTime}", [_ledger("completed", [])])
+    ch.on("AND (last_checkpoint_at < {before:DateTime}", [held_run])
     ch.on("FROM loom.namespace_grants FINAL", _grants(NOW, NOW))
     copy = _Copy(monkeypatch, _copy(ch))
     copy.held = {("identity", "n", "a", "u1", "-", "value", "0", "a" * 64)}
-    path = _record(tmp_path, _refusal(AFTER), _pattern(AFTER), _erasure(AFTER), _revoke(AFTER))
+    erasure = _erasure(completed)
+    path = _record(tmp_path, _refusal(AFTER), _pattern(AFTER), erasure, _revoke(AFTER))
     assert _run(path, apply=True, ch=copy.ch) == 0
     ((name, rows),) = copy.issued
     assert name == "refusals" and [r["kind"] for r in rows] == ["literal"]
@@ -948,6 +952,39 @@ def test_an_erasure_trusts_only_the_copys_checkpoints_from_before_the_point(
     # the clocks' skew: one that landed in the backup can read up to that much before it.
     assert read.params["before"] == POINT - timedelta(seconds=CLOCK_MARGIN_S)
     assert read.params["actor"] == f"process:cli:restore-carry/{_iso(NOW)}"
+
+
+def test_a_later_run_of_an_erasure_the_copy_holds_completed_runs_every_step_again(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Every saga but a session's fences its scope's writes while it runs, not once it
+    completed, and the recovery worker can run one again that it listed failed before a
+    resume completed it: that run deletes what the scope wrote since the completion. The
+    copy holds the first run's completed row, two minutes before the point, and a row of
+    the scope; the record names the later run's completion six minutes after the point,
+    four after the backup's end. The copy's row stands for no step of that run: every one
+    runs again. One the later run completed while the backup ran is not carried in that
+    copy, and a completion the copy's own row names, to the second, is skipped."""
+    first = POINT - timedelta(minutes=2)
+    held_run = _ledger("completed", ["memory.tombstone", "x.y"])
+    held_run |= {"completed_at": first.replace(tzinfo=None)}
+    ch = RecordingCH().on("AND (last_checkpoint_at < {before:DateTime}", [held_run])
+    copy = _Copy(monkeypatch, _copy(ch.on("SELECT mirror, namespace FROM", [])))
+    copy.scopes["u1"] = 1
+    end = POINT + timedelta(minutes=2)
+
+    def applied(entry: dict[str, Any], rc: int = 0) -> str:
+        copy.issued.clear()
+        assert _run(_record(tmp_path, entry), apply=True, ch=copy.ch, backup_end=end) == rc
+        return capsys.readouterr().out
+
+    assert ": issued, residue 0\n" in applied(_erasure(POINT + timedelta(minutes=6)))
+    ((_, kwargs),) = copy.issued
+    assert kwargs["previously_completed"] == restore_carry._not_restored()
+    out = applied(_erasure(POINT + timedelta(minutes=1)), rc=3)
+    assert "not carried: it completed before the backup's end" in out and copy.issued == []
+    assert ": skipped: completed in the copy\n" in applied(_erasure(first + timedelta(seconds=0.5)))
+    assert copy.issued == []
 
 
 def test_a_completion_stamped_within_the_skew_before_the_point_runs_the_erasure_again(
