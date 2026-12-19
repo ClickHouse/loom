@@ -10,8 +10,9 @@ graph's write marks), the observer the outbound host check calls for each call t
 an unlisted host (a metric, a log line and a ledger row), the guard it runs before
 each statement in Postgres mode (the security mirrors' barrier and write guard), the
 retention stamps it puts on each row of a table under namespace retention, the writer
-a Postgres commit's audit row names and a namespace's review rule judges, and the
-reader of the required regression suites a memory commit asks.
+a Postgres commit's audit row names and a namespace's review rule judges, the
+reader of the required regression suites a memory commit asks, and the content tables and
+writer the governance journal's guard and governed writes read.
 Every process entry point calls `wire()` once before it serves: server/main.py
 at import, the worker and the CLI before they run, the test suites from their
 conftest.
@@ -25,10 +26,11 @@ def wire() -> None:
     from server.code.app.index import tier_health
     from server.code.app.index import tier_lags as tier_lag_rows
     from server.code.domain.index import repos, tier_lags
-    from server.core import hosts, pg, pg_code_repos, pg_mirrors, pg_registry
+    from server.core import governance_journal, hosts, pg, pg_code_repos, pg_mirrors, pg_registry
     from server.core.ch import add_insert_observer, add_statement_guard
     from server.core.datetimes import utc_now
     from server.core.retention_stamps import set_row_stamper
+    from server.erasure.store import census
     from server.erasure.store.consent import ConsentPolicy, use_policy
     from server.identity.app import retention_stamp
     from server.identity.app.directory import IdentityDirectory
@@ -68,6 +70,9 @@ def wire() -> None:
     use_directory(IdentityDirectory())
     use_observer(schedule)
     pg_publish.use_writer(provenance.writer_actor)
+    governance_journal.install(
+        content_tables=census.content_tables(), actor=provenance.writer_actor
+    )
     refusals.use_writer(provenance.writer_actor)
     review_gate.use_writer(provenance.writer_actor)
     suite_gate.use_reader(

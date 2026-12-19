@@ -25,11 +25,14 @@ from server.settings import settings
 from server.tracker.domain import sources as _sources
 from server.tracker.domain.catalogue import TEMPLATES, parts_lacking
 from server.tracker.domain.contract import ContractFailed, ContractReport, lacking_in
+from server.tracker.domain.current import CurrentRead, rule_counted
 from server.tracker.domain.errors import AudienceRequired, TrackerUnavailable
 from server.tracker.domain.item_ids import (
     EARLIER_MAX,
     FAMILY_OF_TABLE,
     LEGACY_KIND,
+    end_forms_sql,
+    end_in_sql,
     forms_sql,
     id_forms,
 )
@@ -37,6 +40,7 @@ from server.tracker.domain.relation_names import RelationNames
 from server.tracker.domain.scope import (
     CONTAINER_TABLES,
     ITEM_TABLES,
+    RESTRICTED_ONLY,
     ScopeClause,
     bugs_scope,
     scope_sql,
@@ -307,14 +311,35 @@ class SourceBase:
         return scope_sql(self._cfg(), "github_issues", alias=alias).sql + " AND "
 
     def _readable_ids(self, *tables: str) -> str:
-        """A subquery of the ids of every row of `tables` the namespace reads. A read that
-        counts edges counts only those whose other end is one of them: an edge to a row out
-        of scope changes nothing it answers. It scans the tables under the scope, so only
-        pass-time reads use it."""
+        """A subquery of every edge-end form (`_end_forms`) of every row of `tables` the
+        namespace reads. A read that counts edges counts only those whose other end is one
+        of them: an edge to a row out of scope changes nothing it answers. It scans the
+        tables under the scope, so only pass-time reads use it."""
         scope = self._item_scope()
         return " UNION ALL ".join(
-            f"SELECT id FROM {self.db}.{table} FINAL WHERE {scope}1" for table in tables
+            f"SELECT f FROM {self.db}.{table} FINAL ARRAY JOIN {self._end_forms(table)} AS f"
+            f" WHERE {scope}1"
+            for table in tables
         )
+
+    def _ids_follow_upstream(self, table: str) -> bool:
+        """Whether `table`'s ids may follow `upstream_id`: its source maps the column or
+        holds it, by its cached contract report. With none cached yet they may: comparing
+        both forms never misses an end."""
+        report = contract_reports.cached(self.cfg.credential) if self.cfg is not None else None
+        return report is None or report.has_column(table, "upstream_id")
+
+    def _end_forms(self, table: str) -> str:
+        """The edge-end forms a row of `table` answers to, an `Array(UUID)` expression: its
+        `id`, and its `source_id` form where its id may follow `upstream_id`, since an edge
+        row names its ends by `source_id` (`item_ids.end_forms_sql`). Every statement that
+        compares an issue or PR row with an edge end reads it, or `_end_in`."""
+        return end_forms_sql(table, upstream=self._ids_follow_upstream(table))
+
+    def _end_in(self, table: str, subquery: str) -> str:
+        """Whether a row of `table` is an edge end among the ids `subquery` selects, over
+        the forms `_end_forms` gives, under one `IN` (`item_ids.end_in_sql`)."""
+        return end_in_sql(table, subquery, upstream=self._ids_follow_upstream(table))
 
     async def _audience_column(self, table: str) -> bool:
         """Whether the source holds a real `audience` column on `table`, from its contract
@@ -324,6 +349,31 @@ class SourceBase:
         await self._admit()
         rep = contract_reports.cached(self._cfg().credential)
         return rep is not None and rep.has_column(table, "audience")
+
+    async def _current(self, table: str) -> CurrentRead:
+        """`table`'s current rows on this source (`current.CURRENT`): the tier filter
+        applies where the source holds the tier column, and a restricted-only table's
+        rows carry the `audience` column its scope clause reads where the source holds
+        one, so the clause applies to each key's current row."""
+        await self._admit()
+        audience = table in RESTRICTED_ONLY and await self._audience_column(table)
+        return CurrentRead(
+            table,
+            self.db,
+            tier_applies=self._tier_applies(table),
+            carry=("audience",) if audience else (),
+        )
+
+    def _tier_applies(self, table: str) -> bool:
+        """Whether the source holds `table`'s tier column, from its cached contract report."""
+        rep = contract_reports.cached(self.cfg.credential) if self.cfg is not None else None
+        return rep is not None and rep.tier_applies(table)
+
+    def counted(self, table: str) -> dict[str, Any]:
+        """What a read over `table`'s current rows counted on this source, for an answer
+        with no row to say it (`current.rule_counted`). It reads the contract report the
+        read was admitted with, so it neither admits again nor fails once the read served."""
+        return rule_counted(table, tier_applies=self._tier_applies(table))
 
     async def _restricted_clause(self, table: str, alias: str, what: str) -> ScopeClause:
         self._require_restricted(what or table)
@@ -384,9 +434,10 @@ class SourceBase:
 
     @staticmethod
     def _text_budget() -> int:
-        """Budget of a range scan — a text-index read (160–730 ms
-        live) or the edge graph read: 300 ms is a point read's
-        budget, and neither of these is a point read."""
+        """Budget of a range scan — a text-index read (160–730 ms live), the edge graph
+        read, or a read of the instance table's current rows, which scans every row in
+        the window to find the instances it counts and again to read their latest rows:
+        300 ms is a point read's budget, and none of these is a point read."""
         return int(settings.tracker_live_text_budget_ms)
 
     async def _rows(
@@ -454,13 +505,13 @@ class SourceBase:
         cols: str = "id, source_id",
         budget_ms: int | None = None,
     ) -> list[dict[str, Any]]:
-        """`source_id` (and `cols`) for document ids, reading only the tables
-        the edge types name — an id lookup is a scan (ids are not in any sort
-        key), so every table left out is a scan saved. Unknown or empty types
-        fall back to issues and PRs; restricted tables only on a restricted
-        namespace, and only those its audience reaches. Each leg carries its
-        table's scope clause, so a far end outside the namespace resolves to
-        nothing."""
+        """`source_id` (and `cols`) for document ids, each row with the id it was found
+        under (`end_id`), reading only the tables the edge types name — an id lookup is a
+        scan (ids are not in any sort key), so every table left out is a scan saved. An
+        issue or PR row is found under every form an edge end names it by (`_end_forms`).
+        Unknown or empty types fall back to issues and PRs; restricted tables only on a
+        restricted namespace, and only those its audience reaches. Each leg carries its
+        table's scope clause, so a far end outside the namespace resolves to nothing."""
         assert self.cfg is not None
         tables = {KIND_TABLES[k] for k in kinds if k in KIND_TABLES} or {
             "github_issues",
@@ -477,12 +528,16 @@ class SourceBase:
                 clause = await self._restricted_scope_or_none(table)
                 if clause is None:
                     continue
-                where = f"{clause} AND id IN {{ids:Array(UUID)}}"
+                parts.append(
+                    f"SELECT {cols}, id AS end_id, '{kind}' AS kind FROM {self.db}.{table} FINAL"
+                    f" WHERE {clause} AND id IN {{ids:Array(UUID)}}"
+                )
             else:
-                where = f"{self._item_scope()}id IN {{ids:Array(UUID)}}"
-            parts.append(
-                f"SELECT {cols}, '{kind}' AS kind FROM {self.db}.{table} FINAL WHERE {where}"
-            )
+                parts.append(
+                    f"SELECT {cols}, f AS end_id, '{kind}' AS kind FROM {self.db}.{table} FINAL"
+                    f" ARRAY JOIN {self._end_forms(table)} AS f"
+                    f" WHERE {self._item_scope()}f IN {{ids:Array(UUID)}}"
+                )
         if not parts:
             return []
         return await self._rows(
@@ -587,17 +642,18 @@ class SourceBase:
         budget_ms: int | None = None,
     ) -> dict[str, dict[str, Any]]:
         """The rows the far ends of edges name (`ends`: stored id → edge type), keyed by the
-        stored id, each read under its table's scope: by row id (`_resolve_ids`), then, for
-        an issue or PR end still unresolved, as an earlier form of a moved item through
-        `item_aliases`, to the item's current row. Of two items that moved from one ref the
-        last mover wins, the greatest `(moved_at, source_id)` as in `_earlier_sql`, and an
-        earlier ref a current item row holds is that item's (`held_refs`). An end that
-        resolves to nothing in scope is dropped with its edge, and never counted."""
+        stored id, each read under its table's scope: by every form an edge end names the
+        row by (`_resolve_ids`), then, for an issue or PR end still unresolved, as an
+        earlier form of a moved item through `item_aliases`, to the item's current row. Of
+        two items that moved from one ref the last mover wins, the greatest
+        `(moved_at, source_id)` as in `_earlier_sql`, and an earlier ref a current item row
+        holds is that item's (`held_refs`). An end that resolves to nothing in scope is
+        dropped with its edge, and never counted."""
         ids = sorted(ends)
         rows = await self._resolve_ids(
             ids, set(ends.values()), tag=tag, cols=cols, budget_ms=budget_ms
         )
-        found = {str(r["id"]): r for r in rows}
+        found = {str(r["end_id"]): r for r in rows}
         moved = [i for i in ids if i not in found and KIND_TABLES.get(ends[i]) in ITEM_TABLES]
         if not moved or await self.lacking(("item_aliases",), unknown_lacks=True):
             return found

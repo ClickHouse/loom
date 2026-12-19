@@ -263,6 +263,8 @@ PIPELINE_ACTORS: Final = frozenset(
         "process:knowledge-vector-index",
         "process:knowledge-write",
         LINK_SUGGESTIONS_ACTOR,
+        # The live_registration_check worker's notice of a refused live source.
+        "process:live_check",
         "process:loom",
         # The decision_cascade worker's review leg (`decision_review.RECONCILE_ACTOR`).
         "process:loom-review-reconcile",

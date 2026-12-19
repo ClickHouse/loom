@@ -36,7 +36,7 @@ def _revoke_subject(monkeypatch: pytest.MonkeyPatch, cutoff: int | None) -> None
     every token, or those issued before `cutoff`."""
     from server.auth import revocation
 
-    async def _revoked(subjects: list[str], *, issued_at: int) -> bool:
+    async def _revoked(subjects: list[str], *, issued_at: int, org: str = "") -> bool:
         return cutoff is None or issued_at < cutoff
 
     monkeypatch.setattr(revocation, "subjects_revoked", _revoked)
@@ -316,7 +316,7 @@ def test_a_failed_revocation_read_leaves_the_credential_for_the_retry(
     the store is back; the exchange that succeeds uses it up."""
     from server.auth import revocation
 
-    async def _down(subjects: list[str], *, issued_at: int) -> bool:
+    async def _down(subjects: list[str], *, issued_at: int, org: str = "") -> bool:
         raise RuntimeError("replica away")
 
     c = _client()
@@ -1039,7 +1039,7 @@ def test_a_code_exchange_is_refused_for_a_subject_revoked_since(
 ) -> None:
     from server.auth import revocation
 
-    async def _revoked(subjects: list[str], *, issued_at: int) -> bool:
+    async def _revoked(subjects: list[str], *, issued_at: int, org: str = "") -> bool:
         return True
 
     monkeypatch.setattr(revocation, "subjects_revoked", _revoked)
@@ -1055,7 +1055,7 @@ def test_an_unreadable_revocation_store_mints_nothing_and_keeps_the_code(
 
     real = revocation.subjects_revoked
 
-    async def _down(subjects: list[str], *, issued_at: int) -> bool:
+    async def _down(subjects: list[str], *, issued_at: int, org: str = "") -> bool:
         raise RuntimeError("replica away")
 
     c = _client()
@@ -1087,7 +1087,7 @@ def test_an_exchange_issues_its_tokens_at_the_time_before_its_revocation_read(
     now = {"t": float(before)}
     monkeypatch.setattr(time, "time", lambda: now["t"])
 
-    async def _slow(subjects: list[str], *, issued_at: int) -> bool:
+    async def _slow(subjects: list[str], *, issued_at: int, org: str = "") -> bool:
         now["t"] += 100  # the read takes 100 s on the fake clock
         return False
 

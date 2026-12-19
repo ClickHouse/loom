@@ -36,7 +36,7 @@ def test_a_store_that_cannot_answer_sends_nothing_and_ends_the_turn_with_that_re
     assert (detail["status"], detail["error"]) == ("upstream_budget_unavailable",) * 2
     assert detail["paused_until"] == ""
     # The pass counts it; the failing-sources read does not list it.
-    assert result.failed == 1 and detail["status"] in source_store._PASSED_STATUSES
+    assert result.failed == 1 and detail["status"] in source_store.PASSED_STATUSES
     # The store answers again: the next pass syncs.
     upstream_budgets.down = False
     _run()

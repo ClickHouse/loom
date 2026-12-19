@@ -282,6 +282,9 @@ External harnesses with loom plugged in live in their own folders:
   `results/issue_fix_long.txt` is the result as the run's own reader printed it.
   `issue_fix_long/by_task.py` prints these 23 tasks one by one (a session's dollars and seconds,
   by arm) from that rows file or from the timeline benchmark's.
+  `issue_fix_long/run.py` runs a session of either arm on one of the tasks in a container (the
+  `Dockerfile` and `manual.yaml` beside it) and adds its row to a sessions file of the same
+  format; a session spends model money, and `--dry-run` spends none.
   [Protocol](../docs/benchmarks/issue-fix-long.md).
 - **`issue_fix_timeline/preregistration.txt`** — what a paired issue-fix comparison over repository
   timelines fixed before its first session: 153 real issues of eight repositories, worked through

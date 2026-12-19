@@ -23,6 +23,9 @@ from server.core.read_envelope import LegState
 
 CredentialMode = Literal["service", "connected", "obo", "none"]
 CheckState = Literal["pending", "ready", "refused"]
+# Whether a registration answers: its check state, or `stale` for a ready one whose last
+# passing check is past its maximum age.
+ServingState = Literal["ready", "pending", "refused", "stale"]
 Engine = Literal["native", "clickhouse", "mapped", "promql", "postgres", "composite"]
 LegKind = Literal["search", "op", "verify", "sql", "promql"]
 OpKind = Literal["query", "get", "status", "search"]
@@ -38,6 +41,10 @@ OBJECT_PATTERN: Final = r"^[A-Za-z_][A-Za-z0-9_]{0,127}\.[A-Za-z_][A-Za-z0-9_]{0
 VALUE_COLUMN_PATTERN: Final = (
     r"^[A-Za-z_][A-Za-z0-9_]{0,127}\.[A-Za-z_][A-Za-z0-9_]{0,127}\.[A-Za-z_][A-Za-z0-9_]{0,127}$"
 )
+
+# The actor of what the live plane does outside any caller's token: a leg run for no
+# caller, a re-check's verdict, a notice to a source's owners.
+SYSTEM_ACTOR: Final = "system:live"
 
 # The time a ClickHouse leg's runner gets between stopping its statement and the broker's
 # outer cut, to send the statement's cancel: the leg's stop time is this, or half the time
@@ -60,9 +67,12 @@ class Limits:
     min_step_s: float = 15.0
     max_points_per_series: int = 11_000
     max_series: int = 500
-    # Legs of the registration one process runs at once.
+    # The registration's legs one process runs at once, never divided among processes:
+    # the upstream budget and the target's own limits bound the deployment's load. One
+    # checklist run also reads at most this many objects at once.
     max_in_flight: int = 4
-    # How long a cached result may outlive a change of who may read it.
+    # Seconds a change of who may read the upstream may take to show in Loom: no cached
+    # result older than this is served.
     permission_lag_s: float = 60.0
 
     @classmethod
@@ -207,6 +217,8 @@ class Operation:
     # Who may call it beyond the namespace's readers: role:<writer|admin> or subject:<s>;
     # empty admits every reader of the namespace.
     audience: tuple[str, ...] = ()
+    # Seconds a result may be served from a process's cache; None or 0: never cached.
+    cache_ttl_s: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -264,8 +276,10 @@ class LegContext:
     principal: str
     # "" when no span is recorded.
     traceparent: str
-    # Drawn by the broker for each leg, so two upstream statements never share an id.
+    # Drawn by the broker for each attempt, so two upstream statements never share an id.
     nonce: str
+    # 0, or 1 on the broker's one retry.
+    attempt: int = 0
 
     def remaining_s(self) -> float:
         return max(0.0, self.deadline - time.monotonic())
@@ -302,15 +316,17 @@ class EngineAnswer:
 
 class LegFailure(Exception):
     """A runner's classified failure. The broker copies its state, reason, retry_after_s
-    and detail onto the leg's result. `breaker=None` lets the broker judge the outcome by
-    the one breaker rule (`outcomes.breaker_verdict`); False frees the breaker's probe
-    whatever the state."""
+    and detail onto the leg's result, and runs the leg once more when it is `transient`
+    and time is left. `breaker=None` lets the broker judge the outcome by the one breaker
+    rule (`outcomes.breaker_verdict`); False frees the breaker's probe whatever the
+    state."""
 
     def __init__(
         self,
         state: LegState,
         reason: str | None,
         *,
+        transient: bool = False,
         retry_after_s: float | None = None,
         breaker: bool | None = None,
         detail: Mapping[str, str] | None = None,
@@ -318,6 +334,7 @@ class LegFailure(Exception):
         super().__init__(state, reason)
         self.state: LegState = state
         self.reason = reason
+        self.transient = transient
         self.retry_after_s = retry_after_s
         self.breaker = breaker
         self.detail: Mapping[str, str] = detail or {}
@@ -342,8 +359,22 @@ class Leg:
     statement: str | None = field(default=None, repr=False)
     # A search leg's query.
     query: str | None = field(default=None, repr=False)
+    # The rows the call reads at most; None: the operation's own bound.
+    max_rows: int | None = None
+    # The call's columns in order; None: every declared one.
+    fields: tuple[str, ...] | None = None
     # Named by the request: never dropped by selection.
     named: bool = False
+    # The age in seconds of the oldest result the request accepts; 0 reads the upstream,
+    # None asks nothing beyond the operation's own bound.
+    max_age_s: float | None = None
+    # The budget a native leg draws on, its source's credential and kind; "" draws on
+    # the registration's own (`broker.budget_prefix`).
+    credential_id: str = ""
+    upstream: str = ""
+    # The address of the one item a re-read leg reads, whatever its outcome; '' for any
+    # other leg, whose hits name themselves (`LiveItem.locator`).
+    locator: str = ""
 
 
 @dataclass(frozen=True, slots=True)

@@ -49,6 +49,7 @@ from server.erasure.store.predicates import (
     ORPHAN_LEARNINGS,
     PAYLOAD_UID,
     PERSON_TASKS,
+    PROPOSAL_NS_EQ,
     RECEIPT_READER_UP_TO,
     REPORT_PERSON,
     RUN_INTENT_CALLER_UP_TO,
@@ -61,6 +62,7 @@ from server.erasure.store.predicates import (
     USER_CHUNKS,
     USER_COMMUNITY_ROWS,
     USER_CONFLICT_RECORD_IDS,
+    USER_DOC_EDGE_MATCH,
     USER_DOC_EDGES,
     USER_GRAPH_KEYS,
     USER_LIVE_SEARCH_NAMESPACES,
@@ -86,6 +88,7 @@ from server.erasure.store.steps_pg import (
     erased_message_terms,
     erased_messages,
     pg_census,
+    pg_document_person,
     pg_residue,
 )
 from server.knowledge.domain.source_bindings import (
@@ -809,11 +812,12 @@ _CENSUS: tuple[Substrate, ...] = (
         speaker_step="speaker.rewrite",
     ),
     Substrate("loom.document_blobs", None, "documents.tombstone", None),
-    # Lineage edges of mined decisions: quotes are document text. Every row of the scope
-    # counts. In the user scope the edges holding text of the user's documents count:
+    # Lineage edges of mined decisions: quotes are document text, and `speaker` and
+    # `speaker_keys` the outcome quote's speaker label and person keys. Every row of the
+    # scope counts. In the user scope the edges holding text of the user's documents count:
     # every edge is the extractor's (`user_id` '-'), so the user is found by
     # `doc_user_id` or through the documents; the scrub step stamps them
-    # `cause = 'erasure'` with no text, and leaves the decision rows as they are.
+    # `cause = 'erasure'` with no text or speaker, and leaves the decision rows as they are.
     Substrate(
         "loom.decision_sources",
         user_pred=USER_DOC_EDGES,
@@ -821,6 +825,20 @@ _CENSUS: tuple[Substrate, ...] = (
         user_step="decision_sources.scrub",
         ns_pred=EDGE_NS_EQ,
         speaker_step="speaker.decisions",
+    ),
+    # Proposed versions of mined decisions awaiting review: a record and quotes of a
+    # document, each quote with its speaker. A namespace's rows are its decisions' and
+    # those quoting its documents; a user's, those quoting a document the user wrote, found
+    # as the edges are. Every version goes. The speaker scope does not count the table: a
+    # speaker erasure reaches a proposal only through its key, whose purge deletes the
+    # key's proposals. No writer stores a proposal yet, and one needs the speaker erasure
+    # to judge a proposal by its own quotes first.
+    Substrate(
+        "loom.decision_proposals",
+        user_pred=USER_DOC_EDGE_MATCH,
+        ns_step="decision_proposals.delete",
+        user_step="decision_proposals.delete_by_user",
+        ns_pred=PROPOSAL_NS_EQ,
     ),
     # What Loom derives from a document's text: its sections, frontmatter properties and
     # anchor warnings, and one row per anchor with the declaration as written. A user's
@@ -1124,8 +1142,9 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     "loom.document_removals": (
         "Addresses, address hashes, causes, item times and hold numbers of removed "
-        "documents; no title or text. The record a privacy removal leaves so the purge and "
-        "knowledge.restore know why the document went."
+        "documents, with how each removal was decided: mechanisms, listing sizes and "
+        "digests, profile digests; no title or text. The record a removal or retirement "
+        "leaves so the purge and knowledge.restore know why the document went."
     ),
     # -- telemetry derived from the ledger -----------------------------------
     "loom_telemetry.sli_minute": (
@@ -1710,8 +1729,39 @@ async def residue_census(
             )
         )
         if scope_type != "session":
-            out.update(await authority_copy.residue(org, scope_type, scope_value, ch=ch))
+            out.update(
+                await _pre_copy_residue(org, scope_type, scope_value, spellings or (), ch=ch)
+            )
     return out
+
+
+async def _pre_copy_residue(
+    org: str,
+    scope_type: str,
+    scope_value: str | Sequence[str],
+    spellings: Sequence[str],
+    *,
+    ch: _CHClient | None,
+) -> dict[str, int]:
+    """A `loom authority migrate` pre-copy's rows of the scope while one exists, nothing
+    otherwise, counted as `pg_residue` counts the Postgres authority's: for a user, the
+    document heads that name the user as a person too, and never a document a legal hold
+    keeps, which a pass copies again after the erasure's removal."""
+    copy = await authority_copy.marker(ch)
+    if copy is None:
+        return {}
+    _, held = await steps_held.held_addresses(
+        org, scope_type, scope_value, spellings=spellings, ch=ch
+    )
+    return await authority_copy.residue(
+        copy,
+        org,
+        scope_type,
+        scope_value,
+        spellings=spellings,
+        named=pg_document_person("$3"),
+        held=held,
+    )
 
 
 async def _pg_held(
@@ -1930,7 +1980,9 @@ async def evidence_census(
             )
         )
         if scope_type != "session":  # a pre-copy holds nothing of a session
-            out.update(await authority_copy.residue(org, scope_type, scope_value, ch=ch))
+            out.update(
+                await _pre_copy_residue(org, scope_type, scope_value, spellings or (), ch=ch)
+            )
     except pg.AuthorityMismatch:
         raise  # another deployment's database: a refusal, not a store that failed
     except Exception as e:  # noqa: BLE001 — the counts above stand; the caller reports the error

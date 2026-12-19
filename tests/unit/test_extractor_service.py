@@ -1021,6 +1021,82 @@ def test_a_macos_child_with_no_root_of_its_own_still_reads_only_the_system(
     assert '(allow file-read* (subpath "/System/Library")' in profile
 
 
+def test_a_macos_child_follows_the_links_python_names_its_interpreter_by(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """uv names an interpreter through a link to the installed version, and Seatbelt
+    follows a link only when it may read the link's metadata: without that, every
+    module the child imports once confined is missing. The profile reads the version's
+    directory and the metadata of each link on the way, a link to a link and a link
+    above one included, each at the path the kernel reads it from, and nothing else."""
+    import re
+
+    from loom_extractor import child
+
+    real = tmp_path / "real"
+    installed = real / "cpython-3.12.4"
+    (installed / "lib").mkdir(parents=True)
+    (real / "version").symlink_to(installed)
+    (real / "cpython-3.12").symlink_to(real / "version")
+    (tmp_path / "outer").symlink_to(real)
+    named = tmp_path / "outer" / "cpython-3.12"
+    monkeypatch.setattr(child, "_prefixes", lambda: [str(named)])
+    monkeypatch.setattr(child, "_module_paths", lambda _pythonpath: [str(named / "lib")])
+    monkeypatch.setattr(child.sys, "platform", "darwin")
+    profile = child.seatbelt_profile()
+    [metadata] = [line for line in profile.splitlines() if "file-read-metadata" in line]
+    root = tmp_path.resolve()
+    literals = set(re.findall(r'\(literal "([^"]+)"\)', metadata))
+    links = {
+        str(root / "outer"),
+        str(root / "real" / "cpython-3.12"),
+        str(root / "real" / "version"),
+    }
+    assert literals - {"/", "/etc", "/var", "/tmp"} == links
+    assert f'(subpath "{installed.resolve()}")' in profile
+    assert f'"{root}"' not in profile and f'"{root / "real"}"' not in profile
+
+
+def test_a_link_whose_target_climbs_out_of_another_link_names_that_link(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The kernel follows `sub` before `..`, so `sub/../v` reads from beside where
+    `sub` leads: the walk keeps `sub` rather than collapsing it away."""
+    from loom_extractor import child
+
+    (tmp_path / "elsewhere" / "deep").mkdir(parents=True)
+    (tmp_path / "elsewhere" / "v").mkdir()
+    (tmp_path / "real").mkdir()
+    (tmp_path / "real" / "sub").symlink_to(tmp_path / "elsewhere" / "deep")
+    (tmp_path / "real" / "named").symlink_to("sub/../v")
+    named = str(tmp_path / "real" / "named")
+    roots = [os.path.realpath(named)]
+    assert roots == [str((tmp_path / "elsewhere" / "v").resolve())]
+    monkeypatch.setattr(child, "_named_paths", lambda _pythonpath: [named])
+    links = set(child.root_links(roots))
+    root = tmp_path.resolve()
+    assert links - {"/etc", "/var", "/tmp"} == {
+        str(root / "real" / "named"),
+        str(root / "real" / "sub"),
+    }
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Seatbelt is macOS's")
+def test_the_macos_start_check_imports_python_under_the_profile(tmp_path: Path) -> None:
+    """The service starts where a confined child imports a module it has not loaded,
+    though the frozen `os` module's source cannot be read (a stdlib shipped without
+    sources has none), and refuses where the profile closes Python's own library."""
+    import sysconfig
+
+    from loom_extractor import __main__ as entry
+
+    entry.refuse_unsandboxed(str(tmp_path))
+    entry.refuse_unsandboxed(os.path.realpath(os.__file__))
+    stdlib = os.path.realpath(sysconfig.get_paths()["stdlib"])
+    with pytest.raises(SystemExit, match="none could extract"):
+        entry.refuse_unsandboxed(stdlib)
+
+
 def test_the_macos_profile_opens_no_data_under_usr_local_or_the_system_volumes(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

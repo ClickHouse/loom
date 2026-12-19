@@ -38,7 +38,7 @@ from server.knowledge.app.hold_release import Verdict
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain.removals import Removal
 from server.knowledge.domain.source_controls import ControlsUnreadable
-from server.knowledge.domain.sources import KnowledgeSource, json_object
+from server.knowledge.domain.sources import KnowledgeSource, channel_items, json_object
 from server.knowledge.store import sources as sources_store
 
 log = logging.getLogger(__name__)
@@ -71,7 +71,7 @@ async def channel_change(
     detail = json_object((states.get(src.name) or {}).get("detail", ""))
     raw = detail.get("slack_channels")
     entries: dict[str, Any] = raw if isinstance(raw, dict) else {}
-    items = {str(i.get("id") or ""): i for i in src.items}
+    items = {i["id"]: i for i in channel_items(src.items)}
     verdicts = {r.removal_id: _verdict(r, items, entries) for r in removals}
     return await _heads_checked(src, removals, verdicts)
 

@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from server.core import pg_registry
+from server.core import pg_org_retention, pg_registry
 from server.core.ch_names import split_table
 from server.core.ch_params import chunks_multi, rendered_width
 from server.core.repo_base import _CHClient, _default_client
@@ -31,6 +31,14 @@ _CHANGED = (
     "retention_days",
     "warm_days",
 )
+# The org default columns it reads, bound from Postgres under the Postgres authority.
+_ORG_CHANGED = (
+    "org",
+    "retention_changed_at",
+    "retention_lowered_at",
+    "retention_lengthened_at",
+    "retention_days",
+)
 
 
 async def pending(table: str, *, ch: _CHClient | None = None) -> list[Entry]:
@@ -39,6 +47,9 @@ async def pending(table: str, *, ch: _CHClient | None = None) -> list[Entry]:
     never changed is never read."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"t": table}
+    orgs = await pg_org_retention.source(
+        params, "org_changed", _ORG_CHANGED, "retention_changed_at > 'epoch'"
+    )
     with pg_registry.patching(_CHANGED, "retention_changed_at > 'epoch'") as registry:
         source = await registry.source(params)
         rows = await ch.query_all(
@@ -63,7 +74,7 @@ async def pending(table: str, *, ch: _CHClient | None = None) -> list[Entry]:
                        retention_lowered_at AS lowered_at,
                        retention_lengthened_at AS lengthened_at,
                        retention_days AS days, toUInt16(0) AS warm
-                FROM loom.org_retention FINAL
+                FROM {orgs}
                 WHERE retention_changed_at > 0
             ) AS n
             LEFT JOIN (
@@ -76,7 +87,7 @@ async def pending(table: str, *, ch: _CHClient | None = None) -> list[Entry]:
             WHERE n.changed_at > r.done_changed_at OR r.issued_tag != ''
             ORDER BY changed_at, org, namespace
             SETTINGS select_sequential_consistency = 1, join_use_nulls = 0
-            """.replace("{namespaces}", source),
+            """.replace("{namespaces}", source).replace("{orgs}", orgs),
             params=params,
         )
     return [

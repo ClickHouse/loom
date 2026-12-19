@@ -10,6 +10,9 @@ the namespace runs or has run since the write started.
 `vet` is the one vetting of a registration host: item 1 of every engine's checklist and
 `pin` call it, so a host listed in `live_private_hosts` is the only one that may resolve
 to a private or loopback address, and no host ever reaches a link-local or metadata one.
+
+`serving_state` is the one rule of whether a registration answers: the broker's classify
+step and every listed row read it, so the two never disagree.
 """
 
 from __future__ import annotations
@@ -18,16 +21,24 @@ import time
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from typing import Any, Final
 
 from server.auth import machines
 from server.core import lease_writes, leases
 from server.core.ch import get_client
-from server.core.datetimes import naive_utc_now_ms
+from server.core.datetimes import as_aware_utc, naive_utc_now_ms
 from server.core.errors import OverloadedError
 from server.core.hosts import vet_host
 from server.core.ttl_cache import MISS, TtlCache
-from server.live.domain.model import LegFailure, Limits, Registration, SourceRow
+from server.live.domain.model import (
+    LegFailure,
+    Limits,
+    Registration,
+    ServingState,
+    SourceRow,
+    instant,
+)
 from server.live.store import sources
 from server.memory.app.provenance import writer_actor
 from server.settings import settings
@@ -110,6 +121,30 @@ async def ready_rows(*, after: tuple[str, str, str] | None, limit: int) -> list[
     """Every org's ready registrations with an approved spec, by key, after the cursor
     `after`: a worker's read."""
     return [SourceRow.of(r) for r in await sources.ready_after(after, limit)]
+
+
+def serving_state(
+    reg: Registration | SourceRow, now: datetime
+) -> tuple[ServingState, datetime | None]:
+    """Whether `reg` answers at `now`, and until when its last passing check stands
+    (`check_expires_at`: that check plus `live_registration_check_max_age_s`; None with no
+    passing check). A pending or refused registration reads its check state, any state
+    this build does not know reads refused, and a ready one past its check's age, or with
+    no passing check, reads `stale`."""
+    if isinstance(reg, SourceRow):
+        state, passed = reg.check_state, instant(reg.check_ok_at)
+    else:
+        state, passed = reg.state, reg.check_ok_at
+    expires = (
+        None
+        if passed is None
+        else passed + timedelta(seconds=settings.live_registration_check_max_age_s)
+    )
+    if state != "ready":
+        return ("pending" if state == "pending" else "refused"), expires
+    if expires is None or as_aware_utc(now) >= as_aware_utc(expires):
+        return "stale", expires
+    return "ready", expires
 
 
 async def limits_for(org: str, namespace: str, name: str) -> Limits:

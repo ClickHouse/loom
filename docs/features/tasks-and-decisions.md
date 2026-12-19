@@ -1016,7 +1016,9 @@ experiment's key, or `writer` for a status its writer stated. A row resting on a
 requirement, hypothesis, experiment or decision that was set aside lists a `set_aside`
 change with the reason and note. Setting the resting row aside settles its notes, unless it
 is already set aside or refuted, and its own dependents then hear of it, one link at a time.
-A resting hypothesis's own refutation settles its notes too
+A resting hypothesis's own refutation settles its notes too. A row set aside with reason
+`premise` and the upstream's key as its note lists a `reinstated` change once that upstream
+is no longer refuted or set aside
 ([upstream notes](../concepts/memory.md#when-what-a-fact-rests-on-changes)).
 [Development knowledge](../use-cases/development-knowledge.md) follows a refuted hypothesis from its record to the
 settled note on a decision that rested on it.

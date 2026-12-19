@@ -43,8 +43,50 @@ Register a ClickHouse database for live reads, or re-add one to change it.
 | `credential_mode` | `str` |  |
 | `generation` | `int` | Raised by every re-add and rotate. |
 | `check_state` | `Literal['pending', 'ready', 'refused']` |  |
+| `serving` | `Literal['ready', 'pending', 'refused', 'stale']` | Whether the source answers live calls now: its check state, or stale once its last passing check is older than live_registration_check_max_age_s. |
 | `checked_at` | `datetime \| None` |  |
 | `check_ok_at` | `datetime \| None` | When every check last passed; null when none has. |
+| `check_expires_at` | `datetime \| None` | When the last passing check stops standing, so the source stops serving unless a check passes before; null with no passing check. |
+| `objects` | `list[str]` |  |
+| `cluster_reads` | `bool` |  |
+| `active_spec` | `str` | The approved spec's digest, and one waiting for approval; "" with none. |
+| `pending_spec` | `str` |  |
+| `checks` | `list[LiveCheckItem] \| None` | The rest is shown to namespace admins only, and null for every other reader. |
+| `host` | `str \| None` |  |
+| `login` | `str \| None` |  |
+| `port` | `int \| None` |  |
+| `secure` | `bool \| None` |  |
+| `database` | `str \| None` |  |
+| `replica_hosts` | `list[str] \| None` |  |
+| `limits` | `LiveLimits \| None` |  |
+| `attested_objects` | `list[str] \| None` |  |
+| `value_columns` | `list[str] \| None` |  |
+| `required_filters` | `dict[str, str] \| None` |  |
+
+## `live.source.check`
+
+Run a live source's checklist again with its stored credential, and store what it found: a passing run keeps the source serving for live_registration_check_max_age_s, a failing one refuses it until a…
+
+`POST /v1/live.source.check` · MCP `loom_live_source_check` · role `admin` · write · audited · not listed under the MCP `all` toolset · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `name` | `str` | required | The source's name in the namespace. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `name` | `str` |  |
+| `source_id` | `str` |  |
+| `engine` | `str` |  |
+| `credential_mode` | `str` |  |
+| `generation` | `int` | Raised by every re-add and rotate. |
+| `check_state` | `Literal['pending', 'ready', 'refused']` |  |
+| `serving` | `Literal['ready', 'pending', 'refused', 'stale']` | Whether the source answers live calls now: its check state, or stale once its last passing check is older than live_registration_check_max_age_s. |
+| `checked_at` | `datetime \| None` |  |
+| `check_ok_at` | `datetime \| None` | When every check last passed; null when none has. |
+| `check_expires_at` | `datetime \| None` | When the last passing check stops standing, so the source stops serving unless a check passes before; null with no passing check. |
 | `objects` | `list[str]` |  |
 | `cluster_reads` | `bool` |  |
 | `active_spec` | `str` | The approved spec's digest, and one waiting for approval; "" with none. |
@@ -121,8 +163,10 @@ Replace a live source's credential.
 | `credential_mode` | `str` |  |
 | `generation` | `int` | Raised by every re-add and rotate. |
 | `check_state` | `Literal['pending', 'ready', 'refused']` |  |
+| `serving` | `Literal['ready', 'pending', 'refused', 'stale']` | Whether the source answers live calls now: its check state, or stale once its last passing check is older than live_registration_check_max_age_s. |
 | `checked_at` | `datetime \| None` |  |
 | `check_ok_at` | `datetime \| None` | When every check last passed; null when none has. |
+| `check_expires_at` | `datetime \| None` | When the last passing check stops standing, so the source stops serving unless a check passes before; null with no passing check. |
 | `objects` | `list[str]` |  |
 | `cluster_reads` | `bool` |  |
 | `active_spec` | `str` | The approved spec's digest, and one waiting for approval; "" with none. |

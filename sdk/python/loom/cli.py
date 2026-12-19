@@ -424,15 +424,10 @@ def _takes_default_namespace(op: str) -> bool:
 
 
 def _in_plane_org(op: str) -> bool:
-    """Whether `op` acts in its plane's org when the call names none: a code op, and a
-    tracker op whose org is optional. MCP leaves the same ops unfilled
-    (`mcp_identity.fills_caller_org`), but on a server that sets neither LOOM_TRACKER_ORG
-    nor LOOM_CODE_ORG it fills a token's tracker op with the token's org, which this side
-    cannot see: there such a call from a `*` token names no org and is refused, and
-    --org names one."""
-    if op.startswith("code."):
-        return True
-    return op.startswith("tracker.") and "org" not in getattr(ops, OPS[op].input).__required_keys__
+    """Whether `op` acts in its plane's org when the call names none: a code op, which MCP
+    leaves unfilled too (`mcp_identity.fills_caller_org`). A tracker op acts in the
+    caller's org, as other ops do."""
+    return op.startswith("code.")
 
 
 async def _call(args: argparse.Namespace) -> tuple[Any, str]:

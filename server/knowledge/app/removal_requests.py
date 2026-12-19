@@ -369,7 +369,7 @@ async def document_removal_state(
             raise _not_recorded()
         return "resolved", address
     record = await document_removals.removal_of(org, namespace, address)
-    if record is None or record.kind != "privacy":
+    if record is None:
         raise _not_recorded()
     return ("resolved" if record.state in _GONE else "taken"), address
 
@@ -591,11 +591,11 @@ async def after_removals(org: str, namespace: str, removals: Sequence[Removal]) 
 
 async def settle_removal(org: str, namespace: str, report_id: str) -> dict[str, Any] | None:
     """A request taken for `rule_added` or `deleted_for_good` against its item's removal
-    record now: `removed` or `purged` resolves it; no record, or a restorable one only
-    (the rule change was cancelled, or its sweep left the item), puts it back to its
-    assignee with no action, so the requester reads no outcome; `candidate` and `deferred`
-    leave it. Answers the version written, None for none (also when another change holds
-    the claim: the record's next transition or the admin's next resolve settles it)."""
+    record now: `removed` or `purged` resolves it; no privacy record (the rule change was
+    cancelled, or its sweep left the item) puts it back to its assignee with no action,
+    so the requester reads no outcome; `candidate` and `deferred` leave it. Answers the
+    version written, None for none (also when another change holds the claim: the
+    record's next transition or the admin's next resolve settles it)."""
     started_s = int(time.time())
     async with record_writes.claim(reports.claim_name(org, namespace, report_id)) as held:
         if not held:
@@ -605,7 +605,7 @@ async def settle_removal(org: str, namespace: str, report_id: str) -> dict[str, 
         if row is None or action is None:
             return None
         record = await document_removals.removal_of(org, namespace, action["address"])
-        if record is None or record.kind != "privacy":
+        if record is None:
             return await _write_next_version(row, {"resolution_action": ""}, started_s)
         if record.state not in _GONE:
             return None

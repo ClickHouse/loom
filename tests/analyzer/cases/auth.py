@@ -52,13 +52,13 @@ async def _scim(ch: RecordingCH, c: dict[str, Any]) -> None:
     await scim.page(1, 10)
     await scim.page(1, 10, email="alice@x.io")  # the emails filters
     await scim.page(1, 10, email="alice@x.io", work=True)
-    await scim.deactivated("alice@x.io")  # every SSO sign-in reads it, SCIM on or off
+    await scim.deactivated("alice@x.io", org="")  # every SSO sign-in reads it, SCIM on or off
     await scim._row(scim.user_id("alice@x.io"))
     await scim._subjects("alice@x.io")
     await scim._orgs_beyond("alice", {ORG})
     await scim._orgs_beyond("alice", set())  # a subject the email no longer reaches: NOT IN []
     await scim._held_by_another_inactive("id", "alice")
-    await scim.deleted_subjects(["alice"])  # a restore's read of who was deleted
+    await scim.deleted_subjects(["alice"], org="")  # a restore's read of who was deleted
     await revocation.refresh()
     await revocation.revoked_outright("alice")
     await revocation.stored("alice")

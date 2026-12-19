@@ -301,7 +301,7 @@ CODED_READS: tuple[Read, ...] = (
     Read(
         name="knowledge_scan",
         file="server/knowledge/app/search.py",
-        function="_scan",
+        function="nearest_rows",
         table="loom.chunks",
         final=False,
         # a hybrid page of 5 with sections collapsed; a default reranker widens it

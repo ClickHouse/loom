@@ -97,7 +97,10 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceUpdateInput,
     KnowledgeSourceUpdateOutput,
     KnowledgeSourceWorker,
+    ListingDecision,
+    RetirementCount,
     SourceDecisions,
+    SourceRetirements,
 )
 from server.knowledge.app import (
     catalog_admin,
@@ -148,6 +151,7 @@ from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.domain.transcripts import parse_time
 from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store import discussion_turns, pg_source_lock
+from server.knowledge.store import document_removals as removals_store
 from server.knowledge.store import source_controls as controls_store
 from server.knowledge.store import source_exclusions as exclusion_store
 from server.knowledge.store import source_governance as gov_store
@@ -180,6 +184,9 @@ _CARD_AFTER_ADD = (
     "knowledge.source.update once the source is added"
 )
 _NO_KIND_OPTIONS = "kind_options: only a shared source of a native kind takes them"
+# The days of retirements inspect counts, inside the 120 days a finished removal record
+# is kept.
+RETIREMENT_WINDOW_DAYS = 30  # not a setting: the answer names it, and no reader tunes it
 
 
 def _iso(value: Any) -> str:
@@ -1203,7 +1210,9 @@ async def handle_knowledge_source_inspect(
         read = details or domain.is_worker_source(src)  # whether `states` was read above
         views = await _governance(src.org, src.namespace, [src], states if read else None)
         slack = (
-            await slack_sources.listed(src, states.get(src.name), {}, views.get(src.name))
+            await slack_sources.listed(
+                src, states.get(src.name), {}, views.get(src.name), whole=True
+            )
             if details
             else {}
         )
@@ -1302,6 +1311,7 @@ async def handle_knowledge_source_inspect(
             # current, which its administrators read. After the titles, as an owner's.
             output.permission_evidence = _permission_evidence(plan, src)
         await _fill_decisions(src, output)
+        await _fill_retirements(src, output, viewer)
         _fill_governance([src], [output], views)
         output.archive_imports = await _archive_imports(src, viewer)
         return output
@@ -1370,6 +1380,57 @@ async def _fill_decisions(src: KnowledgeSource, output: KnowledgeSourceInspectOu
         return
     output.cascade = CascadeCounts(retired=done.retired, deleted=done.deleted, kept=done.kept)
     output.decisions = SourceDecisions(unfrozen=live.unfrozen, frozen=live.frozen)
+
+
+async def _fill_retirements(
+    src: KnowledgeSource, output: KnowledgeSourceInspectOutput, viewer: _WorkerViewer
+) -> None:
+    """How the source's documents were retired and removed over the last
+    RETIREMENT_WINDOW_DAYS, where they live, for an admin of its namespace (`viewer`'s
+    check); for a mirrored source, whose counts would tell of copies the caller may not
+    read, for a platform admin alone. Anyone else, and a failed read, leaves None."""
+    from server.knowledge.app import mirrors  # it imports this module
+
+    if src.access == domain.MIRRORED_ACCESS:
+        if not authz.is_platform_admin(current_auth()):
+            return
+    elif not await viewer.admin(src):
+        return
+    name, days = src.name, RETIREMENT_WINDOW_DAYS
+    try:
+        if src.access == domain.MIRRORED_ACCESS and not src.mirror:
+            # The registry row names no mirror: the namespace's live one holds the copies.
+            src = dataclasses.replace(src, mirror=await mirrors.live_mirror(src.org, src.namespace))
+            if not src.mirror:  # none made yet: nothing synced, so nothing retired
+                output.retirements = SourceRetirements(days=days)
+                return
+        namespace = domain.home(src)[0]
+        counts, last = await asyncio.gather(
+            removals_store.retirement_summary(src.org, namespace, source_name=name, days=days),
+            removals_store.last_listing(src.org, namespace, source_name=name, days=days),
+        )
+    except Exception as e:  # noqa: BLE001 — the retirements must not fail the source's inspect
+        degradations.partial("knowledge.source.inspect", "retirements_unread", e)
+        return
+    output.retirements = SourceRetirements(
+        days=RETIREMENT_WINDOW_DAYS,
+        counts=[
+            RetirementCount(
+                mechanism=c.mechanism, cause=c.cause, count=c.count, last_at=_iso(c.last_at)
+            )
+            for c in counts
+        ],
+        last_listing=None
+        if last is None
+        else ListingDecision(
+            at=_iso(last.at),
+            pass_id=last.pass_id,
+            listing_count=last.listing_count,
+            listing_digest=last.listing_digest,
+            profile_digest=last.profile_digest,
+            retired=last.retired,
+        ),
+    )
 
 
 async def handle_knowledge_source_add(input: KnowledgeSourceAddInput) -> KnowledgeSourceAddOutput:
@@ -1447,7 +1508,7 @@ async def _add_shared(
     await _require_source_admin(input.org, input.namespace)
     # Before any Slack request: the notice is what the person must post first.
     await slack_sources.require_attested(
-        input, kind, backfill, retention_days=_retention_days(controls)
+        input, kind, backfill, items, retention_days=_retention_days(controls)
     )
     if not input.credential.strip():
         raise ValidationError("a credential is required", code="CREDENTIAL_REFUSED")
@@ -1465,7 +1526,10 @@ async def _add_shared(
     if not input.dry_run:
         # The probe only turns a recursive folder into a drive, neither of which the
         # id-list form holds; a dry run stores nothing.
-        await source_gates.require_fleet(source_gates.gate_of(kind, items, options, config))
+        # A Slack source's stored config is built after the probe: its window is the
+        # one shape of it the gate reads.
+        stored = {**config, "backfill_days": backfill} if kind == "slack" else config
+        await source_gates.require_fleet(source_gates.gate_of(kind, items, options, stored))
         await _require_governance_fleet(controls, rules)
     card_sent = catalog_admin.card_fields_sent(input)
     card = (
@@ -1601,13 +1665,14 @@ async def _require_governance_fleet(
     controls: tuple[controls_domain.Controls, str] | None, rules: Sequence[Rule]
 ) -> None:
     """An add that sets controls waits for every live replica to read source controls,
-    and one that sets rules for every live replica to read exclusion rules."""
+    and one that sets rules for every live replica to read exclusion rules, and their
+    field kinds when it sets one."""
     from server.knowledge.app import source_controls, source_rules  # they import this module
 
     if controls is not None:
         await source_controls.require_controls_fleet()
     if rules:
-        await source_rules.require_rules_fleet()
+        await source_rules.require_rules_fleet(rules)
 
 
 async def _insert_add_rules(src: KnowledgeSource, rules: Sequence[Rule]) -> None:
@@ -1870,7 +1935,7 @@ async def _check(
             name=src.name, reachable=False, summary=f"unreachable: {e}", checked_at=checked_at
         )
     plus = "+" if found.more else ""
-    answer = _probe_answer(found, len(checked), len(src.items))
+    answer = _probe_answer(found, len(checked), _probed_of(src))
     if src.kind == "slack":
         from server.knowledge.app.slack_sources import check_summary
 
@@ -1892,6 +1957,12 @@ async def _check(
         participants=answer.participants,
         missing_scope=answer.missing_scope,
     )
+
+
+def _probed_of(src: KnowledgeSource) -> int:
+    """The items a probe of a stored source samples from: a slack source's channel items,
+    since its follow item's channels are checked by each sync turn."""
+    return len(domain.channel_items(src.items)) if src.kind == "slack" else len(src.items)
 
 
 async def _probe_config(src: KnowledgeSource) -> dict[str, Any]:
@@ -1933,7 +2004,7 @@ async def _rotate(
     config = await _probe_config(src)
     with _store_refusals():
         found = await source_probes.probe(src.kind, config, input.credential, items=checked)
-    probe = _probe_answer(found, len(checked), len(src.items))
+    probe = _probe_answer(found, len(checked), _probed_of(src))
     async with sources_lease(input.org, input.namespace):
         # The probe ran outside the lease: the source may have been removed, or removed
         # and added again as another source this credential was not probed against.
@@ -2023,8 +2094,8 @@ async def _update(
         )
     repo = await _source_repo(input.org, input.repo) if input.repo is not None else None
     if repo not in (None, src.repo):
-        # The sync retags the source's documents: an agent may not close marks on
-        # protected ones that way.
+        # The catalogue leg (a mirrored source's sync turn) retags the source's documents:
+        # an agent may not close marks on protected ones that way.
         await document_rules.judge_scope_change(
             input.org,
             act="source_repo",
@@ -2214,7 +2285,8 @@ async def _commit_update(
             await start_soon(updated, state)
         elif _switches(updated) != _switches(fresh):
             # Only a switch changes: every other column is carried forward, and nothing is
-            # listed again; the sync turns retag the documents of a changed repository.
+            # listed again; the catalogue leg (a mirrored source's sync turn) retags the
+            # documents of a changed repository or author choice.
             await store.insert_source(updated)
     return updated, change
 
@@ -2228,10 +2300,12 @@ async def _source_to_update(input: KnowledgeSourceUpdateInput) -> KnowledgeSourc
     """The source an update names, refused first when it is sent an option of another
     kind, or kind options it does not take, whatever else it asks."""
     src = await _source_or_404(input.org, input.namespace, input.name)
-    slack_only = (input.members_notified, input.optout_reaction)
-    if src.kind != "slack" and (any(v is not None for v in slack_only) or input.read_again):
+    slack_only = (input.members_notified, input.optout_reaction, input.backfill_days)
+    lists = (input.read_again, input.confirm_channels, input.expected_notice_sha256)
+    if src.kind != "slack" and (any(v is not None for v in slack_only) or any(lists)):
         raise BadConfigError(
-            "members_notified, read_again and optout_reaction: options of a slack source"
+            "members_notified, read_again, confirm_channels, expected_notice_sha256, "
+            "optout_reaction and backfill_days: options of a slack source"
         )
     worker = domain.is_worker_source(src)
     if sent_options(input.kind_options) and not kinds.takes_options(
@@ -3488,6 +3562,11 @@ def source_update_audit_subject(input: KnowledgeSourceUpdateInput, response: Any
             attested["notice_sha256"] = sha256_text(response["notice"])
     if input.read_again:
         attested["read_again"] = domain.channel_ids(input.read_again)  # as the update applied them
+    if confirmed := response.get("confirmed"):
+        # The channels a person confirmed the notice of: ids only, never a name.
+        attested["confirmed_channels"] = confirmed
+    if input.backfill_days is not None:
+        attested["backfill_days"] = response.get("backfill_days")  # the window in force after it
     if (optout := response.get("optout_reaction")) is not None:
         # The reaction the call stored, '' when cleared; none when it changed nothing. An
         # emoji name, never a person.

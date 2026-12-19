@@ -1,9 +1,10 @@
 """org.sso.set / org.sso.get / org.sso.delete handlers: an org's admin connects the org's own
 OIDC identity provider (`server.auth.org_connections`).
 
-The set refuses (409) where no connection could serve: a ClickHouse-only deployment, one
-without org hosts, and a cell that requires SCIM provisioning for every person. It refuses
-the deployment's own issuer, so a link the deployment's IdP made is never taken for one a
+The set refuses (409) where the org's connection could not serve: a ClickHouse-only
+deployment, one without org hosts, and a cell that requires SCIM provisioning for every
+person while the org holds no SCIM token of its own (org.scim.issue). It refuses the
+deployment's own issuer, so a link the deployment's IdP made is never taken for one a
 connection made, and an issuer that is not https at a public host. A change keeps every
 field it leaves out. An enabled connection needs an admin group: it closes the org's other
 ways in, so without one nobody could sign in able to change it. The client secret is
@@ -51,7 +52,7 @@ def _require_postgres() -> None:
 
 
 async def _output(org: str) -> OrgSsoOutput:
-    refusal = org_connections.serve_refusal()
+    refusal = await org_connections.serve_refusal(org)
     found = await org_connections.rows(org)
     return OrgSsoOutput(
         org=org,
@@ -78,7 +79,7 @@ async def handle_set(input: OrgSsoSetInput) -> OrgSsoSetOutput:
     one_org(org)
     own_authority(org)
     _require_postgres()
-    if refusal := org_connections.serve_refusal():
+    if refusal := await org_connections.serve_refusal(org):
         raise PreconditionFailedError(refusal)
     issuer = None if input.issuer is None else input.issuer.rstrip("/")
     if issuer is not None:

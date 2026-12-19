@@ -557,7 +557,9 @@ async def test_knowledge_search_without_time_field_shape_unchanged(
     s = await _story(control_plane_url)
     plain = await s.space.search("slate owls old mill")
     nulled = await s.space.search("slate owls old mill", known_as_of=None)
-    assert "coverage" not in plain and plain.keys() == nulled.keys()
+    # The coverage of the present: none of the keys of a read at a past time.
+    assert not {"clock", "known_as_of", "as_of", "kinds"} & set(plain["coverage"])
+    assert plain.keys() == nulled.keys()
     assert plain["results"] and not any(set(_HIT_PAST) & set(h) for h in plain["results"])
     assert [h["source_uri"] for h in plain["results"]] == [
         h["source_uri"] for h in nulled["results"]

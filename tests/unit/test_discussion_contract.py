@@ -94,6 +94,8 @@ DOCUMENTS = [
     ({"ingested_format": "transcript", "source_kind": "recording"}, "meeting"),
     ({"source_kind": "slack", "source_item_type": "slack_thread"}, "chat"),
     ({"source_kind": "github", "source_item_type": "issue_thread"}, "chat"),
+    ({"source_kind": "", "source_item_type": "email_thread"}, "chat"),
+    ({"source_item_type": ["email_thread"]}, ""),
     ({"source_kind": "linear", "source_item_type": ""}, ""),
     ({"source_kind": "notion", "source_item_type": "other_document"}, ""),
     ({"ingested_format": "pdf"}, ""),
@@ -103,8 +105,11 @@ DOCUMENTS = [
 def test_which_documents_are_discussions() -> None:
     assert [discussion_kind(metadata) for metadata, _ in DOCUMENTS] == [k for _, k in DOCUMENTS]
     assert discussion_kind({"source_item_type": "issue_thread"}) == "chat"
-    # Readers know an issue thread before any source writes one.
-    assert "issue_thread" in discussion.ITEM_TYPES
+    # An email thread's turns are its messages, as a chat's are.
+    assert discussion_kind({"source_item_type": "email_thread"}) == "chat"
+    # Readers know issue and email threads before any source writes one.
+    assert {"issue_thread", "email_thread"} <= set(discussion.ITEM_TYPES)
+    assert set(discussion.THREAD_ITEM_TYPES) <= set(discussion.ITEM_TYPES)
     assert discussion.SLACK_ITEM_TYPES < set(discussion.ITEM_TYPES)
 
 
@@ -133,7 +138,9 @@ def test_speaker_keys() -> None:
     assert speaker_key("slack_id", "U0AB") == "slack_id:u0ab"
     assert speaker_key("name", "Ana  RUIZ") == "name:ana ruiz"
     assert speaker_key("name", "") == ""
-    assert set(typing.get_args(SpeakerKeyKind)) == {"email", "slack_id", "name"}
+    assert speaker_key("uid", " GitHub : octo-Cat ") == "uid:github:octo-Cat"
+    assert speaker_key("uid", "github:") == speaker_key("uid", ":octo") == ""
+    assert set(typing.get_args(SpeakerKeyKind)) == {"email", "slack_id", "name", "uid"}
     with pytest.raises(ValueError):
         speaker_key("phone", "1")  # type: ignore[arg-type]
 
@@ -160,7 +167,18 @@ def test_item_meta_fields() -> None:
     assert (meta.participants_known, meta.item_rules_only) == (False, False)
     names = [f.name for f in dataclasses.fields(ItemMeta)]
     assert names[:5] == ["item_id", "address", "item_type", "item_time", "title"]
-    assert names[-1] == "item_rules_only"
+    # The fields the field rules compare, each None where the item does not say it.
+    assert names[names.index("item_rules_only") :] == [
+        "item_rules_only",
+        "author_id",
+        "author_non_human",
+        "labels",
+        "container",
+        "path",
+        "chars",
+        "fetched",
+    ]
+    assert (meta.author_id, meta.labels, meta.chars, meta.fetched) == (None, None, None, False)
 
 
 def test_a_section_map_has_no_turns() -> None:

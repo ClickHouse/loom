@@ -149,6 +149,18 @@ export interface KnowledgeSourceChannel {
   status: string;
   /** When reading started, ISO UTC; "" in a probe's answer. */
   read_from: string;
+  /** The UTC day ("YYYY-MM-DD") reading reaches back to: the backfill window before
+   *  `read_from`, or the source retention's cut-off when later; "" in a probe's answer and
+   *  absent from an older server. */
+  read_floor?: string;
+  /** The oldest UTC day Slack returned for the channel in its last completed walk; "" before
+   *  one. */
+  oldest_seen?: string;
+  /** Stored copies older than what Slack still returns, kept, as that walk counted them. */
+  beyond_api_window?: number;
+  /** A channel the follow item found: pending_notice, reading, stopped, follow_capped or
+   *  overlap; "" or absent for a channel the source names. */
+  follow?: string;
 }
 
 /** Documents by item type, as a retention preview and a pending change count them. */
@@ -216,8 +228,9 @@ export interface PendingChange {
 /** One active exclusion rule, as list and inspect answer a namespace admin. */
 export interface RuleOut {
   rule_id: string;
-  /** title_contains, participant, meeting, occurrence, thread or document; "unreadable" for
-   *  a rule the server could not read; a later server may send another. */
+  /** title_contains, participant, meeting, occurrence, thread, document, author, label,
+   *  container, path_prefix or min_length; "unreadable" for a rule the server could not
+   *  read; a later server may send another. */
   kind: string;
   /** The kind's typed value; {} when unreadable. */
   value: Record<string, string>;
@@ -353,6 +366,10 @@ export interface KnowledgeSource {
    *  them; absent on any other source and from an older server. */
   channels?: KnowledgeSourceChannel[];
   backfill_days?: number | null;
+  /** The backfill window in days, or the source retention when shorter, which counts back
+   *  from today, not from a channel's `read_from`; each channel's `read_floor` is the day it
+   *  reads back to. */
+  read_floor_days?: number | null;
   notice?: string;
   /** A slack source's opt-out reaction, the emoji name without colons; "" when none and on
    *  any other kind, absent from an older server. */
@@ -432,7 +449,7 @@ export const MINE_DECISIONS_HELP =
 
 /** A shared source of a native kind's options; each null takes the kind's default. */
 export interface KnowledgeSourceKindOptions {
-  /** Whether the source's documents are to be tagged `author:<name>`: the stored choice. */
+  /** Whether the source's documents are tagged `author:<name>` from their stamped author. */
   author_tags?: boolean | null;
   /** gdrive: whether each file's copy ends with its comments; absent from an older server. */
   include_comments?: boolean | null;
@@ -443,7 +460,7 @@ export interface KnowledgeSourceKindOptions {
 export type AuthorTagsChoice = "default" | "on" | "off";
 export const AUTHOR_TAGS_LABEL = "Author tags";
 export const AUTHOR_TAGS_HELP =
-  "On: each document is to be tagged author:<name>, the person who created it. Loom stores the choice; no sync writes the tag. Kind default: no author tag.";
+  "On: each document is tagged author:<name>, the person who created it, and documents already copied are retagged. Kind default: no author tag.";
 const AUTHOR_TAGS_CHOICES: readonly { value: AuthorTagsChoice; label: string }[] = [
   { value: "default", label: "Kind default" },
   { value: "on", label: "On" },
@@ -505,6 +522,51 @@ export interface KnowledgeSourceDocument {
   time_precision?: string;
 }
 
+/** How a source's documents were retired and removed over a window of days, as
+ *  knowledge.source.inspect answers it to an admin of the namespace. */
+export interface SourceRetirements {
+  days: number;
+  /** Per mechanism and cause: the documents removed, purged or waiting on a legal hold, and
+   *  when the newest was recorded. The mechanism is "" for records that name none. */
+  counts: { mechanism: string; cause: string; count: number; last_at: string }[];
+  /** The newest retirement a listing decided in the window. */
+  last_listing?: {
+    at: string;
+    pass_id: string;
+    listing_count: number;
+    listing_digest: string;
+    /** "" for a source that runs under no reader profile. */
+    profile_digest: string;
+    retired: number;
+  } | null;
+}
+
+/** The words for each way a retirement is decided; an unknown one reads as itself. */
+export const MECHANISM_WORDS: Record<string, string> = {
+  listing: "Absent from a complete listing",
+  lookup: "Its own lookup answered gone",
+  feed: "Reported gone by the worker",
+  scope_change: "Left what the source reads",
+  retention: "Retention passed",
+  rule: "Matched an exclusion rule",
+  privacy_exclusion: "On the exclusion list",
+  opt_out: "Opted out",
+  source_removed: "The source was removed",
+  revocation: "Access revoked or expired",
+  erasure: "Erased",
+  "": "Not recorded",
+};
+
+/** How a retirement was decided, in words. */
+export function mechanismWords(mechanism: string): string {
+  return MECHANISM_WORDS[mechanism] ?? mechanism;
+}
+
+/** The first characters of a digest, as the Retirements panel shows it; "none" for none. */
+export function digestPrefix(digest: string): string {
+  return digest ? digest.slice(0, 8) : "none";
+}
+
 /** knowledge.source.inspect: the source and the documents it wrote. */
 export interface KnowledgeSourceDetail extends KnowledgeSource {
   documents: KnowledgeSourceDocument[];
@@ -542,6 +604,10 @@ export interface KnowledgeSourceDetail extends KnowledgeSource {
    *  with none, for a mirrored source and for a reader not shown its details; absent from an
    *  older server. */
   time_precision_counts?: Record<string, number>;
+  /** How its documents were retired and removed over the days it names, answered to an
+   *  admin of the namespace (for a mirrored source, a platform admin alone); absent for
+   *  anyone else and from an older server. */
+  retirements?: SourceRetirements | null;
 }
 
 export interface KnowledgeSourceList {
@@ -1578,9 +1644,12 @@ export function noticeChangedLead(names: readonly string[]): string {
   return `The notice changed. Post the new text in ${where || "each channel"}:`;
 }
 
-/** The ok channels of a slack source by name, as a notice's lead names them. */
+/** The ok channels a slack source reads, by name, as a notice's lead names them: not a
+ *  followed channel it does not read. */
 export function okChannelNames(channels: readonly KnowledgeSourceChannel[] | undefined): string[] {
-  return (channels ?? []).filter((c) => !c.status || c.status === "ok").map((c) => c.name || c.id);
+  return (channels ?? [])
+    .filter((c) => (!c.status || c.status === "ok") && (!c.follow || c.follow === "reading"))
+    .map((c) => c.name || c.id);
 }
 
 /** A Slack source's opt-out row in Source details' Excluded list. */
@@ -2192,7 +2261,15 @@ const MESSAGE_LINK_RE = /\/p\d{16}|thread_ts=/;
 /** A slack source's channels: the server's MAX_SLACK_CHANNELS. */
 export const MAX_SLACK_CHANNELS = 50;
 /** The most days of earlier threads a slack source reads: the server's MAX_BACKFILL_DAYS. */
-export const MAX_BACKFILL_DAYS = 365;
+export const MAX_BACKFILL_DAYS = 3650;
+/** A slack form's backfill window refused: outside 0 to MAX_BACKFILL_DAYS. */
+export const BACKFILL_PROBLEM = `Read back 0 to ${MAX_BACKFILL_DAYS.toLocaleString("en-US")} days.`;
+
+/** Whether a typed backfill window is a whole number of days from 0 to MAX_BACKFILL_DAYS. */
+export function backfillDaysValid(days: string): boolean {
+  const d = days.trim();
+  return /^\d+$/.test(d) && Number(d) <= MAX_BACKFILL_DAYS;
+}
 
 /** The channel ids in what was typed, one per non-empty line: an id upper-cased, or the
  *  channel of an `…slack.com/archives/C…` or `app.slack.com/client/T…/C…` link. A message
@@ -2220,8 +2297,7 @@ function slackProblems(f: SourceForm): string[] {
         : `Not a public channel link or id: ${line}`,
     );
   }
-  const days = f.backfillDays.trim();
-  if (!/^\d+$/.test(days) || Number(days) > MAX_BACKFILL_DAYS) problems.push("Read back 0 to 365 days.");
+  if (!backfillDaysValid(f.backfillDays)) problems.push(BACKFILL_PROBLEM);
   return problems;
 }
 
@@ -2560,21 +2636,24 @@ export function missingScopeLine(probe: Pick<KnowledgeSourceProbe, "participants
   return "";
 }
 
-/** A slack source's channels as the list answered them; from its items, with no name
- *  and status `ok`, when the answer carries none. */
+/** A slack source's channel items as the list answered them; from its items, with no
+ *  name and status `ok`, when the answer carries none. The channels its follow item found
+ *  are left out: Remove and Read again do not apply to them. */
 export function slackChannelsOf(source: Pick<KnowledgeSource, "channels" | "items">): KnowledgeSourceChannel[] {
-  if (source.channels?.length) return source.channels;
-  return (source.items ?? []).map((item) => ({
-    id: String(item.id ?? ""),
-    name: "",
-    status: "ok",
-    read_from: String(item.read_from ?? ""),
-  }));
+  if (source.channels?.length) return source.channels.filter((c) => !c.follow);
+  return (source.items ?? [])
+    .filter((item) => item.type === "channel")
+    .map((item) => ({
+      id: String(item.id ?? ""),
+      name: "",
+      status: "ok",
+      read_from: String(item.read_from ?? ""),
+    }));
 }
 
-/** A slack source's row: how many channels it reads. */
+/** A slack source's row: how many channel items it reads. */
 export function slackRowLine(source: Pick<KnowledgeSource, "channels" | "items">): string {
-  const n = source.channels?.length ?? source.items?.length ?? 0;
+  const n = slackChannelsOf(source).length;
   return n === 1 ? "1 channel" : `${n} channels`;
 }
 
@@ -3278,6 +3357,16 @@ export function ruleLabel(rule: { kind: string; value: Record<string, string>; n
       return v.permalink ? `Thread ${v.permalink}` : `Thread ${v.channel_id ?? ""} ${v.thread_ts ?? ""}`;
     case "document":
       return rule.note || v.address || "One document";
+    case "author":
+      return v.non_human ? "Written by a bot or integration" : `Written by ${v.author_id ?? ""}`;
+    case "label":
+      return `Labelled '${v.label ?? ""}'`;
+    case "container":
+      return `In ${v.container_id ?? ""}`;
+    case "path_prefix":
+      return `Under ${v.path ?? ""}`;
+    case "min_length":
+      return `Shorter than ${v.chars ?? ""} characters`;
   }
   return UNREADABLE_RULE;
 }

@@ -29,7 +29,9 @@ from server.knowledge.app import sources as app
 from server.knowledge.domain import kinds
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.sources import (
+    BACKFILL_GATED_ABOVE,
     KIND_OPTIONS_MIGRATION,
+    SLACK_BACKFILL_MIGRATION,
     SLACK_SOURCE_MIGRATION,
     KnowledgeSource,
 )
@@ -106,6 +108,11 @@ def test_the_gate_names_the_highest_migration_a_call_s_shapes_need() -> None:
     assert source_gates.gate_of("slack", [], {}, {}) == SLACK_SOURCE_MIGRATION
     assert source_gates.gate_of("gdrive", folder, ON, {}) == KIND_OPTIONS_MIGRATION
     assert source_gates.gate_of("slack", [], ON, {}) == KIND_OPTIONS_MIGRATION
+    # The config the call would store: a Slack window an older build cannot read.
+    wide = {"backfill_days": BACKFILL_GATED_ABOVE + 1}
+    assert source_gates.gate_of("slack", [], {}, wide) == SLACK_BACKFILL_MIGRATION
+    known = {"backfill_days": BACKFILL_GATED_ABOVE}
+    assert source_gates.gate_of("slack", [], {}, known) == SLACK_SOURCE_MIGRATION
 
 
 def test_an_option_s_own_gate_fires_when_it_is_sent(monkeypatch: pytest.MonkeyPatch) -> None:
