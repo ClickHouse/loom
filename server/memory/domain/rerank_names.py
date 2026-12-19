@@ -28,11 +28,12 @@ BUILTIN_OPENAI = "builtin:openai"
 BUILTIN_PICK = "builtin:pick"
 # not a setting: the candidates builtin:local scores; the rest keep their order after
 # them. One CPU inference grows with each one: on one ONNX thread (two web workers on two
-# CPUs) 30 excerpts of 300 characters take about a second with minilm-l6. The default
-# pools are no larger (memory.search's top_k 5 times its rerank multiplier 6,
-# knowledge.search's rerank top 30, code.search's default rerank top 20). The rerank cuts
-# any larger pool to it, and code.search's request pool of 50 and its default top are cut
-# to it in its plan too (`scored_top`), so its stage names only the units scored.
+# CPUs) minilm-l6 takes 1.0 s for 30 excerpts of 300 characters of prose and 3.6 s when
+# every one is dense in tokens, inside the 8 s rerank timeout. A larger pool keeps its
+# order past the 30th, search.query's quality-filtered memory pool included (top_k times
+# the rerank and quality pool multipliers, 90 at the defaults). code.search's plan cuts
+# its request pool of 50 and its default top to it too (`scored_top`), so its stage names
+# only the units scored.
 LOCAL_RERANK_TOP = 30
 
 
