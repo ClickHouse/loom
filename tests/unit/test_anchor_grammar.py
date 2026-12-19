@@ -162,6 +162,10 @@ def test_a_well_formed_loom_repo_value_keeps_the_frontmatter_level_unresolved() 
         ("https://github.com/acme/billing", True),
         ("repo:0123456789", True),
         ("billing-code", True),
+        # a registry name can hold an `@`; a `?` or a `#` is no part of a reference
+        ("git.example/acme/api@v2", True),
+        ("git.example/acme/api?name=made-up", False),
+        ("https://git.example/acme/api#made-up", False),
         ("two words", False),
         ("---", False),
         ("", False),

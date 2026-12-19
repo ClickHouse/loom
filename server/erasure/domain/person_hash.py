@@ -62,12 +62,24 @@ def hash_prefix(org: str, kind: Kind) -> str:
     return f"{key_prefix(org)}{kind}:"
 
 
+def _digest(org: str, kind: Kind, normalized: str) -> str:
+    return hashlib.sha256(f"{hash_prefix(org, kind)}{normalized}".encode()).hexdigest()
+
+
 def person_hash(org: str, kind: Kind, value: str) -> str:
     """The stored form of one identifier. ValueError for one that normalizes to ''."""
     normalized = normalize_identifier(kind, value)
     if not normalized:
         raise ValueError(f"a {kind} identifier is blank")
-    return hashlib.sha256(f"{hash_prefix(org, kind)}{normalized}".encode()).hexdigest()
+    return _digest(org, kind, normalized)
+
+
+def label_hashes(org: str, labels: Iterable[str]) -> list[str]:
+    """Speaker labels' name hashes, sorted and distinct, as a preview record, a request's
+    narrowing and a stored scope compare them; a blank label selects nothing and is
+    dropped."""
+    names = {normalize_identifier("name", label) for label in labels} - {""}
+    return sorted(_digest(org, "name", n) for n in names)
 
 
 def name_tokens(value: str) -> tuple[str, ...]:
@@ -179,6 +191,7 @@ __all__ = [
     "Needles",
     "hash_prefix",
     "key_prefix",
+    "label_hashes",
     "local_part_tokens",
     "name_tokens",
     "normalize_form",

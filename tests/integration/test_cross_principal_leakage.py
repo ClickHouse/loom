@@ -14252,6 +14252,128 @@ def test_the_owner_a_first_write_named_sets_it_up_from_a_session_that_names_it_n
     assert r.status_code == 403, r.text[:300]
 
 
+async def test_knowledge_catalog_of_a_mirrored_namespace_out_of_reach_answers_as_missing(
+    control_plane_url, mint_test_token
+) -> None:
+    """Namespace A holds a mirrored source whose catalogue rows, in A's mirror, count an
+    item under an access list naming member m. The viewer of namespace B names A among
+    its extra namespaces. Fails when the answer differs from the one naming a namespace
+    nobody has, or names A, the source, its mirror or the item; m, who reads A and whom
+    the list admits, is shown the item with its count (the positive control)."""
+    from server.knowledge.domain.access_list import AccessList, to_json
+    from server.knowledge.domain.catalog_card import access_digest
+    from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
+    from server.knowledge.store import catalog as store
+    from tests.integration import _mirrored_copy
+    from tests.integration._consolidation import process_stores
+
+    org, tag = unique_org("leak-catalog"), uuid.uuid4().hex[:6]
+    ns_a, ns_b, nobody = f"cat-a-{tag}", f"cat-b-{tag}", f"cat-x-{tag}"
+    member, item_name = f"member-{tag}@example.com", _canary()
+    async with process_stores(control_plane_url):
+        copy = await _mirrored_copy.install(
+            org,
+            ns_a,
+            "a private plan",
+            AccessList(owner=member),
+            name=f"private-{tag}",
+            actor=SYNC_WORKER_ACTOR,
+        )
+        at = datetime.now(UTC).replace(microsecond=0) - timedelta(minutes=1)
+        access = to_json(AccessList(owner=member))
+        when = at.isoformat()
+        clock = {"at": when, "bound_s": 3600, "state": "current"}
+
+        def row(kind: Any, **columns: Any) -> Any:
+            return store.stat_row(
+                org,
+                copy.mirror,
+                copy.source,
+                home_namespace=ns_a,
+                source_name=f"private-{tag}",
+                kind=kind,
+                computed_at=at,
+                **columns,
+            )
+
+        await store.write_stats(
+            [
+                row(
+                    "item",
+                    item_key="channel:p",
+                    item_name=item_name,
+                    item_private=True,
+                    confirmation="confirmed",
+                    listing_state="fresh",
+                    content_state="current",
+                ),
+                row(
+                    "count",
+                    item_key="channel:p",
+                    access_json=access,
+                    access_digest=access_digest(access, mirrored=True),
+                    documents=4,
+                    oldest_at=at,
+                    newest_at=at,
+                ),
+                row(
+                    "clocks",
+                    body=json.dumps(
+                        {
+                            "clocks": {
+                                n: clock
+                                for n in ("content", "permissions", "discoverability", "deletion")
+                            },
+                            "items": {"at": when, "digest": "i"},
+                            "counts": {"read_at": when, "mark": "1:1", "at": when, "digest": "c"},
+                        }
+                    ),
+                ),
+            ]
+        )
+
+    def person(subject: str, ns: str) -> str:
+        return str(
+            mint_test_token(
+                org=org,
+                namespaces=[ns],
+                roles=["viewer"],
+                subject=subject,
+                is_service_account=False,
+                session_id=str(uuid.uuid4()),
+            )
+        )
+
+    # Positive control: m reads A and its list admits m.
+    seen = _post(
+        control_plane_url,
+        person(member, ns_a),
+        "knowledge.catalog",
+        {"org": org, "namespace": ns_a},
+    )
+    assert seen.status_code == 200, seen.text[:300]
+    [card] = seen.json()["sources"]
+    assert [(i["name"], i["documents"]) for i in card["items"]] == [(item_name, 4)], seen.text[:300]
+
+    viewer_b = person(f"viewer-{tag}@example.com", ns_b)
+    theirs = _post(
+        control_plane_url,
+        viewer_b,
+        "knowledge.catalog",
+        {"org": org, "namespace": ns_b, "namespaces": [ns_a]},
+    )
+    absent = _post(
+        control_plane_url,
+        viewer_b,
+        "knowledge.catalog",
+        {"org": org, "namespace": ns_b, "namespaces": [nobody]},
+    )
+    assert theirs.status_code == absent.status_code == 200, theirs.text[:300]
+    assert theirs.json() == absent.json()
+    for trace in (ns_a, copy.mirror, copy.source, f"private-{tag}", item_name):
+        assert trace not in theirs.text, trace
+
+
 def test_knowledge_source_import_archive_out_of_reach_answers_as_missing(
     control_plane_url, mint_test_token
 ) -> None:

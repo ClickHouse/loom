@@ -110,6 +110,9 @@ class HealthState:
     # Native assistant configuration readiness; None when disabled.
     assistant_ok: bool | None = None
     assistant_error: str = ""
+    # Why this process found the SQL surface admitting no row under the Postgres authority
+    # (`sql_surface_pg.closed()`): '' when it reads Postgres, None when not looked at.
+    sql_surface_closed: str | None = None
     # Whether a sign-in lately found loom.oauth_signin_state at its key limit; under the
     # Postgres authority, whether a device start was refused at its bound.
     oauth_signin_state_full: bool = False
@@ -1578,6 +1581,23 @@ def _egress_problems(st: HealthState) -> list[Problem]:
 NOT_DEPLOYMENT_FAULTS = frozenset({"code_tier_failing"})
 
 
+def _sql_surface_problems(state: HealthState) -> list[Problem]:
+    """Under the Postgres authority the SQL surface reads its grants from Postgres; when it
+    cannot, its views admit no row (docs/reference/sql-surface.md)."""
+    if not state.sql_surface_closed:
+        return []
+    return [
+        Problem(
+            "sql_surface_unprovisioned",
+            "warn",
+            f"The SQL surface's views admit no row: {state.sql_surface_closed}",
+            "Act on the cause above, then run `loom migrate`, which opens the views or names "
+            "why it cannot; `loom doctor` checks each replica.",
+            source="runtime",
+        )
+    ]
+
+
 def collect_problems(settings: Any, state: HealthState | None = None) -> list[Problem]:
     """Every known problem for this process, worst-first. Pure: reads
     `settings`, `state` and `state.env` only."""
@@ -1599,6 +1619,7 @@ def collect_problems(settings: Any, state: HealthState | None = None) -> list[Pr
         + _reader_user_problems(settings, st)
         + _analysis_problems(settings, st)
         + _assistant_problems(settings, st)
+        + _sql_surface_problems(st)
         + _oauth_claim_problems(settings, st)
         + _auth_attempt_problems(st)
         + _participant_problems(st)

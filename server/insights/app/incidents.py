@@ -8,7 +8,9 @@ of the workers this deployment runs (`loom.worker_status`), the org's request fa
 of, named by share alone since any viewer of the org polls it. Beside the incidents it
 names the org's document sources whose last sync failed (their sync states), which are
 the org's to fix, and in the ClickHouse-only mode the org's request objectives from the
-same rollup read; neither makes the answer `degraded`. Nothing names another org: a
+same rollup read; neither makes the answer `degraded`. A source that breaks its contract
+(`source_contract`, from the catalogue's newest clocks rows) is an incident, read beside
+the failing sources. Nothing names another org: a
 provider or worker incident carries an error's kind, never its text, and the request
 counts and the sources are those of the org the call acts in, read only by a token over
 every namespace of it (the rollup keeps no namespace or user; a source names its
@@ -62,8 +64,8 @@ _READ_TTL_S = 5.0
 # Each read parses every one of the org's sync states, their documents' maps included.
 # not a setting: a source's sync state changes once a pass (15 minutes by default)
 _SOURCES_TTL_S = 60.0
-# (read, its key: the org, "org\nreach" for the sources, "" for the worker streaks and the
-# ping) -> (answer, failure or "").
+# (read, its key: the org, "org\nreach" for the failing sources and the contract
+# incidents, "" for the worker streaks and the ping) -> (answer, failure or "").
 _cache: TtlCache[tuple[str, str], tuple[Any, str]] = TtlCache(
     _READ_TTL_S, name="insights.incident_reads", maxsize=1024
 )
@@ -272,8 +274,9 @@ async def org_whole_read(org: str) -> tuple[OrgRead, str]:
 
 
 def _org_unread(kind: str) -> OrgRead:
-    """Neither org read is served: both are named in `degraded`."""
-    for read in ("requests", "sources"):
+    """No org read is served: the request counts, the failing sources and the contract
+    incidents are each named in `degraded`."""
+    for read in ("requests", "sources", "source_contract"):
         degradations.partial("ops.incidents", f"{read}_unread", kind)
     return "unread"
 
@@ -354,6 +357,38 @@ async def _requests(org: str, minutes: int) -> _OrgCalls:
     return _OrgCalls(_failing(rows, minutes), _objectives(rows))
 
 
+class _SourceReads(NamedTuple):
+    """The org's failing sources, and the incidents of its sources that break their
+    contract."""
+
+    sources: OpsIncidentSources
+    contract: list[OpsIncident]
+
+
+# A contract reason's detail, from the bound it was judged against.
+_CONTRACT_DETAIL = {
+    "deletion_lag": "no complete listing within twice its {} s deletion bound",
+}
+
+
+async def _contract(org: str, scope: str, params: dict[str, Any]) -> list[OpsIncident]:
+    """The org's sources that break their contract, in the namespaces and collections
+    `scope` admits."""
+    from server.knowledge.app.catalog import contract_incidents
+
+    rows = await contract_incidents(org, scope=scope, scope_params=params, limit=MAX_SOURCE_SAMPLE)
+    return [
+        OpsIncident(
+            kind="source_contract",
+            subject=f"{r['namespace']}/{r['source_name']}",
+            severity="warn",
+            detail=_line(f"{r['reason']}: {_CONTRACT_DETAIL[r['reason']].format(r['detail'])}"),
+            age_s=_age_s(r["computed_at"]),
+        )
+        for r in rows
+    ]
+
+
 async def _sources(org: str, scope: str, params: dict[str, Any]) -> OpsIncidentSources:
     """The org's failing document sources in the namespaces and collections `scope`
     admits: how many, and the latest few."""
@@ -369,18 +404,23 @@ async def _sources(org: str, scope: str, params: dict[str, Any]) -> OpsIncidentS
     )
 
 
-def _sources_unread(kind: str) -> OpsIncidentSources:
-    degradations.partial("ops.incidents", "sources_unread", kind)
-    return OpsIncidentSources()
+def _sources_unread(kind: str) -> _SourceReads:
+    """Neither source read runs: the failing sources and the contract incidents are each
+    named in `degraded`."""
+    for read in ("sources", "source_contract"):
+        degradations.partial("ops.incidents", f"{read}_unread", kind)
+    return _SourceReads(OpsIncidentSources(), [])
 
 
-async def _sources_read(org: str) -> OpsIncidentSources:
-    """The org's failing sources the caller may read. A collection shows only to whom its
-    grants reach, org admins included; a platform admin reads every one. The reach is
-    resolved first and keys the cache, so callers that read the same collections share
-    a read and none is served a wider one. A reach that could not be read is `unread`:
-    `sharing.readable` answers an unread tree or grant as no shared collection, which
-    would be a narrower count passed off as the whole."""
+async def _sources_read(org: str) -> _SourceReads:
+    """The org's failing sources the caller may read, and those that break their contract.
+    A collection shows only to whom its grants reach, org admins included; a platform
+    admin reads every one. The reach is resolved first and keys the cache, so callers
+    that read the same collections share a read and none is served a wider one. A reach
+    that could not be read is `unread`: `sharing.readable` answers an unread tree or grant
+    as no shared collection, which would be a narrower count passed off as the whole. The
+    two reads run side by side, each cached and bounded on its own, so a slow contract
+    read leaves only `source_contract_unread` and the failing sources still answer."""
     from server.auth import fail_closed, sharing
     from server.auth.context import collection_clause
 
@@ -397,25 +437,35 @@ async def _sources_read(org: str) -> OpsIncidentSources:
         # grants share a read.
         shared = [ns for ns in params["col_readable"] if not sharing.is_personal(ns)]
         params = {**params, "col_readable": shared}
-    # The readable collections the statement runs with; no clause reads every one.
+    # The readable collections the statements run with; no clause reads every one.
     reach = ",".join(params["col_readable"]) if scope else "*"
-    sources, _ = await _cached(
-        "sources",
-        f"{org}\n{reach}",
-        lambda: _sources(org, scope, params),
-        OpsIncidentSources(),
-        ttl=_SOURCES_TTL_S,
+    key = f"{org}\n{reach}"
+    (sources, _), (contract, _) = await asyncio.gather(
+        _cached(
+            "sources",
+            key,
+            lambda: _sources(org, scope, params),
+            OpsIncidentSources(),
+            ttl=_SOURCES_TTL_S,
+        ),
+        _cached(
+            "source_contract",
+            key,
+            lambda: _contract(org, scope, params),
+            list[OpsIncident](),
+            ttl=_SOURCES_TTL_S,
+        ),
     )
-    return sources
+    return _SourceReads(sources, contract)
 
 
-async def _org_reads(org: str, minutes: int) -> tuple[_OrgCalls, OrgRead, OpsIncidentSources]:
+async def _org_reads(org: str, minutes: int) -> tuple[_OrgCalls, OrgRead, _SourceReads]:
     """The org's request incidents and objectives, whether its counts were read, and its
-    failing sources. No single org to read (an org-wide token that named none) is
-    `not_permitted`, as is a token that may not read the whole org."""
+    failing sources and contract incidents. No single org to read (an org-wide token that
+    named none) is `not_permitted`, as is a token that may not read the whole org."""
     whole: OrgRead = await _reads_org_whole(org) if org and org != "*" else "not_permitted"
     if whole != "read":
-        return _OrgCalls([], None), whole, OpsIncidentSources(read=whole)
+        return _OrgCalls([], None), whole, _SourceReads(OpsIncidentSources(read=whole), [])
     (calls, answered), sources = await asyncio.gather(
         _cached("requests", org, lambda: _requests(org, minutes), _OrgCalls([], None)),
         _sources_read(org),
@@ -446,13 +496,20 @@ async def handle_ops_incidents(input: OpsIncidentsInput) -> OpsIncidentsOutput:
                 detail="SELECT 1 failed; its kind is in degraded as clickhouse_unread",
             )
         )
-    incidents = [*ready, *_providers(minutes * 60.0), *workers, *calls.incidents, *quota]
+    incidents = [
+        *ready,
+        *_providers(minutes * 60.0),
+        *workers,
+        *calls.incidents,
+        *quota,
+        *sources.contract,
+    ]
     incidents.sort(key=lambda i: (i.severity != "error", i.kind, i.subject))
     return OpsIncidentsOutput(
         status="degraded" if incidents else "ok",
         incidents=incidents[:MAX_INCIDENTS],
         window_minutes=minutes,
         requests=requests,
-        sources=sources,
+        sources=sources.sources,
         objectives=calls.objectives,
     )
