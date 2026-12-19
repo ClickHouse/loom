@@ -13,7 +13,9 @@ from server.auth import (
     authz,
     login,
     machines,
+    org_scim_tokens,
     pg_machines,
+    pg_scim,
     pg_service_accounts,
     scim,
     scim_people,
@@ -30,20 +32,31 @@ class People:
     users: dict[str, dict[str, Any]] = field(default_factory=dict)
     services: dict[str, dict[str, Any]] = field(default_factory=dict)
     bots: dict[str, bool] = field(default_factory=dict)
+    tokens: set[str] = field(default_factory=set)  # the orgs that hold a live SCIM token
     reads: list[dict[str, Any]] = field(default_factory=list)
     heads: list[str] = field(default_factory=list)  # the Postgres statements `fetch` took
     unavailable: bool = False
     on_read: Callable[[], None] | None = None
 
-    def provision(self, email: str, *, active=True, deleted=False, work=()):
+    def provision(self, email: str, *, org: str = "", active=True, deleted=False, work=()):
+        """A SCIM user of the cell, or with `org` one of that org's own."""
         email = scim.normalized(email)
-        self.users[scim.user_id(email)] = {
-            "id": scim.user_id(email),
+        self.users[scim.user_id(email, org)] = {
+            "id": scim.user_id(email, org),
+            "org": org,
             "email": email,
             "active": active,
             "deleted": deleted,
             "work_addresses": set(work),
         }
+
+    def held(self, p: dict[str, Any]) -> list[dict[str, Any]]:
+        """The cell's users among the `ids` of a read and, where it names an org, that
+        org's own among its `org_ids`."""
+        wanted = [("", uid) for uid in p["ids"]]
+        wanted += [(p["org"], uid) for uid in p.get("org_ids", ())]
+        rows = [(org, self.users.get(uid)) for org, uid in wanted]
+        return [row for org, row in rows if row and row.get("org", "") == org]
 
     async def query_all(self, sql, params=None):
         p = params or {}
@@ -72,7 +85,7 @@ class People:
                 for o in sorted(owners)[:2]
             ]
         if "loom.scim_users" in sql and "missing" not in p:
-            return [self.users[uid] for uid in p["ids"] if uid in self.users]
+            return self.held(p)
         raise AssertionError(sql)
 
     async def query_one(self, sql, params=None):
@@ -115,9 +128,8 @@ class People:
             }
         if "loom.scim_users" in sql and "missing" in p:
             qualified = set()
-            for uid in p["ids"]:
-                row = self.users.get(uid)
-                if row and row["active"] and not row["deleted"] and row["email"] in p["witnesses"]:
+            for row in self.held(p):
+                if row["active"] and not row["deleted"] and row["email"] in p["witnesses"]:
                     qualified.update(row["work_addresses"] & set(p["missing"]))
             return {"qualified": sorted(qualified)}
         if "loom.scim_users" in sql:
@@ -127,8 +139,14 @@ class People:
 
     async def fetch(self, sql, *args):
         """The decision's statements on the Postgres heads (`pg.fetch`), answered from the
-        same rows and recorded in `reads` under the names the ClickHouse statements bind."""
+        same rows and recorded in `reads` under the names the ClickHouse statements bind; a
+        read of an org's own users records that org and their ids too. The orgs that hold a
+        live SCIM token are answered from `tokens`."""
         self.heads.append(sql)
+        if sql == org_scim_tokens._LIVE_ORGS:
+            if self.unavailable:
+                raise ConnectionError("identity store unavailable")
+            return [{"org": org} for org in sorted(self.tokens)]
         if sql in (scim_people._PG_OWNER, scim_people._PG_HOLDER):
             named = "sub" if sql == scim_people._PG_OWNER else "addresses"
             return await self.query_all(sql, {"org": args[0], named: args[1], "bytes": args[2]})
@@ -147,12 +165,20 @@ class People:
                 }
             ]
         if "unnest(work_addresses)" in sql:
-            _, ids, witnesses, missing, _ = args
+            if pg_scim._BOTH in sql:  # the cell's users and the org's own
+                ids, org, org_ids, witnesses, missing, _ = args
+                users = {"ids": ids, "org": org, "org_ids": org_ids}
+            else:
+                _, ids, witnesses, missing, _ = args
+                users = {"ids": ids}
             names = {"witnesses": witnesses, "missing": missing}
             texts = {name: [pg.unescape_text(v) for v in held] for name, held in names.items()}
-            row = await self.query_one(sql, {"ids": ids, **texts})
+            row = await self.query_one(sql, {**users, **texts})
             return [{"a": pg.escape_text(address)} for address in row["qualified"]]
         if "FROM loom.scim_users" in sql:
+            if pg_scim._BOTH in sql:  # the cell's users and the org's own
+                ids, org, org_ids, _ = args
+                return await self.query_all(sql, {"ids": ids, "org": org, "org_ids": org_ids})
             return await self.query_all(sql, {"ids": args[1]})
         if "FROM loom.machine_identities" in sql:
             row = await self.query_one(sql, {"name": args[0]})
@@ -204,7 +230,9 @@ class _OtherStore:
 def arm(request: pytest.FixtureRequest, people: People, monkeypatch) -> Iterator[str]:
     """The authority a decision reads under, each in turn. Under ClickHouse `people`
     answers the ClickHouse statements; under Postgres it answers the heads' statements
-    from the same rows. A statement sent to the other store fails the test."""
+    from the same rows, and the orgs that hold a live SCIM token are read from it anew.
+    A statement sent to the other store fails the test."""
+    org_scim_tokens._INDEX._reset_for_tests(None, read_age_s=None, due_in_s=0)
     if request.param == "postgres":
         other = _OtherStore("ClickHouse")
         monkeypatch.setattr(settings, "storage_authority", "postgres")
@@ -218,6 +246,7 @@ def arm(request: pytest.FixtureRequest, people: People, monkeypatch) -> Iterator
         monkeypatch.setattr(settings, "storage_authority", "clickhouse")
         monkeypatch.setattr(pg, "fetch", other.refuse)
     yield request.param
+    org_scim_tokens._INDEX._reset_for_tests(None, read_age_s=None, due_in_s=0)
     assert other.sent == []
 
 
@@ -1019,3 +1048,82 @@ async def test_the_accounts_of_both_orgs_share_one_decisions_bounds(
             people.provision(more)
     people.provision(_PAT)
     assert await scim.refuses_auth(_person(), org="globex") is refused
+
+
+# ---- the SCIM users of the org asked, for a token of another org -------------------
+
+# An address beside the shared one, and the account that holds it.
+_BESIDE = pytest.mark.parametrize(
+    ("account", "address"),
+    [(("acme", "pat"), "pat@home.test"), (("globex", "patricia"), "patricia@corp.test")],
+    ids=["an address of the person's own account", "an address of the account there"],
+)
+
+
+def _tied(people: People, account: tuple[str, str], address: str) -> None:
+    """`acme/pat` and `globex/patricia` hold one verified address, which the cell
+    provisions, and `account` holds `address` too."""
+    people.accounts.append(("acme", "pat", _PAT, True))
+    people.accounts.append(("globex", "patricia", _PAT, True))
+    people.accounts.append((*account, address, True))
+    people.provision(_PAT)
+
+
+@_BESIDE
+@pytest.mark.parametrize("holds", [False, True], ids=["no live token", "a live token"])
+async def test_an_inactive_user_of_the_org_asked_refuses_an_address_of_either_owner(
+    people, arm, account, address, holds
+):
+    """Under the Postgres authority the org asked reads its own SCIM users for every
+    address of both owners, and an inactive one refuses, whether or not the org holds a
+    live SCIM token. With ClickHouse alone no org holds users of its own, and the cell's
+    users decide."""
+    _tied(people, account, address)
+    people.provision(address)
+    people.provision(address, org="globex", active=False)
+    if holds:
+        people.tokens.add("globex")
+    assert await scim.refuses_auth(_person(), org="globex") is (arm == "postgres")
+
+
+@_BESIDE
+@pytest.mark.parametrize(
+    "holder", ["", "acme", "globex"], ids=["no org", "the token's org", "the org asked"]
+)
+async def test_an_active_user_of_the_org_asked_provisions_only_while_it_holds_a_live_token(
+    people, arm, account, address, holder
+):
+    """An address of either owner that the cell does not provision counts as provisioned
+    by an active SCIM user of the org asked while that org holds a live SCIM token of its
+    own. A live token of the token's org does not count for the org asked."""
+    _tied(people, account, address)
+    people.provision(address, org="globex")
+    if holder:
+        people.tokens.add(holder)
+    admitted = arm == "postgres" and holder == "globex"
+    assert await scim.refuses_auth(_person(), org="globex") is not admitted
+
+
+@pytest.mark.parametrize("theirs", ["inactive", "active"])
+async def test_the_users_of_the_tokens_org_are_not_read_for_another_org(people, arm, theirs):
+    """A decision in another org reads the cell's users and that org's own, and names that
+    org in both reads. A SCIM user of the token's org decides in the token's org alone:
+    an inactive one refuses the person there and not in the org asked, and an active one
+    whose work address is an address the cell does not provision admits there and not in
+    the org asked. Both orgs hold a live SCIM token."""
+    _tied(people, ("acme", "pat"), "pat@home.test")
+    people.tokens.update({"acme", "globex"})
+    if theirs == "inactive":
+        people.provision("pat@home.test")
+        people.provision(_PAT, org="acme", active=False)
+    else:
+        people.provision(_PAT, org="acme", work=("pat@home.test",))
+    token = _person()
+    assert await scim.refuses_auth(token, org="globex") is (theirs == "active")
+    # The states read, and the work-address read of an address that is still missing.
+    named = [p["org"] for p in people.reads if "org_ids" in p]
+    assert named == ([] if arm == "clickhouse" else ["globex"] * (1 + (theirs == "active")))
+    sent = {uid for p in people.reads for uid in (*p.get("ids", ()), *p.get("org_ids", ()))}
+    assert scim.user_id(_PAT, "acme") not in sent
+    # The same rows decide in the token's own org.
+    assert await scim.refuses_auth(token) is ((theirs == "inactive") == (arm == "postgres"))
