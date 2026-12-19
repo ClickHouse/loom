@@ -1141,9 +1141,9 @@ steward when the steward cannot) and `steward_problem` (`unassigned`, `steward_r
 is "none" and `null` is "not known". A row that is a user's or a session's, a target with
 no assignment, a target whose stewardship was ended and an entry of another target kind
 name nobody: all three fields are `""`. An item of a memory is matched by its key and its
-agent, a document by its address alone. A report names a memory by its key alone: its
-entry names the steward of that key's rows, and `null` when rows of the key under
-different agents have different stewards. When the `review` kind is in `not_listed`, the
+agent, a document by its address alone. A report and a link suggestion name a memory by
+its key alone: such an entry names the steward of that key's rows, and `null` when rows
+of the key under different agents have different stewards. When the `review` kind is in `not_listed`, the
 stewards were not read: the fields are `null` on every item that is not a user's or a
 session's row and on every entry whose target is a memory or a document, and the two
 fallback fields are `null`. A user's or a session's row keeps `""`: stewardship never
@@ -1495,9 +1495,10 @@ An accept takes the suggestion's `content_sha256` as `approved_sha256`, which no
 carries: `loom call memory.suggestions limit:=100` lists the suggestions in the same
 order with their hashes. When no new suggestions are being made, the kind's
 `paused_reason` says why: `off` (switched off for the namespace or the deployment, or no
-model call can be made) or `cost_cap` (the suggestions' share of the namespace's daily
-cost cap is spent); it is null when they are, and on every other kind. `loom worklist`
-prints it as a sentence under the kind.
+model call can be made) or `cost_cap` (the suggestions' cost limit is reached: their
+share of the namespace's daily cost cap, the cap's last share spent by other work, or,
+with no cap, the fallback cap); it is null when they are, and on every other kind. `loom
+worklist` prints it as a sentence under the kind.
 
 #### Learnings in the worklist
 

@@ -366,6 +366,24 @@ async def _readable_keys(
     return sorted({r.memory_key for r in await reads.get_many_by_keys(anyone, keys, scope=scope)})
 
 
+async def _scan(
+    org: str,
+    namespace: str,
+    filters: Mapping[str, Any],
+    scope: ReadFilters,
+    after: tuple[datetime, str] | None = None,
+) -> tuple[int, list[dict[str, Any]], dict[str, MemoryRow]]:
+    """The whole count of the pending suggestions `filters` keep, at most `LIST_SCAN` of
+    them newest first after the cursor position `after`, and their ends as read in
+    `scope`, by id."""
+    rows = await store.pending_page(org, namespace, **filters, after=after, scan=domain.LIST_SCAN)
+    total, ends = await asyncio.gather(
+        store.pending_count(org, namespace, **filters),
+        heads_in_scope(org, namespace, _end_ids(rows), scope),
+    )
+    return total, rows, ends
+
+
 async def list_page(
     org: str, namespace: str, input: MemorySuggestionsInput
 ) -> MemorySuggestionsOutput:
@@ -399,13 +417,9 @@ async def list_page(
         )
         return MemorySuggestionsOutput(total=total, paused_reason=paused)
     bound = _cursor_scope(org, namespace, scope)
-    rows = await store.pending_page(
-        org, namespace, **filters, after=_after(input.cursor, bound), scan=domain.LIST_SCAN
-    )
-    total, ends, paused = await asyncio.gather(
-        store.pending_count(org, namespace, **filters),
-        heads_in_scope(org, namespace, _end_ids(rows), scope),
-        paused_reason(org, namespace),
+    after = _after(input.cursor, bound)
+    (total, rows, ends), paused = await asyncio.gather(
+        _scan(org, namespace, filters, scope, after), paused_reason(org, namespace)
     )
     shown, examined = _visible(rows, ends, held_seen, input.limit)
     more = examined < len(rows) or len(rows) == domain.LIST_SCAN
@@ -432,49 +446,47 @@ async def pending_for_keys(org: str, namespace: str, keys: Sequence[str]) -> lis
     return await _listed(org, namespace, _visible(rows, ends, held_seen)[0], _me(), now)
 
 
-def _label(s: Suggestion) -> str:
+def _label(r: Mapping[str, Any]) -> str:
     """A suggestion as a worklist entry names it, with no text of either row: the kind
     with its status, or the link's relation words and the key at its other end."""
-    if s.type == "kind":
-        status = f" ({s.suggested_status})" if s.suggested_status else ""
-        return f"{s.suggested_kind}{status}"
-    words = chain_text.relation_words(s.relation)
-    return f"{words} {s.target_key}" if s.direction == "out" else f"{s.target_key} {words} this"
+    if r["type"] == "kind":
+        status = f" ({r['suggested_status']})" if r["suggested_status"] else ""
+        return f"{r['suggested_kind']}{status}"
+    words, other = chain_text.relation_words(r["relation"]), r["target_key"]
+    return f"{words} {other}" if _direction(r) == "out" else f"{other} {words} this"
 
 
 async def waiting_for_worklist(
     org: str, namespace: str, limit: int, caller: Caller
 ) -> tuple[int, bool, list[Entry]]:
     """The `link_suggestion` kind of `namespace.worklist`: the pending suggestions as
-    `memory.suggestions` counts them, and the first `limit` the caller may be shown, newest
-    first. An entry names the suggestion's id, the key it is listed under and a label; it
-    holds no text of either row, nor the reason or the quote. The worklist refuses a token
-    narrowed below the namespace, so the page reads the whole namespace."""
+    `memory.suggestions` counts them, and the first `limit` the caller may be shown, in its
+    order. An entry names the suggestion's id, the key it is listed under and a label, from
+    the stored suggestion alone: it holds no text of either row, nor the reason or the
+    quote. The worklist refuses a token narrowed below the namespace, so the page reads
+    the whole namespace."""
+    held_seen = await capture_review.visible_to(org, namespace)
+    # As `memory.suggestions` reads with no filter.
+    filters: dict[str, Any] = {"now": naive_utc_now(), "include_held": held_seen is None}
     if limit == 0:
-        held_seen = await capture_review.visible_to(org, namespace)
-        total = await store.pending_count(
-            org, namespace, now=naive_utc_now(), include_held=held_seen is None
-        )
-        return total, False, []
-    page = await list_page(
-        org, namespace, MemorySuggestionsInput(org=org, namespace=namespace, limit=limit)
-    )
+        return await store.pending_count(org, namespace, **filters), False, []
+    total, rows, ends = await _scan(org, namespace, filters, request_scope())
     entries = [
         Entry(
             kind=LINK_SUGGESTION,
             target_kind="memory",
-            target_key=s.memory_key,
+            target_key=s.row["memory_key"],
             agent=SENTINEL,
             # The id `memory.suggestion_decide` takes.
-            ref=s.id,
+            ref=s.row["id"],
             revision=None,
             state="pending",
-            label=_label(s),
-            waiting_since=to_naive_utc(s.suggested_at),
+            label=_label(s.row),
+            waiting_since=s.row["suggested_at"],
         )
-        for s in page.suggestions
+        for s in _visible(rows, ends, held_seen, limit)[0]
     ]
-    return page.total, False, entries
+    return total, False, entries
 
 
 def _counted(versions: Iterable[Mapping[str, Any]]) -> None:

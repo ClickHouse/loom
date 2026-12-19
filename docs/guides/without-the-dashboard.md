@@ -989,7 +989,7 @@ conflict: 2 of 12 listed
 A kind's third line names the command that reads one of its rows, or `loom call` on the
 operation that settles one where no command reads it. `REF` stands for a row's first
 cell as `--kind` lists it. Under `link_suggestion` a fourth line says when no new
-suggestions are being made: they are off, or the namespace's daily cost cap paused them.
+suggestions are being made: they are off, or their cost limit is reached.
 
 A kind that was not read for you is printed under `not listed` with its cause, `not
 shown to your role` or `could not be read`, and never with a number. `--json` prints the

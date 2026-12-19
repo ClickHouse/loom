@@ -724,8 +724,9 @@ async def waiting(
             key=lambda item: order[item.kind],
         ),
         # A lister's answer is shared by the calls it answers: an entry is copied, never
-        # written to. A report names a memory by its key alone, under no agent; an entry
-        # that names its row's whole identity names a user's or a session's row.
+        # written to. A report and a suggestion name a memory by its key alone, under no
+        # agent; an entry that names its row's whole identity names a user's or a session's
+        # row.
         entries=[
             replace(
                 e,
@@ -735,7 +736,7 @@ async def waiting(
                     e.target_key,
                     e.agent,
                     shared=e.user_id in (None, SENTINEL) and e.session_id in (None, SENTINEL),
-                    any_agent=e.kind == "report",
+                    any_agent=e.kind in ("report", LINK_SUGGESTION),
                 ),
             )
             for e in entries

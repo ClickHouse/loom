@@ -20,8 +20,8 @@ That is the command that reads one row of the kind (for `duplicate`, the listing
 holds the ids its settling operation takes; for `link_suggestion`, the listing that holds
 the hash an accept takes), or `loom call <operation>` on its settling operation where no
 command reads one, to which `--help` adds the operation's fields. When no new suggestions
-are being made, a fourth line under `link_suggestion` says why: they are off, or paused
-by the namespace's daily cost cap. Nothing is listed. One line counts the kinds with
+are being made, a fourth line under `link_suggestion` says why: they are off, or their
+cost limit is reached. Nothing is listed. One line counts the kinds with
 nothing waiting, `nothing waiting in the other N kinds`, or, when nothing waits at all,
 `nothing waiting in the N kinds read in <namespace>`; `-v` prints them as the others,
 each with its reason, and `--kind` prints the kind it names either way.

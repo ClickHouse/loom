@@ -3270,13 +3270,14 @@ def test_the_stewardship_derivation_is_read_once_a_call(monkeypatch: pytest.Monk
     assert (reads, [_stewards(i) for i in out.items]) == (["n"], [named])
 
 
-def test_a_report_on_a_memory_names_the_steward_of_its_key_under_any_agent(
-    monkeypatch: pytest.MonkeyPatch, under_stewardship: list[StewardshipItem]
+@pytest.mark.parametrize("kind", ["report", LINK_SUGGESTION])
+def test_a_report_or_a_suggestion_names_the_steward_of_its_key_under_any_agent(
+    kind: str, monkeypatch: pytest.MonkeyPatch, under_stewardship: list[StewardshipItem]
 ) -> None:
-    """A report names a memory by its key alone. Fails when its entry names nobody for a
-    key whose row has a steward under an agent, names one steward where the key's rows
-    under two agents have different ones, or names anybody for a key nobody looks
-    after."""
+    """A report and a suggestion name a memory by its key alone. Fails when such an entry
+    names nobody for a key whose row has a steward under an agent, names one steward where
+    the key's rows under two agents have different ones, or names anybody for a key nobody
+    looks after."""
     _as(monkeypatch, "admin")
     under_stewardship.extend(
         [
@@ -3293,7 +3294,8 @@ def test_a_report_on_a_memory_names_the_steward_of_its_key_under_any_agent(
     )
 
     class _OnMemory(_Lister):
-        """A lister whose entries name memories by key, with no agent, as a report does."""
+        """A lister whose entries name memories by key, with no agent, as a report and a
+        suggestion do."""
 
         keys = ("billing/plan", "deploy/window", "unheld/key")
 
@@ -3310,12 +3312,12 @@ def test_a_report_on_a_memory_names_the_steward_of_its_key_under_any_agent(
                 ],
             )
 
-    monkeypatch.setitem(worklist_app.LISTERS, "report", _OnMemory("report", total=3))
+    monkeypatch.setitem(worklist_app.LISTERS, kind, _OnMemory(kind, total=3))
     _ch([]).install(monkeypatch)
     out = _run()
-    assert {e.target_key: _stewards(e) for e in out.entries if e.kind == "report"} == {
+    assert {e.target_key: _stewards(e) for e in out.entries if e.kind == kind} == {
         "billing/plan": ("ana@example.com", "ana@example.com", ""),
-        # Two rows of the key, two stewards: no one steward is the report's.
+        # Two rows of the key, two stewards: no one steward is the entry's.
         "deploy/window": (None, None, None),
         "unheld/key": ("", "", ""),
     }
@@ -4229,7 +4231,8 @@ def test_the_suggestion_kind_says_why_no_suggestion_is_made(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the `link_suggestion` kind leaves out why the pass makes no suggestion,
-    when another kind says it, or when a call that counts no suggestion reads it."""
+    when another kind says it, when a call reads it more than once, or when a call that
+    counts no suggestion reads it."""
     asked: list[tuple[str, str]] = []
 
     async def paused(org: str, namespace: str) -> str | None:
@@ -4247,7 +4250,12 @@ def test_the_suggestion_kind_says_why_no_suggestion_is_made(
     assert [(k.kind, k.total, k.paused_reason) for k in counted.kinds] == [
         (LINK_SUGGESTION, 0, "cost_cap")
     ]
-    assert asked == [("o", "n")] * 2
+    # Listed, the kind's entries read no paused reason of their own: one read a call.
+    listed = _run(kinds=[LINK_SUGGESTION])
+    assert [(k.kind, k.paused_reason) for k in listed.kinds if k.paused_reason is not None] == [
+        (LINK_SUGGESTION, "cost_cap")
+    ]
+    assert asked == [("o", "n")] * 3
     # A count of other kinds alone does not read it, nor does a kind that could not be read.
     _run(kinds=["proposal"], count_only=True)
 
@@ -4257,4 +4265,4 @@ def test_the_suggestion_kind_says_why_no_suggestion_is_made(
     monkeypatch.setattr(suggestions_store, "pending_count", fails)
     unread = _run(kinds=[LINK_SUGGESTION], count_only=True)
     assert (unread.kinds, [n.kind for n in unread.not_listed]) == ([], [LINK_SUGGESTION])
-    assert len(asked) == 2
+    assert len(asked) == 3

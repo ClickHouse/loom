@@ -60,6 +60,9 @@ async def test_lister_entries_hold_no_text(world: World) -> None:  # noqa: F811
         stored(run, gone, 2),
     ]
     total, capped, entries = await link_suggestions.waiting_for_worklist(ORG, NS, 10, VIEWER)
+    # The page, its count and its ends: the hypothesis end lacks its kind, yet nothing an
+    # entry does not carry is read, such as the kind suggestions `memory.suggestions` names.
+    assert [name for name, _ in world.reads] == ["page", "count", "heads"]
     assert (total, capped) == (3, False)
     assert entries == [
         Entry(
