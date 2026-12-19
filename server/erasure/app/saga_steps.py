@@ -421,13 +421,16 @@ async def _step_revoke_grants_by_user(org: str, user_id: str) -> int:
     """Every grant naming the user as a principal, `user:<user_id>`, revoked (which moves
     the watermark) and then deleted; then the user's id off the grants they gave others and
     the invitations they made. Returns the grants revoked. Under Postgres `pg_grants.revoke`
-    has revoked and deleted the head's grants, and this step takes the user off the
-    invitations and deletes the frozen ClickHouse rows."""
+    has revoked and deleted the head's grants and `pg_invites.forget_maker` has taken the
+    user off the invitations, which are Postgres rows, and this step deletes the frozen
+    ClickHouse rows and sends Postgres nothing."""
     from server.identity.app.invites import forget_maker
 
     principal = "user:" + user_id
-    revoked = 0 if pg.enabled() else await _revoke_and_forget_granter(org, principal)
-    await forget_maker(org, principal)
+    revoked = 0
+    if not pg.enabled():
+        revoked = await _revoke_and_forget_granter(org, principal)
+        await forget_maker(org, principal)
     await principal_steps.delete_grant_rows_of_user(org, user_id)
     return revoked
 
@@ -438,6 +441,17 @@ async def _step_revoke_pg_grants_by_user(org: str, user_id: str) -> int:
     revoked = await _revoke_and_forget_granter(org, "user:" + user_id)
     await pg_steps.delete_pg_grants_by_user(org, user_id)
     return revoked
+
+
+async def _step_forget_pg_invite_maker_by_user(org: str, user_id: str) -> int:
+    """The invitations of `grants.revoke` in their Postgres table: the user's id off every
+    invitation they made and each open one closed, each under its claim in a transaction
+    of its own, then the step's mark. Returns the invitations changed."""
+    from server.identity.app.invites import forget_maker
+
+    changed = await forget_maker(org, "user:" + user_id)
+    await pg_steps.mark_pg_step(org)
+    return changed
 
 
 async def _revoke_and_forget_granter(org: str, principal: str) -> int:
@@ -1110,6 +1124,7 @@ PG_ONLY_STEPS = frozenset(
         "pg_knowledge_mirrors.forget",
         "pg_records.delete",
         "pg_grants.revoke",
+        "pg_invites.forget_maker",
         "pg_groups.remove_member",
         "pg_personal.retire",
         "pg_collections.forget_owner",
@@ -1244,10 +1259,13 @@ USER_STEPS: tuple[UserStep, ...] = (
     ("discussion_turns.delete_by_user", _step_delete_discussion_turns_by_user),
     # The user's name on the archive import decisions they made; the decisions stay.
     ("archive_imports.delete", _step_delete_archive_imports_by_user),
-    # The user as a principal (`user:<user_id>`): what a grant, a group or the tree still
-    # says about them. Under Postgres the grants, the groups, the directory and the tree
-    # are heads, each with its step ahead of the ClickHouse one.
+    # The user as a principal (`user:<user_id>`): what a grant, an invitation, a group or
+    # the tree still says about them. Under Postgres the grants, the groups, the directory
+    # and the tree are heads and the invitations a Postgres table, each with its step ahead
+    # of the ClickHouse one. The invitations' step follows the grants': a link made while
+    # it runs admits nobody, since its maker's grants are revoked.
     ("pg_grants.revoke", _step_revoke_pg_grants_by_user),
+    ("pg_invites.forget_maker", _step_forget_pg_invite_maker_by_user),
     ("grants.revoke", _step_revoke_grants_by_user),
     # An assignment made after the step can name the user again: the census counts that
     # row, and a resumed saga runs the step again.

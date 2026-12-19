@@ -116,10 +116,10 @@ def _records(monkeypatch: pytest.MonkeyPatch, module: Any, name: str, calls: lis
 def test_under_postgres_each_access_step_changes_only_its_own_store(
     monkeypatch: pytest.MonkeyPatch, held: list[str]
 ) -> None:
-    """The grant, group, registry and tree heads are erased by the `pg_` steps, under the
-    claims the ClickHouse-only steps hold; the ClickHouse steps change only the invitations
-    and the rows the heads' copies left frozen, which no writer claims, so a restore of
-    either store replays only its own half."""
+    """The grant, group, registry and tree heads and the invitations are erased by the `pg_`
+    steps, under the claims the ClickHouse-only steps hold; the ClickHouse steps change only
+    the rows the heads' copies left frozen, which no writer claims, so a restore of either
+    store replays only its own half."""
     from server.core import pg
     from server.identity.app import grants, invites
 
@@ -151,7 +151,10 @@ def test_under_postgres_each_access_step_changes_only_its_own_store(
 
     revoke = ["revoke_subject", "forget_granter", "delete_pg_grants_by_user"]
     assert run(saga_steps._step_revoke_pg_grants_by_user) == (revoke, [])
-    frozen = ["forget_maker", "delete_grant_rows_of_user"]
+    # The invitations' claims are taken inside `forget_maker`, which a stand-in replaces.
+    invitations = ["forget_maker", "mark_pg_step"]
+    assert run(saga_steps._step_forget_pg_invite_maker_by_user) == (invitations, [])
+    frozen = ["delete_grant_rows_of_user"]
     assert run(saga_steps._step_revoke_grants_by_user) == (frozen, [])
     groups = ["remove_member", "mark_pg_step"]
     assert run(saga_steps._step_remove_from_pg_groups_by_user) == (groups, ["group eng"])

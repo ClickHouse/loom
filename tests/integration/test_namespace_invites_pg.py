@@ -1,10 +1,12 @@
 """Invitations under the Postgres authority, on a real Postgres (LOOM_PG_DSN) and
 ClickHouse (LOOM_CH_HOST), each test in a Postgres database of its own: the upgrade's copy
 moves the invitations the ClickHouse TTL keeps and no more, and a read before it refuses;
-a write, the reads and a user erasure's grant step are Postgres statements and send
-ClickHouse none on the table; the identity retention worker deletes an invitation a week
-past its expiry on its index; and a namespace's open invitations and a person's are read
-on theirs (`server/identity/store/invites.py`, `server/identity/store/pg_invites.py`)."""
+a write, the reads and a user erasure's invitation step are Postgres statements and send
+ClickHouse none on the table, and its grant step leaves the invitations as they were; the
+failover check counts the invitations a user made after an erasure; the identity retention
+worker deletes an invitation a week past its expiry on its index; and a namespace's open
+invitations and a person's are read on theirs (`server/identity/store/invites.py`,
+`server/identity/store/pg_invites.py`)."""
 
 from __future__ import annotations
 
@@ -181,7 +183,7 @@ async def test_a_write_and_every_read_are_postgres_and_clickhouse_is_sent_none(
     assert not [q for q in logged if "namespace_invites" in q]
 
 
-async def test_a_user_erasures_grant_step_takes_the_user_off_their_invitations(
+async def test_a_user_erasures_invitation_step_takes_the_user_off_their_invitations(
     copied: None, ch: Any
 ) -> None:
     org = unique_org("inv-erase")
@@ -194,13 +196,42 @@ async def test_a_user_erasures_grant_step_takes_the_user_off_their_invitations(
     tag = f"test.invites_erase.{uuid.uuid4().hex[:8]}"
     with query_tag(tag):
         assert await ch.query_one("SELECT 1 AS one")  # the tag reaches the log
+        # The grant step's ClickHouse half deletes frozen grant rows and no invitation.
         await saga_steps._step_revoke_grants_by_user(org, user)
+        assert await invites.get(org, "team", opened.invite_id) == opened
+        assert await invites.get(org, "team", accepted.invite_id) == accepted
+        assert await saga_steps._step_forget_pg_invite_maker_by_user(org, user) == 2
     assert await invites.get(org, "team", opened.invite_id) == opened.forgotten()
     assert await invites.get(org, "team", accepted.invite_id) == accepted.forgotten()
     assert await invites.get(org, "team", other.invite_id) == other
     logged = await _logged(tag)
     assert logged
     assert not [q for q in logged if "namespace_invites" in q]
+
+
+async def test_the_failover_check_counts_the_invitations_a_user_made_after_an_erasure(
+    copied: None,
+) -> None:
+    """The invitations a user made are what their step, run again on a promoted node,
+    rewrites: the reconcile counts those made after the erasure, by when each was made,
+    and none once the step has taken the user off them."""
+    from server.erasure.store import steps_pg
+    from server.identity.app.invites import forget_maker
+
+    org = unique_org("inv-later")
+    user = f"u-{uuid.uuid4().hex[:6]}"
+    now = datetime.now(UTC).replace(microsecond=123000)
+    earlier = _invite(org, "a" * 64, created_by=f"user:{user}")  # made a day ago
+    later = _invite(org, "b" * 64, created_by=f"user:{user}", created_at=now)
+    theirs = _invite(org, "c" * 64, created_by="user:bea", created_at=now)
+    for invite in (earlier, later, theirs):
+        await invites.put(invite)
+    step = {"pg_invites.forget_maker"}
+    hour = timedelta(hours=1)
+    assert await steps_pg.pg_written_after(org, "user_id", user, now - hour, step) == 1
+    assert await steps_pg.pg_written_after(org, "user_id", user, now + hour, step) == 0
+    assert await forget_maker(org, f"user:{user}") == 2
+    assert await steps_pg.pg_written_after(org, "user_id", user, now - hour, step) == 0
 
 
 # -- the identity retention worker and the indexes -----------------------------------------

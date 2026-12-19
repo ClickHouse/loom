@@ -10189,14 +10189,16 @@ in ClickHouse as before.
      ClickHouse restore needs nothing more, since no grant read reaches them. A user erasure
      erases the head and the registry's personal and collection rows (rule 445) in Postgres
      steps of their own, `pg_grants.revoke`, `pg_personal.retire` and
-     `pg_collections.forget_owner`, each marking itself in `erasure_ledger.pg_steps`, and
-     takes the user off the frozen rows and the invitations in the ClickHouse step
-     `grants.revoke` and off the collection tree in `collections.forget_owner`;
-     `personal.retire` has no ClickHouse half under Postgres. `loom reconcile` runs only the
-     restored store's steps again. N-1 reads and writes the ClickHouse table; N is part of
-     the full stop after 1.4, so no N-1 process serves beside it. Under the ClickHouse
-     authority N reads and writes the table as N-1. A rollback is the full stop's restore of
-     both stores. The mixed-version gate does not check this rule.
+     `pg_collections.forget_owner`, and takes the user off the invitations they made in the
+     Postgres step `pg_invites.forget_maker`, each marking itself in
+     `erasure_ledger.pg_steps`; it takes the user off the frozen rows in the ClickHouse step
+     `grants.revoke`, which rewrites no invitation under Postgres, and off the collection
+     tree in `collections.forget_owner`; `personal.retire` has no ClickHouse half under
+     Postgres. `loom reconcile` runs only the restored store's steps again. N-1 reads and
+     writes the ClickHouse table; N is part of the full stop after 1.4, so no N-1 process
+     serves beside it. Under the ClickHouse authority N reads and writes the table as N-1. A
+     rollback is the full stop's restore of both stores. The mixed-version gate does not
+     check this rule.
 
 497. **A run counts its client's closes** (`closes` in a run's metadata; no migration):
      from a client's second `run.complete` on a run, N writes how many times the client

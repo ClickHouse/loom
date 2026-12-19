@@ -56,9 +56,11 @@ def _names(steps: Any) -> set[str]:
     return {name for name, _ in steps}
 
 
-# A user's access steps: each Postgres step, and the ClickHouse step that follows it.
+# A user's access steps: each Postgres step, and the ClickHouse step it runs ahead of. The
+# grants' step and the invitations' both run ahead of `grants.revoke`.
 _ACCESS = {
     "pg_grants.revoke": "grants.revoke",
+    "pg_invites.forget_maker": "grants.revoke",
     "pg_groups.remove_member": "groups.remove_member",
     "pg_personal.retire": "personal.retire",
     "pg_collections.forget_owner": "collections.forget_owner",
@@ -752,15 +754,20 @@ def test_pg_written_after_counts_only_the_tables_the_steps_delete(
     every = set(PG_ONLY_STEPS)
     assert asyncio.run(steps_pg.pg_session_written_after("o", "n", "s\x00", after, every)) == 0
     assert not asked
-    # A user's access steps: the grants naming the user as subject or issuer and the groups
-    # listing the user, by their version, then the personal collection's row and the
-    # collections the user made, in the registry by a write time in whole seconds, from the
-    # second `after` names, and in the tree by their version.
-    assert asyncio.run(count("o", "user_id", "u1", after, set(_ACCESS))) == 8
-    grants, groups, personal, collections = asked
+    # A user's access steps: the grants naming the user as subject or issuer, by their
+    # version, the invitations the user made, by when they were made, and the groups listing
+    # the user, by their version, then the personal collection's row and the collections the
+    # user made, in the registry by a write time in whole seconds, from the second `after`
+    # names, and in the tree by their version.
+    assert asyncio.run(count("o", "user_id", "u1", after, set(_ACCESS))) == 10
+    grants, invitations, groups, personal, collections = asked
     asked.clear()
     assert grants == (steps_pg._ACCESS_WRITES["pg_grants.revoke"][0], ("o", "user:u1", after))
     assert "(subject = $2 OR granted_by = $2) AND to_timestamp(version / 1e9) > $3" in grants[0]
+    assert invitations[1] == ("o", "user:u1", after)
+    assert invitations[0].endswith(
+        "FROM loom.namespace_invites WHERE org = $1 AND created_by = $2 AND created_at > $3"
+    )
     assert groups[1] == ("o", "user:u1", after)
     assert "m.member = $2 AND NOT g.deleted AND to_timestamp(g.version / 1e9) > $3" in groups[0]
     assert personal[1] == ("o", personal_name("o", "user:u1"), after)
@@ -1905,18 +1912,21 @@ def test_each_restore_replays_its_own_half_of_a_users_access_erasure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Under Postgres a user's grants, groups and tree rows and the registry's personal and
-    collection rows are heads, each erased by a Postgres step that marks itself, then a
-    ClickHouse step for the invitations and the rows the heads' copies left frozen. A
-    restore replays only its own store's half: run over the other store, which holds what
-    the user was given after the erasure, a step would revoke or retire it. A requeue after
-    a Postgres restore reopens the Postgres halves the restored ledger row does not mark."""
+    collection rows are heads and the invitations a Postgres table, each erased by a
+    Postgres step that marks itself, then a ClickHouse step for the rows the heads' copies
+    left frozen. A restore replays only its own store's half: run over the other store,
+    which holds what the user was given or made after the erasure, a step would revoke,
+    retire or close it. A requeue after a Postgres restore reopens the Postgres halves the
+    restored ledger row does not mark."""
     from server.erasure.store import pg_ledger
 
     names = [n for n, _ in USER_STEPS]
     on_postgres = _names(replay._replayed("user_id", "postgres"))
     on_clickhouse = _names(replay._replayed("user_id", "clickhouse"))
     for postgres, clickhouse in _ACCESS.items():
-        assert names.index(postgres) + 1 == names.index(clickhouse)
+        # Ahead of its ClickHouse step, with only Postgres steps between the two.
+        ahead, behind = names.index(postgres), names.index(clickhouse)
+        assert ahead < behind and set(names[ahead:behind]) <= PG_ONLY_STEPS
         assert postgres in PG_ONLY_STEPS
         assert postgres in on_postgres and clickhouse not in on_postgres
         assert clickhouse in on_clickhouse and postgres not in on_clickhouse
@@ -1938,8 +1948,10 @@ def test_each_restore_replays_its_own_half_of_a_users_access_erasure(
     done = ["memory.tombstone", *_ACCESS, *_ACCESS.values()]
     asyncio.run(replay.requeue(_open(done), "postgres", _now()))
     (ck,) = written
+    # The marked step and the ClickHouse steps stay done; the invitations' step, which the
+    # restored row does not mark, is left for the resume with the other three.
     assert ck["steps_completed"] == sorted(
-        ["memory.tombstone", "pg_grants.revoke", *_ACCESS.values()]
+        {"memory.tombstone", "pg_grants.revoke", *_ACCESS.values()}
     )
 
 
@@ -1949,8 +1961,8 @@ def test_a_clickhouse_replay_under_postgres_sends_postgres_nothing_for_access(
     """The access steps a ClickHouse restore replays send their statements to ClickHouse
     alone, which the restore rolled back: the frozen grant rows naming the user as subject
     or issuer, the frozen groups listing them and the frozen tree rows naming them are
-    counted there, and no Postgres statement is sent, so no grant, group, personal
-    collection or collection owner written after the erasure is touched."""
+    counted there, and no Postgres statement is sent, so no grant, invitation, group,
+    personal collection or collection owner written after the erasure is touched."""
     from server.core import ch, pg
     from server.erasure.app import saga_steps
     from server.identity.app import invites
@@ -1969,8 +1981,7 @@ def test_a_clickhouse_replay_under_postgres_sends_postgres_nothing_for_access(
         yield
 
     async def forget_maker(org: str, maker: str) -> int:
-        order.append(f"forget_maker {maker}")
-        return 0
+        raise AssertionError("a ClickHouse replay rewrote the invitations Postgres holds")
 
     def no_postgres(*a: Any, **k: Any) -> Any:
         raise AssertionError("a ClickHouse replay sent Postgres a statement")
@@ -2001,7 +2012,6 @@ def test_a_clickhouse_replay_under_postgres_sends_postgres_nothing_for_access(
     monkeypatch.setattr(replay, "checkpoint", none)
     monkeypatch.setattr(replay.audit, "emit", none)
     assert asyncio.run(replay.replay(_completed(), "clickhouse", _now())) == "completed"
-    assert "forget_maker user:u" in order
     grants, groups, tree = restored.sent
     assert "FROM loom.namespace_grants" in grants
     assert grants.endswith("AND (subject = {p:String} OR granted_by = {p:String})")

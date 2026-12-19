@@ -112,10 +112,11 @@ _COPY_PAGE = 5000  # not a setting: one read and one transaction of a step run o
 def copy_step(ch: _CHClient) -> mode_steps.Step:
     """The one-time step that copies the invitations from ClickHouse into Postgres, a page of
     keys at a time from the last key copied. It leaves out no saga's scope: the one erasure
-    step that reaches an invitation, a user erasure's grant revoke, takes the user's name off
-    the invitations it reads in Postgres when the saga resumes, so a copied invitation of an
-    unfinished saga's user is still reached. It clears nothing: no build reads ClickHouse's
-    rows under the Postgres authority, and its TTL drops them."""
+    step that reaches an invitation under Postgres, a user erasure's
+    `pg_invites.forget_maker`, takes the user's name off the invitations it reads in
+    Postgres when the saga resumes, so a copied invitation of an unfinished saga's user is
+    still reached. It clears nothing: no build reads ClickHouse's rows under the Postgres
+    authority, and its TTL drops them."""
 
     async def page(after: list[str] | None) -> mode_steps.Page:
         key = None if after is None else mode_steps.key_of(after)
