@@ -3113,6 +3113,32 @@ def test_sources_moved_reads_only_the_packages_another_config_takes_aliases_of(
     assert _MOD.sources_moved(tmp_path, base, added, [], ["tools", "packages/lib"]) is True
 
 
+@pytest.mark.parametrize("own_config", [False, True])
+def test_sources_moved_reads_the_owner_a_stub_package_gives_a_member(
+    tmp_path: Path, own_config: bool
+) -> None:
+    """The harness indexes a member directory that holds neither a `tsconfig.json` nor a
+    `package.json` through a generated config beside a stub `package.json`
+    (`index_workspace`), which makes the member the owner of that config: so
+    `packages/lib/examples`, inside `@x/lib`, takes the aliases of `@x/lib`, and moving
+    `src/index.ts` to `src/index/index.ts` moves one. With a `tsconfig.json` of its own
+    there, `@x/lib` holds that config and gives it none."""
+    lib = tmp_path / "packages/lib"
+    data = {"name": "@x/lib", "exports": {".": "./dist/index.js"}}
+    _write(lib, "package.json", json.dumps(data))
+    _write(lib, "tsconfig.json", json.dumps({"include": ["src"]}))
+    _write(lib, "src/index.ts", "export const b = 1;\n")
+    _write(lib, "examples/main.ts", 'import { b } from "@x/lib";\nexport const m = b;\n')
+    if own_config:
+        _write(lib, "examples/tsconfig.json", json.dumps({"include": ["."]}))
+    base = _commit(tmp_path, "base")
+    (lib / "src/index").mkdir()
+    (lib / "src/index.ts").rename(lib / "src/index/index.ts")
+    moved = ["packages/lib/src/index/index.ts"], ["packages/lib/src/index.ts"]
+    members = ["packages/lib", "packages/lib/examples"]
+    assert _MOD.sources_moved(tmp_path, base, *moved, members) is not own_config
+
+
 def test_filter_and_config_check_fail_when_the_base_tree_cannot_be_read(
     tmp_path: Path,
 ) -> None:

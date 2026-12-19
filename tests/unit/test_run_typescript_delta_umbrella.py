@@ -404,6 +404,46 @@ def test_a_window_that_moves_the_source_of_a_package_export_converts_the_whole_w
     assert "--full" not in _convert_args(log)
 
 
+def test_a_window_that_moves_an_export_source_rebuilds_a_member_inside_its_package(
+    tmp_path: Path,
+) -> None:
+    """A member directory with neither a `tsconfig.json` nor a `package.json`, such as
+    `packages/lib/examples` inside `@x/lib`, is indexed through a generated config beside
+    a stub `package.json`, which makes the member the owner of that config, so the
+    rewrite gives it the aliases of `@x/lib`. Moving `src/index.ts` to
+    `src/index/index.ts` moves its import: the window rebuilds both members, `examples`
+    through the new alias, and converts them whole."""
+    repo = tmp_path / "repo"
+    root = {
+        "files": [],
+        "references": [{"path": "packages/lib"}, {"path": "packages/lib/examples"}],
+    }
+    files = {
+        "tsconfig.json": json.dumps(root),
+        "packages/lib/package.json": _lib_manifest("./dist/index.js"),
+        "packages/lib/tsconfig.json": json.dumps({"include": ["src"]}),
+        "packages/lib/src/index.ts": "export const b = 1;\n",
+        "packages/lib/examples/main.ts": 'import { b } from "@x/lib";\nexport const m = b;\n',
+    }
+    for rel, text in files.items():
+        path = repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    _git(tmp_path, "init", "-q", str(repo))
+    base = _commit(repo, "base")
+    src = repo / "packages/lib/src"
+    (src / "index").mkdir()
+    (src / "index.ts").rename(src / "index/index.ts")
+    head = _commit(repo, "move")
+    log = _run(tmp_path, repo, base, head)
+    generated = "packages/lib/examples/tsconfig.scip.json"
+    assert _targets(_runs(log)) == ["packages/lib", generated]
+    examples = _indexed_tsconfigs(tmp_path)[generated]
+    assert examples["compilerOptions"]["paths"] == {"@x/lib": ["../src/index/index.ts"]}
+    assert "--changed-files" not in _convert_args(log)
+    assert "--full" in _convert_args(log)
+
+
 def test_umbrella_root_is_indexed_as_member_projects(tmp_path: Path) -> None:
     repo = _repo(tmp_path)
     head = _git(repo, "rev-parse", "HEAD")

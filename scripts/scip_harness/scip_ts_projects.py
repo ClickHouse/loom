@@ -1578,10 +1578,13 @@ def sources_moved(
     checkout and over the base (`_FilesAtBase`), and the window moves an alias where the
     two differ. The rewrite patches the config of each of `projects`, or without them each
     package's `tsconfig.json`, so a package no other config takes the aliases of, such as
-    the one package of a checkout, moves none. A changed path the base's tree lacks is an
-    added one, and without `base` each changed path is. An edit adds or deletes nothing,
-    and a file no resolution reaches, or one it reaches after the file it takes, moves no
-    alias."""
+    the one package of a checkout, moves none. It reads the packages with the stub
+    `package.json` the harness writes into a member that holds neither a `tsconfig.json`
+    nor a `package.json` (`_stubbed`), which owns its generated config then: such a
+    member `packages/lib/examples`, inside `@x/lib`, takes the aliases of `@x/lib`. A
+    changed path the base's tree lacks is an added one, and without `base` each changed
+    path is. An edit adds or deletes nothing, and a file no resolution reaches, or one it
+    reaches after the file it takes, moves no alias."""
     deleted = frozenset(map(posix_path, deleted))
     added = _added_at(checkout, base, frozenset(map(posix_path, changed)))
     if not added and not deleted:
@@ -1591,15 +1594,33 @@ def sources_moved(
     rewrite = importlib.import_module("scip_ts_paths")
     root = checkout.resolve()
     packages = rewrite.workspace_packages(root)
+    real = {pkg_dir for _name, pkg_dir, _data in packages}
     configs = [root / project_scope(project) for project in projects] or [
         pkg_dir for _name, pkg_dir, _data in packages if (pkg_dir / "tsconfig.json").exists()
     ]
-    aliased = {pkg[1]: pkg for config in configs for pkg in rewrite.received(config, packages)}
+    members = [root / posix_path(project).rstrip("/") for project in projects]
+    seen = [*packages, *(("", member, {}) for member in members if _stubbed(member))]
+    aliased = {
+        pkg[1]: pkg
+        for config in configs
+        for pkg in rewrite.received(config, seen)
+        if pkg[1] in real  # a stub exports nothing
+    }
     at_base = _FilesAtBase(root, added, deleted)
     return any(
         rewrite.package_sources(name, pkg_dir, data)
         != rewrite.package_sources(name, pkg_dir, data, at_base)
         for name, pkg_dir, data in aliased.values()
+    )
+
+
+def _stubbed(member: Path) -> bool:
+    """Whether the harness indexes the member directory `member` through a generated config
+    beside a stub `package.json` it writes there (`index_workspace`): one that holds
+    neither a `tsconfig.json` nor a `package.json`. The stub makes the member the innermost
+    package holding that config, as the rewrite reads it."""
+    return member.is_dir() and not any(
+        (member / name).is_file() for name in ("tsconfig.json", "package.json")
     )
 
 
