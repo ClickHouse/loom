@@ -109,17 +109,17 @@ def _head(record: IssueRecord) -> str:
 
 
 def _participants(
-    authors: Sequence[IssueComment],
+    said: Sequence[IssueComment],
 ) -> tuple[tuple[Participant, ...], dict[str, int]]:
-    """One participant per distinct author, keyed by the tracker's id or else the name,
-    in the order they first write, with each key's index."""
+    """One participant per distinct author of `said`, keyed by the tracker's id or else
+    the name, in the order they first write, with each key's index."""
     index: dict[str, int] = {}
     people: list[Participant] = []
-    for a in authors:
-        key = a.author_id or a.author
+    for c in said:
+        key = c.author_id or c.author
         if key and key not in index:
             index[key] = len(people)
-            people.append(Participant(a.author, "", a.author_id, a.non_human))
+            people.append(Participant(c.author, "", c.author_id, c.non_human))
     return tuple(people), index
 
 
@@ -167,7 +167,7 @@ def compose_issue(
     costs = [len(block.encode()) + 2 for block, _ in said]
     room = max_bytes - len("\n\n".join(text for text, _ in parts).encode())
     cut = 0
-    if sum(costs) > room:
+    if costs and sum(costs) > room:
         room -= len(_omitted(len(costs)).encode()) + 2
         while costs and room >= costs[-1]:
             room -= costs.pop()

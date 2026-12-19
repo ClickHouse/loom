@@ -174,13 +174,18 @@ issue, and the `documents` view serves it:
 | `item_id`                     | `<repository>#<number>`, the issue's one address                                                  |
 | `repository`, `title`, `link` | the repository as the allowlist spells it, the title, the issue's page                            |
 | `body`                        | five head lines, the whole body, then every comment under its author and time, oldest first       |
-| `tags`                        | the labels, `repository:<repository>`, then `state:open` or `state:closed`                        |
+| `tags`                        | `repository:<repository>`, the labels, then `state:open` or `state:closed`                        |
 | `created_at`, `updated_at`    | the issue's creation, and the latest change to it or to a comment                                 |
 | `changed_at`                  | when the row was last written in the record; a reader lists by it                                 |
 | `content_sha256`              | the SHA-256 of `body`; it changes when the text does and not otherwise                            |
 | `is_private`                  | 1 when the repository, the issue or one of its comments was observed private                      |
 | `deleted`                     | 1 for an issue retracted upstream or [ignored](#ignored-labels-and-logins), whose `body` is empty |
 | `fresh_until`                 | the repository's visibility expiry; after it, the rows are stale                                  |
+
+`repository:<repository>` comes first in `tags`, so an issue's labels cannot push it
+past the 32 tags the document worker's `table` reader keeps of a row. That reader also
+leaves out a tag over 64 characters, so a repository whose `owner/name` passes 53
+characters has no `repository:` tag in its copies.
 
 `sync` composes the documents of the issues it changed in the same run: the issues it
 wrote and the issues whose comments it wrote. It makes no further request, because the
@@ -279,8 +284,8 @@ loom tracker-feed ignore --org acme --source widgets --writer-user feed_writer
 ```
 
 - An issue that carries an ignored label, or whose author is an ignored login, is
-  written with `deleted = 1`, an empty `title` and `body` and no label. A reader takes
-  it for a document that is gone.
+  written with `deleted = 1`, an empty `title` and `body` and no label of the issue,
+  only `repository:<repository>`. A reader takes it for a document that is gone.
 - A comment by an ignored login is left out of the text of every other issue, so the
   document's `content_sha256` changes. The line that counts comments left out for size
   does not count it.

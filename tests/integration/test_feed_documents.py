@@ -114,7 +114,7 @@ async def test_initialize_and_a_sync_write_documents_the_view_serves(feed_record
         | domain.document_row(
             issues[0],
             comments,
-            repository=REPO,
+            repo=REPO,
             container_label="Repository",
             private=False,
             observed=now,
@@ -143,7 +143,7 @@ async def test_initialize_and_a_sync_write_documents_the_view_serves(feed_record
             title="Saved",
             body=text,
             link=f"https://github.com/{REPO}/issues/1",
-            tags=["bug", "ui", f"repository:{REPO}", "state:open"],
+            tags=[f"repository:{REPO}", "bug", "ui", "state:open"],
             created_at=now,
             updated_at=now + timedelta(seconds=70),
             changed_at=version["version"].replace(tzinfo=UTC),

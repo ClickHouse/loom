@@ -252,7 +252,11 @@ line that counts the earlier ones and stores the count in `comments_omitted`. An
 keeps one address and is never split. `content_sha256` is the SHA-256 of the composed
 text. An issue whose stored row holds no title, body or author was retracted upstream,
 as a trashed Linear issue is: its row is `deleted = 1` with an empty body. Every row's
-`labels` end with `repository:<repository>`, which a deleted row keeps.
+`labels` start with `repository:<repository>`, which a deleted row keeps, so a reader
+that keeps only a row's first tags keeps it whatever the labels. The document worker's
+`table` reader keeps a row's first 32 tags of at most 64 characters each, so a
+repository whose `owner/name` passes 53 characters has no `repository:` tag in its
+copies, and the worker's log counts the tag left out.
 
 The composer also returns the issue's turns, for a reader that cites one comment: the
 body is one turn, cited by the issue's link, and each comment the text holds is one
@@ -298,7 +302,7 @@ publication, which composes under its turn's observation the documents of the is
 it wrote and of the issues whose comments it wrote, makes a document public.
 
 The definer view `documents` serves `item_id`, `repository`, `title`, `body`, `link`,
-`tags` (the labels, `repository:<repository>` among them, and `state:<state>`),
+`tags` (`repository:<repository>`, the labels, then `state:<state>`),
 `created_at`, `updated_at`, `changed_at` (the
 row's `version`, the key a reader lists by), `content_sha256`, `is_private` (the more
 restrictive of the row's and the repository's), `deleted` and `fresh_until` (the
@@ -366,14 +370,15 @@ under a later version, so the last write of a key decides. The lists hold at mos
 
 `document_row` applies the lists. An issue that carries a listed label, or whose
 stored author is a listed login, is composed as a retracted issue is: `deleted = 1`
-with an empty title and body and no label. A comment whose stored author is a listed
-login or a listed comment login is left out of the text before the size bound is
-applied, so the count of comments left out for size does not include it and the hash
-is that of the text without it. A comment login keeps the issues its owner opened,
-which a login does not, so an automation account's status comments leave the text
-while its reports stay. A value matches whole and in its stored case. The row's `is_private`
-still takes the classification of every stored comment. The issue rows, the comment
-rows and the tracker views are not read through the lists and keep everything.
+with an empty title and body and no label of the issue, only `repository:<repository>`.
+A comment whose stored author is a listed login or a listed comment login is left out
+of the text before the size bound is applied, so the count of comments left out for
+size does not include it and the hash is that of the text without it. A comment login
+keeps the issues its owner opened, which a login does not, so an automation account's
+status comments leave the text while its reports stay. A value matches whole and in its
+stored case. The row's `is_private` still takes the classification of every stored
+comment. The issue rows, the comment rows and the tracker views are not read through
+the lists and keep everything.
 
 `loom tracker-feed ignore` changes the lists under the record's writer lease. It
 compares the request with the stored lists and writes only the values that change, so

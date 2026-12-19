@@ -227,7 +227,7 @@ def document_row(
     issue: dict[str, Any],
     comments: list[dict[str, Any]],
     *,
-    repository: str,
+    repo: str,
     container_label: Literal["Repository", "Team"],
     private: bool,
     observed: datetime,
@@ -238,7 +238,8 @@ def document_row(
     body or author was retracted upstream: its document is empty and marked deleted. So is
     the document of an issue that carries a label of `ignored` or whose author is one of
     its logins. A comment by one of its logins or comment logins is left out of the text.
-    Every row's labels end with `repository:<repository>`."""
+    Every row's labels start with `repository:<repo>`, so a reader that keeps only a row's
+    first tags keeps it whatever the labels."""
     state = "open" if utc(issue["closed_at"]) == EPOCH else "closed"
     # Stored order is not time order: comments of one time keep their id order.
     listed = sorted(
@@ -253,14 +254,17 @@ def document_row(
     composed = None
     if issue["title"] or issue["body"] or issue["author"]:
         number = issue["number"]
-        team = repository.partition("/")[2]
         composed = compose_issue(
             IssueRecord(
-                number=f"{team}-{number}" if container_label == "Team" else f"#{number}",
+                number=(
+                    f"{repo.partition('/')[2]}-{number}"
+                    if container_label == "Team"
+                    else f"#{number}"
+                ),
                 title=issue["title"],
                 url=issue["url"],
                 container_label=container_label,
-                container=repository,
+                container=repo,
                 state=state + (f" ({issue['state_reason']})" if issue["state_reason"] else ""),
                 labels=tuple(issue["labels"]),
                 author=issue["author"],
@@ -291,7 +295,7 @@ def document_row(
         title=issue["title"] if composed else "",
         body=text,
         link=issue["url"],
-        labels=[*(issue["labels"] if composed else []), f"repository:{repository}"],
+        labels=[f"repository:{repo}", *(issue["labels"] if composed else [])],
         state=state,
         created_at=utc(issue["created_at"]),
         updated_at=max(utc(row["updated_at"]) for row in (issue, *kept)),

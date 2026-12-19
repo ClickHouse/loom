@@ -43,7 +43,7 @@ def _document(issue, comments=(), *, labels=(), logins=(), comment_logins=()):
     return domain.document_row(
         issue,
         list(comments),
-        repository=REPO,
+        repo=REPO,
         container_label="Repository",
         private=False,
         observed=NOW,

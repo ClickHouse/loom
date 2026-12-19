@@ -227,6 +227,15 @@ def test_the_size_bound_keeps_the_newest_comments_and_counts_the_rest():
     assert dict(composed.dropped) == {"ignored_author": 0, "hidden": 0, "empty": 0}
 
 
+def test_a_head_and_body_past_the_bound_with_no_comment_count_nothing_left_out():
+    hidden = _comment(1, "spam", hidden=True)
+    for comments in ((), (hidden,)):
+        composed = _compose(_record(comments=comments), max_bytes=10)
+        assert composed.text == HEAD + "\n\nIt crashes."
+        assert composed.cut_comments == 0
+        assert "not included" not in composed.text
+
+
 def test_a_hit_in_a_comment_cites_that_comments_turn():
     comments = (
         _comment(1, "first"),

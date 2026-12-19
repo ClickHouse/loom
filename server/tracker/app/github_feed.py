@@ -384,17 +384,15 @@ _PROVIDERS = {
 
 async def _ignored(ch: _CHClient, org: str, version: int) -> domain.Filters:
     """The ignore lists as they are now, read under the record writer's lease; a record
-    that predates them has none."""
+    that predates them has none. Only a record of `_COMMENT_FILTERS_VERSION` or later
+    holds a comment login, since `ignore` refuses one on an older record."""
     if version < _FILTERS_VERSION:
         return domain.Filters()
     listed = await store.filters(ch, org)
-    comments = version >= _COMMENT_FILTERS_VERSION
     return domain.Filters(
         labels=frozenset(row["value"] for row in listed if row["kind"] == "label"),
         logins=frozenset(row["value"] for row in listed if row["kind"] == "login"),
-        comment_logins=frozenset(
-            row["value"] for row in listed if comments and row["kind"] == "comment_login"
-        ),
+        comment_logins=frozenset(row["value"] for row in listed if row["kind"] == "comment_login"),
     )
 
 
@@ -433,7 +431,7 @@ async def _compose(
             domain.document_row(
                 issue,
                 by_issue.get(issue["number"], []),
-                repository=row["repository"],
+                repo=row["repository"],
                 container_label="Team" if spec.name == "linear" else "Repository",
                 private=private or int(issue["number"]) in held,
                 observed=observed,

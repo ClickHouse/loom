@@ -56,7 +56,7 @@ def _document(issue, comments=(), *, private=False, observed=NOW, team=""):
     return domain.document_row(
         issue,
         list(comments),
-        repository=team or "widgets/repo",
+        repo=team or "widgets/repo",
         container_label="Team" if team else "Repository",
         private=private,
         observed=observed,
@@ -86,7 +86,7 @@ def test_a_document_holds_the_whole_body_and_every_comment():
     assert (row["item_id"], row["number"], row["title"]) == ("widgets/repo#1", 1, "Saved")
     assert row["link"] == "https://github.com/widgets/repo/issues/1"
     assert (row["labels"], row["state"], row["deleted"]) == (
-        ["bug", "ui", "repository:widgets/repo"],
+        ["repository:widgets/repo", "bug", "ui"],
         "open",
         0,
     )
@@ -116,7 +116,7 @@ def test_a_document_is_composed_by_the_shared_issue_composer():
         "release[bot] commented at 2025-01-02T00:02:00Z:\nfixed"
     )
     assert row["content_sha256"] == hashlib.sha256(row["body"].encode()).hexdigest()
-    assert row["labels"] == ["bug", "repository:widgets/repo"]
+    assert row["labels"] == ["repository:widgets/repo", "bug"]
     assert (row["title"], row["state"], row["comments_omitted"]) == ("Saved", "closed", 0)
     assert row["updated_at"] == NOW + timedelta(minutes=2)
 
@@ -748,7 +748,7 @@ async def test_the_view_serves_labels_and_state_as_tags_and_the_version_as_chang
     await _compose(local, [1, 2])
     first = await local.query_all(VIEW)
     assert [row["tags"] for row in first] == [
-        ["bug", "ui", "repository:widgets/repo", "state:closed"],
+        ["repository:widgets/repo", "bug", "ui", "state:closed"],
         ["repository:widgets/repo", "state:open"],
     ]
     versions = await local.query_all(
