@@ -19,6 +19,13 @@ _real_require_ready = preflight.require_ready
 
 
 @pytest.fixture(autouse=True)
+def _no_analyst(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Setup's last step writes the analyst user over a connection of its own, to the
+    configured ClickHouse; test_analysis_app.py tests that step."""
+    monkeypatch.setattr(ch_setup, "_write_analyst", lambda: None)
+
+
+@pytest.fixture(autouse=True)
 def _migrations_pending(monkeypatch: pytest.MonkeyPatch) -> None:
     """Every check here is about to migrate unless a test says otherwise."""
     monkeypatch.setattr(preflight, "_migrations_pending", lambda ch, journal: True)
