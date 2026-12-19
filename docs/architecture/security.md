@@ -3384,11 +3384,11 @@ A host that comes from a table and not a setting is not listed implicitly: a web
 receiver, a tracker or query-history source, a namespace's classifier, an org's issuer, a
 cell's address, a remote `code.repo.add` registered. Neither is a host no endpoint setting
 names: the model hub a local embedding model or a `builtin:local` reranker downloads from
-and the file host it redirects to; the object store's AWS host (`<bucket>.s3.<region>.amazonaws.com`) while
-`document_s3_endpoint_url` is empty (with the setting, a request goes to the endpoint's
-own host); the STS host the analytics export's role assumption reaches; or the metadata or
-token service a cloud provider's credential refresh reaches. Run `report` first and list
-what Health names.
+and the file host it redirects to; the object store's AWS host
+(`<bucket>.s3.<region>.amazonaws.com`) while `document_s3_endpoint_url` is empty (with
+the setting, a request goes to the endpoint's own host); the STS host the analytics
+export's role assumption reaches; or the metadata or token service a cloud provider's
+credential refresh reaches. Run `report` first and list what Health names.
 
 Each call to an unlisted host counts in `loom.egress.refused{host, mode, component}` (the
 first 50 hosts by name, then `other`), and once a minute per host, component and mode a

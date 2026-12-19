@@ -802,7 +802,8 @@ async def _rerank(
         )
     # builtin:local bounds its own wait for the inference slot and its inference by the
     # same timeout, and tells a busy slot from a slow inference: a cut here, started
-    # first, would end every wait for the slot as a timeout.
+    # first, would end every wait for the slot as a timeout. `own_deadline` keeps its cut
+    # of an inference what this cut is for the others: the search's deadline, no failure.
     local = local_rerank_alias(endpoint) is not None
     try:
         # A slow provider costs the page its rerank, never the search its answer. The call
@@ -816,6 +817,7 @@ async def _rerank(
                     candidates=candidates,
                     excerpt_chars=chars,
                     timeout_s=settings.knowledge_search_rerank_timeout_s,
+                    own_deadline=True,
                 )
     except TimeoutError as e:
         # The search's own deadline, not the provider's failure: no health record.

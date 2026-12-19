@@ -936,14 +936,15 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
   and a code or knowledge search default naming one stops startup; a live change of the
   knowledge default naming one is refused, and a stored override a replica cannot run is
   ignored there. A namespace row stored before its alias left the list keeps each
-  search's fused order and says so in `degraded`, with no model loaded. The image carries `minilm-l6` (92 MB of files),
-  beside `bge-small`: it reranks with no network, under the chart's read-only root
-  filesystem and behind a gateway with no egress. `minilm-l12` (134 MB) is fetched at
-  its pinned revision into `LOOM_LOCAL_EMBEDDING_MODEL_DIR/rerank/minilm-l12/` when a
-  search first names it, which needs network and a directory the server can write. To
-  serve it under the chart, add it to `LOOM_LOCAL_RERANKERS` and either build an image
-  from Loom's that runs `python -m server.embedding.local_models fetch-reranker minilm-l12`
-  with `LOOM_LOCAL_EMBEDDING_MODEL_DIR=/app/models`, or set that variable to a directory
+  search's fused order and says so in `degraded`, with no model loaded. The image
+  carries `minilm-l6` (92 MB of files), beside `bge-small`: it reranks with no network,
+  under the chart's read-only root filesystem and behind a gateway with no egress.
+  `minilm-l12` (134 MB) is fetched at its pinned revision into
+  `LOOM_LOCAL_EMBEDDING_MODEL_DIR/rerank/minilm-l12/` when a search first names it,
+  which needs network and a directory the server can write. To serve it under the chart,
+  add it to `LOOM_LOCAL_RERANKERS` and either build an image from Loom's that runs
+  `python -m server.embedding.local_models fetch-reranker minilm-l12` with
+  `LOOM_LOCAL_EMBEDDING_MODEL_DIR=/app/models`, or set that variable to a directory
   under `/app/var` as for another local embedding model above (every local model is then
   fetched there). `fetch-reranker` checks each file's hash and runs the model once. While
   a model loads, and for a minute after its load failed, each search keeps its fused
@@ -956,9 +957,11 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
   inference at a time over the first 30 candidates, on its share of the CPUs (the CPUs
   divided by `LOOM_WEB_WORKERS`), and lets one more search wait for it; a search that
   finds both taken, or whose rerank timeout passes while it waits, keeps its fused order
-  and names `busy` in `degraded`, which counts no provider failure. A `code.search`
-  `deadline_ms` that ends first cuts the rerank as it cuts any stage, named in
-  `partial_reason`. On one thread, as in a pod of two CPUs and two web workers,
+  and names `busy` in `degraded`, which counts no provider failure. So does one that
+  waited and has less time left than the alias's last inference took for as much text:
+  it starts none, which would end past its deadline and hold the slot from the next
+  search. A `code.search` `deadline_ms` that ends first cuts the rerank as it cuts any
+  stage, named in `partial_reason`. On one thread, as in a pod of two CPUs and two web workers,
   `minilm-l6` took about 1 s for 30 excerpts of 300 characters and `minilm-l12` about
   twice that.
 - **Inference.** When `LOOM_LLM_PROVIDER` is empty it is inferred once at load: from the

@@ -26,6 +26,19 @@ BUILTIN_OPENAI = "builtin:openai"
 # lines of the first ranked units, the definitions an issue's fix changes, and says how
 # sure it is (server/code/app/search/rerank.py).
 BUILTIN_PICK = "builtin:pick"
+# not a setting: the candidates builtin:local scores; the rest keep their order after
+# them. One CPU inference grows with each one: on one ONNX thread (two web workers on two
+# CPUs) 30 excerpts of 300 characters take about a second with minilm-l6. The default
+# pools are no larger (memory.search's top_k 5 times its rerank multiplier 6,
+# knowledge.search's rerank top 30, code.search's default rerank top 20); code.search's
+# pool of 50 for a reranker its request names is cut to it (`scored_top`).
+LOCAL_RERANK_TOP = 30
+
+
+def scored_top(endpoint: str, top: int) -> int:
+    """How many of the first `top` candidates the reranker `endpoint` orders: at most
+    LOCAL_RERANK_TOP for `builtin:local[:<alias>]`, all of them for any other."""
+    return min(top, LOCAL_RERANK_TOP) if local_rerank_alias(endpoint) is not None else top
 
 
 def is_builtin(name: str) -> bool:
@@ -55,11 +68,14 @@ def check_rerank_name(value: str, *, pick: bool = False) -> str:
     why = settings.gateway_required_by()
     if why and is_builtin_cohere(name):
         # Cohere's own API takes no gateway; the reranker would fail open unseen. The
-        # local reranker is suggested only where it runs, so the advice is no second 422.
-        runs = not local_rerank_refusal("builtin:local", settings.local_reranker_aliases())
+        # local reranker is suggested only by a name that runs here (the default alias,
+        # else the first one served), so the advice is no second 422.
+        served = settings.local_reranker_aliases()
+        names = ["builtin:local", *(f"builtin:local:{alias}" for alias in served)]
+        local = next((n for n in names if not local_rerank_refusal(n, served)), "")
         raise ValueError(
             f"builtin:cohere is refused while {why} is set: rerank with "
-            f"builtin:openai{', builtin:local' if runs else ''} or an endpoint behind the gateway"
+            f"builtin:openai{f', {local}' if local else ''} or an endpoint behind the gateway"
         )
     if refusal := local_rerank_refusal(name, settings.local_reranker_aliases()):
         raise ValueError(refusal)  # the reranker would fail open on every search, unseen

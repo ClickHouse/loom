@@ -142,9 +142,9 @@ statement on its priors.
 **Reranker.** `rerank` on the request, or the namespace's `rerank_endpoint`, sends the
 pool to a reranker (`builtin:openai[:model]`, `builtin:cohere[:model]`,
 `builtin:local[:alias]`, or the name of an endpoint the operator configured in
-`LOOM_RERANK_ENDPOINTS_JSON`; a URL is refused). The pool is widened first (`LOOM_MEMORY_SEARCH_POOL_MULTIPLIER_RERANK`),
-because a reranker only reorders what the first stage surfaced. It fails open and never
-drops a candidate.
+`LOOM_RERANK_ENDPOINTS_JSON`; a URL is refused). The pool is widened first
+(`LOOM_MEMORY_SEARCH_POOL_MULTIPLIER_RERANK`), because a reranker only reorders what the
+first stage surfaced. It fails open and never drops a candidate.
 
 `builtin:local` scores each candidate against the query with a cross-encoder on the
 server's CPU: it needs no key and sends no candidate text anywhere, so it is allowed

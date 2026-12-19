@@ -58,8 +58,9 @@ class Unready(Exception):
 
 
 class Busy(Exception):
-    """An inference runs and another search already waits for the slot, or a search's
-    deadline passed while it waited: contention in this process, not a failed call."""
+    """An inference runs and another search already waits for the slot, a search's
+    deadline passed while it waited, or the time it has left once it holds the slot would
+    not cover an inference: contention in this process, not a failed call."""
 
     def __init__(self, alias: str) -> None:
         super().__init__(f"builtin:local:{alias} is busy")
@@ -68,11 +69,13 @@ class Busy(Exception):
 class _Turns:
     """One inference at a time per process (per event loop: a server process runs one),
     since an inference holds every thread the process has (`onnx_threads`), and one search
-    waiting for it: a queue would hold each search behind every earlier one."""
+    waiting for it: a queue would hold each search behind every earlier one. `rate` holds
+    each alias's seconds per character of text in its last inference here."""
 
     def __init__(self) -> None:
         self.slot = asyncio.Semaphore(1)
         self.waiting = 0
+        self.rate: dict[str, float] = {}
 
 
 _TURNS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, _Turns] = weakref.WeakKeyDictionary()
@@ -140,22 +143,29 @@ class LocalReranker:
         """One relevance score per passage, in input order (higher answers better), within
         `budget_s` for the wait for the slot and the inference together. The query is cut
         to QUERY_CHARS. Raises Unready at once while the model is not loaded; Busy at once
-        while an inference runs and another search waits, and when the budget ends during
-        the wait for the slot; TimeoutError when it ends during the inference. The
-        inference holds the loop's one inference slot until it ends, past the caller's
-        deadline too, and an error it ends with then is logged: a caller cut while it waits
-        for the slot never starts one. Only the inference is a provider wait; the wait for
-        the slot is Loom time, so contention shows against op budgets."""
+        while an inference runs and another search waits, when the budget ends during the
+        wait for the slot, and when a search that waited has less time left than the
+        alias's last inference here took for as much text (it starts none, so it holds the
+        slot from no one); TimeoutError when the budget ends during the inference. A
+        search that finds the slot free starts whatever the estimate, so a model slower
+        than the budget fails as such and the estimate stays current. The inference holds
+        the loop's one inference slot until it ends, past the caller's deadline too, and an
+        error it ends with then is logged: a caller cut while it waits for the slot never
+        starts one. Only the inference is a provider wait; the wait for the slot is Loom
+        time, so contention shows against op budgets."""
         model = self.model()
         query = query[:QUERY_CHARS]
 
         def _run() -> list[float]:
             return [float(s) for s in model.rerank(query, passages)]
 
-        deadline = asyncio.get_running_loop().time() + budget_s
+        chars = max(1, sum(len(query) + len(p) for p in passages))
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + budget_s
         turns = _turns()
         if turns.slot.locked() and turns.waiting:
             raise Busy(self.alias)
+        waited = turns.slot.locked()
         turns.waiting += 1
         try:
             async with asyncio.timeout_at(deadline):
@@ -164,16 +174,26 @@ class LocalReranker:
             raise Busy(self.alias) from None
         finally:
             turns.waiting -= 1
+        rate = turns.rate.get(self.alias)
+        if waited and rate is not None and deadline - loop.time() < rate * chars:
+            # It would end past its caller's deadline, hold the slot from the next search
+            # meanwhile, and leave that one the same short time.
+            turns.slot.release()
+            raise Busy(self.alias)
+        started = loop.time()
         work = asyncio.ensure_future(asyncio.to_thread(_run))
         waiter = asyncio.shield(work)
 
         def _done(task: asyncio.Future[list[float]]) -> None:
             # released when the inference ends, whether or not its caller still waits
             turns.slot.release()
+            if task.cancelled():
+                return
+            if (error := task.exception()) is None:
+                turns.rate[self.alias] = (loop.time() - started) / chars
+                return
             # A shield whose caller left stops reading the inference (it drops its own
             # callback), so the error is read here and named, as nobody else will.
-            if task.cancelled() or (error := task.exception()) is None:
-                return
             if waiter.cancelled():
                 log.warning(
                     "builtin:local:%s inference failed after its caller left (%r)",

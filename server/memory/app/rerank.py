@@ -14,7 +14,7 @@ Built-in rerankers (no separate service to run): `builtin:openai` (or
 `builtin:openai:gpt-4o-mini`) routes through Loom's LLM client;
 `builtin:cohere` (or `builtin:cohere:rerank-english-v3.0`) calls Cohere;
 `builtin:local` (or `builtin:local:minilm-l12`) scores the first 30 candidates
-(`_LOCAL_RERANK_TOP`), the rest after them in input order, with a pinned cross-encoder
+(`LOCAL_RERANK_TOP`), the rest after them in input order, with a pinned cross-encoder
 in this process (`server.embedding.local_rerank`), with no key and no call out once its
 files are on disk.
 
@@ -65,7 +65,11 @@ from server.core.llm_free import reads_llm_free
 from server.llm import customer
 from server.llm.json_text import strip_code_fence
 from server.memory.app.log_once import LogOnce
-from server.memory.domain.rerank_names import BUILTIN_OPENAI, is_rerank_choice
+from server.memory.domain.rerank_names import (
+    BUILTIN_OPENAI,
+    LOCAL_RERANK_TOP,
+    is_rerank_choice,
+)
 from server.observability import degradations as _degradations
 from server.observability import provider_health
 from server.observability.genai import llm_stage
@@ -170,12 +174,16 @@ async def rerank(
     candidates: list[RerankCandidate],
     excerpt_chars: int = 300,
     timeout_s: float | None = None,
+    own_deadline: bool = False,
 ) -> list[RerankCandidate]:
     """Call the operator's reranker. Fail-open on every error path.
 
     Returns the candidates re-ordered by the reranker's response; entries
     missing from the response are appended in input order. `timeout_s` bounds the
-    provider call; past it the call fails like any other.
+    provider call; past it the call fails like any other, unless `own_deadline` says
+    it is the caller's own deadline (knowledge.search's): builtin:local, which that
+    caller lets bound itself, then keeps the order with no provider failure, as the
+    caller's own cut of any other reranker does.
     """
     if not endpoint or endpoint == "none" or not candidates:
         return candidates
@@ -197,7 +205,12 @@ async def rerank(
     if (alias := local_rerank_alias(endpoint)) is not None:
         # A cross-encoder, not an LLM: LLM-free reads keep it.
         return await _rerank_with_builtin_local(
-            alias, query, candidates, excerpt_chars=excerpt_chars, timeout_s=timeout_s
+            alias,
+            query,
+            candidates,
+            excerpt_chars=excerpt_chars,
+            timeout_s=timeout_s,
+            own_deadline=own_deadline,
         )
 
     url = settings.rerank_endpoint_map().get(endpoint)
@@ -329,12 +342,6 @@ async def _rerank_with_builtin_cohere(
     return _in_index_order(candidates, [ix for ix in picked if isinstance(ix, int)])
 
 
-# not a setting: the candidates builtin:local scores; the rest keep their order after
-# them. One CPU inference grows with each one: on one ONNX thread (two web workers on two
-# CPUs) 30 excerpts of 300 characters take about a second with minilm-l6. The default
-# pools are no larger (memory.search's top_k 5 times its rerank multiplier 6,
-# knowledge.search's rerank top 30, code.search's default rerank top 20).
-_LOCAL_RERANK_TOP = 30
 # (alias, failure) pairs of a local reranker load already logged
 _LOCAL_LOAD_FAILED_LOGGED = LogOnce()
 # Aliases a search named that this install does not serve (`local_rerankers` does not list
@@ -349,12 +356,14 @@ async def _rerank_with_builtin_local(
     *,
     excerpt_chars: int = 300,
     timeout_s: float | None = None,
+    own_deadline: bool = False,
 ) -> list[RerankCandidate]:
     """The pinned cross-encoder `alias` names (`LocalReranker.scores`) over the first
-    `_LOCAL_RERANK_TOP` candidates: those by score, highest first, ties in input order,
+    `LOCAL_RERANK_TOP` candidates: those by score, highest first, ties in input order,
     then the rest in input order. Each reads the first `excerpt_chars` of its excerpt, as
     builtin:openai does. `timeout_s` None takes LOOM_MEMORY_SEARCH_RERANK_TIMEOUT_S, as an
-    HTTP reranker's read does. Fail-open: an alias this install does not serve (a
+    HTTP reranker's read does; with `own_deadline` it is the caller's, and an inference it
+    cuts counts no provider failure. Fail-open: an alias this install does not serve (a
     namespace row naming one `local_rerankers` does not list, or any alias without
     fastembed), a model still loading or that failed to load, a busy slot, a timeout or an
     inference error keeps the input order."""
@@ -369,7 +378,7 @@ async def _rerank_with_builtin_local(
     # Checked as a provider is, though nothing is sent: a switched-off org gets no rerank
     # here either. Outside the fail-open: a refusal is an error, not a kept order.
     await customer.require()
-    head, tail = candidates[:_LOCAL_RERANK_TOP], candidates[_LOCAL_RERANK_TOP:]
+    head, tail = candidates[:LOCAL_RERANK_TOP], candidates[LOCAL_RERANK_TOP:]
     passages = [c.content_excerpt[:excerpt_chars] for c in head]
     budget = settings.memory_search_rerank_timeout_s if timeout_s is None else timeout_s
     try:
@@ -388,6 +397,11 @@ async def _rerank_with_builtin_local(
         if len(scores) != len(head):
             raise ValueError(f"{len(scores)} scores for {len(head)} candidates")
     except Exception as e:  # noqa: BLE001 — a failed local rerank keeps the input order
+        if own_deadline and isinstance(e, TimeoutError):
+            # the caller's own deadline cut the inference: no provider's failure
+            _degradations.partial("rerank:local", "input_order_kept", e)
+            log.info("builtin:local rerank cut at the caller's %ss deadline", budget)
+            return candidates
         log.warning("builtin:local rerank failed (%r); falling back to input order", e)
         _degradations.note("rerank:local", "input_order_kept", e)
         return candidates

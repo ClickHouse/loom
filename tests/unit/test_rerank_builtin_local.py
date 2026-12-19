@@ -24,7 +24,11 @@ from server.identity.api.models import NamespaceRegisterInput
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app import rerank as R
-from server.memory.domain.rerank_names import check_rerank_name, is_rerank_choice
+from server.memory.domain.rerank_names import (
+    LOCAL_RERANK_TOP,
+    check_rerank_name,
+    is_rerank_choice,
+)
 from server.observability import degradations
 from server.settings import Settings, catalog, settings
 from tests.unit.clock_fake import ManualClock
@@ -100,6 +104,15 @@ def test_the_cohere_refusal_suggests_builtin_local_only_where_it_runs(
         check_rerank_name("builtin:cohere")
     assert "rerank with builtin:openai or an endpoint behind the gateway" in str(caught.value)
     assert "builtin:local" not in str(caught.value)
+
+
+def test_the_cohere_refusal_names_the_served_alias_when_the_default_is_not_served(
+    installed: None, gateway_required: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "local_rerankers", "minilm-l12")
+    with pytest.raises(ValueError, match="builtin:openai, builtin:local:minilm-l12 or an"):
+        check_rerank_name("builtin:cohere")
+    assert check_rerank_name("builtin:local:minilm-l12") == "builtin:local:minilm-l12"
 
 
 @pytest.mark.parametrize("build", _BUILDS)
@@ -632,7 +645,7 @@ async def test_only_the_first_candidates_are_scored_and_the_rest_keep_their_orde
     stub_model: type[_StubCrossEncoder],
 ) -> None:
     await _loaded()
-    top = R._LOCAL_RERANK_TOP
+    top = LOCAL_RERANK_TOP
     cands = _cands(*[f"c{i} {i}" for i in range(top + 10)])
     out = await _local(cands)
     assert len(stub_model.calls[0][1]) == top
@@ -752,6 +765,44 @@ async def test_a_deadline_passed_waiting_for_the_slot_is_busy_not_a_failure(
     finally:
         stub_model.hold.set()
     assert [c.content_excerpt for c in await running] == ["b 2", "a 1"]
+
+
+@pytest.mark.asyncio
+async def test_a_waiter_left_less_time_than_the_last_inference_took_starts_none(
+    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The holder's inference takes 0.4 s; a search that waits for it with a 0.5 s budget
+    holds the slot with about 0.15 s left, so it keeps its order as busy and starts no
+    inference that would end past its deadline and hold the slot from the next search."""
+    await _loaded()
+    failures: list[str] = []
+    monkeypatch.setattr(
+        R.provider_health, "record_failure", lambda provider, err: failures.append(provider)
+    )
+    stub_model.delay_s = 0.4
+    cands = _cands("a 1", "b 2")
+    holder = asyncio.create_task(_local(cands, timeout_s=5))
+    await _until(lambda: len(stub_model.calls) == 1)
+    degradations.begin()
+    assert await _local(cands, timeout_s=0.5) is cands
+    assert degradations.current() == ["rerank:local: input_order_kept (busy)"]
+    assert failures == [] and len(stub_model.calls) == 1
+    assert not local_rerank._turns().slot.locked()  # given back at once
+    assert local_rerank._turns().rate["minilm-l6"] > 0  # the holder's inference, recorded
+    assert [c.content_excerpt for c in await holder] == ["b 2", "a 1"]
+
+
+@pytest.mark.asyncio
+async def test_a_search_that_finds_the_slot_free_starts_whatever_the_estimate(
+    stub_model: type[_StubCrossEncoder],
+) -> None:
+    """Only a search that waited reads the estimate: one past every budget would otherwise
+    stop every inference, and with them the readings that would correct it."""
+    await _loaded()
+    local_rerank._turns().rate["minilm-l6"] = 1e6
+    out = await _local(_cands("a 1", "b 2"), timeout_s=5)
+    assert [c.content_excerpt for c in out] == ["b 2", "a 1"]
+    assert local_rerank._turns().rate["minilm-l6"] < 1e6  # read again from this one
 
 
 @pytest.mark.asyncio
@@ -988,6 +1039,60 @@ async def test_knowledge_search_counts_a_deadline_passed_waiting_for_the_slot_as
     finally:
         stub_model.hold.set()
     await running
+
+
+@pytest.mark.asyncio
+async def test_knowledge_search_cutting_an_inference_at_its_own_deadline_is_no_failure(
+    stub_model: type[_StubCrossEncoder],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """As knowledge.search's cut of any other reranker: the search's own deadline, a
+    partial note, no provider failure; memory.search's timeout, the reranker's own, still
+    counts one."""
+    from server.knowledge.app import knowledge_search as ks
+
+    await _loaded()
+    failures: list[str] = []
+    monkeypatch.setattr(
+        R.provider_health, "record_failure", lambda provider, err: failures.append(provider)
+    )
+    monkeypatch.setattr(settings, "knowledge_search_rerank_timeout_s", 0.05)
+    stub_model.delay_s = 0.3
+    hits = _doc_hits(3)
+    degradations.begin()
+    with caplog.at_level(logging.WARNING, logger=R.log.name):
+        out, reranked = await asyncio.wait_for(ks._rerank("builtin:local", "q", hits, 3), 2)
+    assert reranked is False and out == hits
+    assert degradations.current() == ["rerank:local: input_order_kept (TimeoutError)"]
+    assert failures == [] and caplog.records == []
+    await _until(lambda: not local_rerank._turns().slot.locked())
+    assert await _local(_cands("a 1", "b 2"), timeout_s=0.05) is not None
+    assert failures == ["rerank:local"]
+
+
+@pytest.mark.asyncio
+async def test_code_search_names_only_the_units_builtin_local_scored(
+    stub_model: type[_StubCrossEncoder],
+) -> None:
+    """A request's reranker gets 50 units; builtin:local scores 30, so the stage names those
+    30 as ordered and leaves the rest in fused order."""
+    from server.code.app.search import rerank as code_rerank
+    from server.code.domain.units import CodeUnit
+
+    await _loaded()
+    units = [CodeUnit(unit_id=f"u{i}", path=f"p{i}.py", body=f"body {i}") for i in range(60)]
+    plan = code_rerank._rerank_plan("builtin:local", units, {}, prose=False)
+    assert plan[:3] == ("builtin:local", LOCAL_RERANK_TOP, 300)
+    assert code_rerank._rerank_plan("builtin:openai", units, {}, prose=False)[1] == 50
+    result = SimpleNamespace(budget=None, score_explanation_extra="", pick_confidence="")
+    ranked, ordered = await code_rerank._rerank_stage(plan, "q", units, {}, result)
+    assert len(stub_model.calls[0][1]) == LOCAL_RERANK_TOP
+    assert ordered == {f"u{i}" for i in range(LOCAL_RERANK_TOP)}
+    assert [u.unit_id for u in ranked] == [
+        *(f"u{i}" for i in reversed(range(LOCAL_RERANK_TOP))),
+        *(f"u{i}" for i in range(LOCAL_RERANK_TOP, 60)),
+    ]
 
 
 @pytest.mark.asyncio
