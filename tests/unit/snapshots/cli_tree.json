@@ -58176,7 +58176,8 @@
         "path",
         "open",
         "restore_cleanup",
-        "apply"
+        "apply",
+        "local_llm"
        ]
       }
      ],
@@ -58271,6 +58272,24 @@
        "type": null,
        "required": false,
        "help": "With --restore-cleanup: apply the cleanup",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--local-llm"
+       ],
+       "dest": "local_llm",
+       "action": "_StoreAction",
+       "default": null,
+       "const": null,
+       "choices": [
+        "ollama",
+        "off"
+       ],
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "Run Loom's model jobs on the Ollama of this machine: ollama writes the preset into the data directory's loom.env, over any LLM chosen there; off never offers it (default: LOOM_LOCAL_MODELS, whose ollama writes it only on the first start of a new data directory with no LLM chosen; unset, that start asks on a terminal when Ollama answers)",
        "metavar": null
       },
       {
