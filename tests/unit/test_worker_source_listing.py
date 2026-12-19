@@ -45,6 +45,13 @@ DIGEST = "ab" * 32
 GENERATION = 2**60 + 1
 
 
+@pytest.fixture(autouse=True)
+def _no_cards(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The card read asks the admin grant for its own answer (its tests are its own), so
+    # the grants these tests count are the worker entry's alone.
+    monkeypatch.setattr(source_ops.catalog_admin, "cards_of", AsyncMock(return_value={}))
+
+
 def _registration(name: str = "wiki", serial: int = 1, **changes: Any) -> KnowledgeSource:
     fields: dict[str, Any] = {
         "version": 1,
