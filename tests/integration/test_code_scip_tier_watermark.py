@@ -2613,11 +2613,13 @@ async def test_a_batch_past_a_window_that_changed_a_config_marks_the_files_it_do
     lists the config alone. The config may move the rows of any file of the tier, so `b`'s
     move marks each one it does not list, `web/app.ts` and `lib/c.ts`, with that window.
     The batch of `a`, late, applies `web/app.ts` with the call, and ends the mark of
-    `lib/c.ts`, which its build over that window left as it was. Where the seed applied
-    with no mirror here, each file starts with a revision mark, which a move whose read
-    ties the row's bytes ends (`end_tied_marks`): `b`'s move replaces it with a mark at `b`,
-    which the batch of `a` ends only for the file it applies."""
-    other, third, config = "pkg/b.ts", "lib/c.ts", "web/tsconfig.json"
+    `lib/c.ts`, which its build over that window left as it was. `web/ahead.ts`, whose
+    fast-tier row holds bytes of a commit no mirror here holds, starts with a revision mark,
+    which `b`'s move replaces with a mark at `b`: the batch of `a` does not name it, and the
+    mark stands. Where the seed applied with no mirror here, every file starts with a
+    revision mark, and `b`'s move, whose read ties `web/app.ts` and `lib/c.ts` to `base`,
+    gives them the window's mark, as before."""
+    other, third, ahead, config = "pkg/b.ts", "lib/c.ts", "web/ahead.ts", "web/tsconfig.json"
     root = tmp_path / "mirror"
     c = _commits(
         root,
@@ -2628,6 +2630,7 @@ async def test_a_batch_past_a_window_that_changed_a_config_marks_the_files_it_do
                     TS: "f()\n",
                     other: "// base\n",
                     third: "// c\n",
+                    ahead: "// ahead\n",
                     config: '{"compilerOptions": {}}\n',
                 },
             ),
@@ -2641,26 +2644,28 @@ async def test_a_batch_past_a_window_that_changed_a_config_marks_the_files_it_do
     paths = [TS, other, third]
     blobs = {p: _git(root, "rev-parse", f"{c['b']}:{p}") for p in paths}
     _fast_tier_writes(ch_client, org, ns, paths, _ago(180), c["b"], blobs)
+    _fast_tier_writes(ch_client, org, ns, [ahead], _ago(180), "e" * 40, {ahead: "e" * 40})
+    paths.append(ahead)
     seeded = ScipDelta(commit=c["base"], files=[_symbol_file(p, p) for p in paths])
     await _stage_and_apply(repo, org, ns, monkeypatch, seeded, 150)
-    if seed_unread:
-        revision = f"revision:{c['base']}"
-        assert await repo.scip_stale_marks(org, ns, "typescript", value=revision) == set(paths)
-        _entry(monkeypatch, org, ns, str(root / ".git"))
+    revision = f"revision:{c['base']}"
+    marked = set(paths) if seed_unread else {other, ahead}
+    assert await repo.scip_stale_marks(org, ns, "typescript", value=revision) == marked
+    _entry(monkeypatch, org, ns, str(root / ".git"))
     later = ScipDelta(commit=c["b"], base=c["a"], files=[_symbol_file(other, "b.b")])
     await _stage_and_apply(repo, org, ns, monkeypatch, later, 120)
     assert await repo.get_state(org, ns, "scip_commit_ts") == c["b"]
-    assert await repo.scip_stale_paths(org, ns, paths) == {TS, third}
-    window = c["b"] if seed_unread else f"window:{c['base']}..{c['a']}"
+    assert await repo.scip_stale_paths(org, ns, paths) == {TS, third, ahead}
+    window = f"window:{c['base']}..{c['a']}"
     assert await repo.scip_stale_marks(org, ns, "typescript", value=window) == {TS, third}
+    assert await repo.scip_stale_marks(org, ns, "typescript", value=c["b"]) == {ahead}
     call = ScipEdge(from_qualified_name=TS, to_qualified_name="lib.g", line=1)
     caller = ScipFile(path=TS, symbols=_symbol_file(TS, TS).symbols, edges=[call])
     built = ScipDelta(commit=c["a"], base=c["base"], files=[caller])
     await _stage_and_apply(repo, org, ns, monkeypatch, built, 60)
     assert len(await repo.live_edges_for_path(org, ns, TS, "scip")) == 1
-    left = {third} if seed_unread else set()
-    assert await repo.scip_stale_marks(org, ns, "typescript") == left
-    assert await repo.scip_stale_paths(org, ns, paths) == left
+    assert await repo.scip_stale_marks(org, ns, "typescript") == {ahead}
+    assert await repo.scip_stale_paths(org, ns, paths) == {ahead}
 
 
 @pytest.mark.asyncio

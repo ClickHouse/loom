@@ -992,10 +992,11 @@ async def mark_window_unbuilt(
     """Mark stale each file `window_unbuilt` found, `MARKS_PAGE` at a time: a file whose
     bytes the window changed, if it holds compiler rows, at the batch's commit, and a file a
     build input reached with its window. A file with a mark in force keeps it, but for one
-    holding another window's `WINDOW_MARK` or a `REVISION_MARK`, which this batch marks at
-    its commit: the batch of that window, or a move whose read ties the file's row to the
-    mark's commit (`end_tied_marks`), would end it, though this window is still unbuilt.
-    A delta of the tier
+    holding another window's `WINDOW_MARK`, which this batch marks at its commit: the batch
+    of that window would end it, though this window is still unbuilt. A `REVISION_MARK`
+    gives way too, as a move whose read ties the file's row to the mark's commit ends it
+    (`end_tied_marks`): to this window's mark where the row ties already (`_tied`), else to
+    one at the batch's commit. A delta of the tier
     that applies or deletes the file ends the mark, as the late batch of the window does,
     and the batch of that window ends a window's mark of a file it does not name but for
     the Go tier (`end_window_marks`). The marks in force are read in lists that each fit
@@ -1014,10 +1015,16 @@ async def mark_window_unbuilt(
         with own_write_reads():
             for part in chunks([prefix + p for p in page]):
                 standing_marks |= await repo.get_states(org, ns, part)
+        revised = {
+            p: standing[len(REVISION_MARK) :]
+            for p in page
+            if (standing := standing_marks.get(prefix + p, "")).startswith(REVISION_MARK)
+        }
+        tied = await _tied(repo, org, ns, revised) if revised else set()
         rows = {}
         for p in page:
             standing = standing_marks.get(prefix + p, "")
-            if not standing:
+            if not standing or p in tied:
                 rows[prefix + p] = marks[p]
             elif standing.startswith((WINDOW_MARK, REVISION_MARK)) and standing != marks[p]:
                 rows[prefix + p] = unbuilt.commit
@@ -1088,21 +1095,28 @@ async def end_tied_marks(repo: CodeRepo, org: str, ns: str, tier: str) -> None:
     cannot read stays."""
     with own_write_reads():
         held = await repo.scip_revision_marks(org, ns, tier)
+    if ended := sorted(await _tied(repo, org, ns, held)):
+        check_held()
+        prefix = f"{SCIP_STALE_PREFIX}{tier}:"
+        await repo.set_states(org, ns, {prefix + p: "" for p in ended})
+
+
+async def _tied(repo: CodeRepo, org: str, ns: str, held: dict[str, str]) -> set[str]:
+    """Of `held` (path -> the commit of its `REVISION_MARK`), the paths whose fast-tier row
+    holds the bytes the build at that commit compiled (`_untied`), by the entry's mirror. A
+    path whose commit the mirror cannot read is not among them."""
     by_commit: dict[str, list[str]] = {}
     for path, commit in held.items():
         by_commit.setdefault(commit, []).append(path)
-    ended: list[str] = []
+    tied: set[str] = set()
     for commit, paths in sorted(by_commit.items()):
         if not (git_dir := await _mirror_for(org, ns, commit)):
             continue
         with own_write_reads():
             revisions = await repo.file_revisions(org, ns, paths)
         if (untied := await _untied(git_dir, commit, revisions)) is not None:
-            ended += [p for p in revisions if p not in untied]
-    if ended:
-        check_held()
-        prefix = f"{SCIP_STALE_PREFIX}{tier}:"
-        await repo.set_states(org, ns, {prefix + p: "" for p in sorted(ended)})
+            tied |= {p for p in revisions if p not in untied}
+    return tied
 
 
 async def settle_file_rows(org: str, ns: str) -> None:
