@@ -112,11 +112,17 @@ describe("syncBadge", () => {
       revoked_since: "2026-12-13T10:00:00+00:00",
       revoked_purge_at: "2026-12-23T10:00:00+00:00",
     });
-    expect(syncBadge(revoked)).toEqual({
+    const before = Date.parse("2026-12-20T00:00:00Z");
+    expect(syncBadge(revoked, undefined, 0, "", before)).toEqual({
       text: "Credential revoked",
       tone: "danger",
       tip: "Slack revoked this source's token on Dec 13, 2026, 10:00 UTC. Rotate it before Dec 23, 2026, 10:00 UTC, or Loom deletes the source's copies then.",
     });
+    // Past the deletion time a rotation no longer saves the copies.
+    const after = Date.parse("2026-12-23T10:00:00Z");
+    expect(syncBadge(revoked, undefined, 0, "", after).tip).toBe(
+      "Slack revoked this source's token on Dec 13, 2026, 10:00 UTC. Loom has been deleting the source's copies since Dec 23, 2026, 10:00 UTC; rotate it to read the source again.",
+    );
     // An older server answers the status without the times.
     expect(syncBadge(sync({ status: "credential_revoked" })).tip).toBe(
       "Slack revoked this source's token. Rotate it, or Loom deletes the source's copies.",

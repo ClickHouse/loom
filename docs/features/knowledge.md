@@ -2622,9 +2622,10 @@ removed channel's documents are retired, restorable.
 after a day of such turns the status is `credential_revoked`, and `ops.incidents` lists
 the source among the failing ones. Once the clock has run
 `LOOM_KNOWLEDGE_SOURCE_REVOKED_PURGE_DAYS` (10 days by default, 1 to 14), each turn hands
-the source's copies to privacy removal with the cause `credential_revoked`, 200 at a time
-under the namespace's sources lease, a held document waiting for its hold's end, and
-`sync.revoked_purge_at` says when that is due. The first turn that finds no copy left
+the source's live copies to privacy removal with the cause `credential_revoked`, 200 at a
+time under the namespace's sources lease, a held document waiting for its hold's end, and
+`sync.revoked_purge_at` says when that is due. A copy the source had already retired stays
+restorable until its restore window ends. The first turn that finds no live copy left
 writes one `knowledge.source.copies_purged` audit row naming the source, the cause and
 the documents removed and deferred. A rotation, a turn whose token passes, or a refusal
 with any other word clears the clock; a turn with no answer about the token keeps it

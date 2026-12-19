@@ -10499,7 +10499,7 @@ in ClickHouse as before.
      `purge_cause` does not list it). N writes the cause only once `machines.fleet_at`
      says every live process runs the gate; until then a due purge removes nothing and the
      clock keeps running. The status `credential_revoked` and the sync-state keys
-     `revoked_since`, `revoked_code` and `revoked_purged_at` need no gate: N-1 counts the
+     `revoked_since` and `revoked_purged_at` need no gate: N-1 counts the
      status as failing, its dashboard shows its default badge, its `_tally` counts the
      turn as failed rather than refused (a metric only), and its `_write_state` keeps the
      keys it does not know. A turn N-1 runs on the source ends `credential_invalid` and

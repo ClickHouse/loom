@@ -18,18 +18,21 @@ Registered at import for the release leg of `knowledge_source_governance`
   reaction; a removed source removes it (removing a source is no privacy removal, and an
   opted-out thread must not stay readable).
 - `credential_revoked`: a document kept while the source's token stayed revoked past the
-  admin-set period is removed while its clock still runs or the source is gone (the
-  duty to delete outlives the source), and kept (`cancel`) once a rotation cleared the
-  clock.
+  admin-set period is removed while the clock that decided it still runs, or when the
+  source is gone (the duty to delete outlives the source). Once that clock stopped (a
+  rotation, a token that passed, a refusal with another word), it is kept (`cancel`),
+  even when a newer clock runs: that one's purge hands the document again once it is due.
 """
 
 from __future__ import annotations
 
 import logging
 from collections.abc import Sequence
+from datetime import datetime
 from typing import Any
 
 from server.core.ch import sequential_reads
+from server.core.datetimes import as_aware_utc
 from server.knowledge.app import document_state, hold_release, source_controls
 from server.knowledge.app.hold_release import Verdict
 from server.knowledge.domain import slack as slack_domain
@@ -128,9 +131,10 @@ async def optout(src: KnowledgeSource | None, removals: Sequence[Removal]) -> di
 async def credential_revoked(
     src: KnowledgeSource | None, removals: Sequence[Removal]
 ) -> dict[str, Verdict]:
-    """Remove each record while the source is gone or its revoked-token clock still runs;
-    keep each document (`cancel`) once a rotation cleared the clock; `keep` (asked next
-    pass) when the sync state cannot be read. No Slack request."""
+    """Remove each record while the source is gone or the revoked-token clock that wrote
+    it still runs: one started no later than the record (`changed_at`). Keep each
+    document (`cancel`) once that clock stopped, a newer one running or none; `keep`
+    (asked next pass) when the sync state cannot be read. No Slack request."""
     if src is None or not src.active or src.kind != "slack":
         return {r.removal_id: "remove" for r in removals}
     try:
@@ -142,8 +146,17 @@ async def credential_revoked(
         log.warning("slack credential_revoked release: sync state unread: %s", type(e).__name__)
         return {r.removal_id: "keep" for r in removals}
     detail = json_object((states.get(src.name) or {}).get("detail", ""))
-    verdict: Verdict = "remove" if slack_domain.aware(detail.get("revoked_since")) else "cancel"
-    return {r.removal_id: verdict for r in removals}
+    since = slack_domain.aware(detail.get("revoked_since"))
+    return {r.removal_id: _revoked_verdict(r, since) for r in removals}
+
+
+def _revoked_verdict(r: Removal, since: datetime | None) -> Verdict:
+    if since is None:
+        return "cancel"  # the clock stopped
+    written = as_aware_utc(r.changed_at)
+    if written is not None and since > written:
+        return "cancel"  # a newer clock: its purge hands the document again once due
+    return "remove"
 
 
 hold_release.register("slack", "store_deleted", store_deleted)

@@ -1871,10 +1871,8 @@ async def _rotate(
 async def _stop_revoked_clock(src: KnowledgeSource) -> None:
     """Clear a running revoked-token clock, under the sources lease the caller holds: a
     rotation's new credential deletes nothing for the old one's refusals."""
-    from server.knowledge.app import source_revocation  # in-body: it imports this module
-
     state = await _read_state(src)
-    if keys := source_revocation.cleared(domain.json_object(state.get("detail", ""))):
+    if keys := domain.revoked_clock_cleared(domain.json_object(state.get("detail", ""))):
         await _update_state(src, state, keys)
 
 

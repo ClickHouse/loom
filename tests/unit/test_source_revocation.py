@@ -50,19 +50,18 @@ def test_the_gate_names_its_migration_file() -> None:
 
 def test_the_first_revoked_refusal_starts_the_clock_and_a_later_one_keeps_it() -> None:
     first = source_revocation.note_turn({}, refused_code="token_revoked", now=T0)
-    assert first == {"revoked_since": SINCE, "revoked_code": "token_revoked"}
+    assert first == {"revoked_since": SINCE}
     later = source_revocation.note_turn(
         first, refused_code="account_inactive", now=T0 + timedelta(hours=12)
     )
-    assert later == {"revoked_since": SINCE, "revoked_code": "account_inactive"}
+    assert later == {"revoked_since": SINCE}
 
 
 @pytest.mark.parametrize("code", [None, "invalid_auth", ""])
 def test_a_passing_token_or_another_refusal_clears_the_clock(code: str | None) -> None:
-    running = {"revoked_since": SINCE, "revoked_code": "token_revoked", "revoked_purged_at": SINCE}
+    running = {"revoked_since": SINCE, "revoked_purged_at": SINCE}
     assert source_revocation.note_turn(running, refused_code=code, now=T0) == {
         "revoked_since": "",
-        "revoked_code": "",
         "revoked_purged_at": "",
     }
     # Nothing to clear writes nothing.
@@ -115,9 +114,14 @@ class _World:
         self.clear_after: int | None = None
         self.calls: list[tuple[str, list[str]]] = []
         self.leases: list[tuple[str, str]] = []
+        # Whether each sync-state read under the lease took the maps keyed by document.
+        self.state_maps: list[bool] = []
+        # The receipt marks written to the sync state under the lease.
+        self.marks: list[str] = []
         self.counts: dict[str, int] = {}
         self.audits: list[dict[str, Any]] = []
         self.audit_error: Exception | None = None
+        self.mark_error: Exception | None = None
         m = source_revocation
 
         async def every_copy(org: str, ns: str, tag: str) -> list[dict[str, str]]:
@@ -141,10 +145,22 @@ class _World:
                 return dataclasses.replace(SRC, credential_enc="sealed-2")
             return self.current
 
-        async def read_state(src: KnowledgeSource) -> dict[str, str]:
+        async def read_states(
+            org: str, ns: str, sources: dict[str, str], *, maps: bool = False
+        ) -> dict[str, dict[str, str]]:
+            assert (org, ns, sources) == (ORG, NS, {SRC.name: SRC.source_id})
+            self.state_maps.append(maps)
             cleared = self.clear_after is not None and len(self.calls) >= self.clear_after
             since = "" if cleared else self.stored_since
-            return {"state_value": "", "detail": json.dumps({"revoked_since": since})}
+            return {SRC.name: {"state_value": "", "detail": json.dumps({"revoked_since": since})}}
+
+        async def update_state(
+            src: KnowledgeSource, state: dict[str, str], changes: dict[str, Any]
+        ) -> None:
+            if self.mark_error is not None:
+                raise self.mark_error
+            assert json.loads(state["detail"])["revoked_since"] == self.stored_since
+            self.marks.append(changes["revoked_purged_at"])
 
         async def privacy_remove(org: str, ns: str, uris: Sequence[str], **kw: Any) -> RemoveResult:
             assert (org, ns, kw["source"], kw["actor"]) == (ORG, NS, SRC, SYNC_WORKER_ACTOR)
@@ -175,7 +191,8 @@ class _World:
             (m.machines, "fleet_at", fleet_at),
             (m.source_ops, "sources_lease", sources_lease),
             (m.source_ops, "current_native_source", current),
-            (m.source_ops, "_read_state", read_state),
+            (m.store, "read_states", read_states),
+            (m.source_ops, "_update_state", update_state),
             (m.removals_store, "state_counts", state_counts),
             (m.audit, "emit_strict", emit_strict),
         ]:
@@ -206,6 +223,7 @@ def _purge(
             SRC,
             detail if detail is not None else {"revoked_since": SINCE},
             result,
+            code="token_revoked",
             days=DAYS,
             now=now,
             run=run or _run(),
@@ -230,6 +248,8 @@ def test_a_due_purge_hands_every_copy_to_privacy_removal_in_slices(world: _World
         ("credential_revoked", 50),
     ]
     assert world.leases == [(ORG, NS)] * 3
+    # Each slice reads the clock again without the maps keyed by document.
+    assert world.state_maps == [False] * 3
     assert world.fleet_asked == [domain.REVOKED_PURGE_MIGRATION]
     assert (result.removed, result.deferred, world.copies) == (450, 0, [])
     assert world.audits == []  # the receipt waits for a turn that finds nothing left
@@ -278,11 +298,11 @@ def test_a_held_copy_is_deferred_after_the_unheld_ones_and_not_handed_again(
     # hold the receipt back.
     world.deferred = {_uri(1)}
     world.counts = {"removed": 1, "purged": 1, "deferred": 1}
-    again = _purge(held=held)
+    _purge(held=held)
     assert len(world.calls) == 1
     [row] = world.audits
     assert row["subject"]["deferred"] == 1 and row["subject"]["removed"] == 2
-    assert again.kind_state["revoked_purged_at"] == DUE.isoformat()
+    assert world.marks == [DUE.isoformat()]
 
 
 def test_once_no_copy_is_left_one_receipt_names_the_source_and_the_cause(
@@ -308,16 +328,28 @@ def test_once_no_copy_is_left_one_receipt_names_the_source_and_the_cause(
             "done_at": done_at,
         },
     }
-    assert result.kind_state == {"revoked_purged_at": done_at} and world.calls == []
+    # The mark is written under the lease right after the row, with the state's maps, not
+    # left to the turn's end.
+    assert world.marks == [done_at] and world.leases == [(ORG, NS)]
+    assert world.state_maps == [True] and result.kind_state == {} and world.calls == []
     # A later turn of the same run writes no second receipt.
     _purge(detail={"revoked_since": SINCE, "revoked_purged_at": done_at})
     assert len(world.audits) == 1
 
 
-def test_a_receipt_that_could_not_be_written_is_written_by_a_later_turn(
-    world: _World,
+@pytest.mark.parametrize("failing", ["audit", "mark"])
+def test_a_receipt_or_mark_that_could_not_be_written_is_written_by_a_later_turn(
+    world: _World, failing: str
 ) -> None:
-    world.audit_error = RuntimeError("audit store down")
-    assert "revoked_purged_at" not in _purge().kind_state
-    world.audit_error = None
-    assert "revoked_purged_at" in _purge().kind_state and len(world.audits) == 1
+    setattr(world, f"{failing}_error", RuntimeError("store down"))
+    _purge()
+    assert world.marks == [] and len(world.audits) == (1 if failing == "mark" else 0)
+    setattr(world, f"{failing}_error", None)
+    _purge()
+    assert world.marks == [DUE.isoformat()] and world.audits
+
+
+def test_a_clock_cleared_before_the_mark_leaves_none(world: _World) -> None:
+    world.clear_after = 0  # a rotation between the receipt and its mark
+    _purge()
+    assert len(world.audits) == 1 and world.marks == []

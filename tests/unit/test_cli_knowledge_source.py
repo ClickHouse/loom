@@ -1282,7 +1282,8 @@ def test_list_says_until_when_a_source_is_rate_limited(
 def test_list_says_when_a_revoked_token_s_copies_are_deleted_and_how_to_stop_it(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    since, purge_at = "2026-12-13T10:00:00+00:00", "2026-12-23T10:00:00+00:00"
+    now = datetime.now(UTC).replace(microsecond=0)
+    since, purge_at = (now - timedelta(days=2)).isoformat(), (now + timedelta(days=8)).isoformat()
     sync = {"status": "credential_revoked", "revoked_since": since, "revoked_purge_at": purge_at}
     [line] = _list_lines(monkeypatch, capsys, _slack_source(sync, []))
     assert line.startswith(
@@ -1296,6 +1297,20 @@ def test_list_says_when_a_revoked_token_s_copies_are_deleted_and_how_to_stop_it(
         sync | {"revoked_purge_at": ""},
     ):
         assert _list_lines(monkeypatch, capsys, _slack_source(shown, [])) == [""]
+
+
+def test_list_says_a_revoked_token_s_copies_are_being_deleted_once_the_time_passed(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    now = datetime.now(UTC).replace(microsecond=0)
+    since, purge_at = (now - timedelta(days=11)).isoformat(), (now - timedelta(days=1)).isoformat()
+    sync = {"status": "credential_revoked", "revoked_since": since, "revoked_purge_at": purge_at}
+    [line] = _list_lines(monkeypatch, capsys, _slack_source(sync, []))
+    assert line.startswith(
+        f"eng: token refused since {since}; Loom has been deleting its copies since {purge_at};"
+        " to read the source again, run: loom knowledge source rotate --namespace eng --name eng"
+    )
+    assert "unless" not in line and line.endswith("--credential-file FILE")
 
 
 def test_list_names_each_stopped_channel_with_its_command(

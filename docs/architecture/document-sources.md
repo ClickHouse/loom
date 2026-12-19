@@ -3015,15 +3015,17 @@ sync's from then on.
 ### A revoked token
 
 A token Slack refuses with `token_revoked`, `account_inactive` or
-`team_access_not_granted` is one its workspace revoked, deactivated or no longer lets in
-(`source_revocation.REVOKED_CODES`; `slack.TokenRefused.code` carries the word). The first
-turn so refused writes `revoked_since` to the sync state, and each later one keeps it
-with the latest word as `revoked_code`. A turn whose `auth.test` passes, or that is
-refused with any other word (an uninstall's `invalid_auth`, a missing scope), clears both
-and `revoked_purged_at`: the refusals are no longer consecutive revoked ones, so a token
-that alternates never purges. A turn with no answer about the token (a rate limit, a 5xx,
-a network error) leaves them. `knowledge.source.rotate` clears them under the sources
-lease as it stores the new credential, for every kind.
+`team_access_not_granted` is one whose app was removed, whose bot user or workspace was
+deleted, or that its workspace no longer lets in (`source_revocation.REVOKED_CODES`;
+`slack.TokenRefused.code` carries the word). The first turn so refused writes
+`revoked_since` to the sync state, and each later one keeps it. A turn whose `auth.test`
+passes, or that is refused with any other word (`invalid_auth`, which a call from outside
+the workspace's allowed IP ranges also gets, or a missing scope), clears it and
+`revoked_purged_at` (`domain.revoked_clock_cleared`): the refusals are no longer
+consecutive revoked ones, so a token that alternates never purges. A turn with no answer
+about the token (a rate limit, a 5xx, a network error) leaves them.
+`knowledge.source.rotate` clears them under the sources lease as it stores the new
+credential, for every kind.
 
 A refused turn ends `credential_invalid`, and `credential_revoked` once `revoked_since` is
 24 hours old (`REVOKED_AFTER`). Neither status is passed, so the failing-sources read of
@@ -3035,23 +3037,35 @@ Once `revoked_purge_at` has passed and `machines.fleet_at(REVOKED_PURGE_MIGRATIO
 refused turn reads the source's live copies (`every_copy`, the ones a hold already
 deferred left out) and hands them to `privacy_remove` with the cause
 `credential_revoked`, unheld ones first, 200 a call (`PURGE_SLICE`), until the pass
-bound. Each call runs under the namespace's sources lease after reading the source again:
-it removes nothing once the source is gone, holds another credential, items or config
-(`sources._moved`), or its stored `revoked_since` changed, so a rotation's write and a
-purge never interleave. The removal records first, tombstones through the document
-funnel, writes the `knowledge.document.removed` and `.deferred` audit rows and leaves the
-versions and copies to the purge worker; a held document gets a `deferred` record. The
-first turn that finds no live copy left but deferred ones, with `revoked_purged_at`
+bound. Each call runs under the namespace's sources lease after reading the source and
+its sync state again, without the maps keyed by document: it removes nothing once the
+source is gone, holds another credential, items or config (`sources._moved`), or its
+stored `revoked_since` changed, so a rotation's write and a purge never interleave. The
+removal records first, tombstones through the document funnel, writes the
+`knowledge.document.removed` and `.deferred` audit rows and leaves the versions and
+copies to the purge worker; a held document gets a `deferred` record. Only live copies
+are handed: a copy the source had already retired, such as a document of a channel
+removed from the source, stays restorable through `knowledge.restore` until its restore
+window ends, and `knowledge_retired_purge` deletes its versions 90 days after it was
+retired.
+
+The first turn that finds no live copy left but deferred ones, with `revoked_purged_at`
 unset, writes one `knowledge.source.copies_purged` audit row in the source's namespace
 (`removals.COPIES_PURGED`, its subject built by `removals.receipt_subject`): the source's
 name, id and kind, the cause, the mechanism `revocation`, the records of the cause
 changed since `revoked_since` in states `removed` and `purged` (`removed`) and
-`deferred` (`deferred`), and `done_at`. Only then does it set `revoked_purged_at`, so a
-receipt that could not be written is written by the next turn, and a run writes one.
+`deferred` (`deferred`), and `done_at`. Right after the row it sets `revoked_purged_at`
+under the sources lease, while the stored `revoked_since` is unchanged, rather than with
+the turn's state at its end, so a later failure of the turn does not lose the mark. A
+receipt that could not be written is written by a later turn; only a failure between the
+row and its mark writes the row a second time.
 
 The release leg's evaluator for (`slack`, `credential_revoked`) removes a released
-document while the clock still runs or the source is gone, cancels it once a rotation
-cleared the clock, and keeps it while the sync state cannot be read.
+document while the clock that wrote its record still runs, one that began no later than
+the record's `changed_at`, or when the source is gone. It cancels the record once that
+clock stopped, whether a newer clock runs or none: a rotation, a passing token or a
+refusal with another word came in between, and a newer clock's purge hands the document
+again once it is due. It keeps the record while the sync state cannot be read.
 
 ### Token lanes
 

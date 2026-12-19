@@ -1102,6 +1102,19 @@ def revoked_purge_at(since: Any, days: int) -> datetime | None:
     return at + timedelta(days=days) if at is not None else None
 
 
+# The sync-state keys of one run of a source's revoked-token refusals: when it began and
+# when its purge's receipt was written, cleared together.
+REVOKED_CLOCK_KEYS = ("revoked_since", "revoked_purged_at")
+
+
+def revoked_clock_cleared(detail: Mapping[str, Any]) -> dict[str, str]:
+    """The keys that stop the revoked-token clock in the sync state `detail`, {} when no
+    key of it is set."""
+    if any(detail.get(k) for k in REVOKED_CLOCK_KEYS):
+        return dict.fromkeys(REVOKED_CLOCK_KEYS, "")
+    return {}
+
+
 def sync_shown(src: KnowledgeSource, detail: str) -> dict[str, Any]:
     """The sync state the namespace's readers are shown for `src` (`sync_of`), with when a
     revoked token's copies are deleted for good (`revoked_purge_at`), derived from the
@@ -1162,6 +1175,7 @@ __all__ = [
     "REASON_WORKER_COPIES_OFF",
     "REASON_WORKER_PAUSED",
     "RECORDING_ID_RE",
+    "REVOKED_CLOCK_KEYS",
     "REVOKED_PURGE_MIGRATION",
     "SAMPLE_ITEMS",
     "SLACK_CHANNEL_ID_RE",
@@ -1203,6 +1217,7 @@ __all__ = [
     "parse_include",
     "parse_items",
     "prompt_not_before",
+    "revoked_clock_cleared",
     "revoked_purge_at",
     "served",
     "shown",

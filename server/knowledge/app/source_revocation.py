@@ -11,7 +11,8 @@ privacy removal with the cause `credential_revoked`, `PURGE_SLICE` at a time und
 namespace's sources lease, each slice only while the source still holds the credential
 that was refused and its clock still runs; a legal hold defers what it covers. The first
 turn that finds no live copy left writes one `knowledge.source.copies_purged` audit row,
-the receipt, and records when (`revoked_purged_at`), so it is written once a run."""
+the receipt, and right after it records when (`revoked_purged_at`) under the lease, so
+no later turn of the run writes another."""
 
 from __future__ import annotations
 
@@ -38,20 +39,15 @@ from server.observability import audit
 
 log = logging.getLogger(__name__)
 
-# Slack's error words for a token its workspace revoked, deactivated or no longer lets in;
-# any other refusal (an uninstall's `invalid_auth` among them) never starts the clock.
+# Slack's error words for a token whose app was removed, whose bot user or workspace was
+# deleted, or that its workspace no longer lets in. Any other refusal never starts the
+# clock: `invalid_auth` among them, which a call from outside the workspace's allowed IP
+# ranges also gets.
 REVOKED_CODES: Final = frozenset({"token_revoked", "account_inactive", "team_access_not_granted"})
 REVOKED_AFTER: Final = timedelta(hours=24)  # not a setting: refusals before the status says so
 PURGE_SLICE: Final = 200  # not a setting: addresses one removal call names under the lease
 CAUSE: Final = "credential_revoked"
 STATUS: Final = "credential_revoked"
-# The sync-state keys of one run of revoked refusals, all cleared together.
-CLOCK_KEYS: Final = ("revoked_since", "revoked_code", "revoked_purged_at")
-
-
-def cleared(detail: Mapping[str, Any]) -> dict[str, str]:
-    """The keys that stop a running clock, {} when none runs."""
-    return dict.fromkeys(CLOCK_KEYS, "") if any(detail.get(k) for k in CLOCK_KEYS) else {}
 
 
 def note_turn(
@@ -63,11 +59,11 @@ def note_turn(
     no longer consecutive. A turn that got no answer about the token (a network error, a
     rate limit, a 5xx) does not call this, so the clock is kept."""
     if refused_code not in REVOKED_CODES:
-        return cleared(detail)
+        return domain.revoked_clock_cleared(detail)
     since = str(detail.get("revoked_since") or "")
     if slack_domain.aware(since) is None:
         since = slack_domain.iso_second(now)
-    return {"revoked_since": since, "revoked_code": refused_code}
+    return {"revoked_since": since}
 
 
 def status_of(keys: Mapping[str, Any], now: datetime) -> str:
@@ -82,18 +78,30 @@ async def purge_if_due(
     detail: Mapping[str, Any],
     result: sync.TurnResult,
     *,
+    code: str,
     days: int,
     now: datetime,
     run: sync.Pass,
     held: HeldSet,
 ) -> None:
-    """Hand the source's live copies to privacy removal once its clock (`detail`, the sync
-    state with this turn's keys) has run `days`, unheld ones first, until the pass bound,
-    with the counts added to `result`; nothing before every process knows the cause. A
-    turn that finds none left, but those a hold deferred, writes the receipt once."""
-    since = str(detail.get("revoked_since") or "")
-    due = domain.revoked_purge_at(since, days)
-    if due is None or now < due:
+    """Log the refusal (`code`) with when the purge is due, then hand the source's live
+    copies to privacy removal once its clock (`detail`, the sync state with this turn's
+    keys) has run `days`, unheld ones first, until the pass bound, with the counts added
+    to `result`; nothing before every process knows the cause. A turn that finds none
+    left, but those a hold deferred, writes the receipt once."""
+    since = slack_domain.aware(detail.get("revoked_since"))
+    if since is None:
+        return
+    due = since + timedelta(days=days)
+    log.warning(
+        "slack source %s/%s: token refused (%s) since %s; purge at %s",
+        src.namespace,
+        src.name,
+        code,
+        since.isoformat(),
+        due.isoformat(),
+    )
+    if now < due:
         return
     if not await machines.fleet_at(ch.get_client(), domain.REVOKED_PURGE_MIGRATION):
         return
@@ -108,7 +116,7 @@ async def purge_if_due(
     uris = [c["source_uri"] for c in copies if c["source_uri"] not in deferred]
     if not uris:
         if not detail.get("revoked_purged_at"):
-            await _receipt(src, ns, since, now, result)
+            await _receipt(src, ns, since, now)
         return
     uris.sort(key=lambda u: bool(held.covers(src.name, u)))
     for start in range(0, len(uris), PURGE_SLICE):
@@ -122,24 +130,37 @@ async def purge_if_due(
         result.deferred += len(done.deferred)
 
 
+async def _running(
+    src: KnowledgeSource, since: datetime, *, maps: bool
+) -> tuple[KnowledgeSource, dict[str, str]] | None:
+    """The source read again with its sync state, under the sources lease the caller
+    holds, which a rotation's write takes too; None once the source is gone, holds
+    another credential, items or config, or its clock no longer runs from `since`. Read
+    with the maps (`maps`) only to write the state back."""
+    with sequential_reads():
+        fresh = await source_ops.current_native_source(src)
+        if fresh is None or source_ops._moved(fresh, src):
+            return None
+        states = await store.read_states(
+            fresh.org, fresh.namespace, {fresh.name: fresh.source_id}, maps=maps
+        )
+    state = states.get(fresh.name) or {}
+    started = domain.json_object(state.get("detail", "")).get("revoked_since")
+    return (fresh, state) if slack_domain.aware(started) == since else None
+
+
 async def _remove_slice(
     src: KnowledgeSource,
     ns: str,
-    since: str,
+    since: datetime,
     uris: Sequence[str],
     run: sync.Pass,
     held: HeldSet,
 ) -> RemoveResult | None:
-    """One slice handed to privacy removal under the namespace's sources lease, which a
-    rotation's write takes too; None, removing nothing, once the source is gone, holds
-    another credential or config, or its clock no longer runs from `since`."""
+    """One slice handed to privacy removal under the namespace's sources lease; None,
+    removing nothing, once the clock no longer runs from `since` (`_running`)."""
     async with source_ops.sources_lease(src.org, src.namespace):
-        with sequential_reads():
-            fresh = await source_ops.current_native_source(src)
-        if fresh is None or source_ops._moved(fresh, src):
-            return None
-        state = await source_ops._read_state(fresh)
-        if domain.json_object(state.get("detail", "")).get("revoked_since") != since:
+        if await _running(src, since, maps=False) is None:
             return None
         return await document_removals.privacy_remove(
             src.org,
@@ -153,16 +174,14 @@ async def _remove_slice(
         )
 
 
-async def _receipt(
-    src: KnowledgeSource, ns: str, since: str, now: datetime, result: sync.TurnResult
-) -> None:
-    """The receipt with the run's records, and `revoked_purged_at` once it is written; a
-    receipt that could not be written is written by a later turn."""
-    started = slack_domain.aware(since)
-    assert started is not None  # purge_if_due runs only on a running clock
+async def _receipt(src: KnowledgeSource, ns: str, since: datetime, now: datetime) -> None:
+    """The receipt with the records of the run that began at `since`, then
+    `revoked_purged_at` under the sources lease while that run goes on, so the mark does
+    not wait for the turn's end; a receipt or a mark that could not be written is written
+    by a later turn."""
     try:
         counts = await removals_store.state_counts(
-            src.org, ns, cause=CAUSE, source_name=src.name, since=started
+            src.org, ns, cause=CAUSE, source_name=src.name, since=since
         )
         await write_receipt(
             src,
@@ -172,15 +191,18 @@ async def _receipt(
             actor=SYNC_WORKER_ACTOR,
             now=now,
         )
-    except Exception as e:  # noqa: BLE001 — an unwritten receipt is written by the next turn
+        async with source_ops.sources_lease(src.org, src.namespace):
+            if running := await _running(src, since, maps=True):
+                await source_ops._update_state(
+                    *running, {"revoked_purged_at": slack_domain.iso_second(now)}
+                )
+    except Exception as e:  # noqa: BLE001 — an unwritten receipt or mark is written by a later turn
         log.warning(
-            "slack source %s/%s: purge receipt not written: %s",
+            "slack source %s/%s: purge receipt or its mark not written: %s",
             src.namespace,
             src.name,
             type(e).__name__,
         )
-        return
-    result.kind_state["revoked_purged_at"] = slack_domain.iso_second(now)
 
 
 async def write_receipt(
@@ -210,12 +232,10 @@ async def write_receipt(
 
 __all__ = [
     "CAUSE",
-    "CLOCK_KEYS",
     "PURGE_SLICE",
     "REVOKED_AFTER",
     "REVOKED_CODES",
     "STATUS",
-    "cleared",
     "note_turn",
     "purge_if_due",
     "status_of",

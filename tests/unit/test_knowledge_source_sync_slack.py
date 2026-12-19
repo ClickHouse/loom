@@ -1794,6 +1794,7 @@ def test_a_token_revoked_past_the_period_has_its_copies_removed_and_one_receipt_
         "deferred": 0,
     }
     assert len(docs.removals) == 1
+    assert _detail(world)["revoked_purged_at"] == row["subject"]["done_at"]
 
 
 def test_a_rotation_before_the_period_ends_stops_the_clock_and_deletes_nothing(
@@ -1822,7 +1823,7 @@ def test_a_passing_token_clears_the_clock(
     _revoked_turn(world, src, monkeypatch)
     world.advance(86400)
     assert _turn(world, src, monkeypatch).status == "ok"
-    assert (_detail(world)["revoked_since"], _detail(world)["revoked_code"]) == ("", "")
+    assert _detail(world)["revoked_since"] == ""
 
 
 def test_below_the_gate_a_revoked_token_s_copies_stay(

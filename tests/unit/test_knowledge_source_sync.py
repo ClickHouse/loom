@@ -3672,6 +3672,7 @@ def test_a_slow_first_of_the_rest_does_not_hold_back_the_others_behind_a_request
         ("gdrive", "meet", "provider_removed", 1),
         ("recording", "meet", "failed", 1),
         ("recording", "meet", "credential_invalid", 1),
+        ("slack", "", "credential_revoked", 1),
     ],
 )
 def test_only_a_retired_meet_turn_is_not_a_pass_failure(
@@ -3708,8 +3709,9 @@ def test_only_a_retired_meet_turn_is_not_a_pass_failure(
     turn = asyncio.run(source_sync._sync_turn(src, run, result))
     assert turn is not None and turn.status == status and not turn.complete
     assert result.failed == len(result.errors) == expected_failures
-    # A refused credential is its org's to rotate: it is left out of the tally.
-    if status == "credential_invalid":
+    # A refused credential, a revoked one included, is its org's to rotate: it is left out
+    # of the tally.
+    if status in ("credential_invalid", "credential_revoked"):
         assert (result.turns.ran, result.refused_orgs) == ({}, {ORG})
     else:
         assert (result.turns.ran, result.turns.failed[ORG]) == ({ORG: 1}, expected_failures)

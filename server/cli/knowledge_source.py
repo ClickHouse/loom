@@ -1014,9 +1014,11 @@ def _slack_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:
 def _revoked_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:
     """For each listed source whose last sync pass found its token revoked for a day: since
     when, when its copies are deleted for good, and the rotation that stops it, with the
-    options the run was given. An answer without the fields, an older server's, names
-    none."""
+    options the run was given; once that time has passed, that the deletion has begun and
+    that the rotation lets Loom read the source again. An answer without the fields, an
+    older server's, names none."""
     session = session_words(args)
+    now = datetime.now(UTC)
 
     def lines_of(source: dict[str, Any], sync: dict[str, Any]) -> list[str]:
         purge_at = sync.get("revoked_purge_at")
@@ -1026,11 +1028,14 @@ def _revoked_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:
         words = ["loom", "knowledge", "source", "rotate"]
         words += [*option("--namespace", args.namespace), *option("--name", name)]
         rotate = printed_command(words, session, ["--credential-file", "FILE"])
-        return [
-            f"{_one_line(name)}: token refused since {_one_line(str(sync.get('revoked_since')))};"
-            f" its copies are deleted for good on {_one_line(str(purge_at))} unless you run:"
-            f" {rotate}"
-        ]
+        since, at = _one_line(str(sync.get("revoked_since"))), _one_line(str(purge_at))
+        refused = f"{_one_line(name)}: token refused since {since}"
+        if (due := _when(purge_at)) is not None and due <= now:
+            return [
+                f"{refused}; Loom has been deleting its copies since {at};"
+                f" to read the source again, run: {rotate}"
+            ]
+        return [f"{refused}; its copies are deleted for good on {at} unless you run: {rotate}"]
 
     return _source_lines(out, lines_of)
 

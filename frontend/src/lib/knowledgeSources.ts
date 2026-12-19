@@ -1726,14 +1726,14 @@ export function syncBadge(
       // Both times come with the status: the deletion date is derived from the first.
       const since = listTimeTitle(sync.revoked_since);
       const purge = listTimeTitle(sync.revoked_purge_at);
-      return {
-        text: "Credential revoked",
-        tone: "danger",
-        tip:
-          since && purge
-            ? `Slack revoked this source's token on ${since}. Rotate it before ${purge}, or Loom deletes the source's copies then.`
-            : "Slack revoked this source's token. Rotate it, or Loom deletes the source's copies.",
-      };
+      const due = parseChTime(sync.revoked_purge_at);
+      // Once the time has passed a rotation no longer saves the copies: it lets Loom read again.
+      const tip = !(since && purge)
+        ? "Slack revoked this source's token. Rotate it, or Loom deletes the source's copies."
+        : due && due.getTime() <= now
+          ? `Slack revoked this source's token on ${since}. Loom has been deleting the source's copies since ${purge}; rotate it to read the source again.`
+          : `Slack revoked this source's token on ${since}. Rotate it before ${purge}, or Loom deletes the source's copies then.`;
+      return { text: "Credential revoked", tone: "danger", tip };
     }
     case "credential_invalid":
       return {

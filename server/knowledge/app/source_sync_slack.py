@@ -80,13 +80,7 @@ from server.knowledge.domain.slack import ADDRESS_PREFIX, Person, Rendered
 from server.knowledge.domain.source_controls import PENDING_DELAY, StateDelta
 from server.knowledge.domain.source_exclusions import UNREADABLE as EXCLUSIONS_UNREADABLE
 from server.knowledge.domain.source_exclusions import ExclusionsUnreadable
-from server.knowledge.domain.sources import (
-    SYNC_WORKER_ACTOR,
-    KnowledgeSource,
-    home,
-    json_object,
-    revoked_purge_at,
-)
+from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource, home, json_object
 from server.knowledge.store import discussion_turns, document_purge, documents, slack_removals
 from server.knowledge.store import source_governance as gov_store
 from server.knowledge.store import sources as store
@@ -373,17 +367,8 @@ async def _refused(
     if status != source_revocation.STATUS:
         return
     days = settings.knowledge_source_revoked_purge_days
-    due = revoked_purge_at(keys["revoked_since"], days)
-    log.warning(
-        "slack source %s/%s: token refused (%s) since %s; purge at %s",
-        src.namespace,
-        src.name,
-        code,
-        keys["revoked_since"],
-        due.isoformat() if due is not None else "",
-    )
     await source_revocation.purge_if_due(
-        src, {**detail, **keys}, result, days=days, now=now, run=run, held=held
+        src, {**detail, **keys}, result, code=code, days=days, now=now, run=run, held=held
     )
 
 

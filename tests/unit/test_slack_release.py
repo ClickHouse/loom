@@ -2,7 +2,8 @@
 (`server.knowledge.app.slack_release`): `store_deleted` always removes; `channel_change`
 keeps a document only when its channel was read again after the change was seen;
 `optout` cancels only while an active Slack source has cleared its reaction;
-`credential_revoked` cancels only once a rotation cleared the revoked-token clock."""
+`credential_revoked` cancels only once the revoked-token clock that wrote the record
+stopped."""
 
 from __future__ import annotations
 
@@ -199,22 +200,38 @@ def test_unreadable_controls_keep_every_opt_out_record(monkeypatch: pytest.Monke
     assert got == {"a": "keep", "b": "keep"}
 
 
-def _revoked(src: KnowledgeSource | None) -> dict[str, str]:
-    records = [dataclasses.replace(_removal(rid), cause="credential_revoked") for rid in "ab"]
+def _revoked(
+    src: KnowledgeSource | None, *, written: datetime | None = T0 + timedelta(days=10)
+) -> dict[str, str]:
+    records = [
+        dataclasses.replace(_removal(rid), cause="credential_revoked", changed_at=written)
+        for rid in "ab"
+    ]
     return dict(asyncio.run(slack_release.credential_revoked(src, records)))
 
 
-def test_a_revoked_credential_record_is_removed_while_the_clock_runs(world: _World) -> None:
-    world.detail = {"revoked_since": T0.isoformat(), "revoked_code": "token_revoked"}
-    assert _revoked(_source(T0)) == {"a": "remove", "b": "remove"}
-    assert world.source_id == "id-1"
-
-
-def test_a_revoked_credential_record_is_kept_once_a_rotation_cleared_the_clock(
+def test_a_revoked_credential_record_is_removed_while_the_clock_that_wrote_it_runs(
     world: _World,
 ) -> None:
-    world.detail = {"revoked_since": "", "revoked_code": ""}
+    world.detail = {"revoked_since": T0.isoformat()}
+    assert _revoked(_source(T0)) == {"a": "remove", "b": "remove"}
+    assert world.source_id == "id-1"
+    # ClickHouse reads the record's time back naive, in UTC; a record without one proves
+    # no newer clock.
+    naive = (T0 + timedelta(days=10)).replace(tzinfo=None)
+    assert _revoked(_source(T0), written=naive) == {"a": "remove", "b": "remove"}
+    assert _revoked(_source(T0), written=None) == {"a": "remove", "b": "remove"}
+
+
+def test_a_revoked_credential_record_is_kept_once_its_clock_stopped(world: _World) -> None:
+    world.detail = {"revoked_since": ""}
     assert _revoked(_source(T0)) == {"a": "cancel", "b": "cancel"}
+    # Revoked again after the record was written: a newer clock, whose purge hands the
+    # document again once that one is due.
+    world.detail = {"revoked_since": (T0 + timedelta(days=12)).isoformat()}
+    assert _revoked(_source(T0)) == {"a": "cancel", "b": "cancel"}
+    naive = (T0 + timedelta(days=10)).replace(tzinfo=None)
+    assert _revoked(_source(T0), written=naive) == {"a": "cancel", "b": "cancel"}
 
 
 def test_an_unread_sync_state_keeps_every_revoked_credential_record(world: _World) -> None:
