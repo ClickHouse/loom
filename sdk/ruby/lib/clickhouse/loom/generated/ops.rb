@@ -192,6 +192,7 @@ module ClickHouse
         "knowledge.add" => OpSpec.new("knowledge.add", "knowledge", "add", true, false, "writer", "stable", %w[org namespace source_uri content title description tags metadata source_link source_modified_at original_bytes_b64 original_filename blob_content_type agent session_id source_class expected_revision derived_from replaces decisions change_note expected_draft_sha256].freeze, %w[org namespace source_uri content].freeze),
         "knowledge.bulk_add" => OpSpec.new("knowledge.bulk_add", "knowledge", "bulk_add", true, false, "writer", "stable", %w[org namespace entries agent session_id source_class replace].freeze, %w[org namespace entries].freeze),
         "knowledge.bulk_delete" => OpSpec.new("knowledge.bulk_delete", "knowledge", "bulk_delete", true, false, "writer", "experimental", %w[org namespace source_uris].freeze, %w[org namespace source_uris].freeze),
+        "knowledge.catalog" => OpSpec.new("knowledge.catalog", "knowledge", "catalog", true, true, "viewer", "stable", %w[org namespace namespaces sources kinds fields include_items lint].freeze, %w[org namespace].freeze),
         "knowledge.citations.check" => OpSpec.new("knowledge.citations.check", "knowledge", "citations_check", true, true, "viewer", "experimental", %w[org namespace citations include_turns].freeze, %w[org namespace citations].freeze),
         "knowledge.corrections.apply" => OpSpec.new("knowledge.corrections.apply", "knowledge", "corrections_apply", true, false, "admin", "experimental", %w[org namespace correction_id approved_sha256].freeze, %w[org namespace correction_id approved_sha256].freeze),
         "knowledge.corrections.cancel" => OpSpec.new("knowledge.corrections.cancel", "knowledge", "corrections_cancel", true, false, "writer", "experimental", %w[org namespace correction_id reason].freeze, %w[org namespace correction_id reason].freeze),
@@ -257,7 +258,7 @@ module ClickHouse
         "knowledge.source.set_retention" => OpSpec.new("knowledge.source.set_retention", "knowledge", "source_set_retention", false, false, "admin", "experimental", %w[org namespace name retention_days retention_scope cancel_pending dry_run confirm preview_sha256 follow_store start_store_check].freeze, %w[org namespace name].freeze),
         "knowledge.source.set_rules" => OpSpec.new("knowledge.source.set_rules", "knowledge", "source_set_rules", false, false, "admin", "experimental", %w[org namespace name add remove dry_run confirm preview_sha256 cancel_pending].freeze, %w[org namespace name].freeze),
         "knowledge.source.sync_now" => OpSpec.new("knowledge.source.sync_now", "knowledge", "source_sync_now", true, false, "writer", "experimental", %w[org namespace name full accept_absent].freeze, %w[org namespace name].freeze),
-        "knowledge.source.update" => OpSpec.new("knowledge.source.update", "knowledge", "source_update", false, false, "writer", "experimental", %w[org namespace name add_items add_links remove_items remove_links crawl_options include mine_decisions paused repo kind_options members_notified backfill_days read_again optout_reaction recording_links confirm description tags item_descriptions item_tags authority].freeze, %w[org namespace name].freeze),
+        "knowledge.source.update" => OpSpec.new("knowledge.source.update", "knowledge", "source_update", false, false, "writer", "experimental", %w[org namespace name add_items add_links remove_items remove_links crawl_options include mine_decisions paused repo kind_options members_notified backfill_days read_again confirm_channels expected_notice_sha256 optout_reaction recording_links confirm description tags item_descriptions item_tags authority].freeze, %w[org namespace name].freeze),
         "knowledge.source.worker.claim" => OpSpec.new("knowledge.source.worker.claim", "knowledge", "source_worker_claim", false, false, "writer", "experimental", %w[org readers profile_digests].freeze, %w[org readers profile_digests].freeze, false),
         "knowledge.source.worker.commit" => OpSpec.new("knowledge.source.worker.commit", "knowledge", "source_worker_commit", false, false, "writer", "experimental", %w[org namespace name claim seq checkpoint counts done listing error observations absence_cut reader_options reader_stats].freeze, %w[org namespace name claim seq].freeze),
         "knowledge.source.worker.put" => OpSpec.new("knowledge.source.worker.put", "knowledge", "source_worker_put", false, false, "writer", "experimental", %w[org namespace name claim document_id revision text_sha256 title source_link mime_type modified_at tags payload payload_encoding].freeze, %w[org namespace name claim document_id revision text_sha256 title mime_type payload].freeze, false),
@@ -455,6 +456,8 @@ module ClickHouse
         "org.list" => OpSpec.new("org.list", "org", "list", true, false, "platform_admin", "experimental", %w[cursor limit state cell origin unclaimed_before].freeze, [].freeze),
         "org.model_calls" => OpSpec.new("org.model_calls", "org", "model_calls", true, false, "org_admin", "experimental", %w[org].freeze, %w[org].freeze),
         "org.retention" => OpSpec.new("org.retention", "org", "retention", true, false, "org_admin", "experimental", %w[org].freeze, %w[org].freeze),
+        "org.scim.issue" => OpSpec.new("org.scim.issue", "org", "scim_issue", false, false, "org_admin", "experimental", %w[org].freeze, %w[org].freeze, false),
+        "org.scim.revoke" => OpSpec.new("org.scim.revoke", "org", "scim_revoke", true, false, "org_admin", "experimental", %w[org token_id].freeze, %w[org].freeze),
         "org.set_model_calls" => OpSpec.new("org.set_model_calls", "org", "set_model_calls", true, false, "org_admin", "experimental", %w[org enabled reason locked].freeze, %w[org enabled].freeze),
         "org.set_retention" => OpSpec.new("org.set_retention", "org", "set_retention", true, false, "org_admin", "experimental", %w[org retention_days].freeze, %w[org retention_days].freeze),
         "org.sso.delete" => OpSpec.new("org.sso.delete", "org", "sso_delete", true, false, "org_admin", "experimental", %w[org connection_id].freeze, %w[org connection_id].freeze),
@@ -1920,6 +1923,13 @@ module ClickHouse
         # Required: org, namespace, source_uris.
         def bulk_delete(body = nil, request_options: nil, **fields)
           call_op("knowledge.bulk_delete", body, fields, request_options)
+        end
+
+        # `knowledge.catalog` (viewer, read-only).
+        # Each source's card in the namespaces you read: what it holds, its items, how it is
+        # Required: org, namespace.
+        def catalog(body = nil, request_options: nil, **fields)
+          call_op("knowledge.catalog", body, fields, request_options)
         end
 
         # `knowledge.citations.check` (viewer, read-only, experimental).
@@ -3723,6 +3733,18 @@ module ClickHouse
         # Required: org.
         def retention(body = nil, request_options: nil, **fields)
           call_op("org.retention", body, fields, request_options)
+        end
+
+        # `org.scim.issue` (org_admin, no replay, experimental).
+        # Required: org.
+        def scim_issue(body = nil, request_options: nil, **fields)
+          call_op("org.scim.issue", body, fields, request_options)
+        end
+
+        # `org.scim.revoke` (org_admin, Idempotency-Key, experimental).
+        # Required: org.
+        def scim_revoke(body = nil, request_options: nil, **fields)
+          call_op("org.scim.revoke", body, fields, request_options)
         end
 
         # `org.set_model_calls` (org_admin, Idempotency-Key, experimental).

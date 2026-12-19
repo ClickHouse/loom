@@ -683,7 +683,7 @@ async def test_a_missing_or_malformed_tab_mark_is_not_sealed(
 async def _landing(monkeypatch: pytest.MonkeyPatch, pending: dict[str, Any]) -> str:
     from server.auth import revocation
 
-    async def not_revoked(subjects: list[str], *, issued_at: int) -> bool:
+    async def not_revoked(subjects: list[str], *, issued_at: int, org: str = "") -> bool:
         return False
 
     async def emit(event_type: str, **kw: Any) -> str:

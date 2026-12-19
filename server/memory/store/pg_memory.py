@@ -5222,6 +5222,58 @@ async def revisions_since(
     return await _gap_rows(pg.fetch, org, namespace, after, through)
 
 
+# For each revision ($3..$6: memory id, version, the lowest version that may serve it,
+# content hash), the newest stage row of its memory from that version through its own with
+# its content: its own, or for a newer copy (`newer_copy`: a pin, a touch, a status) the one
+# of the revision whose search document it reuses. One backward probe of the primary key
+# each.
+_SERVING_STAGE = """
+SELECT k.i, s.agent, s.user_id, s.session_id, s.embedding_model, s.embedding
+FROM unnest($3::uuid[], $4::bigint[], $5::bigint[], $6::text[])
+    WITH ORDINALITY AS k(memory_id, version, lowest, content_sha256, i)
+CROSS JOIN LATERAL (
+    SELECT v.agent, v.user_id, v.session_id, v.embedding_model, v.embedding
+    FROM loom.memory_vector_stage v
+    WHERE v.org = $1 AND v.namespace = $2 AND v.memory_id = k.memory_id
+    AND v.version BETWEEN k.lowest AND k.version AND v.content_sha256 = k.content_sha256
+    ORDER BY v.version DESC LIMIT 1
+) s
+"""
+
+
+async def staged_vectors(
+    org: str, namespace: str, revisions: Sequence[Mapping[str, Any]], model: str
+) -> list[list[float] | None]:
+    """The vectors of the embedder's `model` staged for the search document each of these
+    live, embedded revisions serves (`_SERVING_STAGE`), as ClickHouse stores them. None for
+    one with none: published (the delivery that publishes a document deletes its stage row),
+    lost (a crash empties the table), a stub, or staged under another identity or model, as
+    a lane would send it as a stub. Only a real content hash lets an earlier revision serve
+    a later one."""
+    if not revisions:
+        return []
+    hashes = [str(r.get("content_sha256") or "") for r in revisions]
+    versions = [int(r["version"]) for r in revisions]
+    records = await pg.fetch(
+        _SERVING_STAGE,
+        org,
+        namespace,
+        [UUID(str(r["memory_id"])) for r in revisions],
+        versions,
+        [0 if is_content_hash(h) else v for h, v in zip(hashes, versions, strict=True)],
+        hashes,
+    )
+    out: list[list[float] | None] = [None] * len(revisions)
+    for s in records:
+        i = int(s["i"]) - 1
+        r = revisions[i]
+        writer = (r["agent"], r["user_id"], r["session_id"])
+        staged_as = (s["agent"], s["user_id"], s["session_id"])
+        if staged_as == writer and s["embedding_model"] == model and s["embedding"]:
+            out[i] = bfloat16_floats(bytes(s["embedding"]))
+    return out
+
+
 # ---- reconcile after a restore ----------------------------------------------------
 
 

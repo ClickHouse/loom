@@ -1773,6 +1773,15 @@ class KnowledgeOps:
             await self._agent.call("knowledge.bulk_delete", body, **options),
         )
 
+    async def catalog(
+        self, body: _ops.KnowledgeCatalogBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeCatalogOutput:
+        """`knowledge.catalog`."""
+        return cast(
+            "_ops.KnowledgeCatalogOutput",
+            await self._agent.call("knowledge.catalog", body, **options),
+        )
+
     async def citations_check(
         self, body: _ops.KnowledgeCitationsCheckBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeCitationsCheckOutput:
@@ -4114,6 +4123,22 @@ class OrgOps:
         """`org.retention`."""
         return cast(
             "_ops.OrgRetentionOutput", await self._agent.call("org.retention", body, **options)
+        )
+
+    async def scim_issue(
+        self, body: _ops.OrgScimIssueBody | None = None, /, **options: Any
+    ) -> _ops.OrgScimIssueOutput:
+        """`org.scim.issue`."""
+        return cast(
+            "_ops.OrgScimIssueOutput", await self._agent.call("org.scim.issue", body, **options)
+        )
+
+    async def scim_revoke(
+        self, body: _ops.OrgScimRevokeBody | None = None, /, **options: Any
+    ) -> _ops.OrgScimRevokeOutput:
+        """`org.scim.revoke`."""
+        return cast(
+            "_ops.OrgScimRevokeOutput", await self._agent.call("org.scim.revoke", body, **options)
         )
 
     async def set_model_calls(

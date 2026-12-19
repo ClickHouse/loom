@@ -15,11 +15,12 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Protocol
 
-from server.core.hashing import sha256_value
+from server.core.hashing import sha256_text, sha256_value
 from server.core.principals import UNMAPPED, USER
 from server.erasure.domain.person_hash import (
     HashedNeedles,
     Needles,
+    key_prefix,
     local_part_tokens,
     name_tokens,
     normalize_identifier,
@@ -27,7 +28,7 @@ from server.erasure.domain.person_hash import (
     person_hash,
     text_names_person,
 )
-from server.erasure.domain.scopes import SpeakerScope
+from server.erasure.domain.scopes import SpeakerScope, hashed_identifiers
 from server.knowledge.domain.discussion import Participant, Turn, TurnMap, speaker_key
 from server.memory.domain import refusals
 
@@ -142,6 +143,17 @@ class HashedPerson:
         )
 
     @classmethod
+    def of_request(cls, org: str, scope: SpeakerScope) -> HashedPerson:
+        """The person a request's scope names, hashed as its stored form will hold them."""
+        ids = hashed_identifiers(org, scope)
+        return cls(
+            org,
+            frozenset(ids["emails"]),
+            frozenset(ids["slack_user_ids"]),
+            frozenset(ids["speaker_names"]),
+        )
+
+    @classmethod
     def of_entry(cls, org: str, row: Mapping[str, object]) -> HashedPerson:
         """The person a `loom.speaker_suppressions` row names."""
         return cls(
@@ -171,7 +183,7 @@ class HashedPerson:
         return _hashed(self.org, "uid", f"{kind}:{ident}") in self.uids
 
     def selection_key(self, label: str) -> str:
-        return _hashed(self.org, "name", label)
+        return label_hash(self.org, label)
 
 
 def _hash_set(value: object) -> frozenset[str]:
@@ -359,28 +371,31 @@ def turn_sha256(label: str, body: str) -> str:
     return sha256_value([_TURN_HASH_VERSION, normalize_name(label), refusals.tokens(body)])
 
 
-def preview_sha256(
-    selection: Mapping[str, Mapping[str, Sequence[str]]],
-    turns: Mapping[str, Mapping[str, Sequence[str]]],
+def label_hash(org: str, label: str) -> str:
+    """A speaker label's name hash, as a stored selection and a preview record keep it;
+    '' for a blank label, which selects nothing."""
+    return _hashed(org, "name", label)
+
+
+def preview_namespace_sha256(
+    selection: Mapping[str, Sequence[str]], turns: Mapping[str, Sequence[str]]
 ) -> str:
-    """The hash an erasure request is checked against: per namespace and document, the
-    selected labels and the selected turns' hashes. Order free; an empty turn list
+    """One namespace's part of `preview_sha256`: per document, the selected labels' name
+    hashes (`label_hash`) and the selected turns' hashes. Order free; an empty turn list
     counts as none."""
     return sha256_value(
         {
-            "v": 1,
-            "selection": {
-                ns: {
-                    uri: sorted({normalize_name(lb) for lb in labels}) for uri, labels in d.items()
-                }
-                for ns, d in selection.items()
-            },
-            "turns": {
-                ns: {uri: sorted(set(hashes)) for uri, hashes in d.items() if hashes}
-                for ns, d in turns.items()
-            },
+            "selection": {uri: sorted(set(labels)) for uri, labels in selection.items()},
+            "turns": {uri: sorted(set(hashes)) for uri, hashes in turns.items() if hashes},
         }
     )
+
+
+def preview_sha256(parts: Mapping[str, str]) -> str:
+    """The hash an erasure request is checked against: each namespace the preview answered
+    with its part (`preview_namespace_sha256`). The preview computes it over its answer,
+    the request over the preview record and its narrowing, one namespace at a time."""
+    return sha256_value({"v": 2, "namespaces": dict(parts)})
 
 
 def _windows(words: Sequence[str]) -> Iterable[tuple[str, ...]]:
@@ -393,6 +408,14 @@ def quote_runs(bodies: Sequence[str]) -> set[tuple[str, ...]]:
     for body in bodies:
         runs.update(_windows(refusals.tokens(body)))
     return runs
+
+
+def quote_run_hashes(org: str, runs: Iterable[tuple[str, ...]]) -> frozenset[str]:
+    """Keyed hashes, salted by the org as `person_hash` is, of runs of QUOTE_RUN words
+    (`quote_runs` of the person's words in one item): what a preview record keeps of
+    those words, never the words."""
+    prefix = f"{key_prefix(org)}quote_run:"
+    return frozenset(sha256_text(prefix + " ".join(run)) for run in runs)
 
 
 def quotes_person(texts: Sequence[str], runs: Collection[tuple[str, ...]]) -> bool:
@@ -639,11 +662,14 @@ __all__ = [
     "change_lines",
     "given_tokens",
     "key_basis",
+    "label_hash",
     "leaked_windows",
     "match_turn_map",
     "mention_count",
     "names_person",
+    "preview_namespace_sha256",
     "preview_sha256",
+    "quote_run_hashes",
     "quote_runs",
     "quotes_person",
     "removed_turn_keys",

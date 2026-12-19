@@ -352,8 +352,10 @@ describe("a Slack source's opt-out reaction and rules in words", () => {
         { id: "C0123ABCD", name: "design", status: "ok", read_from: at },
         { id: "C0456EFGH", name: "", status: "", read_from: at },
         { id: "C0789IJKL", name: "old", status: "archived", read_from: at },
+        { id: "C0000ENG1", name: "eng-api", status: "ok", read_from: at, follow: "reading" },
+        { id: "C0000ENG2", name: "eng-web", status: "ok", read_from: "", follow: "pending_notice" },
       ]),
-    ).toEqual(["design", "C0456EFGH"]);
+    ).toEqual(["design", "C0456EFGH", "eng-api"]);
   });
 
   // Fails when a Slack source's missing scope is worded as Zoom's, or Zoom's loses its words.

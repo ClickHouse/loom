@@ -1766,7 +1766,7 @@ def subjects_not_revoked(monkeypatch: pytest.MonkeyPatch) -> None:
     none is revoked here."""
     import server.auth.revocation as revocation
 
-    async def _not_revoked(subjects: list[str], *, issued_at: int) -> bool:
+    async def _not_revoked(subjects: list[str], *, issued_at: int, org: str = "") -> bool:
         return False
 
     monkeypatch.setattr(revocation, "subjects_revoked", _not_revoked)
@@ -1826,7 +1826,7 @@ def _nobody_deactivated_over_scim() -> Iterator[None]:
     no such table. test_scim.py drives the real read. No `monkeypatch`, as above."""
     from server.auth import scim
 
-    async def not_deactivated(email: str) -> bool:
+    async def not_deactivated(email: str, *, org: str = "") -> bool:
         return False
 
     from server.auth import authz

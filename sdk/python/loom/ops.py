@@ -230,6 +230,7 @@ OpName = Literal[
     "knowledge.add",
     "knowledge.bulk_add",
     "knowledge.bulk_delete",
+    "knowledge.catalog",
     "knowledge.citations.check",
     "knowledge.corrections.apply",
     "knowledge.corrections.cancel",
@@ -493,6 +494,8 @@ OpName = Literal[
     "org.list",
     "org.model_calls",
     "org.retention",
+    "org.scim.issue",
+    "org.scim.revoke",
     "org.set_model_calls",
     "org.set_retention",
     "org.sso.delete",
@@ -788,6 +791,7 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.add",
     "knowledge.bulk_add",
     "knowledge.bulk_delete",
+    "knowledge.catalog",
     "knowledge.citations.check",
     "knowledge.corrections.apply",
     "knowledge.corrections.cancel",
@@ -1051,6 +1055,8 @@ OP_NAMES: tuple[str, ...] = (
     "org.list",
     "org.model_calls",
     "org.retention",
+    "org.scim.issue",
+    "org.scim.revoke",
     "org.set_model_calls",
     "org.set_retention",
     "org.sso.delete",
@@ -3322,6 +3328,18 @@ OPS: dict[str, OpSpec] = {
         500,
         True,
         False,
+    ),
+    "knowledge.catalog": OpSpec(
+        "knowledge.catalog",
+        "KnowledgeCatalogInput",
+        "KnowledgeCatalogBody",
+        "KnowledgeCatalogOutput",
+        True,
+        "viewer",
+        "stable",
+        500,
+        False,
+        True,
     ),
     "knowledge.citations.check": OpSpec(
         "knowledge.citations.check",
@@ -6506,6 +6524,31 @@ OPS: dict[str, OpSpec] = {
         "experimental",
         50,
         False,
+        False,
+    ),
+    "org.scim.issue": OpSpec(
+        "org.scim.issue",
+        "OrgScimIssueInput",
+        "OrgScimIssueBody",
+        "OrgScimIssueOutput",
+        False,
+        "org_admin",
+        "experimental",
+        100,
+        True,
+        False,
+        replays=False,
+    ),
+    "org.scim.revoke": OpSpec(
+        "org.scim.revoke",
+        "OrgScimRevokeInput",
+        "OrgScimRevokeBody",
+        "OrgScimRevokeOutput",
+        True,
+        "org_admin",
+        "experimental",
+        100,
+        True,
         False,
     ),
     "org.set_model_calls": OpSpec(
@@ -15819,6 +15862,7 @@ class ErasureSpeakerPreviewBody(TypedDict, total=False):
 
 class ErasureSpeakerPreviewOutput(TypedDict, total=False):
     namespaces: Required[list["SpeakerPreviewNamespace"]]
+    preview_id: Required[str]
     preview_sha256: Required[str]
     leads_with_unchecked: Required[bool]
     as_of: Required[str]  # date-time as ISO-8601 text
@@ -17504,6 +17548,195 @@ class KnowledgeBulkDeleteOutput(TypedDict, total=False):
 class KnowledgeBulkDeleteResult(TypedDict, total=False):
     source_uri: Required[str]
     chunks_tombstoned: Required[int]
+
+
+class KnowledgeCatalogInput(TypedDict, total=False):
+    "Each source's card in the namespaces you read: what it holds, its items, how it is"
+
+    org: Required[str]
+    namespace: Required[str]
+    namespaces: NotRequired[list[str]]
+    sources: NotRequired[list[str]]
+    kinds: NotRequired[list[str]]
+    fields: NotRequired[
+        list[
+            Literal[
+                "items",
+                "mode",
+                "capabilities",
+                "clocks",
+                "data_sets",
+                "card_lint",
+                "lifecycle",
+                "pending_notice",
+                "rate",
+                "cost_30d",
+                "contract",
+                "progress",
+                "probe",
+                "mode_advice",
+            ]
+        ]
+    ]
+    include_items: NotRequired[bool]
+    lint: NotRequired[bool]
+
+
+class KnowledgeCatalogBody(TypedDict, total=False):
+    "Each source's card in the namespaces you read: what it holds, its items, how it is"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    namespaces: NotRequired[list[str]]
+    sources: NotRequired[list[str]]
+    kinds: NotRequired[list[str]]
+    fields: NotRequired[
+        list[
+            Literal[
+                "items",
+                "mode",
+                "capabilities",
+                "clocks",
+                "data_sets",
+                "card_lint",
+                "lifecycle",
+                "pending_notice",
+                "rate",
+                "cost_30d",
+                "contract",
+                "progress",
+                "probe",
+                "mode_advice",
+            ]
+        ]
+    ]
+    include_items: NotRequired[bool]
+    lint: NotRequired[bool]
+
+
+class KnowledgeCatalogOutput(TypedDict, total=False):
+    coverage: NotRequired[Optional["Coverage"]]
+    applied: NotRequired[list["Applied"]]
+    truncated: NotRequired[bool]
+    cut: NotRequired[Optional["Cut"]]
+    ignored_args: NotRequired[Optional[list[str]]]
+    namespaces_unread_count: NotRequired[Optional[int]]
+    set_changed: NotRequired[Optional[bool]]
+    sources: NotRequired[list["CatalogCard"]]
+
+
+class Applied(TypedDict, total=False):
+    "A request option the read served differently from how it was asked."
+
+    field: Required[str]
+    requested: Required[Any]
+    served: Required[Any]
+    setting: NotRequired[Optional[str]]
+    reason: NotRequired[Optional[str]]
+
+
+class Cut(TypedDict, total=False):
+    "Where a reply was cut, what it left out and the call that reads the rest."
+
+    reason: Required[
+        Literal["deadline", "cap", "limit", "hub", "nodes", "reply_budget", "transport_ceiling"]
+    ]
+    dropped: NotRequired[Optional[int]]
+    clipped: NotRequired[Optional[int]]
+    remaining: NotRequired[Optional[int]]
+    next: NotRequired[Optional["NextCall"]]
+    next_live: NotRequired[Optional["NextCall"]]
+
+
+class NextCall(TypedDict, total=False):
+    "The one call that continues or completes a read."
+
+    op: Required[str]
+    arguments: NotRequired[dict[str, Any]]
+
+
+class CatalogCard(TypedDict, total=False):
+    type: NotRequired[Literal["source", "repository_set", "registration"]]
+    name: Required[str]
+    namespace: Required[str]
+    kind: Required[str]
+    engine: Required[Literal["native", "worker"]]
+    authority: NotRequired[Literal["primary", "authoritative", "corroborating", "unrated"]]
+    owner: Required[Literal["namespace", "person", "worker"]]
+    state: Required[Literal["current", "behind", "not_syncing", "paused", "unknown"]]
+    description: NotRequired[Optional[str]]
+    tags: NotRequired[list[str]]
+    date_kind: NotRequired[str]
+    documents: NotRequired[Optional[int]]
+    facet_prefixes: NotRequired[list[str]]
+    mode: NotRequired[Optional["ModeView"]]
+    quality_tier: NotRequired[
+        Optional[
+            Literal[
+                "indexed_mirrored", "indexed_namespace", "rolling", "cached", "live", "fetch_only"
+            ]
+        ]
+    ]
+    capabilities: NotRequired[dict[str, "WordView"]]
+    clocks: NotRequired[Optional["ClocksView"]]
+    data_sets: NotRequired[list["DataSetView"]]
+    items: NotRequired[list["CatalogItem"]]
+    tags_pending: NotRequired[Optional[bool]]
+    card_lint: NotRequired[Optional[list["CardLintFinding"]]]
+
+
+class ModeView(TypedDict, total=False):
+    computed: Required["RungView"]
+    capability_ceiling: Required["RungView"]
+    terms_ceiling: Required["RungView"]
+    admin_choice: NotRequired[Optional["RungView"]]
+    missing: NotRequired[list[str]]
+
+
+class RungView(TypedDict, total=False):
+    name: Required[Literal["none", "live", "cache", "rolling", "index", "delegated"]]
+    days: NotRequired[Optional[int]]
+    ttl_s: NotRequired[Optional[int]]
+
+
+class WordView(TypedDict, total=False):
+    declared: Required[bool]
+    proven: Required[bool]
+    proven_at: NotRequired[Optional[str]]
+    reason: NotRequired[str]
+
+
+class ClocksView(TypedDict, total=False):
+    content: NotRequired[Optional["ClockView"]]
+    permissions: NotRequired[Optional["ClockView"]]
+    discoverability: NotRequired[Optional["ClockView"]]
+    deletion: NotRequired[Optional["ClockView"]]
+
+
+class ClockView(TypedDict, total=False):
+    at: NotRequired[Optional[str]]
+    bound_s: Required[int]
+    state: Required[Literal["current", "behind", "withheld", "not_applicable"]]
+
+
+class DataSetView(TypedDict, total=False):
+    name: Required[str]
+    mode: Required["ModeView"]
+
+
+class CatalogItem(TypedDict, total=False):
+    key: Required[str]
+    name: Required[str]
+    visibility: Required[Literal["full", "name_only"]]
+    follow_state: NotRequired[str]
+    confirmation: NotRequired[str]
+    listing_state: NotRequired[str]
+    description: NotRequired[Optional[str]]
+    tags: NotRequired[list[str]]
+    documents: NotRequired[Optional[int]]
+    oldest_at: NotRequired[Optional[str]]
+    newest_at: NotRequired[Optional[str]]
+    content_state: NotRequired[Optional[str]]
 
 
 class KnowledgeCitationsCheckInput(TypedDict, total=False):
@@ -21247,6 +21480,10 @@ class KnowledgeSourceChannel(TypedDict, total=False):
     read_floor: NotRequired[str]
     oldest_seen: NotRequired[str]
     beyond_api_window: NotRequired[int]
+    follow: NotRequired[str]
+    followed_since: NotRequired[str]
+    pending_since: NotRequired[str]
+    confirmed_at: NotRequired[str]
 
 
 class KnowledgeSourceAccessRule(TypedDict, total=False):
@@ -21453,6 +21690,7 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     backfill_days: NotRequired[Optional[int]]
     read_floor_days: NotRequired[Optional[int]]
     notice: NotRequired[str]
+    follow: NotRequired[Optional["KnowledgeSourceFollow"]]
     on_hold: NotRequired[Optional[bool]]
     hold_ids: NotRequired[Optional[list[str]]]
     documents_on_hold: NotRequired[Optional[int]]
@@ -21576,6 +21814,20 @@ class KnowledgeSourceExclusion(TypedDict, total=False):
     source_uri: Required[str]
     document_id: NotRequired[str]
     title: NotRequired[str]
+
+
+class KnowledgeSourceFollow(TypedDict, total=False):
+    "A Slack source's follow item and how its last resolution went."
+
+    include: NotRequired[list[str]]
+    exclude: NotRequired[list[str]]
+    resolved_at: NotRequired[str]
+    read: NotRequired[str]
+    pending: NotRequired[int]
+    oldest_pending_since: NotRequired[str]
+    skipped_count: NotRequired[int]
+    skipped: NotRequired[list[str]]
+    overlap: NotRequired[list[str]]
 
 
 class SourceRetirements(TypedDict, total=False):
@@ -21722,6 +21974,7 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     backfill_days: NotRequired[Optional[int]]
     read_floor_days: NotRequired[Optional[int]]
     notice: NotRequired[str]
+    follow: NotRequired[Optional["KnowledgeSourceFollow"]]
     on_hold: NotRequired[Optional[bool]]
     hold_ids: NotRequired[Optional[list[str]]]
     documents_on_hold: NotRequired[Optional[int]]
@@ -22142,6 +22395,8 @@ class KnowledgeSourceUpdateInput(TypedDict, total=False):
     members_notified: NotRequired[Optional[bool]]
     backfill_days: NotRequired[Optional[int]]
     read_again: NotRequired[list[str]]
+    confirm_channels: NotRequired[list[str]]
+    expected_notice_sha256: NotRequired[str]
     optout_reaction: NotRequired[Optional[str]]
     recording_links: NotRequired[Optional[bool]]
     confirm: NotRequired[str]
@@ -22173,6 +22428,8 @@ class KnowledgeSourceUpdateBody(TypedDict, total=False):
     members_notified: NotRequired[Optional[bool]]
     backfill_days: NotRequired[Optional[int]]
     read_again: NotRequired[list[str]]
+    confirm_channels: NotRequired[list[str]]
+    expected_notice_sha256: NotRequired[str]
     optout_reaction: NotRequired[Optional[str]]
     recording_links: NotRequired[Optional[bool]]
     confirm: NotRequired[str]
@@ -22193,6 +22450,7 @@ class KnowledgeSourceUpdateOutput(TypedDict, total=False):
     config: NotRequired[dict[str, Any]]
     added: NotRequired[list[dict[str, Any]]]
     removed: NotRequired[list[dict[str, Any]]]
+    confirmed: NotRequired[list[str]]
     repo: NotRequired[str]
     kind_options: NotRequired[Optional["KnowledgeSourceKindOptions"]]
     author_tag_types: NotRequired[Optional[list[str]]]
@@ -32038,7 +32296,9 @@ class OpsIncidentsOutput(TypedDict, total=False):
 
 
 class OpsIncident(TypedDict, total=False):
-    kind: Required[Literal["readiness", "provider", "worker", "requests", "quota"]]
+    kind: Required[
+        Literal["readiness", "provider", "worker", "requests", "quota", "source_contract"]
+    ]
     subject: Required[str]
     severity: Required[Literal["warn", "error"]]
     detail: Required[str]
@@ -32444,6 +32704,35 @@ class OrgRetentionOutput(TypedDict, total=False):
     updated_by: NotRequired[str]
     retention_changed_at: NotRequired[Optional[str]]
     retention_applies_by: NotRequired[Optional[str]]
+
+
+class OrgScimIssueInput(TypedDict, total=False):
+    org: Required[str]
+
+
+class OrgScimIssueBody(TypedDict, total=False):
+    org: NotRequired[str]
+
+
+class OrgScimIssueOutput(TypedDict, total=False):
+    org: Required[str]
+    token: Required[str]
+    token_id: Required[str]
+    scim_url: Required[str]
+
+
+class OrgScimRevokeInput(TypedDict, total=False):
+    org: Required[str]
+    token_id: NotRequired[str]
+
+
+class OrgScimRevokeBody(TypedDict, total=False):
+    org: NotRequired[str]
+    token_id: NotRequired[str]
+
+
+class OrgScimRevokeOutput(TypedDict, total=False):
+    revoked: Required[int]
 
 
 class OrgSetModelCallsInput(TypedDict, total=False):
@@ -34639,16 +34928,6 @@ class LiveSearchHit(TypedDict, total=False):
     provider: Required[Literal["gdrive", "notion", "linear"]]
     content: NotRequired[str]
     live: NotRequired[Literal[True]]
-
-
-class Applied(TypedDict, total=False):
-    "A request option the read served differently from how it was asked."
-
-    field: Required[str]
-    requested: Required[Any]
-    served: Required[Any]
-    setting: NotRequired[Optional[str]]
-    reason: NotRequired[Optional[str]]
 
 
 SearchSection = dict[str, Any]

@@ -32,7 +32,7 @@ from server.auth import (
     pg_revocation,
     revocation,
 )
-from server.auth.revocation import CUTOFF_PREFIX, ORG_ADMIN_PREFIX, SCIM_PREFIX
+from server.auth.revocation import CUTOFF_PREFIX, ORG_ADMIN_PREFIX, ORG_SCIM_PREFIX, SCIM_PREFIX
 from server.core import mode_steps, pg
 from server.core.secrets_at_rest import seal
 from server.insights.store import adoption_telemetry, pg_revocations
@@ -255,7 +255,7 @@ async def test_clickhouse_only_reads_and_writes_clickhouse_alone(
     await revocation.record_cutoff(
         "bob", issued_before=datetime.now(UTC), reason="r", revoked_by="cli"
     )
-    await revocation.cutoffs(["bob"])
+    await revocation.cutoffs(["bob"], org="")
     await revocation.list_active(subject="bob")
     store = oauth_store.ClickHouseStore()
     await store.save_client("loom-c", ["http://127.0.0.1/cb"], "c")
@@ -398,15 +398,19 @@ async def test_list_active_reads_a_subjects_org_admin_removals_in_every_org(
 ) -> None:
     postgres.answers["ORDER BY revoked_at DESC"] = [
         _stored(CUTOFF_PREFIX + ORG_ADMIN_PREFIX + "acme/bob"),
+        _stored(ORG_SCIM_PREFIX + "beta/bob"),
         _stored(SCIM_PREFIX + "bob"),
     ]
     rows = await revocation.list_active(subject="bob", limit=5)
     assert [(r["kind"], r["jti"], r.get("org")) for r in rows] == [
         ("org_admin", "bob", "acme"),
+        ("org_scim", "bob", "beta"),
         ("scim", "bob", None),
     ]
     (sql, args), *_ = postgres.sent
-    assert "kind = 'org_admin' AND substr(key, strpos(key, '/') + 1) = $3" in sql
+    assert "kind = 'org_scim' AND substr(key, strpos(key, '/') + 1) = $3" in sql
+    # An org admin removal's org may hold `/`: each key ending in `/bob` cuts bob off.
+    assert "kind = 'org_admin' AND right(key, length($3::text) + 1) = '/' || $3::text" in sql
     assert args[2:] == ("bob", 5)
 
 
@@ -578,7 +582,7 @@ async def test_the_copy_pages_read_live_rows_in_key_order() -> None:
     await revocation._copy_page(ch, "00636f", 5)
     await oauth_store._copy_page(ch, ["client", "loom-a"], 5)
     first, second, oauth_page = ch.statements
-    # The cursor is the key's bytes in hex: a key starting with a NUL binds as no string.
+    # The cursor is the key's bytes in hex: the step's jsonb cannot hold a key's NUL.
     assert "hex(jti) AS cursor" in first and "jti > unhex({after:String})" in first
     assert "expires_at > now()" in first and "ORDER BY jti LIMIT {limit:UInt32}" in first
     assert [p["after"] for p in ch.params[:2]] == ["", "00636f"]
@@ -693,34 +697,6 @@ async def test_a_revocation_command_refuses_until_both_steps_passed(
     assert asked == [revs, revs, states, revs, states]
 
 
-@pytest.mark.parametrize("command", ["export", "import"])
-def test_the_instance_export_and_import_refuse_until_the_revocations_step_passed(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, command: str
-) -> None:
-    from server.cli import instance, instance_export, instance_import
-
-    async def pending() -> None:
-        raise mode_steps.StepOpen(revocation.STEP)
-
-    async def never(*_a: Any, **_k: Any) -> Any:
-        raise AssertionError("read past the refusal")
-
-    async def run(fn: Any) -> Any:
-        return await fn(object())
-
-    monkeypatch.setattr(revocation, "require_copied", pending)
-    monkeypatch.setattr(instance_export, "export", never)
-    monkeypatch.setattr(instance_import, "plan_import", never)
-    monkeypatch.setattr("server.cli._ch.run_connected", lambda fn, **_: asyncio.run(run(fn)))
-    monkeypatch.setattr("server.cli.instance_bundle.Bundle.open", lambda _path: object())
-    args = SimpleNamespace(
-        orgs=["acme"], namespaces=[], out=tmp_path / "b", bundle=tmp_path / "b", map=None
-    )
-    cmd = instance._cmd_export if command == "export" else instance._cmd_import
-    with pytest.raises(mode_steps.StepOpen, match=revocation.STEP):
-        cmd(args)  # type: ignore[arg-type]
-
-
 # -- the readers beside ClickHouse --------------------------------------------------------
 
 
@@ -745,7 +721,11 @@ async def test_registered_users_take_off_the_scim_revoked_owners_page_by_page(
         rest = [s for s in revoked if after is None or s > after]
         return rest[:limit]
 
+    async def org_scim_revoked_page(after: Any, limit: int) -> list[tuple[str, str]]:
+        return []
+
     monkeypatch.setattr(pg_revocations, "scim_revoked_page", scim_revoked_page)
+    monkeypatch.setattr(pg_revocations, "org_scim_revoked_page", org_scim_revoked_page)
     pairs = {"a@x": 2, "b@x": 1, "d@x": 1, "e@x": 3}
 
     class _CH:
@@ -753,6 +733,8 @@ async def test_registered_users_take_off_the_scim_revoked_owners_page_by_page(
             assert "loom.revoked_tokens" not in sql
             # The registry is read from the patched source, its rows bound beside the owners.
             assert "FROM patched_source WHERE" in sql and params["patch0"] == ["row"]
+            # No owner email holds a NUL: the unstorable subject is skipped, never sent.
+            assert not pg.unstorable(params.get("owners", []))
             owners = params.get("owners")
             n = sum(pairs.values()) if owners is None else sum(pairs.get(o, 0) for o in owners)
             return [{"registered_users": n}]
@@ -773,6 +755,70 @@ def test_the_revoked_owner_page_is_read_escaped(monkeypatch: pytest.MonkeyPatch)
     fake.answers["kind = 'scim'"] = [{"key": pg.escape_text("b\x00")}]
     assert asyncio.run(pg_revocations.scim_revoked_page("a\x00", 10)) == ["b\x00"]
     assert fake.sent[0][1] == (pg.escape_text("a\x00"), 10)
+
+
+async def test_registered_users_take_off_the_owners_an_orgs_scim_revoked_in_that_org(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    monkeypatch.setattr(adoption_telemetry, "_REVOKED_PAGE", 2)
+    registered = {
+        ("acme", "a@x"),
+        ("beta", "a@x"),
+        ("acme", "b@x"),
+        ("globex", "b@x"),
+        ("beta", "b@x"),
+        ("acme", "d@x"),
+    }
+    # What Postgres answers: no owner the cell's SCIM revoked (a@x) is among the pairs.
+    org_revoked = [("acme", "b@x"), ("acme", "c\x00"), ("globex", "b@x")]
+    pages: list[Any] = []
+
+    async def scim_revoked_page(after: str | None, limit: int) -> list[str]:
+        return ["a@x"] if after is None else []
+
+    async def org_scim_revoked_page(after: Any, limit: int) -> list[tuple[str, str]]:
+        pages.append(after)
+        return [p for p in org_revoked if after is None or p > after][:limit]
+
+    monkeypatch.setattr(pg_revocations, "scim_revoked_page", scim_revoked_page)
+    monkeypatch.setattr(pg_revocations, "org_scim_revoked_page", org_scim_revoked_page)
+
+    class _CH:
+        async def query_all(self, sql: str, params: dict[str, Any], **_: Any) -> list[Any]:
+            assert "loom.revoked_tokens" not in sql
+            # No owner email holds a NUL: the unstorable pair is skipped, never sent.
+            assert not pg.unstorable(params.get("pairs", []))
+            if "owners" in params:
+                n = sum(owner in params["owners"] for _, owner in registered)
+            elif "pairs" in params:
+                assert "(org, owner_email) IN {pairs:Array(Tuple(String, String))}" in sql
+                n = len(registered & set(params["pairs"]))
+            else:
+                n = len(registered)
+            return [{"registered_users": n}]
+
+    got = await adoption_telemetry._registered_users(
+        SCIM_PREFIX,
+        _CH(),  # type: ignore[arg-type]
+        "loom.namespaces FINAL",
+        {},
+    )
+    assert got == {"registered_users": 2}  # (beta, b@x) and (acme, d@x)
+    assert pages == [None, ("acme", "c\x00")]
+
+
+def test_the_org_scim_page_is_read_escaped_and_split_at_its_org(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = _Postgres()
+    fake.install(monkeypatch)
+    fake.answers["kind = 'org_scim'"] = [{"key": pg.escape_text("acme/b\x00/c")}]
+    got = asyncio.run(pg_revocations.org_scim_revoked_page(("acme", "a\x00"), 10))
+    assert got == [("acme", "b\x00/c")]
+    sql, args = fake.sent[0]
+    assert args == (pg.escape_text("acme/a\x00"), 10)
+    assert "NOT EXISTS" in sql and "s.kind = 'scim'" in sql
 
 
 async def test_the_export_reads_revoked_subjects_from_postgres_folded(

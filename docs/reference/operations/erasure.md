@@ -116,6 +116,7 @@ Preview one person's words in the meetings and chats of one or more namespaces: 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `namespaces` | `list[SpeakerPreviewNamespace]` |  |
+| `preview_id` | `str` | The preview record's id: the erasure request names it, with only the edits of the selection; a request for a record more than 89 days old answers preview_stale. |
 | `preview_sha256` | `str` |  |
 | `leads_with_unchecked` | `bool` | nothing matched and something could not be checked |
 | `as_of` | `datetime` |  |

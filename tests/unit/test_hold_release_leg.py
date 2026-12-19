@@ -1104,9 +1104,9 @@ def _sources_leg(
     `shared`."""
 
     def leg(answer: Any) -> Any:
-        async def run_once(*, stop_at: float, reads: Any) -> Any:
+        async def run_once(*, stop_at: float, reads: Any, **refresh: float) -> Any:
             if seen is not None:
-                seen.append(stop_at)
+                seen.extend([*refresh.values(), stop_at])
             if shared is not None:
                 shared.append(reads)
             return answer
@@ -1137,8 +1137,14 @@ def test_the_worker_marks_a_behind_pass_despite_failures(monkeypatch: pytest.Mon
         counts = asyncio.run(source_governance.run_pass())
     finally:
         pass_context.clear()
-    # The sources leg first, the catalogue leg last, both over one pass's reads.
-    assert seen == [100.0 + 600.0 * 0.5, 100.0 + 600.0 * 0.8, 100.0 + 600.0 * 0.95]
+    # The sources leg first, the catalogue leg last, both over one pass's reads: its
+    # refresh phase stops at its own share, before its retags'.
+    assert seen == [
+        100.0 + 600.0 * 0.5,
+        100.0 + 600.0 * 0.8,
+        100.0 + 600.0 * 0.85,
+        100.0 + 600.0 * 0.95,
+    ]
     sources_reads, catalog_reads = reads
     assert isinstance(sources_reads, source_governance.source_governance.PassReads)
     assert catalog_reads is sources_reads
@@ -1158,6 +1164,7 @@ def test_the_worker_marks_a_behind_pass_despite_failures(monkeypatch: pytest.Mon
         "erasures_finished": 0,
         "tags_rewritten": 7,
         "tags_pending": 2,
+        "cards_refreshed": 0,
     }
     spec = worker_spec(source_governance.WORKER)
     assert next_interval_seconds(spec, ctx, partial=True) == 30
@@ -1206,7 +1213,7 @@ def test_a_failed_catalogue_leg_is_noted_and_the_other_legs_count(
     """Fails when a failed deployment-wide read of the catalogue leg fails the pass or
     takes the other legs' counts with it."""
 
-    async def catalog_once(*, stop_at: float, reads: Any) -> Any:
+    async def catalog_once(*, refresh_stop_at: float, stop_at: float, reads: Any) -> Any:
         raise OverloadedError("the active sources read failed")
 
     async def leg_pass(*, stop_at: float) -> hold_release.LegResult:

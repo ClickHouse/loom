@@ -55,8 +55,13 @@ class ValidationError(LoomServerError):
     decision extractor mined, which `decision.review` marks wrong. `decision.record`
     answers it with `reason` `supersedes_proposed` for `supersedes` sent with stage
     `proposed`. `erasure.request` answers it with `reason` `preview_mismatch` for a
-    speaker scope whose `preview_sha256` is not the hash of its selection and preview
-    turns: build the request from the preview answer and send it unchanged.
+    speaker scope whose `preview_sha256` is not the hash of its preview's record with its
+    selection, or whose selection names a document the preview did not list: build the
+    request from the preview answer and send it unchanged. `erasure.speaker_preview`
+    answers it with `reason` `preview_org_too_large` for `["*"]` over more namespaces with
+    meetings or chats than `erasure_preview_org_max_namespaces` in the caller's view,
+    naming and counting none: preview named namespaces (`namespace.list` lists them), 500
+    at a time, or ask a platform admin to raise the setting.
     `memory.set_aside` answers it with `reason` `field_missing` and `field` for a call with
     no `reason` and no `restore`, or with reason `other` and no note, `note_sensitive` for a
     note that reads as a secret or other high-sensitivity text, and `not_a_kind` for a key
@@ -583,11 +588,14 @@ class PreconditionFailedError(LoomServerError):
     indexed head yet: draft once its first index finishes (`code.index_status`).
     `erasure.request` with a `speaker` scope answers it with `reason: "preview_stale"` and
     `documents` (each `{namespace, source_uri}`) when the person's words in a selected
-    document changed since the preview: show the person's documents again and preview
-    again; and with `reason: "suppressions_full"`, `namespace` and `setting` when a
-    namespace already keeps `erasure_keep_out_max_entries` erased people out of later
-    syncs: remove entries no longer needed, or have a platform admin raise the setting,
-    then erase again.
+    document changed since the preview, or when Loom no longer holds the preview's record
+    (more than 89 days old, or made by an earlier release; `documents` names the documents
+    the selection edits): show the person's documents again and preview again. A request
+    with no `preview_id` was built by a client older than the server: reload the
+    dashboard, or upgrade the CLI or SDK, then preview again. It also answers it with
+    `reason: "suppressions_full"`, `namespace` and `setting` when a namespace already keeps
+    `erasure_keep_out_max_entries` erased people out of later syncs: remove entries no
+    longer needed, or have a platform admin raise the setting, then erase again.
     `/v1/admin/settings.set` answers it with `reason: "fleet_not_ready"` and `setting`
     for a value that waits for every live process to run the release that applies it
     (`outbound_hosts_mode=enforce`, `knowledge_source_max_documents` above 200,000,
@@ -1078,9 +1086,10 @@ class DirectoryReconcilingError(LoomServerError):
 
 class OrgRegistryUnavailableError(LoomServerError):
     """503 — the org ops need the router's org directory, which the first cell of a router
-    serves (`LOOM_CELL` set, under the Postgres authority), and an org's own cell for its
-    `remove_org_admin`. Here an org is the claim its tokens carry. Not retried: only the
-    deployment's configuration changes it."""
+    serves (`LOOM_CELL` set, under the Postgres authority), an org's own cell for its
+    `remove_org_admin`, and `org.scim.*` the Postgres authority, which holds an org's SCIM
+    tokens. Here an org is the claim its tokens carry. Not retried: only the deployment's
+    configuration changes it."""
 
     code = "ORG_REGISTRY_UNAVAILABLE"
     status_code = 503

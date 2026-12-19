@@ -143,7 +143,7 @@ class _World(_AuthorityWorld):
         assert org == "team" and all(self.row_owner(s) in self.roles for s in spellings)
         return self.account_active
 
-    async def deactivated(self, email: str) -> bool:
+    async def deactivated(self, email: str, *, org: str = "") -> bool:
         assert self.row_owner(email) in self.roles
         return self.scim_ended
 

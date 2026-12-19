@@ -3312,7 +3312,8 @@ funnels that do are the erasure residue census, the speaker erasure's census, th
 deletion's residue count, the residue count of a released hold's documents and the whole
 speaker release runner, the directory read of a person's spellings, the revocation
 snapshot and the keyed and outright revocation reads, the grant load, a mirror's per-row
-permission check, the source retirement listing, a document source's reads of its
+permission check and its admission of the access lists a catalogue count is kept by
+(`ReadPlan.admits`), the source retirement listing, a document source's reads of its
 stored copies, the idempotency replay read and the keyed revision lookup of a memory
 update resend, every read of `loom restore-carry export` and `apply`, and the read of a
 session saga's latest ledger row that decides whether a resumed run deletes again

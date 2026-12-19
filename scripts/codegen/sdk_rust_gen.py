@@ -108,6 +108,7 @@ OPEN_ENUMS = frozenset(
         "KindAssessmentOutcome",
         "KindAssessmentSource",
         "KindStateKind",
+        "OpsIncidentKind",
         "SessionBriefCloseOutputState",
         "SetAsideReason",
         "SettledNoteChange",

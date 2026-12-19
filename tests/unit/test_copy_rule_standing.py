@@ -60,6 +60,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
         granted_as=OWNER,
         spellings=[OWNER, EMAIL],
         cutoffs={},
+        revoked_in=[],
         deactivated=False,
         restricted=set(),
         directory_down=False,
@@ -86,7 +87,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
         assert (org, subject) == (ORG, OWNER)
         return list(state.spellings)
 
-    async def cutoffs(subjects: list[str]) -> dict[str, int | None]:
+    async def cutoffs(subjects: list[str], *, org: str = "") -> dict[str, int | None]:
+        state.revoked_in.append(org)
         return {s: c for s, c in state.cutoffs.items() if s in subjects}
 
     async def refuses_auth(auth: AuthorizationClaims, *, org: str | None = None) -> bool:
@@ -202,6 +204,12 @@ async def test_a_revocation_after_the_consent_is_owner_revoked(world: Any) -> No
     for cutoffs in ({OWNER: ISSUED}, {EMAIL: ISSUED - 3600}, {"bob": None}):
         world.cutoffs = cutoffs
         assert await answer() == "ok", cutoffs
+
+
+async def test_the_owners_revocations_are_read_in_the_rules_org(world: Any) -> None:
+    """The org's own SCIM revocation of the owner counts as her own row there."""
+    assert await answer() == "ok"
+    assert world.revoked_in == [ORG]
 
 
 async def test_a_deactivated_owner_is_owner_revoked(world: Any) -> None:
