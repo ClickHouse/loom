@@ -22,6 +22,9 @@ export interface HeldDocument {
   passed?: number | null;
   failed?: number | null;
   unavailable?: number | null;
+  /** The revision's cases whose pinned evidence changed or is gone, left out of the counts;
+   *  absent from a server a release behind. */
+  drifted?: number | null;
   /** The hash results are recorded under. */
   content_sha256: string;
 }

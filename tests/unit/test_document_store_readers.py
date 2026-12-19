@@ -545,7 +545,13 @@ TABLE_MODULES: dict[str, str] = {
     # given revision, and its text names the table for that row.
     "server/knowledge/domain/serving.py": "text",
     "server/knowledge/domain/vector_index.py": "text",
+    # An archive import's undo pages the live copies its job wrote, under the source's
+    # key range, to remove them.
+    "server/knowledge/store/archive_imports.py": "retirement and sync",
     "server/knowledge/store/blobs.py": "writer",
+    # A worker source's card check asks which of the hosts it names its copies' links
+    # name: a flag per asked host, never a document.
+    "server/knowledge/store/catalog.py": "count",
     # The lexical leg's key set and its tie group are read under a search's scope.
     "server/knowledge/store/chunk_terms.py": "retirement and sync, count, "
     "through: knowledge.app.search._where",

@@ -31,6 +31,7 @@ from server.core.errors import (
     ValidationError,
     caller_text,
 )
+from server.core.listed_names import quoted_name
 from server.identity.api.models import NamespaceDeleteInput
 from server.identity.app import namespace as namespace_ops
 from server.observability import degradations
@@ -657,7 +658,8 @@ def _restricted_spec(src: DbSource, name: str, ns: str) -> dict[str, Any]:
     spec = src.namespaces.get(ns)
     if spec is None:
         raise ValidationError(
-            f"{ns!r} is not a namespace of tracker source {name!r}", code="NOT_A_NAMESPACE"
+            f"{quoted_name(ns)} is not a namespace of tracker source {name!r}",
+            code="NOT_A_NAMESPACE",
         )
     if not spec.get("restricted"):
         raise ValidationError(_STANDARD_AUDIENCE.format(ns=ns), code="BAD_AUDIENCE")
@@ -1452,7 +1454,8 @@ async def _require_admin(auth: AuthInfo, org: str, namespace: str) -> None:
         refused_unverified()
         subject, _ = current_caller()
         raise AuthInsufficientError(
-            f"principal {subject!r} does not administer tracker namespace {namespace!r}"
+            f"principal {quoted_name(subject)} does not administer tracker namespace "
+            f"{quoted_name(namespace)}"
         )
 
 

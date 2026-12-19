@@ -587,7 +587,7 @@ def _held_as_read(shown: dict[str, Any]) -> dict[str, Any]:
     a state or a count, as in the refusal of a write a suite holds."""
     if not shown.get("checks_held") or not request_narrowed():
         return shown
-    withheld = {"state", "passed", "failed", "unavailable"}
+    withheld = {"state", "passed", "failed", "unavailable", "drifted"}
     held = [{k: v for k, v in entry.items() if k not in withheld} for entry in shown["checks_held"]]
     return {**shown, "checks_held": held}
 
@@ -2798,7 +2798,7 @@ async def handle_knowledge_source_sync_now(
         # Only an assigned source holds a retirement, so here `accept_absent` asks for a
         # full pass.
         full = bool(input.full or input.accept_absent)
-        starts_after = await ask_turn(fresh, await _read_state(fresh), full=full)
+        starts_after = await ask_turn(fresh, full=full)
     return KnowledgeSourceSyncNowOutput(
         name=src.name,
         enabled=bool(settings.knowledge_source_sync_enabled),
@@ -2806,12 +2806,13 @@ async def handle_knowledge_source_sync_now(
     )
 
 
-async def ask_turn(src: KnowledgeSource, state: dict[str, str], *, full: bool = False) -> str:
+async def ask_turn(src: KnowledgeSource, *, full: bool = False) -> str:
     """Record a person's sync request for `src` and mark it for the request worker; the
     earliest time its turn starts, ISO UTC, or '' (`start_soon`). The caller holds
-    `sources_lease` and passes the sync state it read under it. A full request waiting
-    (an update's) already asks for more: a plain request leaves it as it is, neither
-    narrowed nor started over."""
+    `sources_lease`, under which the sync state is read with its maps. A full request
+    waiting (an update's) already asks for more: a plain request leaves it as it is,
+    neither narrowed nor started over."""
+    state = await _read_state(src)
     if full or not _full_request_waiting(state):
         await _update_state(src, state, _asked(full=full))
     return await start_soon(src, state)
