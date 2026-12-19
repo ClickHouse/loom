@@ -143,15 +143,6 @@ _ERASE = "an erasure's ClickHouse steps: the user's rows ClickHouse holds in bot
 _IDENTITY = "the alias map's resolver: identity is graph state ClickHouse holds in both modes"
 
 P_ALLOWED: tuple[Allowed, ...] = (
-    *_allowed(
-        (*_SET, _PROPOSED, *_UPDATE, "memory.promote", _DECISION),
-        ["final:namespace_types"],
-        _SETTINGS,
-    ),
-    # bulk_set's type settings read.
-    *_allowed(
-        ("memory.bulk_set",), _seq("memory.app.bulk_set._bulk_phases", "namespace_types"), _SETTINGS
-    ),
     # A record write's read of the key's active record, and a decision's of its own.
     *_allowed(("memory.record.write", _DECISION), ["final:memory_records"], _RECORD_HEADS),
     *_allowed(

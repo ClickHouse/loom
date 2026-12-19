@@ -227,7 +227,9 @@ class ExtractedSDKSource(unittest.TestCase):
     ) -> None:
         script = _step_script("Require actual SDK bytes in the extracted source archive")
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
+            # The step names files by their resolved path; macOS keeps temporary files under
+            # a link (/var -> /private/var).
+            root = Path(directory).resolve()
             workspace = root / "checkout"
             name = "sdk/go/client.go"
             expected_name = str(workspace / name).lstrip("/")
