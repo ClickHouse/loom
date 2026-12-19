@@ -905,7 +905,7 @@ so its entries keep a copy's mirror address and no title or upstream id, and
 them. A namespace admin lets one back in by its address. Every live process must enforce
 the list before it changes, since a build before this one writes an excluded mirror copy
 back (503 `OVERLOADED`, reason `rollout_incomplete`;
-[rolling upgrades](rolling-upgrades.md) rule 519).
+[rolling upgrades](rolling-upgrades.md) rule 522).
 
 **The row.** The list is one row of `loom.code_index_state` in the source's namespace,
 keyed `knowledge_source_exclusions:<source name>`. `state_value` is the id of the source

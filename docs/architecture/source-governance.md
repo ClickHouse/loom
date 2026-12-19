@@ -768,7 +768,7 @@ sources has ended.
 
 `knowledge.source.remove` with `delete_documents` removes every copy of a source's
 documents for good (a person's act: MCP refuses the field). It waits for the fleet
-([rolling upgrades](rolling-upgrades.md) rule 519), then, under the sources lease, counts
+([rolling upgrades](rolling-upgrades.md) rule 522), then, under the sources lease, counts
 the live copies where they live (the namespace, the mirror for a mirrored source, the
 source's key range for an assigned one) and writes a change of cause `source_removed`,
 state `applied`, with the count, the reason, the requester and who confirmed it, before

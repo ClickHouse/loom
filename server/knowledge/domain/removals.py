@@ -55,7 +55,7 @@ REASONS: tuple[Reason, ...] = get_args(Reason)
 # The migration that adds a removal's reason and requester; tests/unit/test_removal_request.py
 # ties it to the file. A rule with a requester, a change of cause `source_removed` and a
 # removal record of that cause are written only once every live process runs it.
-PRIVACY_REMOVAL_MIGRATION: Final = 288
+PRIVACY_REMOVAL_MIGRATION: Final = 289
 
 
 class HoldCheck(Protocol):
