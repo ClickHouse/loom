@@ -418,6 +418,54 @@ async def change_shard_group(org: str, namespace: str, group: str) -> bool:
     return True
 
 
+async def change_shard_groups(
+    org: str,
+    was: Mapping[str, str],
+    group: str,
+    *,
+    same_repo: Callable[[Mapping[str, Any]], bool],
+) -> bool:
+    """Move the repository's active page rows `was` (namespace -> the group it was read in)
+    to `group` as one unit: one transaction, each row locked, every other column kept. A
+    compare-and-set over the whole repository: ValidationError SHARD_GROUP_CHANGED, nothing
+    written, when a row is no longer in the group it was read in or another active page row
+    of the org for which `same_repo` holds (a branch added meanwhile) is not among them, so
+    a move that was paused cannot finish over a newer one and two moves cannot split a
+    repository. False, nothing written, when a namespace has no active page row here."""
+    await _copied()
+    for n in was:
+        pg.refuse_unstorable({"org": org, "namespace": n, "shard_group": group})
+    async with pg.transaction() as conn:
+        rows = await conn.fetch(
+            "SELECT namespace, shard_group, repo, git_remote FROM loom.code_repos "
+            "WHERE org = $1 AND active AND row_kind = 'page' ORDER BY namespace FOR UPDATE",
+            org,
+        )
+        held = {r["namespace"]: r for r in rows}
+        if not set(was) <= set(held):
+            return False
+        stale = [n for n in was if held[n]["shard_group"] != was[n]]
+        newcomers = [n for n, r in held.items() if n not in was and same_repo(dict(r))]
+        if stale or newcomers:
+            raise ValidationError(
+                "the repository's entries changed while its shard group was being set: "
+                "read them again and retry",
+                code="SHARD_GROUP_CHANGED",
+            )
+        namespaces = sorted(was)
+        await conn.execute(
+            "UPDATE loom.code_repos AS c SET shard_group = $3, updated_at = now(), "
+            f"version = {_NEXT_VERSION} "
+            "WHERE org = $1 AND namespace = ANY($2::text[]) AND active AND row_kind = 'page'",
+            org,
+            namespaces,
+            group,
+        )
+        await pg_mirrors.owe(conn, org, TABLE, namespaces)
+        await mark(conn, org)
+    return True
+
+
 async def deactivate(org: str, namespace: str) -> bool:
     """The active row set `active = false` with no fetch token, every other column kept;
     False when the namespace has no active row. A removal narrows nothing the views read:

@@ -141,8 +141,11 @@ def empty_group(group: str) -> bool:
 
 
 def no_pod_warning(group: str) -> str:
-    """The sentence a change to `group` carries when no pod serves it, else ''."""
-    if not empty_group(group):
+    """The sentence a change to `group` carries when no pod serves it, else ''. A named
+    destination is judged by the last live membership even when it is the first group
+    named: `_IN_USE` describes the entries before the change that names it. The default
+    group is warned of in a deployment that uses groups only."""
+    if _LIVE is None or _LIVE.get(group) or not (group or _IN_USE):
         return ""
     return (
         f"no workers pod serves the shard group {shard_group.label(group)} now: the entry is "

@@ -189,6 +189,47 @@ async def test_a_shard_group_change_keeps_every_other_column_and_owes_its_delive
     assert not await pg_code_repos.change_shard_group(org, "code-none", "vllm")
 
 
+async def test_a_paused_shard_group_move_cannot_finish_over_a_newer_one(copied: str) -> None:
+    """The reviewer's interleaving: a move to heavy has read the repository and is paused;
+    a move to light runs to completion; the first resumes. It is refused whole, and the
+    trunk and its release branch stay together in light. A branch added after a move read
+    the repository refuses that move too."""
+    from server.core.errors import ValidationError
+
+    org = unique_org("repos-race")
+    for ns, branch in (("code-app", "main"), ("code-app-26-8", "26.8")):
+        await pg_code_repos.put(_entry(org, ns, git_branch=branch, row_kind="page", shard_group=""))
+    was = {"code-app": "", "code-app-26-8": ""}
+
+    def same(row: Any) -> bool:
+        return bool(row["repo"] == "acme/app")
+
+    assert await pg_code_repos.change_shard_groups(org, was, "light", same_repo=same)
+    with pytest.raises(ValidationError) as paused:
+        await pg_code_repos.change_shard_groups(org, was, "heavy", same_repo=same)
+    assert paused.value.extra["code"] == "SHARD_GROUP_CHANGED"
+    rows = await pg_code_repos.registry_rows([org])
+    assert {r["namespace"]: r["shard_group"] for r in rows} == {
+        "code-app": "light",
+        "code-app-26-8": "light",
+    }
+
+    light = {"code-app": "light", "code-app-26-8": "light"}
+    await pg_code_repos.put(
+        _entry(org, "code-app-26-9", git_branch="26.9", row_kind="page", shard_group="light")
+    )
+    with pytest.raises(ValidationError):
+        await pg_code_repos.change_shard_groups(org, light, "heavy", same_repo=same)
+    # A namespace with no active page row here is the caller's to move another way.
+    assert not await pg_code_repos.change_shard_groups(
+        org, {"code-none": ""}, "heavy", same_repo=same
+    )
+    assert await pg_code_repos.change_shard_groups(
+        org, {**light, "code-app-26-9": "light"}, "heavy", same_repo=same
+    )
+    assert {r["shard_group"] for r in await pg_code_repos.registry_rows([org])} == {"heavy"}
+
+
 async def test_a_removal_keeps_every_column_but_active_and_the_token(copied: str) -> None:
     org = unique_org("repos-remove")
     written = _entry(org, "code-app")

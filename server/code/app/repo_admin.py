@@ -322,6 +322,10 @@ async def _register(
         index_stage="queued",
         my_role="admin" if subject else "",
         remote_head=remote_head,
+        # As stored: the registry row's, else the one the insert was given.
+        shard_group=(
+            cfg.shard_group if cfg is not None else str((columns or {}).get("shard_group", ""))
+        ),
     )
 
 
@@ -1414,14 +1418,22 @@ async def handle_code_repo_set_shard_group(
                 "shard_group of the repository's entries there",
                 code="REPO_FROM_CONFIG",
             )
-    moved = []
-    for c in entries:
-        async with account_change(input.org, c.namespace):
-            current = await reg.live_row(c)
-            if current is None:
-                raise ValidationError(f"{c.namespace} was removed", code="NOT_A_REPO")
-            await reg.set_shard_group(c, group, current=current)
-        moved.append(c.namespace)
+    want = repo_key(cfg.repo, cfg.git_remote)
+
+    def same_repo(row: Mapping[str, Any]) -> bool:
+        return repo_key(str(row["repo"]), str(row["git_remote"])) == want
+
+    # One compare-and-set over the repository's rows where Postgres holds them: a move
+    # paused after its first row cannot finish over a newer one. Elsewhere (ClickHouse
+    # versions) one lock per namespace, then each row.
+    moved = [c.namespace for c in entries]
+    if not await reg.set_shard_groups(input.org, entries, group, same_repo=same_repo):
+        for c in entries:
+            async with account_change(input.org, c.namespace):
+                current = await reg.live_row(c)
+                if current is None:
+                    raise ValidationError(f"{c.namespace} was removed", code="NOT_A_REPO")
+                await reg.set_shard_group(c, group, current=current)
     await reg.refresh_db_repos(force=True)
     return CodeRepoSetShardGroupOutput(
         org=input.org,

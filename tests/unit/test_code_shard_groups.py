@@ -726,6 +726,111 @@ class _Wired:
         )
 
 
+@pytest.mark.asyncio
+async def test_a_set_shard_groups_that_lands_moves_the_repository_in_one_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.api.models_repos import CodeRepoSetShardGroupInput
+    from server.code.app import repo_admin
+
+    wired = _Wired(monkeypatch, _registry_row(), admin=True)
+    calls: list[tuple[str, list[str], str]] = []
+
+    async def together(org: str, entries: Any, group: str, *, same_repo: Any) -> bool:
+        assert same_repo({"repo": "o/a", "git_remote": ""})
+        assert not same_repo({"repo": "o/b", "git_remote": ""})
+        calls.append((org, [c.namespace for c in entries], group))
+        return True
+
+    monkeypatch.setattr(repo_admin.reg, "set_shard_groups", together)
+    out = await repo_admin.handle_code_repo_set_shard_group(
+        CodeRepoSetShardGroupInput(org="o", namespace="code-a", shard_group="heavy")
+    )
+    assert calls == [("o", ["code-a"], "heavy")] and wired.moved == []
+    assert out.namespaces == ["code-a"]
+
+
+@pytest.mark.asyncio
+async def test_the_add_answers_with_the_group_it_stored(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.code.app import repo_admin
+    from server.code.app.index import bootstrap
+
+    monkeypatch.setattr(repo_admin, "current_caller", lambda: ("ann", None))
+    monkeypatch.setattr(repo_admin, "_namespace_taken", AsyncMock(return_value=False))
+    monkeypatch.setattr(
+        "server.identity.app.registration.namespace_row", AsyncMock(return_value=None)
+    )
+    inserted = AsyncMock()
+    monkeypatch.setattr(repo_admin.reg, "insert_entry", inserted)
+    monkeypatch.setattr(repo_admin, "_empty_tracker_links", AsyncMock())
+    monkeypatch.setattr(repo_admin.reg, "refresh_db_repos", AsyncMock())
+    monkeypatch.setattr(repo_admin, "registry_repos", lambda: [])
+    monkeypatch.setattr(bootstrap, "set_stage", AsyncMock())
+    monkeypatch.setattr("server.identity.app.registration.grant_self_admin", AsyncMock())
+    out = await repo_admin._register(
+        org="o",
+        namespace="code-a",
+        repo="o/a",
+        git_remote="https://github.com/o/a",
+        provider="github",
+        branch="main",
+        classification="standard",
+        join_policy="open",
+        github_token="",
+        path_prefixes=[],
+        exclude=[],
+        remote_head="abc",
+        columns={"shard_group": "heavy"},
+    )
+    assert inserted.await_args.kwargs["columns"] == {"shard_group": "heavy"}
+    assert out.shard_group == "heavy"
+
+
+@pytest.mark.asyncio
+async def test_the_first_named_group_with_no_pod_is_warned_of_though_no_group_was_in_use(
+    monkeypatch: pytest.MonkeyPatch, table: FakeLeaseRows
+) -> None:
+    _deployment(monkeypatch, _entries("", 2))
+    _on(monkeypatch, DEFAULT_PODS[0])
+    for pod in HEAVY_PODS:
+        table.age(_row(pod, "heavy"), 3600.0 + GRACE_S + 1)
+    await shard_groups.refresh()
+    assert not shard_groups._IN_USE, "the snapshot holds default entries only"
+    assert "heavy" in shard_groups.no_pod_warning("heavy")
+    assert shard_groups.no_pod_warning("") == "", "the default group has pods"
+    shard_groups.reset_for_tests()
+    assert shard_groups.no_pod_warning("heavy") == "", "nothing read yet: nothing known"
+
+
+def test_a_registry_branch_follows_the_group_of_the_operator_trunk_it_shares_a_mirror_with(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def registry(ns: str, repo: str, git_dir: str, **fields: Any) -> Any:
+        return dataclasses.replace(
+            repo_config(org="o", namespace=ns, repo=repo, git_dir=git_dir, **fields),
+            source="registry",
+            row_kind="page",
+        )
+
+    trunk = repo_config(
+        org="o", namespace="code-a", repo="o/a", git_dir="/repos/o__a.git", shard_group="heavy"
+    )
+    release = registry("code-a-26-8", "o/a", "/repos/o__a.git", git_branch="26.8")
+    same_remote = registry("code-a-x", "o/a", "/repos/other.git")
+    other = registry("code-b", "o/b", "/repos/o__b.git")
+    monkeypatch.setattr(repos, "registry_repos", lambda: [release, same_remote, other])
+    monkeypatch.setattr(repos, "registry_unread", lambda: False)
+    monkeypatch.setattr(repos, "page_namespaces", lambda: frozenset())
+    merged = repos._with_registry([trunk])
+    assert {c.namespace: c.shard_group for c in merged} == {
+        "code-a": "heavy",
+        "code-a-26-8": "heavy",
+        "code-a-x": "heavy",
+        "code-b": "",
+    }
+    assert len({shards.entry_group(c) for c in merged if c.repo == "o/a"}) == 1
+
+
 def _registry_row(group: str = "") -> Any:
     return repo_registry.row_to_config(
         {"org": "o", "namespace": "code-a", "repo": "o/a", "row_kind": "page", "shard_group": group}

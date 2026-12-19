@@ -587,6 +587,20 @@ async def set_shard_group(
     await CodeRepo(ch).insert_code_repo_row(row)
 
 
+async def set_shard_groups(org: str, entries: Sequence[Any], group: str, *, same_repo: Any) -> bool:
+    """Every registry row of one repository (`entries`, each as read) set to `group`
+    together: under the Postgres authority one compare-and-set over the whole repository
+    (`pg_code_repos.change_shard_groups`). False when the Postgres head holds no such rows
+    (the caller moves them one by one, as ClickHouse versions)."""
+    from server.core import pg_code_repos
+
+    if not pg.enabled():
+        return False
+    return await pg_code_repos.change_shard_groups(
+        org, {c.namespace: c.shard_group for c in entries}, group, same_repo=same_repo
+    )
+
+
 RELEASE_BRANCH_RE = re.compile(r"^(v?\d+\.\d+(\.\d+)?(\.x)?|(release|releases|stable|rel)[/-].+)$")
 
 

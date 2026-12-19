@@ -537,7 +537,39 @@ def _with_registry(env_repos: list[RepoConfig]) -> list[RepoConfig]:
         )
     seen = {(c.org, c.namespace) for c in out}
     extra = [c for c in entries if (c.org, c.namespace) not in seen and c.row_kind != "access"]
-    return out + extra
+    return out + _follow_operator_group(out, extra)
+
+
+def _mirror_ids(c: RepoConfig) -> set[Any]:
+    """What ties two entries to one repository: its clone, and its org with its remote."""
+    from server.code.domain.index.remote import repo_key
+
+    ids: set[Any] = {("remote", c.org, repo_key(c.repo, c.git_remote))}
+    if c.git_dir:
+        ids.add(("clone", os.path.realpath(c.git_dir)))
+    return ids
+
+
+def _follow_operator_group(
+    operator: list[RepoConfig], registry: list[RepoConfig]
+) -> list[RepoConfig]:
+    """The registry entries of a repository an operator entry also lists take the operator
+    entry's shard group: the operator's configuration places the repository (its entries
+    are not the registry's to move, `code.repo.set_shard_group` refuses them), and the
+    entries of one repository share a mirror that one group's pods clone. Without this a
+    registry release branch left in the default group beside an operator trunk moved to
+    another group would be placed on a pod of the other group."""
+    import dataclasses
+
+    placed: dict[Any, str] = {}
+    for c in operator:
+        for i in _mirror_ids(c):
+            placed.setdefault(i, c.shard_group)
+    out: list[RepoConfig] = []
+    for c in registry:
+        group = next((placed[i] for i in _mirror_ids(c) if i in placed), c.shard_group)
+        out.append(c if group == c.shard_group else dataclasses.replace(c, shard_group=group))
+    return out
 
 
 def _scalar_entries(config: Settings, errors: dict[str, str]) -> list[RepoConfig]:
