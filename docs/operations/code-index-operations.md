@@ -895,7 +895,9 @@ memory the workers process has. The full index of such a tree takes about an hou
   is an extended one, another referenced one of another name or one outside the member
   whose references reach it, or one a link names, or a `package.json` an `extends` entry
   that is no file path looks for, such as the nearest one to its config, a created or
-  deleted one included),
+  deleted one included; and of each member a changed `package.json` above it is the
+  nearest one to at either end of the window, as TypeScript reads a file's `type`,
+  `imports` and self-named `exports` from that one),
   since a `paths` alias or a package's `exports` can retarget an import in a file that did
   not change. Such a rebuild lists as deleted each tracked file it no longer compiles (one
   a tsconfig's `files` or `include` stopped naming), so its compiler rows are retired
@@ -2833,15 +2835,22 @@ not hold. When the commit its tier's watermark holds is not that base, as when a
 a later window applies before the batch of the window between, the batch marks stale at
 its commit each file of its tier with compiler rows that it does not list and whose bytes
 differ between the watermark's commit and its base, outside its own window, before it
-moves; the batch of the window between, late then, applies them and ends the marks. Where
-that window changes a file the tier's build reads beside its sources (a `.json` config,
-manifest or lockfile for TypeScript, a `go.mod`, `go.sum` or `go.work` for Go, the
-`pyrightconfig.json` scip-python reads, a `CMakeLists.txt` or `.cmake` file for C++), the
-batch marks every file of its tier with compiler rows that it does not list, as that change
-can move the rows of a file whose bytes it keeps; each mark ends when a delta applies the
-file, or at the tier's next full run. A late batch leaves each of its files with no
-compiler rows, marked stale at its commit, where the window from its commit to the later
-one changes such a file: the later build may have left the file out. A
+moves; the batch of the window between, late then, applies them and ends the marks. For
+the TypeScript tier it also marks each file of a name one of those files has beside it
+(`view.tsx` beside an added or deleted `view.ts`), as a project's `include` keeps one file
+of a name. Where that window, from the commit a late batch's move kept when there is one,
+changes a file the tier's build reads beside its sources (for TypeScript a package
+manifest, a lockfile, a workspace file, or a `tsconfig*.json` or `jsconfig*.json` by its
+name; for Go a `go.mod`, `go.sum`, `go.work` or `go.work.sum`; for Python the root
+`pyrightconfig.json` or `scip-pyrightconfig.json`; for C++ a `CMakeLists.txt`, a `.cmake`
+file or a `compile_commands.json`), the batch marks every file of its tier with compiler
+rows that it does not list, with `window:` and that window, as that change can move the
+rows of a file whose bytes it keeps. The batch of that window ends each such mark of a file
+it does not name; a delta that applies the file, or the tier's next full run, ends the
+rest. A config a tsconfig extends under another name is not counted. Such a batch also
+records each file it deletes that holds no compiler row (`scip_dropped:<tier>:<path>` in
+`loom.code_index_state`, holding its commit), and a late batch of an earlier commit leaves
+such a file, marked stale at its commit, as one a later build wrote. A
 JVM batch, one with no base or a full one marks none, and so does one whose base or
 watermark is no full commit id or where no mirror here holds the three commits (both
 logged at info); one whose read of that window fails waits as above. Where a late

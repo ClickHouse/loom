@@ -2069,7 +2069,9 @@ async def _stage(
 ) -> str:
     """Stage `delta` as the one part of `batch`, a new batch when it is None, as
     `code.scip_ingest` stages a part: a part sent again under a pending batch's ID
-    replaces the part and the batch's record. Returns the batch's id."""
+    replaces the part and the batch's record. It takes a producer of another tier than the
+    batch's, as an earlier release's ingest does and this one's refuses. Returns the
+    batch's id."""
     batch = batch or uuid.uuid4().hex
     payload = delta.model_dump_json()
     digest = hashlib.sha256(payload.encode()).hexdigest()
@@ -2556,6 +2558,18 @@ def _commits(root: Path, steps: list[tuple[str, dict[str, str]]]) -> dict[str, s
     return commits
 
 
+async def _stage_and_apply(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    monkeypatch: pytest.MonkeyPatch,
+    delta: ScipDelta,
+    ago: int,
+) -> None:
+    await _stage(repo, org, ns, delta, producer="scip-typescript")
+    await _apply_uploads(org, monkeypatch, _ago(ago))
+
+
 @pytest.mark.asyncio
 async def test_a_batch_past_a_window_that_changed_a_config_marks_the_files_it_does_not_list(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -2564,14 +2578,23 @@ async def test_a_batch_past_a_window_that_changed_a_config_marks_the_files_it_do
     `lib.g` from `a` on; `b` changes only another project's file. The batch of `b`, built
     from `a`, applies before the one of `a`: the window between, which no batch applied,
     lists the config alone. The config may move the rows of any file of the tier, so `b`'s
-    move marks each one it does not list, and `web/app.ts` reads stale until the batch of
-    `a`, late, applies it with the call."""
-    other, config = "pkg/b.ts", "web/tsconfig.json"
+    move marks each one it does not list, `web/app.ts` and `lib/c.ts`, with that window.
+    The batch of `a`, late, applies `web/app.ts` with the call, and ends the mark of
+    `lib/c.ts`, which its build over that window left as it was."""
+    other, third, config = "pkg/b.ts", "lib/c.ts", "web/tsconfig.json"
     root = tmp_path / "mirror"
     c = _commits(
         root,
         [
-            ("base", {TS: "f()\n", other: "// base\n", config: '{"compilerOptions": {}}\n'}),
+            (
+                "base",
+                {
+                    TS: "f()\n",
+                    other: "// base\n",
+                    third: "// c\n",
+                    config: '{"compilerOptions": {}}\n',
+                },
+            ),
             ("a", {config: '{"compilerOptions": {"paths": {"lib": ["lib"]}}}\n'}),
             ("b", {other: "// b\n"}),
         ],
@@ -2579,76 +2602,136 @@ async def test_a_batch_past_a_window_that_changed_a_config_marks_the_files_it_do
     org, ns = unique_org("scip-ts-config-gap"), "code-ts-config-gap"
     _entry(monkeypatch, org, ns, str(root / ".git"))
     repo = await _repo()
-    paths = [TS, other]
+    paths = [TS, other, third]
     blobs = {p: _git(root, "rev-parse", f"{c['b']}:{p}") for p in paths}
     _fast_tier_writes(ch_client, org, ns, paths, _ago(180), c["b"], blobs)
-    seeded = ScipDelta(
-        commit=c["base"], files=[_symbol_file(TS, "app.f"), _symbol_file(other, "b")]
-    )
-    await _stage(repo, org, ns, seeded, producer="scip-typescript")
-    await _apply_uploads(org, monkeypatch, _ago(150))
+    seeded = ScipDelta(commit=c["base"], files=[_symbol_file(p, p) for p in paths])
+    await _stage_and_apply(repo, org, ns, monkeypatch, seeded, 150)
     later = ScipDelta(commit=c["b"], base=c["a"], files=[_symbol_file(other, "b.b")])
-    await _stage(repo, org, ns, later, producer="scip-typescript")
-    await _apply_uploads(org, monkeypatch, _ago(120))
+    await _stage_and_apply(repo, org, ns, monkeypatch, later, 120)
     assert await repo.get_state(org, ns, "scip_commit_ts") == c["b"]
-    assert await repo.scip_stale_paths(org, ns, paths) == {TS}
-    call = ScipEdge(from_qualified_name="app.f", to_qualified_name="lib.g", line=1)
-    caller = ScipFile(path=TS, symbols=_symbol_file(TS, "app.f").symbols, edges=[call])
-    await _stage(
-        repo,
-        org,
-        ns,
-        ScipDelta(commit=c["a"], base=c["base"], files=[caller]),
-        producer="scip-typescript",
-    )
-    await _apply_uploads(org, monkeypatch, _ago(60))
+    assert await repo.scip_stale_paths(org, ns, paths) == {TS, third}
+    window = f"window:{c['base']}..{c['a']}"
+    assert await repo.scip_stale_marks(org, ns, "typescript", value=window) == {TS, third}
+    call = ScipEdge(from_qualified_name=TS, to_qualified_name="lib.g", line=1)
+    caller = ScipFile(path=TS, symbols=_symbol_file(TS, TS).symbols, edges=[call])
+    built = ScipDelta(commit=c["a"], base=c["base"], files=[caller])
+    await _stage_and_apply(repo, org, ns, monkeypatch, built, 60)
     assert len(await repo.live_edges_for_path(org, ns, TS, "scip")) == 1
-    assert TS not in await repo.scip_stale_marks(org, ns, "typescript")
+    assert await repo.scip_stale_marks(org, ns, "typescript") == set()
+    assert await repo.scip_stale_paths(org, ns, paths) == set()
 
 
 @pytest.mark.asyncio
-async def test_a_late_batch_leaves_a_file_with_no_rows_where_a_later_window_changed_a_config(
+async def test_a_batch_after_a_late_move_back_marks_no_file_for_a_config_the_kept_build_read(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`a` changes `web/x.ts`, `b` changes `web/tsconfig.json` and `c` changes `web/z.ts`.
+    The batch of `b`, built from `a`, applies first, then the late batch of `a`, which
+    moves the watermark back to `a` and keeps `b`. The batch of `c`, built from `b`, finds
+    the config changed between the watermark's commit and its base, but `b`'s build read
+    that change: it marks no file."""
+    x, z, config = "web/x.ts", "web/z.ts", "web/tsconfig.json"
+    root = tmp_path / "mirror"
+    c = _commits(
+        root,
+        [
+            ("base", {x: "// base\n", z: "// base\n", config: "{}\n"}),
+            ("a", {x: "// a\n"}),
+            ("b", {config: '{"compilerOptions": {"strict": true}}\n'}),
+            ("c", {z: "// c\n"}),
+        ],
+    )
+    org, ns = unique_org("scip-ts-kept-config"), "code-ts-kept-config"
+    _entry(monkeypatch, org, ns, str(root / ".git"))
+    repo = await _repo()
+    blobs = {p: _git(root, "rev-parse", f"{c['c']}:{p}") for p in (x, z)}
+    _fast_tier_writes(ch_client, org, ns, [x, z], _ago(180), c["c"], blobs)
+    seeded = ScipDelta(commit=c["base"], files=[_symbol_file(x, "x"), _symbol_file(z, "z")])
+    await _stage_and_apply(repo, org, ns, monkeypatch, seeded, 170)
+    for name, base, path, ago in (("b", "a", z, 150), ("a", "base", x, 120), ("c", "b", z, 90)):
+        delta = ScipDelta(commit=c[name], base=c[base], files=[_symbol_file(path, name)])
+        await _stage_and_apply(repo, org, ns, monkeypatch, delta, ago)
+    assert await repo.get_state(org, ns, "scip_commit_ts") == c["c"]
+    assert await repo.scip_stale_marks(org, ns, "typescript") == set()
+
+
+@pytest.mark.asyncio
+async def test_a_batch_past_a_window_that_added_a_file_beside_one_of_its_name_marks_that_one(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`a` adds `web/view.ts` beside `web/view.tsx`, which a project's `include` then leaves
+    out, its bytes kept; `b` changes another project's file. The batch of `b`, built from
+    `a`, applies first and marks `web/view.tsx`, whose rows `a`'s build retires; the late
+    batch of `a` retires them and ends the mark."""
+    tsx, ts, other = "web/view.tsx", "web/view.ts", "pkg/b.ts"
+    root = tmp_path / "mirror"
+    c = _commits(
+        root,
+        [
+            ("base", {tsx: "// tsx\n", other: "// base\n"}),
+            ("a", {ts: "// ts\n"}),
+            ("b", {other: "// b\n"}),
+        ],
+    )
+    org, ns = unique_org("scip-ts-same-name"), "code-ts-same-name"
+    _entry(monkeypatch, org, ns, str(root / ".git"))
+    repo = await _repo()
+    paths = [tsx, ts, other]
+    blobs = {p: _git(root, "rev-parse", f"{c['b']}:{p}") for p in paths}
+    _fast_tier_writes(ch_client, org, ns, paths, _ago(180), c["b"], blobs)
+    seeded = ScipDelta(commit=c["base"], files=[_symbol_file(tsx, "v"), _symbol_file(other, "b")])
+    await _stage_and_apply(repo, org, ns, monkeypatch, seeded, 150)
+    later = ScipDelta(commit=c["b"], base=c["a"], files=[_symbol_file(other, "b.b")])
+    await _stage_and_apply(repo, org, ns, monkeypatch, later, 120)
+    assert await repo.scip_stale_paths(org, ns, [tsx, other]) == {tsx}
+    built = ScipDelta(
+        commit=c["a"], base=c["base"], files=[_symbol_file(ts, "v.ts")], deleted_files=[tsx]
+    )
+    await _stage_and_apply(repo, org, ns, monkeypatch, built, 60)
+    assert await _names(repo, org, ns, tsx) == set()
+    assert await _names(repo, org, ns, ts) == {"v.ts"}
+    assert await repo.scip_stale_marks(org, ns, "typescript") == set()
+
+
+@pytest.mark.asyncio
+async def test_a_late_batch_leaves_a_file_a_later_batch_dropped_with_no_rows_to_retire(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """`web/extra.ts` keeps its bytes; `base` leaves it out of the project, `a`'s config
-    takes it in and `b`'s leaves it out again. The batch of `b` deletes it, with no rows
-    to retire, before the late batch of `a` applies its symbol: a later build may have
-    dropped any file with no rows past a config change, so `a`'s batch leaves it, with no
-    rows, marked stale at `a`, from which the tier's next build lists it."""
-    extra, config = "web/extra.ts", "web/tsconfig.json"
+    takes it in and `b`'s leaves it out again, and `a` adds `lib/n.ts` in another project.
+    The batch of `b`, built from `a`, applies first and deletes `web/extra.ts`, which holds
+    no rows to retire: the deletion is kept as `b`'s build's. The late batch of `a` then
+    leaves the file, with no rows, marked stale at `a`, and writes `lib/n.ts`, which no
+    later build dropped."""
+    extra, added, config = "web/extra.ts", "lib/n.ts", "web/tsconfig.json"
     root = tmp_path / "mirror"
     out, into = '{"files": ["app.ts"]}\n', '{"files": ["app.ts", "extra.ts"]}\n'
     c = _commits(
         root,
         [
             ("base", {TS: "f()\n", extra: "x()\n", config: out}),
-            ("a", {config: into}),
+            ("a", {config: into, added: "n()\n"}),
             ("b", {config: out}),
         ],
     )
     org, ns = unique_org("scip-ts-config-out"), "code-ts-config-out"
     _entry(monkeypatch, org, ns, str(root / ".git"))
     repo = await _repo()
-    paths = [TS, extra]
+    paths = [TS, extra, added]
     blobs = {p: _git(root, "rev-parse", f"{c['b']}:{p}") for p in paths}
     _fast_tier_writes(ch_client, org, ns, paths, _ago(180), c["b"], blobs)
-    await _stage(
-        repo,
-        org,
-        ns,
-        ScipDelta(commit=c["base"], files=[_symbol_file(TS, "app.f")]),
-        producer="scip-typescript",
-    )
-    await _apply_uploads(org, monkeypatch, _ago(150))
+    seeded = ScipDelta(commit=c["base"], files=[_symbol_file(TS, "app.f")])
+    await _stage_and_apply(repo, org, ns, monkeypatch, seeded, 150)
     dropped = ScipDelta(commit=c["b"], base=c["a"], deleted_files=[extra])
-    await _stage(repo, org, ns, dropped, producer="scip-typescript")
-    await _apply_uploads(org, monkeypatch, _ago(120))
-    taken = ScipDelta(commit=c["a"], base=c["base"], files=[_symbol_file(extra, "extra.x")])
-    await _stage(repo, org, ns, taken, producer="scip-typescript")
-    await _apply_uploads(org, monkeypatch, _ago(60))
+    await _stage_and_apply(repo, org, ns, monkeypatch, dropped, 120)
+    files = [_symbol_file(extra, "extra.x"), _symbol_file(added, "n")]
+    taken = ScipDelta(commit=c["a"], base=c["base"], files=files)
+    await _stage_and_apply(repo, org, ns, monkeypatch, taken, 60)
     assert await repo.get_state(org, ns, "scip_commit_ts") == c["a"]
     assert await _names(repo, org, ns, extra) == set()
-    assert await repo.scip_stale_marks(org, ns, "typescript", value=c["a"]) >= {extra}
+    assert await _names(repo, org, ns, added) == {"n"}
+    assert await repo.scip_stale_marks(org, ns, "typescript", value=c["a"]) == {extra}
 
 
 @pytest.mark.asyncio
@@ -2714,7 +2797,8 @@ async def test_parts_an_upload_of_another_producer_replaced_after_the_poll_wait_
     ch_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The pass's poll names a TypeScript batch at `C2`, and before it reads the parts an
-    upload sends a Python delta of `C2` under the same ID, with its record. The commit
+    upload sends a Python delta of `C2` under the same ID, with its record, as an ingest
+    pod of the release before takes it (this one's refuses the part). The commit
     matches, but the parts are another tier's: the batch stays pending, no file is written
     and no watermark moves, and the next pass applies the Python delta and moves the
     Python watermark."""

@@ -237,6 +237,9 @@ class _Uploads:
     async def scip_parts(self, org: str, ns: str, batch_id: str) -> list[dict[str, object]]:
         return [{"seq": 0, "payload": self.payload, "payload_hash": ""}]
 
+    async def get_scip_batch(self, org: str, ns: str, batch_id: str) -> dict[str, object]:
+        return (await self.pending_scip_batches())[0]  # read again after the parts
+
     async def upsert_scip_batch(self, org: str, ns: str, batch_id: str, **kw: object) -> None:
         self.statuses.append(f"{kw['status']}: {kw.get('error', '')}")
 

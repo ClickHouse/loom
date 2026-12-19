@@ -224,29 +224,45 @@ _ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
 
 
 # The files beside its sources that each tier's harness reads to decide what its build
-# compiles and how it resolves a name, by name and by ending: a TypeScript config (a
-# tsconfig, a jsconfig, any config one extends, a manifest, each a `.json` file) or
-# lockfile (`scip_ts_projects.py`), a Go module's go.mod or go.sum, the config scip-python
-# reads (`run_python_delta.sh`), and what cmake configures the compilation database from
+# compiles and how it resolves a name: a TypeScript package manifest, lockfile, tsconfig or
+# jsconfig, by name (`scip_ts_projects.is_project_config_change`), a Go module's go.mod or
+# go.sum and a workspace's go.work, the config scip-python reads at the root
+# (`run_python_delta.sh`), and what cmake configures the compilation database from
 # (`run_delta.sh`). A window that changes one can change the rows of a file whose bytes it
-# leaves. The JVM tier's batches read no window: their watermark is dated by indexed_at.
-_BUILD_INPUTS: dict[str, tuple[frozenset[str], tuple[str, ...]]] = {
-    "typescript": (
-        frozenset({"yarn.lock", "pnpm-lock.yaml", "pnpm-workspace.yaml", "bun.lock", "bun.lockb"}),
-        (".json",),
-    ),
-    "go": (frozenset({"go.mod", "go.sum", "go.work", "go.work.sum"}), ()),
-    "python": (frozenset({"pyrightconfig.json", "scip-pyrightconfig.json"}), ()),
-    "clang": (frozenset({"cmakelists.txt", "compile_commands.json"}), (".cmake",)),
-}
+# leaves. A config a tsconfig extends under another name is not one: the harness follows
+# `extends` in the checkout, which the server does not read. The JVM tier's batches read
+# no window: their watermark is dated by indexed_at.
+_TS_CONFIG_NAMES = frozenset(
+    {
+        "package-lock.json",
+        "yarn.lock",
+        "pnpm-lock.yaml",
+        "bun.lock",
+        "bun.lockb",
+        "npm-shrinkwrap.json",
+        "package.json",
+        "pnpm-workspace.yaml",
+        "lerna.json",
+        "nx.json",
+        "turbo.json",
+        "rush.json",
+    }
+)
 
 
 def build_input(producer: str, path: str) -> bool:
-    """Whether `path` is a file `producer`'s tier reads beside its sources to build them
-    (`_BUILD_INPUTS`), its name's ASCII letters folded."""
-    names, endings = _BUILD_INPUTS.get(normalize_producer(producer), (frozenset(), ()))
-    low = path.translate(_ASCII_LOWER)
-    return low.rsplit("/", 1)[-1] in names or low.endswith(endings)
+    """Whether `path` is a file `producer`'s tier reads beside its sources to build them."""
+    tier, name = normalize_producer(producer), path.rsplit("/", 1)[-1]
+    if tier == "typescript":
+        configured = name.startswith(("tsconfig", "jsconfig")) and name.endswith(".json")
+        return configured or name in _TS_CONFIG_NAMES
+    if tier == "go":
+        return name in ("go.mod", "go.sum", "go.work", "go.work.sum")
+    if tier == "python":
+        return path in ("pyrightconfig.json", "scip-pyrightconfig.json")
+    if tier == "clang":
+        return name in ("CMakeLists.txt", "compile_commands.json") or name.endswith(".cmake")
+    return False
 
 
 def path_tier(path: str) -> str:

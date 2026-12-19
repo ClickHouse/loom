@@ -951,6 +951,31 @@ def test_a_jsconfig_change_of_a_member_named_by_it_reindexes_that_member(
     assert "--changed-files" not in _convert_args(log)
 
 
+def test_an_imports_change_in_a_package_json_above_a_member_reindexes_that_member(
+    tmp_path: Path,
+) -> None:
+    """`packages/package.json`, above the member `packages/app`, maps `#shared` for the
+    member's files, as the nearest `package.json` scope does: moving its target selects
+    that member and converts its whole index, though no TypeScript file changed. The member
+    `packages/lib` has a `package.json` of its own, nearer, and is not selected."""
+    repo = _repo(tmp_path)
+    imports = {"name": "pkgs", "imports": {"#shared": "./app/src/one.js"}}
+    for rel, text in {
+        "packages/package.json": json.dumps(imports),
+        "packages/lib/package.json": json.dumps({"name": "lib"}),
+        "packages/app/src/one.ts": "export function f() {}\n",
+        "packages/app/src/two.ts": "export function f() {}\n",
+    }.items():
+        (repo / rel).write_text(text)
+    base = _commit(repo, "shared to one")
+    imports["imports"] = {"#shared": "./app/src/two.js"}
+    (repo / "packages/package.json").write_text(json.dumps(imports))
+    head = _commit(repo, "shared to two")
+    log = _run(tmp_path, repo, base, head)
+    assert _targets(_runs(log)) == ["packages/app"]
+    assert "--changed-files" not in _convert_args(log)
+
+
 @pytest.mark.parametrize("change", ["edit", "delete"])
 @pytest.mark.parametrize("layout", ["umbrella", "workspace"])
 def test_a_change_to_a_config_a_member_extends_converts_every_member(

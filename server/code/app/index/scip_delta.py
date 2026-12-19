@@ -26,7 +26,7 @@ from collections.abc import Callable, Generator
 from contextlib import AbstractAsyncContextManager
 from datetime import datetime
 from pathlib import Path
-from typing import Annotated, Any, Literal, Protocol
+from typing import Annotated, Any, Literal, NamedTuple, Protocol
 
 from pydantic import BaseModel, Field
 
@@ -42,13 +42,21 @@ from server.code.domain.index.blame_range import sha_text
 from server.code.domain.index.compiler_tiers import (
     CLOCK_MARGIN,
     INDEXED_AT_TIERS,
+    SUFFIXES,
     TIERS,
     build_input,
     owns_path,
 )
-from server.code.domain.index.state import MARKS_PAGE, REVISION_MARK, SCIP_STALE_PREFIX
+from server.code.domain.index.state import (
+    MARKS_PAGE,
+    REVISION_MARK,
+    SCIP_DROPPED_PREFIX,
+    SCIP_STALE_PREFIX,
+    WINDOW_MARK,
+)
 from server.code.store.index import CodeRepo, build_row
 from server.core.ch import own_write_reads
+from server.core.ch_params import chunks
 from server.core.errors import caller_text
 from server.workers import pass_context
 
@@ -305,6 +313,7 @@ async def apply_delta(
     tier: str,
     leased: Callable[[], AbstractAsyncContextManager[Any]] = contextlib.nullcontext,
     late: str = "",
+    record_dropped: bool = False,
 ) -> ScipApplyStats:
     """Apply `delta` a round of files at a time, each round read off the event loop; its
     deleted paths go last. A `late` delta, an uploaded batch whose commit `late` follows,
@@ -370,7 +379,17 @@ async def apply_delta(
         stats.ctor_calls_withdrawn = True
     rounds = delta.rounds(APPLY_ROUND_FILES, keep)
     refreshed, applied, marked, restored, left = await _apply_rounds(
-        repo, org, ns, tier, delta, rounds, skipped_paths, stats, leased, late=late
+        repo,
+        org,
+        ns,
+        tier,
+        delta,
+        rounds,
+        skipped_paths,
+        stats,
+        leased,
+        late=late,
+        record_dropped=record_dropped and not late,
     )
     if stats.files_skipped_other_tier:
         logger.warning(
@@ -387,6 +406,7 @@ async def apply_delta(
     skipped |= left
     refreshed |= {p for p in marked if out_of_scope(p) or refused(p)}
     async with leased():
+        await end_window_marks(repo, org, ns, tier, delta)
         await _mark_stale(
             repo,
             org,
@@ -440,11 +460,10 @@ async def _written_past(
     symbol the path's document holds is the build's, at any path (`scip_key_commits`): the
     key holds no path, so a build that moved the symbol to another file wrote the row the
     document would replace. A row of a commit `later` does not contain, as a retirement
-    at a commit a push rewrote away, is no build the watermark stood for. A path with no
-    compiler row counts too where the window from `commit` to `later` changes a file the
-    tier's build reads beside its sources (`build_input`): a later build past that change
-    may have left the file out, as a tsconfig that stops naming it does, and its deletion
-    retired nothing to read. Raises where no mirror here holds `commit`, which
+    at a commit a push rewrote away, is no build the watermark stood for. A build that
+    deleted the path with no compiler row to retire wrote it too, where its batch's base was
+    not its tier's watermark's commit (`SCIP_DROPPED_PREFIX`), as one whose config stopped
+    naming the file does. Raises where no mirror here holds `commit`, which
     `watermark_past` read: the batch fails, its files marked; `OrderUnread` where a read of
     the mirror fails, and the batch waits."""
     from server.code.app.index import gitrepo
@@ -456,31 +475,33 @@ async def _written_past(
         for sym in [] if f.deleted else f.symbols:
             key = (sym.qualified_name, symbol_id(sym.qualified_name, sym.signature))
             holders.setdefault(key, set()).add(f.path)
+    paths = sorted({f.path for f in files})
+    dropped = {f"{SCIP_DROPPED_PREFIX}{tier}:{p}": p for p in paths}
+    drops: dict[str, str] = {}
     with own_write_reads():
-        at = await repo.scip_row_commits(org, ns, sorted({f.path for f in files}))
+        at = await repo.scip_row_commits(org, ns, paths)
         keyed = await repo.scip_key_commits(org, ns, list(holders)) if holders else {}
+        for part in chunks(list(dropped)):
+            drops |= await repo.get_states(org, ns, part)
     for key, written in keyed.items():
         for path in holders[key]:
             at.setdefault(path, set()).add(written)
+    for name, written in drops.items():
+        if written:
+            at.setdefault(dropped[name], set()).add(written)
     others = {c for commits in at.values() for c in commits if c and c != commit}
-    rowless = {f.path for f in files if not f.deleted} - set(at)
-    if not others and not rowless:
+    if not others:
         return set()
-    beyond: set[str] = set()
     try:
         git_dir = await _mirror_here(org, ns, commit)
-        if git_dir and others:
+        if git_dir:
             beyond = await gitrepo.not_contained(git_dir, others, commit)
             beyond -= await gitrepo.not_contained(git_dir, beyond, later)
-        if git_dir and rowless:
-            window = await gitrepo.diff_name_only(git_dir, commit, later, limit=sys.maxsize)
-            if not any(build_input(tier, p) for p in window):
-                rowless = set()
     except _unread_mirror() as e:
         raise OrderUnread(f"no read of the rows' commits past {commit[:12]}: {e}") from e
     if not git_dir:
         raise RuntimeError(f"no mirror here holds {commit[:12]}, which the watermark follows")
-    return {p for p, commits in at.items() if commits & beyond} | rowless
+    return {p for p, commits in at.items() if commits & beyond}
 
 
 async def _apply_rounds(
@@ -495,6 +516,7 @@ async def _apply_rounds(
     leased: Callable[[], AbstractAsyncContextManager[Any]],
     *,
     late: str,
+    record_dropped: bool,
 ) -> tuple[set[str], set[str], set[str], set[str], set[str]]:
     """Apply `rounds`, each read off the event loop and written in `leased()`: the paths
     the rounds refreshed, those they applied, the tier's marks read before them, the
@@ -525,7 +547,12 @@ async def _apply_rounds(
                 for f in batch
                 if not (f.deleted and (f.path in skipped_paths or not owns_path(tier, f.path)))
             ]
-            batch = await _with_rows_to_retire(repo, org, ns, batch, marked)
+            batch, rowless = await _with_rows_to_retire(repo, org, ns, batch, marked)
+            if rowless and record_dropped:
+                async with leased():
+                    check_held()
+                    prefix = f"{SCIP_DROPPED_PREFIX}{tier}:"
+                    await repo.set_states(org, ns, {prefix + p: delta.commit for p in rowless})
             if late and (
                 newer := await _written_past(repo, org, ns, tier, delta.commit, batch, late)
             ):
@@ -718,9 +745,37 @@ async def watermark_past(repo: CodeRepo, org: str, ns: str, tier: str, commit: s
     return ""
 
 
-async def window_unbuilt(
-    repo: CodeRepo, org: str, ns: str, tier: str, delta: ScipDelta
-) -> list[str]:
+class Unbuilt(NamedTuple):
+    """What `window_unbuilt` finds of a batch's window: the files to mark, the value each
+    mark holds, and whether the batch's base is not the commit its tier's watermark holds
+    (`gap`), so a late batch of the window between may come."""
+
+    paths: tuple[str, ...] = ()
+    mark: str = ""
+    gap: bool = False
+
+
+# A TypeScript file's name without its extension: an `include` wildcard keeps one file of
+# a name, so a window that adds or deletes one gives a project another file of that name,
+# its bytes kept (`scip_ts_projects.same_name_files`).
+_TS_NAME = re.compile(
+    r"((?-i:\.d\.(ts|mts|cts))|\.(ts|tsx|mts|cts|js|jsx|mjs|cjs))$", re.IGNORECASE
+)
+_TS_ENDINGS = tuple(
+    e for low in (".d.ts", ".d.mts", ".d.cts", *SUFFIXES["typescript"]) for e in (low, low.upper())
+)
+
+
+def _with_same_names(tier: str, paths: set[str]) -> set[str]:
+    """`paths` and, for the TypeScript tier, every file of a name one of them has beside
+    it, whatever its extension (`_TS_NAME`)."""
+    if tier != "typescript":
+        return paths
+    names = {_TS_NAME.sub("", p) for p in paths if owns_path(tier, p)}
+    return paths | {name + ending for name in names for ending in _TS_ENDINGS}
+
+
+async def window_unbuilt(repo: CodeRepo, org: str, ns: str, tier: str, delta: ScipDelta) -> Unbuilt:
     """The files of `tier` an uploaded batch's move would vouch for though its build did
     not compile them: those it does not list whose bytes at the batch's base, the commit
     its build ran from, differ from the bytes the file's compiler rows were built from.
@@ -728,27 +783,31 @@ async def window_unbuilt(
     of the later commit a late batch's move kept beside it wrote (`moved_detail`,
     `scip_row_commits`), at that later commit. They differ when a batch of a later window
     applies before the batch of the window between, as a producer's jobs can finish out of
-    order. Empty for a tier dated by indexed_at, a batch with no base or a full one, one
-    built from the commit its rows stand for, while the watermark is unset, and, logged,
-    where no mirror here holds the batch's commit, the watermark's and the base, or one of
-    them is no full commit id. A file the batch's own window changes is its build's, or
-    that of another batch of the same build, as each Go module's is, and is not marked.
-    Where the window between changes a file the tier's build reads beside its sources (a
-    tsconfig, a go.mod: `build_input`), every file of the tier holding compiler rows that
-    the batch does not list is one: that change can move a file's rows and leave its bytes.
+    order. For the TypeScript tier, a file of a name such a file has beside it is one too,
+    as a project's `include` keeps one file of a name (`_with_same_names`). Their marks
+    hold the batch's commit. Empty for a tier dated by indexed_at, a batch with no base or a
+    full one, one built from the commit its rows stand for, while the watermark is unset,
+    and, logged, where no mirror here holds the batch's commit, the watermark's and the
+    base, or one of them is no full commit id. A file the batch's own window changes is its
+    build's, or that of another batch of the same build, as each Go module's is, and is not
+    marked. Where the window between, from the kept commit when there is one, changes a file
+    the tier's build reads beside its sources (`build_input`), every file of the tier
+    holding compiler rows that the batch does not list is one, as that change can move a
+    file's rows and leave its bytes; their marks hold `WINDOW_MARK` and that window, which
+    the batch of the window ends for each file it does not list (`end_window_marks`).
     `OrderUnread` when a read of the mirror fails: the batch waits for one that works."""
     from server.code.app.index import gitrepo
     from server.code.domain.index.compiler_tiers import moved_detail_of
 
     base = delta.base.strip().lower()
     if tier in INDEXED_AT_TIERS or not base or FEATURE_FULL in delta.features:
-        return []
+        return Unbuilt()
     with own_write_reads():
         entry = await repo.get_state_entry(org, ns, _WATERMARKS[tier]) or {}
     held = str(entry.get("value") or "")
     kept = moved_detail_of(entry.get("detail"))[2]
     if not held or (held == base and not kept):
-        return []
+        return Unbuilt()
     if not all(_FULL_SHA.fullmatch(c) for c in (base, held, kept or held)):
         logger.info(
             "compiler tier: %s: the batch of %s names a base, %s, or its watermark a commit,"
@@ -758,11 +817,11 @@ async def window_unbuilt(
             base[:12],
             held[:12],
         )
-        return []
+        return Unbuilt()
     try:
         git_dir = await _mirror_here(org, ns, delta.commit)
         if git_dir is None:
-            return []
+            return Unbuilt()
         if not git_dir or await gitrepo.missing_commits(git_dir, [held, base]):
             logger.info(
                 "compiler tier: %s: no mirror here holds %s, %s and %s; the window between"
@@ -772,7 +831,7 @@ async def window_unbuilt(
                 held[:12],
                 base[:12],
             )
-            return []
+            return Unbuilt()
         if kept and await gitrepo.missing_commits(git_dir, [kept]):
             kept = ""  # unread, every file is read against the watermark's commit
         changed = set(await gitrepo.diff_name_only(git_dir, held, base, limit=sys.maxsize))
@@ -784,29 +843,32 @@ async def window_unbuilt(
         own = set(await gitrepo.diff_name_only(git_dir, base, delta.commit, limit=sys.maxsize))
     except _unread_mirror() as e:
         raise OrderUnread(f"no read of the window {held[:12]}..{base[:12]}: {e}") from e
+    gap = held != base
     listed = {f.path for f in delta.files} | set(delta.deleted_files) | set(delta.skipped_files)
-    gap = (changed | since_kept) - own
-    if any(build_input(tier, p) for p in gap):
-        # a config or manifest whose change its build did not read can move the rows of any
-        # file of the tier, its bytes kept: each one it does not list
+    # the kept commit's build wrote its window's rows: only what changed since is unbuilt
+    if any(build_input(tier, p) for p in (since_kept if kept else changed) - own):
         with own_write_reads():
             rowed = await repo.live_scip_rowed_paths(org, ns)
-        return sorted(p for p in rowed - listed if owns_path(tier, p))
-    asked = sorted(p for p in gap - listed if owns_path(tier, p))
-    if not kept or not asked:
-        return asked
-    with own_write_reads():
-        at = await repo.scip_row_commits(org, ns, asked)
-    return [p for p in asked if (p in since_kept if kept in at.get(p, ()) else p in changed)]
+        window = f"{WINDOW_MARK}{kept or held}..{base}"
+        return Unbuilt(tuple(sorted(p for p in rowed - listed if owns_path(tier, p))), window, gap)
+    own = _with_same_names(tier, own)
+    changed, since_kept = _with_same_names(tier, changed), _with_same_names(tier, since_kept)
+    asked = sorted(p for p in (changed | since_kept) - own - listed if owns_path(tier, p))
+    if kept and asked:
+        with own_write_reads():
+            at = await repo.scip_row_commits(org, ns, asked)
+        asked = [p for p in asked if (p in since_kept if kept in at.get(p, ()) else p in changed)]
+    return Unbuilt(tuple(asked), delta.commit, gap)
 
 
 async def mark_window_unbuilt(
-    repo: CodeRepo, org: str, ns: str, tier: str, commit: str, paths: list[str]
+    repo: CodeRepo, org: str, ns: str, tier: str, unbuilt: Unbuilt
 ) -> None:
-    """Mark stale at `commit` each of `paths` (`window_unbuilt`) that holds compiler rows
-    and no mark in force, `MARKS_PAGE` at a time: a delta of the tier that applies or
-    deletes the file ends the mark, as the late batch of the window does."""
+    """Mark stale each of the files `window_unbuilt` found that holds compiler rows and no
+    mark in force, with the value it chose, `MARKS_PAGE` at a time: a delta of the tier that
+    applies or deletes the file ends the mark, as the late batch of the window does."""
     prefix = f"{SCIP_STALE_PREFIX}{tier}:"
+    paths = list(unbuilt.paths)
     for start in range(0, len(paths), MARKS_PAGE):
         page = paths[start : start + MARKS_PAGE]
         with own_write_reads():
@@ -815,7 +877,27 @@ async def mark_window_unbuilt(
                 to_mark -= await repo.scip_stale_marks(org, ns, tier, paths=sorted(to_mark))
         if to_mark:
             check_held()
-            await repo.set_states(org, ns, {prefix + p: commit for p in sorted(to_mark)})
+            await repo.set_states(org, ns, {prefix + p: unbuilt.mark for p in sorted(to_mark)})
+
+
+async def end_window_marks(repo: CodeRepo, org: str, ns: str, tier: str, delta: _Delta) -> None:
+    """Empty each mark of `tier` that holds `WINDOW_MARK` and the window of an uploaded
+    `delta`, from its base to its commit, of a file it does not name: a batch past that
+    window marked every file of the tier it did not list (`window_unbuilt`), and this delta,
+    built over the window, holds each file whose rows the window moved. A delta with no
+    base ends none."""
+    if not isinstance(delta, ScipDelta) or not (base := delta.base.strip().lower()):
+        return
+    window = f"{WINDOW_MARK}{base}..{delta.commit.strip().lower()}"
+    with own_write_reads():
+        marked = await repo.scip_stale_marks(org, ns, tier, value=window)
+    named = {f.path for f in delta.files} | set(delta.deleted_files) | set(delta.skipped_files)
+    if ended := sorted(marked - named):
+        check_held()
+        prefix = f"{SCIP_STALE_PREFIX}{tier}:"
+        for start in range(0, len(ended), MARKS_PAGE):
+            page = ended[start : start + MARKS_PAGE]
+            await repo.set_states(org, ns, {prefix + p: "" for p in page})
 
 
 async def uncovered_of(
@@ -1080,15 +1162,17 @@ async def _mark_stale(
 
 async def _with_rows_to_retire(
     repo: Any, org: str, ns: str, batch: list[ScipFile], marked: set[str]
-) -> list[ScipFile]:
+) -> tuple[list[ScipFile], set[str]]:
     """`batch` without its deleted paths that hold no compiler row (`scip_rowed_paths`)
     and no mark of the tier (`marked`): they have nothing to retire. A rebuild lists every
-    tracked file its build leaves out, most of them never built."""
-    if not (gone := [f.path for f in batch if f.deleted and f.path not in marked]):
-        return batch
+    tracked file its build leaves out, most of them never built. Also the deleted paths
+    that hold no compiler row, marked or not."""
+    if not (gone := [f.path for f in batch if f.deleted]):
+        return batch, set()
     with own_write_reads():
         rowed = await repo.scip_rowed_paths(org, ns, gone)
-    return [f for f in batch if not f.deleted or f.path in marked or f.path in rowed]
+    kept = [f for f in batch if not f.deleted or f.path in marked or f.path in rowed]
+    return kept, set(gone) - set(rowed)
 
 
 async def _apply_files(

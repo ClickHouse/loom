@@ -85,11 +85,16 @@ def test_one_tier_owns_a_file_for_its_watermark_its_runs_and_the_reads_in_sql(pa
     [
         (
             "scip-typescript",
-            ["web/tsconfig.json", "config/base.JSON", "pkg/package.json", "yarn.lock"],
-            ["web/app.ts", "README.md", "go.mod"],
+            ["web/tsconfig.json", "tsconfig.base.json", "jsconfig.json", "pkg/package.json"],
+            ["web/app.ts", "web/locales/en.json", "config/base.json", "README.md", "go.mod"],
         ),
+        ("scip-typescript", ["yarn.lock", "pnpm-workspace.yaml", "web/bun.lockb"], []),
         ("scip-go", ["svc/go.mod", "go.sum", "go.work"], ["svc/main.go", "package.json"]),
-        ("scip-python", ["pyrightconfig.json"], ["lib/run.py", "pyproject.toml", "a.json"]),
+        (
+            "scip-python",
+            ["pyrightconfig.json", "scip-pyrightconfig.json"],
+            ["lib/run.py", "pyproject.toml", "lib/pyrightconfig.json"],
+        ),
         ("scip-clang", ["src/CMakeLists.txt", "cmake/deps.cmake"], ["src/core.cpp", "go.mod"]),
         ("scip-java", [], ["pom.xml", "build.gradle"]),
     ],

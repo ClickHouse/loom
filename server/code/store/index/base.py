@@ -17,6 +17,7 @@ from urllib.parse import quote
 from clickhouse_connect.driver.exceptions import DatabaseError
 
 from server.code.domain.index.state import (
+    SCIP_DROPPED_PREFIX,
     SCIP_STALE_PREFIX,
     IndexState,
     StateEntry,
@@ -350,10 +351,17 @@ class CodeRepoBase:
             SELECT state_key, state_value, detail, updated_at
             FROM loom.code_index_state FINAL
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
-              AND NOT startsWith(state_key, {{stale:String}}){_frozen_sync_rows()}
+              AND NOT startsWith(state_key, {{stale:String}})
+              AND NOT startsWith(state_key, {{dropped:String}}){_frozen_sync_rows()}
             ORDER BY state_key
             """,
-            {"org": org, "ns": ns, "stale": SCIP_STALE_PREFIX, **_frozen_sync_params()},
+            {
+                "org": org,
+                "ns": ns,
+                "stale": SCIP_STALE_PREFIX,
+                "dropped": SCIP_DROPPED_PREFIX,
+                **_frozen_sync_params(),
+            },
         )
         return {
             str(r["state_key"]): StateEntry(
@@ -375,12 +383,14 @@ class CodeRepoBase:
             SELECT org, namespace, state_key, state_value, detail, updated_at
             FROM loom.code_index_state FINAL
             WHERE (org, namespace) IN {{pairs:Array(Tuple(String, String))}}
-              AND NOT startsWith(state_key, {{stale:String}}){_frozen_sync_rows()}
+              AND NOT startsWith(state_key, {{stale:String}})
+              AND NOT startsWith(state_key, {{dropped:String}}){_frozen_sync_rows()}
             ORDER BY org, namespace, state_key
             """,
             {
                 "pairs": [(str(o), str(n)) for o, n in pairs],
                 "stale": SCIP_STALE_PREFIX,
+                "dropped": SCIP_DROPPED_PREFIX,
                 **_frozen_sync_params(),
             },
         )

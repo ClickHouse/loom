@@ -17,9 +17,9 @@
 # indexed as a whole. A delta still bounds the converted output with
 # --changed-files, and only the projects that contain those files, or that lie below a
 # changed package.json nearest to them, are indexed unless a shared config or lockfile
-# changed. A window that changes a manifest,
-# lockfile, tsconfig or jsconfig of one project, or of a selected member, or a
-# config a reference or a named project reads a project through, or one any of them
+# changed. A window that changes a manifest, lockfile, tsconfig or jsconfig of one
+# project, or of a selected member, or a config a reference or a named project reads a
+# project through, or one any of them
 # extends, or an umbrella tsconfig the member list is read from (every member, then),
 # converts the whole index instead, and lists as deleted each tracked file
 # only the rebuilt projects could give the index that it no longer holds (one a
