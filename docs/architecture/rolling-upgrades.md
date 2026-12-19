@@ -9123,8 +9123,9 @@ in ClickHouse as before.
      and `tests/integration/test_calibration_pg.py` checks them on a live Postgres;
      `tests/unit/test_moved_auth_tables.py` and the Postgres-mode integration runs
      (`tests/integration/_moved_tables.py`) check that under the Postgres authority no
-     server statement but the copy's and org deletion's names the ClickHouse tables. The
-     mixed-version gate does not check this rule.
+     server statement but the copy's, org deletion's and the erasure reclaim pass's
+     `APPLY DELETED MASK` names the ClickHouse tables. The mixed-version gate does not check
+     this rule.
 
 447. **A narrowed call is told a per-call hint only when its scope completes on every
      operation the hint points at, and a brief names a key only while a live row holds

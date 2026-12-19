@@ -784,9 +784,9 @@ def _copy_overrides(ch: Any, unfinished: Unfinished) -> Step:
 # process runs in chunks, importing its plane's module itself. The CLI refuses to run a saga
 # until each has passed (`server.cli._ch.check_mode_steps`). A step named
 # `table_copied:<table>` copies the ClickHouse table <table>, which no server statement but
-# org deletion's, and the erasure reclaim pass's mask of the rows it deleted, reads or writes
-# once the step passed (the Postgres-mode integration runs check it,
-# tests/integration/_moved_tables.py).
+# org deletion's, and the erasure reclaim pass's `APPLY DELETED MASK`, which drops rows a
+# delete already masked (such as the step's own), reads or writes once the step passed (the
+# Postgres-mode integration runs check it, tests/integration/_moved_tables.py).
 MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
     "queue_carried:delete_version_checks": _carry_delete_version_checks,
     # The run-id claims Keeper holds, then the KeeperMap emptied.
