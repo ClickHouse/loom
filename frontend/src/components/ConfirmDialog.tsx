@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Modal, ModalFooter } from "./ui/Modal";
 
@@ -76,14 +76,14 @@ export function ConfirmViewport() {
   const pendingRef = useRef<_PendingConfirm | null>(null);
   const cancelRef = useRef<HTMLButtonElement | null>(null);
 
-  const close = (ok: boolean) => {
+  const close = useCallback((ok: boolean) => {
     const current = pendingRef.current;
     if (current) {
       pendingRef.current = null;
       setPending(null);
       settle(current, ok);
     }
-  };
+  }, []);
 
   useEffect(() => {
     _listener = (p) => {
@@ -102,9 +102,24 @@ export function ConfirmViewport() {
     return () => {
       _listener = null;
     };
-  }, []);
+  }, [close]);
 
   const open = pending !== null;
+  useLayoutEffect(() => {
+    if (!open) return;
+    const cancelOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || !(event.target instanceof Node)) return;
+      const content = cancelRef.current?.closest('[role="dialog"]');
+      if (!content?.contains(event.target)) return;
+      // The underlying dialog still has a document listener while this one takes focus.
+      event.preventDefault();
+      event.stopPropagation();
+      close(false);
+    };
+    window.addEventListener("keydown", cancelOnEscape, true);
+    return () => window.removeEventListener("keydown", cancelOnEscape, true);
+  }, [close, open]);
+
   const danger = pending?.danger;
   const confirmLabel = pending?.confirmLabel || (danger ? "Delete" : "Confirm");
   const cancelLabel = pending?.cancelLabel || "Cancel";
