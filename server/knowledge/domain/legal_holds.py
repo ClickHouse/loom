@@ -21,9 +21,10 @@ from datetime import datetime
 from types import MappingProxyType
 from typing import Any, Final
 
-from server.code.domain.index.remote import repo_id_of
+from server.code.domain.index.remote import repo_id_of, written_ref
 from server.code.domain.index.repo_documents import ADDRESS_ROOT, address_prefix, rid_of
 from server.core.errors import ValidationError
+from server.core.listed_names import quoted_name
 from server.core.naming import is_mirror_name
 from server.knowledge.domain.sources import normalize_name, source_tag
 from server.memory.domain import trust
@@ -276,11 +277,15 @@ def held_set_in(namespace: str, holds: Iterable[Hold]) -> HeldSet:
 
 def _repository_id(value: str) -> str:
     """The 10-hex id a repository target's value names: `repo:<id>`, `<id>` or a git
-    remote. ValidationError for anything else."""
+    remote. ValidationError for anything else, which names the value as `written_ref`
+    reads it, as a quoted name (`quoted_name`): no reference reader bounds a target's
+    value at the wire. It names no value where `written_ref` answers ''."""
     rid = repo_id_of(value)
     if not rid:
+        named = written_ref(value)
         raise ValidationError(
-            f"target repository:{value}: name a repository by its remote or its repo:<id> tag"
+            f"target repository: {quoted_name(named) if named else 'the value sent'} "
+            "names no repository; name one by its remote (host/owner/name) or its repo:<id> tag"
         )
     return rid
 
