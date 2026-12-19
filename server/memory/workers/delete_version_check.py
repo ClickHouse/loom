@@ -1,12 +1,13 @@
 """Finish the checks memory.delete_version owes after its tombstone.
 
-Runs the checks a memory.delete_version 503 left owed, under the key lock, as the delete
-would have (`handlers.rerun_delete_check`). Running a check twice is harmless. The bound of
-the token that deleted is not kept, so a check run here puts back only the chunks a row of
-the deleter's own session still serves (`_deleter_session`). Under Postgres the checks of
-one pass share one wait for ClickHouse (LOOM_PG_PROJECTION_WAIT_MS): while it lags, a check
-that finds its key unpublished fails at once instead of holding its key's lock for a wait of
-its own.
+Runs the checks a memory.delete_version 503 left owed, and any whose finished run was not
+marked done, under the key lock, as the delete would have (`handlers.rerun_delete_check`).
+The bound of the token that deleted is not kept, so a check run here puts back only the
+chunks a row of the deleter's own session still serves (`_deleter_session`): a passage the
+request put back for another session's or user's row before its mark was lost is retired
+again. Under Postgres the checks of one pass share one wait for ClickHouse
+(LOOM_PG_PROJECTION_WAIT_MS): while it lags, a check that finds its key unpublished fails at
+once instead of holding its key's lock for a wait of its own.
 
 ClickHouse-only reads the owed checks from loom.delete_version_checks. Under Postgres each
 check is a job of kind `delete_version_check` (`pg_delete_checks`): a pass claims one at a

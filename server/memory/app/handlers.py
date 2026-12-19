@@ -1209,10 +1209,11 @@ async def finish_delete_check(
     `tombstone` when recovery wrote it again), and its answer: when the key moved on
     (`_key_moved_on`) nothing derived is retired; otherwise the delete stands and what
     `existing` (the removed version) derived retires. The recorded check is then marked
-    done. Safe to run again: a retry and the delete_version_check worker run it for a delete
-    whose own run failed. `deadline` bounds the wait for ClickHouse
-    (`_history_in_clickhouse`). `scope` bounds the rows the chunk restore counts
-    (`_restore_newer_chunks`): the request's when None."""
+    done. A retry and the delete_version_check worker run it again for a delete whose own
+    run failed or was not marked done; a run under a narrower `scope` than an earlier one
+    retires again a chunk that run put back for a row outside it. `deadline` bounds the wait
+    for ClickHouse (`_history_in_clickhouse`). `scope` bounds the rows the chunk restore
+    counts (`_restore_newer_chunks`): the request's when None."""
     checked = int(check["checked"])
     tombstone = int(check["tombstone"]) if tombstone is None else tombstone
     # Not for the delete's own tombstone: `_after_checked` sets it aside, and one whose
@@ -1241,7 +1242,7 @@ async def finish_delete_check(
             note_webhook_shape()
     try:
         await _close_check(check)
-    except Exception as e:  # noqa: BLE001 — a check left open runs again, harmlessly
+    except Exception as e:  # noqa: BLE001 — a check left open runs again
         log.warning("memory.delete_version: the check ran but was not marked done: %s", e)
     return answer
 

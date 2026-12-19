@@ -1110,11 +1110,15 @@ def test_a_pinned_token_cannot_write_as_another_user(
     for op, body in [
         ("memory.set", {**ident, "memory_key": seed.keys_v[0], "value": "poisoned"}),
         ("memory.delete", {**ident, "memory_key": seed.keys_v[0]}),
-        ("memory.delete_version", {**exact, "version": str(version)}),
         ("session.brief_delete", {**ident, "brief_key": f"{seed.brief_key}-{V}"}),
     ]:
         r = _post(control_plane_url, tokens["pinned_u"], op, body)
         assert r.status_code == 403, f"{op}: {r.status_code} {r.text}"
+    # A versioned delete naming V meets the pin's own refusal, not the one for an op a
+    # narrowed token may not call.
+    delete = {**exact, "version": str(version)}
+    r = _post(control_plane_url, tokens["pinned_u"], "memory.delete_version", delete)
+    assert r.status_code == 403 and "pinned to user_id" in r.text, r.text
     r = _post(control_plane_url, tokens["namespace"], "memory.get", exact)
     assert r.status_code == 200 and seed.nonce_v in r.text, r.text
 
