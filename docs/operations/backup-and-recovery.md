@@ -529,6 +529,11 @@ says; then:
    [patch parts and a native backup](#patch-parts-and-a-native-backup) restores the
    retention stamps from before each restamp whose patch parts it lacks, and neither
    `loom reconcile` nor the restamp worker writes them again.
+   A ClickHouse server that lacks the SQL surface's named collection refuses to restore its
+   three PostgreSQL-engine tables: leave them out
+   (`EXCEPT TABLES loom.sql_surface_scope_pg, loom.sql_surface_restricted_pg, loom.sql_surface_link_pg`),
+   and step 3's `loom migrate` makes them again
+   ([SQL surface](../reference/sql-surface.md#under-the-postgres-authority)).
 3. Run `loom migrate` with the build step 5 starts: a store restored to a point before a
    migration lacks it, and `loom reconcile` reads the tables that build's migrations
    create. For a cell, run it with the cell's configuration, run `loom router migrate`

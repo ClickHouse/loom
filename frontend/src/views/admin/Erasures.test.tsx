@@ -1023,6 +1023,7 @@ describe("ErasuresPanel", () => {
       signIn(["org_admin"]);
       vi.mocked(speakerPreview).mockResolvedValueOnce({
         namespaces: [],
+        preview_id: "0b6f5a4e-2d1c-4f7a-9e3b-5c8d7a6f1e20",
         preview_sha256: "f".repeat(64),
         leads_with_unchecked: false,
         as_of: "2026-12-01T00:00:00",

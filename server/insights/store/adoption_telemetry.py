@@ -168,8 +168,7 @@ WHERE {_REQUEST_SCOPE} AND status_class = 'ok'
 
 # Signed-up people: password and SSO accounts name a contact address on their account row.
 # Agent and service identities, and personal or default namespaces, carry none. A SCIM
-# deactivation leaves the account row and revokes its owner outright under the SCIM key,
-# bound as hex because the key prefix starts with a NUL.
+# deactivation leaves the account row and revokes its owner outright under the SCIM key.
 _REGISTERED_USERS_SQL = f"""
 WITH unhex({{scim_hex:String}}) AS scim_prefix
 SELECT uniqExact(org, owner_email) AS registered_users
@@ -267,7 +266,8 @@ async def _registered_users_pg(ch: CHClient, source: str, patch: dict[str, Any])
         after: T | None = None
         while True:
             page = await read(after, _REVOKED_PAGE)
-            # No owner email holds a NUL or a lone surrogate, and ClickHouse binds neither.
+            # Skip a revocation holding a NUL or a lone surrogate: no owner email holds one
+            # (Postgres stores neither), and the client refuses a lone surrogate (422).
             for part in chunks([v for v in page if not pg.unstorable(v)]):
                 n += await count(sql, {name: part})
             if len(page) < _REVOKED_PAGE:
