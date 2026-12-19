@@ -1156,6 +1156,5 @@ async def _finish(repo: Any, cfg: Any, head: str, base_ns: str) -> dict[str, Any
     files = len(await repo.file_identities(cfg.org, cfg.namespace))
     await seed_state.advance(cfg.org, cfg.namespace, FINISH, expect=(DEPENDENTS, FINISH), head=head)
     stage = await finish_first_index(repo, cfg.org, cfg.namespace, head, files, seeded=True)
-    # `id_seed.refresh` in another pass may have completed it once the head was there.
     await seed_state.complete(cfg.org, cfg.namespace, built_from=base_ns)
     return {"done": files, "total": files, "stage": stage}

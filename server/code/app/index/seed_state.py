@@ -123,16 +123,6 @@ async def read_many(pairs: list[tuple[str, str]]) -> list[cs.Versioned | None]:
     return list(await asyncio.gather(*(state.read(key_for(o, n)) for o, n in pairs)))
 
 
-async def read_all_versioned() -> dict[tuple[str, str], cs.Versioned]:
-    """Every namespace's seed document with the revision it was read at."""
-    return {split_key(d.key): d for d in await cs.control_state().read_prefix(PREFIX)}
-
-
-async def read_all() -> dict[tuple[str, str], dict[str, Any]]:
-    """Every namespace's document body."""
-    return {key: doc.body for key, doc in (await read_all_versioned()).items()}
-
-
 async def offer(org: str, ns: str, candidates: list[str]) -> None:
     """The bases a new branch may be built from, replacing what the name's last life left.
     No candidates deletes the document: a namespace name registered afresh starts its index
@@ -235,68 +225,35 @@ async def note(org: str, ns: str, **fields: Any) -> None:
         await cs.mutate(cs.control_state(), key_for(org, ns), decide, before_write=_check_held)
 
 
-async def settle(
-    org: str,
-    ns: str,
-    *,
-    expect_generation: tuple[str, int] | None = None,
-    **fields: Any,
-) -> bool:
+async def settle(org: str, ns: str, **fields: Any) -> None:
     """End the build: phase `done`, no seed, no carried state, no copy mark, the base kept as
     the record of where the branch came from, `fields` (why, from where) added. A namespace
-    with no document, or one that already says it, is left alone. With `expect_generation`
-    (`(epoch, rev)`) only the document observed at that generation settles; returns
-    whether the document is the settled state."""
+    with no document, or one that already says it, is left alone."""
 
-    async def decide(cur: cs.Versioned | None) -> cs.Change[bool]:
+    async def decide(cur: cs.Versioned | None) -> cs.Change[None]:
         if cur is None:
-            return cs.keep(False)
+            return cs.keep(None)
         have = cur.body
-        if (
-            expect_generation is not None
-            and (str(have.get("epoch") or ""), cur.rev) != expect_generation
-        ):
-            return cs.keep(False)
         kept: dict[str, Any] = {k: have[k] for k in ("epoch", "base", "differing") if k in have}
         ended: dict[str, Any] = {**kept, "phase": DONE, **fields}
         if all(have.get(k) == v for k, v in ended.items()) and not (
             have.get("chunk_id_seed") or have.get("carried_from") or have.get("copy_mark")
         ):
-            return cs.keep(True)
-        return cs.write({**ended, "at": int(time.time())}, True)
+            return cs.keep(None)
+        return cs.write({**ended, "at": int(time.time())}, None)
 
     with _fenced_writes():
-        done = await cs.mutate(
-            cs.control_state(), key_for(org, ns), decide, before_write=_check_held
-        )
-    return bool(done.result)
+        await cs.mutate(cs.control_state(), key_for(org, ns), decide, before_write=_check_held)
 
 
-async def complete(
-    org: str,
-    ns: str,
-    *,
-    expect_generation: tuple[str, int] | None = None,
-    **fields: Any,
-) -> None:
+async def complete(org: str, ns: str, **fields: Any) -> None:
     """The seed's own publication: phase `done`, the carried state released, the chunk-id
-    seed and the base kept. When `expect_generation` (`(epoch, rev)`) is given, only the
-    document observed at that generation completes: one another writer moved raises
-    `SeedMoved`."""
+    seed and the base kept. Raises `SeedMoved` when the build has ended."""
 
     async def decide(cur: cs.Versioned | None) -> cs.Change[bool]:
         if cur is None:
             return cs.keep(False)
         have = cur.body
-        if (
-            expect_generation is not None
-            and (
-                str(have.get("epoch") or ""),
-                cur.rev,
-            )
-            != expect_generation
-        ):
-            return cs.keep(False)
         if have.get("phase") == DONE and all(have.get(k) == v for k, v in fields.items()):
             return cs.keep(True)
         if have.get("phase") not in RUNNING:

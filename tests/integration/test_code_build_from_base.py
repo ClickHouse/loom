@@ -1022,67 +1022,6 @@ async def test_a_build_that_stops_between_its_error_row_and_the_retire_leaves_no
     assert row[3], "the row names the target's blob, not the copy's"
 
 
-async def test_a_branch_an_n_minus_one_replica_built_in_full_keeps_no_seed_state(env) -> None:
-    """N seeds the branch; an N-1 replica then indexes its head in full. It reads no seed
-    row, so the base's rows for a path the head dropped stay under its manifest, and it
-    writes no clear: the seed stays armed over rows computed under the namespace's own
-    name. The pass reads the head and the seed cursor together and settles that residue
-    there, its reconcile retires what the copy left, N's next build is the full build, and
-    nothing of the seed outlives it."""
-    from server.code.app.index import id_seed, ingest_pass, seed
-    from server.code.app.index.pass_budget import CodeIngestResult
-    from server.core.ch import get_client
-
-    repo, entries, work = env
-    base, seeded, full = entries["base"], entries["seeded"], entries["full"]
-    main_sha, _mid_sha, feat_sha = await _commits(work)
-    await _build_full(repo, base, main_sha)
-    await _build_full(repo, full, feat_sha)
-    await seed.offer(seeded.org, seeded.namespace, [base.namespace])
-    # What `_choose` records with the choice: the copy inherits the base's chunk-id seed, and
-    # the document is at the copy step (the test skips `_choose`, and a document left at
-    # `choose` would be a state the seed refresh deliberately leaves alone).
-    await seed_state.advance(
-        seeded.org,
-        seeded.namespace,
-        seed.COPY,
-        expect=(seed.CHOOSE,),
-        base=base.namespace,
-        chunk_id_seed=base.namespace,
-    )
-    assert await seed.copy(repo, seeded, base) == ""
-    ch = get_client()
-    # The copy carried the base's rows for a path this branch's head dropped.
-    assert await _rows(ch, "code_chunks", seeded, "path", "AND path = 'src/old.py'")
-
-    # N-1: the head built in full by a replica that reads no seed row and writes no clear —
-    # its finish is the head and the stamps, and the seed it never read stays armed.
-    await _build_full(repo, seeded, feat_sha)
-    doc = await seed_state.body(seeded.org, seeded.namespace)
-    assert doc.get("chunk_id_seed") == base.namespace, "still armed"
-    assert doc.get("phase") == seed.COPY, "with its phase"
-
-    # The pass reads the seed rows and the head in one go: a namespace that carries both
-    # was finished by a build that is not the seed's, and its seed state goes there.
-    await id_seed.refresh(repo)
-    doc = await seed_state.body(seeded.org, seeded.namespace)
-    assert doc.get("phase") == "done" and not (
-        {"chunk_id_seed", "carried_from", "copy_mark"} & set(doc)
-    )
-    await ingest_pass._maybe_reconcile(repo, seeded, feat_sha, CodeIngestResult())
-    assert await _rows(ch, "code_chunks", seeded, "path", "AND path = 'src/old.py'") == []
-    assert await _rows(ch, "code_symbols", seeded, "path", "AND path = 'src/old.py'") == []
-
-    # N resumes: the seed cursor is empty, so the branch takes the full build.
-    assert await seed.build_step(seeded, repo, feat_sha, result=CodeIngestResult()) is None
-    await _build_full(repo, seeded, feat_sha)
-    await ingest_pass._maybe_reconcile(repo, seeded, feat_sha, CodeIngestResult())
-    assert await _rows(ch, "code_chunks", seeded, "path", "AND path = 'src/old.py'") == []
-    doc = await seed_state.body(seeded.org, seeded.namespace)
-    assert not ({"chunk_id_seed", "carried_from", "copy_mark"} & set(doc))
-    await _assert_same_as_full(repo, seeded, full)
-
-
 async def test_the_files_the_heal_indexed_get_the_second_edge_pass(env, monkeypatch) -> None:
     """The full build binds every file again once the name table is whole; a base that
     finished its own pass owes none, and the branch gives one to what its heal indexed."""

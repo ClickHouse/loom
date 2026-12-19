@@ -1352,14 +1352,12 @@ def _code_registry_read() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
-def _seed_rows_loaded() -> Iterator[None]:
-    """The ingest pass holds an entry back while no read of the seed rows has ever
-    succeeded in the process (`id_seed.unknown`). A test's pass reads them from a store
-    that is not connected: it starts with them loaded, and a test that pins the cold
-    process calls `id_seed.reset()`."""
+def _no_seeds_remembered() -> Iterator[None]:
+    """A process remembers the chunk-id seed of each namespace it read (`id_seed`); each
+    test starts and ends with none."""
     from server.code.app.index import id_seed
 
-    id_seed.reset(loaded=True)
+    id_seed.reset()
     yield
     id_seed.reset()
 

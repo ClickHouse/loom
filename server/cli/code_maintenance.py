@@ -120,11 +120,9 @@ async def _reconcile(args: argparse.Namespace) -> int:
         await connect_declared(get_client(), org_free=reads("reads"))
     repo = CodeRepo()
     if args.heal:
-        from server.cli.code_backfill import unknown_seed_refusal
-        from server.code.app.index import id_seed
+        from server.cli.code_backfill import seed_refusal
 
-        await id_seed.refresh(repo)
-        if refused := unknown_seed_refusal("heal"):
+        if refused := await seed_refusal(cfg.org, cfg.namespace, "heal"):
             print(refused, file=sys.stderr)
             return 2
     if not args.no_fetch:

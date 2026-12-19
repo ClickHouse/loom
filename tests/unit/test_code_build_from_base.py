@@ -356,7 +356,7 @@ async def test_a_finish_stopped_before_its_stamps_replays_without_writing_a_head
     monkeypatch: pytest.MonkeyPatch, seed_control: Any
 ) -> None:
     """A finish stopped before its stamps and embedding stage leaves no watermark, so a
-    refresh does not mark the seed done; the next pass replays the unfinished work and
+    read of the branch does not mark the seed done; the next pass replays the unfinished work and
     writes the head last."""
     from server.code.app.index import bootstrap, id_seed
 
@@ -382,9 +382,9 @@ async def test_a_finish_stopped_before_its_stamps_replays_without_writing_a_head
         await bootstrap.finish_first_index(repo, _ORG, "code-feat", head, 4, seeded=True)
     assert "git_head" not in repo.state.get("code-feat", {})
 
-    id_seed.reset()
-    await id_seed.refresh(repo)
-    assert _doc()["phase"] == seed.FINISH, "a refresh has no head to complete the finish at"
+    _store(monkeypatch, repo)
+    await id_seed.confirm(_ORG, "code-feat")
+    assert _doc()["phase"] == seed.FINISH, "there is no head to complete the finish at"
 
     monkeypatch.setattr(bootstrap, "record_backfill_stamps", real_stamps)
     await seed._finish(repo, _cfg(), head, "code-main")
@@ -1349,23 +1349,6 @@ class _StateRepo(_Repo):
         return head_rows(table, keys, pairs)
 
 
-async def test_a_pass_keeps_the_seed_of_a_build_that_is_publishing() -> None:
-    """`_finish` sets the phase to `finish` before `finish_first_index` writes the head, so
-    a refresh between the head and the document's completion completes it and keeps the
-    seed."""
-    from server.code.app.index import id_seed
-
-    head = "c" * 40
-    _hold(seed.FINISH, base="code-main", chunk_id_seed="code-main", head=head)
-    repo = _StateRepo({"code-feat": {"git_head": {"value": head, "detail": "seeded"}}})
-    id_seed.reset()
-    await id_seed.refresh(repo)
-
-    assert id_seed.seed_for(_ORG, "code-feat") == "code-main"
-    assert _doc()["phase"] == "done" and _doc()["chunk_id_seed"] == "code-main"
-    id_seed.reset()
-
-
 async def test_the_heal_batch_returns_no_value_its_caller_never_reads(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1744,114 +1727,6 @@ async def test_the_copy_does_not_carry_the_bases_unindexable_map(
     assert _doc()["copy_mark"] > 0, "the mark goes with the phase that follows the copy"
 
 
-async def test_a_seed_read_that_fails_clears_nothing_and_does_not_fail_the_pass() -> None:
-    from server.code.app.index import id_seed
-
-    class _Down:
-        async def state_rows_for_keys(self, keys: Any, pairs: Any = None) -> Any:
-            raise RuntimeError("ch down")
-
-    id_seed.reset()
-    await id_seed.refresh(_Down())
-    assert id_seed.seed_for(_ORG, "code-a") == "code-a"
-    id_seed.reset()
-
-
-async def test_a_seed_read_that_fails_after_it_began_keeps_the_seeds_loaded(
-    seed_control: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The map replaces the loaded one whole: a read that dies keeps every seed as it was,
-    not a map cleared and half filled."""
-    from server.code.app.index import id_seed
-
-    class _Heads:
-        async def state_rows_for_keys(self, keys: Any, pairs: Any = None) -> Any:
-            return {key: {} for key in keys}, 0
-
-    seed_control.seed("o", "code-a", phase="done", chunk_id_seed="base")
-    seed_control.seed("o", "code-b", phase="done", chunk_id_seed="base2")
-    id_seed.reset()
-    await id_seed.refresh(_Heads())
-    assert id_seed.seed_for("o", "code-a") == "base"
-
-    async def down() -> Any:
-        raise RuntimeError("keeper down")
-
-    monkeypatch.setattr(seed_state, "read_all_versioned", down)
-    await id_seed.refresh(_Heads())
-    assert id_seed.seed_for("o", "code-a") == "base"
-    assert id_seed.seed_for("o", "code-b") == "base2"
-    id_seed.reset()
-
-
-class _Seeds:
-    """The seed rows as `CodeRepo.state_rows_for_keys` reads them; `down` fails the read."""
-
-    down = True
-
-    async def state_rows_for_keys(self, keys: Any, pairs: Any = None) -> Any:
-        if _Seeds.down:
-            raise RuntimeError("ch down")
-        return {key: {} for key in keys}, 0
-
-
-async def _pass(monkeypatch: pytest.MonkeyPatch, repo: Any = _Seeds) -> tuple[list[str], Any]:
-    """One ingest pass over one entry, its seed rows read from `repo`; the list names the
-    entries whose commits it ran."""
-    from server.code.app.index import ingest_pass
-    from server.code.app.index import pass_budget as ingest_budget
-    from tests.unit.test_code_ingest_pass_budget import _cfg as entry
-    from tests.unit.test_code_ingest_pass_budget import _Clock, _wire_run
-
-    store = importlib.import_module("server.code.store.index")
-    monkeypatch.setattr(store, "CodeRepo", repo)
-    order = _wire_run(monkeypatch, [entry("code-feat")], {}, _Clock())
-    result = ingest_budget.CodeIngestResult()
-    await ingest_pass._run(result)
-    return order, result
-
-
-async def test_a_cold_process_whose_seed_read_failed_writes_no_entry(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A process that never read the seed rows does not know which entry holds one: written
-    now, a copied entry's unchanged chunks get ids from the target's name and lose the
-    ones they were copied with. The entry is cut, as a budget cut leaves it, and written
-    by the first pass whose read succeeds."""
-    from server.code.app.index import id_seed
-
-    id_seed.reset()
-    _Seeds.down = True
-    order, result = await _pass(monkeypatch)
-    assert order == [] and id_seed.unknown()
-    assert result.partial and ("o", "code-feat") in result.unserved
-
-    _Seeds.down = False
-    order, result = await _pass(monkeypatch)
-    assert order == ["commits:code-feat"] and not id_seed.unknown()
-    assert not result.partial
-    id_seed.reset()
-
-
-async def test_a_process_that_loaded_the_seeds_keeps_writing_after_a_failed_read(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The loaded map stands: the failed read logs, and no entry is held back."""
-    from server.code.app.index import id_seed
-
-    id_seed.reset()
-    _Seeds.down = False
-    order, _ = await _pass(monkeypatch)
-    assert order == ["commits:code-feat"]
-
-    _Seeds.down = True
-    order, result = await _pass(monkeypatch)
-    assert order == ["commits:code-feat"] and not id_seed.unknown()
-    assert not result.partial
-    id_seed.reset()
-    _Seeds.down = True
-
-
 async def test_an_offer_records_only_the_candidates_it_offered(seed_control: Any) -> None:
     """`named` said whether the add named a base; nothing reads it, and the branch's own
     first step re-decides from the candidates it was offered."""
@@ -1874,87 +1749,6 @@ class _FinishRepo(_Repo):
 
     async def chunk_embed_coverage(self, org: str, ns: str) -> tuple[int, int]:
         return (4, 4)
-
-
-async def test_a_copied_seed_document_over_a_finished_head_is_settled_by_refresh(
-    seed_control: Any,
-) -> None:
-    """A replica that does not read the seed finished the branch in full: the seed
-    document left at `copy` with the base's inherited seed is settled by the refresh,
-    its copied residue and inherited seed gone."""
-    from server.code.app.index import id_seed
-
-    _hold(
-        seed.COPY,
-        base="code-main",
-        chunk_id_seed="code-main",
-        carried_from="code-main",
-        copy_mark=41,
-    )
-    repo = _StateRepo({"code-feat": {"git_head": {"value": "c" * 40}}})
-    id_seed.reset()
-    await id_seed.refresh(repo)
-    doc = _doc()
-    assert doc["phase"] == seed_state.DONE
-    assert not ({"chunk_id_seed", "carried_from", "copy_mark"} & set(doc))
-    assert id_seed.seed_for(_ORG, "code-feat") == "code-feat"
-    id_seed.reset()
-
-
-@pytest.mark.seeding_read
-async def test_a_refresh_leaves_a_live_rewind_unsettled_and_readers_refused(
-    monkeypatch: pytest.MonkeyPatch, seed_control: Any
-) -> None:
-    """A branch whose head moved after its finish wrote `git_head` rewinds by moving the
-    document to `heal` and only then clearing the watermark. A refresh in that window sees
-    a `heal` document naming the moved head while the old `git_head` is still set: it must
-    not settle the document as an N-1 full build (dropping `chunk_id_seed`), or the
-    cleared watermark would leave a `done` document and `seeding` would allow reads."""
-    import importlib
-
-    from server.code.app import common
-    from server.code.app.index import id_seed
-
-    store = importlib.import_module("server.code.store.index")
-    old_head, new_head = "a" * 40, "b" * 40
-    _hold(
-        seed.HEAL,
-        base="code-main",
-        chunk_id_seed="code-main",
-        carried_from="code-main",
-        copy_mark=41,
-        head=new_head,
-    )
-    repo = _StateRepo({"code-feat": {"git_head": {"value": old_head}}})
-
-    class _Gate:
-        async def state_rows_for_keys(
-            self, keys: list[str], pairs: list[tuple[str, str]] | None = None
-        ) -> tuple[dict[str, dict[Any, Any]], int]:
-            return head_rows(
-                {
-                    (o, n): {
-                        k: (
-                            str((repo.state.get(n, {}).get(k) or {}).get("value") or ""),
-                            str((repo.state.get(n, {}).get(k) or {}).get("detail") or ""),
-                        )
-                        for k in keys
-                    }
-                    for o, n in pairs or []
-                },
-                keys,
-            )
-
-    monkeypatch.setattr(store, "CodeRepo", lambda *a, **kw: _Gate())
-    id_seed.reset()
-    await id_seed.refresh(repo)
-    assert _doc()["phase"] == seed.HEAL
-    assert _doc()["chunk_id_seed"] == "code-main"
-    assert id_seed.seed_for(_ORG, "code-feat") == "code-main"
-
-    await repo.set_state(_ORG, "code-feat", "git_head", "")
-    assert await common.seeding(_ORG, "code-feat") is True
-    id_seed.reset()
 
 
 async def test_a_finish_that_is_not_the_seed_build_leaves_no_seed_state() -> None:
@@ -2760,35 +2554,6 @@ async def test_a_step_cannot_overwrite_a_later_running_phase(
     assert _doc()["phase"] == "edges", "a stale heal record does not write over edges"
 
 
-async def test_a_refresh_keeps_a_seed_remembered_while_it_awaited(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    import asyncio
-
-    from server.code.app.index import id_seed
-
-    id_seed.reset()
-    reached, release = asyncio.Event(), asyncio.Event()
-
-    async def read_all_versioned() -> dict[tuple[str, str], Any]:
-        reached.set()
-        await release.wait()
-        return {}
-
-    class _Repo:
-        async def state_rows_for_keys(self, keys: Any, pairs: Any = None) -> Any:
-            return {"git_head": {}}, 0
-
-    monkeypatch.setattr(seed_state, "read_all_versioned", read_all_versioned)
-    task = asyncio.create_task(id_seed.refresh(_Repo()))
-    await reached.wait()
-    id_seed.remember(_ORG, "code-feat", "code-main")
-    release.set()
-    await task
-    assert id_seed.seed_for(_ORG, "code-feat") == "code-main"
-    id_seed.reset()
-
-
 async def test_a_moved_head_rewinds_the_stored_phase_before_healing(
     seed_control: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2931,67 +2696,6 @@ async def test_the_retire_payload_short_circuits_on_no_paths(
     assert calls == []
 
 
-async def test_a_restart_with_unread_seeds_keeps_the_rotated_commits_cursor(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from server.code.app.index import id_seed, ingest_pass
-    from server.code.app.index import pass_budget as ingest_budget
-    from server.workers import pass_context
-    from tests.unit.test_code_ingest_pass_budget import _cfg as entry
-    from tests.unit.test_code_ingest_pass_budget import _Clock, _wire_run
-
-    id_seed.reset()
-    _Seeds.down = True
-    monkeypatch.setattr(pass_context, "resume_cursor", lambda: "o/code-b:commits@abc")
-    order = _wire_run(monkeypatch, [entry("code-a"), entry("code-b")], {}, _Clock())
-    result = ingest_budget.CodeIngestResult()
-    await ingest_pass._run(result)
-    assert order == [] and result.partial
-    assert result.resume == "o/code-b:commits"
-    id_seed.reset()
-    _Seeds.down = False
-
-
-async def test_overlapping_refreshes_keep_a_seed_remembered_between_them(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    import asyncio
-
-    from server.code.app.index import id_seed
-
-    id_seed.reset()
-    entered = [asyncio.Event(), asyncio.Event()]
-    release = [asyncio.Event(), asyncio.Event()]
-    calls = 0
-
-    async def read_all_versioned() -> dict[tuple[str, str], Any]:
-        nonlocal calls
-        n = calls
-        calls += 1
-        if n < 2:
-            entered[n].set()
-            await release[n].wait()
-        return {}
-
-    class _Repo:
-        async def state_rows_for_keys(self, keys: Any, pairs: Any = None) -> Any:
-            return {"git_head": {}}, 0
-
-    monkeypatch.setattr(seed_state, "read_all_versioned", read_all_versioned)
-    first = asyncio.create_task(id_seed.refresh(_Repo()))
-    await entered[0].wait()
-    second = asyncio.create_task(id_seed.refresh(_Repo()))
-    await asyncio.sleep(0)
-    id_seed.remember(_ORG, "code-feat", "code-main")
-    release[0].set()
-    await asyncio.wait_for(first, 2)
-    await asyncio.sleep(0)
-    release[1].set()
-    await asyncio.wait_for(second, 2)
-    assert id_seed.seed_for(_ORG, "code-feat") == "code-main"
-    id_seed.reset()
-
-
 async def test_seed_copy_writes_are_fenced_by_the_entry_lease() -> None:
     from server.code.app.index import entry_lock
     from server.code.store.index import CodeRepo
@@ -3126,44 +2830,6 @@ async def test_a_copy_give_up_records_discard_and_resumes_it(
     assert repo.discarded == ["code-feat"]
     assert any(w[1] == "backfill_cursor:index" and w[2] == "" for w in repo.written)
     assert _doc()["phase"] == seed_state.DONE
-
-
-async def test_a_refresh_does_not_clear_a_seed_that_published_while_it_read(
-    seed_control: Any,
-) -> None:
-    """Refresh reads the documents, then the heads; a seed published between the two is
-    a `done` document, and the refresh must not settle it or drop its chunk-id seed."""
-    from server.code.app.index import id_seed
-
-    _hold(seed.HEAL, base="code-main", chunk_id_seed="code-main", carried_from="code-main")
-
-    class _Publishing(_StateRepo):
-        async def state_rows_for_keys(self, keys: Any, pairs: Any = None) -> Any:
-            await seed_state.complete(_ORG, "code-feat", built_from="code-main")
-            return await super().state_rows_for_keys(keys, pairs)
-
-    repo = _Publishing({"code-feat": {"git_head": {"value": "c" * 40}}})
-    id_seed.reset()
-    await id_seed.refresh(repo)
-    assert id_seed.seed_for(_ORG, "code-feat") == "code-main"
-    assert _doc()["phase"] == seed_state.DONE and _doc()["chunk_id_seed"] == "code-main"
-    id_seed.reset()
-
-
-async def test_a_refresh_does_not_complete_a_finish_over_another_head(
-    seed_control: Any,
-) -> None:
-    """A `finish` document publishes only at the head it recorded: a head written by
-    something else leaves the document alone."""
-    from server.code.app.index import id_seed
-
-    _hold(seed.FINISH, base="code-main", chunk_id_seed="code-main", head="b" * 40)
-    repo = _StateRepo({"code-feat": {"git_head": {"value": "c" * 40, "detail": "seeded"}}})
-    id_seed.reset()
-    await id_seed.refresh(repo)
-    assert _doc()["phase"] == seed.FINISH
-    assert id_seed.seed_for(_ORG, "code-feat") == "code-main"
-    id_seed.reset()
 
 
 async def test_changed_file_cleanup_follows_the_served_label_not_the_default_table(
@@ -3310,94 +2976,6 @@ async def test_the_edge_pass_without_a_copy_mark_stops(seed_control: Any) -> Non
     _hold(seed.HEAL, base="code-main")
     with pytest.raises(seed_state.SeedMoved):
         await seed._edges_phase(_Repo(), _cfg(), "c" * 40, {"base": "code-main"}, None)
-
-
-@pytest.mark.parametrize("phase", ["heal", "finish"], ids=["heal", "finish"])
-async def test_a_refresh_leaves_a_seed_whose_head_a_manual_reindex_moved(
-    seed_control: Any, phase: str
-) -> None:
-    """Thread 4960819457: `code.reindex` moved the watermark while the seed was open; the
-    head's detail names the manual move, not a build publication. Refresh must not settle
-    the running phase or complete the finish over it: the seed keeps its chunk-id seed
-    until the build heals and publishes its own head."""
-    from server.code.app.index import id_seed
-
-    head = "c" * 40
-    _hold(phase, base="code-main", chunk_id_seed="code-main", head=head)
-    repo = _StateRepo(
-        {"code-feat": {"git_head": {"value": head, "detail": "code.reindex (was bbbbbbbbbbbb)"}}}
-    )
-    id_seed.reset()
-    await id_seed.refresh(repo)
-    assert _doc()["phase"] == phase, "the manual watermark did not settle the seed"
-    assert _doc()["chunk_id_seed"] == "code-main", "the inherited seed was not discarded"
-    assert id_seed.seed_for(_ORG, "code-feat") == "code-main"
-    id_seed.reset()
-
-
-async def test_a_refresh_reads_the_head_and_its_detail_from_one_row_version(
-    seed_control: Any,
-) -> None:
-    """Review 4975310250: the refresh read the head, then its detail. The heal's
-    stale-head repair ran between the two and cleared both at the next version: the old head
-    beside the new empty detail read as a legacy publication, HEAL became done and the
-    inherited seed went. The head and detail are one statement now: the refresh sees the
-    row as it was (a manual reindex's head, no publication) and, whatever the repair does
-    after, never pairs it with a detail of another version."""
-    from server.code.app.index import id_seed
-
-    head = "c" * 40
-    _hold(seed.HEAL, base="code-main", chunk_id_seed="code-main", head=head)
-    reads: list[str] = []
-
-    class _Repairing(_StateRepo):
-        async def state_rows_for_keys(self, keys: Any, pairs: Any = None) -> Any:
-            reads.append("rows")
-            rows = await super().state_rows_for_keys(keys, pairs)
-            # the repair lands once the read is out: the next version has no head, no detail
-            self.state["code-feat"]["git_head"] = {"value": "", "detail": ""}
-            return rows
-
-        async def state_values_for_keys(self, keys: Any) -> Any:
-            reads.append("values")
-            raise AssertionError("a second statement reads the head")
-
-        async def state_details(self, pairs: Any, keys: Any) -> Any:
-            reads.append("details")
-            raise AssertionError("a second statement reads the detail")
-
-    repo = _Repairing(
-        {"code-feat": {"git_head": {"value": head, "detail": "code.reindex (was bbbbbbbbbbbb)"}}}
-    )
-    id_seed.reset()
-    await id_seed.refresh(repo)
-    assert reads == ["rows"], "head and detail come from one statement"
-    assert _doc()["phase"] == seed.HEAL, "no legacy publication was read from a split row"
-    assert _doc()["chunk_id_seed"] == "code-main"
-    assert id_seed.seed_for(_ORG, "code-feat") == "code-main"
-    id_seed.reset()
-
-
-async def test_a_finish_completion_that_fails_is_taken_by_the_next_refresh(
-    seed_control: Any,
-) -> None:
-    """The refresh's completion is one write: when it fails the document is left at
-    `finish`, the process stays unknown, and the next refresh completes it."""
-    from server.code.app.index import id_seed
-
-    head = "c" * 40
-    _hold(seed.FINISH, base="code-main", chunk_id_seed="code-main", head=head)
-    repo = _StateRepo({"code-feat": {"git_head": {"value": head, "detail": "seeded"}}})
-    id_seed.reset()
-    seed_control.fail_writes = True
-    await id_seed.refresh(repo)
-    assert _doc()["phase"] == seed.FINISH and id_seed.unknown()
-
-    seed_control.fail_writes = False
-    await id_seed.refresh(repo)
-    assert _doc()["phase"] == seed_state.DONE and _doc()["chunk_id_seed"] == "code-main"
-    assert id_seed.seed_for(_ORG, "code-feat") == "code-main"
-    id_seed.reset()
 
 
 @pytest.mark.parametrize("phase", ["", seed_state.DONE])
@@ -3667,43 +3245,122 @@ async def test_a_head_a_build_published_is_walked_as_before(
     assert plan.walk and not plan.bootstrap
 
 
-async def test_a_worker_whose_seed_read_failed_writes_the_seed_another_worker_finished(
-    monkeypatch: pytest.MonkeyPatch,
+def _store(monkeypatch: pytest.MonkeyPatch, repo: Any) -> None:
+    """`repo` as the store `CodeRepo()` opens."""
+    store = importlib.import_module("server.code.store.index")
+    monkeypatch.setattr(store, "CodeRepo", lambda *_a, **_k: repo)
+
+
+_HEAD = "c" * 40
+
+
+def _died_after_the_head(value: str = _HEAD, detail: str = "seeded") -> _StateRepo:
+    """The store and the document of a build that wrote `git_head` and did not complete."""
+    _hold(seed.FINISH, base="code-main", chunk_id_seed="code-main", head=_HEAD)
+    return _StateRepo({"code-feat": {"git_head": {"value": value, "detail": detail}}})
+
+
+async def test_the_read_of_a_branch_completes_a_build_that_died_after_its_head(
+    monkeypatch: pytest.MonkeyPatch, seed_control: Any, seed_leases: list[HeldLease]
 ) -> None:
-    """Review 4987067286: this worker loaded the seeds while the branch was at `choose`
-    (none), a second worker finished the branch with an inherited seed, and this worker's
-    next read failed and kept its map. The entry was written with the branch's name and
-    lost the ids its copied chunks carry. The owner reads its own document before it
-    writes."""
+    """The branch is published, so it is walked and no step of its build runs again: the
+    read of its seed completes the document, under the build's lease. A write that fails
+    leaves the document for the next read."""
     from server.code.app.index import id_seed
 
-    id_seed.reset(loaded=True)
+    _store(monkeypatch, _died_after_the_head())
+    seed_control.fail_writes = True
+    with pytest.raises(Exception):  # noqa: B017 — whatever the store raises defers the entry
+        await id_seed.confirm(_ORG, "code-feat")
+    assert _doc()["phase"] == seed.FINISH
+
+    seed_control.fail_writes = False
+    await id_seed.confirm(_ORG, "code-feat")
+    assert _doc()["phase"] == seed_state.DONE and _doc()["built_from"] == "code-main"
+    assert id_seed.seed_for(_ORG, "code-feat") == "code-main"
+    assert seed_leases and all(lease.released for lease in seed_leases)
+
+
+@pytest.mark.parametrize(
+    ("value", "detail"),
+    [("b" * 40, "seeded"), (_HEAD, "code.reindex (was bbbbbbbbbbbb)"), (_HEAD, "backfill")],
+)
+async def test_a_head_the_build_did_not_write_completes_nothing(
+    monkeypatch: pytest.MonkeyPatch, value: str, detail: str
+) -> None:
+    from server.code.app.index import id_seed
+
+    _store(monkeypatch, _died_after_the_head(value, detail))
+    await id_seed.confirm(_ORG, "code-feat")
+    assert _doc()["phase"] == seed.FINISH, "the build's own step replaces that head"
+    assert id_seed.seed_for(_ORG, "code-feat") == "code-main"
+
+
+async def test_a_build_that_rewound_before_the_lease_is_not_completed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The document is read again under the lease: another pass took the build back to
+    `heal` at a newer head in between."""
+    from server.code.app.index import entry_lock, id_seed
+
+    _store(monkeypatch, _died_after_the_head())
+    real = entry_lock.pass_lease
+
+    def rewound(*args: Any) -> Any:
+        _hold(seed.HEAL, base="code-main", chunk_id_seed="code-main", head="d" * 40)
+        return real(*args)
+
+    monkeypatch.setattr(entry_lock, "pass_lease", rewound)
+    await id_seed.confirm(_ORG, "code-feat")
+    assert _doc()["phase"] == seed.HEAL
+
+
+async def _pass(monkeypatch: pytest.MonkeyPatch, *names: str) -> tuple[list[str], Any]:
+    """One ingest pass over the entries `names`; the list names those whose commits it ran."""
+    from server.code.app.index import ingest_pass
+    from server.code.app.index import pass_budget as ingest_budget
+    from tests.unit.test_code_ingest_pass_budget import _cfg as entry
+    from tests.unit.test_code_ingest_pass_budget import _Clock, _wire_run
+
+    order = _wire_run(monkeypatch, [entry(n) for n in names], {}, _Clock())
+    result = ingest_budget.CodeIngestResult()
+    await ingest_pass._run(result)
+    return order, result
+
+
+async def test_a_pass_reads_the_seed_another_worker_wrote(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.code.app.index import id_seed
+
     _hold(seed_state.DONE, chunk_id_seed="code-main")
-    _Seeds.down = True
-    try:
-        order, _ = await _pass(monkeypatch)
-        assert order == ["commits:code-feat"]
-        assert id_seed.seed_for(_ORG, "code-feat") == "code-main"
-    finally:
-        _Seeds.down = True
-        id_seed.reset()
+    order, _ = await _pass(monkeypatch, "code-feat")
+    assert order == ["commits:code-feat"]
+    assert id_seed.seed_for(_ORG, "code-feat") == "code-main"
 
 
-async def test_an_entry_whose_seed_document_cannot_be_read_is_deferred(
+async def test_a_branch_whose_seed_cannot_be_read_waits_alone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from server.code.app.index import id_seed
+    """Written without its seed, a copied branch's unchanged chunks would get ids from its
+    own name. It is cut, as a budget cut leaves it; the branches after it are written."""
+    real = seed_state.body
 
     async def down(org: str, ns: str) -> dict[str, Any]:
-        raise RuntimeError("keeper down")
+        if ns == "code-a":
+            raise RuntimeError("keeper down")
+        return await real(org, ns)
 
-    id_seed.reset(loaded=True)
     monkeypatch.setattr(seed_state, "body", down)
-    _Seeds.down = False
-    try:
-        order, result = await _pass(monkeypatch)
-        assert order == [] and result.partial
-        assert (_ORG, "code-feat") in result.unserved
-    finally:
-        _Seeds.down = True
-        id_seed.reset()
+    order, result = await _pass(monkeypatch, "code-a", "code-b")
+    assert order == ["commits:code-b"]
+    assert result.partial and set(result.unserved) == {(_ORG, "code-a")}
+    assert result.resume == "o/code-a:commits"
+
+
+async def test_a_branch_another_pass_is_publishing_waits(
+    monkeypatch: pytest.MonkeyPatch, seed_leases: list[HeldLease]
+) -> None:
+    _store(monkeypatch, _died_after_the_head())
+    seed_leases.append(HeldLease(f"code_seed:{_ORG}/code-feat"))
+    order, result = await _pass(monkeypatch, "code-feat")
+    assert order == [] and (_ORG, "code-feat") in result.unserved
+    assert _doc()["phase"] == seed.FINISH

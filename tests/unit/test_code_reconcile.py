@@ -1986,22 +1986,21 @@ def test_a_heal_attests_only_to_the_tombstones_it_flushed(unwritten):
     assert repo.repair_done == expected
 
 
-def test_a_cli_heal_whose_first_seed_read_failed_refuses_to_write(
+def test_a_cli_heal_whose_seed_read_failed_refuses_to_write(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """`loom code reconcile --heal` refuses to heal while the chunk-id seeds were never
+    """`loom code reconcile --heal` refuses to heal while the branch's chunk-id seed cannot be
     read: a heal would re-ingest stale paths with branch chunk ids, replacing the ids
-    copied from the base. A failed initial seed read is not permission to write."""
+    copied from the base. A failed read is not permission to write."""
     import argparse
 
     from server.cli import code_maintenance
-    from server.code.app.index import gitrepo, id_seed, ingest, reconcile, seed_state
+    from server.code.app.index import gitrepo, ingest, reconcile, seed_state
     from server.code.store import index as code_index
 
     repo = _Generations()
-    id_seed.reset()  # cold process: no read of the seed documents has succeeded
 
-    async def down() -> dict[str, Any]:
+    async def down(org: str, ns: str) -> dict[str, Any]:
         raise RuntimeError("seed documents unavailable")
 
     async def nothing(*_a: Any, **_k: Any) -> None:
@@ -2024,7 +2023,7 @@ def test_a_cli_heal_whose_first_seed_read_failed_refuses_to_write(
     async def find(*_a: Any, **_k: Any) -> Any:
         return _Found()
 
-    monkeypatch.setattr(seed_state, "read_all_versioned", down)
+    monkeypatch.setattr(seed_state, "body", down)
     monkeypatch.setattr(code_maintenance, "_repo_cfg", _heal_cfg)
     monkeypatch.setattr(code_maintenance, "connect_declared", nothing)
     monkeypatch.setattr("server.core.ch.get_client", lambda: None)
@@ -2042,4 +2041,3 @@ def test_a_cli_heal_whose_first_seed_read_failed_refuses_to_write(
     assert asyncio.run(code_maintenance._reconcile(args)) == 2
     assert "chunk-id seed" in capsys.readouterr().err
     assert not repo.state and not repo.writes, "a heal wrote while the seed was unknown"
-    assert id_seed.unknown()

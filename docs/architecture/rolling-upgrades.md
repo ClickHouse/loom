@@ -196,8 +196,9 @@ in ClickHouse as before.
    of the seed document: its `(epoch, rev)`). A finish by a build that carries this rule
    ends the seed state before it writes `git_head` (`bootstrap.finish_first_index`, by the
    `seeded` its caller states), so a crash cannot leave the watermark published with the
-   seed still armed; `id_seed.refresh` completes a `finish` only for the document it read
-   at its `(epoch, rev)` whose recorded head is the namespace's `git_head`. The copy and
+   seed still armed; a build that stopped between its own `git_head` and the document's
+   completion is completed by the next pass over the branch, when that pass reads the
+   branch's chunk-id seed (`id_seed.confirm`). The copy and
    its heal run only while the base may still seed the branch (`seed._access_refusal`);
    the check runs at the copy and before every later step a resume can start at, finish
    included, so a base that stops qualifying during a seed discards the copy at the next

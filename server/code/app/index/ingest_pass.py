@@ -162,7 +162,7 @@ async def _run(result: CodeIngestResult, org: str = "", namespace: str = "") -> 
 
     budget = pass_budget()
     result.budget_s = round(budget.seconds, 1)
-    await _load_entries(refresh_db_repos)
+    await refresh_db_repos()
     inactive = await _inactive_namespaces()
     # A deleted directory row means retired — the worker must
     # not keep fetching and indexing it.
@@ -182,11 +182,9 @@ async def _run(result: CodeIngestResult, org: str = "", namespace: str = "") -> 
     # at (the cursor that pass left), so the entries after the cut are served
     # before the ones already served; the commit phase leaves the walk its
     # share of the budget instead of every release tree's commits taking all
-    # of it, pass after pass. Rotation runs before the unread-seed cut so a
-    # restart cut leaves the cursor at the rotated first entry.
+    # of it, pass after pass.
     starts = cut_points(pass_context.resume_cursor())
     repos = rotate_to(repos, starts.get("commits", ""), key=cut_key)
-    repos = _without_unread_seeds(repos, result)
     if not pg.enabled() or (org and namespace):
         await _serve(result, budget, repos, starts, None)
         return
@@ -367,12 +365,10 @@ async def _run_legs(
 
 
 async def _seed_confirmed(cfg: Any, result: CodeIngestResult) -> bool:
-    """Confirm the entry's chunk-id seed from its own document before anything of the
-    pass writes it (`id_seed.confirm`). The snapshot `_load_entries` read may be older
-    than the entry's last build: another process finished the branch with an inherited
-    seed after this one loaded it, or this process's read failed and kept what it had.
-    An entry whose document cannot be read now is cut, as one whose seeds were never
-    read is: the next pass confirms it again."""
+    """Read the entry's chunk-id seed from its own document before anything of the pass
+    writes it (`id_seed.confirm`). An entry whose document cannot be read now waits, cut
+    as a budget cut leaves it, and the next pass reads it again: written now, it could
+    lose the ids a copy gave its chunks."""
     from server.code.app.index import id_seed
 
     try:
@@ -382,29 +378,6 @@ async def _seed_confirmed(cfg: Any, result: CodeIngestResult) -> bool:
         result.cut(f"{cfg.namespace}:commits", cfg=cfg)
         return False
     return True
-
-
-def _without_unread_seeds(repos: list[Any], result: CodeIngestResult) -> list[Any]:
-    """No entry while no read of the seed documents has ever succeeded in this process
-    (`id_seed.unknown`): an entry written now could lose the ids a copy gave its chunks.
-    Each waits, cut as a budget cut leaves it, and the next pass reads the seeds again."""
-    from server.code.app.index import id_seed
-
-    if not id_seed.unknown():
-        return repos
-    for cfg in repos:
-        result.cut(f"{cfg.namespace}:commits", cfg=cfg)
-    return []
-
-
-async def _load_entries(refresh_db_repos: Any) -> None:
-    """The registry snapshot `configured_repos()` reads, and every namespace's
-    chunk-id seed (`id_seed`)."""
-    from server.code.app.index import id_seed
-    from server.code.store.index import CodeRepo
-
-    await refresh_db_repos()
-    await id_seed.refresh(CodeRepo())
 
 
 async def _finish(

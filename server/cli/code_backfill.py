@@ -33,21 +33,25 @@ log = logging.getLogger("loom.cli.code")
 
 
 class SeedUnknown(Exception):
-    """The chunk-id seed documents were never read: a write could replace inherited
-    chunk ids with the branch's own."""
+    """The branch's chunk-id seed was not read: a write could replace inherited chunk ids
+    with the branch's own."""
 
 
-def unknown_seed_refusal(action: str) -> str:
-    """Why `action` refuses while the chunk-id seed documents were never read, else ""."""
+async def seed_refusal(org: str, ns: str, action: str) -> str:
+    """Read the chunk-id seed of `ns` (`id_seed.confirm`) before `action` writes it: why
+    `action` refuses when the read fails, else ""."""
     from server.code.app.index import id_seed
+    from server.core.errors import caller_text
 
-    if not id_seed.unknown():
-        return ""
-    return (
-        f"the chunk-id seed documents were not read: refusing to {action} until a read "
-        "succeeds (rows written now could take chunk ids from the branch name and lose "
-        "inherited ones)"
-    )
+    try:
+        await id_seed.confirm(org, ns)
+    except Exception as e:  # noqa: BLE001 — the command refuses, whatever kept the seed unread
+        return (
+            f"the chunk-id seed of {ns} was not read ({caller_text(e)}): refusing to {action} "
+            "until a read succeeds (rows written now could take chunk ids from the branch name "
+            "and lose inherited ones)"
+        )
+    return ""
 
 
 def _count_record(counters: dict[str, int], recorded: FileIngestStats | Literal[False]) -> None:
@@ -180,12 +184,11 @@ class _Run:
         ns: str,
         embedder: Any,
     ) -> _Run:
-        from server.code.app.index import gitrepo, id_seed
+        from server.code.app.index import gitrepo
         from server.code.app.index.denylist import load_denylist
         from server.embedding.embedder import get_embedder
 
-        await id_seed.refresh(repo)
-        if refused := unknown_seed_refusal("write the backfill"):
+        if refused := await seed_refusal(org, ns, "write the backfill"):
             raise SeedUnknown(refused)
         return cls(
             repo=repo,

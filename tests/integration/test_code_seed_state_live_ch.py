@@ -262,3 +262,41 @@ async def test_a_give_up_that_died_is_ended_by_the_next_pass_and_the_full_build_
     assert held == {p for (p,) in await _rows(ch, "code_files", entries["full"], "path")}
     ids = {i for (i,) in await _rows(ch, "code_chunks", seeded, "toString(chunk_id)")}
     assert ids.isdisjoint(i for (i,) in await _rows(ch, "code_chunks", base, "toString(chunk_id)"))
+
+
+async def test_a_build_that_died_after_its_head_is_completed_by_the_next_read_of_the_branch(
+    env,  # noqa: F811
+    world,
+    monkeypatch,
+) -> None:
+    """The branch is published and its document still says `finish`. The next pass reads the
+    branch's seed, which completes the document: no row of the branch is written again."""
+    from server.code.app.index import id_seed, ingest_pass
+    from server.code.app.index import seed as seed_build
+    from server.code.app.index.pass_budget import CodeIngestResult
+
+    repo, entries, work = env
+    base, seeded, full = entries["base"], entries["seeded"], entries["full"]
+    org, ns = seeded.org, seeded.namespace
+    feat_sha = await _branch_and_base(repo, entries, work)
+    await seed_build.offer(org, ns, [base.namespace])
+
+    async def killed(*_a: Any, **_k: Any) -> None:
+        raise _Killed
+
+    with monkeypatch.context() as m:
+        m.setattr(seed_state, "complete", killed)
+        with pytest.raises(_Killed):
+            await _step(repo, seeded, feat_sha)
+    assert await repo.get_state(org, ns, "git_head") == feat_sha
+    assert (await seed_state.body(org, ns))["phase"] == seed_state.FINISH
+    mark = await repo.seed_write_mark(org, ns)
+
+    id_seed.reset()  # another process takes the branch up
+    assert await ingest_pass._seed_confirmed(seeded, CodeIngestResult())
+    doc = await seed_state.body(org, ns)
+    assert (doc["phase"], doc["built_from"]) == ("done", base.namespace)
+    assert id_seed.seed_for(org, ns) == base.namespace
+    assert await ingest_pass._seeding_head(org, ns) is False, "the next commits are walked"
+    assert await repo.seed_write_mark(org, ns) == mark
+    await _assert_parity(repo, seeded, full)
