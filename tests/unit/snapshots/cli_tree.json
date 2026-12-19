@@ -58323,8 +58323,7 @@
      "add_help": true,
      "allow_abbrev": true,
      "defaults": {
-      "func": "server.cli.serve:_cmd_lite",
-      "port": 7777
+      "func": "server.cli.serve:_cmd_lite"
      },
      "groups": [
       {
@@ -58342,6 +58341,8 @@
         "port",
         "path",
         "open",
+        "ephemeral",
+        "ready_file",
         "restore_cleanup",
         "apply"
        ]
@@ -58371,13 +58372,13 @@
        ],
        "dest": "port",
        "action": "_StoreAction",
-       "default": 7777,
+       "default": null,
        "const": null,
        "choices": null,
        "nargs": null,
        "type": "builtins:int",
        "required": false,
-       "help": "Loopback port to serve on (default: 7777)",
+       "help": "Loopback port to serve on (default: 7777). 0 takes a free port, for a start in the foreground",
        "metavar": null
       },
       {
@@ -58409,6 +58410,36 @@
        "required": false,
        "help": "Open the dashboard in a browser once it is up",
        "metavar": null
+      },
+      {
+       "option_strings": [
+        "--ephemeral"
+       ],
+       "dest": "ephemeral",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "Serve a new temporary directory, removed when Lite stops, on a free port unless --port names one: for a test or a run that keeps nothing",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--ready-file"
+       ],
+       "dest": "ready_file",
+       "action": "_StoreAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "Once Lite serves, write {\"pid\", \"server_pid\", \"port\", \"url\", \"path\"} to FILE, and remove it when Lite stops",
+       "metavar": "FILE"
       },
       {
        "option_strings": [
@@ -58566,7 +58597,7 @@
                "nargs": null,
                "type": "builtins:int",
                "required": false,
-               "help": "Loopback port to serve on (default: 7777)",
+               "help": "Loopback port to serve on (default: 7777). 0 takes a free port, for a start in the foreground",
                "metavar": null
               },
               {

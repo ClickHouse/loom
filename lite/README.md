@@ -52,6 +52,47 @@ Connect Claude Code:
 claude mcp add --transport http loom http://127.0.0.1:7777/mcp -s user
 ```
 
+## A throwaway instance for tests
+
+`--ephemeral` starts a Loom that keeps nothing: it serves a new temporary directory on
+a free port and removes the directory when it stops. Use it in a test suite, a CI job
+or an evaluation run. Any number run side by side, and none touches `~/.loom/lite`.
+
+```bash
+clickhouse-loom-lite --ephemeral --ready-file ./loom.json &
+lite=$!
+until [ -f ./loom.json ]; do kill -0 "$lite" || exit 1; sleep 0.5; done
+url=$(python3 -c 'import json; print(json.load(open("loom.json"))["url"])')
+curl -fsS "$url/v1/health"
+kill "$lite"; wait "$lite"    # Lite stops, then removes its directory and ./loom.json
+```
+
+`--ready-file` is written once Loom serves and holds `url`, `port`, `path`, `pid` and
+`server_pid`. `--port 0` gives a start on a directory you keep a free port too. From
+Python, `loom.lite.ephemeral()` starts one for a block and stops it with the block, as
+in this pytest fixture:
+
+```python
+import pytest
+from loom import Agent, lite
+
+
+@pytest.fixture(scope="session")
+def loom_url():
+    with lite.ephemeral() as url:
+        yield url
+
+
+async def test_a_memory_is_found(loom_url):
+    async with Agent(namespace="test", base_url=loom_url) as agent:
+        await agent.memory.set("deploy_window", "Deploys run on Tuesday and Thursday.")
+        assert await agent.memory.search("which days do deploys run")
+```
+
+An ephemeral start reads its settings from the environment, not from a `loom.env`. The
+embedding model stays in `~/.loom/models` (`LOOM_LOCAL_EMBEDDING_MODEL_DIR`), so only
+the first start downloads it.
+
 ## Start at login
 
 For a solo coding agent that needs Loom across sessions, install the user service
