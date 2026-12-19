@@ -771,20 +771,23 @@ async def test_a_deadline_passed_waiting_for_the_slot_is_busy_not_a_failure(
 async def test_a_waiter_left_less_time_than_the_last_inference_took_starts_none(
     stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The holder's inference takes 0.4 s; a search that waits for it with a 0.5 s budget
-    holds the slot with about 0.15 s left, so it keeps its order as busy and starts no
-    inference that would end past its deadline and hold the slot from the next search."""
+    """The holder's inference takes 0.6 s; a search that waits for it with a 0.9 s budget
+    holds the slot with about 0.3 s left, so it keeps its order as busy and starts no
+    inference that would end past its deadline and hold the slot from the next search.
+    The budget is 1.5 times the holder's time, so the holder may end about 0.3 s late
+    before the wait itself runs out, and the waiter start about 0.3 s late before the
+    time left covers the estimate."""
     await _loaded()
     failures: list[str] = []
     monkeypatch.setattr(
         R.provider_health, "record_failure", lambda provider, err: failures.append(provider)
     )
-    stub_model.delay_s = 0.4
+    stub_model.delay_s = 0.6
     cands = _cands("a 1", "b 2")
     holder = asyncio.create_task(_local(cands, timeout_s=5))
     await _until(lambda: len(stub_model.calls) == 1)
     degradations.begin()
-    assert await _local(cands, timeout_s=0.5) is cands
+    assert await _local(cands, timeout_s=0.9) is cands
     assert degradations.current() == ["rerank:local: input_order_kept (busy)"]
     assert failures == [] and len(stub_model.calls) == 1
     assert not local_rerank._turns().slot.locked()  # given back at once

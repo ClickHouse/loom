@@ -961,9 +961,9 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
   waited and has less time left than the alias's last inference took for as much text:
   it starts none, which would end past its deadline and hold the slot from the next
   search. A `code.search` `deadline_ms` that ends first cuts the rerank as it cuts any
-  stage, named in `partial_reason`. On one thread, as in a pod of two CPUs and two web workers,
-  `minilm-l6` took about 1 s for 30 excerpts of 300 characters and `minilm-l12` about
-  twice that.
+  stage, named in `partial_reason`. On one thread, as in a pod of two CPUs and two web
+  workers, `minilm-l6` took about 1 s for 30 excerpts of 300 characters and `minilm-l12`
+  about twice that.
 - **Inference.** When `LOOM_LLM_PROVIDER` is empty it is inferred once at load: from the
   model name (`gpt*`, `o1*`, `o3*`, `o4*`, `chatgpt*` → openai, `claude*` → anthropic,
   `fake*` → fake), else from the key present (`OPENAI_API_KEY`, then
