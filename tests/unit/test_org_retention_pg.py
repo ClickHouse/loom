@@ -11,7 +11,6 @@ mirror guard the ClickHouse client runs in Postgres mode."""
 
 from __future__ import annotations
 
-import json
 import re
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
@@ -31,6 +30,7 @@ from server.identity.app import org_retention, retention_stamp
 from server.identity.store import retention as repo
 from server.storage import retention_admission, retention_overrides, retention_state
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, run
+from tests.unit.org_copy_fake import Walk, run_pages
 
 ROOT = Path(__file__).resolve().parents[2]
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
@@ -428,65 +428,36 @@ async def test_twenty_thousand_defaults_are_bound_a_form_field_at_a_time(db: _Po
 # -- the upgrade's copy -----------------------------------------------------------------------
 
 
-class _ClickHouse:
-    """The ClickHouse table as the copy's walk pages it, two rows a page in org order. walk
-    owns the reads and its JSON cursor (tests/unit/test_boot_copies.py); the step hands the
-    cursor on as it is. `reads` holds the key each page started past."""
-
-    def __init__(self, monkeypatch: pytest.MonkeyPatch, rows: dict[str, dict[str, Any]]) -> None:
-        self.rows = sorted(({"org": o, **r} for o, r in rows.items()), key=lambda r: r["org"])
-        self.reads: list[list[str] | None] = []
-        monkeypatch.setattr(boot_copies, "walk", self.walk)
-
-    async def walk(
-        self, ch: Any, table: str, key: Any, columns: Any, after: str | None, *, partition: Any
-    ) -> tuple[list[dict[str, Any]], str | None]:
-        assert ch is self and table == "loom.org_retention" and key == ("org",)
-        assert columns == pg_org_retention.COLUMNS and partition == ()
-        start = None if after is None else json.loads(after)
-        self.reads.append(start)
-        found = [r for r in self.rows if start is None or [r["org"]] > start][:2]
-        return found, json.dumps([found[-1]["org"]]) if len(found) == 2 else None
-
-
-async def _run(step: Any, db: _Postgres) -> int:
-    """The pages of a step as `mode_steps.run_once` runs them, each in a transaction."""
-    after, copied = None, 0
-    while True:
-        read = await step.page(after)
-        async with db.transaction() as conn:
-            if read.insert is not None:
-                copied += await read.insert(conn)
-        if read.last is None:
-            return copied
-        after = read.last
+_KEY = ("org",)
+# The step's ClickHouse client, which it hands to walk.
+_CH = object()
 
 
 async def test_the_copy_leaves_out_the_orgs_deleting_or_deleted(
     db: _Postgres, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     naive = CHANGED.replace(tzinfo=None)
-    ch = _ClickHouse(
-        monkeypatch,
-        {
-            "acme": {**_org(90, naive, naive, naive), "updated_by": "ops\x00"},
-            "beta": _org(30, naive, naive, naive),
-            "gone": _org(1, naive, naive, naive),  # deleted, with no deletion record
-            "leaving": _org(1, naive, naive, naive),  # deleting, its deletion open
-            "zeta": _org(10, naive, naive, naive),
-        },
-    )
+    rows = {
+        "acme": {**_org(90, naive, naive, naive), "updated_by": "ops\x00"},
+        "beta": _org(30, naive, naive, naive),
+        "gone": _org(1, naive, naive, naive),  # deleted, with no deletion record
+        "leaving": _org(1, naive, naive, naive),  # deleting, its deletion open
+        "zeta": _org(10, naive, naive, naive),
+    }
+    walk = Walk([{"org": org, **row} for org, row in rows.items()], _KEY)
+    monkeypatch.setattr(boot_copies, "walk", walk)
     db.org_states = {"acme": "active", "gone": "deleted", "leaving": "deleting"}
     # A row an earlier pass copied, which the copy leaves as it is.
     db.orgs["zeta"] = {**_org(20, CHANGED, EPOCH, EPOCH), "version": 20}
-    copied = await _run(boot.MODE_STEPS[boot.COPY_ORG_RETENTION](ch, Unfinished()), db)
+    copied = await run_pages(boot.MODE_STEPS[boot.COPY_ORG_RETENTION](_CH, Unfinished()), db)
     assert copied == 2
     assert sorted(db.orgs) == ["acme", "beta", "zeta"]
     acme = db.orgs["acme"]
     assert (acme["retention_days"], acme["updated_by"], acme["version"]) == (90, "ops\ufffd", 5)
     assert acme["retention_changed_at"] == CHANGED and acme["updated_at"] == CHANGED
     assert db.orgs["zeta"]["retention_days"] == 20 and db.orgs["zeta"]["version"] == 20
-    assert ch.reads == [None, ["beta"], ["leaving"]]
+    assert walk.tables == {(_CH, "loom.org_retention", _KEY, pg_org_retention.COLUMNS, ())}
+    assert walk.reads == [None, ["beta"], ["leaving"]]
     retired = [entry for entry in db.log if isinstance(entry, tuple) and entry[0] == "retired"]
     assert retired == [
         ("retired", ["acme", "beta"]),

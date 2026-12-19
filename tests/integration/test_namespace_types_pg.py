@@ -290,7 +290,9 @@ async def test_the_copy_takes_the_clickhouse_rows_but_those_of_an_org_deleting(
 ) -> None:
     # One stored row a page, so each row's key is a stored cursor.
     monkeypatch.setattr(boot_copies, "PAGE", 1)
-    kept, leaving = unique_org("types-copy"), unique_org("types-leaving")
+    # The deleting org sorts first: walk ends its partition on an empty page, and the copy
+    # reaches the kept org only past that page.
+    leaving, kept = unique_org("types-deleting"), unique_org("types-kept")
     rows = [_type(org, "team", "fact") for org in (kept, leaving)]
     rows.append(_type(kept, "team", "note", dedup_threshold=None, conflict_policy=""))
     # A type ClickHouse-only registered with a NUL, which a jsonb cursor cannot hold raw.
