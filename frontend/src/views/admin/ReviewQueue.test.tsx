@@ -82,7 +82,8 @@ vi.mock("../../api/reviewWork", async (importOriginal) => ({
     throw new Error("not counted");
   }),
 }));
-// The pending suggestions, which the worklist does not count: none wait unless a test says so.
+// The pending suggestions, which the page's worklist count leaves out: none wait unless a
+// test says so.
 vi.mock("../../api/suggestionCount", () => ({ countSuggestions: vi.fn(async () => 0) }));
 // The Suggestions tab's list, which no other tab reads: none listed.
 vi.mock("../../api/suggestions", async (importOriginal) => ({
@@ -923,11 +924,18 @@ describe("ReviewQueue", () => {
   });
 
   // Fails if a token narrowed below the namespace, which the worklist refuses, is asked for
-  // the counts, or loses a queue for it.
-  it("asks no count for a token narrowed below the namespace", async () => {
+  // the counts, or loses a queue for it, whether the proxy or the browser holds the token.
+  it.each(["proxy", "browser"])("asks no count for a token narrowed below the namespace (%s)", async (holder) => {
     vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
     seed("ns-a", "admin");
-    act(() => useStore.setState({ whoami: { ...person, read_scope: "own_user" } }));
+    if (holder === "proxy") act(() => useStore.setState({ whoami: { ...person, read_scope: "own_user" } }));
+    else {
+      localStorage.setItem(
+        "loom_token_v1",
+        `h.${btoa(JSON.stringify({ read_scope: "own_user", read_user_id: "u1" }))}.s`,
+      );
+      onTestFinished(() => localStorage.removeItem("loom_token_v1"));
+    }
     render(<ReviewQueue />);
     await waitFor(() => expect(tabNames()).toHaveLength(13), WAIT);
     expect(tabNames().join()).not.toMatch(/\d/);
@@ -1146,7 +1154,8 @@ describe("ReviewQueue", () => {
   });
 
   // Fails if the Suggestions tab shows while none wait, hides while some do, or does not
-  // count them; the worklist does not count them, so the page reads their count itself.
+  // count them; the page's worklist count leaves them out, so the page counts them in a
+  // worklist read of their own.
   it("shows Suggestions with their count while some wait, after Proposals", async () => {
     vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
     vi.mocked(listProposals).mockResolvedValue({ proposals: [], total: 0 });
@@ -1163,11 +1172,15 @@ describe("ReviewQueue", () => {
     await waitFor(() => expect(tabNames()).toEqual(["Conflicts1", "Proposals2", "Suggestions3"]), WAIT);
   });
 
-  // Fails if a suggestions count that could not be read hides the tab, or draws a number.
-  it("offers Suggestions with no count when their count could not be read", async () => {
+  // Fails if a suggestions count that could not be read, or that the worklist answered
+  // without (a kind it could not count), hides the tab, or draws a number.
+  it.each([
+    ["could not be read", () => vi.mocked(countSuggestions).mockRejectedValue(new Error("boom"))],
+    ["was not answered", () => vi.mocked(countSuggestions).mockResolvedValue(null)],
+  ])("offers Suggestions with no count when their count %s", async (_case, answer) => {
     vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
     vi.mocked(readReviewWork).mockResolvedValue(counted({ conflict: 1 }));
-    vi.mocked(countSuggestions).mockRejectedValue(new Error("boom"));
+    answer();
     seed("ns-a", "admin");
     render(<ReviewQueue />);
     await waitFor(() => expect(tabNames()).toEqual(["Conflicts1", "Suggestions"]), WAIT);

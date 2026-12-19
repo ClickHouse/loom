@@ -115,10 +115,11 @@ function sharedReviewCount(id: { org: string; namespace: string }, fresh = false
 }
 
 /** The namespace's pending suggestions (`countSuggestions`), which the page's worklist
- *  read leaves out (`REVIEW_KINDS`), once per 25 s for every asker. Its key starts as the
- *  worklist's does, so the decision that forgets those counts (`invalidateReviewWork`)
- *  forgets it too, and the first count after it is fresh, as theirs is. */
-function sharedSuggestionCount(id: { org: string; namespace: string }): Promise<number> {
+ *  read leaves out (`REVIEW_KINDS`), once per 25 s for every asker; null when the worklist
+ *  did not count them. Its key starts as the worklist's does, so the decision that forgets
+ *  those counts (`invalidateReviewWork`) forgets it too, and the first count after it is
+ *  fresh, as theirs is. */
+function sharedSuggestionCount(id: { org: string; namespace: string }): Promise<number | null> {
   const key = `review_work:suggestions:${id.org}/${id.namespace}`;
   return shared(key, 25_000, () => readAfterDecision(key, (fresh) => countSuggestions(id, fresh)));
 }
@@ -154,10 +155,10 @@ const OtherDecisionsPanel = lazy(() => import("./OtherDecisions").then((m) => ({
  *
  * To decide: a tab per queue, with its count, shown while something waits in it, while it is
  * open, or when the address asks for it. The counts are one namespace.worklist answer
- * (`sharedReviewWork`), the one the sidebar's badge sums, and the pending suggestions,
- * counted apart (`sharedSuggestionCount`), since that answer and the badge leave them out. A
- * queue whose kinds the caller's role is not shown is left out, and one the role reads but
- * does not settle says who does.
+ * (`sharedReviewWork`), the one the sidebar's badge sums, and the pending suggestions, a
+ * worklist count of their own (`sharedSuggestionCount`), since that answer and the badge
+ * leave them out. A queue whose kinds the caller's role is not shown is left out, and one
+ * the role reads but does not settle says who does.
  *   - Conflicts:   pairs of memories that disagree on a value
  *   - Proposals:   facts on trial, accepted or rejected by hand
  *   - Suggestions: the kinds and links Loom suggested from coding sessions, accepted or

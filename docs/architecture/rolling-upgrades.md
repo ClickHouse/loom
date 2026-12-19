@@ -9221,14 +9221,15 @@ in ClickHouse as before.
      count per tab. N takes a new input, `fresh`, which reads the count with sequential
      consistency; the dashboard sends it on the first count it reads after a decision
      taken in the Review queue, a draft review or a skill's page. That read leaves the
-     suggestions out: the page counts them with `memory.suggestions` and `count_only`
-     each time a worklist answer arrives, sending that op's `fresh` on the first count
-     after a decision. While both builds serve:
+     suggestions out: the page counts them in a second `count_only` `namespace.worklist`
+     read, of the `link_suggestion` kind alone, each time a worklist answer arrives,
+     sending `fresh` on the first count after a decision. While both builds serve:
      - N-1 ignores `fresh` and names it in `ignored_args`: a count it answers right after
        a decision can miss that decision until the next read.
-     - N-1 does not serve `memory.suggestions` (rule 358) and answers its count 404, which
-       N's page reads as 0: the Suggestions tab shows only when its address names it, and
-       then says the server does not serve suggestions.
+     - N-1 does not know the `link_suggestion` kind (rule 531) and names it in
+       `unknown_kinds`, which N's page reads as 0: the Suggestions tab shows only when its
+       address names it. Where N-1 does not serve `memory.suggestions` either (rule 358),
+       the tab then says the server does not serve suggestions.
      - A dashboard bundle of N-1 reads the counts it read before, which N still serves.
      - Where N-1 predates rule 443, N's dashboard answered by it shows the Duplicates,
        Meetings and chat and Learnings queues with no count, leaves duplicates, meeting
