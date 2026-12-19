@@ -3716,9 +3716,10 @@ settings:
   # [live]
   # knowledge_transcript_low_confidence: 0.6
 
-  # Days a mail reply may follow the message it answers and still join its thread; a
-  # later reply starts a thread of its own. A thread whose messages span more continues
-  # in a further document from the first message past it. [live]
+  # Days a mail reply and the message it answers may lie apart, in either order, and
+  # still share a thread; a reply further apart starts a thread of its own. A thread
+  # whose messages span more continues in a further document from the first message past
+  # it. [live]
   # knowledge_mail_thread_window_days: 30
 
   # Messages one mail thread document holds; a longer thread continues in a further

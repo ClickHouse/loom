@@ -4134,7 +4134,7 @@
           "maximum": 365,
           "minimum": 1,
           "type": "integer",
-          "description": "Days a mail reply may follow the message it answers and still join its thread; a later reply starts a thread of its own. A thread whose messages span more continues in a further document from the first message past it."
+          "description": "Days a mail reply and the message it answers may lie apart, in either order, and still share a thread; a reply further apart starts a thread of its own. A thread whose messages span more continues in a further document from the first message past it."
         },
         "knowledge_mirrored_sources_enabled": {
           "default": false,

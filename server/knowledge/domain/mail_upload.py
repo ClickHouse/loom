@@ -10,7 +10,11 @@ attaches is one more attachment.
 
 This is the one mail parser in the server: the standard library's, over at most
 `MAX_MBOX_MESSAGES` messages a file, decoding no attachment
-(docs/architecture/document-extraction.md, "The service boundary").
+(docs/architecture/document-extraction.md, "The service boundary"). Nothing bounds how
+deeply a message's parts nest but the recursion limit, past which the message is refused.
+The parser checks each line against the boundary of every part around it, so a message's
+parse time is its lines times its depth, and a bound on an upload's bytes alone does not
+bound its parse time.
 """
 
 from __future__ import annotations
@@ -18,6 +22,7 @@ from __future__ import annotations
 import hashlib
 import re
 from collections.abc import Iterator
+from contextlib import suppress
 from datetime import UTC, datetime
 from email import errors, message_from_bytes, policy
 from email.message import MIMEPart
@@ -37,8 +42,16 @@ _MESSAGE_ID = re.compile(r"<([^<>\s]+)>")
 # begins with any number of `>` and then `From ` by one more `>`.
 _FROM_LINE = re.compile(rb"^From ", re.MULTILINE)
 _ESCAPED_FROM = re.compile(rb"^>(>*From )", re.MULTILINE)
-# What reading a malformed header can raise: it is then read as absent.
-_HEADER_ERRORS = (errors.HeaderParseError, AttributeError, IndexError, TypeError, ValueError)
+# What reading a malformed header can raise, comments nested past the recursion limit
+# included: it is then read as absent.
+_HEADER_ERRORS = (
+    errors.HeaderParseError,
+    AttributeError,
+    IndexError,
+    RecursionError,
+    TypeError,
+    ValueError,
+)
 
 
 class MailUploadInvalid(ValueError):
@@ -71,6 +84,13 @@ def parse_mbox(data: bytes) -> list[EmailMessage]:
 
 def _message(data: bytes, place: str) -> EmailMessage:
     """One message's bytes read; `place` begins a refusal's text."""
+    try:
+        return _read(data, place)
+    except RecursionError:  # the parser recurses once per nested part or header comment
+        raise MailUploadInvalid(f"{place}its parts or headers nest too deeply to read") from None
+
+
+def _read(data: bytes, place: str) -> EmailMessage:
     msg = message_from_bytes(data, policy=policy.default)
     sent_at = _sent_at(msg)
     if sent_at is None:
@@ -138,15 +158,14 @@ def _addresses(msg: MIMEPart, name: str) -> tuple[EmailAddress, ...]:
 
 
 def _sent_at(msg: MIMEPart) -> datetime | None:
-    try:
+    """The Date in UTC, one with no zone (`-0000`) read as UTC; None when it is missing
+    or malformed, or falls outside the years 1 to 9999 once in UTC."""
+    with suppress(*_HEADER_ERRORS, OverflowError):
         header = msg["date"]
         when: datetime | None = header.datetime if header is not None else None
-    except (*_HEADER_ERRORS, OverflowError):
-        return None
-    if when is None:
-        return None
-    # A Date with no zone (`-0000`) is read as UTC.
-    return when.replace(tzinfo=UTC) if when.tzinfo is None else when.astimezone(UTC)
+        if when is not None:
+            return when.replace(tzinfo=UTC) if when.tzinfo is None else when.astimezone(UTC)
+    return None
 
 
 def _body_text(part: MIMEPart) -> str:

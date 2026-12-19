@@ -106,12 +106,14 @@ markup, and the composer refuses a message whose HTML body was not read.
   twice counts once.
 - **Automated mail.** A message with `Auto-Submitted` other than `no`, an `X-Autoreply`
   or `X-Autorespond` header, a no-reply or mailer address, or a delivery report
-  (`multipart/report`) is automated, and so is bulk, junk or list mail (`Precedence`) in
-  a thread where nobody answered. A later message with none of those automated marks
-  answers when it is no bulk mail, or when it replies to the thread from a sender other
-  than the first message's, as a reply to a list post does; two notices of one sender in
-  one thread are both automated. By default automated mail is left out and counted; a
-  thread of only automated mail makes no document. Threaded with
+  (`multipart/report`) is automated, and so is bulk or junk mail (`Precedence`) in a
+  thread where nobody answered. `Precedence: list` marks nothing: a list manager stamps
+  it on every post it relays, a person's included, so a list archive keeps a post nobody
+  answered. A later message with none of those automated marks answers when it is no
+  bulk mail, or when it replies to the thread from a sender other than the first
+  message's, as an answer relayed by a list that marks its posts bulk does; two notices
+  of one sender in one thread are both automated. By default automated mail is left out
+  and counted; a thread of only automated mail makes no document. Threaded with
   `automated_senders: include`, it is kept as a bot's turn.
 - **Turns.** The text is `# <subject>` (without reply prefixes), a `Participants:` line
   with every sender and visible recipient (never a blind copy), then per message, oldest

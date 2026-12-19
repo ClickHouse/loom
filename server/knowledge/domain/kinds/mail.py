@@ -6,9 +6,9 @@ thread bounds default to their settings at the call.
 A thread is the upstream's conversation when it names one, else a chain of replies linked
 by their reply headers, each sent within the thread window of the message it answers,
 whichever of the two a sender's clock dated first. A forward starts a thread of its own.
-Automated mail (auto-replies, delivery reports, mail from a no-reply address, and bulk or
-list mail that nobody answered) is left out and counted unless the source includes it. A
-thread past the message bound, or whose messages span more than the window, continues in a
+Automated mail (auto-replies, delivery reports, mail from a no-reply address, and bulk
+mail that nobody answered) is left out and counted unless the source includes it. A thread
+past the message bound, or whose messages span more than the window, continues in a
 further part that names the one before it.
 """
 
@@ -19,7 +19,7 @@ from bisect import bisect_right
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Final, Literal, get_args
+from typing import Final, Literal
 
 from server.knowledge.domain import source_fields
 from server.knowledge.domain.discussion import Participant, Turn, TurnMap, normalize_name
@@ -27,7 +27,6 @@ from server.knowledge.domain.kinds.issues import DOCUMENT_MAX_BYTES, block_spans
 from server.settings import settings
 
 AutomatedSenders = Literal["exclude", "include"]
-AUTOMATED_SENDERS: Final[tuple[AutomatedSenders, ...]] = get_args(AutomatedSenders)
 # The headers a message keeps, by lower-cased name: the ones that mark automated mail.
 AUTOMATED_HEADERS: Final = ("auto-submitted", "precedence", "x-autoreply", "x-autorespond")
 # Local parts of the addresses only machines send from.
@@ -39,8 +38,9 @@ SIGNATURE_DELIMITER: Final = "-- "
 NO_NEW_TEXT: Final = "(no new text)"
 ENCRYPTED_TEXT: Final = "Body not stored: the message is encrypted."
 OMITTED_TEXT: Final = "Body not stored: the sender is outside the organization."
-# `precedence` values of bulk and list mail: automated while nobody answers in the thread.
-_BULK: Final = frozenset({"bulk", "junk", "list"})
+# `precedence` values of bulk mail: automated while nobody answers in the thread. Not
+# `list`, which a list manager stamps on every post it relays, a person's included.
+_BULK: Final = frozenset({"bulk", "junk"})
 _REPLY_PREFIX = r"re(?:\[\d+\])?\s*:\s*"
 _REPLIED = re.compile(rf"^(?:{_REPLY_PREFIX})+", re.IGNORECASE)
 # A forward's subject, after any reply prefixes.
@@ -288,7 +288,8 @@ def _parts(kept: Sequence[EmailMessage], window: timedelta, most: int) -> list[l
 def _answered(thread: Sequence[EmailMessage]) -> bool:
     """Whether somebody answered in `thread`: a message after the first with no machine's
     marks that is no bulk mail, or that replies to one of the thread's messages from a
-    sender other than the first's, as an answer to a list post does."""
+    sender other than the first's, as an answer relayed by a list that marks its posts
+    bulk does."""
     first = _key(thread[0].sender)
     ids = {m.message_id for m in thread}
     return any(
@@ -325,7 +326,7 @@ def _machine_address(who: EmailAddress) -> bool:
 
 def automated(m: EmailMessage, *, answered: bool) -> bool:
     """Whether `m` is automated mail: `auto-submitted` other than `no`, an auto-reply
-    header, a no-reply or mailer address, or a delivery report; or bulk, junk or list mail
+    header, a no-reply or mailer address, or a delivery report; or bulk or junk mail
     (`precedence`) when `answered` is false, so nobody answered in its thread."""
     return _machine(m) or (not answered and _bulk(m))
 
@@ -495,21 +496,25 @@ def strip_quotes(body: str, parent_body: str = "") -> tuple[str, int]:
         dropped = _text_lines(body[end:].split("\n"))
         body = body[:end]
     lines = body.split("\n")
-    end = _own_end(lines, parent_body)
-    if parent_body and (shared := _shared_ending(lines, parent_body)) < len(lines):
-        above = _own_end(lines[:shared], parent_body)
+    # The parent's words, read once: per line of text, and as one run.
+    tail = parent_body[-MAX_QUOTE_SCAN:]
+    their_lines = [words for line in tail.split("\n") if (words := line.split())]
+    theirs = tail.split()
+    end = _own_end(lines, theirs)
+    if theirs and (shared := _shared_ending(lines, their_lines)) < len(lines):
+        above = _own_end(lines[:shared], theirs)
         if _text_lines(lines[above:shared]):
             end = min(end, above)
     return "\n".join(lines[:end]), dropped + _text_lines(lines[end:])
 
 
-def _own_end(lines: Sequence[str], parent_body: str) -> int:
-    """How many of `lines` hold the message's own text: those above the copy of
-    `parent_body` that ends them, above a separator or a reply header that no answer
-    follows, and above the trailing quoted and blank lines."""
+def _own_end(lines: Sequence[str], theirs: list[str]) -> int:
+    """How many of `lines` hold the message's own text: those above the copy of the
+    parent's words `theirs` that ends them, above a separator or a reply header that no
+    answer follows, and above the trailing quoted and blank lines."""
     end = len(lines)
-    if parent_body:
-        copy = _copy_start(lines, parent_body)
+    if theirs:
+        copy = _copy_start(lines, theirs)
         end = end if copy is None else copy
     history = _history_start(lines[:end])
     end = end if history is None else history
@@ -518,18 +523,19 @@ def _own_end(lines: Sequence[str], parent_body: str) -> int:
     return end
 
 
-def _shared_ending(lines: Sequence[str], parent_body: str) -> int:
-    """Where the last lines of text of `lines` that also end `parent_body`, word for word
-    and in order, start; len(lines) when the last ones differ. Blank lines are skipped on
-    both sides."""
-    theirs = [w for line in parent_body[-MAX_QUOTE_SCAN:].split("\n") if (w := line.split())]
+def _shared_ending(lines: Sequence[str], their_lines: Sequence[list[str]]) -> int:
+    """Where the last lines of text of `lines` that also end the parent's lines of text
+    `their_lines` (each one's words), word for word and in order, start; len(lines) when
+    the last ones differ. Blank lines are skipped in `lines`."""
+    left = len(their_lines)
     start = len(lines)
     for i in range(len(lines) - 1, -1, -1):
         words = lines[i].split()
         if not words:
             continue
-        if not theirs or theirs.pop() != words:
+        if not left or their_lines[left - 1] != words:
             break
+        left -= 1
         start = i
     return start
 
@@ -574,13 +580,12 @@ def _answers_below(lines: Sequence[str]) -> list[bool]:
     return below
 
 
-def _copy_start(lines: Sequence[str], parent_body: str) -> int | None:
-    """Where the copy of `parent_body` that ends `lines` starts, with the header lines a
-    client writes above it when they name a sender. The copy counts when it holds the
-    parent's every word or such header lines name its sender, so a sign-off two messages
-    share is no copy; None when it does not. Words are compared whole, so a copy wrapped
-    differently still matches."""
-    theirs = parent_body[-MAX_QUOTE_SCAN:].split()
+def _copy_start(lines: Sequence[str], theirs: list[str]) -> int | None:
+    """Where the copy of the parent's words `theirs` that ends `lines` starts, with the
+    header lines a client writes above it when they name a sender. The copy counts when it
+    holds the parent's every word or such header lines name its sender, so a sign-off two
+    messages share is no copy; None when it does not. Words are compared whole, so a copy
+    wrapped differently still matches."""
     left = len(theirs)
     start = None
     for i in range(len(lines) - 1, -1, -1):
@@ -607,7 +612,6 @@ def _copy_start(lines: Sequence[str], parent_body: str) -> int | None:
 __all__ = [
     "AUTOMATED_HEADERS",
     "AUTOMATED_LOCAL_PARTS",
-    "AUTOMATED_SENDERS",
     "ENCRYPTED_TEXT",
     "MAX_QUOTE_SCAN",
     "NO_NEW_TEXT",

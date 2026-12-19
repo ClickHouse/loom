@@ -3114,9 +3114,9 @@ class KnowledgeSettings(BaseModel):
     # Confidence (0 to 1) below which an uploaded transcript's words or turns are reported as
     # low confidence beside the text; marks are made when the transcript is stored.
     knowledge_transcript_low_confidence: Annotated[float, LIVE] = Field(default=0.6, ge=0.0, le=1.0)
-    # Days a mail reply may follow the message it answers and still join its thread; a
-    # later reply starts a thread of its own. A thread whose messages span more continues
-    # in a further document from the first message past it.
+    # Days a mail reply and the message it answers may lie apart, in either order, and
+    # still share a thread; a reply further apart starts a thread of its own. A thread whose
+    # messages span more continues in a further document from the first message past it.
     knowledge_mail_thread_window_days: Annotated[int, LIVE] = Field(default=30, ge=1, le=365)
     # Messages one mail thread document holds; a longer thread continues in a further
     # document that names the one before it.

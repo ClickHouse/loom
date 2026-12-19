@@ -278,9 +278,11 @@ def test_which_mail_is_automated() -> None:
     for local in ("no-reply", "noreply", "do-not-reply", "donotreply", "postmaster"):
         assert marked(sender=EmailAddress("", f"{local}+tag@example.com"))
     assert marked(content_type="multipart/report")
-    for precedence in ("bulk", "junk", "List"):
+    for precedence in ("bulk", "Junk"):
         assert marked(headers={"precedence": precedence})
         assert not marked(answered=True, headers={"precedence": precedence})
+    # A list manager stamps `list` on every post it relays, a person's included.
+    assert not marked(headers={"precedence": "list"})
 
 
 def test_bulk_mail_that_only_its_sender_follows_up_is_left_out() -> None:
@@ -294,12 +296,15 @@ def test_bulk_mail_that_only_its_sender_follows_up_is_left_out() -> None:
     assert (found.records, found.automated_left_out) == ((), 4)
 
 
-def test_list_mail_that_people_answered_is_kept() -> None:
-    post = _message(0, "Release notes are up.", headers={"precedence": "list"})
-    answer = _reply(1, "Thanks, one typo.", post, sender=BEN, headers={"precedence": "list"})
-    found = thread_records([post, answer], **BOUNDS)
+def test_list_posts_are_kept_whether_or_not_anybody_answered() -> None:
+    relayed = {"headers": {"precedence": "list"}}
+    post = _message(0, "Release notes are up.", **relayed)
+    answer = _reply(1, "Thanks, one typo.", post, sender=BEN, **relayed)
+    lone = _message(2, "Is the wiki down?", subject="Wiki", **relayed)
+    again = _reply(3, "It still is.", lone, **relayed)
+    found = thread_records([post, answer, lone, again], **BOUNDS)
     assert found.automated_left_out == 0
-    assert found.records[0].messages == (post, answer)
+    assert [r.messages for r in found.records] == [(post, answer), (lone, again)]
 
 
 def test_messages_with_a_conversation_id_group_by_it() -> None:

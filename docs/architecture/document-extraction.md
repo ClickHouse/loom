@@ -26,8 +26,11 @@ the knowledge plane imports no parser library apart from two readers. A mail upl
 is read into messages by `server/knowledge/domain/mail_upload.py` with the standard library's `email` parser, at most
 50,000 messages a file (`MAX_MBOX_MESSAGES`), and no attachment is decoded: its size is read from its encoded form, and
 an HTML-only body is kept as received for an extractor to read as text
-([email threads](discussion-contract.md#email-threads)). A chat workspace export is the other. It is not a document to
-extract: it is a ZIP of JSON day files, uploaded in parts and often several gigabytes, read member by member.
+([email threads](discussion-contract.md#email-threads)). Nothing bounds how deeply a message's parts nest but the
+interpreter's recursion limit, past which the message is refused. The parser checks each line against the boundary of
+every part around it, so a message's parse time is its lines times its depth, and a bound on an upload's bytes alone
+does not bound its parse time. A chat workspace export is the other. It is not a document to extract: it is a ZIP of
+JSON day files, uploaded in parts and often several gigabytes, read member by member.
 `server/knowledge/app/archive_parts.py` opens it in place with the standard library's `zipfile` and bounds each step
 before it runs. Before `zipfile` reads the central directory, the reader checks each part's size, the end records, and
 the directory's place, size and entry count. From the directory, the members' compressed sizes must add up to no more

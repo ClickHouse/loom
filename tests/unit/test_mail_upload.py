@@ -4,6 +4,7 @@ with attachments named and sized but never read."""
 from __future__ import annotations
 
 import base64
+import sys
 from dataclasses import replace
 from datetime import UTC, datetime
 
@@ -149,13 +150,29 @@ def test_a_message_without_an_id_reads_the_same_id_each_time() -> None:
     assert parse_eml(_eml(body="Other words.")).message_id != first.message_id
 
 
-def test_a_date_without_a_zone_is_utc_and_a_message_without_one_is_refused() -> None:
+def test_a_date_without_a_zone_is_utc_and_an_unreadable_one_is_refused() -> None:
     no_zone = _eml(body="x").replace(b"+0100", b"-0000")
     assert parse_eml(no_zone).sent_at == datetime(2025, 3, 4, 10, 30, tzinfo=UTC)
-    with pytest.raises(MailUploadInvalid, match="Date"):
-        parse_eml(_eml().replace(b"Date: Tue, 4 Mar 2025 10:30:00 +0100\r\n", b""))
-    with pytest.raises(MailUploadInvalid, match="Date"):
-        parse_eml(_eml().replace(b"Tue, 4 Mar 2025 10:30:00 +0100", b"soon"))
+    # Missing, malformed, and a date that lies past the year 9999 once read in UTC.
+    for date in (b"", b"Date: soon\r\n", b"Date: Fri, 31 Dec 9999 23:30:00 -0100\r\n"):
+        with pytest.raises(MailUploadInvalid, match="Date"):
+            parse_eml(_eml().replace(b"Date: Tue, 4 Mar 2025 10:30:00 +0100\r\n", date))
+
+
+def test_a_message_nested_past_the_recursion_limit_is_refused_by_its_place() -> None:
+    depth = sys.getrecursionlimit()
+    opened = "".join(
+        f"--b{n}\nContent-Type: multipart/mixed; boundary=b{n + 1}\n\n" for n in range(depth)
+    )
+    closed = "".join(f"--b{n}--\n" for n in reversed(range(depth)))
+    nested = _mbox_message(1, "", "MIME-Version: 1.0", "Content-Type: multipart/mixed; boundary=b0")
+    data = _mbox_message(0, "Fine.") + nested + f"{opened}--b{depth}--\n{closed}".encode()
+    with pytest.raises(MailUploadInvalid, match="^message 2: its parts or headers nest too deeply"):
+        parse_mbox(data)
+    # A header whose comments nest that deep is read as absent, as a malformed one is.
+    deep = "(" * depth + ")" * depth
+    m = parse_eml(_eml().replace(b"<Ana@Example.com>", f"<ana@example.com> {deep}".encode()))
+    assert m.sender == EmailAddress("", "")
 
 
 def _mbox_message(n: int, body: str, *headers: str) -> bytes:
