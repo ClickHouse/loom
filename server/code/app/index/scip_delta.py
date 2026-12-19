@@ -1076,21 +1076,22 @@ async def _late_unbuilt(
 def _reach(tier: str, changed: Collection[str], moved: Collection[str] = ()) -> set[str]:
     """The directories whose files a window's change of `tier`'s build inputs
     (`build_input`) can move the rows of, its bytes kept, as the tier's harness rebuilds
-    them: a Go module's directory for its `go.mod` or `go.sum`, and '' (every file) for any
-    other, as a TypeScript manifest's `exports` or a tsconfig another project extends can
-    retarget an import anywhere, and a cmake file can move any translation unit's flags.
-    For the TypeScript tier an index file the window added or deleted (`moved`,
-    `_ts_index`) reaches every file too: a package's export resolves to the first file of
-    the forms its target can have, `src/index.ts` before `src/index/index.ts`, so adding or
-    deleting one moves the import of each member that names the package, as the harness
-    rebuilds every member for it (`scip_ts_projects.sources_moved`); an edit of one moves
-    no export."""
+    them: a Go module's directory for its `go.mod` or `go.sum`, and a Go workspace's for its
+    `go.work` or `go.work.sum`, which reaches the modules in that directory or below, and ''
+    (every file) for any other, as a TypeScript manifest's `exports` or a tsconfig another
+    project extends can retarget an import anywhere, and a cmake file can move any
+    translation unit's flags. For the TypeScript tier an index file the window added or
+    deleted (`moved`, `_ts_index`) reaches every file too: a package's export resolves to
+    the first file of the forms its target can have, `src/index.ts` before
+    `src/index/index.ts`, so adding or deleting one moves the import of each member that
+    names the package, as the harness rebuilds every member for it
+    (`scip_ts_projects.sources_moved`); an edit of one moves no export."""
     out: set[str] = set()
     for path in changed:
         if not build_input(tier, path):
             continue
         directory, _, name = path.rpartition("/")
-        scoped = tier == "go" and name in ("go.mod", "go.sum")
+        scoped = tier == "go" and name in ("go.mod", "go.sum", "go.work", "go.work.sum")
         out.add(directory if scoped and directory else "")
     if tier == "typescript" and any(_ts_index(p) for p in moved):
         out.add("")

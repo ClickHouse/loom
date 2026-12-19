@@ -2877,8 +2877,9 @@ file; for Go a `go.mod`, `go.sum`, `go.work` or
 `go.work.sum`; for Python the root `pyrightconfig.json` or `scip-pyrightconfig.json`; for
 C++ a `CMakeLists.txt`, a `.cmake` file or a `compile_commands.json`), the batch also marks
 each file of its tier with compiler rows that it does not list and that the change can
-reach: the files of a Go module for its `go.mod` or `go.sum`, and every file of the tier for
-any other such change, as a manifest's `exports` or a tsconfig another project extends can
+reach: the files of a Go module for its `go.mod` or `go.sum`, those of the modules in a Go
+workspace's directory or below for its `go.work` or `go.work.sum`, and every file of the
+tier for any other such change, as a manifest's `exports` or a tsconfig another project extends can
 retarget an import anywhere. For TypeScript, a window that adds or deletes a file named
 `index` with a TypeScript or JavaScript ending reaches every file too, as a package's
 export resolves to the first file of the forms its target can have (`src/index.ts` before
