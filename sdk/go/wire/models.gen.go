@@ -10482,10 +10482,13 @@ type KnowledgeSourceAssignment struct {
 
 // KnowledgeSourceChannel is a model used by Loom operations.
 type KnowledgeSourceChannel struct {
-	ID       string  `json:"id"`
-	Name     *string `json:"name,omitempty"`
-	Status   *string `json:"status,omitempty"`
-	ReadFrom *string `json:"read_from,omitempty"`
+	ID              string  `json:"id"`
+	Name            *string `json:"name,omitempty"`
+	Status          *string `json:"status,omitempty"`
+	ReadFrom        *string `json:"read_from,omitempty"`
+	ReadFloor       *string `json:"read_floor,omitempty"`
+	OldestSeen      *string `json:"oldest_seen,omitempty"`
+	BeyondAPIWindow *int64  `json:"beyond_api_window,omitempty"`
 }
 
 // KnowledgeSourceCheckInput is the request to knowledge.source.check.
@@ -10586,6 +10589,7 @@ type KnowledgeSourceEntry struct {
 	Excluded             *int64                               `json:"excluded,omitempty"`
 	Channels             *[]KnowledgeSourceChannel            `json:"channels,omitempty"`
 	BackfillDays         Optional[int64]                      `json:"backfill_days,omitempty"`
+	ReadFloorDays        Optional[int64]                      `json:"read_floor_days,omitempty"`
 	Notice               *string                              `json:"notice,omitempty"`
 	OnHold               Optional[bool]                       `json:"on_hold,omitempty"`
 	HoldIds              Optional[[]string]                   `json:"hold_ids,omitempty"`
@@ -10710,6 +10714,7 @@ type KnowledgeSourceInspectOutput struct {
 	Exclusions           *[]KnowledgeSourceExclusion          `json:"exclusions,omitempty"`
 	Channels             *[]KnowledgeSourceChannel            `json:"channels,omitempty"`
 	BackfillDays         Optional[int64]                      `json:"backfill_days,omitempty"`
+	ReadFloorDays        Optional[int64]                      `json:"read_floor_days,omitempty"`
 	Notice               *string                              `json:"notice,omitempty"`
 	OnHold               Optional[bool]                       `json:"on_hold,omitempty"`
 	HoldIds              Optional[[]string]                   `json:"hold_ids,omitempty"`
@@ -11041,6 +11046,7 @@ type KnowledgeSourceUpdateInput struct {
 	Repo             Optional[string]                      `json:"repo,omitempty"`
 	KindOptions      Optional[KnowledgeSourceKindOptions]  `json:"kind_options,omitempty"`
 	MembersNotified  Optional[bool]                        `json:"members_notified,omitempty"`
+	BackfillDays     Optional[int64]                       `json:"backfill_days,omitempty"`
 	ReadAgain        *[]string                             `json:"read_again,omitempty"`
 	OptoutReaction   Optional[string]                      `json:"optout_reaction,omitempty"`
 	RecordingLinks   Optional[bool]                        `json:"recording_links,omitempty"`
@@ -11073,6 +11079,8 @@ type KnowledgeSourceUpdateOutput struct {
 	CopiesWithheldAt *string                              `json:"copies_withheld_at,omitempty"`
 	CopiesDeleteAt   *string                              `json:"copies_delete_at,omitempty"`
 	Channels         *[]KnowledgeSourceChannel            `json:"channels,omitempty"`
+	BackfillDays     Optional[int64]                      `json:"backfill_days,omitempty"`
+	ReadFloorDays    Optional[int64]                      `json:"read_floor_days,omitempty"`
 	Notice           *string                              `json:"notice,omitempty"`
 	OptoutReaction   Optional[string]                     `json:"optout_reaction,omitempty"`
 	RecordingLinks   *bool                                `json:"recording_links,omitempty"`

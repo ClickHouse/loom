@@ -7999,6 +7999,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "repo": "",
         "members_notified": "",
         "read_again": "",
+        "backfill_days": "",
         "recording_links": "",
         "confirm": "",
         "optout_reaction": "",
@@ -21195,6 +21196,9 @@ class KnowledgeSourceChannel(TypedDict, total=False):
     name: NotRequired[str]
     status: NotRequired[str]
     read_from: NotRequired[str]
+    read_floor: NotRequired[str]
+    oldest_seen: NotRequired[str]
+    beyond_api_window: NotRequired[int]
 
 
 class KnowledgeSourceAccessRule(TypedDict, total=False):
@@ -21399,6 +21403,7 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     exclusions: NotRequired[list["KnowledgeSourceExclusion"]]
     channels: NotRequired[list["KnowledgeSourceChannel"]]
     backfill_days: NotRequired[Optional[int]]
+    read_floor_days: NotRequired[Optional[int]]
     notice: NotRequired[str]
     on_hold: NotRequired[Optional[bool]]
     hold_ids: NotRequired[Optional[list[str]]]
@@ -21667,6 +21672,7 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     excluded: NotRequired[int]
     channels: NotRequired[list["KnowledgeSourceChannel"]]
     backfill_days: NotRequired[Optional[int]]
+    read_floor_days: NotRequired[Optional[int]]
     notice: NotRequired[str]
     on_hold: NotRequired[Optional[bool]]
     hold_ids: NotRequired[Optional[list[str]]]
@@ -22086,6 +22092,7 @@ class KnowledgeSourceUpdateInput(TypedDict, total=False):
     repo: NotRequired[Optional[str]]
     kind_options: NotRequired[Optional["KnowledgeSourceKindOptions"]]
     members_notified: NotRequired[Optional[bool]]
+    backfill_days: NotRequired[Optional[int]]
     read_again: NotRequired[list[str]]
     optout_reaction: NotRequired[Optional[str]]
     recording_links: NotRequired[Optional[bool]]
@@ -22116,6 +22123,7 @@ class KnowledgeSourceUpdateBody(TypedDict, total=False):
     repo: NotRequired[Optional[str]]
     kind_options: NotRequired[Optional["KnowledgeSourceKindOptions"]]
     members_notified: NotRequired[Optional[bool]]
+    backfill_days: NotRequired[Optional[int]]
     read_again: NotRequired[list[str]]
     optout_reaction: NotRequired[Optional[str]]
     recording_links: NotRequired[Optional[bool]]
@@ -22145,6 +22153,8 @@ class KnowledgeSourceUpdateOutput(TypedDict, total=False):
     copies_withheld_at: NotRequired[str]
     copies_delete_at: NotRequired[str]
     channels: NotRequired[list["KnowledgeSourceChannel"]]
+    backfill_days: NotRequired[Optional[int]]
+    read_floor_days: NotRequired[Optional[int]]
     notice: NotRequired[str]
     optout_reaction: NotRequired[Optional[str]]
     recording_links: NotRequired[bool]

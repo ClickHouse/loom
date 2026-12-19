@@ -1144,6 +1144,29 @@ def test_document_rules_of_two_reasons_email_the_admins_once_for_each(
     ]
 
 
+def test_a_document_rule_stored_without_a_reason_removes_for_privacy_when_sent_again(
+    w: GovWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a namespace source's `document` rule stored before reasons were
+    recorded, whose confirm failed before it removed the copy, is counted and mailed with
+    no reason when sent again: privacy is the default a document rule takes."""
+    src = _drive(w)
+    # Stored with no reason, as before reasons were recorded, and never swept.
+    rule_id = w.rule(src, "document", {"address": "https://drive/0"})
+    mailed: list[dict[str, Any]] = []
+
+    async def tell(org: str, namespace: str, **kw: Any) -> None:
+        mailed.append(kw)
+
+    monkeypatch.setattr(op.admin_mail, "tell_source_admins", tell)
+    out = call(add=[_document("https://drive/0")])
+    (removal,) = w.removals
+    assert (removal["uris"], removal["rule_id"]) == (["https://drive/0"], rule_id)
+    assert w.docs["https://drive/0"].deleted and out.changed and len(w.rules) == 1
+    assert [r["reason"] for r in w.recorded] == ["privacy"]
+    assert [m["reason"] for m in mailed] == ["privacy"]
+
+
 def test_a_document_rule_records_privacy_and_the_caller_by_default(w: GovWorld) -> None:
     _drive(w)
     _confirm(add=[_document("https://drive/2")])
