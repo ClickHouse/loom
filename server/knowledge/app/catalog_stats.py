@@ -38,6 +38,7 @@ from typing import Any, Literal, get_args
 from server.auth import machines
 from server.core import ch
 from server.core.datetimes import as_aware_utc, parse_iso_aware
+from server.core.errors import BackendUnavailableError
 from server.knowledge.app import catalog_tags
 from server.knowledge.app.catalog_tags import Owner
 from server.knowledge.domain import catalog_card, modes, slack
@@ -75,8 +76,12 @@ CHAT_KIND = "slack"
 
 async def require_stats_fleet() -> bool:
     """Whether every live replica runs the stats table's migration, so every build that
-    erases a namespace deletes its rows. Until then nothing is written."""
-    return await machines.fleet_at(ch.get_client(), catalog_store.STATS_MIGRATION)
+    erases a namespace deletes its rows. Until then nothing is written. Heartbeats that
+    could not be read raise, so the pass notes the failure rather than skip in silence."""
+    upgraded = await machines.fleet_state(ch.get_client(), catalog_store.STATS_MIGRATION)
+    if upgraded is None:
+        raise BackendUnavailableError("the replicas' heartbeats could not be read")
+    return upgraded
 
 
 def refresh_due(newest: datetime | None, now: datetime) -> bool:

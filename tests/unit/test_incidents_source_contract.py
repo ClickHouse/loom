@@ -4,6 +4,7 @@ reads the org whole, in the collections it reaches, of active sources only."""
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock
@@ -14,11 +15,12 @@ from server.auth import sharing
 from server.knowledge.app import catalog
 from server.knowledge.domain.sources import KnowledgeSource
 from server.observability import degradations
+from server.settings import settings
 from tests.unit.ch_fake import server_error
 
 # The incidents harness: its autouse fixture resets the caches, readiness and the org's
 # limits around each test.
-from tests.unit.test_ops_incidents import _ch, _clean, _incidents, _token  # noqa: F401
+from tests.unit.test_ops_incidents import _FAILING, _ch, _clean, _incidents, _token  # noqa: F401
 
 LAG = {
     "namespace": "team",
@@ -32,13 +34,15 @@ LAG = {
 
 @pytest.fixture
 def active(monkeypatch: pytest.MonkeyPatch) -> list[KnowledgeSource]:
-    """The registry's active sources, which the read keeps the incidents to."""
+    """The registry's active sources, which the read keeps the incidents to, every
+    namespace of them active."""
     found = [
         KnowledgeSource(
             org="acme", namespace="team", name="decks", kind="gdrive", source_id="id-decks"
         )
     ]
-    monkeypatch.setattr(catalog.source_store, "active_sources_in", AsyncMock(return_value=found))
+    monkeypatch.setattr(catalog.source_store, "coverage_sources_in", AsyncMock(return_value=found))
+    monkeypatch.setattr(catalog.source_store, "inactive_namespaces", AsyncMock(return_value=set()))
     return found
 
 
@@ -96,6 +100,30 @@ async def test_a_removed_source_raises_none(monkeypatch, active) -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_source_of_a_deactivated_namespace_raises_none(monkeypatch, active) -> None:
+    """No pass refreshes the sources of a deactivated namespace, whose last clocks row
+    stays until the table's TTL: its rows are left out, and the sources are read without
+    their secrets."""
+    active.append(
+        KnowledgeSource(
+            org="acme", namespace="ops", name="runbooks", kind="gdrive", source_id="id-runbooks"
+        )
+    )
+    inactive = AsyncMock(return_value={("acme", "team")})
+    monkeypatch.setattr(catalog.source_store, "inactive_namespaces", inactive)
+    runbooks = {**LAG, "namespace": "ops", "source_id": "id-runbooks", "source_name": "runbooks"}
+    _ch(monkeypatch, contract=[LAG, runbooks])
+
+    out = await _incidents()
+
+    assert [i.subject for i in out.incidents] == ["ops/runbooks"]
+    inactive.assert_awaited_once_with([("acme", "ops"), ("acme", "team")])
+    catalog.source_store.coverage_sources_in.assert_awaited_once_with(
+        "acme", ["ops", "team"], limit=catalog.catalog_store.STATS_SOURCES_READ_MAX
+    )
+
+
+@pytest.mark.asyncio
 async def test_a_failed_read_leaves_the_kind_out_and_the_rest_answers(monkeypatch, active) -> None:
     def _down(sql: str, params: Any) -> Any:
         raise server_error("Connection refused", code=210)
@@ -114,8 +142,8 @@ async def test_a_failed_read_leaves_the_kind_out_and_the_rest_answers(monkeypatc
 async def test_a_cached_failed_read_is_named_on_every_answer_that_serves_it(
     monkeypatch, active
 ) -> None:
-    """The sources' read is cached with the contract read beside it: a poll served from
-    the cache after the contract read failed says so too, never a complete answer."""
+    """The contract read is cached as long as the sources' read: a poll served from the
+    cache after the contract read failed says so too, never a complete answer."""
 
     def _down(sql: str, params: Any) -> Any:
         raise server_error("Connection refused", code=210)
@@ -130,6 +158,29 @@ async def test_a_cached_failed_read_is_named_on_every_answer_that_serves_it(
             "ops.incidents: source_contract_unread"
         ]
     assert len(ch.statements("loom.knowledge_source_stats")) == 1  # the second poll's cached
+
+
+@pytest.mark.asyncio
+async def test_a_contract_read_past_its_bound_leaves_the_failing_sources_answered(
+    monkeypatch, active
+) -> None:
+    """The contract read runs beside the failing sources' read under its own bound: one
+    slower than it leaves only the contract unread."""
+
+    async def slow(*_: Any, **__: Any) -> list[dict[str, Any]]:
+        await asyncio.sleep(5)
+        return [LAG]
+
+    monkeypatch.setattr(catalog, "contract_incidents", slow)
+    monkeypatch.setattr(settings, "readiness_check_timeout_s", 0.05)
+    _ch(monkeypatch, sources=_FAILING)
+
+    out = await _incidents()
+
+    assert out.incidents == [] and (out.sources.read, out.sources.failing) == ("read", 7)
+    assert [n.split(" (")[0] for n in degradations.current()] == [
+        "ops.incidents: source_contract_unread"
+    ]
 
 
 @pytest.mark.asyncio

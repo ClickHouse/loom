@@ -518,7 +518,7 @@ def _init_catalog_instruments(meter: Any) -> None:
     _source_clock_lag = meter.create_histogram(
         name="loom.source.clock_lag",
         description="Seconds each clock of a source lagged when the catalogue refreshed it, "
-        "by clock (content, permissions, deletion)",
+        "by clock (content, deletion)",
         unit="s",
         explicit_bucket_boundaries_advisory=_CLOCK_LAG_BOUNDS,
     )
@@ -1902,9 +1902,10 @@ def record_catalog_request(result: str) -> None:
 
 @public_only
 def record_source_clock_lag(clock: str, seconds: float) -> None:
-    """Record how far one clock of a source lagged at a catalogue refresh. `clock`: content,
-    permissions, discoverability or deletion. No org or source; a mirrored source's clocks,
-    refreshed in its private scope, are not recorded. Never raises."""
+    """Record how far one clock of a source lagged at a catalogue refresh. `clock`: content
+    or deletion, the clocks with a time outside a private scope. No org or source; a
+    mirrored source's clocks, refreshed in its private scope, are not recorded. Never
+    raises."""
     try:
         if _source_clock_lag is not None:
             _source_clock_lag.record(max(0.0, seconds), attributes={"clock": clock})

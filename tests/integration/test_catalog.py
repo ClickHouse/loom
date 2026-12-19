@@ -42,10 +42,10 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(settings, "identity_provider", "")
 
-    async def every_replica_current(ch: Any, migration: int) -> bool:
+    async def every_replica_current(ch: Any, migration: int) -> bool | None:
         return True  # this process sends no heartbeat
 
-    monkeypatch.setattr(machines, "fleet_at", every_replica_current)
+    monkeypatch.setattr(machines, "fleet_state", every_replica_current)
     async with _in_process.stores():
         await revocation.refresh()
         app = FastAPI()

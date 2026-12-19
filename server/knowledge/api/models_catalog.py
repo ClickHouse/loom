@@ -255,7 +255,9 @@ class CatalogItem(BaseModel):
     description: str | None = None
     # The admin's tags of the item; [] when name_only.
     tags: list[str] = Field(default_factory=list)
-    # Its copies the caller may read; null when name_only or they were not counted.
+    # Its copies the caller may read; null when name_only, when they were not counted, or
+    # for an item no copy's address names, such as a folder, whose copies count on the
+    # card alone.
     documents: int | None = None
     # The oldest date of those copies; null when name_only or not counted.
     oldest_at: datetime | None = None
@@ -333,7 +335,7 @@ class KnowledgeCatalogInput(BaseModel):
     kinds: list[FilterName] = Field(default_factory=list, max_length=CATALOG_KINDS_MAX)
     # Optional card parts to fill; [] fills every part, and a part left out is not read.
     fields: list[CatalogField] = Field(default_factory=list, max_length=len(CATALOG_FIELDS))
-    # Whether each card lists its items.
+    # Whether each card lists its items; true by default.
     include_items: bool = True
     # Namespace admins only: add the stored card's lint findings to each card.
     lint: bool = False

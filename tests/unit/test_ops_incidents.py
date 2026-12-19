@@ -348,7 +348,8 @@ async def test_a_failed_read_is_named_in_degraded_and_the_others_answer(monkeypa
 
     readiness.register("migrations", lambda: readiness.result(False, "pending: 200_x.sql"))
     down = RecordingCH().on("loom.worker_status", _down).on("sli_minute", _down)
-    down.on("loom.code_index_state", _down).on(PING, _down).install(monkeypatch)
+    down.on("loom.code_index_state", _down).on("loom.knowledge_source_stats", _down)
+    down.on(PING, _down).install(monkeypatch)
 
     out = await _incidents()
 
@@ -364,6 +365,7 @@ async def test_a_failed_read_is_named_in_degraded_and_the_others_answer(monkeypa
         "ops.incidents: clickhouse_unread",
         "ops.incidents: requests_unread",
         "ops.incidents: sources_unread",
+        "ops.incidents: source_contract_unread",
     ]
     assert "Connection refused" not in " ".join(notes)  # the kind, never the driver's text
     assert provider_health.status()["providers"] == {}  # Loom's own reads, not a provider
@@ -972,7 +974,8 @@ async def test_an_unread_sources_read_answers_unread_and_is_named_in_degraded(
         raise server_error("Connection refused", code=210)
 
     ch = RecordingCH().on("loom.worker_status", []).on("sli_minute", [])
-    ch.on("loom.code_index_state", _down).on(PING, UP).install(monkeypatch)
+    ch.on("loom.code_index_state", _down).on("loom.knowledge_source_stats", [])
+    ch.on(PING, UP).install(monkeypatch)
 
     out = await _incidents()
 

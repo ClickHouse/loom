@@ -121,7 +121,7 @@ Each source's card in the namespaces you read: what it holds, its items, how it 
 | `sources` | `list[str]` | *(computed)* | Source names to keep, at most 200; [] keeps every source. |
 | `kinds` | `list[str]` | *(computed)* | Source kinds to keep, such as slack; [] keeps every kind. |
 | `fields` | `list[Literal['items', 'mode', 'capabilities', 'clocks', 'data_sets', 'card_lint', 'lifecycle', 'pending_notice', 'rate', 'cost_30d', 'contract', 'progress', 'probe', 'mode_advice']]` | *(computed)* | Optional card parts to fill; [] fills every part, and a part left out is not read. |
-| `include_items` | `bool` | `True` | Whether each card lists its items. |
+| `include_items` | `bool` | `True` | Whether each card lists its items; true by default. |
 | `lint` | `bool` | `False` | Namespace admins only: add the stored card's lint findings to each card. |
 
 | Output field | Type | Meaning |

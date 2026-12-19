@@ -55,7 +55,7 @@ def _counted_at(at: datetime, mark: str = "1:1") -> str:
 class _Phase:
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.clock = ManualClock(t=1000.0)
-        self.fleet = True
+        self.fleet: bool | None = True  # None: the heartbeats could not be read
         self.newest: dict[tuple[str, str], datetime] = {}
         self.bodies: dict[tuple[str, str], str] = {}  # clocks bodies other than '{}'
         self.marks: dict[str, str] = {}  # ownership tag: its copies' mark
@@ -74,7 +74,8 @@ class _Phase:
         self.count_reads: list[tuple[str, list[str]]] = []
         self.count_log: list[str] = []  # each count read's start and end, in order
 
-        async def require_stats_fleet() -> bool:
+        async def fleet_state(client: Any, migration: int) -> bool | None:
+            assert migration == catalog_store.STATS_MIGRATION
             return self.fleet
 
         async def newest_clocks(org: str) -> dict[tuple[str, str], Any]:
@@ -125,7 +126,8 @@ class _Phase:
         def note_failure(e: BaseException, what: str) -> None:
             self.failures.append((what, type(e).__name__))
 
-        monkeypatch.setattr(catalog_stats, "require_stats_fleet", require_stats_fleet)
+        monkeypatch.setattr(catalog_stats.machines, "fleet_state", fleet_state)
+        monkeypatch.setattr(catalog_stats.ch, "get_client", lambda: object())
         monkeypatch.setattr(catalog_stats, "refresh", refresh)
         monkeypatch.setattr(catalog_store, "newest_clocks", newest_clocks)
         monkeypatch.setattr(catalog_store, "copies_marks", copies_marks)
@@ -306,22 +308,27 @@ def test_the_refresh_phase_runs_before_a_retag_that_takes_its_whole_budget(
     assert tally.refreshed == 3 and tally.counts()["cards_refreshed"] == 3
 
 
-@pytest.mark.parametrize(
-    ("module", "read"),
-    [(catalog_stats, "require_stats_fleet"), (catalog_store, "newest_clocks")],
-)
-def test_a_failed_stats_read_is_noted_and_the_retags_still_run(
-    phase: _Phase, monkeypatch: pytest.MonkeyPatch, module: Any, read: str
+def test_a_failed_clocks_read_is_noted_and_the_retags_still_run(
+    phase: _Phase, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async def fails(*_: Any) -> Any:
         raise OverloadedError("the stats read failed")
 
-    monkeypatch.setattr(module, read, fails)
+    monkeypatch.setattr(catalog_store, "newest_clocks", fails)
     tally = phase.run([_owner("a")])
     assert phase.failures == [("catalog refresh", "OverloadedError")]
     assert tally.behind and tally.refreshed == 0 and phase.events == []
     tally = _run_with_retags(phase, monkeypatch, [_owner("a")])
     assert phase.events == ["retag:a"] and tally.owners == 1
+
+
+def test_unread_heartbeats_are_noted_and_mark_the_pass_behind(phase: _Phase) -> None:
+    """A fleet that cannot be read is no fleet behind: the refresh phase says it failed,
+    so the clocks never go stale in silence."""
+    phase.fleet = None
+    tally = phase.run([_owner("a")])
+    assert phase.failures == [("catalog refresh", "BackendUnavailableError")]
+    assert tally.behind and phase.events == [] and phase.clock_reads == []
 
 
 def test_a_mirrored_turn_refreshes_its_source_when_due(

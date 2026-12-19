@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 
+from server.core.errors import BackendUnavailableError
 from server.knowledge.app import catalog_stats
 from server.knowledge.domain import modes
 from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
@@ -256,7 +257,7 @@ def test_another_sources_write_in_its_mirror_counts_nothing_again(stores: _Store
 
 def test_a_sync_turn_that_wrote_nothing_counts_nothing_again(stores: _Stores) -> None:
     """A turn stamps its sync state whether or not it wrote: the copies are counted again
-    for a change in their namespace, never for a turn alone."""
+    for a change of their own copies, never for a turn alone."""
     stores.groups = [_group("channel:C1", 3)]
     stores.detail = {"last_synced_at": (NOW - timedelta(hours=2)).isoformat()}
     _refresh(_source())
@@ -481,15 +482,22 @@ def test_nothing_is_written_until_the_fleet_runs_the_migration(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     asked: list[int] = []
+    state: list[bool | None] = [False]
 
-    async def fleet_at(client: Any, migration: int) -> bool:
+    async def fleet_state(client: Any, migration: int) -> bool | None:
         asked.append(migration)
-        return False
+        return state[0]
 
-    monkeypatch.setattr(catalog_stats.machines, "fleet_at", fleet_at)
+    monkeypatch.setattr(catalog_stats.machines, "fleet_state", fleet_state)
     monkeypatch.setattr(catalog_stats.ch, "get_client", lambda: object())
     assert asyncio.run(catalog_stats.require_stats_fleet()) is False
     assert asked == [catalog_stats.catalog_store.STATS_MIGRATION]
+    state[0] = True
+    assert asyncio.run(catalog_stats.require_stats_fleet()) is True
+    # Heartbeats that could not be read are a failed read, never a fleet that is behind.
+    state[0] = None
+    with pytest.raises(BackendUnavailableError):
+        asyncio.run(catalog_stats.require_stats_fleet())
 
 
 def test_the_ttl_constant_is_the_tables() -> None:

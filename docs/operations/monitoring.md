@@ -257,8 +257,9 @@ grant for, since an org admin reaches a collection only through a grant (a platf
 admin reads every one). A failed sync turn is not an incident and never by itself makes
 `status` `degraded`: a revoked credential is its org's to rotate, and `status` stays
 Loom's own health. A source whose deletion clock is past its contract is: the
-`source_contract` incident above, read beside the failing sources and cached with them,
-a contract read that failed named in `degraded` on every answer that serves it. The
+`source_contract` incident above, read beside the failing sources and cached as long, under
+its own `LOOM_READINESS_CHECK_TIMEOUT_S`: a contract read that failed or ran past it is
+named in `degraded` on every answer that serves it, and the failing sources still answer. The
 `knowledge_source_sync` worker becomes a `worker` incident after 3 failed passes in a
 row, like any worker. A pass fails when it fails outright (its source list or registry
 unread, or past its deadline), or when a leg of it fails for most of the orgs it

@@ -9,7 +9,7 @@ of, named by share alone since any viewer of the org polls it. Beside the incide
 names the org's document sources whose last sync failed (their sync states), which are
 the org's to fix, and in the ClickHouse-only mode the org's request objectives from the
 same rollup read; neither makes the answer `degraded`. A source that breaks its contract
-(`source_contract`, from the catalogue's newest clocks rows) is an incident, read with
+(`source_contract`, from the catalogue's newest clocks rows) is an incident, read beside
 the failing sources. Nothing names another org: a
 provider or worker incident carries an error's kind, never its text, and the request
 counts and the sources are those of the org the call acts in, read only by a token over
@@ -358,12 +358,10 @@ async def _requests(org: str, minutes: int) -> _OrgCalls:
 
 class _SourceReads(NamedTuple):
     """The org's failing sources, and the incidents of its sources that break their
-    contract, read and cached together; `contract_unread` is the error kind of a contract
-    read that failed, named in `degraded` on every answer that serves it."""
+    contract."""
 
     sources: OpsIncidentSources
     contract: list[OpsIncident]
-    contract_unread: str = ""
 
 
 # A contract reason's detail, from the bound it was judged against.
@@ -372,18 +370,13 @@ _CONTRACT_DETAIL = {
 }
 
 
-async def _contract(org: str, scope: str, params: dict[str, Any]) -> tuple[list[OpsIncident], str]:
+async def _contract(org: str, scope: str, params: dict[str, Any]) -> list[OpsIncident]:
     """The org's sources that break their contract, in the namespaces and collections
-    `scope` admits; none and the error's kind when they could not be read."""
+    `scope` admits."""
     from server.knowledge.app.catalog import contract_incidents
 
-    try:
-        rows = await contract_incidents(
-            org, scope=scope, scope_params=params, limit=MAX_SOURCE_SAMPLE
-        )
-    except Exception as e:  # noqa: BLE001 — the contract read must not fail the sources' answer
-        return [], error_kind(e)
-    found = [
+    rows = await contract_incidents(org, scope=scope, scope_params=params, limit=MAX_SOURCE_SAMPLE)
+    return [
         OpsIncident(
             kind="source_contract",
             subject=f"{r['namespace']}/{r['source_name']}",
@@ -393,23 +386,21 @@ async def _contract(org: str, scope: str, params: dict[str, Any]) -> tuple[list[
         )
         for r in rows
     ]
-    return found, ""
 
 
-async def _sources(org: str, scope: str, params: dict[str, Any]) -> _SourceReads:
+async def _sources(org: str, scope: str, params: dict[str, Any]) -> OpsIncidentSources:
     """The org's failing document sources in the namespaces and collections `scope`
-    admits, how many and the latest few, and those that break their contract."""
+    admits: how many, and the latest few."""
     from server.knowledge.app.sources import failing_sources
 
     failing, sample = await failing_sources(
         org, sample=MAX_SOURCE_SAMPLE, scope=scope, scope_params=params
     )
-    sources = OpsIncidentSources(
+    return OpsIncidentSources(
         failing=failing,
         sample=[OpsFailingSource(**row) for row in sample],
         read="read",
     )
-    return _SourceReads(sources, *await _contract(org, scope, params))
 
 
 def _sources_unread(kind: str) -> _SourceReads:
@@ -418,12 +409,14 @@ def _sources_unread(kind: str) -> _SourceReads:
 
 
 async def _sources_read(org: str) -> _SourceReads:
-    """The org's failing sources the caller may read. A collection shows only to whom its
-    grants reach, org admins included; a platform admin reads every one. The reach is
-    resolved first and keys the cache, so callers that read the same collections share
-    a read and none is served a wider one. A reach that could not be read is `unread`:
-    `sharing.readable` answers an unread tree or grant as no shared collection, which
-    would be a narrower count passed off as the whole."""
+    """The org's failing sources the caller may read, and those that break their contract.
+    A collection shows only to whom its grants reach, org admins included; a platform
+    admin reads every one. The reach is resolved first and keys the cache, so callers
+    that read the same collections share a read and none is served a wider one. A reach
+    that could not be read is `unread`: `sharing.readable` answers an unread tree or grant
+    as no shared collection, which would be a narrower count passed off as the whole. The
+    two reads run side by side, each cached and bounded on its own, so a slow contract
+    read leaves only `source_contract_unread` and the failing sources still answer."""
     from server.auth import fail_closed, sharing
     from server.auth.context import collection_clause
 
@@ -440,18 +433,26 @@ async def _sources_read(org: str) -> _SourceReads:
         # grants share a read.
         shared = [ns for ns in params["col_readable"] if not sharing.is_personal(ns)]
         params = {**params, "col_readable": shared}
-    # The readable collections the statement runs with; no clause reads every one.
+    # The readable collections the statements run with; no clause reads every one.
     reach = ",".join(params["col_readable"]) if scope else "*"
-    sources, _ = await _cached(
-        "sources",
-        f"{org}\n{reach}",
-        lambda: _sources(org, scope, params),
-        _SourceReads(OpsIncidentSources(), []),
-        ttl=_SOURCES_TTL_S,
+    key = f"{org}\n{reach}"
+    (sources, _), (contract, _) = await asyncio.gather(
+        _cached(
+            "sources",
+            key,
+            lambda: _sources(org, scope, params),
+            OpsIncidentSources(),
+            ttl=_SOURCES_TTL_S,
+        ),
+        _cached(
+            "source_contract",
+            key,
+            lambda: _contract(org, scope, params),
+            list[OpsIncident](),
+            ttl=_SOURCES_TTL_S,
+        ),
     )
-    if sources.contract_unread:
-        degradations.partial("ops.incidents", "source_contract_unread", sources.contract_unread)
-    return sources
+    return _SourceReads(sources, contract)
 
 
 async def _org_reads(org: str, minutes: int) -> tuple[_OrgCalls, OrgRead, _SourceReads]:

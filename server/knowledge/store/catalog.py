@@ -379,6 +379,7 @@ async def write_owner_state(
 TABLE_STATS = "loom.knowledge_source_stats"
 STATS_MIGRATION = 297  # the migration that creates the stats table
 STATS_READ_MAX = 100_000  # not a setting: rows one read of the stats returns, a statement's bound
+STATS_SOURCES_READ_MAX = 100_000  # not a setting: an org's sources one per-source read returns
 StatKind = Literal["item", "count", "clocks"]
 # Every column a stats row is written with but STAT_IDENTITY and the version (the column's
 # DEFAULT), with the value of a row that does not set it.
@@ -634,7 +635,7 @@ async def newest_clocks(org: str, *, ch: _CHClient | None = None) -> dict[tuple[
     prefix."""
     rows = await (ch or _default_client()).query_all(
         _newest_clocks_sql("namespace = home_namespace"),
-        params={"org": org, "limit": CARDS_FLEET_READ},
+        params={"org": org, "limit": STATS_SOURCES_READ_MAX},
     )
     return _clocked(rows)
 
@@ -658,7 +659,7 @@ async def contract_incidents(
 ) -> list[dict[str, Any]]:
     """Every source of the org, newest first, that breaks its contract now, each once a
     reason ({namespace, source_id, source_name, reason, detail, computed_at}), at most
-    CARDS_FLEET_READ: `deletion_lag`, a source shown to every reader of its namespace
+    STATS_SOURCES_READ_MAX: `deletion_lag`, a source shown to every reader of its namespace
     whose newest clocks row says it raises the deletion incident by now (its
     `deletion_incident_at`, judged at read), the deletion bound in seconds the detail.
     `scope` is a WHERE fragment on `namespace` with its `scope_params`
@@ -674,6 +675,6 @@ async def contract_incidents(
         "JSONExtractString(body, 'deletion_incident_at'), 3, 'UTC') <= now64(3)"
         " ORDER BY computed_at DESC, namespace, source_name"
         " LIMIT 1 BY namespace, source_id LIMIT {n:UInt32}",
-        params={**scope_params, "org": org, "n": CARDS_FLEET_READ},
+        params={**scope_params, "org": org, "n": STATS_SOURCES_READ_MAX},
     )
     return [dict(r) for r in rows]

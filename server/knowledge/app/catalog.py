@@ -775,13 +775,19 @@ async def contract_incidents(
     org: str, *, scope: str, scope_params: Mapping[str, Any], limit: int
 ) -> list[dict[str, Any]]:
     """Up to `limit` of the org's active sources that break their contract now, newest
-    first (`catalog_store.contract_incidents`): a source removed since its last refresh
-    is none, and is left out before the rows are cut to `limit`."""
+    first (`catalog_store.contract_incidents`): a source removed since its last refresh,
+    or one of a deactivated namespace, which no pass refreshes, is none, and is left out
+    before the rows are cut to `limit`. The sources are read without their secrets,
+    items or options (`coverage_sources_in`)."""
     rows = await catalog_store.contract_incidents(org, scope=scope, scope_params=scope_params)
     if not rows:
         return []
     namespaces = sorted({str(r["namespace"]) for r in rows})
-    active = {
-        (s.namespace, s.source_id) for s in await source_store.active_sources_in(org, namespaces)
-    }
+    sources, inactive = await asyncio.gather(
+        source_store.coverage_sources_in(
+            org, namespaces, limit=catalog_store.STATS_SOURCES_READ_MAX
+        ),
+        source_store.inactive_namespaces([(org, ns) for ns in namespaces]),
+    )
+    active = {(s.namespace, s.source_id) for s in sources if (org, s.namespace) not in inactive}
     return [r for r in rows if (r["namespace"], r["source_id"]) in active][:limit]

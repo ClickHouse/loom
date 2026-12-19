@@ -178,7 +178,9 @@ full listing within twice its bound is an `ops.incidents` incident of kind
 `source_contract` with reason `deletion_lag`; a source with no full listing yet is judged
 from when it was added, so a new one raises none before its first listing could
 complete. The clocks row keeps from when the source raises it, and `ops.incidents`
-compares that time with its own, so the incident starts on time between refreshes.
+compares that time with its own, so the incident starts on time between refreshes. A
+removed source, or a source of a deactivated namespace, raises none: no pass refreshes
+it, and its last clocks row stays until the table's TTL.
 
 ## Native kinds
 
