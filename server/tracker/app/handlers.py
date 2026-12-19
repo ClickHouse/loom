@@ -124,12 +124,19 @@ async def handle_tracker_release(input: TrackerReleaseInput) -> TrackerReleaseOu
     health: dict[str, Any] = {}
     for r in rows:
         if common._s(r.get("item_kind")) == "health":
-            health = {
-                "open_blockers": int(r.get("open_blockers") or 0),
-                "critical_untested": int(r.get("critical_untested") or 0),
-                "total_items": int(r.get("total_items") or 0),
-                "snapshot_date": common._s(r.get("snapshot_date")),
-            }
+            # a release without a current health snapshot has what the read counted alone
+            health = (
+                {
+                    "open_blockers": int(r.get("open_blockers") or 0),
+                    "critical_untested": int(r.get("critical_untested") or 0),
+                    "total_items": int(r.get("total_items") or 0),
+                    "snapshot_date": common._s(r.get("snapshot_date")),
+                }
+                if r.get("snapshot_date")
+                else {}
+            )
+            if r.get("counted"):
+                health["counted"] = r["counted"]
             continue
         status, issue_state = common._s(r.get("status")), common._s(r.get("issue_state"))
         blockers.append(
@@ -155,11 +162,12 @@ async def handle_tracker_component(input: TrackerComponentInput) -> TrackerCompo
 
     src = tsource.tracker_source(input.org, input.namespace)
     try:
+        # without a current snapshot, what the risk read counted alone
         risk = (
             await src.component_risk_latest(
                 input.org, input.namespace, [input.component], unknown_lacks=True
             )
-        ).get(input.component)
+        ).get(input.component, {})
         issues = await src.open_issues_by_component(
             input.org, input.namespace, input.component, limit=input.limit
         )
@@ -170,7 +178,7 @@ async def handle_tracker_component(input: TrackerComponentInput) -> TrackerCompo
         component=input.component,
         risk={
             k: (v.isoformat() if hasattr(v, "isoformat") else v)
-            for k, v in (risk or {}).items()
+            for k, v in risk.items()
             if k != "component"
         },
         open_issues=[
@@ -189,7 +197,7 @@ async def handle_tracker_component(input: TrackerComponentInput) -> TrackerCompo
             }
             for r in issues
         ],
-        known=bool(risk) or bool(issues),
+        known=bool(risk.get("snapshot_date")) or bool(issues),
     )
 
 

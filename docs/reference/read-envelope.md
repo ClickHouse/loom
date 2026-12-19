@@ -75,6 +75,7 @@ never named, and an item whose access list excludes the caller is counted nowher
 | `reason`                     | A leg reason below, or the error code of a leg that failed.                                                 |
 | `hits`                       | Hits the leg returned, when it reports them.                                                                |
 | `ms`                         | Milliseconds the leg took.                                                                                  |
+| `retry_after_s`              | Seconds until a rate-limited or broken upstream takes the leg's next call.                                  |
 | `namespaces`                 | The readable namespaces a fan-out or scope limit concerns.                                                  |
 | `namespaces_more`            | How many more names the summary view left out of `namespaces`.                                              |
 | `held_back`                  | `{count, reason}`: hits held back behind a leading answer.                                                  |

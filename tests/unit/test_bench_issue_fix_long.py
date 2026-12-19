@@ -176,3 +176,46 @@ def test_the_page_counts_the_repetitions_where_loom_saved_no_request() -> None:
             f"in {fewer_dearer} of those; as many in {same} and cost more in {same_dearer}; more in "
             f"{more} and cost more in {more_dearer}." in page
         ), rows
+
+
+def test_the_runner_covers_every_long_task_and_reads_a_stream(tmp_path: Path) -> None:
+    run = runpy.run_path(str(BENCH / "run.py"))
+    tasks = run["tasks"]()
+    assert len(tasks) == 23 and {t["repository"] for t in tasks} == set(run["INSTALL"])
+    listed = json.loads((BENCH / "tasks.json").read_text(encoding="utf-8"))
+    assert {t["id"] for t in tasks} == {t["id"] for t in listed}  # the list by_task.py reads
+    assert all(len(t["base_commit"]) == 40 for t in tasks)
+
+    env = dict(line.split("=", 1) for line in run["settings"]().splitlines())
+    entries = json.loads(env.pop("LOOM_CODE_REPOS_JSON"))
+    assert len({e["namespace"] for e in entries}) == len({e["git_dir"] for e in entries}) == 23
+    assert len({e["org"] for e in entries}) == 23  # an org a task: each index is its org's trunk
+    assert env["LOOM_AUTH_REQUIRED"] == "true" and env["LOOM_CODE_INGEST_ENABLED"] == "false"
+    assert env["LOOM_CODE_TRACE_LOG_ENABLED"] == env["LOOM_CODE_SEARCH_MEMO_ENABLED"] == "false"
+    reference = (ROOT / "docs/reference/configuration.md").read_text(encoding="utf-8")
+    assert [name for name in env if name not in reference] == []  # each is a setting of the server
+
+    rows_file = ROOT / "bench/results/issue_fix_long_sessions.tsv"
+    with rows_file.open(encoding="utf-8") as f:
+        assert f.readline().split() == run["COLUMNS"]  # a row of the runner is a committed row
+
+    said = run["prompt"](tasks[0], "A title\n\nA body")
+    assert said.startswith("Fix this bug") and tasks[0]["base_commit"] in said and "A body" in said
+
+    stream = tmp_path / "stream.jsonl"
+    rows = [
+        {"type": "system", "subtype": "init", "plugins": [{"name": "clickhouse-loom"}]}
+        | {"mcp_servers": [{"name": "plugin:clickhouse-loom:loom", "status": "connected"}]},
+        {"type": "assistant", "message": {"id": "a"}},
+        {"type": "assistant", "message": {"id": "a"}},  # one request, two content rows
+        {"type": "assistant", "message": {"id": "b"}},
+        {"type": "result", "subtype": "success", "total_cost_usd": 0.25},
+    ]
+    stream.write_text("\n".join(map(json.dumps, rows)) + '\n{"cut', encoding="utf-8")
+    assert run["measures"](stream) == (0.25, 2, True)
+    stream.write_text(json.dumps(rows[-1]), encoding="utf-8")
+    assert run["measures"](stream) == (0.25, 0, False)
+    # A session the agent ended on an error has a bill and no row: its dollars read as 0.
+    for failed in ({"subtype": "error_during_execution"}, {"subtype": "success", "is_error": True}):
+        stream.write_text(json.dumps(rows[-1] | failed), encoding="utf-8")
+        assert run["measures"](stream) == (0.0, 0, False)

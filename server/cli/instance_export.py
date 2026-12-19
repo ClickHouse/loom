@@ -21,7 +21,7 @@ from typing import Any
 from server.auth import pg_machines, pg_revocation, pg_scim, pg_service_accounts, pg_sso_links
 from server.auth.revocation import SCIM_PREFIX
 from server.cli.instance_bundle import BundleWriter, TransferRefused
-from server.core import pg, pg_code_repos, pg_grants, pg_registry
+from server.core import pg, pg_code_repos, pg_grants, pg_namespace_types, pg_registry
 from server.core.ch import sequential_reads
 from server.core.ch_stream import stream_rows
 from server.core.grant_sql import LIVE_GRANT
@@ -343,14 +343,17 @@ async def _identity_sections(
 
         return keep
 
-    await _table(
-        w,
-        ch,
-        "namespace_types",
-        f"SELECT * FROM loom.namespace_types FINAL WHERE {in_orgs}",
-        p,
-        with_content,
-    )
+    if pg.enabled():
+        _write(w, "namespace_types", filter(with_content, await pg_namespace_types.in_orgs(orgs)))
+    else:
+        await _table(
+            w,
+            ch,
+            "namespace_types",
+            f"SELECT * FROM loom.namespace_types FINAL WHERE {in_orgs}",
+            p,
+            with_content,
+        )
     # A policy only restricts: carried as written, it never widens what a caller may do.
     await _table(
         w,

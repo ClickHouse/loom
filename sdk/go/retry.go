@@ -21,9 +21,19 @@ import (
 type operationPolicy struct {
 	idempotent bool
 	readOnly   bool
+	// False where the server keeps no answer of a keyed call (`replays: false`), so a
+	// resend under the same key runs the operation again.
+	replays bool
 }
 
+// replayable reports whether the client keys a call and resends it after an ambiguous
+// failure: an idempotent operation that is not read-only.
 func (p operationPolicy) replayable() bool { return p.idempotent && !p.readOnly }
+
+// deduplicated reports whether the server answers a resend under the call's key with the
+// first answer. An operation that keeps no replay runs again instead, which is safe for an
+// idempotent one.
+func (p operationPolicy) deduplicated() bool { return p.replayable() && p.replays }
 
 // TimeoutRetryMode controls retries when the request may already have run.
 type TimeoutRetryMode string

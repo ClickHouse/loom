@@ -40,6 +40,7 @@ from server.operations.base import Role, rank_role
 from server.settings import settings
 from server.tracker.api.models import (
     AudienceCheck,
+    CurrentRuleView,
     DanglingEdges,
     TemplateReadiness,
     TrackerContractInput,
@@ -64,6 +65,7 @@ from server.tracker.api.models import (
 from server.tracker.app import contract
 from server.tracker.domain import catalogue, feature_sample
 from server.tracker.domain import contract as record_contract
+from server.tracker.domain.current import CURRENT, VERSION_RULE, rule_text
 from server.tracker.domain.scope import (
     RESTRICTED_ONLY,
     Audience,
@@ -1544,7 +1546,15 @@ async def handle_tracker_contract(input: TrackerContractInput) -> TrackerContrac
     out = record_contract.catalogue(database if _DB_RE.match(database) else "<database>")
     name = str(input.source or "").strip().lower()
     report = await _viewable_report(input.org, name) if name else None
-    return TrackerContractOutput(**out, readiness=template_readiness(report))
+    return TrackerContractOutput(
+        **out,
+        readiness=template_readiness(report),
+        current=[
+            CurrentRuleView(table=table, **rule.model_dump(), text=rule_text(table))
+            for table, rule in CURRENT.items()
+        ],
+        version_rule=VERSION_RULE,
+    )
 
 
 async def _viewable_report(org: str, name: str) -> record_contract.ContractReport | None:
