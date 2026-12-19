@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from server.core import grant_cache, mode_steps, pg, pg_grants
+from server.core import governance_journal, grant_cache, mode_steps, pg, pg_grants
 from server.core.datetimes import as_aware_utc, to_naive_utc
 from server.core.errors import ValidationError
 from server.core.pg_registry import folded
@@ -169,6 +169,7 @@ async def linked(email: str) -> list[tuple[str, str]]:
     return [(str(r["org"]), str(r["namespace"])) for r in rows]
 
 
+_LINKED_TO = "SELECT * FROM loom.sso_links WHERE org = $1 AND namespace = $2 AND linked FOR UPDATE"
 _FORGET = (
     "UPDATE loom.sso_links SET linked = false, linked_by = $3, linked_at = clock_timestamp() "
     "WHERE org = $1 AND namespace = $2 AND linked"
@@ -176,16 +177,27 @@ _FORGET = (
 
 
 async def forget(org: str, namespace: str, by: str) -> None:
-    """Unlink every email linked to (org, namespace) in one statement, moving the org's grant
-    generations in its transaction when it unlinked one."""
+    """Unlink every email linked to (org, namespace) in one statement, journalled in its
+    transaction, moving the org's grant generations there when it unlinked one."""
     await mode_steps.ready(STEP)
     if pg.unstorable(by):
         raise ValidationError("a link holds text Postgres cannot store")
     if pg.unstorable_key((org, namespace)):
         return  # no row holds such a key
     async with grant_cache.writing() as w:
-        if await w.conn.execute(_FORGET, org, namespace, by) != "UPDATE 0":
-            w.changing(org)
+        # The rows the update changes, locked, are the stored rows its records compare.
+        held = [dict(r) for r in await w.conn.fetch(_LINKED_TO, org, namespace)]
+        if not held:
+            return
+        await governance_journal.governed_write(
+            "loom.sso_links",
+            held,
+            lambda: w.conn.execute(_FORGET, org, namespace, by),
+            stored=held,
+            sets={"linked": False, "linked_by": by},
+            pg_conn=w.conn,
+        )
+        w.changing(org)
 
 
 async def write(

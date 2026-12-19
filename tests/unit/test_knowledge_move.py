@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from server.core import org_quota, pg
+from server.core import governance_journal, org_quota, pg
 from server.core.ch import sequential_reads_active
 from server.core.errors import HoldsUnreadableError, LegalHoldError, ValidationError
 from server.core.leases import ClaimExpired
@@ -1022,6 +1022,22 @@ async def test_a_failed_table_cleanup_after_the_tombstone_counts_the_move(
     monkeypatch.setattr(move.datasets_repo, "forget_published", failed)
     assert _answers(await _run()) == [(URI, True, "")]
     assert store["audited"][0]["subject"]["source_uris"] == [URI]
+
+
+async def test_the_table_cleanup_after_the_tombstone_runs_inside_the_source_removal(
+    store: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The source's removal wrote its record before the tombstone: the datasets delete that
+    # follows is one that record covers, not a removal of its own.
+    scopes: list[frozenset[str]] = []
+
+    async def forget(org: str, ns: str, through: dict[str, int]) -> None:
+        scopes.append(governance_journal.scope_tables())
+
+    monkeypatch.setattr(move.datasets_repo, "forget_published", forget)
+    assert _answers(await _run()) == [(URI, True, "")]
+    [scope] = scopes
+    assert {"loom.datasets", "loom.dataset_rows"} <= scope
 
 
 async def test_a_retry_after_a_delete_cut_off_between_its_retirement_and_tombstone(

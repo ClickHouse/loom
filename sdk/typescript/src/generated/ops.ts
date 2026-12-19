@@ -3970,6 +3970,100 @@ export interface OutOfDateGap {
   once?: boolean;
 }
 
+export interface Coverage {
+  complete: boolean;
+  legs?: LegCoverage[];
+  sources?: SourceCoverage[];
+  sources_current?: number | null;
+  sources_more?: number | null;
+  withheld?: Record<string, number>;
+  trimmed?: Record<string, number>;
+  gaps?: Gap[];
+  facet_counts_scope?: string | null;
+  delegation?: string | null;
+  summary: string;
+  clock?: "record" | "world" | "both" | null;
+  known_as_of?: string | null;
+  record_defaulted?: boolean | null;
+  as_of?: string | null;
+  namespace?: string | null;
+  kinds?: KindCoverage[] | null;
+  todays?: string[] | null;
+  precision?: Precision | null;
+  retention_days?: number | null;
+  valid_basis?: ValidBasis | null;
+}
+
+export interface LegCoverage {
+  leg: string;
+  state: "searched" | "partial" | "cut_off" | "rate_limited" | "unavailable" | "skipped" | "refused" | "not_found";
+  reason?: string | null;
+  hits?: number | null;
+  ms?: number | null;
+  retry_after_s?: number | null;
+  namespaces?: string[] | null;
+  namespaces_more?: number | null;
+  held_back?: HeldBack | null;
+  vector?: VectorLeg[] | null;
+  rerank?: RerankLeg | null;
+  lexical?: string | null;
+  literal?: string | null;
+  tier?: string | null;
+}
+
+export interface HeldBack {
+  count: number;
+  reason: "home_fact_leads" | "tracker_verdict_leads" | "loom_output" | "below_precision_floor";
+}
+
+export interface VectorLeg {
+  namespace: string;
+  method: string;
+  skipped?: string | null;
+}
+
+export interface RerankLeg {
+  endpoint: string;
+  state: "applied" | "skipped";
+  reason?: string | null;
+}
+
+export interface SourceCoverage {
+  name: string;
+  kind: string;
+  mode?: string | null;
+  state: "current" | "behind" | "not_syncing" | "paused" | "unknown";
+  last_synced_at?: string | null;
+  lag_bound_s?: number | null;
+}
+
+export interface Gap {
+  kind: "memory" | "shared" | "documents" | "skills" | "guides" | "receipts" | "graph" | "conversations" | "code" | "tracker";
+  reason: "before_retained_history" | "retention_window" | "not_recorded" | "pending" | "cut" | "date_not_stated" | "below_precision" | "todays";
+  count?: number | null;
+}
+
+export interface KindCoverage {
+  kind: "memory" | "shared" | "documents" | "skills" | "guides" | "receipts" | "graph" | "conversations" | "code" | "tracker";
+  level: "exact" | "identified" | "today_only" | "none";
+  retained_from?: string | null;
+  reason?: string | null;
+}
+
+export interface Precision {
+  record_clock?: "server_stamp_ns";
+  tolerance_s?: number;
+  settle_s: number;
+  documents_s?: number;
+  settled: boolean;
+}
+
+export interface ValidBasis {
+  stated?: number;
+  anchor?: number;
+  first_write?: number;
+}
+
 export interface ContextPackOutput {
   rendered: string;
   sections: Record<string, string>;
@@ -3994,6 +4088,7 @@ export interface ContextPackOutput {
   partial_reason?: string;
   scoped_ended?: ScopedEnded | null;
   out_of_date?: OutOfDateSlot | null;
+  coverage?: Coverage | null;
 }
 
 export interface ConversationAppendInput {
@@ -4250,100 +4345,6 @@ export interface ConversationHit {
   source?: "conversation" | "evidence";
   match: "lexical" | "semantic" | "both";
   deletable?: boolean;
-}
-
-export interface Coverage {
-  complete: boolean;
-  legs?: LegCoverage[];
-  sources?: SourceCoverage[];
-  sources_current?: number | null;
-  sources_more?: number | null;
-  withheld?: Record<string, number>;
-  trimmed?: Record<string, number>;
-  gaps?: Gap[];
-  facet_counts_scope?: string | null;
-  delegation?: string | null;
-  summary: string;
-  clock?: "record" | "world" | "both" | null;
-  known_as_of?: string | null;
-  record_defaulted?: boolean | null;
-  as_of?: string | null;
-  namespace?: string | null;
-  kinds?: KindCoverage[] | null;
-  todays?: string[] | null;
-  precision?: Precision | null;
-  retention_days?: number | null;
-  valid_basis?: ValidBasis | null;
-}
-
-export interface LegCoverage {
-  leg: string;
-  state: "searched" | "partial" | "cut_off" | "rate_limited" | "unavailable" | "skipped" | "refused" | "not_found";
-  reason?: string | null;
-  hits?: number | null;
-  ms?: number | null;
-  retry_after_s?: number | null;
-  namespaces?: string[] | null;
-  namespaces_more?: number | null;
-  held_back?: HeldBack | null;
-  vector?: VectorLeg[] | null;
-  rerank?: RerankLeg | null;
-  lexical?: string | null;
-  literal?: string | null;
-  tier?: string | null;
-}
-
-export interface HeldBack {
-  count: number;
-  reason: "home_fact_leads" | "tracker_verdict_leads" | "loom_output" | "below_precision_floor";
-}
-
-export interface VectorLeg {
-  namespace: string;
-  method: string;
-  skipped?: string | null;
-}
-
-export interface RerankLeg {
-  endpoint: string;
-  state: "applied" | "skipped";
-  reason?: string | null;
-}
-
-export interface SourceCoverage {
-  name: string;
-  kind: string;
-  mode?: string | null;
-  state: "current" | "behind" | "not_syncing" | "paused" | "unknown";
-  last_synced_at?: string | null;
-  lag_bound_s?: number | null;
-}
-
-export interface Gap {
-  kind: "memory" | "shared" | "documents" | "skills" | "guides" | "receipts" | "graph" | "conversations" | "code" | "tracker";
-  reason: "before_retained_history" | "retention_window" | "not_recorded" | "pending" | "cut" | "date_not_stated" | "below_precision" | "todays";
-  count?: number | null;
-}
-
-export interface KindCoverage {
-  kind: "memory" | "shared" | "documents" | "skills" | "guides" | "receipts" | "graph" | "conversations" | "code" | "tracker";
-  level: "exact" | "identified" | "today_only" | "none";
-  retained_from?: string | null;
-  reason?: string | null;
-}
-
-export interface Precision {
-  record_clock?: "server_stamp_ns";
-  tolerance_s?: number;
-  settle_s: number;
-  documents_s?: number;
-  settled: boolean;
-}
-
-export interface ValidBasis {
-  stated?: number;
-  anchor?: number;
-  first_write?: number;
 }
 
 export interface ConversationSearchOutput {
@@ -9340,6 +9341,7 @@ export interface KnowledgeSearchInput {
   glossary_namespaces?: string[];
   /** Live connected sources to search now, in this order (at most 3, each `{namespace, name}`); the answer's `live` section reports one outcome for each. Empty runs  */
   live_sources?: LiveSourceRef[];
+  coverage?: "summary" | "full";
   include_hidden?: boolean;
 }
 
@@ -15436,6 +15438,7 @@ export interface MemorySearchInput {
   stated_dates_only?: boolean;
   since?: string | null;
   until?: string | null;
+  coverage?: "summary" | "full";
 }
 
 export interface MemorySearchOutput {

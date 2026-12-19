@@ -21,6 +21,7 @@ from pydantic import (
 
 from server.code.domain.event_coverage import EventCoverage, OutOfDateGap
 from server.core.naming import SENTINEL
+from server.core.read_envelope import Coverage
 from server.knowledge.api.models_discussion import DiscussionHit
 from server.memory.api.models_common import IdentityName, _Identity
 from server.memory.api.models_kinds import KindStateOptional
@@ -339,3 +340,9 @@ class ContextPackOutput(BaseModel):
     # Slot 1 of the plugins' "Loom: needs attention" section: set only on a startup pack
     # that sets `attention_slot` and carries an X-Loom-Repo header; null otherwise.
     out_of_date: OutOfDateSlot | None = None
+    # What the pack covers, in the summary view: one leg per section the request asked
+    # for, in pack order (`searched`, `cut_off` by the deadline, `unavailable` with the
+    # error code, or skipped by the request), the sources of the namespaces its knowledge
+    # section read and how current each is, the copies it left out for their state, and
+    # one sentence.
+    coverage: Coverage | None = None

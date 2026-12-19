@@ -622,7 +622,7 @@ def test_no_source_but_the_registry_writes_the_bots_table() -> None:
 def test_only_the_registry_writes_through_its_postgres_store() -> None:
     uses = store_uses(_repository())
     assert [(use.path, use.function, use.name) for use in uses] == [
-        (REGISTRY_PATH, "save", "save"),
+        (REGISTRY_PATH, "_save", "save"),
         (REGISTRY_PATH, "copy_step", "copy_rows"),
     ], uses
 

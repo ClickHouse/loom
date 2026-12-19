@@ -5,12 +5,12 @@ from __future__ import annotations
 import time
 from typing import Any
 
+from server.auth import namespace_rows
 from server.auth.authz import row_reach, scope_refusal
 from server.auth.context import current_auth
 from server.auth.fail_closed import note_answered_unverified
 from server.auth.grant_claims import account_change
 from server.auth.own_namespace import caller_owns, creator_owns
-from server.core import pg, pg_registry
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.listed_names import quoted_name
 from server.identity.store import namespaces as namespaces_repo
@@ -57,7 +57,6 @@ async def set_conversation_logging(org: str, namespace: str, enabled: bool) -> i
     written to but never registered has no row, so one is created: a mutation
     there would match nothing and the Record conversations switch would report
     On for a namespace that never records. Returns the change time."""
-    from server.auth.authz import identity_write
     from server.core.ch import get_client
 
     ch = get_client()
@@ -87,9 +86,5 @@ async def set_conversation_logging(org: str, namespace: str, enabled: bool) -> i
             row["updated_at"] = now
             return row
 
-        if pg.enabled():
-            await pg_registry.change(org, namespace, switched)
-        else:
-            with identity_write(org):
-                await ch.insert("loom.namespaces", [switched(existing)])
+        await namespace_rows.write(org, [switched(existing)], edit=switched, ch=ch)
     return set_at

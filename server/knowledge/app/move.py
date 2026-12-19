@@ -773,7 +773,11 @@ async def _forget_tables(doc: DocumentRow) -> None:
     """The tables of `doc`, deleted where it was: a failure is logged, as the document is
     deleted and the move made; a later delete of the source settles them."""
     try:
-        await datasets_repo.forget_published(doc.org, doc.namespace, {doc.source_uri: doc.version})
+        # Recorded by the source's removal, which wrote its record before the tombstone.
+        with governance_journal.journalled_by("knowledge.move.source"):
+            await datasets_repo.forget_published(
+                doc.org, doc.namespace, {doc.source_uri: doc.version}
+            )
     except Exception as e:  # the move is made: its tables' cleanup must not fail it
         log.warning(
             "knowledge.move: the tables of a moved %s stay where it was", doc.source_uri, exc_info=e

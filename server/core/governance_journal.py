@@ -26,13 +26,16 @@ Core imports no plane: callers pass their actor, identity and the ids of a recor
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import logging
+import re
+import sys
 import time
 import uuid
 from collections import Counter
-from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
@@ -41,23 +44,33 @@ from typing import Any, Final, Literal
 from server.core import ch, pg
 from server.core.error_summary import error_summary
 from server.core.errors import GovernanceOutboxUnavailable
+from server.core.governance_fields import (
+    GOVERNANCE_TABLES,
+    GOVERNED_FIELDS,
+    ORDINARY_FIELDS,
+    TABLE_KEYS,
+    TOMBSTONES,
+    UNREAD,
+    Effect,
+    FiledOn,
+    classify,
+    record_key,
+    record_place,
+    rows_by_key,
+    unclassified_fields,
+)
 from server.core.logging_config import request_id_var
+from server.core.sql_comments import LEADING_COMMENTS
 from server.core.store import governance_outbox as outbox
 from server.settings import settings
 
 log = logging.getLogger(__name__)
 
-Effect = Literal["restrictive", "widening"]
-FiledOn = Literal["namespace", "org", "deployment"]
 DeleteClass = Literal["removal", "replace", "housekeeping"]
 Via = Literal["op", "route", "worker", "cli"]
 
 # A PathRule's tables: every content table.
 ALL: Final = "*"
-# The migration that created the outbox, from which a build writes records:
-# `machines.fleet_at(ch, OUTBOX_MIGRATION)` holds once every live replica runs it
-# (`instances.schema_version` counts ClickHouse migrations).
-OUTBOX_MIGRATION: Final = 279
 # not a setting: a record is ids, hashes and offsets, so a larger body is a caller's bug
 BODY_MAX_BYTES: Final = 16_384
 # not a setting: as BODY_MAX_BYTES; a long list is paged (`paged`)
@@ -109,6 +122,9 @@ class PathRule:
     kind: str = ""
     through: str = ""
     reason: str = ""
+    # The governance tables it deletes or rewrites with its scope's content, besides those
+    # `tables` names: an erasure's and an org deletion's record covers every row of them.
+    governance: frozenset[str] = frozenset()
 
 
 _MEMORY = frozenset(
@@ -168,8 +184,10 @@ _AUTHORITY_COPY = frozenset(
 )
 
 
-def _removal(tables: frozenset[str], via: Via = "op") -> PathRule:
-    return PathRule("removal", tables, via)
+def _removal(
+    tables: frozenset[str], via: Via = "op", governance: frozenset[str] = frozenset()
+) -> PathRule:
+    return PathRule("removal", tables, via, governance=governance)
 
 
 # Path id -> rule. A recording removal's kind is its path id.
@@ -230,9 +248,9 @@ _PATHS: dict[str, PathRule] = {
     "code.repo.remove": _removal(_EVERY),
     "code.repo.remove_all": _removal(_EVERY),
     "namespace.delete": _removal(_EVERY),
-    "erasure.request": _removal(_EVERY),
+    "erasure.request": _removal(_EVERY, governance=GOVERNANCE_TABLES),
     # recorded by the org_delete job once an org's stop wait ends, before its first erase
-    "org.delete": _removal(_EVERY, "worker"),
+    "org.delete": _removal(_EVERY, "worker", GOVERNANCE_TABLES),
     # -- removals another removal records
     "conversation.delete": PathRule(
         "removal",
@@ -362,6 +380,15 @@ _PATHS: dict[str, PathRule] = {
             "replaces a scope's Postgres memory and document heads, revisions and datasets "
             "with the copy ClickHouse holds, which serves in their place, run by the "
             "authority mover"
+        ),
+    ),
+    "instance.import": PathRule(
+        "housekeeping",
+        _EVERY,
+        "cli",
+        reason=(
+            "lands another instance's rows, deleted versions included, as its export held "
+            "them; the import's receipt is their record"
         ),
     ),
     "pg.boot_copy": PathRule(
@@ -504,6 +531,7 @@ _PATHS: dict[str, PathRule] = {
         _EVERY,
         "op",
         reason="deletes a row a running or recent erasure raced or left; the erasure recorded it",
+        governance=GOVERNANCE_TABLES,
     ),
     "pg.delivery": PathRule(
         "housekeeping",
@@ -672,17 +700,24 @@ def paged(key: str, ids: Sequence[Any], **rest: Any) -> list[dict[str, Any]]:
     """The bodies of a removal over a long list: `rest` and a page of `ids` under `key`
     each, one record per page. A page holds at most BODY_PAGE_IDS ids, and fewer when
     theirs would take its body over BODY_MAX_BYTES (long names)."""
-    room = BODY_MAX_BYTES - len(_dumps({**rest, key: []}).encode())
+    shell = {**rest, key: []}
+    return [{**rest, key: page} for page in _pages(ids, shell)]
+
+
+def _pages(items: Sequence[Any], shell: Any) -> list[list[Any]]:
+    """`items` in pages of at most BODY_PAGE_IDS, each fitting BODY_MAX_BYTES with the
+    bytes of `shell`, the body around its empty page."""
+    room = BODY_MAX_BYTES - len(_dumps(shell).encode())
     pages: list[list[Any]] = [[]]
     used = 0
-    for item in ids:
+    for item in items:
         size = len(_dumps(item).encode()) + 1  # with its comma
         if pages[-1] and (len(pages[-1]) == BODY_PAGE_IDS or used + size > room):
             pages.append([])
             used = 0
         pages[-1].append(item)
         used += size
-    return [{**rest, key: page} for page in pages]
+    return pages
 
 
 def text_field(key: str, value: str) -> dict[str, Any]:
@@ -795,6 +830,10 @@ def removal_change(
 
 # The content tables the current task is inside a delete path for.
 _scope: ContextVar[frozenset[str]] = ContextVar("governance_scope", default=frozenset())
+# The governance tables the current task may write: its `governed_write`'s table, a
+# removal path's (`PathRule.governance` and the governance tables of its `tables`), and
+# every one inside `ungoverned`.
+_governed: ContextVar[frozenset[str]] = ContextVar("governance_written", default=frozenset())
 
 
 @dataclass
@@ -818,9 +857,19 @@ def scope_tables() -> frozenset[str]:
 def _entered(rule: PathRule) -> Iterator[None]:
     token = _scope.set(_scope.get() | rule.tables)
     try:
-        yield
+        with _governing(rule.governance | (rule.tables & GOVERNANCE_TABLES)):
+            yield
     finally:
         _scope.reset(token)
+
+
+@contextmanager
+def _governing(tables: frozenset[str]) -> Iterator[None]:
+    token = _governed.set(_governed.get() | tables)
+    try:
+        yield
+    finally:
+        _governed.reset(token)
 
 
 @asynccontextmanager
@@ -941,4 +990,435 @@ def journalled_by(path: str) -> Iterator[None]:
     """Writes a record on `path` already covers (an erasure saga's steps, a background
     batch recorded first), as quorum writes."""
     with _entered(_rule(path, recording=True)), ch.quorum_writes():
+        yield
+
+
+# -- governed writes ----------------------------------------------------------------------
+
+# The writing principal, installed at boot (`install`): core reads no request auth.
+_actor: Callable[[], str] = str
+# The content tables (`census.content_tables()`), installed at boot: the guard's removals.
+_census: frozenset[str] = frozenset()
+
+
+def install(*, content_tables: frozenset[str], actor: Callable[[], str]) -> None:
+    """At boot: the erasure census's content tables, which the guard watches for removals,
+    and the function naming the writing principal of a governed write."""
+    global _census, _actor
+    _census, _actor = frozenset(content_tables), actor
+
+
+def census() -> frozenset[str]:
+    return _census
+
+
+def _kind(table: str) -> str:
+    return table.removeprefix("loom.")
+
+
+async def _stored(
+    table: str, rows: Sequence[Mapping[str, Any]], pg_conn: Any
+) -> Sequence[Mapping[str, Any]]:
+    """The stored rows of the keys `rows` name, read from the table's store at sequential
+    consistency, never a cache: a Postgres head on the caller's connection when there is
+    one, else ClickHouse's newest version."""
+    spec = TABLE_KEYS[table]
+    keys = list(rows_by_key(table, rows))
+    if not keys:
+        return []
+    names = spec.names
+    if spec.in_postgres and pg.enabled():
+        unnest = ", ".join(f"${i + 1}::text[]" for i in range(len(names)))
+        sql = (
+            f"SELECT * FROM {table} WHERE ({', '.join(f'{n}::text' for n in names)}) "
+            f"IN (SELECT * FROM unnest({unnest}))"
+        )
+        args = [[str(k[i]) for k in keys] for i in range(len(names))]
+        found = await (pg_conn.fetch(sql, *args) if pg_conn is not None else pg.fetch(sql, *args))
+        return [dict(r) for r in found]
+    types = [t for _, t in spec.columns]
+    if len(names) == 1:
+        where, param = f"{names[0]} IN {{keys:Array({types[0]})}}", [k[0] for k in keys]
+    else:
+        where = f"({', '.join(names)}) IN {{keys:Array(Tuple({', '.join(types)}))}}"
+        param = [tuple(k) for k in keys]
+    with ch.sequential_reads():
+        return await ch.get_client().query_all(
+            f"SELECT * FROM {table} FINAL WHERE {where}", params={"keys": param}
+        )
+
+
+# The parts of a field's fragment bounded where they are built: a set difference's member
+# lists, which `_entries` pages, and a row record (`governance_fields._row_record`).
+_BOUNDED_PARTS: Final = frozenset({"added", "removed", "row"})
+
+
+def _fitted(fragment: Mapping[str, Any]) -> dict[str, Any]:
+    """A field's fragment as a body holds it: each value as given, or one whose JSON is
+    over TEXT_RECORD_MAX bytes or would fail `canonical` (a content key, a long list) by
+    that JSON's SHA-256 and length, under `<part>_sha256` and `<part>_length` as
+    `text_field` names them."""
+    out: dict[str, Any] = {}
+    for part, value in fragment.items():
+        if part in _BOUNDED_PARTS:
+            out[part] = value
+            continue
+        text = _dumps(value)
+        if len(text.encode()) <= TEXT_RECORD_MAX and _storable(value):
+            out[part] = value
+        else:
+            out[f"{part}_sha256"] = hashlib.sha256(text.encode()).hexdigest()
+            out[f"{part}_length"] = len(text)
+    return out
+
+
+def _storable(value: Any) -> bool:
+    try:
+        _check_body(value)
+    except ValueError:
+        return False
+    return True
+
+
+def _entries(key: Mapping[str, Any], fields: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """One row's change as the entries of its records: whole when it fits one body, else
+    each set difference's member list (the only list a field's fragment holds) in pages
+    of entries of their own, each naming the key, after an entry of its other fields."""
+    fields = {name: _fitted(fragment) for name, fragment in fields.items()}
+    whole = {"key": key, "fields": fields}
+    lists = [
+        (name, side, members)
+        for name, fragment in fields.items()
+        if isinstance(fragment, Mapping)
+        for side, members in fragment.items()
+        if side in ("added", "removed")
+    ]
+    fits = len(_dumps({"rows": [whole]}).encode()) <= BODY_MAX_BYTES
+    if fits and all(len(members) <= BODY_PAGE_IDS for *_, members in lists):
+        return [whole]
+    paged_names = {name for name, *_ in lists}
+    rest = {name: f for name, f in fields.items() if name not in paged_names}
+    out = [{"key": key, "fields": rest}] if rest else []
+    for name, side, members in lists:
+        shell = {"rows": [{"key": key, "fields": {name: {side: []}}}]}
+        out += [{"key": key, "fields": {name: {side: page}}} for page in _pages(members, shell)]
+    return out
+
+
+def _changes(
+    table: str,
+    pairs: Sequence[tuple[Mapping[str, Any] | None, Mapping[str, Any] | None]],
+    *,
+    actor: str,
+    default: Any,
+) -> tuple[list[Change], list[Change]]:
+    """The restrictive and the widening records of a write: one per effect and filing
+    place, each naming the keys it changed and every changed field of each, paged to fit
+    a record body."""
+    by: dict[tuple[Effect, FiledOn, str, str], list[dict[str, Any]]] = {}
+    for old, new in pairs:
+        found = classify(table, old, new, default=default)
+        for name in found.unclassified:
+            _unclassified(table, name)
+        row = new if new is not None else old or {}
+        for effect, fields in (("restrictive", found.restrictive), ("widening", found.widening)):
+            if fields:
+                filed = found.filed_on[effect]  # type: ignore[index]
+                place = (effect, filed, *record_place(table, row, filed))
+                by.setdefault(place, []).extend(_entries(record_key(table, row), fields))  # type: ignore[arg-type]
+    out: dict[Effect, list[Change]] = {"restrictive": [], "widening": []}
+    change_id = request_id_var.get() or uuid.uuid4().hex
+    for (effect, filed, org, namespace), entries in by.items():
+        for body in paged("rows", entries):
+            digest = hashlib.sha256(_dumps(body).encode()).hexdigest()
+            widening_id = f"{change_id}:{_kind(table)}:widening:{digest}"
+            out[effect].append(
+                Change(
+                    _kind(table),
+                    effect,
+                    org,
+                    namespace,
+                    filed,
+                    body,
+                    change_id=change_id,
+                    actor=actor,
+                    record_id=str(uuid.uuid5(OUTBOX_NS, widening_id))
+                    if effect == "widening"
+                    else "",
+                )
+            )
+    return out["restrictive"], out["widening"]
+
+
+async def _held(
+    table: str,
+    keyed: Sequence[Mapping[str, Any]],
+    pg_conn: Any,
+    stored: Sequence[Mapping[str, Any]]
+    | Callable[[], Awaitable[Sequence[Mapping[str, Any]]]]
+    | None,
+) -> Sequence[Mapping[str, Any]]:
+    """The stored rows a governed write compares: the caller's, its reader's, else the
+    table's own read."""
+    if stored is None:
+        return await _stored(table, keyed, pg_conn)
+    return await stored() if callable(stored) else stored
+
+
+async def one_row(row: Awaitable[Mapping[str, Any] | None]) -> list[Mapping[str, Any]]:
+    """A `stored` reader of one row: the row a store helper's own read returns, if any."""
+    held = await row
+    return [] if held is None else [held]
+
+
+def _named(table: str, row: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        n: v
+        for n, v in row.items()
+        if (table, n) in GOVERNED_FIELDS or (table, n) in ORDINARY_FIELDS
+    }
+
+
+async def governed_write[T](
+    table: str,
+    rows: Sequence[Mapping[str, Any]],
+    write: Callable[[], Awaitable[T]],
+    *,
+    stored: Sequence[Mapping[str, Any]]
+    | Callable[[], Awaitable[Sequence[Mapping[str, Any]]]]
+    | None = None,
+    sets: Mapping[str, Any] | None = None,
+    fields: Sequence[str] = (),
+    default: Any = UNREAD,
+    below_stored: bool = False,
+    pg_conn: Any = None,
+) -> T:
+    """The one way to write a governance table. `rows` are the rows the write commits,
+    whole, or with `sets` the keys of rows it updates in place to `sets`; `fields` the
+    columns of a write that names no key (a statement over many rows), each of which must
+    be ordinary; `default` what a runtime override reads as with no row or a cleared one;
+    `below_stored` that a row lands only where its key has no stored row (an
+    autoregistration's, versioned below any other), so only those rows are compared.
+    Each key's stored row is compared with its committed one (`governance_fields.classify`):
+    `stored` when the caller holds the rows a sequential read just returned, or the reader
+    `stored` names for a table whose Postgres head keys its rows otherwise, else read from
+    the table's store; and only when a journal store is configured, since nothing else
+    reads them. A restrictive record is written before the write, as quorum writes (a
+    refused one is GovernanceOutboxUnavailable, and nothing changed); a widening one after
+    it returns, or inside `pg_conn`'s transaction under a savepoint. A failed widening
+    record leaves the change in place: the record it misses is a restore's audit event of
+    a widening. The records name the writing principal (`install`).
+
+    A field the inventory does not classify is counted with the guard's bypasses; under
+    STRICT it raises KeyError."""
+    for name in fields:
+        if unclassified_fields(table, None, {name: None}) or (table, name) in GOVERNED_FIELDS:
+            _unclassified(table, name)
+    restrictive: list[Change] = []
+    widening: list[Change] = []
+    if rows and outbox_store() is not None:
+        old = rows_by_key(table, await _held(table, rows, pg_conn, stored))
+        new = rows_by_key(table, rows)
+        if sets is not None:  # a stored row's read aliases are no committed column
+            new = {k: {**_named(table, old[k]), **sets} for k in new if k in old}
+        pairs = [(old.get(k), r) for k, r in new.items() if not (below_stored and k in old)]
+        restrictive, widening = _changes(table, pairs, actor=_actor(), default=default)
+    else:
+        for r in rows if sets is None else [sets]:
+            for name in unclassified_fields(table, None, r):
+                _unclassified(table, name)
+    with _governing(frozenset({table})):
+        if restrictive:
+            await record(restrictive, pg_conn=pg_conn)
+            with ch.quorum_writes():
+                result = await write()
+        else:
+            result = await write()
+    if widening:
+        try:
+            if pg_conn is None:
+                await record(widening)
+            else:
+                # Under a savepoint: a refused insert would otherwise abort the caller's
+                # transaction, and the change with it.
+                async with pg_conn.transaction():
+                    await record(widening, pg_conn=pg_conn)
+        # ValueError: a body `canonical` refuses, which the change must not answer for now
+        except (GovernanceOutboxUnavailable, ValueError) as e:
+            FAILED["widening_after_write"] += 1
+            log.error("governance widening record not written for %s: %s", table, type(e).__name__)
+    return result
+
+
+# -- the guard -----------------------------------------------------------------------------
+# It sees every ClickHouse write and every statement on the Postgres pool, and counts a
+# write to a governance table outside `governed_write`, a removal from a content table
+# outside its removal path, and a field `classify` cannot classify. It never refuses in
+# production, where a refused revocation would leave access open: it logs, counts and
+# reports (`bypasses`, the `governance_journal_bypass` check of `ops.health`).
+
+# Set by the `strict_guard` fixture (tests/unit/conftest.py): a bypass raises
+# GovernanceBypass, an unclassified field KeyError.
+STRICT: bool = False
+# (kind, table, field, site) -> count, since this process started.
+_BYPASS: Counter[tuple[str, str, str, str]] = Counter()
+# The governance tables' Postgres heads, and the table each one's rows belong to.
+PG_GOVERNANCE_TABLES: Final[Mapping[str, str]] = {
+    **{t: t for t, spec in TABLE_KEYS.items() if spec.in_postgres},
+    "loom.revoked_tokens": "loom.revoked_tokens",
+    "loom.scim_users": "loom.scim_users",
+    "loom.machine_identities": "loom.machine_identities",
+    "loom.principal_groups": "loom.principal_groups",
+    "loom.principal_group_members": "loom.principal_groups",
+}
+
+
+class GovernanceBypass(RuntimeError):
+    """Under STRICT: a governance write or a content removal outside its scope."""
+
+    def __init__(self, table: str, site: str) -> None:
+        super().__init__(f"{table} written outside its governed path, from {site}")
+        self.table = table
+        self.site = site
+
+
+def _caller_site() -> str:
+    """`<module>.<function>` of the first server frame outside core, else the query tag
+    (the op or worker pass), as for a Postgres statement asyncpg reports from the loop."""
+    frame = sys._getframe(1)
+    while frame is not None:
+        module = str(frame.f_globals.get("__name__", ""))
+        if module.startswith("server.") and not module.startswith("server.core."):
+            return f"{module.removeprefix('server.')}.{frame.f_code.co_name}"
+        frame = frame.f_back  # type: ignore[assignment]
+    return ch.query_tag_var.get().split(" ")[0] or "?"
+
+
+def _count(kind: Literal["bypass", "unclassified"], table: str, field: str = "") -> str:
+    site = _caller_site()
+    entry = (kind, table, field, site)
+    _BYPASS[entry] += 1
+    if _BYPASS[entry] == 1:
+        log.error(
+            "governance journal %s: %s %s from %s (request %s)",
+            kind,
+            table,
+            field,
+            site,
+            request_id_var.get(),
+        )
+    return site
+
+
+def _unclassified(table: str, field: str) -> None:
+    _count("unclassified", table, field)
+    if STRICT:
+        raise KeyError(f"{table}.{field} is not classified in the governance inventory")
+
+
+def _check(table: str) -> None:
+    """Count a write outside its scope: a governance table's outside `governed_write`, its
+    removal path or `ungoverned`; a content table's removal outside its removal path."""
+    if table in GOVERNANCE_TABLES:
+        covered = table in _governed.get()
+    else:
+        scope = _scope.get()
+        covered = table in scope or (ALL in scope and table in _census)
+    if covered:
+        return
+    site = _count("bypass", table)
+    if STRICT:
+        raise GovernanceBypass(table, site)
+
+
+def _qualified(table: str) -> str:
+    table = table.strip("`")
+    return table if "." in table else f"loom.{table}"
+
+
+def observe_insert(table: str, rows: Sequence[Mapping[str, Any]]) -> None:
+    """`CHClient.insert`: a governance table's rows, or a content table's removal rows."""
+    t = _qualified(table)
+    if t in GOVERNANCE_TABLES or ((tomb := TOMBSTONES.get(t)) and any(tomb(r) for r in rows)):
+        _check(t)
+
+
+_CH_WRITE = re.compile(
+    LEADING_COMMENTS
+    + r"(?:(?P<insert>INSERT\s+INTO)|(?P<delete>DELETE\s+FROM)"
+    + r"|(?P<truncate>TRUNCATE(?:\s+TABLE)?(?:\s+IF\s+EXISTS)?)|(?P<update>UPDATE)"
+    + r"|ALTER\s+TABLE)\s+(?P<t>[\w.`]+)(?:\s+ON\s+CLUSTER\s+\S+)?"
+    + r"(?:\s+(?P<alter>UPDATE|DELETE|DROP\s+PARTITION))?",
+    re.IGNORECASE,
+)
+
+
+@functools.lru_cache(maxsize=4096)
+def _ch_target(sql: str) -> tuple[str, bool] | None:
+    """The table a ClickHouse write statement writes and whether it removes rows; None for
+    any other statement (a read, DDL, an ALTER that changes no row)."""
+    m = _CH_WRITE.match(sql)
+    if m is None:
+        return None
+    alter = (m["alter"] or "").upper()
+    is_alter = not (m["insert"] or m["delete"] or m["truncate"] or m["update"])
+    if is_alter and not alter:
+        return None
+    removes = bool(m["delete"] or m["truncate"]) or alter.startswith(("DELETE", "DROP"))
+    return _qualified(m["t"]), removes
+
+
+def observe_statement(sql: str) -> None:
+    """`CHClient.execute`: an `INSERT … SELECT`, a mutation, a lightweight delete or update."""
+    found = _ch_target(sql)
+    if found is not None:
+        table, removes = found
+        if table in GOVERNANCE_TABLES or (removes and table in _census):
+            _check(table)
+
+
+_PG_WRITE = re.compile(
+    r"\b(?:(INSERT\s+INTO|UPDATE)|(DELETE\s+FROM|TRUNCATE(?:\s+TABLE)?))\s+(loom\.\w+)",
+    re.IGNORECASE,
+)
+
+
+@functools.lru_cache(maxsize=4096)
+def _pg_targets(query: str) -> tuple[str, ...]:
+    """The tables a Postgres statement makes the guard check: a governance head it writes,
+    a content table it deletes from (`pg:<table>`)."""
+    out = []
+    for m in _PG_WRITE.finditer(query):
+        table = m[3].lower()
+        if table in PG_GOVERNANCE_TABLES:
+            out.append(PG_GOVERNANCE_TABLES[table])
+        elif m[2]:
+            out.append(f"pg:{table}")
+    return tuple(out)
+
+
+def observe_pg(query: str) -> None:
+    """A statement on the Postgres pool (asyncpg's query logger, in a copy of the caller's
+    context)."""
+    for table in _pg_targets(query):
+        if not table.startswith("pg:") or table in _census:
+            _check(table)
+
+
+def bypasses() -> list[dict[str, Any]]:
+    """Every counted entry: `{kind, table, field, site, count}`, code sites and tables only."""
+    return [
+        {"kind": k, "table": t, "field": f, "site": s, "count": n}
+        for (k, t, f, s), n in sorted(_BYPASS.items())
+    ]
+
+
+@contextmanager
+def ungoverned(reason: str) -> Iterator[None]:
+    """Writes that copy governance rows between stores or tables without changing a value
+    (a boot copy into a Postgres head, an instance import, a migration), so no record:
+    `reason` says why, and the guard stays silent for every governance table. A content
+    removal inside stays its removal path's."""
+    del reason  # the call site's argument documents it
+    with _governing(GOVERNANCE_TABLES):
         yield

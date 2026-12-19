@@ -28,7 +28,7 @@ from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
 from server.auth import aliases, pg_sso_links
-from server.core import boot_copies, grant_cache, mode_steps, pg, pg_registry
+from server.core import boot_copies, governance_journal, grant_cache, mode_steps, pg, pg_registry
 from server.core.ch import get_client
 from server.core.versions import next_version
 
@@ -346,16 +346,33 @@ async def _write(
         return
     orgs = sorted({org for org, _ in accounts})
     if pg.enabled():
-        try:
+        address = email.strip().lower()
+        written = [
+            {
+                "email": address,
+                "org": org,
+                "namespace": namespace,
+                "linked": bool(linked),
+                "hosted_domain": hosted_domain,
+                "issuer": issuer,
+                "linked_by": by,
+            }
+            for org, namespace in accounts
+        ]
+
+        async def write_head() -> None:
             with identity_write(*orgs):
                 await pg_sso_links.write(
-                    email.strip().lower(),
+                    address,
                     accounts,
                     by,
                     linked=bool(linked),
                     hosted_domain=hosted_domain,
                     issuer=issuer,
                 )
+
+        try:
+            await governance_journal.governed_write(TABLE, written, write_head)
         finally:
             for org in orgs:
                 aliases.invalidate_org(org)
@@ -372,24 +389,26 @@ async def _write(
         for org in orgs:
             await announced.enter_async_context(grant_cache.announced(org))
         try:
-            with identity_write(*orgs):
-                await ch.insert(
-                    TABLE,
-                    [
-                        {
-                            "email": email.strip().lower(),
-                            "org": org,
-                            "namespace": namespace,
-                            "linked": linked,
-                            "hosted_domain": hosted_domain,
-                            "issuer": issuer,
-                            "linked_by": by,
-                            "linked_at": now,
-                            "version": version,
-                        }
-                        for org, namespace in accounts
-                    ],
-                )
+            rows = [
+                {
+                    "email": email.strip().lower(),
+                    "org": org,
+                    "namespace": namespace,
+                    "linked": linked,
+                    "hosted_domain": hosted_domain,
+                    "issuer": issuer,
+                    "linked_by": by,
+                    "linked_at": now,
+                    "version": version,
+                }
+                for org, namespace in accounts
+            ]
+
+            async def write() -> None:
+                with identity_write(*orgs):
+                    await ch.insert(TABLE, rows)
+
+            await governance_journal.governed_write(TABLE, rows, write)
         finally:
             for org in orgs:
                 aliases.invalidate_org(org)
