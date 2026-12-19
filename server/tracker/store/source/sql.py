@@ -17,7 +17,6 @@ KIND_TABLES: dict[str, str] = {
     "support_case": "support_cases",
     "slack_thread": "slack_threads",
 }
-RESTRICTED_TABLES = frozenset({"core_incidents", "support_cases", "slack_threads"})
 # an original PR, not its derivatives: sync, backport and cherry-pick PRs repeat a
 # change already counted (the flags lag the titles upstream — verified live)
 ORIGINAL_PR_PRED = (

@@ -43,6 +43,7 @@ from server.core import (
     unconfirmed,
     write_deadline,
 )
+from server.core.background import retrieve_task
 from server.core.error_summary import error_summary
 from server.core.errors import LoomServerError, OverloadedError, ValidationError
 from server.core.tenant_pool import TenantPool, no_reserve
@@ -979,11 +980,6 @@ def _terminate(conn: Any) -> None:
 
     with suppress(asyncpg.InterfaceError):
         conn.terminate()
-
-
-def retrieve_task(task: asyncio.Task[Any]) -> None:
-    if not task.cancelled():
-        task.exception()
 
 
 def _guarded(

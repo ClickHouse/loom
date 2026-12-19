@@ -2235,6 +2235,15 @@ class KnowledgeOps:
             await self._agent.call("knowledge.source.exclude", body, **options),
         )
 
+    async def source_import_archive(
+        self, body: _ops.KnowledgeSourceImportArchiveBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSourceImportArchiveOutput:
+        """`knowledge.source.import_archive`."""
+        return cast(
+            "_ops.KnowledgeSourceImportArchiveOutput",
+            await self._agent.call("knowledge.source.import_archive", body, **options),
+        )
+
     async def source_inspect(
         self, body: _ops.KnowledgeSourceInspectBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeSourceInspectOutput:
@@ -4936,6 +4945,15 @@ class TrackerOps:
         return cast(
             "_ops.TrackerSourceRotateOutput",
             await self._agent.call("tracker.source.rotate", body, **options),
+        )
+
+    async def source_set_audience(
+        self, body: _ops.TrackerSourceSetAudienceBody | None = None, /, **options: Any
+    ) -> _ops.TrackerSourceSetAudienceOutput:
+        """`tracker.source.set_audience`."""
+        return cast(
+            "_ops.TrackerSourceSetAudienceOutput",
+            await self._agent.call("tracker.source.set_audience", body, **options),
         )
 
     async def source_set_mapping(

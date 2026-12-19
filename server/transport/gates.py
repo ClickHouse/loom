@@ -50,7 +50,9 @@ detail, an `isError` tool result); the decisions in between are made here, once:
 - `handled`: the dispatch, then the restricted-access audit row of the namespace the
   handler's own check admitted the caller on, where `admitted` wrote none for it: a call
   addressed by a row's id, and an op whose namespace only its handler checks.
-- `idempotency_check`: the stored answer of a key, read once the call is admitted. It is
+- `idempotency_check`: the stored answer of a key, read once the call is admitted, on
+  every op but a read-only one or one declared `replays=False`; a store that cannot
+  answer refuses the call (503 BACKEND_UNAVAILABLE). It is
   served to a caller who holds each role the answer records its handler was admitted at
   on a namespace. The answer of a call addressed by a row's id is served to a caller who
   also holds the op's role on the namespace it records, and leaves that namespace's
@@ -101,7 +103,12 @@ from server.code.app.common import (
     plane_org_for,
 )
 from server.core import fail_open, request_work
-from server.core.errors import IdentityIncompleteError, ProviderRefusedError, ValidationError
+from server.core.errors import (
+    BackendUnavailableError,
+    IdentityIncompleteError,
+    ProviderRefusedError,
+    ValidationError,
+)
 from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
 from server.core.naming import (
@@ -1041,8 +1048,8 @@ def tenant_slot(auth: AuthInfo | None, target: Target | None) -> Iterator[None]:
 @dataclass(frozen=True, slots=True)
 class Replay:
     """The idempotency decision for one admitted call. `scope` and `body_hash` ride to
-    the row stored after the handler (None: no key, or the op is not idempotent, is
-    read-only or keeps no replay, or its stored answer is not served to this caller);
+    the row stored after the handler (None: no key, or the op is read-only or keeps no
+    replay, or its stored answer is not served to this caller);
     `conflict` means the key was used with other arguments, and `hit` is the stored
     answer to replay."""
 
@@ -1064,17 +1071,19 @@ async def idempotency_check(
     transport: str,
     unset: tuple[str, ...] = (),
 ) -> Replay:
-    """For an idempotent op sent with a key, once the call is admitted: the replay cache
-    holds nothing for a read-only op (its retry just reads again) or one with
-    `replays=False` (its answer must not outlive what it names), so neither costs a lookup
-    or an in-progress claim. Otherwise the key scoped to the verified caller, the end user
+    """For an op sent with a key, once the call is admitted: the replay cache holds
+    nothing for a read-only op (its retry just reads again) or one with `replays=False`
+    (its answer must not outlive what it names), so neither costs a lookup or an
+    in-progress claim. Otherwise the key scoped to the verified caller, the end user
     its token is pinned to included (an anonymous call to the target's org), and the op, the
     validated input's hash — `unset` names fields the transport filled for the caller — and
     what the replay cache holds for them. The row is filed under the org the call acted in
     (`target.org`), and under the caller's where the call has none.
-    Under the ClickHouse authority the cache fails open (a failed read is a miss); under
-    Postgres, `loom.idempotency` fails closed (503). The claim and the read are a wait the
-    op's budget does not price (`request_work.gate_wait`): whether a call sends a key is the
+    A store that cannot answer refuses the call under either authority (503
+    BACKEND_UNAVAILABLE, `idempotency.unanswered()`), since running it could apply its
+    write twice. Under ClickHouse a miss binds the key the revision of a row-replayed op
+    carries (`idempotency.bind_row_key`). The claim and the read are a wait the op's
+    budget does not price (`request_work.gate_wait`): whether a call sends a key is the
     client's choice.
 
     A stored answer is served only to a caller who holds each role the answer records its
@@ -1087,7 +1096,7 @@ async def idempotency_check(
     from server.identity.domain.read_scope import pinned_user
 
     idempotency.unbind()
-    if not op.idempotent or op.read_only or not op.replays or not client_key:
+    if op.read_only or not op.replays or not client_key:
         return Replay()
 
     keyed_org = auth.org if auth is not None else (target.org or "")
@@ -1101,14 +1110,24 @@ async def idempotency_check(
     )
     body_hash = idempotency.request_hash(input_obj, unset=unset)
     with request_work.gate_wait():
-        if pg.enabled():
-            cached = await idempotency.check_owned(scope, op.name, body_hash)
-        else:
-            cached = await idempotency.check(scope.key, body_hash)
+        try:
+            if pg.enabled():
+                cached = await idempotency.check_owned(scope, op.name, body_hash)
+            else:
+                cached = await idempotency.check(scope.key, body_hash)
+                if cached.hit is None and not cached.conflict:
+                    idempotency.bind_row_key(op.name, scope.key, body_hash)
+        except BackendUnavailableError:  # `idempotency.unanswered()`
+            idempotency.note(op.name, "refused")
+            raise
     if cached.hit is not None and not await _stored_answer_admitted(
         op, auth, target, cached.hit, transport=transport
     ):
         return Replay()
+    if cached.hit is not None:
+        idempotency.note(op.name, "committed" if cached.hit.committed else "replayed")
+    elif cached.conflict:
+        idempotency.note(op.name, "in_progress" if cached.in_progress else "conflict")
     return Replay(
         scope=scope,
         body_hash=body_hash,

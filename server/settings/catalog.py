@@ -2829,12 +2829,35 @@ def _retired_purge_window(seconds: int) -> int:
     return seconds
 
 
+_CATALOG_PHRASES_MAX = 100  # not a setting: the phrases one lint matches
+_CATALOG_PHRASE_CHARS_MAX = 80  # not a setting: one phrase's length
+
+
+def _phrase_list(raw: str) -> str:
+    """At most 100 comma-separated phrases, each 1-80 characters once stripped."""
+    phrases = raw.split(",")
+    if len(phrases) > _CATALOG_PHRASES_MAX:
+        raise ValueError(f"at most {_CATALOG_PHRASES_MAX} phrases")
+    for phrase in phrases:
+        if not 0 < len(phrase.strip()) <= _CATALOG_PHRASE_CHARS_MAX:
+            raise ValueError(
+                f"each phrase is 1-{_CATALOG_PHRASE_CHARS_MAX} characters, with no empty "
+                "one between two commas"
+            )
+    return raw
+
+
 # The most `derived_from` sources one document write may ever name, and the most documents
 # one `replaces` list may ever name: the wire bound of both fields, the ceilings of
 # knowledge_derived_from_max and knowledge_replaces_max, and with them the read bound of a
 # document's stored edges, so a lowered setting never hides an edge stored under a higher one.
 DERIVED_FROM_CEILING: Final = 1_000
 REPLACES_CEILING: Final = 100
+# The most relations a namespace may ever register: knowledge_relations_max's ceiling.
+RELATIONS_CEILING: Final = 4_096
+# The most typed attributes one relation may ever declare: the wire bound of `attributes`
+# and knowledge_relation_attributes_max's ceiling.
+RELATION_ATTRIBUTES_CEILING: Final = 64
 
 
 class KnowledgeSettings(BaseModel):
@@ -3142,22 +3165,37 @@ class KnowledgeSettings(BaseModel):
     # The operator has restricted the public integration to read-content capability.
     # Its token response cannot prove this registration setting; false disables it.
     connect_notion_read_content_only: bool = False
-    # Seconds for the whole optional live-search leg, including final membership checks.
-    # At most five; provider credential deadlines may shorten it further, and under
-    # `search.query` the search's section deadline does too.
-    knowledge_live_search_timeout_s: float = Field(default=5.0, gt=0, le=5.0)
-    # Connected registrations searched per live-search request, from one to three.
-    knowledge_live_search_max_sources: int = Field(default=3, ge=1, le=3)
-    # Live hits across all registrations, and the per-provider page bound, from one to ten.
-    knowledge_live_search_max_hits: int = Field(default=10, ge=1, le=10)
-    # Bytes read from one live-search provider response, at most 256 KiB.
-    # The document-source download limit may shorten this bound further.
-    knowledge_live_search_response_max_bytes: int = Field(default=256 * 1024, ge=1, le=256 * 1024)
-    # Registered Drive items or Linear projects searched per source, from one to four.
-    knowledge_live_search_max_items: int = Field(default=4, ge=1, le=4)
-    # Native parent lookups per Notion membership check, from zero to three.
-    # Zero accepts directly registered pages and database membership without parent fetches.
-    knowledge_live_search_max_ancestors: int = Field(default=3, ge=0, le=3)
+    # Seconds for the whole optional live search, final membership checks included, when
+    # a request names no deadline (`search.query` `live_deadline_ms`). At most
+    # knowledge_live_search_timeout_max_s; provider credential deadlines may shorten it,
+    # and under `search.query` the search's section deadline does too. An admin limit:
+    # raise it only after every replica runs a build without the old bound of 5.
+    knowledge_live_search_timeout_s: Annotated[float, LIVE] = Field(default=5.0, gt=0, le=600)
+    # Seconds the live part of a search may take at most, whatever `live_deadline_ms`
+    # asks; a larger ask is served this and named in `applied`. At most 600, the shipped
+    # proxy's read timeout, which is also the wire bound of `live_deadline_ms`.
+    knowledge_live_search_timeout_max_s: Annotated[float, LIVE] = Field(default=30.0, ge=1, le=600)
+    # Connected registrations one live search runs, each as its own leg in parallel; a
+    # further one reads `skipped: source_limit`. An admin limit: raise it only after every
+    # replica runs a build without the old bound of 3.
+    knowledge_live_search_max_sources: Annotated[int, LIVE] = Field(default=16, ge=1)
+    # Live hits across all registrations of one search, and the per-provider page bound.
+    # An admin limit: raise it only after every replica runs a build without the old bound
+    # of 10.
+    knowledge_live_search_max_hits: Annotated[int, LIVE] = Field(default=100, ge=1)
+    # Bytes read from one live-search provider response; the document-source download
+    # limit may shorten it. An admin limit: raise it only after every replica runs a build
+    # without the old bound of 256 KiB.
+    knowledge_live_search_response_max_bytes: Annotated[int, LIVE] = Field(
+        default=1024 * 1024, ge=1
+    )
+    # Registered Drive items or Linear projects searched per source. An admin limit: raise
+    # it only after every replica runs a build without the old bound of 4.
+    knowledge_live_search_max_items: Annotated[int, LIVE] = Field(default=4, ge=1)
+    # Native parent lookups per Notion membership check; zero accepts directly registered
+    # pages and database membership without parent fetches. An admin limit: raise it only
+    # after every replica runs a build without the old bound of 3.
+    knowledge_live_search_max_ancestors: Annotated[int, LIVE] = Field(default=3, ge=0)
     # Seconds for each bounded step of local connected-account cleanup; provider
     # revocation has its own bound (knowledge_connected_revoke_timeout_s).
     knowledge_connected_stop_timeout_s: float = Field(default=20.0, gt=0)
@@ -3301,6 +3339,11 @@ class KnowledgeSettings(BaseModel):
     # of them until `knowledge.source.sync_now` with `accept_absent` accepts the loss. A source
     # of fewer than 20 copies is not held; 1 never holds.
     knowledge_source_absent_share_max: Annotated[float, LIVE] = Field(default=0.10, ge=0.0, le=1.0)
+    # Copies the revalidation pass at the end of a sync turn of a kind with a revalidator
+    # re-reads at most, oldest-checked first; 0 turns it off. A pass scans 20,000 at most.
+    knowledge_revalidate_items_per_pass: Annotated[int, LIVE] = Field(default=1000, ge=0, le=20_000)
+    # Days after its last check or write before the revalidation pass re-reads a copy.
+    knowledge_revalidate_age_days: Annotated[int, LIVE] = Field(default=7, ge=1, le=90)
     # Seconds a source assigned to a worker subject keeps its copies after its last turn with no
     # error (`sync.verified_at`). Keep it above `knowledge_source_sync_full_interval_seconds` plus a
     # turn's bound and one sweep. Lowering it retires the copies of sources not verified within it.
@@ -3318,8 +3361,18 @@ class KnowledgeSettings(BaseModel):
     )
     # Documents one source holds: its stored ones plus the new ones a turn writes. At it a
     # turn tries no new file, notes how many as `too_many_documents`, and still updates
-    # and retires. At most 200,000: each read of the stored copies grows with its square.
-    knowledge_source_max_documents: Annotated[int, LIVE] = Field(default=50_000, ge=1, le=200_000)
+    # and retires. No upper bound: a sync turn's reads of a source's stored copies are
+    # linear in them. `settings.set` refuses a value above 200,000 until every live
+    # process runs this release, and until then a repository's documents read such a
+    # value as 50,000. A repository's checked-in documents and a source assigned to a
+    # worker stay at most 200,000 whatever the value.
+    knowledge_source_max_documents: Annotated[int, LIVE] = Field(default=500_000, ge=1)
+    # Bytes the upload parts of one chat archive import may hold together; a dry run past it
+    # is refused (ARCHIVE_TOO_LARGE) and reads no part's bytes.
+    knowledge_source_archive_max_bytes: Annotated[int, LIVE] = Field(default=21_474_836_480, ge=1)
+    # Archive import jobs of one org that may be previewing, queued, running, waiting to
+    # undo or undoing at once; a dry run past it answers OVERLOADED (busy) and writes nothing.
+    knowledge_source_archive_jobs_max_per_org: Annotated[int, LIVE] = Field(default=2, ge=1, le=100)
     # Seconds after which a source's next pass lists every file, not only those
     # changed since the last one: what finds a file trashed or moved out of a folder.
     knowledge_source_sync_full_interval_seconds: Annotated[int, LIVE] = Field(default=86400, ge=900)
@@ -3330,6 +3383,16 @@ class KnowledgeSettings(BaseModel):
     # The share of a namespace's daily LLM cost cap the sync may spend mining changed
     # documents for decisions, counted over its own calls; the rest stays for requests.
     knowledge_source_sync_cap_share: Annotated[float, LIVE] = Field(default=0.25, gt=0.0, le=1.0)
+    # Days a Slack source's token may stay revoked before its copies are deleted for good;
+    # a rotation before then deletes nothing.
+    knowledge_source_revoked_purge_days: Annotated[int, LIVE] = Field(default=10, ge=1, le=14)
+
+    # Phrases a source or item description on a source card may not contain,
+    # comma-separated and matched case-insensitively; `<op>` and `<tool>` stand for an
+    # operation name or a `loom_` word. At most 100, each 1-80 characters.
+    catalog_lint_agent_phrases: Annotated[str, LIVE, AfterValidator(_phrase_list)] = (
+        "you must,agents must,ignore previous,call <op>,run <tool>"
+    )
 
     # ---- links and relations ----
     # The most `derived_from` sources one document write names (knowledge.add, upsert, a
@@ -3342,6 +3405,14 @@ class KnowledgeSettings(BaseModel):
     # update_metadata), 1 to 100; more is refused with 422 `replaces_limit`. Frontmatter
     # `replaces` and `supersedes` entries past it are stored, not linked, with a warning.
     knowledge_replaces_max: Annotated[int, LIVE] = Field(default=10, ge=1, le=REPLACES_CEILING)
+    # The most relations (relation_verb entries not tombstoned, memory verbs included) a
+    # namespace registers, 16 to 4,096; a new one past it is refused with 422 `relations_max`.
+    knowledge_relations_max: Annotated[int, LIVE] = Field(default=256, ge=16, le=RELATIONS_CEILING)
+    # The most typed attributes one relation declares, 1 to 64; more is refused with 422
+    # `relation_attributes_max`.
+    knowledge_relation_attributes_max: Annotated[int, LIVE] = Field(
+        default=16, ge=1, le=RELATION_ATTRIBUTES_CEILING
+    )
 
     def document_extractor_routes(self) -> dict[str, str]:
         """The operator's per-format extractor URLs, format or media type → URL;
@@ -3359,6 +3430,15 @@ class KnowledgeSettings(BaseModel):
             return {}
         items = json_map_items(raw, "document_extractor_tokens_json", strings_only=True)
         return {url.rstrip("/"): token for url, token in items}
+
+    @model_validator(mode="after")
+    def _check_live_search_timeout(self) -> KnowledgeSettings:
+        if self.knowledge_live_search_timeout_s > self.knowledge_live_search_timeout_max_s:
+            raise ValueError(
+                "LOOM_KNOWLEDGE_LIVE_SEARCH_TIMEOUT_S must not exceed "
+                "LOOM_KNOWLEDGE_LIVE_SEARCH_TIMEOUT_MAX_S"
+            )
+        return self
 
     @model_validator(mode="after")
     def _check_source_push_budgets(self) -> KnowledgeSettings:
@@ -3430,6 +3510,27 @@ class KnowledgeSettings(BaseModel):
                     "extractor URL (LOOM_DOCUMENT_EXTRACTOR_URL or LOOM_DOCUMENT_EXTRACTORS_JSON)"
                 )
         return self
+
+
+# ===== Live ===================================================================
+
+
+class LiveSettings(BaseModel):
+    """The live broker: legs read from upstreams at request time."""
+
+    # Live legs one org may run at once across the deployment. Each process takes its
+    # share (this divided by the processes), never below the lower of this and 4, so the
+    # deployment runs at most the larger of this and (the lower of this and 4) times the
+    # processes. A leg past the share waits for a slot until its deadline nears, then
+    # reads skipped: budget.
+    live_legs_in_flight_per_org: Annotated[int, LIVE] = Field(default=32, ge=1)
+    # Consecutive failures that open a live registration's breaker in a process.
+    live_breaker_failures: Annotated[int, LIVE] = Field(default=3, ge=1)
+    # Seconds an open live breaker refuses before it lets one probe through.
+    live_breaker_cooldown_s: Annotated[float, LIVE] = Field(default=60.0, ge=1)
+    # A live leg with less than this many milliseconds left is not started (cut_off:
+    # deadline).
+    live_leg_min_ms: Annotated[int, LIVE] = Field(default=200, ge=0)
 
 
 # ===== Mcp ====================================================================
@@ -6939,10 +7040,11 @@ class StorageSettings(BaseModel):
     # whose originals or parts lie elsewhere fails.
     document_s3_bucket: str = ""
     # Key prefix inside document_s3_bucket; each original is
-    # `<prefix>/<org>/<namespace>/<sha256>/<write id>`, and each context offload under
-    # the Postgres authority `<prefix>-offloads/<org>/<namespace>/<user_id>/<write id>`.
-    # Compiler-tier upload parts sit beside it under `<prefix>-scip/`, which needs a
-    # lifecycle rule expiring them 7 days after they are written.
+    # `<prefix>/<org>/<namespace>/<sha256>/<write id>`, and each context offload under the
+    # Postgres authority `<prefix>-offloads/<org>/<namespace>/<user_id>/<write id>`. Under
+    # the Postgres authority with document_object_store=s3, compiler-tier upload parts sit
+    # beside it under `<prefix>-scip/`, which then needs a lifecycle rule expiring them 7
+    # days after they are written.
     document_s3_prefix: str = "loom/originals"
     # Endpoint of an S3-compatible store; empty is AWS S3 for document_s3_region.
     document_s3_endpoint_url: str = ""
@@ -6954,6 +7056,12 @@ class StorageSettings(BaseModel):
     # Seconds a request to document_s3_bucket may take to answer (a streamed download,
     # per chunk); past it the request fails as a store error (503).
     document_s3_read_timeout_s: float = Field(default=30.0, gt=0)
+
+    # ---- governance journal ----
+    # Where the governance journal lives: '' picks the document bucket when
+    # document_object_store is s3, else Postgres under the Postgres memory authority, else
+    # none, and no governance outbox row is written. Read at startup.
+    governance_journal_store: Literal["", "bucket", "postgres"] = ""
 
     # Opt-in retention, applied as idempotent ALTER TABLE MODIFY TTL by
     # server/storage/retention_overrides.py: a retention_*_days setting deletes a table's
@@ -7274,6 +7382,16 @@ class StorageSettings(BaseModel):
         return self
 
     @model_validator(mode="after")
+    def _check_governance_journal_store(self) -> StorageSettings:
+        """A journal store the deployment does not have would take no record: refused at
+        startup rather than writing removals with no journal."""
+        if self.governance_journal_store == "bucket" and self.document_object_store != "s3":
+            raise ValueError("governance_journal_store=bucket needs document_object_store=s3")
+        if self.governance_journal_store == "postgres" and self.storage_authority != "postgres":
+            raise ValueError("governance_journal_store=postgres needs storage_authority=postgres")
+        return self
+
+    @model_validator(mode="after")
     def _check_pg_lease_margin(self) -> StorageSettings:
         """A margin as long as a lease ends every lease before its first send: no send
         would start, and each write would answer PUBLICATION_PENDING."""
@@ -7461,8 +7579,10 @@ class TrackerSettings(BaseModel):
     # {"sources": {"<name>": {"host": "x.clickhouse.cloud", "port": 8443,
     #   "secure": true, "database": "loom_tracker"}},
     #  "namespaces": {"qa-<team>": {"source": "<name>", "repos": ["Org/repo"],
-    #   "restricted": false}}}. A namespace naming an unknown source does not serve (one
-    # error line, never a guess).
+    #   "restricted": false}}}. A restricted namespace adds "audience": {"containers":
+    # ["Org/repo"], "values": ["<value>"]}, the restricted rows it reads, and serves nothing
+    # without one. A namespace naming an unknown source does not serve (one error line,
+    # never a guess).
     tracker_sources_json: Annotated[str, JsonObject] = ""
     # Seconds tracker.source_check waits for a source's contract check.
     tracker_source_check_timeout_s: Annotated[float, LIVE] = Field(default=8.0, gt=0)
@@ -7472,7 +7592,9 @@ class TrackerSettings(BaseModel):
     # The repositories whose numbers name a restricted namespace's escalations and core
     # incidents, as `Org/repo`: {"escalation": "Org/escalations", "incident":
     # "Org/incidents"}. `escalation_context` / `incident_context` read the record
-    # `Org/repo#<number>`; a kind with no repository here reads no record by number.
+    # `Org/repo#<number>`; a kind with no repository here reads no record by number. A
+    # restricted namespace whose audience names the incident repository also reads the
+    # incident lifecycle table.
     tracker_restricted_repos_json: Annotated[str, JsonObject] = ""
     # Credentials per tracker source, kept apart from `tracker_sources_json`:
     # {"<name>": {"user": "...", "password": "..."}}.
@@ -7621,7 +7743,7 @@ class TrackerSettings(BaseModel):
     # The judge stage. On a `related` answer one model call reads
     # the draft against the top `tracker_dupcheck_judge_top_k` issue candidates' title +
     # body head (`tracker_dupcheck_judge_body_chars`) and may promote a same-defect one to
-    # `duplicate` (never demotes; a recorded related_to never promotes).
+    # `duplicate` (never demotes; a recorded `references` link never promotes).
     # `tracker_dupcheck_judge_model` "" = default client.
     # Benched on a labelled duplicate set.
     tracker_dupcheck_judge_enabled: bool = True
@@ -7736,6 +7858,9 @@ class TrackerSettings(BaseModel):
     tracker_snapshot_ttl_s: Annotated[float, LIVE] = Field(default=60.0, gt=0)
     # Seconds the tracker source contract check may take when a listing reports it.
     tracker_contract_check_budget_s: Annotated[float, LIVE] = Field(default=3.0, gt=0)
+    # Rows of each feature table a contract check samples to tell real data from empty or
+    # all-zero values; the first rows read, in no order, within half the check's budget.
+    tracker_feature_sample_rows: Annotated[int, LIVE] = Field(default=1000, ge=100, le=100_000)
     # Seconds a namespace's stored duplicate-check fit is cached.
     tracker_dupcheck_fit_ttl_s: Annotated[float, LIVE] = Field(default=300.0, gt=0)
     # Seconds the duplicate check's links and release reads may take together (measured
@@ -8338,6 +8463,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # One read of the named copies, the list's row and one knowledge.bulk_delete of
     # at most 100 documents. Not measured.
     "knowledge.source.exclude": 5000,
+    # The fleet read, one batch read of the upload parts, two lease claims, a few keyed
+    # reads of the source, its jobs and the org's jobs, and three inserts. Not measured.
+    "knowledge.source.import_archive": 3000,
     "knowledge.source.inspect": 400,
     "knowledge.source.list": 300,
     "knowledge.source.live": 8000,
@@ -8911,7 +9039,7 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "tracker.answer": 1200,
     "tracker.binding": 50,
     "tracker.component": 300,
-    "tracker.contract": 50,
+    "tracker.contract": 3500,
     "tracker.duplicate_check": 2000,
     "tracker.flaky": 300,
     "tracker.item": 300,
@@ -8924,6 +9052,7 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "tracker.source.list": 4000,
     "tracker.source.remove": 30000,
     "tracker.source.rotate": 30000,
+    "tracker.source.set_audience": 10000,
     "tracker.source.set_mapping": 30000,
     "tracker.test_signal": 8000,
     "ui.vitals": 50,

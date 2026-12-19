@@ -185,13 +185,12 @@ class _World:
         self.sources = [s for s in self.sources if s.name != src.name] + [src]
 
     async def source_revisions(
-        self,
-        org: str,
-        ns: str,
-        tag: str,
-        *,
-        searchable_only: bool = True,
-        pictures: bool = False,
+        self, org: str, ns: str, tag: str, *, searchable_only: bool = True
+    ) -> list[dict[str, str]]:
+        return self._copies(ns, tag, searchable_only=searchable_only, pictures=False)
+
+    def _copies(
+        self, ns: str, tag: str, *, searchable_only: bool, pictures: bool
     ) -> list[dict[str, str]]:
         return [
             {
@@ -213,8 +212,15 @@ class _World:
             and (d.get("chunks", True) or not searchable_only)
         ]
 
-    async def every_copy(self, org: str, ns: str, tag: str) -> list[dict[str, str]]:
-        return await self.source_revisions(org, ns, tag, searchable_only=False)
+    async def every_copy(
+        self, org: str, ns: str, tag: str, *, pictures: bool = False
+    ) -> list[dict[str, str]]:
+        return self._copies(ns, tag, searchable_only=False, pictures=pictures)
+
+    async def revisions_at(self, org: str, ns: str, tag: str, uris: Any) -> list[dict[str, str]]:
+        wanted = set(uris)
+        copies = await self.source_revisions(org, ns, tag, searchable_only=True)
+        return [d for d in copies if d["source_uri"] in wanted]
 
     async def source_documents(self, org: str, ns: str, tag: str) -> list[dict[str, Any]]:
         return await self.source_revisions(org, ns, tag, searchable_only=False)
@@ -272,6 +278,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         "insert_source",
         "source_revisions",
         "every_copy",
+        "revisions_at",
         "source_documents",
         "count_documents",
     ):
@@ -559,6 +566,28 @@ def test_a_first_turn_lists_everything_and_writes_each_kind(world: _World) -> No
     detail = _detail(world)
     assert (detail["status"], detail["documents_seen"], detail["changed"]) == ("ok", 3, 3)
     assert detail["full_listed_at"]
+
+
+def test_a_written_file_carries_its_creation_time_and_first_owner(world: _World) -> None:
+    created = "2025-12-30T09:15:00.000Z"
+    owners = [{"displayName": "Ann Lee"}, {"displayName": "Bo Chen"}]
+    world.files = [
+        _file("doc1", DOCS, REV1, createdTime=created, owners=owners),
+        _file("doc2", DOCS, REV2, owners=[{"displayName": "ann@example.com"}]),
+    ]
+    world.sources[0] = dataclasses.replace(world.sources[0], kind_options={"author_tags": True})
+    asyncio.run(source_sync.run_sync())
+    by_uri = {inp.source_uri: inp for inp, _ in world.upserts}
+    first = by_uri["https://docs.example.com/document/d/doc1/edit"]
+    assert first.metadata["source_created_at"] == "2025-12-30T09:15:00+00:00"
+    assert first.metadata["source_author"] == "Ann Lee"
+    # A plain file has no item type, and the write itself adds no author tag.
+    assert "source_item_type" not in first.metadata
+    assert not [t for t in first.tags if t.startswith("author:")]
+    # An owner named by an email address, and a file listed without a creation time.
+    second = by_uri["https://docs.example.com/document/d/doc2/edit"]
+    assert "source_author" not in second.metadata
+    assert "source_created_at" not in second.metadata
 
 
 def test_a_later_turn_lists_only_changes_and_skips_unchanged_files(world: _World) -> None:
@@ -1489,19 +1518,18 @@ def test_a_synced_document_with_a_hidden_passage_reaches_the_upsert_with_its_mar
     assert "merge join" not in hidden_text.served(inp.content, hidden.json()).text
 
 
-def test_a_changed_address_retires_the_old_one(world: _World) -> None:
+def test_a_changed_address_retires_the_old_one_at_the_next_full_listing(world: _World) -> None:
     world.files = [_file("doc1", DOCS, "2026-01-01T00:00:00.000Z")]
     asyncio.run(source_sync.run_sync())
-    world.files = [
-        _file(
-            "doc1",
-            DOCS,
-            "2026-01-02T00:00:00.000Z",
-            webViewLink="https://docs.example.com/document/d/doc1/view",
-        )
-    ]
+    moved = "https://docs.example.com/document/d/doc1/view"
+    world.files = [_file("doc1", DOCS, "2026-01-02T00:00:00.000Z", webViewLink=moved)]
+    # An incremental turn reads the copies at its listed addresses alone, so the moved
+    # file is a new one there.
     result = asyncio.run(source_sync.run_sync())
-    assert list(world.docs) == ["https://docs.example.com/document/d/doc1/view"]
+    assert sorted(world.docs) == [_uri("doc1"), moved]
+    assert result.removed == 0
+    result = asyncio.run(source_sync.run_sync(full=True))
+    assert list(world.docs) == [moved]
     assert result.removed == 1
 
 
@@ -2073,7 +2101,8 @@ def test_a_turn_that_raises_records_a_failed_state_and_keeps_the_waits(
     async def _down(*a: Any, **kw: Any) -> Any:
         raise ConnectionError("store down")
 
-    monkeypatch.setattr(source_sync.store, "source_revisions", _down)
+    monkeypatch.setattr(source_sync.store, "every_copy", _down)
+    monkeypatch.setattr(source_sync.store, "revisions_at", _down)
     asyncio.run(source_sync.run_sync())
     detail = _detail(world)
     assert (detail["status"], detail["error"]) == ("failed", "ConnectionError")
@@ -2365,18 +2394,22 @@ def test_a_delete_request_past_the_bound_waits_and_marks_the_pass_cut(
 def test_a_removed_sources_retirement_runs_in_no_source_turn(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Only a sync turn and a mining leg write the rows a turn id joins its statements to."""
+    """Only a sync turn and a mining leg write the rows a turn id joins its statements to:
+    the retirement's statements name the source in their tag instead."""
     from server.core import source_context
 
     world.sources = [_source("aaa", active=False, pending_delete=True, credential_enc="")]
     turns: list[source_context.SourceTurn | None] = []
+    tags: list[str] = []
 
     async def _retire_all(*_: Any) -> None:
         turns.append(source_context.current())
+        tags.append(current_query_tag())
 
     monkeypatch.setattr(source_sync, "_retire_all", _retire_all)
     asyncio.run(source_sync.run_sync())
     assert turns == [None]
+    assert tags == [f"worker.{source_sync.WORKER}:{world.sources[0].source_id}"]
 
 
 def test_a_full_run_turns_a_waiting_plain_request_into_a_full_one(world: _World) -> None:
@@ -3545,16 +3578,15 @@ def test_a_turn_out_of_pass_time_reads_no_stored_copies(
     world.files = [_file("doc1", DOCS, "2026-01-01T00:00:00.000Z")]
     world.sources = [_source(items=[{"type": "folder", "id": FOLDER, "recursive": True}])]
     reads: list[str] = []
-    real = world.source_revisions
+    real = world.every_copy
 
     async def _counted(*a: Any, **kw: Any) -> list[dict[str, str]]:
-        # The turn's own read asks for the pictures on a full listing; the retirement
-        # and the extraction leg read without them.
+        # The turn's own read of every copy asks for the pictures on a full listing.
         if kw.get("pictures"):
             reads.append("turn")
         return await real(*a, **kw)
 
-    monkeypatch.setattr(source_sync.store, "source_revisions", _counted)
+    monkeypatch.setattr(source_sync.store, "every_copy", _counted)
     asyncio.run(source_sync.run_sync(full=True))
     assert reads == ["turn"]  # a full turn with time to spare reads them once
     reads.clear()
@@ -3666,6 +3698,7 @@ def test_a_slow_first_of_the_rest_does_not_hold_back_the_others_behind_a_request
         ("gdrive", "meet", "provider_removed", 1),
         ("recording", "meet", "failed", 1),
         ("recording", "meet", "credential_invalid", 1),
+        ("slack", "", "credential_revoked", 1),
     ],
 )
 def test_only_a_retired_meet_turn_is_not_a_pass_failure(
@@ -3702,8 +3735,9 @@ def test_only_a_retired_meet_turn_is_not_a_pass_failure(
     turn = asyncio.run(source_sync._sync_turn(src, run, result))
     assert turn is not None and turn.status == status and not turn.complete
     assert result.failed == len(result.errors) == expected_failures
-    # A refused credential is its org's to rotate: it is left out of the tally.
-    if status == "credential_invalid":
+    # A refused credential, a revoked one included, is its org's to rotate: it is left out
+    # of the tally.
+    if status in ("credential_invalid", "credential_revoked"):
         assert (result.turns.ran, result.refused_orgs) == ({}, {ORG})
     else:
         assert (result.turns.ran, result.turns.failed[ORG]) == ({ORG: 1}, expected_failures)
@@ -3764,8 +3798,8 @@ def test_a_meet_export_is_written_with_its_marker_turns_and_other_docs_without(
     world: _World,
 ) -> None:
     world.files = [
-        _file("meet1", DOCS, "2026-01-01T00:00:00.000Z"),
-        _file("doc1", DOCS, "2026-01-02T00:00:00.000Z"),
+        _file("meet1", DOCS, "2026-01-01T00:00:00.000Z", owners=[{"displayName": "Speaker A"}]),
+        _file("doc1", DOCS, "2026-01-02T00:00:00.000Z", owners=[{"displayName": "Ann Lee"}]),
     ]
     world.file_answers["meet1"] = httpx.Response(200, text=MEET_EXPORT)
     asyncio.run(source_sync.run_sync())
@@ -3774,6 +3808,11 @@ def test_a_meet_export_is_written_with_its_marker_turns_and_other_docs_without(
     assert meet.content == MEET_EXPORT  # written as exported
     assert meet.metadata["ingested_format"] == "transcript"
     assert meet.metadata["text_sha256"]
+    # A meeting has no author, not even the export's owner who spoke in it; a file has.
+    assert "source_author" not in meet.metadata
+    assert meet.metadata["source_item_type"] == "meeting_transcript"
+    doc = by_uri["https://docs.example.com/document/d/doc1/edit"]
+    assert doc.metadata["source_author"] == "Ann Lee"
     assert meet.title == "meet1 title"
     tm = world.turn_maps[meet.source_uri]
     assert (tm.time_precision, tm.topic) == ("marker", "Planning")
@@ -4001,14 +4040,20 @@ HELD_REASON = {source_sync.CHECKS_HELD_REASON: 1}
 
 def _suite_holds(world: _World, monkeypatch: pytest.MonkeyPatch, *uris: str) -> dict[str, Any]:
     """A required regression suite covers `uris`: a write of one is refused until its
-    text is `satisfied`. Returns the suite: `state` by address, each read's pairs in
-    `reads`, and `down` to make the read fail."""
+    text is `satisfied`. Returns the suite: `state` by address, its `drifted` cases, each
+    read's pairs in `reads`, and `down` to make the read fail."""
     from server.core.errors import ChecksRequiredError
     from server.core.hashing import sha256_document_text
     from server.knowledge.app import suite_checks
     from server.knowledge.domain.document_gate import HeldDocument
 
-    suite: dict[str, Any] = {"covers": set(uris), "state": {}, "reads": [], "down": False}
+    suite: dict[str, Any] = {
+        "covers": set(uris),
+        "state": {},
+        "drifted": 0,
+        "reads": [],
+        "down": False,
+    }
     write = writes.handle_knowledge_upsert
 
     async def upsert(inp: Any, *a: Any, **kw: Any) -> Any:
@@ -4016,7 +4061,7 @@ def _suite_holds(world: _World, monkeypatch: pytest.MonkeyPatch, *uris: str) -> 
         if inp.source_uri in suite["covers"] and state != "satisfied":
             sha = sha256_document_text(f"{inp.title}\n{inp.content}")
             raise ChecksRequiredError(
-                [HeldDocument(inp.source_uri, "billing", 2, state, 0, 0, 0, sha)]
+                [HeldDocument(inp.source_uri, "billing", 2, state, 0, 0, 0, sha, suite["drifted"])]
             )
         return await write(inp, *a, **kw)
 
@@ -4025,9 +4070,10 @@ def _suite_holds(world: _World, monkeypatch: pytest.MonkeyPatch, *uris: str) -> 
         suite["reads"].append(sorted(contents))
         if suite["down"]:
             raise TimeoutError("replica behind")
+        drifted = suite["drifted"]
         return {
             pair: suite_checks.Checks(
-                "billing", 3, suite["state"].get(pair[0], "missing"), 1, 0, 0, True
+                "billing", 3, suite["state"].get(pair[0], "missing"), 1, 0, 0, True, drifted
             )
             for pair in contents
             if pair[0] in suite["covers"]
@@ -4074,6 +4120,7 @@ def test_a_held_file_is_recorded_with_its_address_and_hash(
             "passed": 0,
             "failed": 0,
             "unavailable": 0,
+            "drifted": 0,
         }
     }
     # Held is neither a failure nor given up: the turn is ok and the stamp moves.
@@ -4092,6 +4139,7 @@ def test_a_held_file_is_recorded_with_its_address_and_hash(
             "passed": 0,
             "failed": 0,
             "unavailable": 0,
+            "drifted": 0,
             "content_sha256": sha,
         }
     ]
@@ -4114,6 +4162,21 @@ def test_a_held_file_costs_no_fetch_and_no_embedding_at_the_next_turn(
     # The record takes what the suite says now: its current revision and counts.
     record = detail["checks_held"]["doc2"]
     assert (record["suite_revision"], record["passed"]) == (3, 1)
+
+
+def test_a_held_record_takes_the_suites_drifted_count_at_each_turn(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a held file's record keeps the drifted count it was held with: the
+    source's status would ask for results while only a re-pin clears drift, or for a
+    re-pin the suite no longer needs."""
+    suite = _three_with_the_second_held(world, monkeypatch)
+    for drifted in (2, 0):  # a pinned item changes, then the suite is pinned again
+        suite["drifted"] = drifted
+        asyncio.run(source_sync.run_sync(full=True))
+        assert _detail(world)["checks_held"]["doc2"]["drifted"] == drifted
+        (held,) = sync_of(world.states["decks"]["detail"])["checks_held"]
+        assert held["drifted"] == drifted
 
 
 def test_a_held_file_is_written_on_the_first_turn_after_results(

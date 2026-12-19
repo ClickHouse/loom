@@ -610,6 +610,13 @@ def _copy_scim_users(ch: Any, unfinished: Unfinished) -> Step:
     return scim.copy_step(ch)
 
 
+def _copy_sso_links(ch: Any, unfinished: Unfinished) -> Step:
+    """None is left out: no erasure step reaches a link."""
+    from server.auth import sso_links
+
+    return sso_links.copy_step(ch)
+
+
 def _document_catalog(ch: Any, unfinished: Unfinished) -> Step:
     from server.knowledge.app import blobs_boot
 
@@ -766,14 +773,53 @@ def _shared_unpartition(ch: Any, unfinished: Unfinished) -> Step:
     return shared_boot.unpartition_step(ch, unfinished)
 
 
+# The runtime overrides' rows into their Postgres table (`server.core.pg_overrides`); the
+# ClickHouse table stays as it was.
+COPY_OVERRIDES = "table_copied:runtime_overrides"
+
+
+def _copy_overrides(ch: Any, unfinished: Unfinished) -> Step:
+    """None is left out: the rows have no org, so no erasure reaches them."""
+    from server.core import runtime_overrides
+
+    return runtime_overrides.copy_step(ch)
+
+
+# The model provider configurations into their Postgres table
+# (`server.insights.store.pg_provider_configuration`); the ClickHouse table stays as it was.
+# A migration fence that admits the files runs it before them (`_admit`).
+COPY_PROVIDERS = "table_copied:provider_configuration"
+
+
+def _copy_providers(ch: Any, unfinished: Unfinished) -> Step:
+    """None is left out: the rows have no org, so no erasure reaches them."""
+    from server.insights.store import provider_configuration
+
+    return provider_configuration.copy_step(ch)
+
+
+# The orgs' model-call switches into their Postgres table (`server.core.pg_model_calls`).
+COPY_MODEL_CALLS = "table_copied:org_model_calls"
+
+
+def _copy_model_calls(ch: Any, unfinished: Unfinished) -> Step:
+    """None is left out: no erasure saga reaches the table (`model_calls.copy_step` says
+    which orgs the copy skips)."""
+    from server.erasure.store import org_deletions
+    from server.identity.store import model_calls
+
+    return model_calls.copy_step(ch, org_deletions.retired_orgs)
+
+
 # The one-time steps of the first boot under the Postgres authority, in the order a boot runs
 # them: each step's name and the function that makes its `mode_steps.Step` from the ClickHouse
 # client and the scopes it leaves out, or its `mode_steps.Split` for a step every booting
 # process runs in chunks, importing its plane's module itself. The CLI refuses to run a saga
 # until each has passed (`server.cli._ch.check_mode_steps`). A step named
 # `table_copied:<table>` copies the ClickHouse table <table>, which no server statement but
-# org deletion's reads or writes once the step passed (the Postgres-mode integration runs
-# check it, tests/integration/_moved_tables.py).
+# org deletion's, and the erasure reclaim pass's `APPLY DELETED MASK`, which drops rows a
+# delete already masked (such as the step's own), reads or writes once the step passed (the
+# Postgres-mode integration runs check it, tests/integration/_moved_tables.py).
 MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
     "queue_carried:delete_version_checks": _carry_delete_version_checks,
     # The run-id claims Keeper holds, then the KeeperMap emptied.
@@ -814,6 +860,8 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
     "table_copied:oauth_state": _copy_oauth_state,
     # Every SCIM user, deactivated and deleted ones too.
     "table_copied:scim_users": _copy_scim_users,
+    # Every single sign-on link, unlinked ones too; the ClickHouse rows stay.
+    "table_copied:sso_links": _copy_sso_links,
     "heads_copied:document_catalog": _document_catalog,
     "heads_copied:document_uploaders": _document_uploaders,
     # The active and abandoned projection failures, then the ClickHouse rows deleted but for
@@ -829,6 +877,8 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
     COPY_GRANTS: _copy_grants,
     COPY_GROUPS: _copy_groups,
     COPY_COLLECTIONS: _copy_collections,
+    COPY_OVERRIDES: _copy_overrides,
+    COPY_PROVIDERS: _copy_providers,
     # Each source name's, push setup's, mirror's and exclusion list's newest row and each
     # pending retirement; the ClickHouse rows stay.
     "heads_copied:knowledge_sources": _knowledge_sources,
@@ -841,6 +891,7 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
     # The shared copies' heads from loom.shared, then loom.shared rebuilt unpartitioned.
     "shared_copy": _shared_copy,
     "shared_unpartition": _shared_unpartition,
+    COPY_MODEL_CALLS: _copy_model_calls,
 }
 
 
@@ -972,7 +1023,7 @@ async def _fenced_boot_migrations(
     # stops the whole server (uvicorn).
     # ponytail: a change saved between the two checks still refuses after enrolling.
     if await _provider_configuration_exists(ch):
-        await _admitted(ch, discard_failed=False)
+        await _admit(ch, discard_failed=False)
     await enroll_before_migrations(ch)
     async with migrations_fence(
         ch, wait_s=settings.boot_migrate_lease_wait_s, on_wait=_boot_waits_on
@@ -1030,21 +1081,33 @@ async def _provider_configuration_exists(ch: Any) -> bool:
     return bool(exists["n"] == 1)
 
 
-async def _admitted(ch: Any, *, discard_failed: bool) -> dict[str, Any] | None:
-    """Refuse while a model change is pending; with `discard_failed`, a change that
-    failed before publication is returned for the caller to discard instead."""
-    from server.core.ch import sequential_reads
+async def _admit(ch: Any, *, discard_failed: bool) -> dict[str, Any] | None:
+    """Refuse the files while a model change is pending; with `discard_failed`, return one
+    that failed before publication for the caller to discard. Under Postgres, until
+    `COPY_PROVIDERS` has passed, admit on the ClickHouse rows and copy them only once
+    admitted."""
+    from server.core import mode_steps, pg
+    from server.core.ch import query_tag, sequential_reads
+    from server.erasure.domain.scopes import Unfinished
     from server.insights.domain.provider_setup import pending_configuration
-    from server.insights.store.provider_configuration import configurations
+    from server.insights.store import provider_configuration
 
+    uncopied = pg.enabled() and bool(await mode_steps.open_steps([COPY_PROVIDERS]))
     # In order: a replica that has not seen the pending row would let the DDL through.
     with sequential_reads():
-        pending = pending_configuration(await configurations(ch=ch))
-    if pending is None:
-        return None
-    if discard_failed and _before_publication(pending):
-        return pending
-    raise RuntimeError(MIGRATIONS_REFUSED + (DISCARDABLE if _before_publication(pending) else ""))
+        if uncopied:
+            rows = await provider_configuration.clickhouse_configurations(ch)
+        else:
+            rows = await provider_configuration.configurations(ch=ch)
+    pending = pending_configuration(rows)
+    if pending is not None and not (discard_failed and _before_publication(pending)):
+        raise RuntimeError(
+            MIGRATIONS_REFUSED + (DISCARDABLE if _before_publication(pending) else "")
+        )
+    if uncopied:
+        with query_tag(f"boot.{COPY_PROVIDERS}"):
+            await mode_steps.run_once(COPY_PROVIDERS, _copy_providers(ch, Unfinished()))
+    return pending
 
 
 @asynccontextmanager
@@ -1069,7 +1132,7 @@ async def migrations_fence(
     from server.insights.store.provider_lock import configuration_lock
 
     async with configuration_lock(wait_s=wait_s, on_wait=on_wait) as lock:
-        yield Fenced(lock, await _admitted(ch, discard_failed=discard_failed))
+        yield Fenced(lock, await _admit(ch, discard_failed=discard_failed))
 
 
 # Boot tasks and loops nobody awaits. The loop holds only a weak reference to
@@ -1134,7 +1197,7 @@ def start_tracker_sources_refresher(ch: Any) -> asyncio.Task[None]:
     self-service tracker registry at boot and keeps it within
     `tracker_sources_refresh_seconds`. The read statements resolve their
     namespace from this snapshot before any read (`TrackerSource.repos`,
-    `_privacy`), so a process that never refreshed would answer "not a
+    `_item_scope`), so a process that never refreshed would answer "not a
     configured tracker namespace" for every tracker added from the page. One
     small read a minute."""
 

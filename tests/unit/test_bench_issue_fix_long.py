@@ -124,3 +124,18 @@ def test_sealed_texts_are_byte_for_byte() -> None:
         hashlib.sha256(RUN_OUTPUT.read_bytes()).hexdigest()
         == "9b4df08687e71f4cb6b8688f9d4170d6e0b7fdd77a945fd389428a199857af3f"
     )
+
+
+def test_the_task_by_task_tables_on_the_page_are_what_the_rows_give() -> None:
+    def cells(line: str) -> list[str]:
+        return [c.strip() for c in line.strip().strip("|").split("|")]
+
+    page = (ROOT / "docs/benchmarks/results.md").read_text(encoding="utf-8")
+    for lead_in, rows in (
+        ("**In the [issue-fix timeline]", "issue_fix_timeline_sessions.tsv"),
+        ("**In the [long-task benchmark]", "issue_fix_long_sessions.tsv"),
+    ):
+        block = page.split(lead_in)[1].split("\n\n")[1].splitlines()[2:]  # under the header rows
+        cmd = [sys.executable, str(BENCH / "by_task.py"), str(ROOT / "bench/results" / rows)]
+        out = subprocess.run(cmd, capture_output=True, text=True, check=True).stdout.splitlines()
+        assert len(out) == 24 and [cells(x) for x in block] == [cells(x) for x in out]

@@ -36,6 +36,9 @@ Then it writes from each build and reads from the other, and checks:
   and a base build that has no such op answers 404; `memory.history` with `since`
   and `until` lists the period's revisions on N, and a base build that does not
   read the two fields names them in `ignored_args`;
+- a keyed `memory.update` N wrote, revised by N-1 (which carries its `client_op_id` where it
+  does not know the column) and sent again to N once its stored answer is gone, answers
+  N's revision as a committed replay, and N-1 serves the text it wrote;
 - a session capture sent with `proposed` to a base build that does not know the field
   is served there: it names the field in `ignored_args`, and N lists the facts it wrote
   (skipped where N-1 knows the field); so is one sent with `expire_offered_before` alone
@@ -46,13 +49,25 @@ Then it writes from each build and reads from the other, and checks:
   `knowledge.schema_checks.set` as 404 (each skipped where N-1 carries the migration
   N waits for, and such an N-1 serves `knowledge.schema_checks.list`); N serves
   `knowledge.schema_checks.list` and `knowledge.schema_checks.get` beside either base;
+- while N-1 serves without the archive import job table, N answers
+  `knowledge.source.import_archive`, an empty dry run included, with a 503 `OVERLOADED`
+  `rollout_incomplete` and a 30-second retry, and N-1 answers it as 404; once N-1 has
+  stopped, N answers the empty dry run 422 `MODE_REQUIRED` with a positive `max_bytes`
+  and `max_parts` (beside an N-1 with the table, at once);
 - while N-1 serves, N refuses `outbound_hosts_mode=enforce` with a 409
   `fleet_not_ready` and stores nothing, so `ops.capabilities` still answers `egress: off`
   (skipped where N-1 carries the egress gate migration);
+- while N-1 serves, N refuses `knowledge_source_max_documents` above 200,000 with a 409
+  `fleet_not_ready` and stores nothing, and stores it once N-1 stops (skipped where N-1
+  carries the document bound's gate migration);
 - a workstream brief each build saves from its own branch reads on N with both
   branches, which the revisions view fills from the head row any build writes, and on
   N-1 with both revisions; while N-1 serves, N refuses `session.brief_close` with a 503
   and a 30-second retry (skipped where N-1 carries the marks table);
+- a relation field sent to `namespace.register_ontology` on N-1 is named in
+  `ignored_args` and not stored; while N-1 serves, N refuses it with a 503, a 30-second
+  retry and reason `rollout_incomplete`, and registers an entry with no relation field
+  (skipped where N-1 declares the field);
 - a report filed through N that cites a schema check's result as evidence
   (`schema_check:<result id>`) is served by N with the reference, and N takes more
   evidence on it; a base build that does not know the reference kind serves the report
@@ -610,11 +625,15 @@ class Scenario:
         self.base_restore_read_at_a_time()
         self.memory_changes_across()
         self.memory_amend_across()
+        self.keyed_update_across()
         self.held_capture_across()
         self.capture_offer_across()
         self.schema_checks_wait_for_the_fleet()
+        self.archive_import_waits_for_the_fleet()
         self.egress_enforce_waits_for_the_fleet()
+        self.document_bound_waits_for_the_fleet()
         self.workstream_briefs_across()
+        self.relation_fields_across()
         self.check_evidence_across()
         self.review_without_revision_across()
         for a, b in (("N", "N-1"), ("N-1", "N")):
@@ -1272,6 +1291,61 @@ class Scenario:
             "N serves the amended key's current text after N-1 was asked to amend it",
         )
 
+    def keyed_update_across(self) -> None:
+        """A keyed `memory.update` on N stamps its revision with `client_op_id`. A revision
+        N-1 writes over it carries the stamp where N-1 does not know the column (rule 2)
+        and names none where it does; either way N, sent the key again once its stored
+        answer is gone, answers its own revision as a committed replay and writes nothing,
+        and N-1 serves the text it wrote."""
+        key = {**self.ident, "memory_key": "facts/keyed-update"}
+        self.call("N", "memory.set", {**key, "value": "deploys happen on Tuesday"})
+        body = {**key, "value": "deploys happen on Thursday"}
+        sent = {"Idempotency-Key": f"mixed-version-{uuid.uuid4().hex}"}
+        first = self.new.call(self.token, "memory.update", body, sent)
+        later = self.call("N-1", "memory.update", {**key, "value": "deploys happen on Friday"})
+
+        def stamp(version: int) -> str:
+            return sql(
+                self.ch_port,
+                "SELECT client_op_id FROM loom.memory_versions WHERE org = {org:String} "
+                "AND namespace = {ns:String} AND memory_key = {k:String} "
+                "AND version = {v:UInt64} LIMIT 1",
+                {
+                    "org": self.org,
+                    "ns": key["namespace"],
+                    "k": key["memory_key"],
+                    "v": str(version),
+                },
+            )
+
+        keyed = stamp(first["new_version"])
+        self.check(bool(keyed), "N stamps the revision of a keyed memory.update")
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        knows = any(migrations.glob("*_memory_client_op_id.sql"))
+        self.check(
+            stamp(later["new_version"]) == ("" if knows else keyed),
+            "N-1's revision over a keyed one "
+            + ("names no key" if knows else "carries the stamp it does not know"),
+        )
+        sql(
+            self.ch_port,
+            "ALTER TABLE loom.idempotency DELETE WHERE org = {org:String} "
+            "AND operation = 'memory.update'",
+            {"org": self.org},
+            settings={"mutations_sync": "2"},
+        )
+        again = self.new.call(self.token, "memory.update", body, sent)
+        self.check(
+            again.get("idempotent_replay") == "committed"
+            and again.get("new_version") == first["new_version"],
+            "N answers a keyed memory.update resent after its stored answer is gone with "
+            "the revision the key wrote",
+        )
+        self.check(
+            self.get("N-1", key["memory_key"]).get("value") == "deploys happen on Friday",
+            "N-1 serves the text it wrote over the keyed revision",
+        )
+
     def capture_offer_across(self) -> None:
         """A session capture sent with `expire_offered_before` alone, as after review is
         turned off, to a base build that does not know the field: N-1 names it in
@@ -1333,17 +1407,24 @@ class Scenario:
             "N serves the facts of a capture N-1 did not hold",
         )
 
-    def refusal(self, build: str, op: str, body: dict[str, Any]) -> tuple[int, Any]:
-        """The status `build` answers `op` with, and the `retry_after_s` of its refusal."""
+    def answer(self, build: str, op: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        """The status `build` answers `op` with, and the detail of its refusal: empty for
+        an answer that carries none."""
         r = httpx.post(
             f"{self.builds[build].url}/v1/{op}",
             json=body,
             headers={"Authorization": f"Bearer {self.token}"},
             timeout=CALL_TIMEOUT_S,
         )
-        with contextlib.suppress(ValueError, AttributeError, KeyError):
-            return r.status_code, r.json()["detail"].get("retry_after_s")
-        return r.status_code, None
+        detail: Any = None
+        with contextlib.suppress(ValueError, AttributeError):
+            detail = r.json().get("detail")
+        return r.status_code, detail if isinstance(detail, dict) else {}
+
+    def refusal(self, build: str, op: str, body: dict[str, Any]) -> tuple[int, Any]:
+        """The status `build` answers `op` with, and the `retry_after_s` of its refusal."""
+        status, detail = self.answer(build, op, body)
+        return status, detail.get("retry_after_s")
 
     def schema_checks_wait_for_the_fleet(self) -> None:
         """What N refuses while a replica of N-1 serves. N-1's erasure has no step for
@@ -1395,6 +1476,65 @@ class Scenario:
             "while N-1 serves",
         )
 
+    def archive_import_waits_for_the_fleet(self) -> None:
+        """N writes no archive import job while a replica of a base build without the job
+        table serves: that build's originals sweep would delete a job's upload parts. N
+        refuses every call, an empty dry run included, 503 `OVERLOADED` `rollout_incomplete`
+        with a 30-second retry before it reads anything, and a base build without the op
+        answers it 404. Once every process runs the table's migration, N answers the empty
+        dry run 422 `MODE_REQUIRED` with the limits a client uploads within, a positive
+        `max_bytes` and `max_parts`: beside a base build that carries it at once, and
+        otherwise after the base build stops. The empty dry run stands in for one with
+        uploads, which needs a chat source and archive parts the gate does not set up: the
+        fleet gate refuses both before it reads anything, and the empty one writes no job."""
+        op = "knowledge.source.import_archive"
+        probe = {
+            "org": self.org,
+            "namespace": self.ident["namespace"],
+            "name": "gate-chat",
+            "dry_run": True,
+        }
+
+        def limits() -> bool:
+            status, detail = self.answer("N", op, probe)
+            named = [detail.get("max_bytes"), detail.get("max_parts")]
+            return (status, detail.get("code")) == (422, "MODE_REQUIRED") and all(
+                type(n) is int and n > 0 for n in named
+            )
+
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if any(migrations.glob("*_knowledge_source_archive_imports.sql")):
+            self.check(
+                limits(),
+                "N answers an empty archive import dry run 422 MODE_REQUIRED with its limits "
+                "beside an N-1 that has the job table",
+            )
+            return
+        status, detail = self.answer("N", op, probe)
+        self.check(
+            (status, detail.get("code"), detail.get("retry_after_s"), detail.get("reason"))
+            == (503, "OVERLOADED", 30, "rollout_incomplete"),
+            "N refuses an archive import with a 503 OVERLOADED rollout_incomplete and a "
+            "30-second retry while N-1 serves",
+        )
+        self.check(
+            self.refusal("N-1", op, probe)[0] == 404,
+            "N-1 answers an archive import it does not have as 404",
+        )
+        base = self.builds["N-1"]
+        base.stop()
+        try:
+            deadline = time.monotonic() + REOPEN_WAIT_S
+            while self.refusal("N", op, probe)[0] == 503 and time.monotonic() < deadline:
+                time.sleep(2)
+            self.check(
+                limits(),
+                "N answers an empty archive import dry run 422 MODE_REQUIRED with its limits "
+                "once N-1 has stopped",
+            )
+        finally:
+            base.start()
+
     def egress_enforce_waits_for_the_fleet(self) -> None:
         """N refuses `outbound_hosts_mode=enforce` at save (409 `fleet_not_ready`) while
         N-1, which runs no outbound host check, serves: it would keep sending to unlisted
@@ -1405,21 +1545,66 @@ class Scenario:
             print("  skip  outbound_hosts_mode=enforce: N-1 runs the outbound host check")
             return
         operator = mint(self.org, "*", role="platform_admin")
+        status, reason = self.setting_saved(operator, "outbound_hosts_mode", "enforce")
+        self.check(
+            (status, reason) == (409, "fleet_not_ready"),
+            f"N refuses outbound_hosts_mode=enforce while N-1 serves ({status} {reason})",
+        )
+        caps = self.call("N", "ops.capabilities", {})
+        self.check(caps.get("egress") == "off", "N reports egress off after the refused save")
+
+    def document_bound_waits_for_the_fleet(self) -> None:
+        """N refuses `knowledge_source_max_documents` above 200,000 at save (409
+        `fleet_not_ready`) while N-1, which holds its sources to its own bound, serves, and
+        stores nothing. Once N-1 stops, N stores it; the override is then cleared and N-1
+        starts again for the cases after this one. A base build that carries the gate
+        migration is no such replica."""
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if any(migrations.glob("*_source_max_documents_gate.sql")):
+            print("  skip  knowledge_source_max_documents: N-1 reads a bound above 200,000")
+            return
+        operator = mint(self.org, "*", role="platform_admin")
+        name, bound = "knowledge_source_max_documents", 1_000_000
+
+        def stored() -> bool:
+            listed = self.call("N", "admin/settings.list", {"prefix": name}, operator)
+            [row] = [s for s in listed["settings"] if s["name"] == name]
+            return (row["source"], row["value"]) == ("override", bound)
+
+        status, reason = self.setting_saved(operator, name, bound)
+        self.check(
+            (status, reason) == (409, "fleet_not_ready"),
+            f"N refuses {name}={bound} while N-1 serves ({status} {reason})",
+        )
+        self.check(not stored(), f"N stores no {name} after the refused save")
+        base = self.builds["N-1"]
+        base.stop()
+        try:
+            deadline = time.monotonic() + REOPEN_WAIT_S
+            status, reason = self.setting_saved(operator, name, bound)
+            while status == 409 and time.monotonic() < deadline:
+                time.sleep(2)  # until N-1's stop row lands, or its last beat leaves the live window
+                status, reason = self.setting_saved(operator, name, bound)
+            self.check(
+                status == 200 and stored(),
+                f"N stores {name}={bound} once N-1 has stopped ({status} {reason})",
+            )
+        finally:
+            self.call("N", "admin/settings.set", {"name": name, "clear": True}, operator)
+            base.start()
+
+    def setting_saved(self, operator: str, name: str, value: Any) -> tuple[int, str]:
+        """The status N answers a save of `name`=`value` with, and its refusal's reason."""
         r = httpx.post(
             f"{self.new.url}/v1/admin/settings.set",
-            json={"name": "outbound_hosts_mode", "value": "enforce"},
+            json={"name": name, "value": value},
             headers={"Authorization": f"Bearer {operator}"},
             timeout=CALL_TIMEOUT_S,
         )
         reason = ""
         with contextlib.suppress(ValueError, AttributeError, KeyError):
             reason = r.json()["detail"].get("reason", "")
-        self.check(
-            (r.status_code, reason) == (409, "fleet_not_ready"),
-            f"N refuses outbound_hosts_mode=enforce while N-1 serves ({r.status_code} {reason})",
-        )
-        caps = self.call("N", "ops.capabilities", {})
-        self.check(caps.get("egress") == "off", "N reports egress off after the refused save")
+        return r.status_code, reason
 
     def workstream_briefs_across(self) -> None:
         """A workstream brief both builds save, each from its own branch. The revisions
@@ -1449,6 +1634,46 @@ class Scenario:
         self.check(
             self.refusal("N", "session.brief_close", {**key, "state": "closed"}) == (503, 30),
             "N refuses a workstream close with a 503 and a 30-second retry while N-1 serves",
+        )
+
+    def relation_fields_across(self) -> None:
+        """A relation field sent to `namespace.register_ontology`. N-1 does not know it:
+        it names the field in `ignored_args` and stores none. While N-1 serves, N refuses
+        the same call with a 503, a 30-second retry and reason `rollout_incomplete`, and
+        still registers an entry with no relation field. Skipped where N-1's models
+        declare the field: it then stores it as N does."""
+        models = self.builds["N-1"].tree / "server" / "identity" / "api"
+        models /= "models_namespace_catalog.py"
+        if models.is_file() and "inverse:" in models.read_text():
+            print("  skip  relation fields on N-1: N-1 declares them")
+            return
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        body = {**scope, "kind": "relation_verb", "name": "closes", "inverse": "closed_by"}
+        old = self.call("N-1", "namespace.register_ontology", body)
+        self.check(
+            "inverse" in (old.get("ignored_args") or []),
+            "N-1 names a relation field it does not know in ignored_args",
+        )
+        listed = self.call(
+            "N",
+            "namespace.list_ontology",
+            {**scope, "kind": "relation_verb", "origin": "namespace"},
+        )
+        stored = {e.get("name"): e for e in listed.get("entries") or []}
+        self.check(
+            stored.get("closes", {}).get("inverse") == "",
+            "N-1 stores the entry without the relation field",
+        )
+        status, detail = self.answer("N", "namespace.register_ontology", body)
+        self.check(
+            (status, detail.get("retry_after_s"), detail.get("reason"))
+            == (503, 30, "rollout_incomplete"),
+            "N refuses a relation field with a 503 and a 30-second retry while N-1 serves",
+        )
+        plain = {**scope, "kind": "entity_type", "name": "service"}
+        self.check(
+            self.refusal("N", "namespace.register_ontology", plain)[0] == 200,
+            "N registers an entry with no relation field while N-1 serves",
         )
 
     def check_evidence_across(self) -> None:

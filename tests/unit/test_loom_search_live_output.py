@@ -61,14 +61,14 @@ def test_live_results_bound_every_private_field_and_do_not_become_served_keys() 
     assert search_query_keys(request, output) == [("scope", "indexed-key")]
     no_content = {key: value for key, value in _hit().items() if key != "content"}
     assert LiveSearchResults.model_validate({"results": [no_content]}).results[0].content == ""
-    assert len(LiveSearchResults.model_validate({"results": [_hit()] * 10}).results) == 10
+    # The hit count is bounded by `knowledge_live_search_max_hits`, not by the wire model.
+    assert len(LiveSearchResults.model_validate({"results": [_hit()] * 11}).results) == 11
 
     for field, limit in (("id", 1024), ("title", 1024), ("url", 4096), ("content", 200)):
         LiveSearchResults.model_validate({"results": [{**_hit(), field: "x" * limit}]})
         with pytest.raises(ValidationError):
             LiveSearchResults.model_validate({"results": [{**_hit(), field: "x" * (limit + 1)}]})
     for invalid in (
-        {"results": [_hit()] * 11},
         {"results": [{**_hit(), "provider": "unknown"}]},
         {"results": [{**_hit(), "live": False}]},
         {"results": [{**_hit(), "credential": "never serialize"}]},
@@ -121,3 +121,43 @@ def test_mcp_body_none_omits_live_excerpts_without_mutating_the_payload() -> Non
         assert live["results"][0]["live"] is True
         assert "content" not in live["results"][0]
     assert payload == before
+
+
+def test_live_leg_names_stay_distinct_within_their_bound() -> None:
+    """Fails when two sources share a coverage leg name, or one passes the leg name's
+    bound: a shared source name takes its namespace, and names the cut leaves equal
+    take their order."""
+    from server.live.domain.model import LegResult
+    from server.memory.app.loom_search.fanout import _live_leg_names
+
+    def searched(namespace: str, name: str) -> LegResult:
+        return LegResult(
+            id=f"live:{namespace}/{name}",
+            namespace=namespace,
+            registration_id=f"{namespace}-{name}",
+            source_name=name,
+            engine="native",
+            operation_id="",
+            credential_mode="connected",
+            state="searched",
+            reason=None,
+            rows=0,
+            bytes=0,
+            locators=(),
+        )
+
+    longest = "s" + "x" * 31
+    names = _live_leg_names(
+        [
+            searched("acme", "docs"),
+            searched("team-a/" + "n" * 50, longest),
+            searched("team-b/" + "n" * 50, longest),
+            searched("beta", "docs"),
+            searched("solo", "notes"),
+        ]
+    )
+    assert names[0] == "live:acme/docs" and names[3] == "live:beta/docs"
+    assert names[4] == "live:notes"
+    assert names[1] == f"live:{'n' * 40}/{longest}#1"
+    assert names[2] == f"live:{'n' * 40}/{longest}#2"
+    assert len(set(names)) == 5 and max(map(len, names)) == 80

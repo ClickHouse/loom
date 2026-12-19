@@ -2752,6 +2752,7 @@ def test_a_put_a_suite_holds_is_recorded_and_still_refused(
             "passed": 4,
             "failed": 1,
             "unavailable": 0,
+            "drifted": 0,
             "content_sha256": _sha(sent),
         }
     ]
@@ -2767,6 +2768,7 @@ def test_a_put_a_suite_holds_is_recorded_and_still_refused(
             "passed": 4,
             "failed": 1,
             "unavailable": 0,
+            "drifted": 0,
             "listed": True,
         }
     }
@@ -3045,6 +3047,7 @@ def test_list_and_inspect_show_an_assigned_sources_held_puts(
             "passed": 4,
             "failed": 1,
             "unavailable": 0,
+            "drifted": 0,
             "content_sha256": by_address[addresses[0]]["content_sha256"],
         }
         assert "listed" not in sync.model_dump_json()

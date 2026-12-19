@@ -180,10 +180,10 @@ def _synthetic_tool_descriptors(
 
 # The loom_search fields a tier's listing leaves out, since the listing sits at its
 # ceiling; a call that sends one is still served. The coding and tasks tiers leave out
-# the section options, and the coding tier the date window too.
+# the section options and the live deadline, and the coding tier the date window too.
 _UNLISTED_SEARCH_FIELDS: dict[str, frozenset[str]] = {
-    "coding": frozenset({"since", "until", "sections", "coverage"}),
-    "tasks": frozenset({"sections", "coverage"}),
+    "coding": frozenset({"since", "until", "sections", "coverage", "live_deadline_ms"}),
+    "tasks": frozenset({"sections", "coverage", "live_deadline_ms"}),
 }
 
 
@@ -202,6 +202,20 @@ _SECTION_OPTIONS: dict[str, Any] = {
         "enum": list(get_args(CoverageView)),
         "default": "summary",
         "description": "full lists every leg and namespace.",
+    },
+}
+
+
+# loom_search's live options: the connected-source search and its time.
+_LIVE_OPTIONS: dict[str, Any] = {
+    "live": {
+        "type": "boolean",
+        "default": False,
+        "description": "Search the asker's connected sources without storing results.",
+    },
+    "live_deadline_ms": {
+        "type": "integer",
+        "description": "Milliseconds `live` may take; unset is the server default.",
     },
 }
 
@@ -296,13 +310,7 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                             "A `why:` note per memory hit: its ranking terms and provenance."
                         ),
                     },
-                    "live": {
-                        "type": "boolean",
-                        "default": False,
-                        "description": (
-                            "Search the asker's connected sources without storing results."
-                        ),
-                    },
+                    **_LIVE_OPTIONS,
                     # The listing's ceiling has room for these words alone
                     # (`test_mcp_listing_budget.py`). The answer's text names what the field
                     # did not search.

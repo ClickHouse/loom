@@ -123,8 +123,11 @@ class Customer:
 
 
 async def _read() -> frozenset[str]:
+    from server.core import pg, pg_model_calls
     from server.core.ch import get_client, own_write_reads
 
+    if pg.enabled():
+        return frozenset(await pg_model_calls.switched_off())
     # Every org switched off, one row each: never cut short, which would fail open.
     # Sequentially consistent: the read after `note_switch_change` must see the change
     # just written, and every process's read the newest change on any replica.

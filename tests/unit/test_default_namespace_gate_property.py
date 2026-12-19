@@ -35,6 +35,7 @@ import dataclasses
 import random
 from dataclasses import dataclass, field
 from typing import Any
+from unittest import mock
 
 import pytest
 
@@ -107,6 +108,8 @@ class World:
 WORLD = World()
 # The orgs the cell's placement was asked for, this case.
 PLACED: list[str] = []
+# The subjects of each grant read the search fan-out sent, this case.
+GRANT_READS: list[list[str]] = []
 
 
 def _same(a: str, b: str) -> bool:
@@ -165,6 +168,9 @@ def _fakes(monkeypatch: pytest.MonkeyPatch) -> None:
             raise ClassificationUnavailable("down")
         return WORLD.restricted
 
+    async def _restricted_in_head(org: str, namespace: str | None) -> frozenset[str]:
+        return await _restricted_set(org)  # the same rows, read from the registry head
+
     async def _kinds(org: str) -> dict[str, str]:
         return dict(WORLD.kinds)
 
@@ -194,6 +200,7 @@ def _fakes(monkeypatch: pytest.MonkeyPatch) -> None:
         return _in_use_by_grant(namespace)
 
     async def _granted(org: str, subjects: list[str]) -> set[str]:
+        GRANT_READS.append(subjects)
         return {str(r["namespace"]) for r in _ranked_rows(subjects)}
 
     def _code_entry(org: str, namespace: str) -> _CodeEntry | None:
@@ -215,6 +222,7 @@ def _fakes(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(service_accounts, "inheriting_creator", _inheriting)
     monkeypatch.setattr(delegation, "creator_account_active", _active)
     monkeypatch.setattr(nc, "restricted_set", _restricted_set)
+    monkeypatch.setattr(nc, "_restricted_in_head", _restricted_in_head)
     monkeypatch.setattr(nk, "kind_map", _kinds)
     monkeypatch.setattr(aliases, "subject_aliases", _aliases)
     monkeypatch.setattr(caller_defaults, "saved_default", _saved)
@@ -499,15 +507,27 @@ async def _cell_violation(token: AuthInfo) -> str:
 
 
 async def _resolve_violation(token: AuthInfo) -> str:
-    """What `resolve_my_namespaces` (the search fan-out) lists that the gate
-    refuses, or, for a flat token, leaves out of its claims and live grants."""
+    """What `resolve_my_namespaces` (the search fan-out) lists that the gate refuses, or,
+    for a flat token, leaves out of its claims and live grants. A ClickHouse-only deployment
+    reads the grants on each request and the Postgres mode takes them from the grant maps:
+    both list the same, and the Postgres mode sends no grant read."""
     from server.auth import context
+    from server.core import pg
 
-    context.set_current_auth(token)
-    try:
-        listed = await context.resolve_my_namespaces(ORG)
-    finally:
-        context.set_current_auth(None)
+    lists = []
+    for postgres in (False, True):
+        GRANT_READS.clear()
+        context.set_current_auth(token)
+        try:
+            with mock.patch.object(pg, "enabled", return_value=postgres):
+                lists.append(await context.resolve_my_namespaces(ORG))
+        finally:
+            context.set_current_auth(None)
+        if postgres and GRANT_READS:
+            return f"the Postgres mode read grants of {GRANT_READS}"
+    listed, mapped = lists
+    if mapped != listed:
+        return f"resolve lists {mapped} under Postgres, {listed} under ClickHouse-only"
     refused = [ns for ns in listed if not await _admits(token, Role.VIEWER, ns)]
     if refused:
         return f"resolve lists {refused}, which the gate refuses"

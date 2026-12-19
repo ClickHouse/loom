@@ -32,7 +32,6 @@ from server.core.errors import (
     BadConfigError,
     HoldsUnreadableError,
     NotFoundError,
-    OverloadedError,
     PreconditionFailedError,
     ValidationError,
 )
@@ -137,10 +136,7 @@ T = TypeVar("T")
 async def require_controls_fleet() -> None:
     """A write of source controls is refused until every live replica runs the controls
     migration: a build before it would fetch an item past a retention it does not read."""
-    if not await machines.fleet_at(ch.get_client(), SOURCE_CONTROLS_MIGRATION):
-        raise OverloadedError(
-            machines.ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete"
-        )
+    await machines.require_fleet(ch.get_client(), SOURCE_CONTROLS_MIGRATION)
 
 
 def require_governable(src: KnowledgeSource) -> None:
@@ -387,14 +383,13 @@ async def plan_retention(
     src: KnowledgeSource, state: SourceState, before: Controls, after: Controls, now: datetime
 ) -> Plan:
     """Read outside the sources lease."""
-    rows = await gov_store.plan_items(
+    items, unknown_time = await gov_store.plan_items(
         src.org,
         src.namespace,
         domain.source_tag(src.name),
         types=scope_types(src, after),
         cutoff=after.cutoff(now) or _EPOCH,
     )
-    items = [r for r in rows if r.item_time is not None]
     threads: list[Thread] = []
     if (cut := after.cutoff(now)) is not None and after.rewrites_threads(src.kind):
         oldest = min(live_buckets(now))
@@ -411,7 +406,7 @@ async def plan_retention(
         after,
         now,
         items,
-        len(rows) - len(items),
+        unknown_time,
         _values(src, after),
         state.fingerprint(),
         threads,

@@ -15,7 +15,7 @@ import logging
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from server.core import org_registry, pg
+from server.core import governance_journal, org_registry, pg
 from server.llm import customer
 from server.settings import settings
 from server.workers.status import record_pass
@@ -55,7 +55,10 @@ async def run_pass(
     cfg = cfg or ProjectionRepairConfig()
     limit = max(1, int(cfg.max_failures_per_pass))
     result = ProjectionRepairResult()
-    with record_pass("projection_repair") as rec:
+    with (
+        record_pass("projection_repair") as rec,
+        governance_journal.not_journalled("projection.repair"),
+    ):
         from server.memory.app.projection_failures import (
             repair_due,
             retry_failures,

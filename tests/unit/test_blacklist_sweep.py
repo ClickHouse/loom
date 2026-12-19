@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from types import SimpleNamespace
 from typing import Any
 
@@ -140,6 +142,63 @@ async def test_sweep_reports_truncation_and_a_failed_regex(monkeypatch) -> None:
         ch=_CH([], fail=True),
     )
     assert down.matched == 0 and down.error == "the match query failed (RuntimeError)"
+
+
+@pytest.mark.parametrize(
+    ("pattern", "recorded"),
+    [
+        ("secret", {"pattern": "secret"}),
+        # 4096 characters of four bytes each: named by its hash, which keeps the record
+        # under the body bound
+        (
+            "\U0001f600" * 4096,
+            {
+                "pattern_sha256": hashlib.sha256(("\U0001f600" * 4096).encode()).hexdigest(),
+                "pattern_length": 4096,
+            },
+        ),
+    ],
+)
+async def test_the_sweep_records_its_pattern_within_the_body_bound(
+    monkeypatch, pattern: str, recorded: dict[str, Any]
+) -> None:
+    from server.core.store import governance_outbox
+    from server.settings import settings
+
+    async def fake_cascade(org, ids, *, when, namespace, update=None, ch=None, skip=None):
+        return [{"memory_id": mid, "version": 7} for mid in ids]
+
+    written: list[dict[str, Any]] = []
+
+    async def insert_ch(rows, *, ch=None):
+        written.extend(rows)
+
+    async def announce(changes):
+        return None
+
+    monkeypatch.setattr(settings, "document_object_store", "s3")  # a journal store
+    monkeypatch.setattr(governance_outbox, "insert_ch", insert_ch)
+    monkeypatch.setattr("server.memory.store.tombstone_cascade_by_ids", fake_cascade)
+    monkeypatch.setattr("server.memory.app.webhooks.announce", announce)
+    monkeypatch.setattr("server.memory.app.drops.record_drop", lambda *a, **k: None)
+    res = await bs.sweep_pattern(
+        org="o",
+        namespace="a",
+        pattern_id="p1",
+        pattern=pattern,
+        pattern_type="substring",
+        scope="namespace",
+        ch=_CH([{"memory_id": "m1", "namespace": "a"}]),
+    )
+    assert res.tombstoned == 1 and res.error == ""
+    (row,) = written
+    assert row["kind"] == "blacklist.sweep"
+    assert json.loads(row["body"]) == {
+        "pattern_id": "p1",
+        **recorded,
+        "pattern_type": "substring",
+        "scope": "namespace",
+    }
 
 
 async def test_add_with_sweep_reports_the_swept_count(monkeypatch) -> None:

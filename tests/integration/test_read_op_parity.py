@@ -3,12 +3,13 @@ HTTP, the Python SDK, `loom call` and MCP, or the same refusal (`tests/read_pari
 
 A module fixture writes the rows the requests name into a fresh org: the memory
 `parity-note` and the document `parity/runbook.md`, and for `knowledge.query` the dataset
-`parity/orders.csv`. Every leg reads with a viewer token of that one namespace, and the
-vector's org is replaced by the fixture's. MCP answers in its own shape, so its leg is
-compared with the HTTP answer after the server's MCP shaping; an op MCP keeps off answers
-`OP_NOT_ON_MCP` there instead.
+`parity/orders.csv`; the `knowledge.get` case writes a Slack thread with its turns. Every
+leg reads with a viewer token of that one namespace, and the vector's org is replaced by
+the fixture's. MCP answers in its own shape, so its leg is compared with the HTTP answer
+after the server's MCP shaping; an op MCP keeps off answers `OP_NOT_ON_MCP` there instead.
 
-Skips without LOOM_BASE_URL (tests/integration/conftest.py).
+Skips without LOOM_BASE_URL (tests/integration/conftest.py); the `knowledge.query` and
+`knowledge.get` cases also without LOOM_CH_HOST, since they write in this process.
 """
 
 from __future__ import annotations
@@ -26,9 +27,12 @@ import pytest
 from loom import Agent, cli
 from loom.errors import LoomError
 
+from server.knowledge.domain import slack
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.operations.toolsets import _MCP_HIDDEN_OPS
 from server.transport import lean_results
+from tests.integration import _speakers
+from tests.integration._in_process import run
 from tests.integration._resources import ch_target, past_rate_limit_sync, unique_org
 from tests.read_parity import IDENTITY, normalized, vectors
 
@@ -38,6 +42,8 @@ NOTE = "Deploys to the staging cluster run every Tuesday and Thursday."
 RUNBOOK = f"# Release runbook\n\n{NOTE}\nRoll back with the previous image tag.\n"
 ORDERS_URI = "parity/orders.csv"
 ORDERS = b"team,amount\nplatform,120.50\nsearch,0.25\nplatform,4.75\n"
+CHAT_TEAM, CHAT_CHANNEL, CHAT_MEMBER = "T0123ABCD", "C0123ABCD", "U0123ABCD"
+CHAT_TS = "1796306640.000000"
 _MCP_PROTOCOL = "2025-06-18"
 _CLI_CODE = re.compile(r"\[([A-Z_]+)\]")
 
@@ -173,6 +179,37 @@ def dataset(parity: Parity) -> None:
     asyncio.run(_run_ingest(parity.org, job.json()["ingestion_id"]))
 
 
+@pytest.fixture
+def chat_thread(parity: Parity) -> None:
+    """The Slack thread the `knowledge.get` vector reads with its turns: an app's alert
+    carried by an attachment, then a person's reply. No op writes a turn map, so this
+    process writes the thread as the Slack sync does."""
+    ch_target()
+    alert = {
+        "ts": CHAT_TS,
+        "thread_ts": CHAT_TS,
+        "subtype": "bot_message",
+        "bot_id": "B0123ALRT",
+        "bot_profile": {"name": "Monitor"},
+        "text": "",
+        "attachments": [
+            {"title": "Disk usage high", "fields": [{"title": "Host", "value": "db-1"}]}
+        ],
+    }
+    reply = {"ts": "1796306940.000000", "thread_ts": CHAT_TS, "user": CHAT_MEMBER, "text": "on it"}
+    uri = run(
+        lambda: _speakers.rendered_thread(
+            _speakers.source(parity.org, NAMESPACE, "chat", "slack"),
+            [alert, reply],
+            {CHAT_MEMBER: slack.Person(CHAT_MEMBER, "Ana Lima")},
+            team=CHAT_TEAM,
+            channel=CHAT_CHANNEL,
+            channel_name="ops",
+        )
+    )
+    assert uri == VECTORS["knowledge.get"]["request"]["source_uri"]
+
+
 def _http(p: Parity, op: str, body: dict[str, Any]) -> tuple[int, Any]:
     r = _post(p.base, p.viewer, op, body)
     return r.status_code, r.json()
@@ -232,6 +269,8 @@ def test_every_leg_gives_the_same_answer(
     op, asked = vector["op"], vector["request"]
     if op == "knowledge.query":
         request.getfixturevalue("dataset")
+    if op == "knowledge.get":
+        request.getfixturevalue("chat_thread")
     body = {**asked, "org": parity.org} if "org" in asked else dict(asked)
     volatile = vector.get("volatile", [])
     monkeypatch.setenv("LOOM_API_KEY", parity.viewer)

@@ -16,7 +16,7 @@ with what it is:
 - `pg`: a Postgres statement on the head; `copy`: the boot copy's read of its source, or a
   user erasure's change of the frozen source a copy left;
 - `ch_only`: run only under ClickHouse-only, the head's writer or reader standing in for it
-  under Postgres (`BRANCHED_BY` names the caller that branches when the function does not);
+  under Postgres (`BRANCHED_BY` names the callers that branch when the function does not);
 - `gauge`: the gauges' client, outside the guard; `builder`: a statement another listed
   function runs, after a `;` the tables it reads beside when that function reads the mirror;
   `mention`: a table list or a view's text, no read of the rows.
@@ -52,7 +52,10 @@ OWN_REASON = {
 SITES = {
     "server/auth/agents.py::_made": "ch_only: the head's writer or reader under Postgres",
     "server/auth/agents.py::ensure_namespace": "ch_only: the head's writer or reader under Postgres",
-    "server/auth/aliases.py::_rows": "orgs: 503; beside sso_links (the verified-email clause)",
+    "server/auth/aliases.py::_account_held": "pg: the heads joined",
+    "server/auth/aliases.py::_rows_in_clickhouse": "ch_only: _rows_in_postgres joins the heads under Postgres",
+    "server/auth/aliases.py::_rows_in_postgres": "pg: the heads joined",
+    "server/auth/aliases.py::held_by_loom_principal": "ch_only: pg_grants.subject_held and _account_held read the heads under Postgres",
     "server/auth/default_namespace.py::_warn_on_stranded_namespaces": "ch_only: the head's writer or reader under Postgres",
     "server/auth/default_namespace.py::ensure_default_namespace_cached": "ch_only: the head's writer or reader under Postgres",
     "server/auth/delegation.py::_clickhouse_account": "ch_only: _PG_ACCOUNT joins the heads under Postgres",
@@ -63,18 +66,20 @@ SITES = {
     "server/auth/jit.py::registry_row": "ch_only: the head's writer or reader under Postgres",
     "server/auth/local_orgs.py::unregistered": "ch_only: none under Postgres (org.list's unregistered)",
     "server/auth/login.py::_check_credentials": "ch_only: the head's writer or reader under Postgres",
-    "server/auth/login.py::refreshed_roles": "orgs: 503; beside sso_links (the verified-email clause)",
-    "server/auth/login.py::resolve_identity_for_email": "patch: 503; beside sso_links",
+    "server/auth/login.py::_refreshed_account": "pg: the heads joined",
+    "server/auth/login.py::refreshed_roles": "ch_only: _refreshed_account joins the heads under Postgres",
+    "server/auth/login.py::resolve_identity_for_email": "ch_only: pg_sso_links.reaching joins the heads under Postgres",
     "server/auth/login.py::widen_with_restricted_grants": "ch_only: _PG_RESTRICTED_GRANTS joins the heads under Postgres",
     "server/auth/machines.py::active_namespaces": "ch_only: the head's writer or reader under Postgres",
     "server/auth/org_claims.py::_account_exists": "ch_only: the head's writer or reader under Postgres",
     "server/auth/personal_namespace.py::namespace_owner": "ch_only: the head's writer or reader under Postgres",
-    "server/auth/reader_identity.py::resolve_reader": "orgs: 503; beside sso_links",
-    "server/auth/scim.py::_held_by_another_inactive": "patch: 503; beside sso_links",
+    "server/auth/reader_identity.py::resolve_reader": "ch_only: pg_sso_links.reader_rows joins the heads under Postgres",
+    "server/auth/pg_scim.py::inactive_reaching": "pg: the heads joined",
+    "server/auth/scim.py::_held_by_another_inactive": "ch_only: pg_scim.inactive_reaching joins the heads under Postgres",
     "server/auth/scim.py::_orgs_beyond": "ch_only: _PG_ORGS_BEYOND reads the heads under Postgres",
-    "server/auth/scim.py::_subjects": "patch: 503; beside sso_links",
-    "server/auth/scim_people.py::contacts": "orgs: 503; beside sso_links (the verified-email clause)",
-    "server/auth/scim_people.py::owner": "orgs: 503; beside sso_links (the verified-email clause)",
+    "server/auth/scim.py::_subjects": "ch_only: pg_sso_links.reaching joins the heads under Postgres",
+    "server/auth/scim_people.py::contacts": "ch_only: _PG_CONTACTS joins the heads under Postgres",
+    "server/auth/scim_people.py::owner": "ch_only: _PG_OWNER joins the heads under Postgres",
     "server/auth/self_signup.py::_claim_checked": "ch_only: the head's writer or reader under Postgres",
     "server/auth/self_signup.py::_provision_agent": "ch_only: the head's writer or reader under Postgres",
     "server/auth/self_signup.py::email_in_use": "ch_only: the head's writer or reader under Postgres",
@@ -82,10 +87,15 @@ SITES = {
     "server/auth/self_signup.py::refuse_empowered": "ch_only: _HEADS_HELD reads the heads under Postgres, the other legs stay in ClickHouse",
     "server/auth/sso_links.py::_passwordless": "ch_only: the head's writer or reader under Postgres",
     "server/auth/sso_links.py::link_live": "ch_only: the head's writer or reader under Postgres",
-    "server/auth/sso_links.py::reached_by_sso": "patch: 503; beside sso_links",
-    "server/auth/sso_links.py::reaching": "patch: 503; beside sso_links",
-    "server/auth/sso_links.py::unlinked_accounts": "patch: 503; beside sso_links",
-    "server/auth/sso_links.py::unlinked_in_domain": "patch: 503; beside sso_links",
+    "server/auth/pg_sso_links.py::reached": "pg: the heads joined",
+    "server/auth/pg_sso_links.py::reaching": "pg: the heads joined",
+    "server/auth/pg_sso_links.py::reader_rows": "pg: the heads joined",
+    "server/auth/pg_sso_links.py::unlinked": "pg: the heads joined",
+    "server/auth/pg_sso_links.py::unlinked_at": "pg: the heads joined",
+    "server/auth/sso_links.py::reached_by_sso": "ch_only: pg_sso_links.reached joins the heads under Postgres",
+    "server/auth/sso_links.py::reaching": "ch_only: pg_sso_links.reaching joins the heads under Postgres",
+    "server/auth/sso_links.py::unlinked_accounts": "ch_only: pg_sso_links.unlinked joins the heads under Postgres",
+    "server/auth/sso_links.py::unlinked_in_domain": "ch_only: pg_sso_links.unlinked_at joins the heads under Postgres",
     "server/boot.py::warn_collection_named_namespaces": "ch_only: the head's writer or reader under Postgres",
     "server/cli/cell_scan.py::pg_classified": "pg: the Postgres tables a cell scan classifies",
     "server/cli/cell_scim.py::_page_sql": "ch_only: the head's keyset page under Postgres (_pg_page)",
@@ -103,8 +113,8 @@ SITES = {
     "server/code/app/index/registry.py::insert_first_row": "ch_only: the head's writer or reader under Postgres",
     "server/code/app/repo_admin.py::_write_directory_access": "ch_only: the head's writer or reader under Postgres",
     "server/code/app/repos.py::_policy_rows": "ch_only: the head's writer or reader under Postgres",
-    "server/core/grant_cache.py::_read": "orgs: 503; beside sso_links (the verified-email clause)",
-    "server/core/grant_cache.py::_ties": "orgs: 503; beside sso_links (the verified-email clause)",
+    "server/core/grant_cache.py::_read": "ch_only: _ties joins the heads under Postgres",
+    "server/core/grant_cache.py::_ties": "pg: the heads joined",
     "server/core/pg_registry.py::_copy_page": "copy: the boot copy",
     "server/core/pg_registry.py::_read_keys": "pg: the head's own statements",
     "server/core/pg_registry.py::_upsert_sql": "pg: the head's own statements",
@@ -133,6 +143,7 @@ SITES = {
     "server/erasure/app/org_delete.py::_pg_batches": "pg: org deletion's Postgres batches",
     "server/erasure/app/storage_clear.py::_deleted_tables": "mention: the erasure census's step tables",
     "server/erasure/store/census.py::classified_tables": "mention: the erasure census's step tables",
+    "server/erasure/store/census.py::content_tables": "mention: the tables a removal path covers",
     "server/erasure/store/org_deletions.py::org_namespaces": "orgs: 503; beside memory and documents",
     "server/erasure/store/org_scope.py::pg_counts": "pg: org deletion's Postgres counts",
     "server/erasure/store/retention_backfill.py::_pair_items": "pg: _head_pair_items under Postgres",
@@ -144,10 +155,10 @@ SITES = {
     "server/erasure/store/steps_principals.py::collections_created_by": "ch_only: the directory leg, skipped under Postgres, where it reads the tree alone",
     "server/erasure/store/steps_principals.py::forget_collection_owner_by_user": "ch_only: the directory leg, skipped under Postgres, where it rewrites the tree alone",
     "server/erasure/store/steps_principals.py::retire_personal_collection_by_user": "ch_only: the head's writer or reader under Postgres",
-    "server/identity/app/account_admin.py::_verified_elsewhere": "orgs: 503; beside sso_links (the verified-email clause)",
+    "server/identity/app/account_admin.py::_verified_elsewhere": "ch_only: its Postgres branch joins the heads",
     "server/identity/app/account_admin.py::link_account": "ch_only: the head's writer or reader under Postgres",
     "server/identity/app/account_admin.py::_account_naming": "ch_only: the head's writer or reader under Postgres",
-    "server/identity/app/admin_users.py::_contacts": "orgs: 503; beside sso_links (the verified-email clause)",
+    "server/identity/app/admin_users.py::_contacts": "ch_only: its Postgres branch joins the heads",
     "server/identity/app/admin_users.py::_memberships": "builder: _clickhouse_page",
     "server/identity/app/admin_users.py::_pg_memberships": "pg: the heads",
     "server/identity/app/agent_claim.py::_write": "ch_only: the head's writer or reader under Postgres",
@@ -157,7 +168,7 @@ SITES = {
     "server/identity/app/collections.py::_write_new": "ch_only: the head's writer or reader under Postgres",
     "server/identity/app/conversation_logging.py::set_conversation_logging": "ch_only: the head's writer or reader under Postgres",
     "server/identity/app/grants.py::_enforce_code_ceiling": "ch_only: the head's writer or reader under Postgres",
-    "server/identity/app/identity_reindex.py::reconcile_org": "builder: _clickhouse_page; beside sso_links",
+    "server/identity/app/identity_reindex.py::reconcile_org": "ch_only: _PG_ACCOUNTS joins the heads under Postgres",
     "server/identity/app/me_routes.py::me_sharing_summary": "ch_only: the head's writer or reader under Postgres",
     "server/identity/app/namespace.py::delete_namespace": "ch_only: the head's writer or reader under Postgres",
     "server/identity/app/namespace.py::_clickhouse_browse": "ch_only: _pg_browse reads the heads under Postgres",
@@ -179,7 +190,7 @@ SITES = {
     "server/identity/app/password_link.py::sso_accounts": "ch_only: the head's writer or reader under Postgres",
     "server/identity/app/registration.py::_write": "ch_only: the head's writer or reader under Postgres",
     "server/identity/app/traffic_class_registry.py::registry_class": f"orgs: no class (a hint); {_POINT_READ}",
-    "server/identity/store/grants.py::_persons": "orgs: 503; beside sso_links (the verified-email clause)",
+    "server/identity/store/grants.py::_persons": "pg: the heads joined",
     "server/identity/store/grants.py::member_count": "ch_only: _persons and the grants head under Postgres",
     "server/identity/store/grants.py::pending_to_decide": "ch_only: _PG_PENDING reads the heads under Postgres",
     "server/identity/store/grants.py::people_page": "ch_only: _persons and the grants head under Postgres",
@@ -193,7 +204,7 @@ SITES = {
     "server/identity/store/namespaces.py::holds_login_email": "ch_only: the head's writer or reader under Postgres",
     "server/identity/store/namespaces.py::is_active": "ch_only: the head's writer or reader under Postgres",
     "server/identity/store/namespaces.py::labels": "ch_only: the head's writer or reader under Postgres",
-    "server/identity/store/namespaces.py::login_emails": "orgs: 503; beside sso_links (the verified-email clause)",
+    "server/identity/store/namespaces.py::login_emails": "ch_only: _PG_LOGIN_EMAILS joins the heads under Postgres",
     "server/identity/store/namespaces.py::unclaimed_rows": "ch_only: agent_claim._proven reads the head under Postgres",
     "server/identity/store/namespaces.py::switch": "ch_only: the head's writer or reader under Postgres",
     "server/identity/store/retention.py::namespace_days": "ch_only: the head's writer or reader under Postgres",
@@ -263,6 +274,7 @@ SITES = {
 GRANTS = "loom.namespace_grants"
 GRANT_SITES = {
     "server/auth/agents.py::_granted": "ch_only: the head under Postgres",
+    "server/auth/aliases.py::held_by_loom_principal": "ch_only: pg_grants.subject_held reads the head under Postgres",
     "server/auth/authz.py::read_grant_role": "ch_only: the head under Postgres",
     "server/auth/context.py::_granted_namespaces": "ch_only: the head under Postgres",
     "server/auth/delegation.py::_clickhouse_account": "ch_only: _PG_ACCOUNT reads the heads under Postgres",
@@ -297,10 +309,12 @@ GRANT_SITES = {
     "server/core/pg_grants.py::granted_namespaces": "pg: the head's own statements",
     "server/core/pg_grants.py::page": "copy: the boot copy",
     "server/core/pg_grants.py::put": "pg: the head's own statements",
+    "server/core/pg_grants.py::subject_held": "pg: the head's own statements",
     "server/erasure/app/ledger_reads.py::pg_answered_tables": "mention: PG_IN_USE_FROZEN, the legs in_use leaves out under Postgres",
     "server/erasure/app/org_delete.py::_pg_batches": "pg: org deletion's Postgres batches",
     "server/erasure/app/storage_clear.py::_deleted_tables": "mention: the erasure census's step tables",
     "server/erasure/store/census.py::classified_tables": "mention: the erasure census's step tables",
+    "server/erasure/store/census.py::content_tables": "mention: the tables a removal path covers",
     "server/erasure/store/org_scope.py::pg_counts": "pg: org deletion's Postgres counts",
     "server/erasure/store/stamped.py::owner_steps": "mention: the erasure census's step tables",
     "server/erasure/store/steps_pg.py::_access_writes": "pg: the failover check's count of later access writes",
@@ -372,11 +386,13 @@ GROUP_SITES = {
     "server/core/pg_groups.py::groups_copy_step": "copy: the boot copy",
     "server/core/pg_groups.py::groups_with_members": "pg: the head's own statements",
     "server/core/pg_groups.py::member_groups": "pg: the head's own statements",
+    "server/core/pg_groups.py::memberships": "pg: the head's own statements",
     "server/core/pg_groups.py::remove_member": "pg: the head's own statements",
     "server/core/pg_groups.py::write_group": "pg: the head's own statements",
     "server/erasure/app/org_delete.py::_pg_batches": "pg: org deletion's Postgres batches",
     "server/erasure/app/storage_clear.py::_deleted_tables": "mention: the erasure census's step tables",
     "server/erasure/store/census.py::classified_tables": "mention: the erasure census's step tables",
+    "server/erasure/store/census.py::content_tables": "mention: the tables a removal path covers",
     "server/erasure/store/org_scope.py::pg_counts": "pg: org deletion's Postgres counts",
     "server/erasure/store/stamped.py::owner_steps": "mention: the erasure census's step tables",
     "server/erasure/store/steps_pg.py::_access_writes": "pg: the failover check's count of later access writes",
@@ -388,6 +404,7 @@ GROUP_SITES = {
     "server/identity/app/scim_groups.py::_write": "ch_only: the head under Postgres",
     "server/identity/app/scim_groups.py::fetch_group": "ch_only: the head under Postgres",
     "server/identity/app/scim_groups.py::list_groups": "ch_only: the head under Postgres",
+    "server/insights/store/cost.py::scan_source": "ch_only: the head's memberships, sent beside the statement under Postgres (scan_table)",
 }
 MEMBERS = "loom.principal_group_members"
 MEMBER_SITES = {
@@ -397,6 +414,7 @@ MEMBER_SITES = {
     "server/core/pg_groups.py::group_page": "pg: the head's own statements",
     "server/core/pg_groups.py::groups_with_members": "pg: the head's own statements",
     "server/core/pg_groups.py::member_groups": "pg: the head's own statements",
+    "server/core/pg_groups.py::memberships": "pg: the head's own statements",
     "server/core/pg_groups.py::remove_member": "pg: the head's own statements",
     "server/core/pg_groups.py::write_group": "pg: the head's own statements",
     "server/erasure/app/org_delete.py::_pg_batches": "pg: org deletion's Postgres batches",
@@ -420,6 +438,7 @@ COLLECTION_SITES = {
     "server/erasure/app/org_delete.py::_pg_batches": "pg: org deletion's Postgres batches",
     "server/erasure/app/storage_clear.py::_deleted_tables": "mention: the erasure census's step tables",
     "server/erasure/store/census.py::classified_tables": "mention: the erasure census's step tables",
+    "server/erasure/store/census.py::content_tables": "mention: the tables a removal path covers",
     "server/erasure/store/org_scope.py::pg_counts": "pg: org deletion's Postgres counts",
     "server/erasure/store/stamped.py::owner_steps": "mention: the erasure census's step tables",
     "server/erasure/store/steps_pg.py::_access_writes": "pg: the failover check's count of later access writes",
@@ -459,53 +478,64 @@ SKIP_SITES = {
     "server/memory/workers/profile_consolidation.py::run_pass",
 }
 
-# A `ch_only` function that does not branch itself, and the caller that does.
-BRANCHED_BY = {
-    "server/auth/delegation.py::_clickhouse_account": "server/auth/delegation.py::_creator_account",
-    "server/knowledge/store/connected_accounts.py::_clickhouse_standing": (
-        "server/knowledge/store/connected_accounts.py::account_active"
+# A `ch_only` function that does not branch itself, and the caller that does (each of its
+# callers, when it has more than one).
+BRANCHED_BY: dict[str, tuple[str, ...]] = {
+    "server/auth/aliases.py::_rows_in_clickhouse": ("server/auth/aliases.py::_rows",),
+    "server/auth/context.py::_granted_namespaces": (
+        "server/auth/context.py::resolve_my_namespaces",
+        "server/auth/context.py::_delegated_namespaces",
     ),
-    "server/cli/cell_scim.py::_page_sql": "server/cli/cell_scim.py::_page",
+    "server/auth/delegation.py::_clickhouse_account": (
+        "server/auth/delegation.py::_creator_account",
+    ),
+    "server/knowledge/store/connected_accounts.py::_clickhouse_standing": (
+        "server/knowledge/store/connected_accounts.py::account_active",
+    ),
+    "server/cli/cell_scim.py::_page_sql": ("server/cli/cell_scim.py::_page",),
     "server/identity/app/me_service_accounts.py::_listed_clickhouse": (
-        "server/identity/app/me_service_accounts.py::me_service_accounts_list"
+        "server/identity/app/me_service_accounts.py::me_service_accounts_list",
     ),
     "server/identity/app/namespace.py::_clickhouse_browse": (
-        "server/identity/app/namespace.py::handle_namespace_browse"
+        "server/identity/app/namespace.py::handle_namespace_browse",
     ),
     "server/identity/app/namespace.py::_listed_in_clickhouse": (
-        "server/identity/app/namespace.py::handle_namespace_list"
+        "server/identity/app/namespace.py::handle_namespace_list",
     ),
     "server/identity/store/namespaces.py::unclaimed_rows": (
-        "server/identity/app/agent_claim.py::_proven"
+        "server/identity/app/agent_claim.py::_proven",
     ),
     "server/knowledge/store/sources.py::_failing_sources_sql": (
-        "server/knowledge/store/sources.py::failing_sources"
+        "server/knowledge/store/sources.py::failing_sources",
     ),
-    "server/observability/budget.py::spend_sql": "server/observability/budget.py::_read",
+    "server/observability/budget.py::spend_sql": ("server/observability/budget.py::_read",),
     "server/erasure/store/steps_principals.py::retire_personal_collection_by_user": (
-        "server/erasure/app/saga_steps.py::_step_retire_personal_collection_by_user"
+        "server/erasure/app/saga_steps.py::_step_retire_personal_collection_by_user",
     ),
     "server/identity/store/namespace_census.py::in_use": (
-        "server/erasure/app/ledger_reads.py::pg_answered_tables"
+        "server/erasure/app/ledger_reads.py::pg_answered_tables",
     ),
     "server/erasure/store/steps_principals.py::groups_of_user": (
-        "server/erasure/app/saga_steps.py::_step_remove_from_groups_by_user"
+        "server/erasure/app/saga_steps.py::_step_remove_from_groups_by_user",
     ),
     "server/erasure/store/steps_principals.py::remove_from_group": (
-        "server/erasure/app/saga_steps.py::_step_remove_from_groups_by_user"
+        "server/erasure/app/saga_steps.py::_step_remove_from_groups_by_user",
     ),
     "server/erasure/store/steps_principals.py::collections_created_by": (
-        "server/erasure/app/saga_steps.py::_step_forget_collection_owner_by_user"
+        "server/erasure/app/saga_steps.py::_step_forget_collection_owner_by_user",
     ),
     "server/erasure/store/steps_principals.py::forget_collection_owner_by_user": (
-        "server/erasure/app/saga_steps.py::_step_forget_collection_owner_by_user"
+        "server/erasure/app/saga_steps.py::_step_forget_collection_owner_by_user",
     ),
-    "server/auth/sharing.py::_load_groups": "server/auth/sharing.py::groups_of",
+    "server/auth/sharing.py::_load_groups": (
+        "server/auth/sharing.py::groups_of",
+        "server/auth/sharing.py::groups_with_members",
+    ),
     "server/identity/app/scim_groups.py::_stored_version": (
-        "server/identity/app/scim_groups.py::create_group"
+        "server/identity/app/scim_groups.py::create_group",
     ),
     "server/identity/store/collections.py::stored_version": (
-        "server/identity/app/collections.py::_write_new"
+        "server/identity/app/collections.py::_write_new",
     ),
 }
 
@@ -770,7 +800,7 @@ def test_a_clickhouse_only_statement_runs_behind_a_mode_branch(sites: dict[str, 
     for site, entry in sites.items():
         if not entry.startswith("ch_only:"):
             continue
-        branching = BRANCHED_BY.get(site, site)
-        assert "pg.enabled()" in _source(branching), site
-        if branching != site:
-            assert site.split("::")[1] in _source(branching), site
+        for caller in BRANCHED_BY.get(site, (site,)):
+            assert "pg.enabled()" in _source(caller), site
+            if caller != site:
+                assert site.split("::")[1] in _source(caller), site

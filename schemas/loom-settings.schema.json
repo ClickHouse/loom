@@ -405,6 +405,11 @@
           "type": "integer",
           "description": "Rows a capacity count reads before it reports at_least; 1..1M, not a write quota."
         },
+        "catalog_lint_agent_phrases": {
+          "default": "you must,agents must,ignore previous,call <op>,run <tool>",
+          "type": "string",
+          "description": "Phrases a source or item description on a source card may not contain, comma-separated and matched case-insensitively; `<op>` and `<tool>` stand for an operation name or a `loom_` word. At most 100, each 1-80 characters."
+        },
         "cell": {
           "default": "",
           "type": "string",
@@ -3184,7 +3189,7 @@
         "document_s3_prefix": {
           "default": "loom/originals",
           "type": "string",
-          "description": "Key prefix inside document_s3_bucket; each original is `<prefix>/<org>/<namespace>/<sha256>/<write id>`, and each context offload under the Postgres authority `<prefix>-offloads/<org>/<namespace>/<user_id>/<write id>`. Compiler-tier upload parts sit beside it under `<prefix>-scip/`, which needs a lifecycle rule expiring them 7 days after they are written."
+          "description": "Key prefix inside document_s3_bucket; each original is `<prefix>/<org>/<namespace>/<sha256>/<write id>`, and each context offload under the Postgres authority `<prefix>-offloads/<org>/<namespace>/<user_id>/<write id>`. Under the Postgres authority with document_object_store=s3, compiler-tier upload parts sit beside it under `<prefix>-scip/`, which then needs a lifecycle rule expiring them 7 days after they are written."
         },
         "document_s3_read_timeout_s": {
           "default": 30.0,
@@ -3543,6 +3548,16 @@
           ],
           "type": "string",
           "description": "Where git-history reads (blame, citation commit checks, PR history, commit coverage) come from. local = this host's mirrors; none = an edge host with no mirrors: those reads answer without history."
+        },
+        "governance_journal_store": {
+          "default": "",
+          "enum": [
+            "",
+            "bucket",
+            "postgres"
+          ],
+          "type": "string",
+          "description": "Where the governance journal lives: '' picks the document bucket when document_object_store is s3, else Postgres under the Postgres memory authority, else none, and no governance outbox row is written. Read at startup."
         },
         "grant_cache_ttl_seconds": {
           "default": 10.0,
@@ -4051,45 +4066,47 @@
         },
         "knowledge_live_search_max_ancestors": {
           "default": 3,
-          "maximum": 3,
           "minimum": 0,
           "type": "integer",
-          "description": "Native parent lookups per Notion membership check, from zero to three. Zero accepts directly registered pages and database membership without parent fetches."
+          "description": "Native parent lookups per Notion membership check; zero accepts directly registered pages and database membership without parent fetches. An admin limit: raise it only after every replica runs a build without the old bound of 3."
         },
         "knowledge_live_search_max_hits": {
-          "default": 10,
-          "maximum": 10,
+          "default": 100,
           "minimum": 1,
           "type": "integer",
-          "description": "Live hits across all registrations, and the per-provider page bound, from one to ten."
+          "description": "Live hits across all registrations of one search, and the per-provider page bound. An admin limit: raise it only after every replica runs a build without the old bound of 10."
         },
         "knowledge_live_search_max_items": {
           "default": 4,
-          "maximum": 4,
           "minimum": 1,
           "type": "integer",
-          "description": "Registered Drive items or Linear projects searched per source, from one to four."
+          "description": "Registered Drive items or Linear projects searched per source. An admin limit: raise it only after every replica runs a build without the old bound of 4."
         },
         "knowledge_live_search_max_sources": {
-          "default": 3,
-          "maximum": 3,
+          "default": 16,
           "minimum": 1,
           "type": "integer",
-          "description": "Connected registrations searched per live-search request, from one to three."
+          "description": "Connected registrations one live search runs, each as its own leg in parallel; a further one reads `skipped: source_limit`. An admin limit: raise it only after every replica runs a build without the old bound of 3."
         },
         "knowledge_live_search_response_max_bytes": {
-          "default": 262144,
-          "maximum": 262144,
+          "default": 1048576,
           "minimum": 1,
           "type": "integer",
-          "description": "Bytes read from one live-search provider response, at most 256 KiB. The document-source download limit may shorten this bound further."
+          "description": "Bytes read from one live-search provider response; the document-source download limit may shorten it. An admin limit: raise it only after every replica runs a build without the old bound of 256 KiB."
+        },
+        "knowledge_live_search_timeout_max_s": {
+          "default": 30.0,
+          "maximum": 600,
+          "minimum": 1,
+          "type": "number",
+          "description": "Seconds the live part of a search may take at most, whatever `live_deadline_ms` asks; a larger ask is served this and named in `applied`. At most 600, the shipped proxy's read timeout, which is also the wire bound of `live_deadline_ms`."
         },
         "knowledge_live_search_timeout_s": {
           "default": 5.0,
           "exclusiveMinimum": 0,
-          "maximum": 5.0,
+          "maximum": 600,
           "type": "number",
-          "description": "Seconds for the whole optional live-search leg, including final membership checks. At most five; provider credential deadlines may shorten it further, and under `search.query` the search's section deadline does too."
+          "description": "Seconds for the whole optional live search, final membership checks included, when a request names no deadline (`search.query` `live_deadline_ms`). At most knowledge_live_search_timeout_max_s; provider credential deadlines may shorten it, and under `search.query` the search's section deadline does too. An admin limit: raise it only after every replica runs a build without the old bound of 5."
         },
         "knowledge_mirrored_sources_enabled": {
           "default": false,
@@ -4173,6 +4190,20 @@
           "type": "integer",
           "description": "Days of finished SELECT query history a turn groups."
         },
+        "knowledge_relation_attributes_max": {
+          "default": 16,
+          "maximum": 64,
+          "minimum": 1,
+          "type": "integer",
+          "description": "The most typed attributes one relation declares, 1 to 64; more is refused with 422 `relation_attributes_max`."
+        },
+        "knowledge_relations_max": {
+          "default": 256,
+          "maximum": 4096,
+          "minimum": 16,
+          "type": "integer",
+          "description": "The most relations (relation_verb entries not tombstoned, memory verbs included) a namespace registers, 16 to 4,096; a new one past it is refused with 422 `relations_max`."
+        },
         "knowledge_replaces_max": {
           "default": 10,
           "maximum": 100,
@@ -4204,6 +4235,20 @@
           "minimum": 0,
           "type": "integer",
           "description": "Seconds a replaced chunk version of a document of class `imported` is kept before knowledge_retired_purge deletes it (a deleted one's, at least 90 days after the delete); 0 keeps every version, 1 to 3599 is refused. Other classes keep every version."
+        },
+        "knowledge_revalidate_age_days": {
+          "default": 7,
+          "maximum": 90,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Days after its last check or write before the revalidation pass re-reads a copy."
+        },
+        "knowledge_revalidate_items_per_pass": {
+          "default": 1000,
+          "maximum": 20000,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Copies the revalidation pass at the end of a sync turn of a kind with a revalidator re-reads at most, oldest-checked first; 0 turns it off. A pass scans 20,000 at most."
         },
         "knowledge_search_fanout_kinds": {
           "default": "memory,collection,personal",
@@ -4260,6 +4305,19 @@
           "type": "integer",
           "description": "Mirrored reads require a complete listing and group observation within this many seconds; missing or older evidence admits nobody."
         },
+        "knowledge_source_archive_jobs_max_per_org": {
+          "default": 2,
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Archive import jobs of one org that may be previewing, queued, running, waiting to undo or undoing at once; a dry run past it answers OVERLOADED (busy) and writes nothing."
+        },
+        "knowledge_source_archive_max_bytes": {
+          "default": 21474836480,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Bytes the upload parts of one chat archive import may hold together; a dry run past it is refused (ARCHIVE_TOO_LARGE) and reads no part's bytes."
+        },
         "knowledge_source_governance_behind_interval_seconds": {
           "default": 30,
           "minimum": 1,
@@ -4267,11 +4325,10 @@
           "description": "Seconds the source governance worker waits after a pass that left work it could do at once (what a released legal hold let go beyond one pass's share); a pass with nothing left waits the worker's 900 s interval."
         },
         "knowledge_source_max_documents": {
-          "default": 50000,
-          "maximum": 200000,
+          "default": 500000,
           "minimum": 1,
           "type": "integer",
-          "description": "Documents one source holds: its stored ones plus the new ones a turn writes. At it a turn tries no new file, notes how many as `too_many_documents`, and still updates and retires. At most 200,000: each read of the stored copies grows with its square."
+          "description": "Documents one source holds: its stored ones plus the new ones a turn writes. At it a turn tries no new file, notes how many as `too_many_documents`, and still updates and retires. No upper bound: a sync turn's reads of a source's stored copies are linear in them. `settings.set` refuses a value above 200,000 until every live process runs this release, and until then a repository's documents read such a value as 50,000. A repository's checked-in documents and a source assigned to a worker stay at most 200,000 whatever the value."
         },
         "knowledge_source_mirror_documents_per_pass": {
           "default": 40,
@@ -4326,6 +4383,13 @@
           "minimum": 1,
           "type": "integer",
           "description": "Documents of stopped mirrored sources retired per cleanup pass, independently of the content-sync budget. Cleanup continues while syncing is switched off. Also the documents one commit of a worker's turn may report as removed, 500 at most."
+        },
+        "knowledge_source_revoked_purge_days": {
+          "default": 10,
+          "maximum": 14,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Days a Slack source's token may stay revoked before its copies are deleted for good; a rotation before then deletes nothing."
         },
         "knowledge_source_self_service_enabled": {
           "default": true,
@@ -4594,6 +4658,30 @@
           "default": "",
           "type": "string",
           "description": "JSON map {consumer: {op | \"*\": ms | \"<n>x\"}}: an integer is a budget in ms, \"3x\" multiplies the op's declared budget. Checked after runtime `admin/budget.set` overrides, before per-op ones; malformed = logged once and ignored. '' = none."
+        },
+        "live_breaker_cooldown_s": {
+          "default": 60.0,
+          "minimum": 1,
+          "type": "number",
+          "description": "Seconds an open live breaker refuses before it lets one probe through."
+        },
+        "live_breaker_failures": {
+          "default": 3,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Consecutive failures that open a live registration's breaker in a process."
+        },
+        "live_leg_min_ms": {
+          "default": 200,
+          "minimum": 0,
+          "type": "integer",
+          "description": "A live leg with less than this many milliseconds left is not started (cut_off: deadline)."
+        },
+        "live_legs_in_flight_per_org": {
+          "default": 32,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Live legs one org may run at once across the deployment. Each process takes its share (this divided by the processes), never below the lower of this and 4, so the deployment runs at most the larger of this and (the lower of this and 4) times the processes. A leg past the share waits for a slot until its deadline nears, then reads skipped: budget."
         },
         "llm_anthropic_effort": {
           "default": "",
@@ -8466,7 +8554,7 @@
         "tracker_dupcheck_judge_enabled": {
           "default": true,
           "type": "boolean",
-          "description": "The judge stage. On a `related` answer one model call reads the draft against the top `tracker_dupcheck_judge_top_k` issue candidates' title + body head (`tracker_dupcheck_judge_body_chars`) and may promote a same-defect one to `duplicate` (never demotes; a recorded related_to never promotes). `tracker_dupcheck_judge_model` \"\" = default client. Benched on a labelled duplicate set."
+          "description": "The judge stage. On a `related` answer one model call reads the draft against the top `tracker_dupcheck_judge_top_k` issue candidates' title + body head (`tracker_dupcheck_judge_body_chars`) and may promote a same-defect one to `duplicate` (never demotes; a recorded `references` link never promotes). `tracker_dupcheck_judge_model` \"\" = default client. Benched on a labelled duplicate set."
         },
         "tracker_dupcheck_judge_model": {
           "default": "",
@@ -8622,6 +8710,13 @@
           "type": "number",
           "description": "Seconds a namespace's error-name to code map is cached."
         },
+        "tracker_feature_sample_rows": {
+          "default": 1000,
+          "maximum": 100000,
+          "minimum": 100,
+          "type": "integer",
+          "description": "Rows of each feature table a contract check samples to tell real data from empty or all-zero values; the first rows read, in no order, within half the check's budget."
+        },
         "tracker_freshness_budget_s": {
           "default": 2.0,
           "exclusiveMinimum": 0,
@@ -8718,7 +8813,7 @@
         "tracker_restricted_repos_json": {
           "default": "",
           "type": "string",
-          "description": "The repositories whose numbers name a restricted namespace's escalations and core incidents, as `Org/repo`: {\"escalation\": \"Org/escalations\", \"incident\": \"Org/incidents\"}. `escalation_context` / `incident_context` read the record `Org/repo#<number>`; a kind with no repository here reads no record by number."
+          "description": "The repositories whose numbers name a restricted namespace's escalations and core incidents, as `Org/repo`: {\"escalation\": \"Org/escalations\", \"incident\": \"Org/incidents\"}. `escalation_context` / `incident_context` read the record `Org/repo#<number>`; a kind with no repository here reads no record by number. A restricted namespace whose audience names the incident repository also reads the incident lifecycle table."
         },
         "tracker_self_service_allow_private_hosts": {
           "default": false,
@@ -8781,7 +8876,7 @@
         "tracker_sources_json": {
           "default": "",
           "type": "string",
-          "description": "Every tracker source and the namespaces that read them: {\"sources\": {\"<name>\": {\"host\": \"x.clickhouse.cloud\", \"port\": 8443, \"secure\": true, \"database\": \"loom_tracker\"}}, \"namespaces\": {\"qa-<team>\": {\"source\": \"<name>\", \"repos\": [\"Org/repo\"], \"restricted\": false}}}. A namespace naming an unknown source does not serve (one error line, never a guess)."
+          "description": "Every tracker source and the namespaces that read them: {\"sources\": {\"<name>\": {\"host\": \"x.clickhouse.cloud\", \"port\": 8443, \"secure\": true, \"database\": \"loom_tracker\"}}, \"namespaces\": {\"qa-<team>\": {\"source\": \"<name>\", \"repos\": [\"Org/repo\"], \"restricted\": false}}}. A restricted namespace adds \"audience\": {\"containers\": [\"Org/repo\"], \"values\": [\"<value>\"]}, the restricted rows it reads, and serves nothing without one. A namespace naming an unknown source does not serve (one error line, never a guess)."
         },
         "tracker_sources_refresh_seconds": {
           "default": 60.0,

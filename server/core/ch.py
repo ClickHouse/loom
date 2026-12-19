@@ -23,7 +23,7 @@ from contextvars import Context, ContextVar, copy_context
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from types import FrameType
-from typing import Any, cast
+from typing import Any, Final, cast
 
 import clickhouse_connect
 from clickhouse_connect.driver.asyncclient import AsyncClient
@@ -492,6 +492,77 @@ def decision_reads() -> Iterator[None]:
         yield
     finally:
         decision_reads_var.reset(token)
+
+
+# The writes of a governance removal (`governance_journal.removal`). Each insert is a quorum
+# insert: acknowledged once a majority of the table's replicas hold it. Its wait ends past
+# Keeper's default session timeout (30 s), by when a replica that died without a clean
+# shutdown has lost its `is_active` node; a quorum the replicas cannot form is retried once
+# with the active ones (`QUORUM_RETRY_CODES`: TOO_FEW_LIVE_REPLICAS, UNKNOWN_STATUS_OF_INSERT,
+# TIMEOUT_EXCEEDED), the same block under the same deduplication token. Parallel quorum
+# inserts, so concurrent removals into one table do not refuse each other.
+# not a setting: it must outlast Keeper's session timeout, which `is_active` follows
+QUORUM_TIMEOUT_MS: Final = 35_000
+QUORUM_SETTINGS: Final[dict[str, Any]] = {
+    "insert_quorum": "auto",
+    "insert_quorum_parallel": 1,
+    "insert_quorum_timeout": QUORUM_TIMEOUT_MS,
+}
+QUORUM_RETRY_CODES: Final = frozenset({285, 319, 159})
+# A mutation sent with `mutations_sync = 2` (or `lightweight_deletes_sync = 2`) raises
+# UNFINISHED with this text only once every active replica applied it; the replicated log
+# carries it to the inactive one when it returns. Inside the scope that answers as done.
+UNFINISHED_CODE: Final = 341
+INACTIVE_REPLICAS_TEXT: Final = "some replicas are inactive"
+quorum_writes_var: ContextVar[bool] = ContextVar("ch_quorum_writes", default=False)
+_MUTATION_RE = re.compile(
+    LEADING_COMMENTS
+    + r"(?:ALTER\s+TABLE\s+(\S+)(?:\s+ON\s+CLUSTER\s+\S+)?\s+(?:UPDATE|DELETE)\b"
+    + r"|DELETE\s+FROM\s+(\S+))",
+    re.IGNORECASE,
+)
+_ACTIVE_REPLICAS = (
+    "SELECT max(active_replicas) AS n FROM system.replicas "
+    "WHERE database = {db:String} AND table = {table:String}"
+)
+# table -> when its last inactive-replica warning was logged (`time.monotonic()`).
+_INACTIVE_WARNED: dict[str, float] = {}
+
+
+@contextmanager
+def quorum_writes() -> Iterator[None]:
+    """Every insert in this block is a quorum insert, and a mutation every active replica
+    applied answers as done while a replica is down."""
+    token = quorum_writes_var.set(True)
+    try:
+        yield
+    finally:
+        quorum_writes_var.reset(token)
+
+
+def _mutation_table(sql: str) -> str | None:
+    """The table an `ALTER TABLE … UPDATE|DELETE` or a lightweight `DELETE FROM` names."""
+    m = _MUTATION_RE.match(sql)
+    return (m.group(1) or m.group(2)) if m else None
+
+
+def _applied_by_active_replicas(sql: str, e: BaseException) -> bool:
+    """Whether `e` is a removal mutation's UNFINISHED that every active replica applied,
+    inside a `quorum_writes()` scope. Logs one warning per table a minute, naming no
+    replica."""
+    if not quorum_writes_var.get() or error_code(e) != UNFINISHED_CODE:
+        return False
+    if INACTIVE_REPLICAS_TEXT not in str(e) or (table := _mutation_table(sql)) is None:
+        return False
+    now = time.monotonic()
+    if now - _INACTIVE_WARNED.get(table, -60.0) >= 60.0:
+        _INACTIVE_WARNED[table] = now
+        log.warning(
+            "removal mutation on %s applied by every active replica; an inactive replica "
+            "applies it when it returns",
+            table,
+        )
+    return True
 
 
 # Every statement belongs to a class with its own deadline.
@@ -2054,7 +2125,8 @@ class CHClient:
         `external_data` instead of oversized HTTP parameter fields. Each attempt of an
         INSERT starts only before the request's write deadline (`write_deadline`), and
         each attempt of any statement only once the block's check passes
-        (`checked_attempts`)."""
+        (`checked_attempts`). Inside `quorum_writes()`, a mutation's UNFINISHED that names
+        inactive replicas returns: every active replica applied it."""
         bound = driver_params(params)  # refused before the schema guard and the pool slot
         settings = await _guard_statement(sql, None, settings)
         cls = statement_class(sql)
@@ -2084,7 +2156,11 @@ class CHClient:
             note_result_summary(res)
 
         await self._guard_schema("execute", sql, cls)
-        await self._with_retry("execute", _q, cls=cls)
+        try:
+            await self._with_retry("execute", _q, cls=cls)
+        except Exception as e:  # only a removal mutation's UNFINISHED returns
+            if not _applied_by_active_replicas(sql, e):
+                raise
 
     async def insert(
         self,
@@ -2108,7 +2184,8 @@ class CHClient:
         `required_columns` must occur in every row and every INSERT attempt;
         they are never projected away when cached or live schema is behind. Each attempt
         starts only before the request's write deadline (`write_deadline`) and once the
-        block's check passes (`checked_attempts`)."""
+        block's check passes (`checked_attempts`). Inside `quorum_writes()` the batch is a
+        quorum insert (`QUORUM_SETTINGS`) unless `settings` names its own quorum."""
         if not rows:
             return
         settings = await _guard_statement("", table, settings)
@@ -2224,6 +2301,10 @@ class CHClient:
         required_columns: frozenset[str] = frozenset(),
     ) -> None:
         _validate_required_insert_columns(table, rows, required_columns)
+        # A removal's insert is a quorum insert, unless its caller asked for a quorum.
+        quorum = quorum_writes_var.get() and "insert_quorum" not in (settings or {})
+        if quorum:
+            settings = {**(settings or {}), **QUORUM_SETTINGS}
         columns = list(rows[0].keys())
         project_onto_table = table in PROJECTED_TABLES
         if project_onto_table:
@@ -2339,7 +2420,17 @@ class CHClient:
             note_result_summary(res)
 
         async def _run() -> None:
-            await self._with_retry("insert", _q, cls="write")
+            nonlocal settings
+            try:
+                await self._with_retry("insert", _q, cls="write")
+            except Exception as e:  # only a quorum insert's quorum error retries
+                if not quorum or error_code(e) not in QUORUM_RETRY_CODES:
+                    raise
+                # Once, with a quorum of the replicas active now: the same block and token,
+                # so a block that reached its quorum before the error lands once.
+                active = await self._active_replicas(table)
+                settings = {**(settings or {}), "insert_quorum": max(active, 1)}
+                await self._with_retry("insert", _q, cls="write")
 
         try:
             await _run()
@@ -2347,8 +2438,13 @@ class CHClient:
             from server.core.errors import LoomServerError
 
             # The re-describe ladder below re-runs the INSERT; never for a
-            # refused slot, a cut deadline or an attempt check that refuses.
-            if isinstance(e, LoomServerError) or error_code(e) == WIDTH_MISMATCH_CODE:
+            # refused slot, a cut deadline, an attempt check that refuses or a quorum
+            # its retry could not form.
+            if (
+                isinstance(e, LoomServerError)
+                or error_code(e) == WIDTH_MISMATCH_CODE
+                or (quorum and error_code(e) in QUORUM_RETRY_CODES)
+            ):
                 raise
             _check_attempt()
             _validate_required_insert_columns(table, rows, required_columns)
@@ -2384,6 +2480,12 @@ class CHClient:
                 observe(table, rows)
             except Exception:
                 log.debug("ch insert observer %r failed", observe, exc_info=True)
+
+    async def _active_replicas(self, table: str) -> int:
+        """How many replicas of `table` are active; 0 for a table that is not Replicated."""
+        db, name = split_table(table)
+        row = await self.query_one(_ACTIVE_REPLICAS, {"db": db, "table": name})
+        return int(row["n"] or 0) if row else 0
 
     async def _live_column_types(self, table: str) -> dict[str, str] | None:
         """`{column: type}` of `table` from the per-process cache, filled by

@@ -23,12 +23,15 @@ import time
 from datetime import datetime
 from typing import Any
 
+from pydantic import ValidationError
+
 from server.core import readiness
 from server.core.datetimes import naive_utc_now_seconds as _now
 from server.core.secrets_at_rest import seal, unseal
 from server.observability import degradations
 from server.settings import settings
 from server.tracker.domain import sources
+from server.tracker.domain.scope import Audience
 from server.tracker.domain.sources import DbSource
 
 logger = logging.getLogger("loom.tracker.registry_sources")
@@ -75,8 +78,26 @@ def _namespaces_of(raw: Any, *, org: str, name: str) -> dict[str, dict[str, Any]
             "repos": [str(r) for r in (spec.get("repos") or []) if str(r).strip()],
             "restricted": bool(spec.get("restricted", False)),
             "join_policy": str(spec.get("join_policy") or ""),
+            **_stored_audience(spec.get("audience"), org=org, name=name, ns=str(ns)),
         }
     return out
+
+
+def _stored_audience(raw: Any, *, org: str, name: str, ns: str) -> dict[str, Any]:
+    """`{"audience": ...}` for a stored audience that validates, else `{}`: a restricted
+    namespace without one serves nothing. A dropped one is warned once per process, by its
+    type, never its values: every sources refresh parses it again."""
+    if raw is None:
+        return {}
+    try:
+        return {"audience": Audience.model_validate(raw).model_dump()}
+    except ValidationError:
+        sources._warn_once(
+            f"stored-audience:{org}/{name}/{ns}",
+            f"tracker source {org}/{name}: namespace {ns}: stored audience "
+            f"({type(raw).__name__}) is not valid; the namespace serves nothing",
+        )
+        return {}
 
 
 _COLUMNS = (

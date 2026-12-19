@@ -8,25 +8,27 @@ the vector-search SQL lives in the search service.
 
 from __future__ import annotations
 
-import hashlib
 import json
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from itertools import groupby, pairwise
 from typing import Any, TypedDict, cast
 from uuid import UUID
 
+from clickhouse_connect.driver.exceptions import DatabaseError
+from clickhouse_connect.driver.external import ExternalData
 from pydantic import BaseModel, ConfigDict
 
 from server.core import rmt_carry
 from server.core.ch import late_send, start_guard, write_limit_s
+from server.core.ch_errors import TOO_MANY_ROWS_CODE, error_code
 from server.core.ch_writes import mirrored_insert_settings
 from server.core.hashing import sha256_document_text
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain import hidden_text
 from server.knowledge.domain.chunk_metadata import read_structure
-from server.knowledge.domain.chunking import Chunk, embedding_text
+from server.knowledge.domain.chunking import Chunk, embed_input_digest, embedding_text
 from server.knowledge.domain.discussion import loom_titled
 from server.knowledge.domain.extract.structural import StructuralChunk
 from server.knowledge.domain.live_chunks import (
@@ -43,6 +45,44 @@ from server.settings import settings
 # `ns`; the second form is for a statement that also fixes the model it binds as `em`.
 _LIVE_SQL = live_chunk_sql(namespace="ns")
 _LIVE_OF_MODEL_SQL = live_chunk_sql(namespace="ns", model="em")
+
+# `vectors_by_input`'s two statements. By address: the write's own addresses, sent as
+# the external table `listed`, with the digests as `wanted`. The probe: the digests bound
+# as a parameter, over the namespace's range for the model, and the retired ingestions of
+# the addresses whose chunks hold one of them. Either way the liveness subquery reads the
+# retired ingestions of the addresses the statement reads, not the namespace's. `LIMIT 1
+# BY` keeps one row of a digest several chunks hold and streams the rows; grouping with
+# `any(embedding)` copies each vector into the aggregation state, ten times the memory.
+_LISTED = "source_uri IN (SELECT source_uri FROM listed)"
+_PROBED = (
+    "source_uri IN (SELECT source_uri FROM loom.chunks WHERE org = {org:String}"
+    " AND namespace = {ns:String} AND embedding_model = {em:String}"
+    " AND embed_input_sha256 IN {shas:Array(String)})"
+)
+
+
+def _vectors_sql(at: str, addresses: str) -> str:
+    return (
+        "SELECT embed_input_sha256 AS sha, embedding AS vector FROM loom.chunks"
+        " WHERE org = {org:String} AND namespace = {ns:String} AND embedding_model = {em:String}"
+        f" AND {at} AND embedding_dim = {{dim:UInt16}} AND length(embedding) = {{dim:UInt16}}"
+        f" AND {live_chunk_sql(namespace='ns', model='em', addresses=addresses)}"
+        " LIMIT 1 BY embed_input_sha256"
+    )
+
+
+_VECTORS_AT_LISTED_SQL = _vectors_sql(
+    f"{_LISTED} AND embed_input_sha256 IN (SELECT sha FROM wanted)", _LISTED
+)
+_VECTORS_PROBED_SQL = _vectors_sql("embed_input_sha256 IN {shas:Array(String)}", _PROBED)
+# Past this many rows read the probe throws and finds nothing. ClickHouse adds up the rows
+# of the granules its index analysis keeps as it goes, so in a namespace too large for the
+# probe it stops before reading a granule, having read part of the bloom filter (about a
+# byte a chunk row). Both reads of the statement together take about 7% to 9% of the
+# namespace's range for the model for one or two digests, and two thirds for 16: the bound
+# passes a probe of two digests up to about 1,100,000 chunk rows and one of 16 up to about
+# 150,000.
+PROBE_ROWS_READ = 100_000  # not a setting: about 12 granules, what a small write may spend
 
 
 class ChunkRow(BaseModel):
@@ -167,9 +207,7 @@ def build_chunk_rows(
             "session_id": author["session_id"],
             "source_class": author["source_class"],
             "keys": list(chunk.keys),
-            "embed_input_sha256": hashlib.sha256(
-                embedding_text(context, chunk.text).encode()
-            ).hexdigest(),
+            "embed_input_sha256": embed_input_digest(embedding_text(context, chunk.text)),
             "hidden_reason": mark.reason,
             "hidden_passage": mark.passage,
             "hidden": mark.hidden,
@@ -984,26 +1022,52 @@ async def vectors_by_input(
     embedding_dim: int,
     input_shas: list[str],
     *,
+    source_uris: Sequence[str] | None = None,
     ch: _CHClient | None = None,
 ) -> dict[str, list[float]]:
-    """The stored vector of each embedding input (by its sha256) this namespace
-    already embedded under `embedding_model`, live or not: the same text under
-    the same model is the same vector, and no namespace reuses another's."""
-    if not input_shas:
+    """The stored vector of each embedding input (by its sha256) this namespace's live
+    chunks hold under `embedding_model`, at `source_uris` when given: the same text under
+    the same model is the same vector, and no namespace reuses another's.
+
+    With `source_uris` the statement reads those addresses alone, a prefix of the sort
+    key, and the addresses and digests travel as external tables, so no list bounds the
+    call and none is written into the query log. Without them it probes the namespace's
+    whole range for the model, where the digests' bloom filter skips a granule holding
+    none of k digests with probability 0.975^k: a caller sends only a few that way, and a
+    probe that would read more than `PROBE_ROWS_READ` rows finds nothing."""
+    if not input_shas or (source_uris is not None and not source_uris):
         return {}
     ch = ch or _default_client()
-    rows = await ch.query_all(
-        "SELECT embed_input_sha256 AS sha, any(embedding) AS vector FROM loom.chunks"
-        " WHERE org = {org:String} AND namespace = {ns:String} AND embedding_model = {em:String}"
-        " AND embed_input_sha256 IN {shas:Array(String)} AND embedding_dim = {dim:UInt16}"
-        " AND length(embedding) = {dim:UInt16}"
-        " GROUP BY embed_input_sha256",
-        params={
-            "org": org,
-            "ns": namespace,
-            "em": embedding_model,
-            "dim": embedding_dim,
-            "shas": input_shas,
-        },
-    )
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "em": embedding_model,
+        "dim": embedding_dim,
+    }
+    if source_uris is None:
+        try:
+            rows = await ch.query_all(
+                _VECTORS_PROBED_SQL,
+                params={**params, "shas": input_shas},
+                settings={"max_rows_to_read": PROBE_ROWS_READ, "read_overflow_mode": "throw"},
+            )
+        except DatabaseError as e:
+            if error_code(e) != TOO_MANY_ROWS_CODE:
+                raise
+            return {}  # the namespace is too large for a probe: its inputs are embedded
+    else:
+        tables = ExternalData(**_column_file("listed", "source_uri", source_uris))
+        tables.add_file(**_column_file("wanted", "sha", input_shas))
+        rows = await ch.query_all(_VECTORS_AT_LISTED_SQL, params=params, external_data=tables)
     return {str(r["sha"]): [float(x) for x in r["vector"]] for r in rows}
+
+
+def _column_file(name: str, column: str, values: Iterable[str]) -> dict[str, Any]:
+    """`ExternalData` file arguments for the table `name` of one String `column`, as JSON
+    lines, so a value of any bytes travels whole."""
+    return {
+        "file_name": name,
+        "data": "\n".join(json.dumps({column: v}) for v in values).encode(),
+        "fmt": "JSONEachRow",
+        "structure": [f"{column} String"],
+    }

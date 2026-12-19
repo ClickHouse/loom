@@ -187,10 +187,7 @@ async def require_speaker_rollout() -> None:
     without `speaker.receipts`, and its census would pass with the receipts left. Until
     then a retryable 503."""
     gate = max(SPEAKER_ERASURE_MIGRATION, read_receipts.MIGRATION_V2)
-    if not await machines.fleet_at(ch.get_client(), gate):
-        raise OverloadedError(
-            machines.ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete"
-        )
+    await machines.require_fleet(ch.get_client(), gate)
 
 
 async def require_reference_rollout() -> None:

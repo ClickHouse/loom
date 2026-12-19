@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from server.core import pg
+from server.core import governance_journal, pg
 from server.core.ch import caller_shaped, sequential_reads
 from server.core.datetimes import as_aware_utc
 from server.core.leases import key_exists
@@ -363,10 +363,11 @@ async def delete_claim(ch: Any, org: str, ns: str, run_id: str) -> None:
         if pg.enabled():
             await pg_run_claims.release(org, ns, run_id)
             return
-        await ch.execute(
-            "ALTER TABLE loom.agent_run_claims DELETE WHERE claim_key = {k:String}",
-            params={"k": json.dumps([org, ns, run_id])},
-        )
+        with governance_journal.not_journalled("store.settled"):
+            await ch.execute(
+                "ALTER TABLE loom.agent_run_claims DELETE WHERE claim_key = {k:String}",
+                params={"k": json.dumps([org, ns, run_id])},
+            )
     except Exception as e:  # noqa: BLE001 — a claim left behind never fails the caller
         log.debug("run claim for %s not dropped: %s", run_id, e)
 
@@ -398,7 +399,8 @@ async def keeper_claims(ch: Any, after: str, limit: int) -> list[dict[str, Any]]
 async def truncate_keeper_claims(ch: Any) -> None:
     """Every key of the KeeperMap dropped, in one statement; nothing when it does not
     exist. Not an `ALTER` mutation: Keeper deletes the keys."""
-    await ch.execute("TRUNCATE TABLE IF EXISTS loom.agent_run_claims")
+    with governance_journal.not_journalled("store.settled"):
+        await ch.execute("TRUNCATE TABLE IF EXISTS loom.agent_run_claims")
 
 
 async def runs_to_grade(

@@ -76,6 +76,16 @@ def rank_sql(column: str) -> str:
 RANK = rank_sql("role")
 
 
+# `grant_sql.VERIFIED_EMAIL_SQL` on the heads: whether the registry row aliased `n` holds its
+# `contact_email` verified, an SSO account's (no password) or one linked in
+# `loom.sso_links`, read on the links' primary key.
+VERIFIED_EMAIL = (
+    "(n.password_hash = '' OR EXISTS (SELECT 1 FROM loom.sso_links AS l"
+    " WHERE l.org = n.org AND l.namespace = n.namespace"
+    " AND l.email = n.contact_email AND l.linked))"
+)
+
+
 def head_values(row: Mapping[str, Any]) -> dict[str, Any]:
     """A grant row as a writer builds it for ClickHouse, as the head's values: every column
     but `version`, a left-out one at its default, times aware UTC in whole seconds. A column
@@ -136,14 +146,13 @@ async def count(where: str, *args: Any) -> int:
     return int(await pg.fetchval(sql, *args))
 
 
-async def granted_namespaces(org: str, subjects: Sequence[str], where: str = "true") -> list[str]:
-    """The namespaces of `org` where one of `subjects`, in any case, holds a row matching
-    `where` (a predicate with no arguments of its own), in name order. Both sides fold
-    ASCII letters alone, as ClickHouse's lower() does."""
+async def granted_namespaces(org: str, subjects: Sequence[str]) -> list[str]:
+    """The namespaces of `org` where one of `subjects`, in any case, holds a row, in name
+    order. Both sides fold ASCII letters alone, as ClickHouse's lower() does."""
     found = await pg.fetch_rows(
         "SELECT DISTINCT namespace FROM loom.namespace_grants WHERE org = $1"
         ' AND lower(subject) = ANY(SELECT lower(s COLLATE "C") FROM unnest($2::text[]) AS s)'
-        f" AND ({where}) ORDER BY namespace",
+        " ORDER BY namespace",
         org,
         list(subjects),
     )
@@ -152,12 +161,13 @@ async def granted_namespaces(org: str, subjects: Sequence[str], where: str = "tr
 
 async def subject_held(org: str, lowered: str) -> bool:
     """Whether a row of `org`, of any status, is written under `lowered` (a lower-cased
-    spelling) in any case, folded as `str.lower()` folds it, a non-ASCII letter included.
-    lower() on the "C" column folds ASCII letters alone, so a subject that holds another
-    character (more bytes than characters) is read back and folded here."""
+    spelling) in any case, folded as `str.lower()` folds it, a non-ASCII letter included
+    (`folded_or_wide`)."""
+    from server.core.pg_registry import folded_or_wide
+
     found = await pg.fetch_rows(
         "SELECT subject FROM loom.namespace_grants WHERE org = $1"
-        " AND (lower(subject) = $2 OR octet_length(subject) > length(subject))",
+        f" AND {folded_or_wide('subject', '$2')}",
         org,
         lowered,
     )

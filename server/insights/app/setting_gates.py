@@ -3,7 +3,8 @@ on the release that applies it is refused at save while an older process serves.
 
 `settings_changes.change` calls `refuse_early` before it stores anything, so the HTTP
 route (`/v1/admin/settings.set`) and `loom settings set` refuse alike. A value set in the
-environment is a per-process choice this gate cannot see; Health names each such state.
+environment is a per-process choice this gate cannot see; Health names an outbound host
+`enforce` set there (`egress_pending`).
 """
 
 from __future__ import annotations
@@ -17,7 +18,8 @@ from server.core import hosts, settings_overrides
 from server.core.ch import get_client
 from server.core.errors import PreconditionFailedError
 from server.core.repo_base import _CHClient
-from server.settings import OUTBOUND_HOSTS_MODE_SETTING
+from server.knowledge.domain.sources import DOCUMENTS_BEFORE_GATE, MAX_DOCUMENTS_MIGRATION
+from server.settings import MAX_DOCUMENTS_SETTING, OUTBOUND_HOSTS_MODE_SETTING
 
 
 @dataclass(frozen=True)
@@ -32,6 +34,11 @@ FLEET_GATED: dict[str, Gate] = {
     # A process without the outbound host check keeps sending to unlisted hosts; report
     # refuses nothing, so an older process only leaves its calls unreported.
     OUTBOUND_HOSTS_MODE_SETTING: Gate(hosts.EGRESS_MIGRATION, lambda mode: mode != "enforce"),
+    # A process before the gate migration ignores a document bound above the previous
+    # release's and holds its sources to its own default.
+    MAX_DOCUMENTS_SETTING: Gate(
+        MAX_DOCUMENTS_MIGRATION, lambda bound: bound <= DOCUMENTS_BEFORE_GATE
+    ),
 }
 
 

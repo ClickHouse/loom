@@ -101,6 +101,12 @@ class Location:
         return cls(bucket, key)
 
 
+def roots() -> list[str]:
+    """Every root this cell writes under, each ending in '/': the originals', the
+    compiler-tier upload parts' and the context offloads'."""
+    return [root_prefix(), scip_root(), offload_root()]
+
+
 def root_prefix() -> str:
     return f"{settings.document_s3_prefix}/"
 
