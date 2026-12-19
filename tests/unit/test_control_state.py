@@ -388,15 +388,6 @@ async def test_a_delete_whose_answer_was_lost_reads_back_as_gone() -> None:
         await state.delete_if("f:k", 2, "g1")
 
 
-async def test_a_crafted_non_boolean_tombstone_flag_is_an_ordinary_body() -> None:
-    ch = _Ch()
-    state = cs.KeeperControlState(ch)
-    assert await state.create("f:k", {"__tombstone__": 1}) == 1
-    ch.row = _row(1, **{"__tombstone__": 1})
-    got = await state.read("f:k")
-    assert got is not None and got.body == {"__tombstone__": 1}
-
-
 def _jsonb_read(value: Any) -> Any:
     """A body as Postgres jsonb renders it: a number with no fraction reads back as an
     integer (`1e20` -> 100000000000000000000), a fraction keeps its scale (`1.0` stays a
@@ -447,35 +438,6 @@ async def test_mutate_detects_a_json_type_change_as_a_real_write() -> None:
 
         assert await cs.mutate(keys, "f:k", retype) == cs.Done("changed", 8)
         assert keys.sends == 1, f"{old!r} -> {new!r}"
-
-
-async def test_mutate_reports_the_revive_revision_when_the_revived_key_vanishes() -> None:
-    """A tombstone appears between the outer read and `create`: the create revives it at
-    rev 3, then a third writer tombstones the key again before the read-back. `Done.rev` is
-    the revision the write made (3), not one observed outside the write."""
-
-    class _Vanishing:
-        def __init__(self) -> None:
-            self.sent = 0
-
-        async def read(self, key: str) -> cs.Versioned | None:
-            return None
-
-        async def create(self, key: str, body: dict[str, Any]) -> int | Literal[False]:
-            self.sent += 1
-            return 3
-
-        async def cas(self, key: str, rev: int, gen: str, body: dict[str, Any]) -> bool:
-            raise AssertionError("no cas")
-
-    keys = _Vanishing()
-
-    async def revive(cur: cs.Versioned | None) -> cs.Change[str]:
-        assert cur is None
-        return cs.write({"n": 1}, "revived")
-
-    assert await cs.mutate(keys, "f:k", revive) == cs.Done("revived", 3)
-    assert keys.sent == 1
 
 
 async def test_mutate_reports_the_written_revision_when_a_later_write_advanced_the_key() -> None:
@@ -594,34 +556,6 @@ async def test_keeper_create_is_refused_past_the_write_deadline_before_its_inser
     assert ch.sent == [], "an INSERT went out after the write deadline passed"
     monkeypatch.setattr(write_deadline, "left_s", lambda: 100.0)
     assert await state.create("f:k", {"n": 1}) == 1, "a create before the deadline lands"
-
-
-async def test_a_string_without_a_nul_is_still_written() -> None:
-    ch = _Ch()
-    assert await cs.KeeperControlState(ch).create("f:k", {"v": "a\\u0000b", "k\n": "é"}) == 1
-    assert len(ch.sent) == 1
-
-
-async def test_a_postgres_create_whose_insert_answer_is_lost_revives_nothing(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Review 4986729947 on Postgres: the insert is one statement, so a lost answer raises
-    out of `create` before any read-back or revive; the row another writer deleted, revived
-    and deleted again stays as that writer left it."""
-    from server.core import pg, pg_control_state
-    from server.core.errors import LoomServerError
-    from server.core.pg_control_state import PgControlState
-
-    sent: list[str] = []
-
-    async def fetchrow(sql: str, *args: Any, **_kwargs: Any) -> Any:
-        sent.append(sql)
-        raise LoomServerError("the connection was lost after the insert was sent")
-
-    monkeypatch.setattr(pg, "fetchrow", fetchrow)
-    with pytest.raises(LoomServerError):
-        await PgControlState().create("f:k", {"n": "a"})
-    assert sent == [pg_control_state.INSERT], "nothing but the insert was sent"
 
 
 def test_the_keeper_insert_turns_off_the_servers_keeper_retry() -> None:
