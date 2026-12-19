@@ -3227,7 +3227,7 @@ authority, chosen where the server starts (`control_state()`, `pg.enabled()`):
 
 A write that carries a lease or a deadline (`mutate` with `before_write`, a seeder's entry
 lease, the write deadline) runs that check before every HTTP send of the statement under
-ClickHouse authority, the driver's own resends included: clickhouse-connect sends a request
+ClickHouse authority, the driver's own resends and a redirect the HTTP client follows included: clickhouse-connect sends a request
 again after a connection timeout or a dropped connection whatever `query_retries` says, so
 `server/core/ch.py` hooks the driver's aiohttp session (`_install_send_fence`, one place, for
 every client it builds) and the check's own error comes out of the call with nothing more sent.
