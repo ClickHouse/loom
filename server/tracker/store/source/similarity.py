@@ -500,10 +500,9 @@ class SimilarReads(SourceBase):
             return []
         lim = max(1, min(int(limit), 5000))
         readable = self._readable_ids("github_issues", "github_prs")
-        # every candidate is readable, so an edge to a readable item is one whose
-        # two ends are: one edge read, and the readable ids built once for it, one `IN`
-        # over both ends (`end_in_sql`); a candidate is matched under every form an edge
-        # end names it by
+        # a candidate is readable, so an edge counts when both its ends are readable: one
+        # `IN` over both ends builds the readable set once; the candidate matches under
+        # every form `_end_in` gives
         linked_ends = (
             f"SELECT arrayJoin([from_id, to_id]) FROM {self.db}.edges"
             " WHERE rel_type IN {linked:Array(String)}"

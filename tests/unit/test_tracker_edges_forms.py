@@ -553,3 +553,5 @@ def test_the_dangling_edge_sample_matches_an_item_row_under_its_source_id_form()
     assert set(_SOURCE_FORM.findall(with_ids)) == {"issue", "change"}
     without = _matched_sql(rc.diff(SOURCE, "loom", _without_upstream_ids()), "loom")
     assert not _SOURCE_FORM.search(without)
+    # no alias shadows the `id` column the forms read
+    assert not re.search(r"\bAS id\b", with_ids + without)

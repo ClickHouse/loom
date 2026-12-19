@@ -9,8 +9,9 @@
 3. A tracker added from the page is a configured tracker namespace on every
    process, not only one that refreshed its registry snapshot: every process
    keeps it fresh.
-4. The templates create DEFINER views and derive `id` with `loom_uuid5`,
-   which equals Python's uuid5 (checked on ClickHouse 26.5)."""
+4. The templates create DEFINER views and derive an issue's or PR's `id` with
+   `loom_item_id` and other ids with `loom_uuid5`, each equal to Python's uuid5
+   (checked on ClickHouse 26.5)."""
 
 from __future__ import annotations
 

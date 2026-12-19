@@ -478,6 +478,35 @@ async def test_graph_read_runs_under_the_scan_budget(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
+async def test_duplicates_of_reads_the_graph_under_the_scan_budget(monkeypatch) -> None:
+    """The `duplicates` statement reads the edge graph and the issues it names, a scan as
+    in `edges_from`: it carries the scan budget, and a read slower than the point budget
+    but inside the scan budget is served. Our item's row by its ref stays a point read."""
+    monkeypatch.setattr(settings, "tracker_live_budget_ms", 100)
+    monkeypatch.setattr(settings, "tracker_live_text_budget_ms", 900)
+    me = str(legacy_id("github_issue", f"{REPO}#1"))
+    seen: list[tuple[str, float | None]] = []
+
+    async def _q(sql, params=None, *, credential="qa", max_execution_s=None, **kw):
+        if "WITH linked AS" not in sql:
+            seen.append(("our_ids", max_execution_s))
+            row = {"id": me, "source_id": f"{REPO}#1", "upstream_id": "", "family": "issue"}
+            return [{**row, "earlier": []}]
+        seen.append(("duplicates", max_execution_s))
+        await asyncio.sleep(0.15)  # past the point budget, inside the scan budget
+        return [{"rel_type": "duplicate_of", "direction": "in", "source_id": f"{REPO}#2"}]
+
+    monkeypatch.setattr(qi, "query_rows", _q)
+    (dup,) = await src.TrackerSource(ORG, PUB).duplicates_of(ORG, PUB, number=1)
+    assert (dup["source_id"], dup["rel_type"], dup["direction"]) == (
+        f"{REPO}#2",
+        "duplicate_of",
+        "in",
+    )
+    assert seen == [("our_ids", None), ("duplicates", 0.9)]
+
+
+@pytest.mark.asyncio
 async def test_prs_facts_reads_the_diff_under_the_scan_budget(monkeypatch) -> None:
     """`prs_facts` with names scans the diff column of every
     keyed row (hundreds of MB for a few dozen PRs); it carries the scan budget. Without

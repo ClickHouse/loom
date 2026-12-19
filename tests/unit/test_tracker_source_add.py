@@ -1128,8 +1128,8 @@ def _checked_source(
             if sample_fails is not None:
                 raise sample_fails
             return sample
-        if sql.startswith("SELECT DISTINCT id FROM"):
-            return [{"id": i} for i in params["ids"] if i in {_A, _B, _C}]
+        if sql.startswith("SELECT DISTINCT end_id FROM"):
+            return [{"end_id": i} for i in params["ids"] if i in {_A, _B, _C}]
         if sql.startswith("SELECT count() AS sampled, "):
             # the feature samples: every sampled column holds real data
             n = sql.count("countIf(r_")
@@ -1236,7 +1236,7 @@ async def test_a_check_counts_dangling_edges_by_the_first_unmatched_end(monkeypa
     ]
     ((_, sampled),) = [(s, p) for s, p in sent if ".edges LIMIT" in s]
     assert sampled == {"n": 100}
-    (matched,) = [s for s, _ in sent if s.startswith("SELECT DISTINCT id FROM")]
+    (matched,) = [s for s, _ in sent if s.startswith("SELECT DISTINCT end_id FROM")]
     for table in ("github_issues", "github_prs", "support_cases", "item_aliases"):
         assert f"qa_intelligence.{table}" in matched
     assert "ARRAY JOIN" in matched and "namespace" not in matched
@@ -1302,7 +1302,7 @@ async def test_a_dangling_sample_reads_its_ends_in_bounded_statements(monkeypatc
         if ".edges LIMIT" in sql:
             return _SAMPLE
         sent.append(dict(params))
-        return [{"id": i} for i in params["ids"] if i in {_A, _B}]
+        return [{"end_id": i} for i in params["ids"] if i in {_A, _B}]
 
     monkeypatch.setattr(qi, "query_rows", _rows)
     monkeypatch.setattr(source_health, "_IDS_PER_STATEMENT", 3)

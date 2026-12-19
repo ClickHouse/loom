@@ -82,12 +82,13 @@ def _end_reason(kind: str) -> str:
 
 
 def _matched_sql(report: ContractReport, database: str) -> str:
-    """The ids among `{ids}` that name a row of a table an edge type names, under every
-    form an edge end names the row by (`item_ids.end_forms_sql`), or an earlier form of a
-    moved item (`item_aliases`) that no current item row holds (`held_refs`), as a read
-    resolves them, across every row: no namespace scope."""
+    """The ids among `{ids}` (`end_id`) that name a row of a table an edge type names,
+    under every form an edge end names the row by (`item_ids.end_forms_sql`), or an
+    earlier form of a moved item (`item_aliases`) that no current item row holds
+    (`held_refs`), as a read resolves them, across every row: no namespace scope. The
+    alias shadows no column the forms read: ClickHouse resolves a name to an alias first."""
     legs = [
-        f"SELECT f AS id FROM {database}.{table}"
+        f"SELECT f AS end_id FROM {database}.{table}"
         f" ARRAY JOIN {end_forms_sql(table, upstream=report.has_column(table, 'upstream_id'))}"
         " AS f WHERE f IN {ids:Array(UUID)}"
         for table in sorted(set(KIND_TABLES.values()))
@@ -96,11 +97,11 @@ def _matched_sql(report: ContractReport, database: str) -> str:
     if report.provides("item_aliases"):
         held = held_refs(database, f"(SELECT earlier_source_id FROM {database}.item_aliases)")
         legs.append(
-            f"SELECT f AS id FROM {database}.item_aliases"
+            f"SELECT f AS end_id FROM {database}.item_aliases"
             f" ARRAY JOIN {forms_sql('earlier_source_id')} AS f"
             f" WHERE f IN {{ids:Array(UUID)}} AND earlier_source_id NOT IN ({held})"
         )
-    return f"SELECT DISTINCT id FROM ({' UNION ALL '.join(legs)})"
+    return f"SELECT DISTINCT end_id FROM ({' UNION ALL '.join(legs)})"
 
 
 async def dangling_edge_sample(
@@ -113,7 +114,8 @@ async def dangling_edge_sample(
 ) -> DanglingSample:
     """The edges among the first `n` rows of `edges` with an end that matches nothing,
     each counted once under the reason of its first unmatched end, the `to` end first. An
-    end matches by the row id of a table an edge type names, or as an earlier form of a
+    end matches by the row id of a table an edge type names, by an issue's or PR's
+    `source_id` form where its id may follow `upstream_id`, or as an earlier form of a
     moved item; one naming the other visibility form of a current row matches nothing, as
     on a read. Every statement in the source's own spelling. Raises what the client
     raises."""
@@ -137,7 +139,7 @@ async def dangling_edge_sample(
     matched: set[str] = set()
     for i in range(0, len(ends), _IDS_PER_STATEMENT):
         found = await rows(sql, {"ids": ends[i : i + _IDS_PER_STATEMENT]})
-        matched.update(str(r["id"]) for r in found)
+        matched.update(str(r["end_id"]) for r in found)
     by_reason: Counter[str] = Counter()
     for e in sample:
         end = next((end for end in ("to", "from") if str(e[f"{end}_id"]) not in matched), None)
