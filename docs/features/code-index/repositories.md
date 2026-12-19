@@ -311,8 +311,9 @@ What the pass does with the option:
   Turning the option off retires them under every id. A document another writer holds
   at a `repo-doc:` address is kept whatever its id, and a document under legal hold is
   kept until the first pass after the hold is released. An entry
-  whose remote names no host, owner and name has no id: the pass writes no document and
-  retires every one it wrote, until the remote names an id again.
+  that names no host, owner and name, by its remote or, where the remote is a path on
+  the machine, by its `repo`, has no id: the pass writes no document and
+  retires every one it wrote, until the entry names an id again.
 - The document under the new id is a new document: at an address that held none it
   starts at revision 1. It keeps what was set on the former one, in the same write: its
   protection, the hidden-text choice and the `check` and `auto_anchors` switches of
@@ -374,7 +375,7 @@ A check that cannot run (an unread grant) answers false and notes
 `identity/documents_enable_unchecked`; the listing still answers.
 `enable_effects` says what turning the option on does, and while it is off `notice` tells
 the person reading it that Loom can mark the repository's docs and who can turn it on:
-the command to run for a caller who can, else to ask an admin. A repository whose remote
+the command to run for a caller who can, else to ask an admin. A repository whose entry
 names no host, owner and name (`repo_id` empty) gets no notice, since its files would have
 no address and the option cannot be turned on. Both are written for a person and shown as
 served. The listing serves it from the repository's
@@ -397,7 +398,7 @@ yes calls `code.repo.set_documents` with the stored link template. It exits 0 wh
 documents are on, now or already, 1 when the answer is no, and 2 when it cannot run:
 no terminal (an agent's shell is told to hand the command to the user), a caller
 `can_enable` says cannot turn them on, a repository the server does not know or the caller cannot read (the same line for
-both), a name that matches more than one repository, a repository whose remote names no
+both), a name that matches more than one repository, a repository whose entry names no
 host, owner and name, or a server that serves no `enable_effects`. With `--json` the
 answer of `code.repo.set_documents` is the only output on standard output; the other
 lines go to standard error. The Claude Code and Codex `/loom-setup` prints the `notice` of the
@@ -561,7 +562,13 @@ until `loom code backfill` runs. Every setting is in the
 A repository's id is derived from the host, owner and name of the entry's remote: its
 `git_remote`, or, when the entry names none, the scalar `LOOM_CODE_GIT_REMOTE` for an
 entry of the scalar repository and the remote derived from its `repo` for any other.
-Editing that remote to another host, owner or name gives the entry a new id. Two things
+An entry whose remote is a path on the machine (a path or a `file://` URL, after any
+remote-helper prefix) takes its id from its `repo`, read as the registry key reads a
+name: `host/owner/name` has the id a checkout of that repository names, `owner/name`
+the id of that owner and name on github.com, and a `repo` of one part has no id, so
+name such an entry `owner/name` or `host/owner/name`.
+Editing that remote to another host, owner or name, or the `repo` of an entry over a
+path, gives the entry a new id. Two things
 follow the entry: its [Markdown documents](#markdown-files-as-documents), and the
 documents of a synced source on its trunk code namespace, which take the new `repo:<id>`
 tag over the source's next sync turns. The rest stays under the former id: a run's
@@ -762,8 +769,10 @@ caller, and answers one it does not find in its usual words (`decision.pr_block`
 404); `memory.instructions_sync` and `memory.instructions_plan`, whose `repo` is a
 `repo:<id>` tag or a remote, refuse it with a 422. A repository the code index holds
 keeps the id its
-remote derives, whatever the path of that remote holds, a remote that is a path on the
-machine included: name one whose remote has no
+remote derives, whatever the path of that remote holds, and one whose remote is a path
+on the machine has the id of its name
+([operator-configured repositories](#operator-configured-repositories)): name one whose
+remote has no
 identity by its `repo:<id>`, its code namespace or its `owner/name`. An operation takes
 each of the three; a `loom` command the Python SDK serves takes the `owner/name` only
 when it holds no `@`, `?`, `#` or `\`, as the commands below say. A namespace's

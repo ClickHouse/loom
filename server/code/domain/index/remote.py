@@ -445,26 +445,55 @@ def remote_parts(remote: str) -> list[str]:
     is read after its last `@`: a host holds no `@`, so what stands before it is a
     login. Where nothing follows that `@` the first part is the empty text, so no
     later part stands in the host's place. A path on the machine is reduced to its
-    folders, which name a registry entry whose remote is one: a reference has the parts
-    `identity_parts` gives it."""
+    folders, which name no repository: a registry entry whose remote is one is read by
+    its name (`entry_host_owner_name`), and a reference has the parts `identity_parts`
+    gives it."""
     return _parts(_address(remote))
 
 
 def host_owner_name(remote: str) -> str:
-    """`host/owner/name` of a registry entry's remote (`remote_parts`); '' when it has
-    no owner/name. It takes the remote of an entry alone: a reference a request, a
-    document, a command or a checkout names is reduced by `identity_parts`."""
+    """`host/owner/name` of a remote (`remote_parts`); '' when it has no owner/name. A
+    registry entry is read by `entry_host_owner_name`, which gives this function the
+    text that names the entry, and a reference a request, a document, a command or a
+    checkout names is reduced by `identity_parts`."""
     parts = remote_parts(remote)
     return "/".join(parts[:3]) if len(parts) >= 3 else ""
 
 
 def repo_tag(remote: str) -> str:
-    """The `repo:<id>` tag of a registry entry's remote: 10 hex of sha256 over its
-    `host/owner/name`. '' when the remote has no owner/name. It takes the remote of an
-    entry alone, whose id it keeps whatever the remote's path holds: a reference is
-    hashed by `reference_tag`."""
+    """The `repo:<id>` tag of a remote: 10 hex of sha256 over its `host/owner/name`. ''
+    when the remote has no owner/name. A registry entry is hashed by `entry_tag`, which
+    gives this function the text that names the entry, whose id it keeps whatever the
+    path of that text holds: a reference is hashed by `reference_tag`."""
     path = host_owner_name(remote)
     return "repo:" + hashlib.sha256(path.encode()).hexdigest()[:10] if path else ""
+
+
+def _entry_remote(git_remote: str, repo: str) -> str:
+    """The text that names the repository of the registry entry `repo` fetched from
+    `git_remote`: its remote, and its name where it has none. Where the remote is a path
+    on the machine (`_LOCAL_PATH`, after any remote-helper prefix) it is the name as
+    `repo_key` reads one: the folders of a path name no repository, so the name decides
+    the id as it decides the key."""
+    if _LOCAL_PATH.match(_address(git_remote)):
+        return repo_key(repo, "")
+    return git_remote or repo
+
+
+def entry_host_owner_name(git_remote: str, repo: str) -> str:
+    """`host/owner/name` of the registry entry `repo` fetched from `git_remote`: that of
+    its remote, which is the one a checkout of the repository names. An entry whose
+    remote is a path on the machine has that of its name: `host/owner/name` as written,
+    and `owner/name` on PUBLIC_HOST, as an entry added by that name has. '' when the
+    entry names no owner/name, as one over a path whose name has one part."""
+    return host_owner_name(_entry_remote(git_remote, repo))
+
+
+def entry_tag(git_remote: str, repo: str) -> str:
+    """The `repo:<id>` tag of the registry entry `repo` fetched from `git_remote`: 10 hex
+    of sha256 over its `entry_host_owner_name`, '' when it has none. It is the one
+    derivation of an entry's id: tests/unit/test_code_remote_spec.py counts its callers."""
+    return repo_tag(_entry_remote(git_remote, repo))
 
 
 def identity_parts(ref: str) -> list[str]:

@@ -321,7 +321,7 @@ flowchart LR
    After the writes it reads, in one more keyset statement over the same sort key, the
    addresses of its own documents under `repo-doc:` outside the entry's id and retires
    them: the documents follow the entry's id, so a changed remote leaves one document a
-   file, and none for an entry whose remote names no host, owner and name: it has no id,
+   file, and none for an entry that names no host, owner and name: it has no id,
    so the pass writes no document for it and retires every one it wrote. A pass that
    compares under another id than the head row names first writes the row with no id,
    which is never taken as brought over: a pass the budget cut is then repeated even

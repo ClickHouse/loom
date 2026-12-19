@@ -506,6 +506,29 @@ async def test_skipped_and_edited_rows_name_the_one_path_command(world: World) -
     )
 
 
+async def test_a_draft_of_a_repository_over_a_path_names_it_by_its_name(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a document drafted outside the trunk for a repository whose remote is a
+    path on the machine holds a folder of that path in its address or its `loom-repo`:
+    both name the `host/owner/name` of the entry's name."""
+
+    async def readable(org: str, *, repo: str, namespace: str) -> Any:
+        cfg = SimpleNamespace(
+            git_remote="/srv/git/acme/shop.git", repo="git.example/acme/shop", pr_source=""
+        )
+        repository = repo_scope.Repository(RID, "acme/shop", TRUNK)
+        return repo_scope.ReadableRepository(repository, TRUNK, cfg)
+
+    monkeypatch.setattr(repo_scope, "readable_repository", readable)
+    (row,) = (await _call(path="svc", namespace="team-arch")).documents
+    assert row.outcome == "draft"
+    (write,) = world.drafts.writes
+    assert write["uri"] == "code-doc:git.example/acme/shop/svc"
+    assert 'loom-repo: "git.example/acme/shop"\n' in write["content"]
+    assert "srv" not in write["uri"] and "srv" not in write["content"]
+
+
 # ---- the purpose model ----
 
 

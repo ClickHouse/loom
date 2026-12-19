@@ -278,11 +278,11 @@ async def test_a_reference_that_names_no_id_is_resolved_by_the_registrys_name(
 async def test_a_path_on_the_machine_is_resolved_by_the_registrys_name(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when an entry of the registry whose remote is a path on the machine loses
-    the id its remote derives, or when a reference written as that path, which names
-    nothing by itself, is not resolved as an owner/name is: the registry's repository
-    of that name gives the id and the name to a caller who reads it, and nothing to one
-    who does not. The registry here is the real resolver over one entry."""
+    """Fails when an entry of the registry whose remote is a path on the machine has
+    another id than the one its name derives, or when a reference written as that path,
+    which names nothing by itself, is not resolved as an owner/name is: the registry's
+    repository of that name gives the id and the name to a caller who reads it, and
+    nothing to one who does not. The registry here is the real resolver over one entry."""
     mirror = code_registry_fake.entry("code-api", "acme/api", "/srv/git/acme/api.git", org="o")
     code_registry_fake.configure(monkeypatch, mirror)
     readable = {"code-api"}
@@ -291,10 +291,10 @@ async def test_a_path_on_the_machine_is_resolved_by_the_registrys_name(
         return code_namespace if code_namespace in readable else ""
 
     monkeypatch.setattr(repo_ref_app, "readable_repo_namespace", readable_repo_namespace)
-    assert list(repo_scope.repositories_by_id("o")) == ["9fd9c0b1a4"]
+    assert list(repo_scope.repositories_by_id("o")) == [ACME_ID]
     ref = "/srv/git/acme/api.git"
     assert parse(ref) == NO_REPO
-    assert await repo_ref_app.resolve("o", ref) == RepoRef("9fd9c0b1a4", "acme/api")
+    assert await repo_ref_app.resolve("o", ref) == RepoRef(ACME_ID, "acme/api")
     assert await repo_ref_app.resolve("o", "/srv/git/acme/other.git") == NO_REPO
     readable.clear()
     assert await repo_ref_app.resolve("o", ref) == NO_REPO

@@ -195,7 +195,19 @@ card for such a file. The globs apply to chunks written after they change:
 
 An entry whose `git_remote` is a local path or `file://` mirror is known by its `repo`,
 which a page add of the same repository must match: name a mirror of a repository on a
-host other than GitHub as `host/owner/name` in `repo`.
+host other than GitHub as `host/owner/name` in `repo`. Its repository id is the id of
+that name: the id a checkout of `host/owner/name` names, and for `owner/name` the id of
+that repository on github.com. An entry over such a remote whose `repo` has one part
+has no id, so its Markdown files are not kept as documents, the documents of a synced
+source on its trunk code namespace carry no `repo:<id>` tag of the entry, and no memory
+is joined to it: name it `owner/name` or `host/owner/name`. Before an upgrade from a
+build that derives
+the id of such an entry from the folders of its path, give each entry over a path whose
+`repo` has one part such a name: its documents then move to the id of the name. While
+the two builds serve side by side, each writes the Markdown documents of an entry over
+a path under the id it derives and retires the copies under the other, and a synced
+source's documents take each build's tag in turn, until every replica runs the upgraded
+build ([rolling upgrades](../architecture/rolling-upgrades.md)).
 
 `public` is read when `loom code init` first registers the namespace; editing it later
 does not change the join policy, which a maintainer changes with `code.repo.set_access`.

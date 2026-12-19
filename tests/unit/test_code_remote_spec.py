@@ -3,11 +3,14 @@ from __future__ import annotations
 import ast
 import re
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+from server.code.app import repo_scope
 from server.code.app.repos import repo_slug
 from server.code.domain.index.remote import (
+    PUBLIC_HOST,
     host_owner_name,
     identity_parts,
     parse_remote,
@@ -17,16 +20,21 @@ from server.code.domain.index.remote import (
     repo_tag,
     written_ref,
 )
+from tests.unit import code_registry_fake
+from tests.unit.code_registry_fake import entry
 
 SERVER = Path(__file__).resolve().parents[2] / "server"
 REMOTE = "server.code.domain.index.remote"
 # The folders of a source tree whose modules can load the server's functions: the
 # server, and the benchmark harnesses, which import it and hold no registry entry.
 FOLDERS = ("server", "bench")
-# What reduces and hashes the remote of a registry entry.
-OF_AN_ENTRY = {"repo_tag", "host_owner_name"}
-# The functions that take an entry's remote as their `git_remote` parameter and pass it.
-PASSES_ITS_PARAMETER = {
+# What names a registry entry: `entry_tag` and `entry_host_owner_name` take the remote
+# and the name of one, and `repo_tag` and `host_owner_name`, which those two call, reduce
+# and hash one text.
+OF_AN_ENTRY = {"entry_tag", "entry_host_owner_name", "repo_tag", "host_owner_name"}
+# The functions that take an entry's remote and name as their `git_remote` and `repo`
+# parameters and pass them.
+PASSES_ITS_PARAMETERS = {
     ("server/code/domain/index/repo_documents.py", "repo_id"),
     ("server/code/domain/draft_doc.py", "repo_ref"),
 }
@@ -233,26 +241,122 @@ def test_an_entry_whose_host_part_follows_an_at_sign_has_the_tag_of_its_referenc
 
 
 @pytest.mark.parametrize("remote", ["/team@corp/acme/api.git", "file:///team@corp/acme/api.git"])
-def test_an_entry_whose_remote_is_a_path_is_read_after_the_at_sign_of_its_first_folder(
+def test_the_reduction_of_a_path_is_read_after_the_at_sign_of_its_first_folder(
     remote: str,
 ) -> None:
-    """Fails when the first part of an entry whose remote is a path on the machine, plain
-    or as a `file` URL, is not read after its last `@`, as the first part of every
-    reduction is: the entry is named by the text after that `@` and the two parts that
-    follow it."""
+    """Fails when the first part of the reduction of a path on the machine, plain or as a
+    `file` URL, is not read after its last `@`, as the first part of every reduction is."""
     assert host_owner_name(remote) == "corp/acme/api"
 
 
-def test_an_entry_whose_remote_is_a_path_on_the_machine_keeps_its_name_and_its_tag() -> None:
-    """Fails when the registry's reduction of an entry's remote takes the rule of a
-    reference: an entry whose `git_remote` is a mirror on the machine keeps the
-    host/owner/name, the tag and the name its folders give, where a reference written as
-    that path names no repository."""
-    remote = "/srv/git/acme/api.git"
-    assert host_owner_name(remote) == "srv/git/acme"
-    assert repo_tag(remote) == "repo:9fd9c0b1a4"
-    assert repo_slug(remote) == "acme/api"
+def _tags(monkeypatch: pytest.MonkeyPatch, *entries: Any) -> list[str]:
+    """The `repo:<id>` tag the registry's readers give each of `entries`, the only ones
+    the registry holds, asked by its code namespace."""
+    code_registry_fake.configure(monkeypatch, *entries)
+    return [repo_scope.namespace_repo_tag(e.org, e.namespace) for e in entries]
+
+
+# A path on the machine as an entry's remote: plain, as a `file` URL, relative, after a
+# remote-helper prefix, with a drive letter, and after a login.
+PATHS = [
+    "/srv/git/acme/api.git",
+    "file:///srv/git/acme/api.git",
+    "FILE:///srv/git/acme/api.git",
+    "../acme/api.git",
+    "helper::/srv/git/acme/api.git",
+    "helper::file:///srv/git/acme/api.git",
+    "C:\\git\\acme\\api.git",
+    "git@/srv/git/acme/api.git",
+]
+
+
+@pytest.mark.parametrize("remote", PATHS)
+def test_an_entry_over_a_path_on_the_machine_has_the_id_of_its_name(
+    monkeypatch: pytest.MonkeyPatch, remote: str
+) -> None:
+    """Fails when an entry whose remote is a path on the machine does not take its id
+    from its name, read as the registry key reads a name: for `host/owner/name` the id a
+    checkout of that repository names, for `owner/name` the id of the entry `parse_remote`
+    gives that name, on the public host, and none for a name of one part. A reference
+    written as the path names no repository."""
+    added = parse_remote("acme/api")
+    tags = _tags(
+        monkeypatch,
+        entry("code-named", "git.example/acme/api", remote),
+        entry("code-public", "acme/api", remote),
+        entry("code-added", added.repo, added.url),
+        entry("code-bare", "api", remote),
+    )
+    assert tags[0] == reference_tag("https://git.example/acme/api.git") == "repo:f838eeb29e"
+    assert tags[1] == tags[2] == repo_tag(f"{PUBLIC_HOST}/acme/api") != ""
+    assert tags[3] == ""
     assert identity_parts(remote) == [] and reference_tag(remote) == ""
+
+
+def test_entries_over_paths_under_the_same_folders_resolve_each_to_its_own(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when two entries whose remotes are paths under the same folders do not have
+    two ids, or when the name, the code namespace, the id or the remote of one, which
+    is matched by its last two parts, resolves to the other; or when the id of the
+    folders names an entry."""
+    api = entry("code-api", "acme/api", "/srv/git/acme/api.git")
+    team = entry("code-team", "acme/team", "/srv/git/acme/team.git")
+    assert repo_slug(api.git_remote) == "acme/api"
+    tags = _tags(monkeypatch, api, team)
+    assert all(tags) and tags[0] != tags[1]
+    assert set(repo_scope.repo_names("acme")) == set(tags)
+    for cfg, tag in zip((api, team), tags, strict=True):
+        for ref in (cfg.repo, cfg.namespace, cfg.git_remote, tag):
+            found = repo_scope.resolve_repository("acme", ref)
+            assert found is not None, ref
+            assert (found.name, found.code_namespace) == (cfg.repo, cfg.namespace), ref
+    assert repo_scope.resolve_repository("acme", repo_tag(api.git_remote)) is None
+
+
+def test_entries_over_paths_whose_first_folders_hold_an_at_sign_have_the_ids_of_their_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an entry over a path whose first folder holds an `@` does not have the
+    id of its name: two such entries under two names have two ids, whatever stands
+    before and after the `@`."""
+    tags = _tags(
+        monkeypatch,
+        entry("code-api", "acme/api", "/ci@corp/acme/api.git"),
+        entry("code-team", "acme/team", "/git@corp/acme/api.git"),
+    )
+    assert tags == [repo_tag(f"{PUBLIC_HOST}/acme/api"), repo_tag(f"{PUBLIC_HOST}/acme/team")]
+    assert all(tags) and tags[0] != tags[1]
+
+
+@pytest.mark.parametrize(
+    ("repo", "remote"),
+    [
+        ("acme/api", "https://git.example/acme/api.git"),
+        ("acme/api", "ssh://git@git.example:2222/acme/api.git"),
+        ("acme/api", "git@git.example:acme/api.git"),
+        ("acme/api", "helper::https://git.example/acme/api.git"),
+        ("other/name", "https://git.example/acme/api.git"),
+    ],
+)
+def test_an_entry_over_a_url_or_login_at_host_has_the_id_of_its_remote(
+    monkeypatch: pytest.MonkeyPatch, repo: str, remote: str
+) -> None:
+    """Fails when the remote of an entry that is a URL or `login@host:path` does not
+    decide its id, whatever the entry is named: the id a checkout of that remote names."""
+    assert _tags(monkeypatch, entry("code-api", repo, remote)) == ["repo:f838eeb29e"]
+
+
+@pytest.mark.parametrize(
+    ("repo", "tag"), [("git.example/acme/api", "repo:f838eeb29e"), ("acme/api", ""), ("api", "")]
+)
+def test_an_entry_with_no_remote_has_the_id_its_name_reduces_to(
+    monkeypatch: pytest.MonkeyPatch, repo: str, tag: str
+) -> None:
+    """Fails when an entry with no remote is read by another rule than the reduction of
+    its name as written: `host/owner/name` has that id, and a name of two parts or of
+    one has none."""
+    assert _tags(monkeypatch, entry("code-api", repo, "")) == [tag]
 
 
 @pytest.mark.parametrize(
@@ -340,8 +444,8 @@ def test_a_written_ref_names_plain_text_that_is_no_path_as_typed(ref: str) -> No
 
 class _Sources:
     """The modules under the FOLDERS of `root` whose text holds a name a function of
-    OF_AN_ENTRY goes by, each parsed once, with the names it binds to one of the two by
-    an import."""
+    OF_AN_ENTRY goes by, each parsed once, with the names it binds to one of them by an
+    import."""
 
     def __init__(self, root: Path) -> None:
         self.root = root
@@ -380,7 +484,7 @@ class _Sources:
         return ".".join([*base, *([node.module] if node.module else [])])
 
     def names(self, module: str) -> set[str]:
-        """The names `module` binds to a function of OF_AN_ENTRY: the two in REMOTE, and
+        """The names `module` binds to a function of OF_AN_ENTRY: those in REMOTE, and
         in another module each one an import statement takes, under the name it gives
         it, from a module that binds it."""
         if module in self.bound or module not in self.trees:
@@ -457,31 +561,33 @@ def _named_as_text(node: ast.AST, names: frozenset[str]) -> bool:
     )
 
 
-def _first_argument(call: ast.Call) -> ast.expr | None:
-    return call.args[0] if call.args else call.keywords[0].value if call.keywords else None
-
-
-def _of_an_entry(arg: ast.expr | None, passes_parameter: bool) -> bool:
-    """Whether a call's first argument is the remote of a registry entry: its
-    `git_remote` field, alone or before an `or`, or the `git_remote` parameter of one of
-    PASSES_ITS_PARAMETER."""
-    if isinstance(arg, ast.BoolOp) and isinstance(arg.op, ast.Or):
-        arg = arg.values[0]
-    if isinstance(arg, ast.Attribute):
-        return arg.attr == "git_remote"
-    return passes_parameter and isinstance(arg, ast.Name) and arg.id == "git_remote"
+def _of_an_entry(call: ast.Call, passes_parameters: bool) -> bool:
+    """Whether a call's arguments, positional or by keyword, are the remote and the name
+    of one registry entry: the `git_remote` and the `repo` field of one expression, or
+    the parameters of those names of one of PASSES_ITS_PARAMETERS. `repo_tag` and
+    `host_owner_name` take one text, so no call of either is one."""
+    given: dict[str | None, ast.expr] = dict(zip(("git_remote", "repo"), call.args, strict=False))
+    given |= {k.arg: k.value for k in call.keywords}
+    remote, name = given.get("git_remote"), given.get("repo")
+    if isinstance(remote, ast.Attribute) and isinstance(name, ast.Attribute):
+        fields = (remote.attr, name.attr) == ("git_remote", "repo")
+        return fields and ast.dump(remote.value) == ast.dump(name.value)
+    return passes_parameters and all(
+        isinstance(arg, ast.Name) and arg.id == field
+        for field, arg in (("git_remote", remote), ("repo", name))
+    )
 
 
 def _entry_loads(root: Path) -> tuple[int, list[str]]:
     """Every load of a function of OF_AN_ENTRY in the modules under the FOLDERS of `root`
-    other than REMOTE that the walk judges: (how many are a call whose first argument,
-    positional or keyword, is the remote of a registry entry, each other one as
-    `file:line`). It judges three forms. A name an import statement binds to one of the
-    two, in REMOTE or in a module that imports it: a plain, a relative, a star or a
+    other than REMOTE that the walk judges: (how many are a call whose arguments are the
+    remote and the name of one registry entry (`_of_an_entry`), each other one as
+    `file:line`). It judges three forms. A name an import statement binds to one of
+    them, in REMOTE or in a module that imports it: a plain, a relative, a star or a
     renaming import. An attribute of that name on an expression that stands for a module
     binding it (`_Sources.modules`, `resolved`): an imported module, a dotted chain
     under an imported package, or a name assigned one in the same module. And a
-    `getattr` call that names one of the two as a string constant, which is never
+    `getattr` call that names one of them as a string constant, which is never
     counted as a call. A name reached any other way (a module handed over as a value
     from another module, a name built at run time) is not judged."""
     sources = _Sources(root)
@@ -510,22 +616,24 @@ def _entry_loads(root: Path) -> tuple[int, list[str]]:
             if not (by_name or by_module) or not isinstance(node.ctx, ast.Load):
                 continue
             call = called.get(id(node))
-            passes = (where, inside.get(id(call), "")) in PASSES_ITS_PARAMETER
-            if call is not None and _of_an_entry(_first_argument(call), passes):
+            passes = (where, inside.get(id(call), "")) in PASSES_ITS_PARAMETERS
+            if call is not None and _of_an_entry(call, passes):
                 calls += 1
             else:
                 other.append(f"{where}:{node.lineno}")
     return calls, sorted(other)
 
 
-def test_the_registry_reduction_is_called_with_the_remote_of_an_entry_alone() -> None:
+def test_an_entry_is_named_through_the_one_function_of_its_remote_and_its_name() -> None:
     """Fails when a module of server/ other than remote.py, or one of bench/, reads
-    `repo_tag` or `host_owner_name`, in one of the forms `_entry_loads` judges, otherwise
-    than to call it with the `git_remote` of a registry entry as its first argument: the
-    two reduce and hash the remote of an entry, whose id they keep whatever its path
-    holds. A reference a request, a document, a command, a checkout or a benchmark seed
-    names is reduced by `identity_parts` and hashed by `reference_tag`. The count is
-    every call site: a new one is a new reader of an entry's remote, and is added here."""
+    `entry_tag` or `entry_host_owner_name`, in one of the forms `_entry_loads` judges,
+    otherwise than to call it with the `git_remote` and the `repo` of one registry entry,
+    or reads `repo_tag` or `host_owner_name` at all: the first two give an entry the id
+    and the `host/owner/name` of its remote, or of its name where the remote is a path
+    on the machine, and the other two reduce and hash one text, which is no entry. A
+    reference a request, a document, a command, a checkout or a benchmark seed names is
+    reduced by `identity_parts` and hashed by `reference_tag`. The count is every call
+    site: a new one is a new reader of an entry's id, and is added here."""
     assert _entry_loads(SERVER.parent) == (13, [])
 
 
@@ -533,14 +641,29 @@ def test_the_registry_reduction_is_called_with_the_remote_of_an_entry_alone() ->
 # calls one of the two with the remote of an entry.
 PLANTED: dict[str, tuple[str, list[int]]] = {
     "server/code/app/memory_links.py": (
-        "from server.code.domain.index.remote import repo_tag\n\n"
-        "def tags(entries):\n    return [repo_tag(c.git_remote or c.repo) for c in entries]\n",
+        "from server.code.domain.index.remote import entry_tag\n\n"
+        "def tags(entries):\n    return [entry_tag(c.git_remote, c.repo) for c in entries]\n",
         [],
+    ),
+    # by keyword, in either order
+    "server/code/app/by_keyword.py": (
+        "from server.code.domain.index import remote\n\n"
+        "def tag(c):\n    return remote.entry_tag(repo=c.cfg.repo, git_remote=c.cfg.git_remote)\n",
+        [],
+    ),
+    # the remote and the name as one text, the name of another entry, and the remote alone
+    "server/code/app/one_text.py": (
+        "from server.code.domain.index.remote import entry_tag, repo_tag\n\n"
+        "def tags(c, other):\n"
+        "    joined = entry_tag(c.git_remote or c.repo, c.repo)\n"
+        "    mixed = entry_tag(c.git_remote, other.repo)\n"
+        "    return joined, mixed, repo_tag(c.git_remote or c.repo)\n",
+        [4, 5, 6],
     ),
     # through another module that imports it
     "server/memory/app/event_refs.py": (
         "from server.code.app import memory_links as code\n\n"
-        "def tag(found):\n    return code.repo_tag(found.url_repo)\n",
+        "def tag(found):\n    return code.entry_tag(found.url_repo, found.repo)\n",
         [4],
     ),
     # a bare reference
@@ -572,8 +695,8 @@ PLANTED: dict[str, tuple[str, list[int]]] = {
         [4],
     ),
     "server/cli/renamed.py": (
-        "from server.code.domain.index.remote import repo_tag as tag_of\n\n"
-        "def tag(url):\n    git_remote = url\n    return tag_of(git_remote)\n",
+        "from server.code.domain.index.remote import entry_tag as tag_of\n\n"
+        "def tag(url):\n    git_remote = repo = url\n    return tag_of(git_remote, repo)\n",
         [5],
     ),
     # a dotted chain under an imported package; one that ends at another module is not named
@@ -627,22 +750,24 @@ PLANTED: dict[str, tuple[str, list[int]]] = {
 
 
 def test_the_walk_names_each_other_way_to_reach_the_registry_reduction(tmp_path: Path) -> None:
-    """Fails when the walk passes a load of `repo_tag` or `host_owner_name` that is no
-    call with the remote of an entry: one reached through another module that imports
-    it, a bare reference passed on, a keyword call with another value, a dotted, a
-    relative or a star import, another name given at the import, a local variable
-    named `git_remote`, a dotted chain under an imported package, a name assigned the
-    module or assigned such a name, either name given to `getattr` as text, or a call
-    in a module of bench/; or when it names a function of the same name that another
-    module defines, reached by a chain or an assigned name too, a field of that name,
-    another name given to `getattr`, or the text of either name used as a key."""
+    """Fails when the walk passes a load of a function of OF_AN_ENTRY that is no call
+    with the remote and the name of one entry: the two given as one text, the name of
+    another entry, a call of `repo_tag` with the remote of an entry, one reached through
+    another module that imports it, a bare reference passed on, a keyword call with
+    another value, a dotted, a relative or a star import, another name given at the
+    import, local variables named `git_remote` and `repo`, a dotted chain under an
+    imported package, a name assigned the module or assigned such a name, a name given
+    to `getattr` as text, or a call in a module of bench/; or when it names a call that
+    gives the two fields of one entry by keyword, a function of the same name that
+    another module defines, reached by a chain or an assigned name too, a field of that
+    name, another name given to `getattr`, or the text of a name used as a key."""
     (tmp_path / "server/code/domain/index").mkdir(parents=True)
     (tmp_path / "server/code/domain/index/remote.py").write_text("def repo_tag(remote): ...\n")
     for name, (text, _) in PLANTED.items():
         (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / name).write_text(text, encoding="utf-8")
     named = sorted(f"{name}:{line}" for name, (_, lines) in PLANTED.items() for line in lines)
-    assert _entry_loads(tmp_path) == (1, named)
+    assert _entry_loads(tmp_path) == (2, named)
 
 
 # The two client packages: the commands of the Python SDK and of the server package.

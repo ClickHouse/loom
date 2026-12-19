@@ -11239,8 +11239,10 @@ in ClickHouse as before.
      login, the text up to its first `@`, stands right before `/`, `~/`, `./` or `../`,
      or holds a `\`. N-1, the build before this rule, reduces such a reference as it
      reduces a host and a path. Every other reference reduces alike on both builds. So
-     does the remote of a registry entry, a path on the machine included: the code
-     registry stores an entry's remote, and no entry changes its id, its tag or its key.
+     does the remote of a registry entry: the code registry stores an entry's remote,
+     and by this rule no entry changes its id, its tag or its key. An entry whose
+     remote is such a path has the id of its name (the rule "A registry entry over a
+     path on the machine has the id of its name").
      An operation that is sent such a path resolves it on N by the name the code index
      holds, as both builds resolve an `owner/name`. The Python SDK and the coding-agent
      plugins reduce by N's rule from the release and the plugin version that carry it.
@@ -11276,6 +11278,47 @@ in ClickHouse as before.
      `tests/unit/test_doctor_client_registration.py` check N's side, and
      `integrations/claude-code-plugin/tests/repo-identity.test.mjs` the plugins; the
      mixed-version gate does not check this rule.
+
+539. **A registry entry over a path on the machine has the id of its name** (no
+     migration, no stored form): N derives the id, the `repo:<id>` tag and the
+     `host/owner/name` of a registry entry whose remote is a path on the machine (a path
+     or a `file` URL, after any remote-helper prefix, as the rule "A path on the machine
+     names no repository" reads one) from the entry's `repo`, read as the registry key
+     reads a name: `host/owner/name` has the id a checkout of that repository names,
+     `owner/name` the id of that owner and name on github.com, as an entry added by
+     that name has, and a `repo` of one part has none. N-1, the build before this rule,
+     derives them from the first three folders of the path. An entry whose remote is a
+     URL or `login@host:path`, an entry with no remote and every reference are read
+     alike on both builds. The code registry stores an entry's remote and name, never
+     its id, tag or key, which are derived at each read. So the two builds derive two
+     ids for an entry over a path, and for one whose `repo` has one part N-1 derives an
+     id and N none: before the upgrade an operator names such an entry `owner/name` or
+     `host/owner/name`, which keeps its documents, under the id of that name. Two kinds
+     of documents follow the entry. Its Markdown documents follow the id (rule 379):
+     each build's pass writes them under its own id and retires the copies under the
+     other; where N derives none, a pass of N-1 writes them and a pass of N retires
+     them; until every replica runs N. The documents of a synced source on the entry's
+     trunk code namespace take the `repo:<id>` tag of the build that runs the source's
+     turn, a new version of each, over the source's next sync turns, so they are tagged
+     back and forth until every replica runs N; where N derives no id they carry the
+     tag of the source's own `repo`, or none. The entry's other rows keyed by the id
+     N-1 derives stay as stored and behave as rule 388 says for an entry whose id
+     changes: a memory's `repo:<id>` tag, a run's `repo_id` with its links, a
+     namespace's `document_repo`, a source's `repo`, an instruction ref, and a legal
+     hold placed on the repository, which keeps holding the rows under the id it stored
+     and which an operator places again on N by the entry's `repo:<id>`. A document
+     `code.draft_doc` wrote outside the trunk keeps its address and its `loom-repo`,
+     which hold folders of the path; a draft N writes for the entry stands at the
+     address its name gives (`code-doc:<host/owner/name>/<path>`). A `repo:<id>` and an
+     `X-Loom-Repo` are taken as sent on both builds: the id N-1 derives names no entry
+     on N, and the id of the name none on N-1, so while both serve a replica of the
+     other build answers each as a repository it does not index. No fleet gate, and no
+     stored row is rewritten. After a rollback N-1 derives the id of the folders again:
+     its next pass brings the Markdown documents back under it and retires those under
+     the id of the name, and a source's documents take its tag again.
+     `tests/unit/test_code_remote_spec.py`, `tests/unit/test_draft_doc.py`,
+     `tests/unit/test_code_draft_doc.py` and `tests/unit/test_repo_ref.py` check N's
+     side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

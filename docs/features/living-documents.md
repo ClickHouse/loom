@@ -380,7 +380,7 @@ listing printed as text is saved, readable by you only, for `confirm --row`; `--
 removes the saved one, since its rows are not numbered. It exits 0 when it listed,
 empty or not, and 2 for a repository the server does not know or you cannot read; with
 neither `--repo` nor `--namespace`, a checkout whose repository the server does not
-index, or indexes with no document address (its remote names no host, owner and name),
+index, or indexes with no document address (its entry names no host, owner and name),
 lists the session's namespace.
 
 `confirm` takes one of four forms, each with a `--note`:

@@ -173,7 +173,7 @@ async def handle_code_draft_doc(input: CodeDraftDocInput) -> CodeDraftDocOutput:
         target=target,
         in_trunk=target == trunk,
         repo_label=rr.repository.name,
-        repo_ref=dd.repo_ref(str(rr.cfg.git_remote or rr.cfg.repo or ""), rid),
+        repo_ref=dd.repo_ref(str(rr.cfg.git_remote or ""), str(rr.cfg.repo or ""), rid),
         requester=document_rules.review_actor(),
         link_template=targets[rid].options.link_template if rid in targets else "",
         model=_model(),

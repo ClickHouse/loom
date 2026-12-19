@@ -30,7 +30,7 @@ from server.code.domain.anchor import Definition
 from server.code.domain.declaration import edit_pattern
 from server.code.domain.definitions import definitions
 from server.code.domain.extract.treesitter import ParsedFile
-from server.code.domain.index.remote import repo_tag
+from server.code.domain.index.remote import entry_tag
 from server.code.domain.index.repos import (
     RepoConfig,
     configured_repos,
@@ -66,7 +66,7 @@ def namespace_for_tags(org: str, tags: list[str]) -> str:
     if not wanted:
         return ""
     for cfg in configured_repos():
-        if cfg.org == org and repo_tag(cfg.git_remote or cfg.repo) in wanted:
+        if cfg.org == org and entry_tag(cfg.git_remote, cfg.repo) in wanted:
             return trunk_namespace(org, cfg.namespace)
     return ""
 
@@ -82,7 +82,7 @@ def trunk_entries(org: str) -> dict[str, RepoConfig]:
     trunks = {repo: repo_members(org, repo, group)[0] for repo, group in members.items()}
     by_tag: dict[str, RepoConfig] = {}
     for cfg in entries:
-        by_tag.setdefault(repo_tag(cfg.git_remote or cfg.repo), trunks[cfg.repo])
+        by_tag.setdefault(entry_tag(cfg.git_remote, cfg.repo), trunks[cfg.repo])
     return by_tag
 
 
