@@ -32,6 +32,7 @@ from server.knowledge.app import (
     source_access,
     source_draw,
     source_push,
+    source_sync,
     sources,
 )
 from server.knowledge.app.read_item import ItemRead, ReaderEntry, ReadOptions, ReadUnavailable
@@ -415,6 +416,24 @@ async def test_a_verify_leg_is_counted_under_its_source_kind(
     assert kinds == [KIND]
 
 
+async def test_a_verify_legs_breaker_is_counted_under_its_source_kind(
+    monkeypatch: pytest.MonkeyPatch, upstream: _Upstream, registry: dict[str, KnowledgeSource]
+) -> None:
+    """Its transitions count under the kind its legs count under, so the alerts on legs and
+    on breakers name one kind."""
+    moved: list[tuple[str, str]] = []
+
+    def record_live_breaker_transition(*, kind: str, state: str) -> None:
+        moved.append((kind, state))
+
+    monkeypatch.setattr(metrics, "record_live_breaker_transition", record_live_breaker_transition)
+    registry["issues"] = _source()
+    upstream.script(ReadUnavailable("unavailable"))
+    for _ in range(settings.live_breaker_failures):
+        assert await _verify(_item()) == FreshUnavailable(reason="unavailable")
+    assert moved == [(KIND, "open")]
+
+
 # --- a deleted slack thread asks its sync once a minute ----------------------------------
 
 
@@ -450,6 +469,44 @@ async def test_a_deleted_thread_reads_gone_and_asks_its_sync_once(
     assert isinstance(again, Fresh) and again.state == "gone"
     assert asked == [("chat", False)]
     assert statements.sent == []
+
+
+async def test_a_thread_asks_its_sync_only_when_the_sync_would_fetch_it_again(
+    monkeypatch: pytest.MonkeyPatch,
+    registry: dict[str, KnowledgeSource],
+    asked: list[tuple[str, bool]],
+) -> None:
+    """At the copy's revision, a thread whose deleted parent the copy already dropped
+    (its message count is the live reply count) reads unchanged and asks nothing; a copy
+    that still holds the parent reads changed and asks its sync."""
+    reply = "1700000300.000200"
+    slack = FakeSlack().install(monkeypatch)
+    slack.channel(CHANNEL, "eng")
+    slack.threads[(CHANNEL, PARENT)] = [
+        {"ts": PARENT, "subtype": "tombstone", "reply_count": 1, "latest_reply": reply},
+        {"ts": reply, "text": "answer"},
+    ]
+    registry["chat"] = _source(
+        "chat", kind="slack", items=[{"type": "channel", "id": CHANNEL, "read_from": ""}]
+    )
+    at = slack_domain.parse_ts(reply)
+    assert at is not None
+    rewritten = _item(
+        source_name="chat",
+        kind="slack",
+        upstream_id=f"{CHANNEL}/{PARENT}",
+        source_uri=slack_domain.thread_address(TEAM, CHANNEL, PARENT),
+        stored_revision=source_sync.stamp_of(at),
+        stored_read_at=source_sync.stamp_of(at + timedelta(minutes=1)),
+        stored_reply_count=1,
+        stored_message_count=1,
+    )
+    got = await _verify(rewritten)
+    assert isinstance(got, Fresh) and (got.state, got.changed) == ("present", False)
+    assert asked == []
+    got = await _verify(replace(rewritten, stored_message_count=2))
+    assert isinstance(got, Fresh) and (got.state, got.changed) == ("present", True)
+    assert asked == [("chat", False)]
 
 
 async def test_a_sync_request_skips_a_source_recreated_meanwhile(

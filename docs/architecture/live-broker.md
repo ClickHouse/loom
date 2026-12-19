@@ -275,12 +275,12 @@ sync wrote, under the source's tag, or for a mirrored copy under its registratio
 
 Each kind registers one reader (`server/knowledge/app/read_item.py`):
 
-| Kind     | Re-reads                                                                                                                                                                                         | `gone` on                                                                                                                     |
-| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------- |
-| `slack`  | a thread's parent in one request: its newest reply's time, as the sync stamps the revision; a deleted parent leaves the replies the sync keeps, so it reads changed; a channel-day has no reader | not found, and missing from the channel's history while Slack returns an older message of the channel, or shown deleted there |
-| `linear` | a document's state, last update and link in one request; its text as for `notion`, while it is in one of the source's projects; in another project it is `moved`                                 | trashed, archived or not found                                                                                                |
-| `notion` | a page's last edit, title and link; its blocks only when the text is asked for and the revision differs from the copy's                                                                          | in the trash or not found                                                                                                     |
-| `gdrive` | a file's last change, name and link, a native document's text as above, and for a mirrored source the file's current permissions                                                                 | trashed or not found                                                                                                          |
+| Kind     | Re-reads                                                                                                                                                                                                                                                                                                                                                              | `gone` on                                                                                                                     |
+| -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `slack`  | a thread's parent in one request: its newest reply's time, as the sync stamps the revision; it reads changed on the sync's own refetch test against the copy's reply count, message count and read time (`thread_behind`): a parent edited since the copy was read, a deleted parent the copy still holds, or a reply count that changed; a channel-day has no reader | not found, and missing from the channel's history while Slack returns an older message of the channel, or shown deleted there |
+| `linear` | a document's state, last update and link in one request; its text as for `notion`, while it is in one of the source's projects; in another project it is `moved`                                                                                                                                                                                                      | trashed, archived or not found                                                                                                |
+| `notion` | a page's last edit, title and link; its blocks only when the text is asked for and the revision differs from the copy's                                                                                                                                                                                                                                               | in the trash or not found                                                                                                     |
+| `gdrive` | a file's last change, name and link, a native document's text as above, and for a mirrored source the file's current permissions                                                                                                                                                                                                                                      | trashed or not found                                                                                                          |
 
 A not-found the kind's evidence does not confirm reads `unknown`, which answers
 `unavailable`, never `gone`: the evidence is the one the kind's sync removes a copy on,
@@ -425,13 +425,14 @@ no passing check. Native sources have no checklist and are not aged.
 refusal reason, empty for none and `other` for anything else, so every attribute is a
 closed set ([telemetry](../features/observability/telemetry.md#live-legs)). The alerts
 `LoomLiveLegFailing`, `LoomLiveCeilingHits` and `LoomLiveBreakerOpen` read them
-([alerts](../operations/alerts.md#loomlivelegfailing)). A `verify` leg's `kind` is its
-source's kind. `loom.live.verifies` {`kind`, `outcome`} counts [fresh reads](#fresh-reads):
-`outcome` is the item's state or the reason none was read. They count only the legs and
-reads outside [private work](#private-work), so a connected source's search is in none of
-them, and its `live.leg` rows hold no outcome. The check pass counts `loom.live.check_failures`
-{`reason`} and `loom.live.owner_notices` {`kind`}, and sets the gauge
-`loom.live.registrations_unsafe` on the workers-lease holder, which
+([alerts](../operations/alerts.md#loomlivelegfailing)). `kind` is the registration's
+engine, but a `verify` leg's is its source's kind, in the leg metrics and its breaker's
+transitions alike. `loom.live.verifies` {`kind`, `outcome`} counts
+[fresh reads](#fresh-reads): `outcome` is the item's state or the reason none was read.
+They count only the legs and reads outside [private work](#private-work), so a connected
+source's search is in none of them, and its `live.leg` rows hold no outcome. The check
+pass counts `loom.live.check_failures` {`reason`} and `loom.live.owner_notices` {`kind`},
+and sets the gauge `loom.live.registrations_unsafe` on the workers-lease holder, which
 `LoomRemoteRegistrationUnsafe` reads
 ([alerts](../operations/alerts.md#loomremoteregistrationunsafe)); a process that loses the
 lease sets it to 0, since a gauge keeps exporting its last value.

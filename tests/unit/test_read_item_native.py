@@ -68,7 +68,8 @@ async def test_a_thread_reads_its_newest_reply_from_its_parent(fake: FakeSlack) 
         {"ts": "1700000100.000100", "text": "first answer"},
         {"ts": REPLY, "text": "answer"},
     ]
-    got = await native.slack_thread_item(_source("slack"), THREAD, _opts(credential=TOKEN))
+    opts = _opts(credential=TOKEN, stored_reply_count=2, stored_message_count=3)
+    got = await native.slack_thread_item(_source("slack"), THREAD, opts)
     at = slack_domain.parse_ts(REPLY)
     assert at is not None
     assert got == ItemRead(
@@ -140,18 +141,48 @@ async def test_a_thread_whose_parent_stays_reads_unknown(fake: FakeSlack) -> Non
     assert got == ItemRead(state="unknown")
 
 
-async def test_a_tombstoned_parent_reads_present_and_changed(fake: FakeSlack) -> None:
-    """Its replies stay, and the sync writes the thread again without the parent at the
-    same revision: the copy changed, the thread is not gone."""
+# When the copy was read: after the parent and its replies, before any edit below.
+READ_AT = "2023-11-14T22:20:00.000Z"
+EDITED_AFTER = "1700000500.000000"
+EDITED_BEFORE = "1700000100.000000"
+
+
+@pytest.mark.parametrize(
+    ("parent", "copy", "changed"),
+    [
+        # The parent was deleted and the copy still holds it (two messages, one reply):
+        # the sync writes the thread again without it, at the same revision.
+        ({"subtype": "tombstone", "reply_count": 1}, (1, 2), True),
+        # The copy was written again without the deleted parent: nothing left to write.
+        ({"subtype": "tombstone", "reply_count": 1}, (1, 1), False),
+        # The parent was edited after the copy was read.
+        ({"reply_count": 1, "edited": {"ts": EDITED_AFTER}}, (1, 2), True),
+        ({"reply_count": 1, "edited": {"ts": EDITED_BEFORE}}, (1, 2), False),
+        # A middle reply was deleted: the newest reply, and so the revision, stay.
+        ({"reply_count": 1}, (2, 3), True),
+    ],
+)
+async def test_a_thread_reads_changed_on_the_syncs_own_refetch_test(
+    fake: FakeSlack, parent: dict[str, Any], copy: tuple[int, int], changed: bool
+) -> None:
+    """At the copy's revision, a thread reads changed exactly when a turn would fetch it
+    again against the copy's reply count, message count and read time."""
     fake.threads[(CHANNEL, PARENT)] = [
-        {"ts": PARENT, "subtype": "tombstone", "reply_count": 1, "latest_reply": REPLY},
+        {"ts": PARENT, "text": "question", "latest_reply": REPLY, **parent},
         {"ts": REPLY, "text": "answer"},
     ]
-    got = await native.slack_thread_item(_source("slack"), THREAD, _opts(credential=TOKEN))
+    replies, messages = copy
+    opts = _opts(
+        credential=TOKEN,
+        stored_reply_count=replies,
+        stored_message_count=messages,
+        stored_read_at=READ_AT,
+    )
+    got = await native.slack_thread_item(_source("slack"), THREAD, opts)
     at = slack_domain.parse_ts(REPLY)
     assert at is not None
     assert got == ItemRead(
-        state="present", revision=source_sync.stamp_of(at), source_modified_at=at, changed=True
+        state="present", revision=source_sync.stamp_of(at), source_modified_at=at, changed=changed
     )
 
 

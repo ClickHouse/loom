@@ -47,8 +47,9 @@ class ItemRead:
     permalink: str | None = None
     # The item's current access list, read only for a source whose copies sit in a mirror.
     access: AccessList | None = None
-    # The item changed in a way its revision does not show: a slack thread whose parent
-    # was deleted keeps its newest reply's time, and its sync writes it without the parent.
+    # The item changed in a way its revision does not show, which its sync fetches again
+    # for: a slack thread whose parent was edited or deleted, or that lost a reply, keeps
+    # its newest reply's time.
     changed: bool = False
 
 
@@ -70,6 +71,11 @@ class ReadOptions:
     upstream_id: str = ""
     # The copy's revision: a reader may skip the text when the live revision equals it.
     stored_revision: str = ""
+    # When the copy was read, and the replies and messages a slack thread's copy holds
+    # (`FreshItem`).
+    stored_read_at: str = ""
+    stored_reply_count: int = 0
+    stored_message_count: int = 0
     # What `read_once` checked out; None outside it.
     credential: Credential | None = field(default=None, repr=False)
 

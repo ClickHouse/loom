@@ -128,7 +128,18 @@ def item_of(
         source_uri=uri,
         copy_namespace=copy_namespace,
         source_id=source_id,
+        stored_read_at=str(metadata.get("read_at") or ""),
+        stored_reply_count=_count(metadata.get("source_reply_count")),
+        stored_message_count=_count(metadata.get("source_message_count")),
     )
+
+
+def _count(value: Any) -> int:
+    """A count the copy's metadata holds; 0 for none."""
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
 
 
 async def verify(
@@ -225,6 +236,9 @@ async def _verify(
             deadline=ctx.deadline,
             upstream_id=item.upstream_id,
             stored_revision=item.stored_revision,
+            stored_read_at=item.stored_read_at,
+            stored_reply_count=item.stored_reply_count,
+            stored_message_count=item.stored_message_count,
         )
         got = await read_item.read_once(src, entry, item.source_uri, opts)
         if isinstance(got, read_item.ReadUnavailable):

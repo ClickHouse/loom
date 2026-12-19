@@ -452,7 +452,7 @@ async def _run(
         request_work.note_live_legs(finished)
     for leg, r in zip(legs, finished, strict=True):
         metrics.record_live_leg(
-            kind=leg.upstream if leg.kind == "verify" and leg.upstream else r.engine,
+            kind=_metric_kind(leg),
             state=r.state,
             reason=outcomes.metric_reason(r.reason),
             seconds=(r.stats.elapsed_ms if r.stats else 0) / 1000,
@@ -635,6 +635,9 @@ async def _upstream(
         return _Call(_ended(leg, started, "skipped", "budget"), until)
     try:
         breaker = _breaker(reg)
+        # Its transitions are reported under the latest leg's names and metric kind, so a
+        # renamed or moved source is audited under its current name and namespace.
+        breaker.on_change = functools.partial(_breaker_changed, reg, _metric_kind(leg))
         if not breaker.allow():
             cooldown = breaker.retry_after_s()
             return _Call(
@@ -978,16 +981,19 @@ async def _emit(
     )
 
 
+def _metric_kind(leg: Leg) -> str:
+    """A leg's `kind` in the live metrics: a `verify` leg's source kind (its `upstream`),
+    any other leg's registration engine."""
+    return leg.upstream if leg.kind == "verify" and leg.upstream else leg.registration.engine
+
+
 def _breaker(reg: Registration) -> SourceCircuit:
-    """The registration's breaker in this process. Its transitions are reported under
-    `reg` as the latest leg names it, so a renamed or moved source is audited under its
-    current name and namespace."""
+    """The registration's breaker in this process."""
     key = (reg.org, reg.source_id)
     breaker = _BREAKERS.get(key)
     if breaker is None:
         breaker = SourceCircuit(name=f"live/{reg.source_id}", thresholds=_thresholds)
         _BREAKERS.put(key, breaker)
-    breaker.on_change = functools.partial(_breaker_changed, reg)
     return breaker
 
 
@@ -995,12 +1001,12 @@ def _thresholds() -> tuple[int, float]:
     return settings.live_breaker_failures, settings.live_breaker_cooldown_s
 
 
-def _breaker_changed(reg: Registration, old: str, new: str) -> None:
+def _breaker_changed(reg: Registration, kind: str, old: str, new: str) -> None:
     """A breaker's transition, outside private work: written as a `live.breaker` audit
     row, which `leg_states` reads across the deployment, counted and logged. A transition
     under private work leaves no record, since it says whether a person's own account
     answers."""
-    metrics.record_live_breaker_transition(kind=reg.engine, state=new.lower())
+    metrics.record_live_breaker_transition(kind=kind, state=new.lower())
     log.info("live breaker %s: %s -> %s", reg.source_id, old.lower(), new.lower())
     if codes_only():
         return

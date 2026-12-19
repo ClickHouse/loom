@@ -946,8 +946,9 @@ def _init_live_instruments(meter: Any) -> None:
         description="Notices to a live source's owners, by kind: a source its checklist refused",
         unit="1",
     )
-    # A rising share of `unavailable` or `rate_limited` beside the item states says cited
-    # items are served from their copies rather than read upstream.
+    # Every `fresh.verify` outside private work. A rising share of `unavailable` or
+    # `rate_limited` beside the item states says more fresh reads end with no current
+    # state read: the upstream fails, or its budget holds the calls.
     _live_verifies = meter.create_counter(
         name="loom.live.verifies",
         description=(

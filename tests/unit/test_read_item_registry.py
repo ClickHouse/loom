@@ -30,6 +30,10 @@ def _document(uri: str, **over: Any) -> dict[str, Any]:
             "source_name": "chat",
             "source_revision": "2026-01-02T03:04:05.000Z",
             "ingested_from": "C0123/1700000000.000100",
+            "read_at": "2026-01-02T03:05:00.000Z",
+            # JSON numbers, as the sync writes them.
+            "source_reply_count": 2,
+            "source_message_count": 3,
         },
         "content_sha256": "ab" * 32,
         "ingested_at": datetime(2026, 1, 2, tzinfo=UTC),
@@ -74,6 +78,11 @@ def test_a_thread_binds_and_a_channel_day_does_not() -> None:
         "2026-01-02T03:04:05.000Z",
         (0, 10),
         False,
+    )
+    assert (item.stored_read_at, item.stored_reply_count, item.stored_message_count) == (
+        "2026-01-02T03:05:00.000Z",
+        2,
+        3,
     )
     assert fresh.item_of("acme", "team", _document(day), None) is None
 

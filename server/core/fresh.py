@@ -82,3 +82,8 @@ class FreshItem:
     copy_namespace: str = ""
     # The registration id the mirrored copy names; '' outside a mirror.
     source_id: str = ""
+    # When the copy was read upstream (its `read_at`), and the replies and messages a
+    # slack thread's copy holds: its reader judges a change no revision shows by them.
+    stored_read_at: str = ""
+    stored_reply_count: int = 0
+    stored_message_count: int = 0

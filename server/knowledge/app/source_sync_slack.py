@@ -1327,7 +1327,7 @@ async def _complete_day(listing: _Range, d: date, messages: list[dict[str, Any]]
 # ---- threads ----------------------------------------------------------------------------
 
 
-def _edited_after(message: Mapping[str, Any], prior: dict[str, str] | None) -> bool:
+def _edited_after(message: Mapping[str, Any], prior: Mapping[str, str] | None) -> bool:
     """Whether a message was edited after the stored copy was read."""
     edited = message.get("edited")
     raw = str(edited.get("ts") or "") if isinstance(edited, Mapping) else ""
@@ -1346,6 +1346,24 @@ def _count(value: Any) -> int:
         return int(value or 0)
     except (TypeError, ValueError):
         return 0
+
+
+def thread_behind(
+    parent: Mapping[str, Any], prior: Mapping[str, str]
+) -> Literal["", "grew", "changed"]:
+    """How the stored copy `prior` (its `reply_count`, `message_count` and `read_at`) trails
+    the thread its live `parent` heads: `changed` when the parent was edited after the copy
+    was read, became a tombstone the copy still holds, or the thread lost replies; `grew`
+    when it only gained replies; '' when neither. A turn fetches the thread again on
+    either (`_thread`), and a fresh read reads either as changed."""
+    replies = _count(parent.get("reply_count"))
+    stored = _count(prior["reply_count"])
+    tomb = parent.get("subtype") == "tombstone" and _count(prior["message_count"]) > replies
+    if _edited_after(parent, prior) or tomb:
+        return "changed"
+    if replies > stored:
+        return "grew"
+    return "changed" if replies != stored else ""
 
 
 def _thread_item(t: _Turn, cid: str, ts: str, last: str) -> dict[str, Any]:
@@ -1384,20 +1402,17 @@ async def _thread(
             t.remove(uri, cause="optout")  # a person's request: at once, never coalesced
         t.result.skipped += 1
         return True
-    replies = _count(parent.get("reply_count"))
-    stored_replies = _count(prior["reply_count"]) if prior else 0
-    edited = _edited_after(parent, prior)
-    tomb = (
-        parent.get("subtype") == "tombstone"
-        and prior is not None
-        and _count(prior["message_count"]) > replies
-    )
-    grew = prior is not None and not (edited or tomb) and replies > stored_replies
-    if grew and defer_from is not None and at >= defer_from and _written_lately(t, prior or {}):
+    behind = thread_behind(parent, prior) if prior is not None else ""
+    if (
+        behind == "grew"
+        and defer_from is not None
+        and at >= defer_from
+        and _written_lately(t, prior or {})
+    ):
         t.result.skipped += 1  # it only grew, and was written within the hour
         t.waiting.add(f["id"])
         return True
-    refetch = prior is not None and (edited or tomb or replies != stored_replies)
+    refetch = bool(behind)
     # Only a thread `sync_item` fetches is worth a name lookup.
     fetching = not _skipped_unchanged(prior, f, uri, refetch=refetch)
     try:
@@ -2918,6 +2933,7 @@ __all__ = [
     "SLACK_TURN_SHARE",
     "ParticipantsUnreadable",
     "lane_of",
+    "thread_behind",
     "thread_removed",
     "turn",
 ]
