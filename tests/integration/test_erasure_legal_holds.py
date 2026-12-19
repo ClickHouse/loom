@@ -1262,3 +1262,64 @@ async def test_a_users_originals_past_one_filter_go_before_the_documents_that_na
     assert not w.api.live(w.twice) and not w.api.live(w.second)
     assert await records(w.org) == sorted([*w.records(), of_shared])
     assert await originals(w.org) == w.stored(_bytes_of(shared))
+
+
+@pytest.mark.slow
+async def test_under_postgres_a_users_erasure_binds_only_the_held_originals_the_user_uploaded(
+    control_plane_url: str, mint_test_token: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the delete of a user's upload records, or the census count of them,
+    is given a held original the user has no upload record of. One hold keeps another
+    writer's document and one of the user's two, each uploaded with an original. The
+    user's erasure, run in this process, gives every page of the delete and every count
+    the user's held original alone; the user's record of it stays, the record of their
+    other original goes, the other writer's stays, and the census passes."""
+    pg.enabled() or pytest.skip("the upload records are Postgres rows under that authority")
+    from server.erasure.api.erasure import ErasureRequestInput
+    from server.erasure.app import handlers
+    from server.erasure.store import steps_pg
+
+    org, tag = unique_org("eraseheldbnd"), uuid.uuid4().hex[:6]
+    ns, user, other = f"ehb-{tag}", f"u-{tag}", f"o-{tag}"
+    theirs, held, own = (f"doc://{name}-{tag}.md" for name in ("theirs", "held", "own"))
+    _uploader(control_plane_url, mint_test_token, org, ns, other).add(
+        theirs, original=_bytes_of(theirs)
+    )
+    author = _uploader(control_plane_url, mint_test_token, org, ns, user)
+    for uri in (held, own):
+        author.add(uri, original=_bytes_of(uri))
+    of_other, kept, erased = (
+        (who, ns, _sha(_bytes_of(uri))) for who, uri in ((other, theirs), (user, held), (user, own))
+    )
+    assert await _pg_upload_records(org) == sorted([of_other, kept, erased])
+    api = _admin(control_plane_url, mint_test_token, org, ns)
+    assert _place(api, theirs, held) == "H-1"
+
+    uploads = "loom.document_uploaders"
+    deleted: list[list[Any]] = []
+    counted: list[list[tuple[str, str]]] = []
+    delete_pages, count_originals = steps_pg._delete_pages, steps_pg._held_namespace_originals
+
+    async def recorded_delete(conn: Any, table: str, where: str, args: Any) -> int:
+        if table == uploads:
+            deleted.append(list(args))
+        return await delete_pages(conn, table, where, args)
+
+    async def recorded_count(conn: Any, table: str, *given: Any) -> int:
+        if table == uploads:
+            counted.append(list(given[-1]))
+        return await count_originals(conn, table, *given)
+
+    monkeypatch.setattr(steps_pg, "_delete_pages", recorded_delete)
+    monkeypatch.setattr(steps_pg, "_held_namespace_originals", recorded_count)
+    async with stores():
+        out = await handlers.handle_erasure_request(
+            ErasureRequestInput(org=org, scope_type="user_id", scope_value=user, requester="ops")
+        )
+    assert out.status == "completed", out
+
+    assert deleted and counted
+    assert all(args == [org, user, [ns], [kept[2]]] for args in deleted), deleted
+    assert all(originals == [(ns, kept[2])] for originals in counted), counted
+    assert await _pg_upload_records(org) == sorted([of_other, kept])
+    assert _left(out.census or {}) == {}

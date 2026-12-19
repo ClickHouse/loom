@@ -172,28 +172,38 @@ def test_the_scope_keeps_every_original_of_a_held_namespace_but_the_erasable() -
     assert HeldScope(namespaces=()).empty() and not SCOPE.empty()
 
 
-def test_exclude_carries_the_held_documents_originals() -> None:
-    """A filter that leaves the held documents out names the originals they name, whole,
-    for the Postgres statement that keeps a user's upload records of them: the filter of
-    a run beside a hold and a replay's filter by address alike, whichever documents the
-    replay's erasure waits on. A filter that leaves the held namespaces out names none,
-    as no record of a held namespace goes under it, nor does a filter that keeps to what
-    it names."""
+def test_exclude_carries_the_held_originals_the_user_uploaded() -> None:
+    """Fails when a filter that leaves the held documents out carries an original the
+    held documents name that no upload record of the user names, or drops one a record
+    names. It carries those the records name (`held_uploads`), for the Postgres statement
+    that keeps a user's upload records of them: the filter of a run beside a hold and a
+    replay's filter by address alike, whichever documents the replay's erasure waits on.
+    A scope with no such original carries none. A filter that leaves the held namespaces
+    out names none, as no record of a held namespace goes under it, nor does a filter that
+    keeps to what it names."""
+    named = (("legal", "sha-held"), ("legal", "sha-also"))
+    uploaded = (("legal", "sha-held"),)
     held = HeldScope(
         namespaces=("legal",),
         docs=(("legal", "doc://a", ""),),
         doc_keys=(11,),
-        blobs=(("legal", "sha-held"), ("legal", "sha-also")),
+        blobs=named,
+        held_uploads=uploaded,
     )
     exclude = held.exclusion(ch_params.chunks)
     assert exclude is not None and exclude.blobs == ()
-    assert exclude.held_blobs == held.blobs
+    assert exclude.held_blobs == uploaded
     for waited in ({("legal", "doc://a")}, set()):
         by_address = held.by_address(waited)
-        assert by_address.held_blobs == held.blobs and by_address.blobs == ()
+        assert by_address.held_blobs == uploaded and by_address.blobs == ()
     assert held.outside().held_blobs == ()
     page = include(ch_params.chunks, [("legal", "doc://a")], [11], [21], [("legal", "sha-free")])
     assert page is not None and page.held_blobs == ()
+
+    none_uploaded = HeldScope(namespaces=("legal",), blobs=named)
+    exclude = none_uploaded.exclusion(ch_params.chunks)
+    assert exclude is not None and exclude.held_blobs == ()
+    assert none_uploaded.by_address(set()).held_blobs == ()
 
 
 def _mode_of(call: ast.Call) -> ast.expr | None:

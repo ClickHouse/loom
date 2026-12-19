@@ -71,14 +71,14 @@ class DocFilter:
     # filter carries its documents.
     docs: tuple[tuple[str, str], ...] = ()
     namespaces: tuple[str, ...] = ()  # exclude and outside: the held namespaces
-    # (namespace, sha) of the originals the held documents name, whole: Postgres alone,
-    # where a user's upload records of them stay. Every `exclude` filter sets it, the one
-    # by address too: one built without it keeps no upload record. An `outside` filter
-    # needs none: it leaves the held namespaces' records to the pages of originals. For a
-    # user it is every original a stored version of a held document of the org's held
-    # namespaces names, of any writer and whatever the user uploaded. It is not cut to fit
+    # (namespace, sha) of the originals the held documents name that an upload record of
+    # the erased user names (`HeldScope.held_uploads`): Postgres alone, where the user's
+    # upload records of them stay. Every `exclude` filter sets it, the one by address too:
+    # one built without it keeps no upload record. An `outside` filter needs none: it
+    # leaves the held namespaces' records to the pages of originals. It is not cut to fit
     # as the lists above are: the statement binds it whole with every page of its delete,
-    # and the census once per count, and Postgres anti-joins the user's records with it. A
+    # and the census once per count, and Postgres anti-joins the user's records with it.
+    # It holds at most one pair per upload record of the user in the held namespaces. A
     # list the store refuses, as one past what a message carries, fails the step with
     # nothing more deleted, and the census with it.
     held_blobs: tuple[tuple[str, str], ...] = ()
@@ -148,6 +148,10 @@ class HeldScope:
     # Originals the held documents name: at their heads, and for a user's scope in every
     # stored version.
     blobs: tuple[tuple[str, str], ...] = ()
+    # Of `blobs`, the originals an upload record of the erased user names, under the
+    # Postgres authority: the list the delete of the user's upload records and its census
+    # count bind. Empty for a namespace's scope and under the ClickHouse authority.
+    held_uploads: tuple[tuple[str, str], ...] = ()
     # The only originals of a held namespace the erasure deletes. A namespace's scope:
     # those an erasable head names and no held head does. A user's: the user's own that
     # no stored version of a held document names, whether a head names them or not.
@@ -183,7 +187,7 @@ class HeldScope:
             blobs=blobs,
             docs=tuple((ns, uri) for ns, uri, _ in self.docs),
             namespaces=self.namespaces,
-            held_blobs=self.blobs,
+            held_blobs=self.held_uploads,
         )
 
     def by_address(self, waited: Collection[tuple[str, str]]) -> DocFilter:
@@ -193,16 +197,16 @@ class HeldScope:
         filter holds no key, chunk version or erasable original, so a ClickHouse
         statement on documents takes no predicate from it, and one on originals leaves
         out the held namespaces: the read of a scope's document ids under it leaves its
-        addresses out itself (`steps_pg.documents_in_clickhouse`). It carries the
-        originals the held documents name, as `exclusion` does and from the same read,
-        so the delete of a user's upload records under it keeps those of every held
-        original, of a document waited on or not. It is marked `by_address`: a user's
-        catalog step under it erases no original."""
+        addresses out itself (`steps_pg.documents_in_clickhouse`). It carries the held
+        originals the user's upload records name, as `exclusion` does and from the same
+        reads, so the delete of a user's upload records under it keeps those of every
+        held original, of a document waited on or not. It is marked `by_address`: a
+        user's catalog step under it erases no original."""
         return DocFilter(
             mode="exclude",
             docs=tuple((ns, uri) for ns, uri, _ in self.docs if (ns, uri) in waited),
             namespaces=self.namespaces,
-            held_blobs=self.blobs,
+            held_blobs=self.held_uploads,
             by_address=True,
         )
 

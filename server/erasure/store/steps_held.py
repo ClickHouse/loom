@@ -12,7 +12,7 @@ scope takes the user's spellings, lower-cased (`saga_steps.folded_spellings`).
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, NamedTuple
@@ -472,11 +472,19 @@ def _named_originals(
     `rows` of `_originals_sql(held=True)`, which for a user's scope reads every stored
     version, and those of every `_unpublished` head. Both halves hold every writer's
     documents, for a user scope too: a hold keeps an original whoever uploaded the same
-    bytes. A document step's held scope and a user's census both take the list from
-    here."""
+    bytes. A document step's held scope and a user's census both take the set from here,
+    and a user's cut it to the user's own upload records (`_held_uploads`)."""
     named = {(str(r["namespace"]), str(r["sha"])) for r in rows}
     heads = (*unpublished.mine, *unpublished.others)
     return named | {(ns, sha) for ns, _, _, b, a in heads for sha in (b, a) if sha}
+
+
+def _held_uploads(
+    kept: set[tuple[str, str]], uploaded: Iterable[tuple[str, str]]
+) -> list[tuple[str, str]]:
+    """Of the originals the held documents name, those an upload record of the user
+    names: the list the user's step and its census bind into Postgres."""
+    return sorted(kept.intersection(uploaded))
 
 
 async def held_addresses(
@@ -489,10 +497,13 @@ async def held_addresses(
 ) -> tuple[list[str], list[tuple[str, str]], list[tuple[str, str]]]:
     """The held namespaces of the scope and every document their holds cover, those a
     Postgres head holds before its row is published too: what a census leaves out. For a
-    user scope, also the originals the stored versions of any writer's held documents
-    name (`HeldScope.blobs`, the statement `held_scope` reads them with), whose upload
-    records the user's step keeps; a namespace's count does not use them, and they are
-    not read."""
+    user scope, also the originals the held documents name that the user's own upload
+    records of the held namespaces name (`_held_uploads`, the list `held_scope` hands
+    the user's step), whose upload records that step keeps. The user's records are read
+    first, and the originals the stored versions of any writer's held documents name,
+    with the statement `held_scope` reads them with, only for a user who has one. A
+    namespace's count uses neither, and reads neither. HoldsUnreadable when a read
+    fails, that of the upload records too."""
     held_ns, owners = await scope_holders(org, scope_type, scope, ch=ch)
     if not held_ns:
         return [], [], []
@@ -502,11 +513,12 @@ async def held_addresses(
     user = _user(scope_type)
     unpublished = await _unpublished(org, held_ns, spellings if user else (), owners=owners, ch=ch)
     pairs |= {(ns, uri) for ns, uri, *_ in unpublished.mine}
-    originals: set[tuple[str, str]] = set()
-    if user:
+    originals: list[tuple[str, str]] = []
+    uploaded = await _own_postgres_originals(org, str(scope), held_ns) if user else []
+    if uploaded:
         named = await _read(_originals_sql(held=True, stored=True), params, ch=ch)
-        originals = _named_originals(named, unpublished)
-    return held_ns, sorted(pairs), sorted(originals)
+        originals = _held_uploads(_named_originals(named, unpublished), uploaded)
+    return held_ns, sorted(pairs), originals
 
 
 async def held_scope(
@@ -527,7 +539,9 @@ async def held_scope(
     heads name. For a user the kept ones are those every stored version of a held
     document names, and the erasable ones the user's own that none of them names
     (`_own_originals_sql`, and under the Postgres authority the user's upload records
-    there). `holders`: the scope's `scope_holders`, when the caller already read them.
+    there); of the kept ones, those the same upload records name are `held_uploads`, the
+    list the delete of the user's upload records binds (`_held_uploads`).
+    `holders`: the scope's `scope_holders`, when the caller already read them.
     `committed_before`: of the held heads a delivery still owes, only those committed
     before it are held documents of the scope, for a replay's record after a ClickHouse
     restore, where every head committed since the restore point is owed again; the
@@ -575,8 +589,8 @@ async def held_scope(
         ch=ch,
     )
     candidates = {(str(r["namespace"]), str(r["sha"])) for r in erasable}
-    if user:
-        candidates.update(await _own_postgres_originals(org, user_id, held_ns))
+    uploaded = await _own_postgres_originals(org, user_id, held_ns) if user else []
+    candidates.update(uploaded)
     found = [
         (str(r["namespace"]), str(r["source_uri"]), str(r["stag"]).removeprefix("source:"))
         for r in docs
@@ -607,6 +621,7 @@ async def held_scope(
         doc_keys=tuple(sorted(set(keys))),
         version_ids=tuple(sorted(set(version_ids))),
         blobs=tuple(sorted(kept)),
+        held_uploads=tuple(_held_uploads(kept, uploaded)),
         # Less the kept ones: an unpublished held head's original, and the Postgres
         # records of the originals the statement left out.
         erasable_blobs=tuple(sorted(candidates - kept)),

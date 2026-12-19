@@ -4,7 +4,8 @@
 stay, a user runner's chunk versions are the user's own, a filter past its parameters is
 FilterOverflow, a user's address set reaches the documents and drafts that name them
 through columns other than `user_id`, a user's held originals are those of every writer's
-held documents, in every stored version, and the census gives them to the Postgres count,
+held documents, in every stored version, the user's filter and census carry those of
+them the user's own upload records name, and the census gives them to the Postgres count,
 a user's erasable originals are their own that no held version names, their Postgres
 upload records among them, the held heads not yet published are read before the stored
 versions, and past one filter the originals run as pages of their own, before the pages
@@ -341,17 +342,85 @@ def test_a_users_unpublished_held_heads_are_read_with_every_other_writers(
     assert args[5] == ["ana"]
 
 
-@pytest.mark.legal_holds
-def test_held_addresses_names_every_held_documents_originals_for_a_user_and_none_for_a_namespace(
+def _under_postgres(
+    monkeypatch: pytest.MonkeyPatch, uploaded: list[tuple[str, str]]
+) -> list[tuple[Any, ...]]:
+    """The Postgres authority with no mirror in its registry, where the user's upload
+    records name `uploaded`: the calls of that read, as (org, user id, namespaces)."""
+    from server.core import pg
+    from server.erasure.store import steps_pg
+
+    asked: list[tuple[Any, ...]] = []
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        assert "loom.knowledge_mirrors" in sql
+        return []
+
+    async def uploaded_by(org: str, user_id: str, *, namespaces: Any = None) -> list[Any]:
+        asked.append((org, user_id, namespaces))
+        return list(uploaded)
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    monkeypatch.setattr(steps_pg, "uploaded_by", uploaded_by)
+    return asked
+
+
+@pytest.mark.legal_holds  # the erasure's own hold reads, not the suite's stand-ins
+def test_a_users_filter_carries_only_the_held_originals_their_upload_records_name(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """For a user scope `held_addresses` answers the originals and artifacts the held
-    documents name, those of a head not published yet among them, whoever wrote it: the list
-    a document step's held scope holds. Another writer's unpublished head is none of the
-    user's held documents. A namespace scope's count does not use the originals, and
-    does not read them."""
-    from server.core import pg
+    """Fails when a user's filter or census carries a held original the user has no upload
+    record of, or drops one they have. The held documents name 503 originals: one the user
+    uploaded, 500 of other writers, and those of two heads not yet published, the user's
+    and another writer's. The user's four upload records name the first, the two
+    unpublished heads' and one no held document names. The filter that leaves the held
+    documents out and the census both carry the three held ones; the fourth is erasable;
+    the filter that leaves the held namespaces out carries no list."""
+    own, mine, theirs, free = "a" * 64, "b" * 64, "c" * 64, "d" * 64
+    others = [f"{i:064d}" for i in range(500)]
+    uploaded = [(NS, own), (NS, mine), (NS, theirs), (NS, free)]
 
+    async def unpublished(*_: Any, **__: Any) -> steps_held.Unpublished:
+        return steps_held.Unpublished(
+            [(NS, "doc://mine.md", "", mine, "")], [(NS, "doc://theirs.md", "", theirs, "")]
+        )
+
+    def answer(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        if _reads_kept_originals(sql):
+            return [{"namespace": NS, "sha": sha} for sha in (own, *others)]
+        if "cityHash64(p.1, p.2)" in sql:
+            return [{"k": 2}]
+        return _one_held_namespace(sql, params)
+
+    _under_postgres(monkeypatch, uploaded)
+    monkeypatch.setattr(steps_held, "_unpublished", unpublished)
+    ch = _Recording(answer)
+    held = _user_scope(ch)
+    wanted = ((NS, own), (NS, mine), (NS, theirs))
+    exclude = steps_held.exclusion(held)
+    assert exclude is not None
+    assert exclude.held_blobs == wanted, f"{len(exclude.held_blobs)} bound for 4 records"
+    assert held.outside().held_blobs == ()
+    assert held.held_uploads == wanted and held.erasable_blobs == ((NS, free),)
+    assert len(held.blobs) == 503 and set(wanted) < set(held.blobs)
+    _, _, counted = asyncio.run(
+        steps_held.held_addresses(ORG, "user_id", "ana", spellings=["ana"], ch=ch)  # type: ignore[arg-type]
+    )
+    assert tuple(counted) == wanted
+
+
+@pytest.mark.legal_holds
+def test_held_addresses_names_the_held_originals_a_user_uploaded_and_none_for_a_namespace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """For a user scope `held_addresses` answers, of the originals and artifacts the held
+    documents name, those of a head not published yet among them, whoever wrote it, the
+    ones an upload record of the user's in the held namespaces names: the list a document
+    step's filter carries. A record of an original no held document names is not among
+    them. Another writer's unpublished head is none of the user's held documents. A
+    namespace scope's count does not use the originals: it reads neither them nor an
+    upload record."""
     held, fresh, theirs = "doc://held.md", "doc://fresh.md", "doc://theirs.md"
     published, original, artifact, shared = "c" * 64, "a" * 64, "b" * 64, "d" * 64
     originals = steps_held._originals_sql(held=True, stored=True)
@@ -377,7 +446,8 @@ def test_held_addresses_names_every_held_documents_originals_for_a_user_and_none
             return steps_held.Unpublished(mine, others)
         return steps_held.Unpublished([*mine, *others], [])
 
-    monkeypatch.setattr(pg, "enabled", lambda: False)
+    uploaded = [(NS, original), (NS, shared), (NS, "e" * 64)]
+    asked = _under_postgres(monkeypatch, uploaded)
     monkeypatch.setattr(steps_held, "_unpublished", unpublished)
     named = [(NS, original), (NS, artifact), (NS, published), (NS, shared)]
 
@@ -385,18 +455,74 @@ def test_held_addresses_names_every_held_documents_originals_for_a_user_and_none
     of_user = asyncio.run(
         steps_held.held_addresses(ORG, "user_id", "ana", spellings=["ana"], ch=ch)  # type: ignore[arg-type]
     )
-    assert of_user == ([NS], [(NS, fresh), (NS, held)], named)
+    assert of_user == ([NS], [(NS, fresh), (NS, held)], [(NS, original), (NS, shared)])
+    assert asked == [(ORG, "ana", [NS])]
     assert [sql for sql, _ in ch.statements].count(originals) == 1
     scope = asyncio.run(
         steps_held.held_scope(ORG, "user_id", "ana", user_id="ana", spellings=["ana"], ch=ch)  # type: ignore[arg-type]
     )
     assert scope.blobs == tuple(named)
+    assert scope.held_uploads == tuple(of_user[2])
     assert [(ns, uri) for ns, uri, _ in scope.docs] == [(NS, held), (NS, fresh)]
 
     ch = _Recording(answer)
+    asked.clear()
     of_namespace = asyncio.run(steps_held.held_addresses(ORG, "namespace", NS, ch=ch))  # type: ignore[arg-type]
     assert of_namespace == ([NS], [(NS, fresh), (NS, held), (NS, theirs)], [])
     assert not any(_reads_kept_originals(sql) for sql, _ in ch.statements)
+    assert asked == []
+
+
+@pytest.mark.legal_holds
+def test_a_users_census_reads_no_kept_original_when_the_user_uploaded_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the census of a user with no upload record in a held namespace reads the
+    originals the held documents name, or hands the count one: it answers the held
+    documents as for any user, no original, and sends ClickHouse no read of them."""
+    held = "doc://held.md"
+
+    def answer(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        if _reads_kept_originals(sql):
+            return [{"namespace": NS, "sha": "a" * 64}]
+        if sql.startswith("SELECT namespace, source_uri"):  # the held documents
+            return [{"namespace": NS, "source_uri": held}]
+        return _one_held_namespace(sql, params)
+
+    async def unpublished(*_: Any, **__: Any) -> steps_held.Unpublished:
+        return steps_held.Unpublished([], [(NS, "doc://theirs.md", "", "b" * 64, "")])
+
+    asked = _under_postgres(monkeypatch, [])
+    monkeypatch.setattr(steps_held, "_unpublished", unpublished)
+    ch = _Recording(answer)
+    found = asyncio.run(
+        steps_held.held_addresses(ORG, "user_id", "ana", spellings=["ana"], ch=ch)  # type: ignore[arg-type]
+    )
+    assert found == ([NS], [(NS, held)], [])
+    assert asked == [(ORG, "ana", [NS])]
+    assert not any(_reads_kept_originals(sql) for sql, _ in ch.statements)
+
+
+@pytest.mark.legal_holds
+def test_a_users_upload_records_unread_fail_the_census_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a census of a user's scope answers a list of held originals though the
+    user's upload records could not be read: the list may lack an original the step
+    keeps, so the read is one of holds that cannot be read."""
+    from server.erasure.store import steps_pg
+
+    async def unread(*_: Any, **__: Any) -> list[Any]:
+        raise ConnectionError("pool closed")
+
+    _under_postgres(monkeypatch, [])
+    monkeypatch.setattr(steps_pg, "uploaded_by", unread)
+    with pytest.raises(steps_held.HoldsUnreadable):
+        asyncio.run(
+            steps_held.held_addresses(
+                ORG, "user_id", "ana", spellings=["ana"], ch=_Recording(_one_held_namespace)
+            )  # type: ignore[arg-type]
+        )
 
 
 def test_a_users_census_hands_the_held_originals_to_the_postgres_count(
@@ -540,10 +666,14 @@ def test_a_users_held_originals_are_those_of_every_stored_version(
 ) -> None:
     """A user's scope reads the originals a hold keeps from every stored version of the
     held documents, with one text for a document step's held scope and the census's held
-    addresses, so both keep the same originals. A namespace's scope reads the heads."""
-    from server.core import pg
+    addresses, which reads them for a user with an upload record in a held namespace, so
+    both keep the same originals. A namespace's scope reads the heads."""
 
-    monkeypatch.setattr(pg, "enabled", lambda: False)
+    async def unpublished(*_: Any, **__: Any) -> steps_held.Unpublished:
+        return steps_held.Unpublished([], [])
+
+    _under_postgres(monkeypatch, [(NS, "a" * 64)])
+    monkeypatch.setattr(steps_held, "_unpublished", unpublished)
 
     def kept(run: Callable[[_Recording], Any]) -> set[str]:
         ch = _Recording(_one_held_namespace)
@@ -551,13 +681,13 @@ def test_a_users_held_originals_are_those_of_every_stored_version(
         return {sql for sql, _ in ch.statements if _reads_kept_originals(sql)}
 
     user: dict[str, Any] = {"spellings": ["ana"]}
-    of_user = kept(
-        lambda ch: steps_held.held_scope(ORG, "user_id", "ana", user_id="ana", ch=ch, **user)  # type: ignore[arg-type]
-    ) | kept(lambda ch: steps_held.held_addresses(ORG, "user_id", "ana", ch=ch, **user))  # type: ignore[arg-type]
-    assert len(of_user) == 1
-    [text] = of_user
+    text = steps_held._originals_sql(held=True, stored=True)
     assert _OF_STORED in text and _OF_HEADS not in text
-    assert text == steps_held._originals_sql(held=True, stored=True)
+    of_step = kept(
+        lambda ch: steps_held.held_scope(ORG, "user_id", "ana", user_id="ana", ch=ch, **user)  # type: ignore[arg-type]
+    )
+    of_census = kept(lambda ch: steps_held.held_addresses(ORG, "user_id", "ana", ch=ch, **user))  # type: ignore[arg-type]
+    assert of_step == {text} and of_census == {text}
 
     of_namespace = kept(lambda ch: steps_held.held_scope(ORG, "namespace", NS, ch=ch))  # type: ignore[arg-type]
     assert of_namespace == {steps_held._originals_sql(held=True)}

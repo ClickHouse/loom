@@ -428,8 +428,14 @@ async def test_a_users_step_beside_a_hold_erases_an_unheld_original_whole(
     org = unique_org("catalog-pg")
     held = await blobs.put(org, NS, b"held", uploader="ana", ch=ch)
     free = await blobs.put(org, NS, b"free", uploader="ana", ch=ch)
-    # What a user's step reads: the original a held document names, and the user's other.
-    scope = HeldScope(namespaces=(NS,), blobs=((NS, held),), erasable_blobs=((NS, free),))
+    # What a user's step reads: the original a held document names, which the user's
+    # upload record names too, and the user's other.
+    scope = HeldScope(
+        namespaces=(NS,),
+        blobs=((NS, held),),
+        held_uploads=((NS, held),),
+        erasable_blobs=((NS, free),),
+    )
     one_filter = scope.exclusion(ch_params.chunks)
     page = include(ch_params.chunks, (), (), (), scope.erasable_blobs)
     assert one_filter is not None and page is not None
@@ -482,8 +488,9 @@ async def test_a_users_step_beside_a_hold_on_none_of_their_originals_deletes_eac
 ) -> None:
     """A namespace is held and no held document names an original the user uploaded: the
     user's census counts each of their upload records there, and their step deletes them
-    all and no other user's. So it is when the held documents name no original at all, the
-    statement then binding two empty lists, and when they name one another user uploaded."""
+    all and no other user's. So it is when the held documents name no original at all and
+    when they name one another user uploaded: the step and the count bind two empty lists
+    either way, as no upload record of the user names a held original."""
     from server.core import ch_params
     from server.erasure.app.saga_steps import USER_STEPS
     from server.erasure.domain.held_scope import HeldScope
@@ -498,7 +505,7 @@ async def test_a_users_step_beside_a_hold_on_none_of_their_originals_deletes_eac
 
     async def counted() -> int:
         census = await steps_pg.pg_residue(
-            org, "user_id", "ana", held_namespaces=[NS], held_originals=originals
+            org, "user_id", "ana", held_namespaces=[NS], held_originals=[]
         )
         return census["pg:loom.document_uploaders"]
 
@@ -547,7 +554,8 @@ async def test_beside_a_hold_a_users_step_and_census_plan_each_execution_with_th
 
     monkeypatch.setattr(pg, "dedicated", watched)
     monkeypatch.setattr(settings, "pg_erasure_page_rows", 1)
-    one_filter = HeldScope(namespaces=(NS,), blobs=tuple(held)).exclusion(ch_params.chunks)
+    scope = HeldScope(namespaces=(NS,), blobs=tuple(held), held_uploads=tuple(held))
+    one_filter = scope.exclusion(ch_params.chunks)
     with mutations.doc_filter_scope(one_filter):
         assert await steps_pg.delete_pg_document_catalog_by_user(org, "ana", []) == 6
     # Six pages of one record each, and the page that finds none.

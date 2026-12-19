@@ -1731,8 +1731,8 @@ async def _pg_held(
     ch: _CHClient | None,
 ) -> tuple[list[str], list[tuple[str, str]], list[tuple[str, str]]]:
     """The scope's held namespaces and the documents a legal hold keeps, whose Postgres
-    rows are not residue, and for a user scope the originals those documents name, whose
-    upload records are not either."""
+    rows are not residue, and for a user scope the originals those documents name that
+    the user's own upload records name, whose upload records are not either."""
     if not pg.enabled() or scope_type == "session":
         return [], [], []
     return await steps_held.held_addresses(org, scope_type, scope_value, spellings=spellings, ch=ch)

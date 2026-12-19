@@ -1554,7 +1554,9 @@ def _pg_upload_filter(f: DocFilter | None, first: int) -> tuple[str, list[Any]]:
     """The legal-hold filter on a user's upload records, its arguments numbered from
     `first`: under `exclude` every record goes but those of an original a held document
     names, in a held namespace too, and so under a replay's filter by address, which is
-    of that form and carries the same list. Under `outside` the records of the held
+    of that form and carries the same list. The list bound is of the held originals the
+    user's own upload records name (`DocFilter.held_blobs`): a pair per such record at
+    most, whatever the holds keep of other writers. Under `outside` the records of the held
     namespaces stay, and under `include` only the filter's originals' are taken
     (`_pg_blob_filter`): past one filter a record of a held namespace goes under the page
     of originals that erases its original, which finds the original by the record."""
@@ -3694,7 +3696,8 @@ async def _held_namespace_originals(
     held_originals: Sequence[tuple[str, str]],
 ) -> int:
     """The scope's rows of a table of originals (`_PG_HELD_BLOB_TABLES`) beside a hold: a
-    user's upload records but those of `held_originals`, as the user's step leaves them
+    user's upload records but those of `held_originals`, the held originals the user's
+    own upload records name (`steps_held.held_addresses`), as the user's step leaves them
     (`_pg_upload_filter`); any other count, the rows outside `held_namespaces`."""
     if table == _UPLOADERS and scope_type != "namespace":
         where, held_args = _not_held_originals(3), _storable_pairs(held_originals)
@@ -3739,7 +3742,8 @@ async def pg_residue(
     token (the user id alone when there are none), as `pg_tasks.delete` matches them. The
     rows of `held_documents`, which a legal hold keeps, are not residue, nor are the
     originals' rows of `held_namespaces`; a user's upload records count there too, but
-    those of `held_originals`, the originals the held documents name. A session scope counts
+    those of `held_originals`, the originals the held documents name among those the
+    user's own upload records name. A session scope counts
     its thread head, its message heads and its extraction jobs (`PG_SESSION`)."""
     if not pg.enabled():
         return {}

@@ -1065,14 +1065,16 @@ def test_the_hold_filter_keeps_a_held_namespace_s_originals_but_the_erasable_one
     assert steps_pg._pg_blob_filter(None, 3) == ("", [])
 
 
-# The condition that leaves out the upload records of the originals a held document names.
+# The condition that leaves out the upload records of the originals bound to it: those a
+# held document names among the ones the user's upload records name.
 NOT_HELD_ORIGINALS = (
     " AND NOT EXISTS (SELECT 1 FROM unnest($3::text[], $4::text[]) AS h(ns, sha)"
     " WHERE h.ns = namespace AND h.sha = sha256)"
 )
-# A scope with one held namespace whose held document names one original, and no erasable
-# original: what a step reads once the user's other originals are erased.
-HELD = HeldScope(namespaces=("held",), blobs=(("held", SHA),))
+# A scope with one held namespace whose held document names one original, which an upload
+# record of the user names, and no erasable original: what a step reads once the user's
+# other originals are erased.
+HELD = HeldScope(namespaces=("held",), blobs=(("held", SHA),), held_uploads=(("held", SHA),))
 
 
 class _Session:
@@ -1153,16 +1155,19 @@ def test_a_users_upload_records_go_beside_a_hold_but_those_of_the_held_originals
         (HELD, [["held"], [SHA]]),
         # A held namespace none of whose held documents names an original.
         (HeldScope(namespaces=("held",)), [[], []]),
+        # A held document names an original, and no upload record of the user names it.
+        (HeldScope(namespaces=("held",), blobs=(("held", SHA),)), [[], []]),
     ],
-    ids=["a held original", "no held original"],
+    ids=["a held original", "no held original", "held originals the user uploaded none of"],
 )
 def test_the_users_catalog_step_keeps_no_upload_record_by_namespace(
     monkeypatch: pytest.MonkeyPatch, scope: HeldScope, held: list[list[str]]
 ) -> None:
     """Beside a hold whose lists fit one filter the user's step sends one paged delete of
-    their upload records, which leaves out the originals the held documents name and names
-    no namespace: a record of an original the erasure erased goes in a held namespace too.
-    With no held original it binds two empty lists, so every record of the user's goes."""
+    their upload records, which leaves out the originals the held documents name that the
+    user's upload records name, and names no namespace: a record of an original the
+    erasure erased goes in a held namespace too. With no held original, or none the user
+    uploaded, it binds two empty lists, so every record of the user's goes."""
     session = _Session()
     _route(monkeypatch, session)
     f = scope.exclusion(ch_params.chunks)
