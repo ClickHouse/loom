@@ -400,9 +400,13 @@ A turn carries `input_tokens` (uncached), `cache_read_tokens`, `cache_creation_5
 price differently. Models the price table does not know are named in `unpriced_models` and
 stored with `cost_usd=0`, `priced=false`: read that as unknown, not free.
 
+A turn may also carry `prompt_id`, the prompt it answered, and `reasoning_tokens`, the
+share of `output_tokens` the provider reported as reasoning
+([join a turn with Loom's calls](#join-a-turn-with-looms-calls)).
+
 `cost.agent_summary` reads the series over a date window, grouped by `namespace`,
-`agent`, `day`, `model` (default), `consumer` or `session_id`. Rows carry turns, sessions,
-token classes, `cost_usd` and `unpriced_turns`.
+`agent`, `day`, `model` (default), `consumer`, `session_id` or `prompt_id`. Rows carry
+turns, sessions, token classes, `reasoning_tokens`, `cost_usd` and `unpriced_turns`.
 
 ### Track token usage and cost by session
 
@@ -438,6 +442,30 @@ group by `day`. The server buffers incoming turns, so retry a report for a turn 
 finished. If it stays empty, check the client's namespace, writer access, and `LOOM_USAGE`
 setting. Large reports can hit the [row limit](../../reference/operations/cost.md#costagent_summary),
 so use smaller date windows when you need the full set of sessions.
+
+### Join a turn with Loom's calls
+
+A client that declares a prompt id on its Loom calls (the `X-Loom-Prompt-Id` header, or
+`prompt_id` in an MCP call's `_meta.loom`) can post the same id as each turn's `prompt_id`.
+`cost.agent_summary` grouped by `prompt_id` then gives the client's own turns and tokens per
+prompt, and [`cost.summary` grouped by `prompt_id`](#spend-by-turn-run-and-session) gives
+Loom's calls of the same prompt: the two rows share the key. The Claude Code plugin's `Stop`
+hook sends the prompt id its hook calls declare: a turn takes the id the transcript records
+on its prompt, else, for the turns after the transcript's last prompt, the id the `Stop`
+payload names. A turn of an earlier prompt whose id the transcript does not record gets
+none.
+
+A malformed id (more than 128 characters, or a character outside letters, digits and
+`_ . : -`) is stored as `''`, the undeclared group, as a call's prompt id is; the turn is
+still recorded. `reasoning_tokens` is already inside `output_tokens`, so neither
+`cost_usd` nor the token totals change with it. A turn whose `reasoning_tokens` exceeds
+its `output_tokens` is stored with `reasoning_tokens` 0 and counted in the answer's
+`reasoning_dropped`. A server that predates these fields records the turn without them,
+and the hook does not send it again, so that turn stays in the undeclared group.
+
+```bash
+loom call cost.agent_summary from_date=<YYYY-MM-DD> to_date=<YYYY-MM-DD> 'group_by:=["prompt_id"]'
+```
 
 ## Which agents are talking to Loom
 

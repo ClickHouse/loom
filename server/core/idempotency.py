@@ -41,7 +41,7 @@ from datetime import datetime, timedelta
 from functools import partial
 from typing import Any
 
-from server.core import election_fence, leases, pg
+from server.core import election_fence, governance_journal, leases, pg
 from server.core.background import TaskSet
 from server.core.ch import decision_reads, get_client, own_write_reads
 from server.core.datetimes import naive_utc_now
@@ -379,11 +379,12 @@ async def check_owned(owner: Scope, operation: str, body_hash: str) -> CacheResu
             return CacheResult(hit=None, conflict=True, in_progress=True)
         row = await conn.fetchrow(_PG_READ, owner.org, owner.key)
         if row is not None and row["expired"]:
-            await conn.execute(
-                "DELETE FROM loom.idempotency WHERE org = $1 AND key_hash = $2",
-                owner.org,
-                owner.key,
-            )
+            with governance_journal.not_journalled("store.settled"):
+                await conn.execute(
+                    "DELETE FROM loom.idempotency WHERE org = $1 AND key_hash = $2",
+                    owner.org,
+                    owner.key,
+                )
             row = None
         if row is not None and row["request_digest"] != body_hash:
             return CacheResult(hit=None, conflict=True)
@@ -587,14 +588,15 @@ async def _pg_release(org: str, key: str, token: int, renewing: Any = None) -> N
     if renewing is not None:
         renewing.cancel()
     try:
-        await pg.execute(
-            "WITH gone AS (DELETE FROM loom.idempotency "
-            "  WHERE org = $1 AND key_hash = $2 AND lease_token = $3 AND state = 'running') "
-            "UPDATE loom.idempotency SET lease_until = now() "
-            "WHERE org = $1 AND key_hash = $2 AND lease_token = $3 AND state = 'committed'",
-            org,
-            key,
-            token,
-        )
+        with governance_journal.not_journalled("store.settled"):
+            await pg.execute(
+                "WITH gone AS (DELETE FROM loom.idempotency "
+                "  WHERE org = $1 AND key_hash = $2 AND lease_token = $3 AND state = 'running') "
+                "UPDATE loom.idempotency SET lease_until = now() "
+                "WHERE org = $1 AND key_hash = $2 AND lease_token = $3 AND state = 'committed'",
+                org,
+                key,
+                token,
+            )
     except Exception:  # noqa: BLE001 — the lease runs out instead
         log.warning("idempotency: claim release failed for key=%s", key)

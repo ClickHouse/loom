@@ -3470,8 +3470,8 @@ settings:
   # build without the indexes. [live]
   # vector_index_memory_budget_bytes: null
 
-  # Share, 0.01 to 1.0, of that budget one org's graphs may take; past it the org's own
-  # builds are held. 1.0 = no per-org share. [live]
+  # Share, 0.01 to 1.0, of vector_index_memory_budget_bytes one org's graphs may take;
+  # past it the org's own builds are held. 1.0 = no per-org share. [live]
   # vector_index_memory_org_share_max: 1.0
 
   # Builds of a vector index that has never been ready running at once in the
@@ -6463,8 +6463,7 @@ settings:
   # cost_budget_alert_share: 0.8
 
   # Estimated price of one GiB-month of ClickHouse storage, USD, for cost.summary's
-  # `estimated_cost_usd` and the Usage page. Unset: no cost figure, the bytes alone.
-  # [live]
+  # `estimated_cost_usd` and the Usage page. Unset: the figure leaves it out. [live]
   # cost_unit_price_storage_gib_month: null
 
   # Estimated price of one GiB-month of loaded vector index memory, USD, for
@@ -6740,6 +6739,13 @@ settings:
   # Seconds a request to document_s3_bucket may take to answer (a streamed download, per
   # chunk); past it the request fails as a store error (503). [restart]
   # document_s3_read_timeout_s: 30.0
+
+  # --- governance journal ---
+
+  # Where the governance journal lives: '' picks the document bucket when
+  # document_object_store is s3, else Postgres under the Postgres memory authority, else
+  # none, and no governance outbox row is written. Read at startup. [restart]
+  # governance_journal_store: ""
 
   # --- retention ---
   # Opt-in retention, applied as idempotent ALTER TABLE MODIFY TTL by

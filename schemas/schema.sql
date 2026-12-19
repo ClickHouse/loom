@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 272 tables + 6 views + 26 materialized views.
+-- Counts: 273 tables + 6 views + 26 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (272)
+-- Tables (273)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -295,6 +295,8 @@ CREATE TABLE IF NOT EXISTS loom.agent_turn_usage
     `cost_usd` Decimal(18, 6) DEFAULT 0,
     `priced` Bool DEFAULT false,
     `turn_at` DateTime64(3) DEFAULT now64(),
+    `prompt_id` String DEFAULT '',
+    `reasoning_tokens` UInt32 DEFAULT 0,
     `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9)))
 )
 ENGINE = ReplacingMergeTree(version)
@@ -3156,6 +3158,31 @@ ENGINE = ReplacingMergeTree(published_at)
 ORDER BY path
 TTL published_at + toIntervalDay(30)
 SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
+
+-- loom.governance_outbox
+CREATE TABLE IF NOT EXISTS loom.governance_outbox
+(
+    `record_id` UUID,
+    `committed_at` DateTime64(6) DEFAULT now64(6),
+    `org` LowCardinality(String),
+    `namespace` String DEFAULT '',
+    `kind` LowCardinality(String),
+    `effect` Enum8('restrictive' = 1, 'widening' = 2),
+    `filed_on` Enum8('namespace' = 1, 'org' = 2, 'deployment' = 3),
+    `change_id` String,
+    `actor` String DEFAULT '',
+    `config_generation` String DEFAULT '',
+    `body` String CODEC(ZSTD(3)),
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    INDEX org_bloom org TYPE bloom_filter GRANULARITY 1,
+    INDEX record_bloom record_id TYPE bloom_filter GRANULARITY 1
+)
+ENGINE = MergeTree
+PARTITION BY toDate(committed_at)
+ORDER BY (committed_at, record_id)
+SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
 
 -- loom.graph_projections
 CREATE TABLE IF NOT EXISTS loom.graph_projections

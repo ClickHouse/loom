@@ -1064,7 +1064,7 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_SEARCH_RERANK_TIMEOUT_S` | `float` | `8.0` | live | Seconds a knowledge.search waits on its reranker before it keeps the fused order. |
 | `LOOM_KNOWLEDGE_TEXT_INDEX_MERGES` | `bool` | `False` |  | Merges keep loom.chunks' two text indexes (true) or leave both out, so literal filters scan merged parts (false). Applied by `loom migrate`; set it the same on every process. |
 | `LOOM_VECTOR_INDEX_MEMORY_BUDGET_BYTES` | `int \| None` | `None` | live | Bytes of each ClickHouse replica's vector index cache that every vector index graph of the deployment may take, counted as loaded: the cache's growth when a build loaded the graph, else the allocator's block model. Unset = 80% of the replica's vector_similarity_index_cache_size. 0 turns every index off: no search reads one, no write copies a vector into one and the index workers drop every partition. Set 0 and wait for loom.chunk_vectors and loom.memory_vectors to empty before a rollback to a build without the indexes. |
-| `LOOM_VECTOR_INDEX_MEMORY_ORG_SHARE_MAX` | `float` | `1.0` | live | Share, 0.01 to 1.0, of that budget one org's graphs may take; past it the org's own builds are held. 1.0 = no per-org share. |
+| `LOOM_VECTOR_INDEX_MEMORY_ORG_SHARE_MAX` | `float` | `1.0` | live | Share, 0.01 to 1.0, of vector_index_memory_budget_bytes one org's graphs may take; past it the org's own builds are held. 1.0 = no per-org share. |
 | `LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT` | `int` | `2` | live | Builds of a vector index that has never been ready running at once in the deployment, 1 to 32, as each index's pass counts them when it begins; the others wait as `queued`, oldest first. A rebuild that drops copies of rows takes no slot. |
 | `LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT_PER_ORG` | `int` | `1` | live | Of those, builds of one org at once, 1 to 32. |
 | `LOOM_VECTOR_INDEX_PART_BUDGET` | `int` | `2500` | live | Active parts one vector index table may take, 10 to 10,000, as the part counts check it; on a managed service, whose part limit counts every table, the service's active parts within 4 times this. No build of this release reads it. |
@@ -2122,7 +2122,7 @@ Process shape, deployment, event stream and cost budgets.
 | `LOOM_DEFAULT_DAILY_COST_CAP_USD` | `float` | `1.0` |  | Daily LLM spend cap per namespace, USD: the workers and request steps that check it skip or refuse their model work once the cost of the current hour and the 24 before it reaches it. Overridden per namespace by loom.namespaces.daily_cost_cap_usd; 0.0 disables on both tiers. |
 | `LOOM_DEFAULT_DAILY_USER_COST_CAP_USD` | `float` | `0.0` | live | Separate daily cap per named user_id within a namespace, over the same hours, USD; 0 disables it. A namespace's daily_user_cost_cap_usd overrides this default when positive. |
 | `LOOM_COST_BUDGET_ALERT_SHARE` | `float` | `0.8` | live | Fraction of a cap that warns its namespace's configured inbox on the next check. |
-| `LOOM_COST_UNIT_PRICE_STORAGE_GIB_MONTH` | `float \| None` | `None` | live | Estimated price of one GiB-month of ClickHouse storage, USD, for cost.summary's `estimated_cost_usd` and the Usage page. Unset: no cost figure, the bytes alone. |
+| `LOOM_COST_UNIT_PRICE_STORAGE_GIB_MONTH` | `float \| None` | `None` | live | Estimated price of one GiB-month of ClickHouse storage, USD, for cost.summary's `estimated_cost_usd` and the Usage page. Unset: the figure leaves it out. |
 | `LOOM_COST_UNIT_PRICE_INDEX_MEMORY_GIB_MONTH` | `float \| None` | `None` | live | Estimated price of one GiB-month of loaded vector index memory, USD, for cost.summary's `estimated_cost_usd` and the Usage page. Unset: the figure leaves it out. |
 | `LOOM_COST_UNIT_PRICE_CPU_S` | `float \| None` | `None` | live | Estimated price of one ClickHouse CPU second, USD, for cost.summary's `estimated_cost_usd` and the Usage page. Unset: the figure leaves it out. |
 | `LOOM_BUDGET_SPEND_CACHE_SECONDS` | `float` | `60.0` | live | Seconds a namespace's caps and spend, read in one statement, answer this process's cost checks before they are read again; also the longest a failed read backs off before the next. 0 reads on every check. |
@@ -2195,6 +2195,12 @@ Storage: document originals, per-table retention and warm-tier moves.
 | `LOOM_DOCUMENT_S3_REGION` | `str` | `''` |  | Region of document_s3_bucket; empty takes the credential chain's region. |
 | `LOOM_DOCUMENT_S3_CONNECT_TIMEOUT_S` | `float` | `5.0` |  | Seconds a request to document_s3_bucket may take to connect; past it the request fails as a store error (503). |
 | `LOOM_DOCUMENT_S3_READ_TIMEOUT_S` | `float` | `30.0` |  | Seconds a request to document_s3_bucket may take to answer (a streamed download, per chunk); past it the request fails as a store error (503). |
+
+### Governance journal
+
+| Variable | Type | Default | Live | Meaning |
+| --- | --- | --- | --- | --- |
+| `LOOM_GOVERNANCE_JOURNAL_STORE` | `'' \| 'bucket' \| 'postgres'` | `''` |  | Where the governance journal lives: '' picks the document bucket when document_object_store is s3, else Postgres under the Postgres memory authority, else none, and no governance outbox row is written. Read at startup. |
 
 ### Retention
 

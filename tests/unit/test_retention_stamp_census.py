@@ -47,6 +47,7 @@ COMPUTED_TARGETS = {
     ("server/core/schema/table_rebuild.py", "copy_sql"): (
         "a table rebuild's copy into its twin and back: every row keeps its scope and stamps"
     ),
+    ("server/core/store/governance_outbox.py", "<module>"): "the Postgres governance outbox",
     ("server/core/unconfirmed.py", "<module>"): "the Postgres unconfirmed markers",
     ("server/core/vectors/index/state.py", "sql"): "a vector index's state table",
     ("server/core/vectors/index/state.py", "write_layered_sql"): "a vector index's state table",

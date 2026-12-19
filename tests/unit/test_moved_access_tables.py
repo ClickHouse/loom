@@ -16,7 +16,7 @@ with what it is:
 - `pg`: a Postgres statement on the head; `copy`: the boot copy's read of its source, or a
   user erasure's change of the frozen source a copy left;
 - `ch_only`: run only under ClickHouse-only, the head's writer or reader standing in for it
-  under Postgres (`BRANCHED_BY` names the caller that branches when the function does not);
+  under Postgres (`BRANCHED_BY` names the callers that branch when the function does not);
 - `gauge`: the gauges' client, outside the guard; `builder`: a statement another listed
   function runs, after a `;` the tables it reads beside when that function reads the mirror;
   `mention`: a table list or a view's text, no read of the rows.
@@ -133,6 +133,7 @@ SITES = {
     "server/erasure/app/org_delete.py::_pg_batches": "pg: org deletion's Postgres batches",
     "server/erasure/app/storage_clear.py::_deleted_tables": "mention: the erasure census's step tables",
     "server/erasure/store/census.py::classified_tables": "mention: the erasure census's step tables",
+    "server/erasure/store/census.py::content_tables": "mention: the tables a removal path covers",
     "server/erasure/store/org_deletions.py::org_namespaces": "orgs: 503; beside memory and documents",
     "server/erasure/store/org_scope.py::pg_counts": "pg: org deletion's Postgres counts",
     "server/erasure/store/retention_backfill.py::_pair_items": "pg: _head_pair_items under Postgres",
@@ -301,6 +302,7 @@ GRANT_SITES = {
     "server/erasure/app/org_delete.py::_pg_batches": "pg: org deletion's Postgres batches",
     "server/erasure/app/storage_clear.py::_deleted_tables": "mention: the erasure census's step tables",
     "server/erasure/store/census.py::classified_tables": "mention: the erasure census's step tables",
+    "server/erasure/store/census.py::content_tables": "mention: the tables a removal path covers",
     "server/erasure/store/org_scope.py::pg_counts": "pg: org deletion's Postgres counts",
     "server/erasure/store/stamped.py::owner_steps": "mention: the erasure census's step tables",
     "server/erasure/store/steps_pg.py::_access_writes": "pg: the failover check's count of later access writes",
@@ -377,6 +379,7 @@ GROUP_SITES = {
     "server/erasure/app/org_delete.py::_pg_batches": "pg: org deletion's Postgres batches",
     "server/erasure/app/storage_clear.py::_deleted_tables": "mention: the erasure census's step tables",
     "server/erasure/store/census.py::classified_tables": "mention: the erasure census's step tables",
+    "server/erasure/store/census.py::content_tables": "mention: the tables a removal path covers",
     "server/erasure/store/org_scope.py::pg_counts": "pg: org deletion's Postgres counts",
     "server/erasure/store/stamped.py::owner_steps": "mention: the erasure census's step tables",
     "server/erasure/store/steps_pg.py::_access_writes": "pg: the failover check's count of later access writes",
@@ -420,6 +423,7 @@ COLLECTION_SITES = {
     "server/erasure/app/org_delete.py::_pg_batches": "pg: org deletion's Postgres batches",
     "server/erasure/app/storage_clear.py::_deleted_tables": "mention: the erasure census's step tables",
     "server/erasure/store/census.py::classified_tables": "mention: the erasure census's step tables",
+    "server/erasure/store/census.py::content_tables": "mention: the tables a removal path covers",
     "server/erasure/store/org_scope.py::pg_counts": "pg: org deletion's Postgres counts",
     "server/erasure/store/stamped.py::owner_steps": "mention: the erasure census's step tables",
     "server/erasure/store/steps_pg.py::_access_writes": "pg: the failover check's count of later access writes",
@@ -459,53 +463,63 @@ SKIP_SITES = {
     "server/memory/workers/profile_consolidation.py::run_pass",
 }
 
-# A `ch_only` function that does not branch itself, and the caller that does.
-BRANCHED_BY = {
-    "server/auth/delegation.py::_clickhouse_account": "server/auth/delegation.py::_creator_account",
-    "server/knowledge/store/connected_accounts.py::_clickhouse_standing": (
-        "server/knowledge/store/connected_accounts.py::account_active"
+# A `ch_only` function that does not branch itself, and the caller that does (each of its
+# callers, when it has more than one).
+BRANCHED_BY: dict[str, tuple[str, ...]] = {
+    "server/auth/context.py::_granted_namespaces": (
+        "server/auth/context.py::resolve_my_namespaces",
+        "server/auth/context.py::_delegated_namespaces",
     ),
-    "server/cli/cell_scim.py::_page_sql": "server/cli/cell_scim.py::_page",
+    "server/auth/delegation.py::_clickhouse_account": (
+        "server/auth/delegation.py::_creator_account",
+    ),
+    "server/knowledge/store/connected_accounts.py::_clickhouse_standing": (
+        "server/knowledge/store/connected_accounts.py::account_active",
+    ),
+    "server/cli/cell_scim.py::_page_sql": ("server/cli/cell_scim.py::_page",),
     "server/identity/app/me_service_accounts.py::_listed_clickhouse": (
-        "server/identity/app/me_service_accounts.py::me_service_accounts_list"
+        "server/identity/app/me_service_accounts.py::me_service_accounts_list",
     ),
     "server/identity/app/namespace.py::_clickhouse_browse": (
-        "server/identity/app/namespace.py::handle_namespace_browse"
+        "server/identity/app/namespace.py::handle_namespace_browse",
     ),
     "server/identity/app/namespace.py::_listed_in_clickhouse": (
-        "server/identity/app/namespace.py::handle_namespace_list"
+        "server/identity/app/namespace.py::handle_namespace_list",
     ),
     "server/identity/store/namespaces.py::unclaimed_rows": (
-        "server/identity/app/agent_claim.py::_proven"
+        "server/identity/app/agent_claim.py::_proven",
     ),
     "server/knowledge/store/sources.py::_failing_sources_sql": (
-        "server/knowledge/store/sources.py::failing_sources"
+        "server/knowledge/store/sources.py::failing_sources",
     ),
-    "server/observability/budget.py::spend_sql": "server/observability/budget.py::_read",
+    "server/observability/budget.py::spend_sql": ("server/observability/budget.py::_read",),
     "server/erasure/store/steps_principals.py::retire_personal_collection_by_user": (
-        "server/erasure/app/saga_steps.py::_step_retire_personal_collection_by_user"
+        "server/erasure/app/saga_steps.py::_step_retire_personal_collection_by_user",
     ),
     "server/identity/store/namespace_census.py::in_use": (
-        "server/erasure/app/ledger_reads.py::pg_answered_tables"
+        "server/erasure/app/ledger_reads.py::pg_answered_tables",
     ),
     "server/erasure/store/steps_principals.py::groups_of_user": (
-        "server/erasure/app/saga_steps.py::_step_remove_from_groups_by_user"
+        "server/erasure/app/saga_steps.py::_step_remove_from_groups_by_user",
     ),
     "server/erasure/store/steps_principals.py::remove_from_group": (
-        "server/erasure/app/saga_steps.py::_step_remove_from_groups_by_user"
+        "server/erasure/app/saga_steps.py::_step_remove_from_groups_by_user",
     ),
     "server/erasure/store/steps_principals.py::collections_created_by": (
-        "server/erasure/app/saga_steps.py::_step_forget_collection_owner_by_user"
+        "server/erasure/app/saga_steps.py::_step_forget_collection_owner_by_user",
     ),
     "server/erasure/store/steps_principals.py::forget_collection_owner_by_user": (
-        "server/erasure/app/saga_steps.py::_step_forget_collection_owner_by_user"
+        "server/erasure/app/saga_steps.py::_step_forget_collection_owner_by_user",
     ),
-    "server/auth/sharing.py::_load_groups": "server/auth/sharing.py::groups_of",
+    "server/auth/sharing.py::_load_groups": (
+        "server/auth/sharing.py::groups_of",
+        "server/auth/sharing.py::groups_with_members",
+    ),
     "server/identity/app/scim_groups.py::_stored_version": (
-        "server/identity/app/scim_groups.py::create_group"
+        "server/identity/app/scim_groups.py::create_group",
     ),
     "server/identity/store/collections.py::stored_version": (
-        "server/identity/app/collections.py::_write_new"
+        "server/identity/app/collections.py::_write_new",
     ),
 }
 
@@ -770,7 +784,7 @@ def test_a_clickhouse_only_statement_runs_behind_a_mode_branch(sites: dict[str, 
     for site, entry in sites.items():
         if not entry.startswith("ch_only:"):
             continue
-        branching = BRANCHED_BY.get(site, site)
-        assert "pg.enabled()" in _source(branching), site
-        if branching != site:
-            assert site.split("::")[1] in _source(branching), site
+        for caller in BRANCHED_BY.get(site, (site,)):
+            assert "pg.enabled()" in _source(caller), site
+            if caller != site:
+                assert site.split("::")[1] in _source(caller), site

@@ -24,7 +24,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 import server.memory.store as memory_repo
-from server.core import leases, org_quota
+from server.core import governance_journal, leases, org_quota
 from server.core.ch import sequential_reads
 from server.core.errors import OverloadedError
 from server.core.hashing import hash_text, sha256_value
@@ -431,5 +431,6 @@ async def handle_memory_consolidate_apply(
             if time.monotonic() - asked >= _APPLY_SECONDS:
                 answers.append(_answer(sent, SKIPPED, NOT_REACHED))  # the caller resends it
                 continue
-            answers.append(await _apply(ch, embedder, input, sent, cover))
+            with governance_journal.not_journalled("memory.consolidate"):
+                answers.append(await _apply(ch, embedder, input, sent, cover))
     return MemoryConsolidateApplyOutput(clusters=answers)

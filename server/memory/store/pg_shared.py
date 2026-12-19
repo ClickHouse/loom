@@ -32,7 +32,7 @@ from uuid import UUID, uuid4
 
 import numpy as np
 
-from server.core import jobs, pg, pg_lease
+from server.core import governance_journal, jobs, pg, pg_lease
 from server.core.ch import set_query_tag
 from server.core.ch_params import chunks, chunks_multi, pair_widths, rendered_width
 from server.core.ch_writes import (
@@ -470,8 +470,9 @@ async def commit(
 ) -> jobs.Job:
     """In `conn`'s transaction, once `head` is locked: `row` (a loom.shared version row, its
     version drawn above the head's) becomes the head, keeping its memory id, its sources
-    become `row`'s `promoted_from` entries with their memory ids from `sources`, and the
-    version's `shared.publish` job is enqueued, held by the caller for `lease_s`
+    become `row`'s `promoted_from` entries with their memory ids from `sources`, a demote's
+    governance record is written (`governance_journal.commit_pending`), and the version's
+    `shared.publish` job is enqueued, held by the caller for `lease_s`
     (`jobs.enqueue_held`), which sends it after the commit."""
     org, namespace, key = str(row["org"]), str(row["namespace"]), str(row["memory_key"])
     await conn.execute(
@@ -485,7 +486,8 @@ async def commit(
         actor,
         source_class,
     )
-    await conn.execute(_DROP_SOURCES, org, namespace, key)
+    with governance_journal.not_journalled("memory.promote"):
+        await conn.execute(_DROP_SOURCES, org, namespace, key)
     entries = list(dict.fromkeys(row.get("promoted_from") or []))
     if entries:
         ids = [sources.get(e) for e in entries]
@@ -498,6 +500,7 @@ async def commit(
             entries,
             [None if i is None else UUID(str(i)) for i in ids],
         )
+    await governance_journal.commit_pending(conn)
     payload = job_payload(namespace, head.memory_id, row, sources=sources, vector=vector)
     return await jobs.enqueue_held(
         org, KIND, payload, namespace=namespace, lease_s=lease_s, conn=conn
@@ -1001,8 +1004,9 @@ async def delete_below(org: str, namespace: str, pins: Mapping[str, int], *, ch:
             "keys": [k for k, _ in part],
             "versions": [int(v) for _, v in part],
         }
-        for table in ("loom.shared", "loom.shared_versions"):
-            n += await _delete_counted(table, _BELOW, params, ch)
+        with governance_journal.not_journalled("pg.delivery"):
+            for table in ("loom.shared", "loom.shared_versions"):
+                n += await _delete_counted(table, _BELOW, params, ch)
     return n
 
 

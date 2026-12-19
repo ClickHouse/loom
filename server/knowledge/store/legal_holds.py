@@ -11,7 +11,7 @@ from datetime import datetime
 from typing import Any
 
 from server.code.domain.index.repo_documents import ADDRESS_ROOT
-from server.core import ch_params, pg, pg_registry
+from server.core import ch_params, governance_journal, pg, pg_registry
 from server.core.ch import sequential_reads
 from server.core.naming import is_mirror_name
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
@@ -807,11 +807,12 @@ async def delete_older_versions(
         for r in rows
         if int(r["version"]) < newest[int(r["hold_no"])]
     )
-    for part in ch_params.chunks(older):
-        await client.execute(
-            f"DELETE FROM {TABLE} WHERE org = {{org:String}} AND namespace = {{ns:String}} "
-            "AND (hold_no, version) IN {pairs:Array(Tuple(UInt32, UInt64))}",
-            params={"org": org, "ns": namespace, "pairs": list(part)},
-            settings={"lightweight_deletes_sync": 2},
-        )
+    with governance_journal.not_journalled("store.superseded"):
+        for part in ch_params.chunks(older):
+            await client.execute(
+                f"DELETE FROM {TABLE} WHERE org = {{org:String}} AND namespace = {{ns:String}} "
+                "AND (hold_no, version) IN {pairs:Array(Tuple(UInt32, UInt64))}",
+                params={"org": org, "ns": namespace, "pairs": list(part)},
+                settings={"lightweight_deletes_sync": 2},
+            )
     return len(older)

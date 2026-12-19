@@ -9054,6 +9054,11 @@ fn cost_record_turns() {
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "cost.record_turns:turns_dated_ahead"
     );
+    assert_eq!(
+        encoded["reasoning_dropped"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "cost.record_turns:reasoning_dropped"
+    );
 }
 #[test]
 fn cost_agent_summary() {

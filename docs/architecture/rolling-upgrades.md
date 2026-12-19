@@ -10457,7 +10457,38 @@ in ClickHouse as before.
      `tests/unit/test_usage_measures.py` check N's reading of the N-1 row, and the
      mixed-version gate does not check this rule.
 
-508. **A call names a namespace of at most 128 characters and an org of at most 2,048
+508. **A client's turn names the prompt it answered** (migration
+     `278_turn_usage_prompt.sql`; `prompt_id` and `reasoning_tokens` on a turn of
+     `cost.record_turns`, `prompt_id` in `cost.agent_summary`'s `group_by`): the migration
+     adds the two columns to `loom.agent_turn_usage` with defaults, so nothing is gated. N
+     stores each turn's prompt id and reasoning tokens. N-1 ignores both nested fields and
+     inserts with its own column list, so its rows read `''` and 0. The Stop hook marks a
+     turn sent before it posts it, so a turn an N-1 replica recorded keeps no prompt id for
+     good: no Stop sends it again, and N reads it under the undeclared prompt `''`. N-1
+     answers `cost.agent_summary` grouped by `prompt_id` with 422, so while both builds
+     serve, the same call answers either way. A rollback leaves the columns and what N
+     wrote in them, which N-1 never reads. `tests/unit/test_agent_turn_usage.py` and
+     `tests/integration/test_agent_turn_usage.py` check N's side; the mixed-version gate
+     checks both builds (`agent_turn_prompts_across`).
+509. **The governance outbox** (`loom.governance_outbox`, ClickHouse migration
+     `279_governance_outbox.sql` and Postgres migration `117_governance_outbox.sql`): N
+     writes one row per removal before the removal's first write when a journal store is
+     configured, and runs a removal's ClickHouse writes as quorum writes. N-1 neither
+     reads nor inserts into either table, so a removal N-1 serves writes no row; a reader
+     that needs every removal's row waits for `machines.fleet_at(ch, OUTBOX_MIGRATION)`
+     ([governance journal](governance-journal.md#rolling-upgrades)). N-1's org deletion
+     deletes from every ClickHouse table with an `org` column that its own lists do not
+     keep, so an org deletion N-1 runs in the window deletes that org's ClickHouse outbox
+     rows with a mutation, the `org.delete` record N wrote among them. That is harmless
+     while nothing reads the outbox, and a reader counts on its rows only from the fleet
+     check on, when no N-1 runs. N-1's Postgres org deletion walks a fixed list without
+     the table. A quorum insert lands as any insert for N-1's reads. A rollback needs no
+     step: N-1 ignores both tables, and its org deletions then delete the outbox rows of
+     the orgs they remove. `tests/unit/test_governance_journal_record.py` and
+     `tests/unit/test_quorum_writes.py` check N's side; the mixed-version gate does not
+     check this rule.
+
+510. **A call names a namespace of at most 128 characters and an org of at most 2,048
      bytes** (no migration, no stored form): while both builds serve, an N-1 server
      admits a call that names a longer one and stores rows under it. N refuses a longer
      namespace in `namespace`, `from_namespace`, `to_namespace` or `target_namespace` and
@@ -10601,6 +10632,10 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   the base build reads that row as one op of the same cost. This build answers the
   namespace's `cost.budget_status` as `partial`, and the base build answers it without
   the field (`cost_by_model_across`, rules 469 and 493);
+- a client turn posted to the base build with a prompt id is recorded, and this build
+  reads it under the undeclared prompt `''`; the base build refuses `cost.agent_summary`
+  grouped by `prompt_id` with a 422, and where it groups by it the turn keeps its id
+  (`agent_turn_prompts_across`, rule 508);
 - a build on a ledger newer than itself logs the WARNING;
 - every asset each dashboard page names loads from a replica of the other build
   (rule 9);

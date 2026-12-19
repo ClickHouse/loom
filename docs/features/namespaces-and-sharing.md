@@ -1069,11 +1069,11 @@ conflicts as `conflicts.list` counts them: two conflicted rows that name each ot
 one, and a conflicted row that none names back is one on its own. Under every other kind
 `open_conflicts` is null. A kind carries
 its whole count (`total`), `truncated` when it holds more than `limit` lists (10 per kind
-by default, at most 100) or, on the assistant connection, when rows of it were dropped to
-fit the tool result bound, why its rows wait (`reason`), the operation and role that
+by default, at most 100), why its rows wait (`reason`), the operation and role that
 settle one (`settle_op`, `settle_role`), the lowest role that may list it
 (`listing_role`), and `capped` when its read stopped at a scan cap, so that `total` is a
-floor. An item names one row by its key, id, version and identity columns, with
+floor. On the assistant connection `truncated` is also set when rows of the kind were
+dropped to fit the tool result bound. An item names one row by its key, id, version and identity columns, with
 `source_class`, `sensitivity` and `updated_at`, and never carries its value. Under every
 kind it also carries who verified the row and when (`verified_by`, `verified_at`): empty
 and null when nobody did. Its `state` is empty under every kind except

@@ -45,7 +45,7 @@ from server.auth.sharing import is_collection
 from server.auth.single_user import acting_subject
 from server.clients._checked_access import Credential
 from server.code.domain.index.remote import written_ref
-from server.core import ch, leases, pg, request_work, rmt_carry
+from server.core import ch, governance_journal, leases, pg, request_work, rmt_carry
 from server.core.ch import sequential_reads
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.diagnostics import private_work
@@ -2411,26 +2411,33 @@ async def handle_knowledge_source_remove(
                 if input.delete_documents
                 else 0
             )
-        # The delete request rides on the inactive registry row, which no sync-state
-        # write touches. It is recorded even with no documents counted now: a sync
-        # turn running meanwhile may still write one, and the worker clears the
-        # request once none is left.
-        pending_delete = input.delete_documents
-        queued = None
-        if assigned or src.access == domain.MIRRORED_ACCESS:
-            # A mirrored source's copies, an owner's worker copies among them, always
-            # go, and so do an assigned source's: every reader of the namespace reads
-            # those until they are tombstoned.
-            queued = await _queue_removal(src)
-            pending_delete = queued is not None
-        copies = await _removed_copies(src, queued=pending_delete) if worker else ""
-        retired = domain.retired(src, pending_delete)
-        from server.knowledge.app.source_push import retire
+        async with governance_journal.removal(
+            "knowledge.source.remove",
+            org=src.org,
+            namespace=src.namespace,
+            body={"source_id": src.source_id, "documents": bool(input.delete_documents)},
+            actor=writer_actor(),
+        ):
+            # The delete request rides on the inactive registry row, which no sync-state
+            # write touches. It is recorded even with no documents counted now: a sync
+            # turn running meanwhile may still write one, and the worker clears the
+            # request once none is left.
+            pending_delete = input.delete_documents
+            queued = None
+            if assigned or src.access == domain.MIRRORED_ACCESS:
+                # A mirrored source's copies, an owner's worker copies among them, always
+                # go, and so do an assigned source's: every reader of the namespace reads
+                # those until they are tombstoned.
+                queued = await _queue_removal(src)
+                pending_delete = queued is not None
+            copies = await _removed_copies(src, queued=pending_delete) if worker else ""
+            retired = domain.retired(src, pending_delete)
+            from server.knowledge.app.source_push import retire
 
-        await retire(src)
-        await _write_removed(retired, queued)
-        await _drop_exclusions(src)
-        unsettled = await _drop_governance(src.org, src.namespace, [src])
+            await retire(src)
+            await _write_removed(retired, queued)
+            await _drop_exclusions(src)
+            unsettled = await _drop_governance(src.org, src.namespace, [src])
     # After the lease: candidates are paged, and a failure leaves them to governance.
     from server.knowledge.app import document_removals  # it builds on the write path
 

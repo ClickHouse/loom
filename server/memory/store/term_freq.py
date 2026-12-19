@@ -22,7 +22,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from server.core import bm25, leases, pg
+from server.core import bm25, governance_journal, leases, pg
 from server.core.ch import statement_timeout
 from server.core.naming import is_reserved_name
 from server.core.schema.prechecks import BACKFILLED
@@ -174,17 +174,18 @@ async def rebuild(
         return dict.fromkeys(planes, 0)  # private candidates contribute no corpus statistics
     deleted: dict[str, int] = {}
     params = {"org": org, "ns": namespace}
-    for plane in planes:
-        if plane == "spelling":
-            deleted[plane] = await _rebuild_spellings(ch, org, namespace)
-            continue
-        table, inserts = _REBUILD_SQL[plane]
-        deleted[plane] = await _delete(ch, table, params)
-        if plane == "sessions" and pg.enabled():
-            await _rebuild_sessions_by_month(ch, params)
-            continue
-        for sql in inserts:
-            await ch.execute(sql, params=params)
+    with governance_journal.not_journalled("store.derived"):
+        for plane in planes:
+            if plane == "spelling":
+                deleted[plane] = await _rebuild_spellings(ch, org, namespace)
+                continue
+            table, inserts = _REBUILD_SQL[plane]
+            deleted[plane] = await _delete(ch, table, params)
+            if plane == "sessions" and pg.enabled():
+                await _rebuild_sessions_by_month(ch, params)
+                continue
+            for sql in inserts:
+                await ch.execute(sql, params=params)
     return deleted
 
 

@@ -618,6 +618,7 @@
  "facts_traverse_hub_share": 0.01,
  "facts_traverse_rank_by": "cosine",
  "git_history": "local",
+ "governance_journal_store": "",
  "grant_cache_ttl_seconds": 10.0,
  "graph_relink_interval_s": 3600,
  "hsts_max_age_seconds": 31536000,

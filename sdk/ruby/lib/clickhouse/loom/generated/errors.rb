@@ -880,7 +880,7 @@ module ClickHouse
       CODE = "OVERLOADED"
     end
 
-    # `OVERRIDE_NOT_STORED`: HTTP 409. 409 — ClickHouse refused to store the override (a read-only user, for example), so no process changed; the server log has the reason.
+    # `OVERRIDE_NOT_STORED`: HTTP 409. 409 — the store refused the override (a read-only user, for example), so no process changed; the server log has the reason.
     class OverrideNotStored < Error
       CODE = "OVERRIDE_NOT_STORED"
     end

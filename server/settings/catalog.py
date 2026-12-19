@@ -2907,8 +2907,8 @@ class KnowledgeSettings(BaseModel):
     # 0 and wait for loom.chunk_vectors and loom.memory_vectors to empty before a
     # rollback to a build without the indexes.
     vector_index_memory_budget_bytes: Annotated[int | None, LIVE] = Field(default=None, ge=0)
-    # Share, 0.01 to 1.0, of that budget one org's graphs may take; past it the org's own
-    # builds are held. 1.0 = no per-org share.
+    # Share, 0.01 to 1.0, of vector_index_memory_budget_bytes one org's graphs may take;
+    # past it the org's own builds are held. 1.0 = no per-org share.
     vector_index_memory_org_share_max: Annotated[float, LIVE] = Field(default=1.0, ge=0.01, le=1.0)
     # Builds of a vector index that has never been ready running at once in the
     # deployment, 1 to 32, as each index's pass counts them when it begins; the others
@@ -6679,7 +6679,7 @@ class RuntimeSettings(BaseModel):
     # Fraction of a cap that warns its namespace's configured inbox on the next check.
     cost_budget_alert_share: Annotated[float, LIVE] = Field(default=0.8, gt=0, le=1)
     # Estimated price of one GiB-month of ClickHouse storage, USD, for cost.summary's
-    # `estimated_cost_usd` and the Usage page. Unset: no cost figure, the bytes alone.
+    # `estimated_cost_usd` and the Usage page. Unset: the figure leaves it out.
     cost_unit_price_storage_gib_month: Annotated[float | None, LIVE] = Field(default=None, ge=0)
     # Estimated price of one GiB-month of loaded vector index memory, USD, for
     # cost.summary's `estimated_cost_usd` and the Usage page. Unset: the figure leaves it out.
@@ -6950,6 +6950,12 @@ class StorageSettings(BaseModel):
     # Seconds a request to document_s3_bucket may take to answer (a streamed download,
     # per chunk); past it the request fails as a store error (503).
     document_s3_read_timeout_s: float = Field(default=30.0, gt=0)
+
+    # ---- governance journal ----
+    # Where the governance journal lives: '' picks the document bucket when
+    # document_object_store is s3, else Postgres under the Postgres memory authority, else
+    # none, and no governance outbox row is written. Read at startup.
+    governance_journal_store: Literal["", "bucket", "postgres"] = ""
 
     # Opt-in retention, applied as idempotent ALTER TABLE MODIFY TTL by
     # server/storage/retention_overrides.py: a retention_*_days setting deletes a table's
@@ -7267,6 +7273,16 @@ class StorageSettings(BaseModel):
             raise ValueError(
                 "LOOM_DOCUMENT_S3_PREFIX must be non-empty, with no leading or trailing '/'"
             )
+        return self
+
+    @model_validator(mode="after")
+    def _check_governance_journal_store(self) -> StorageSettings:
+        """A journal store the deployment does not have would take no record: refused at
+        startup rather than writing removals with no journal."""
+        if self.governance_journal_store == "bucket" and self.document_object_store != "s3":
+            raise ValueError("governance_journal_store=bucket needs document_object_store=s3")
+        if self.governance_journal_store == "postgres" and self.storage_authority != "postgres":
+            raise ValueError("governance_journal_store=postgres needs storage_authority=postgres")
         return self
 
     @model_validator(mode="after")

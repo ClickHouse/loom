@@ -110,7 +110,7 @@ from itertools import groupby
 from typing import Any
 
 from server.code.app.anchor_reads import Cursor
-from server.core import ch_params
+from server.core import ch_params, governance_journal
 from server.core.ch import set_query_tag
 from server.core.datetimes import naive_utc_now
 from server.core.past_time import record_bound_ns
@@ -502,7 +502,7 @@ async def run_pass(ch: _CHClient | None = None) -> dict[str, Any]:
     window_s = int(settings.knowledge_retired_version_purge_seconds)
     until = time.monotonic() + pass_deadline_seconds(WORKER) * _BUDGET_SHARE
     ch = ch or _default_client()
-    with record_pass(WORKER) as rec:
+    with record_pass(WORKER) as rec, governance_journal.not_journalled("knowledge.retired_purge"):
         if not window_s:
             result = Purged(swept=True)  # every version is kept: no statement
         else:

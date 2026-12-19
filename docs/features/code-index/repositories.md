@@ -176,7 +176,10 @@ Rules:
   namespace and erases what Loom stores in it, the `code_*` rows and any memories and
   documents, through a resumable erasure saga. Copies an external trace backend holds
   are not erased; an `erasure.request` with scope `namespace` erases them. The mirror is
-  deleted when no other branch uses it.
+  deleted when no other branch uses it. When the namespace delete or the erasure cannot
+  write its governance record once the repository is retired, the call answers 503
+  `BACKEND_UNAVAILABLE` naming the namespace as retired and not erased: a retry finds no
+  repository, and `erasure.request` erases it.
 - An admin of an operator-configured entry (`LOOM_CODE_REPOS_JSON` or `LOOM_CODE_REPO`)
   retires it the same way. The retirement is a removed page row for the namespace in
   `loom.code_repos`, so every replica stops listing, indexing and serving the entry
