@@ -921,18 +921,18 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
 
    Deployments in one bucket that no one router compares (two without a router, cells of two
    routers, or a cell and a deployment outside its router) pair the same way when one's
-   prefix equals, or lies under, the other's `<prefix>-scip` or `<prefix>-offloads` and that
-   other runs under the Postgres authority, as every cell does. Its document store does not
-   matter: with either `document_object_store` its offload sweep and erasures delete under
-   `<prefix>-offloads/`, and a restart can switch it to `s3`, under which the lifecycle rule
-   on `<prefix>-scip/` expires whatever lies there. One that runs ClickHouse-only lists and
-   writes neither root, so it pairs only once it moves to the Postgres authority. Check
-   those by hand. Back out a later cell of such a pair that is still `attaching` with no
-   placement, as above, and prepare it again under a prefix that pairs with no other
-   deployment (a first cell's prefix holds its deployment's objects, which a new prefix does
-   not move). Otherwise, keep the deployment whose `<prefix>-scip` or `<prefix>-offloads`
-   holds the other's prefix on 1.4, and for a cell its router and that router's cells. The
-   other may upgrade, as the new build writes nothing under that deployment's prefix.
+   prefix equals, or lies under, the other's `<prefix>-scip` or `<prefix>-offloads`, unless
+   both run ClickHouse-only, which lists and writes neither root until it moves to the
+   Postgres authority. Which of the two can then delete the other's objects depends on the
+   case and on each one's document store; treat every such pair as sharing objects, though
+   not every one does. Check those by hand. Back out a later cell of such a pair that is
+   still `attaching` with no placement, as above, and prepare it again under a prefix that
+   pairs with no other deployment (a first cell's prefix holds its deployment's objects,
+   which a new prefix does not move). Otherwise, keep the deployment whose `<prefix>-scip`
+   or `<prefix>-offloads` holds the other's prefix on 1.4, and for a cell its router and
+   that router's cells. The other may upgrade: 1.4 writes nothing under either root, so the
+   new build's sweeps, erasures and lifecycle rules find nothing of the deployment kept on
+   1.4 there.
 
 2. Pause the scheduled jobs and maintenance commands that run `loom` (cron jobs, CI,
    scripts), and keep the old image from starting again.
