@@ -16,12 +16,13 @@ with what it is:
 - `pg`: a Postgres statement on the head; `copy`: the boot copy's read of its source, or a
   user erasure's change of the frozen source a copy left;
 - `ch_only`: run only under ClickHouse-only, the head's writer or reader standing in for it
-  under Postgres (`BRANCHED_BY` names the callers that branch when the function does not);
+  under Postgres (`BRANCHED_BY` lists every caller of one that does not branch itself);
 - `gauge`: the gauges' client, outside the guard; `builder`: a statement another listed
   function runs, after a `;` the tables it reads beside when that function reads the mirror;
   `mention`: a table list or a view's text, no read of the rows.
 
-A new site fails until it is listed, and `skip` is a closed list (`SKIP`)."""
+A new site or a new caller of a `BRANCHED_BY` function fails until it is listed, and `skip`
+is a closed list (`SKIP`)."""
 
 from __future__ import annotations
 
@@ -478,8 +479,9 @@ SKIP_SITES = {
     "server/memory/workers/profile_consolidation.py::run_pass",
 }
 
-# A `ch_only` function that does not branch itself, and the caller that does (each of its
-# callers, when it has more than one).
+# A `ch_only` function that does not branch itself, and every function that calls it, each
+# with a mode branch of its own or, in `BRANCH_FROM`, of the function it calls for the
+# statement's arguments.
 BRANCHED_BY: dict[str, tuple[str, ...]] = {
     "server/auth/aliases.py::_rows_in_clickhouse": ("server/auth/aliases.py::_rows",),
     "server/auth/context.py::_granted_namespaces": (
@@ -513,7 +515,7 @@ BRANCHED_BY: dict[str, tuple[str, ...]] = {
         "server/erasure/app/saga_steps.py::_step_retire_personal_collection_by_user",
     ),
     "server/identity/store/namespace_census.py::in_use": (
-        "server/erasure/app/ledger_reads.py::pg_answered_tables",
+        "server/identity/app/directory.py::in_use",
     ),
     "server/erasure/store/steps_principals.py::groups_of_user": (
         "server/erasure/app/saga_steps.py::_step_remove_from_groups_by_user",
@@ -536,6 +538,12 @@ BRANCHED_BY: dict[str, tuple[str, ...]] = {
     ),
     "server/identity/store/collections.py::stored_version": (
         "server/identity/app/collections.py::_write_new",
+    ),
+}
+
+BRANCH_FROM = {
+    "server/identity/app/directory.py::in_use": (
+        "server/erasure/app/ledger_reads.py::pg_answered_tables"
     ),
 }
 
@@ -688,6 +696,44 @@ def _source(site: str) -> str:
     return ast.unparse(fn)
 
 
+@functools.cache
+def _text(path: str) -> str:
+    return (ROOT / path).read_text()
+
+
+def _callers(site: str) -> set[str]:
+    """The functions of server/ that name `site`'s function: in its own module, imported by
+    name, or as an attribute of its module imported by name. A name outside any function
+    counts as `<module>`."""
+    path, name = site.split("::")
+    module = _module_name(path)
+    out: set[str] = set()
+    for p, tree in _modules().items():
+        if name not in _text(p):
+            continue
+        names = {name} if p == path else set()
+        modules: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom):
+                for alias in node.names:
+                    if node.module == module and alias.name == name:
+                        names.add(alias.asname or name)
+                    elif f"{node.module}.{alias.name}" == module:
+                        modules.add(alias.asname or alias.name)
+            elif isinstance(node, ast.Import):
+                modules |= {a.asname for a in node.names if a.name == module and a.asname}
+        for owner, label in [(tree, "<module>"), *((fn, fn.name) for fn in _functions(tree))]:
+            for n in _own_nodes(owner):
+                if (isinstance(n, ast.Name) and n.id in names) or (
+                    isinstance(n, ast.Attribute)
+                    and n.attr == name
+                    and isinstance(n.value, ast.Name)
+                    and n.value.id in modules
+                ):
+                    out.add(f"{p}::{label}")
+    return out
+
+
 @pytest.mark.parametrize("table, sites", [(TABLE, SITES), *HEADS.items()])
 def test_every_statement_on_a_moved_table_is_listed(table: str, sites: dict[str, str]) -> None:
     found = set(_sites(table))
@@ -801,6 +847,25 @@ def test_a_clickhouse_only_statement_runs_behind_a_mode_branch(sites: dict[str, 
         if not entry.startswith("ch_only:"):
             continue
         for caller in BRANCHED_BY.get(site, (site,)):
-            assert "pg.enabled()" in _source(caller), site
-            if caller != site:
-                assert site.split("::")[1] in _source(caller), site
+            branch = BRANCH_FROM.get(caller, caller)
+            assert "pg.enabled()" in _source(branch), site
+            if branch != caller:
+                assert branch.split("::")[1] in _source(caller), site
+
+
+def test_branched_by_lists_every_caller() -> None:
+    ch_only = {
+        site
+        for sites in [SITES, *HEADS.values()]
+        for site, entry in sites.items()
+        if entry.startswith("ch_only:")
+    }
+    assert sorted(BRANCHED_BY.keys() - ch_only) == [], "a BRANCHED_BY entry is no ch_only site"
+    found = {site: sorted(_callers(site)) for site in BRANCHED_BY}
+    listed = {site: sorted(callers) for site, callers in BRANCHED_BY.items()}
+    assert found == listed, (
+        "a caller of a ch_only function that does not branch itself runs its statement under "
+        "Postgres unless it branches: list it in BRANCHED_BY, behind a mode branch"
+    )
+    callers = set().union(*BRANCHED_BY.values())
+    assert sorted(BRANCH_FROM.keys() - callers) == [], "a BRANCH_FROM entry is no listed caller"
