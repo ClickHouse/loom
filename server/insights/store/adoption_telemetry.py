@@ -267,7 +267,9 @@ async def _registered_users_pg(ch: CHClient, source: str, patch: dict[str, Any])
         after: T | None = None
         while True:
             page = await read(after, _REVOKED_PAGE)
-            # No owner email holds a NUL or a lone surrogate, and ClickHouse binds neither.
+            # A revocation holding a NUL or a lone surrogate matches no pair (the registry
+            # is in Postgres, which stores neither), and the client refuses to bind a lone
+            # surrogate, which UTF-8 cannot encode: it is skipped.
             for part in chunks([v for v in page if not pg.unstorable(v)]):
                 n += await count(sql, {name: part})
             if len(page) < _REVOKED_PAGE:
