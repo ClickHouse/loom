@@ -1624,6 +1624,21 @@ def test_a_failed_entry_prints_its_type_and_code_never_its_message(
     assert "secret-marker" not in err
 
 
+def test_a_failed_entry_that_meets_an_open_upgrade_step_names_the_command_that_runs_it(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from server.core.mode_steps import StepOpen
+
+    async def failing() -> None:
+        raise StepOpen("table_copied:service_accounts")
+
+    assert asyncio.run(cli_restore._run_entry(failing())) == "failed"
+    err = capsys.readouterr().err
+    assert "the upgrade's one-time step table_copied:service_accounts" in err
+    assert "run `loom migrate`" in err
+    assert "start a server" not in err  # a restore keeps every server stopped
+
+
 # A worker row that names an owner and a connection no account row can match.
 _UNVERIFIABLE = [{"org": "o", "connection_id": "secret-marker", "unreadable": 2}]
 

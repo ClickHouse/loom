@@ -927,9 +927,9 @@ async def _run_entry(run: Any) -> Any:
     try:
         out = await run
     except Exception as e:  # noqa: BLE001 — one entry's failure must not strand the held rest
-        from server.core.error_summary import error_with_code
+        from server.knowledge.app.connected_restore import failure_text
 
-        print(f"  failed: {error_with_code(e)}", file=sys.stderr)
+        print(f"  failed: {failure_text(e)}", file=sys.stderr)
         return "failed"
     return out
 
