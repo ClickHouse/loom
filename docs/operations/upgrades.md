@@ -891,9 +891,9 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    `<document_s3_prefix>/`: with `LOOM_DOCUMENT_OBJECT_STORE=s3` the new build keeps context
    offloads' bytes and compiler-tier upload parts there ([where originals are
    stored](../features/knowledge.md#where-originals-are-stored)), and with either store it
-   lists both roots. Without them every user or namespace erasure, org deletion and
-   `loom cell prepare` fails, and with `s3` every `context.offload` answers 503 and a
-   compiler-tier upload fails.
+   lists and deletes under both roots. Without them every user or namespace erasure, org
+   deletion and `loom cell prepare` fails, and with `s3` every `context.offload` answers 503
+   and a compiler-tier upload fails.
 
    With cells, a 1.4 router refused only two cells' prefixes that nest in a bucket of the
    same name, and the new build's cells also write under `<prefix>-scip/` and
@@ -917,19 +917,22 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    cleanup](cell-control.md#clear-a-registered-unattached-cells-state), then
    `loom cell remove --cell <cell>`) and prepare it again under a prefix the query then no
    longer lists. Any other pair has no fix, since a cell's prefix never changes after
-   prepare: keep that router and its cells on 1.4. Deployments in one bucket that no one
-   router compares (two without a router, cells of two routers, or a cell and a deployment
-   outside its router) pair the same way when one's prefix equals, or lies under, the
-   other's `<prefix>-scip` or `<prefix>-offloads` and that other runs under the Postgres
-   authority, as every cell does, with either `document_object_store`, since a restart can
-   switch it to `s3`: one that runs ClickHouse-only lists and writes neither root, so it
-   pairs only once it moves to the Postgres authority. Check those by hand: back out a later
-   cell of such a pair that is still `attaching` with no placement, as above, and prepare it
-   again under a prefix that pairs with no other deployment (a first cell's prefix holds its
-   deployment's objects, which a new prefix does not move); otherwise keep the deployment
-   whose `<prefix>-scip` or `<prefix>-offloads` holds the other's prefix on 1.4, and for a
-   cell its router and that router's cells. The other may upgrade, as the new build writes
-   nothing under that deployment's prefix.
+   prepare: keep that router and its cells on 1.4.
+
+   Deployments in one bucket that no one router compares (two without a router, cells of two
+   routers, or a cell and a deployment outside its router) pair the same way when one's
+   prefix equals, or lies under, the other's `<prefix>-scip` or `<prefix>-offloads` and that
+   other runs under the Postgres authority, as every cell does. Its document store does not
+   matter: with either `document_object_store` its offload sweep and erasures delete under
+   `<prefix>-offloads/`, and a restart can switch it to `s3`, under which the lifecycle rule
+   on `<prefix>-scip/` expires whatever lies there. One that runs ClickHouse-only lists and
+   writes neither root, so it pairs only once it moves to the Postgres authority. Check
+   those by hand. Back out a later cell of such a pair that is still `attaching` with no
+   placement, as above, and prepare it again under a prefix that pairs with no other
+   deployment (a first cell's prefix holds its deployment's objects, which a new prefix does
+   not move). Otherwise, keep the deployment whose `<prefix>-scip` or `<prefix>-offloads`
+   holds the other's prefix on 1.4, and for a cell its router and that router's cells. The
+   other may upgrade, as the new build writes nothing under that deployment's prefix.
 
 2. Pause the scheduled jobs and maintenance commands that run `loom` (cron jobs, CI,
    scripts), and keep the old image from starting again.
