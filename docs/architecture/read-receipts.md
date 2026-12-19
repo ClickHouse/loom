@@ -1579,11 +1579,11 @@ caller's and a bot's:
   (`aliases.held_by_loom_principal`). Under the Postgres authority the grants, the accounts
   and their links are read from their Postgres heads, which hold every grant written and
   every link made or dropped since the copy, and a non-ASCII capital folds there as it does
-  in ClickHouse. Until the links' copy has passed the check cannot be read. The check runs
-  once per address in a run of the saga, before any statement, and the run's census reuses
-  the answers; a census in a run that did not run the step (a resume past it, the census
-  after a failed step, or `loom erasure-re-verify`) checks each address again. When it
-  cannot be read the step fails with nothing sent and the saga runs it again.
+  in ClickHouse. Until the grants' and the links' copies have passed the check cannot be
+  read. The check runs once per address in a run of the saga, before any statement, and the
+  run's census reuses the answers; a census in a run that did not run the step (a resume
+  past it, the census after a failed step, or `loom erasure-re-verify`) checks each address
+  again. When it cannot be read the step fails with nothing sent and the saga runs it again.
 - **What stays.** A row that also names a Loom user id (another `actor`, `user_id` or
   `person`, or another `user:` audience entry; in the ledger another `subject`, `user_id`
   or `user:` audience) stays: a user erasure or the retention window takes it. An

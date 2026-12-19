@@ -83,7 +83,9 @@ LISTING_TITLE_RE = re.compile(
 SLACK_CHANNEL_ID_RE = re.compile(r"C[A-Z0-9]{6,20}")
 MAX_SLACK_CHANNELS = 50  # not a setting: the add and update ops' wire contract
 DEFAULT_BACKFILL_DAYS = 30  # not a setting: the wire default of backfill_days
-MAX_BACKFILL_DAYS = 365  # not a setting: the wire bound of backfill_days
+MAX_BACKFILL_DAYS = 3_650  # not a setting: the wire bound of backfill_days
+# not a setting: the highest window a build without SLACK_BACKFILL_MIGRATION reads
+BACKFILL_GATED_ABOVE = 365
 # The migration whose build first knows the `slack` kind: a `slack` source is added or
 # changed only once every live process runs it, since an older build's sync would run
 # its folder turn on the row.
@@ -110,6 +112,8 @@ KIND_OPTIONS_MIGRATION = 287
 # it, since an older build's listing fails on the kinds and its writes leave the
 # comments out.
 GDRIVE_FORMATS_MIGRATION = 291
+# The migration whose build first reads a Slack `backfill_days` above BACKFILL_GATED_ABOVE.
+SLACK_BACKFILL_MIGRATION = 294
 
 # A source's items, at most.
 MAX_ITEMS = 300  # not a setting: the add and update ops' wire contract
@@ -1189,6 +1193,7 @@ def sync_shown(src: KnowledgeSource, detail: str) -> dict[str, Any]:
 
 __all__ = [
     "ASSIGNED_SOURCE_MIGRATION",
+    "BACKFILL_GATED_ABOVE",
     "BACKFILL_KEY_PREFIX",
     "BUDGET_UNAVAILABLE",
     "CHECKS_HELD_RECORDED",
@@ -1239,6 +1244,7 @@ __all__ = [
     "REVOKED_CLOCK_KEYS",
     "REVOKED_PURGE_MIGRATION",
     "SAMPLE_ITEMS",
+    "SLACK_BACKFILL_MIGRATION",
     "SLACK_CHANNEL_ID_RE",
     "SLACK_SOURCE_MIGRATION",
     "STATE_KEY_PREFIX",

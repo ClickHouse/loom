@@ -45765,9 +45765,9 @@
                "const": null,
                "choices": null,
                "nargs": null,
-               "type": "builtins:int",
+               "type": "server.cli.knowledge_source:_backfill_days",
                "required": false,
-               "help": "slack: how many days before each channel is added its threads are also read, 0-365 (default 30); fixed once the source is added",
+               "help": "slack: how many days before each channel is added its threads are also read, 0-3,650 (default 30); change it with update",
                "metavar": null
               },
               {
@@ -45782,7 +45782,7 @@
                "nargs": 0,
                "type": null,
                "required": false,
-               "help": "slack: say you posted the notice in each channel added; a dry run, or a call without it, prints the notice and writes nothing",
+               "help": "slack: say you posted the notice in each channel the call adds or reads again, or whose window it widens; a dry run, or such a call without it, prints the notice and writes nothing",
                "metavar": null
               },
               {
@@ -45838,6 +45838,7 @@
                 "remove_item",
                 "remove_item_json",
                 "read_again",
+                "backfill_days",
                 "mining",
                 "mining",
                 "paused",
@@ -46101,6 +46102,21 @@
               },
               {
                "option_strings": [
+                "--backfill-days"
+               ],
+               "dest": "backfill_days",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "server.cli.knowledge_source:_backfill_days",
+               "required": false,
+               "help": "slack: a new backfill window, 0-3,650 days; a wider one needs --members-notified",
+               "metavar": null
+              },
+              {
+               "option_strings": [
                 "--mining"
                ],
                "dest": "mining",
@@ -46171,7 +46187,7 @@
                "nargs": 0,
                "type": null,
                "required": false,
-               "help": "slack: say you posted the notice in each channel added; a dry run, or a call without it, prints the notice and writes nothing",
+               "help": "slack: say you posted the notice in each channel the call adds or reads again, or whose window it widens; a dry run, or such a call without it, prints the notice and writes nothing",
                "metavar": null
               },
               {
@@ -50999,7 +51015,7 @@
             },
             {
              "dest": "update",
-             "help": "Add and remove a source's items, read a Slack channel again, change its file kinds or turn its decision mining on or off, the added items probed with the stored credential; pause or resume a worker source; or set a source's card (knowledge.source.update).",
+             "help": "Add and remove a source's items, read a Slack channel again or change its backfill window, change its file kinds or turn its decision mining on or off, the added items probed with the stored credential; pause or resume a worker source; or set a source's card (knowledge.source.update).",
              "metavar": "update"
             },
             {
