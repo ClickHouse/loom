@@ -6,18 +6,23 @@ rows."""
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+import asyncio
+import weakref
+from collections.abc import AsyncIterator, Iterable, Sequence
+from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Final
 
 from clickhouse_connect.driver.external import ExternalData
 
 from server.core import pg, pg_groups, write_deadline
-from server.core.errors import BackendUnavailableError, ScopeTooLargeError
+from server.core.errors import BackendUnavailableError, OverloadedError, ScopeTooLargeError
 from server.core.event_source import ALL_EVENTS
 from server.core.naming import ANONYMOUS_IDS
 from server.core.repo_base import _CHClient, _default_client
+from server.core.slots import LoopSemaphores, loop_semaphore
 from server.observability.budget import SPEND_SINCE_SQL
+from server.observability.budgets import request_time_left_s
 from server.settings import settings
 
 # The roll-up's grain, its state columns with each one's aggregate type, and the same
@@ -180,12 +185,15 @@ async def scan_table(org: str, dims: Sequence[str]) -> ExternalData | None:
     each of its reads (`summary_rows`, `usage_measures.compute_rows`). An org past
     `cost_group_members_ceiling_rows` member rows (0: no ceiling) is refused on a count of
     them, before their text is built, so a request's time and the text it holds stay
-    bounded."""
+    bounded. The read takes one of the process's slots (`_group_read_slot`), which bounds
+    the pooled connections and the memory such reads hold at once."""
     if "idp_group" not in dims or not pg.enabled():
         return None
     ceiling = settings.cost_group_members_ceiling_rows
-    text = await pg_groups.memberships(org, at_most=ceiling or None)
-    if text is None:
+    async with _group_read_slot():
+        text = await pg_groups.memberships(org, at_most=ceiling or None)
+        data = None if text is None else text.encode()
+    if data is None:
         raise ScopeTooLargeError(
             f"The org's identity-provider groups hold more than {ceiling:,} member rows, too "
             "many to read for a summary grouped by idp_group. Group by other dimensions.",
@@ -194,10 +202,39 @@ async def scan_table(org: str, dims: Sequence[str]) -> ExternalData | None:
         )
     return ExternalData(
         file_name="memberships",
-        data=text.encode(),
+        data=data,
         fmt="JSONEachRow",
         structure=["member String", "group_id String"],
     )
+
+
+# The slots of `scan_table`'s membership reads, one registry per value of
+# `cost_group_reads_max_concurrent`: a changed value applies to the reads that start after
+# it, while those already reading finish in the old slots.
+_GROUP_READS: dict[int, LoopSemaphores] = {}
+
+
+@asynccontextmanager
+async def _group_read_slot() -> AsyncIterator[None]:
+    """One of the process's `cost_group_reads_max_concurrent` membership reads, held while
+    the memberships are read and encoded, the request's peak. A read past them waits while
+    the request's op budget lasts, then answers 503 OVERLOADED."""
+    size = settings.cost_group_reads_max_concurrent
+    slots = loop_semaphore(_GROUP_READS.setdefault(size, weakref.WeakKeyDictionary()), size)
+    try:
+        async with asyncio.timeout(request_time_left_s("cost.summary")):
+            await slots.acquire()
+    except TimeoutError:
+        raise OverloadedError(
+            "this process already runs as many group membership reads as it may at once; "
+            "retry shortly or group by other dimensions",
+            retry_after_s=2,
+            reason="group_reads_busy",
+        ) from None
+    try:
+        yield
+    finally:
+        slots.release()
 
 
 # The optional equality filters of a summary: (column, bound parameter).

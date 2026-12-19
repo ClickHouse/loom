@@ -17,7 +17,7 @@ import pytest
 
 from server.auth.context import OrgScopeFilter
 from server.core import pg, pg_groups
-from server.core.errors import ScopeTooLargeError
+from server.core.errors import OverloadedError, ScopeTooLargeError
 from server.insights.api.models_cost import CostSummaryInput, CostSummaryOutput
 from server.insights.app import cost as h
 from server.insights.store import cost as cost_store
@@ -278,6 +278,69 @@ def test_by_group_under_postgres_an_org_past_the_member_ceiling_is_refused(
     monkeypatch.setattr(settings, "cost_group_members_ceiling_rows", 1)
     out = _summary(monkeypatch, ["idp_group"])
     assert {r.idp_group: r.ops for r in out.rows} == {"group:eng": 2, "group:ops": 1, "": 3}
+
+
+def test_by_group_under_postgres_a_read_past_the_process_limit_waits_then_answers_503(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """At a limit of 1, a read that starts while another holds the slot waits for what is
+    left of the op's budget: it reads once the first is done, or answers 503 OVERLOADED
+    without reading. A failed read gives its slot back. ClickHouse-only joins its own table
+    and takes no slot."""
+    reading, release = asyncio.Event(), asyncio.Event()
+    read: list[str] = []
+
+    async def memberships(org: str, *, at_most: int | None) -> str:
+        read.append(org)
+        if org == "slow":
+            reading.set()
+            await release.wait()
+        if org == "broken":
+            raise ConnectionError("the head went away")
+        return HEAD_MEMBERSHIPS
+
+    budgets: list[str] = []
+    left_s = 0.05
+
+    def time_left_s(op: str) -> float:
+        budgets.append(op)
+        return left_s
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_groups, "memberships", memberships)
+    monkeypatch.setattr(cost_store, "request_time_left_s", time_left_s)
+    monkeypatch.setattr(settings, "cost_group_reads_max_concurrent", 1)
+
+    async def run() -> None:
+        nonlocal left_s
+        first = asyncio.create_task(cost_store.scan_table("slow", ["idp_group"]))
+        await reading.wait()
+        with pytest.raises(OverloadedError) as busy:
+            await cost_store.scan_table("acme", ["idp_group"])
+        assert busy.value.extra == {"retry_after_s": 2, "reason": "group_reads_busy"}
+        assert read == ["slow"]
+
+        monkeypatch.setattr(pg, "enabled", lambda: False)
+        assert await cost_store.scan_table("acme", ["idp_group"]) is None
+        monkeypatch.setattr(pg, "enabled", lambda: True)
+
+        left_s = 30.0
+        waiting = asyncio.create_task(cost_store.scan_table("acme", ["idp_group"]))
+        await asyncio.sleep(0.01)
+        assert read == ["slow"] and not waiting.done()
+        release.set()
+        for done in await asyncio.gather(first, waiting):
+            assert done is not None and done.files[0].data == HEAD_MEMBERSHIPS.encode()
+        assert read == ["slow", "acme"]
+
+        with pytest.raises(ConnectionError):
+            await cost_store.scan_table("broken", ["idp_group"])
+        # A free slot is taken at once, even with the budget spent.
+        left_s = 0.0
+        assert await cost_store.scan_table("acme", ["idp_group"]) is not None
+
+    asyncio.run(run())
+    assert budgets == ["cost.summary"] * 5
 
 
 @sql_test

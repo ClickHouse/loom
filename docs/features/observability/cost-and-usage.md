@@ -147,7 +147,10 @@ is the process that wrote the row. A bench run with a service-account token is
   (a worker), reads `''`. Under the Postgres authority the summary sends the org's
   memberships with its read: past `LOOM_COST_GROUP_MEMBERS_CEILING_ROWS` member rows
   (2,000,000 by default, a deleted group's included; 0 = off) it answers 422
-  `SCOPE_TOO_LARGE`.
+  `SCOPE_TOO_LARGE`. Each process runs at most `LOOM_COST_GROUP_READS_MAX_CONCURRENT` of
+  these membership reads at once (4 by default); a summary past them waits while its op's
+  budget lasts, then answers 503 `OVERLOADED` (`reason` `group_reads_busy`,
+  `retry_after_s` 2).
 
 ### Storage, index memory and compute
 

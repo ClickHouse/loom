@@ -6820,6 +6820,10 @@ class RuntimeSettings(BaseModel):
     # a row, and a request's peak in the process is about 100 bytes a row: about 190 MiB at
     # the default.
     cost_group_members_ceiling_rows: Annotated[int, LIVE] = Field(default=2_000_000, ge=0)
+    # Membership reads of cost.summary by idp_group under the Postgres authority that one
+    # process runs at once (each up to about 2 s, a pooled connection and 190 MiB); one past
+    # them waits while the request's op budget lasts, then answers 503 OVERLOADED.
+    cost_group_reads_max_concurrent: Annotated[int, LIVE] = Field(default=4, ge=1, le=64)
     # Seconds a namespace's caps and spend, read in one statement, answer this process's
     # cost checks before they are read again; also the longest a failed read backs off
     # before the next. 0 reads on every check.

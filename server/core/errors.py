@@ -1318,7 +1318,9 @@ class OverloadedError(LoomServerError):
     rotate or remove while another change of the namespace's live sources holds their
     claim (`retry_after_s` 1; nothing was written); an archive import while the
     org already runs `knowledge_source_archive_jobs_max_per_org` jobs (`reason: "busy"`,
-    `retry_after_s` 60; nothing was written).
+    `retry_after_s` 60; nothing was written); a `cost.summary` grouped by `idp_group` under
+    the Postgres authority while the process's `cost_group_reads_max_concurrent` membership
+    reads were busy past the op's budget (`reason: "group_reads_busy"`, `retry_after_s` 2).
     Safe to resend on an idempotent op, or when it came before the handler ran;
     `retry_after_s` is the wait."""
 

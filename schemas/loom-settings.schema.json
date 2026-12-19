@@ -3004,6 +3004,13 @@
           "type": "integer",
           "description": "Member rows of an org's identity-provider groups, a deleted group's included, past which cost.summary grouped by idp_group answers 422 SCOPE_TOO_LARGE under the Postgres authority; 0 = off. The read sends them all with its statement, about 45 bytes of text a row, and a request's peak in the process is about 100 bytes a row: about 190 MiB at the default."
         },
+        "cost_group_reads_max_concurrent": {
+          "default": 4,
+          "maximum": 64,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Membership reads of cost.summary by idp_group under the Postgres authority that one process runs at once (each up to about 2 s, a pooled connection and 190 MiB); one past them waits while the request's op budget lasts, then answers 503 OVERLOADED."
+        },
         "cost_unit_price_cpu_s": {
           "anyOf": [
             {
