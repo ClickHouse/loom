@@ -470,13 +470,15 @@ async def count_rows(
     *,
     tags: Sequence[str],
     actors: Sequence[str],
-    limit: int,
+    per_owner: int,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The live copies of `namespace` that carry one of the ownership `tags` and that one of
     `actors` wrote, counted by owner tag, writer, item key and access list, with each group's
-    oldest and newest date: one read of a copy namespace for every owner asked. FINAL: a
-    count is of the newest versions. At most `limit` groups."""
+    oldest and newest date: one read of a copy namespace for every owner asked, at most
+    `per_owner` groups of each (owner tag, writer). FINAL: a count is of the newest
+    versions."""
+    tags, actors = sorted(set(tags)), sorted(set(actors))
     return await (ch or _default_client()).query_all(
         f"SELECT owner_tag, actor, {ITEM_KEY_SQL} AS item_key, access_json,"
         " count() AS documents, min(dated_at) AS oldest_at, max(dated_at) AS newest_at"
@@ -486,85 +488,122 @@ async def count_rows(
         " AND hasAny(tags, {tags:Array(String)}) AND actor IN {actors:Array(String)}"
         " GROUP BY owner_tag, actor, item_key, access_json"
         " ORDER BY owner_tag, actor, item_key, access_json"
-        " LIMIT {n:UInt32}",
+        " LIMIT {per:UInt32} BY owner_tag, actor LIMIT {n:UInt32}",
         params={
             "org": org,
             "ns": namespace,
-            "tags": sorted(set(tags)),
-            "actors": sorted(set(actors)),
-            "n": int(limit),
+            "tags": tags,
+            "actors": actors,
+            "per": int(per_owner),
+            "n": int(per_owner) * len(tags) * len(actors),
         },
     )
+
+
+async def copies_mark(org: str, namespace: str, *, ch: _CHClient | None = None) -> str:
+    """The rows `namespace` holds and its newest row version, as one word: a write or a
+    delete in the namespace since moves it, so copies counted under the same mark are
+    counted again only when it moved. No FINAL: one column of the namespace's rows."""
+    row = await (ch or _default_client()).query_one(
+        "SELECT count() AS n, max(version) AS newest FROM loom.documents"
+        " WHERE org = {org:String} AND namespace = {ns:String}",
+        params={"org": org, "ns": namespace},
+    )
+    return f"{int(row['n'])}:{int(row['newest'])}" if row else "0:0"
 
 
 def _stat(row: Mapping[str, Any]) -> StatRow:
     return cast("StatRow", {c: row[c] for c in STAT_COLUMNS})
 
 
+# A generation of one source's rows of one kind: (namespace, source id, kind, computed_at).
+GenerationKey = tuple[str, str, StatKind, datetime]
+
+
 async def read_stats(
-    org: str,
-    namespaces: Sequence[str],
-    source_ids: Sequence[str],
-    kinds: Sequence[StatKind],
-    *,
-    ch: _CHClient | None = None,
+    org: str, generations: Sequence[GenerationKey], *, ch: _CHClient | None = None
 ) -> list[StatRow]:
-    """The rows of the newest generation of each (namespace, source, kind) among those
-    asked: an item and a count generation are written apart, each only when it changed."""
-    if not namespaces or not source_ids or not kinds:
+    """The rows of `generations`, each named by its exact key, which the source's newest
+    clocks row holds (`clocks_of`), in key order: at most STATS_READ_MAX + 1, so the caller
+    tells a read STATS_READ_MAX cut."""
+    if not generations:
         return []
-    where = (
-        "org = {org:String} AND namespace IN {nss:Array(String)}"
-        " AND source_id IN {ids:Array(String)} AND kind IN {kinds:Array(String)}"
-    )
+    keys = sorted(set(generations))
     rows = await (ch or _default_client()).query_all(
-        f"SELECT {', '.join(STAT_COLUMNS)} FROM {TABLE_STATS} FINAL WHERE {where}"
-        " AND (namespace, source_id, kind, computed_at) IN ("
-        f" SELECT namespace, source_id, kind, max(computed_at) FROM {TABLE_STATS}"
-        f" WHERE {where} GROUP BY namespace, source_id, kind)"
+        f"SELECT {', '.join(STAT_COLUMNS)} FROM {TABLE_STATS} FINAL"
+        " WHERE org = {org:String} AND namespace IN {nss:Array(String)}"
+        " AND source_id IN {ids:Array(String)} AND kind IN {kinds:Array(String)}"
+        " AND (namespace, source_id, kind, computed_at)"
+        " IN {keys:Array(Tuple(String, String, String, DateTime64(3, 'UTC')))}"
         " ORDER BY namespace, source_id, kind, item_key, access_digest"
         " LIMIT {limit:UInt32}",
         params={
             "org": org,
-            "nss": sorted(set(namespaces)),
-            "ids": sorted(set(source_ids)),
-            "kinds": sorted(set(kinds)),
-            "limit": STATS_READ_MAX,
+            "nss": sorted({k[0] for k in keys}),
+            "ids": sorted({k[1] for k in keys}),
+            "kinds": sorted({k[2] for k in keys}),
+            "keys": keys,
+            "limit": STATS_READ_MAX + 1,
         },
     )
     return [_stat(r) for r in rows]
 
 
-async def newest_generations(
-    org: str, namespace: str, source_id: str, *, ch: _CHClient | None = None
-) -> dict[str, tuple[datetime, str]]:
-    """{kind: (computed_at, digest)} of the source's newest generation of each kind in
-    `namespace`; the digest is an item or count generation's (`body`), '' for clocks. No
-    FINAL: a generation's time and digest are the same in every version of its rows."""
-    rows = await (ch or _default_client()).query_all(
-        "SELECT kind, max(computed_at) AS newest,"
-        " JSONExtractString(argMax(body, computed_at), 'digest') AS digest"
-        f" FROM {TABLE_STATS}"
-        " WHERE org = {org:String} AND namespace = {ns:String} AND source_id = {id:String}"
-        " GROUP BY kind LIMIT {limit:UInt32}",
-        params={"org": org, "ns": namespace, "id": source_id, "limit": 16},
+# A source's newest clocks row: when it was written and its body.
+Clocked = tuple[datetime, str]
+
+
+def _newest_clocks_sql(where: str) -> str:
+    return (
+        "SELECT namespace, source_id, max(computed_at) AS newest,"
+        " argMax(body, computed_at) AS newest_body"
+        f" FROM {TABLE_STATS} WHERE org = {{org:String}} AND kind = 'clocks' AND {where}"
+        " GROUP BY namespace, source_id LIMIT {limit:UInt32}"
     )
-    return {str(r["kind"]): (r["newest"], str(r["digest"])) for r in rows}
 
 
-async def newest_clocks(
-    org: str, *, ch: _CHClient | None = None
-) -> dict[tuple[str, str], datetime]:
-    """{(namespace, source id): computed_at} of every newest clocks row of the org within
-    the table's TTL: when each source was last refreshed. One statement over the key's
+def _clocked(rows: Sequence[Mapping[str, Any]]) -> dict[tuple[str, str], Clocked]:
+    return {
+        (str(r["namespace"]), str(r["source_id"])): (r["newest"], str(r["newest_body"]))
+        for r in rows
+    }
+
+
+async def clocks_of(
+    org: str,
+    namespaces: Sequence[str],
+    source_ids: Sequence[str],
+    *,
+    ch: _CHClient | None = None,
+) -> dict[tuple[str, str], Clocked]:
+    """{(namespace, source id): newest clocks row} of `source_ids` in `namespaces`, which
+    says when each source was last refreshed and which item and count generations stand.
+    No FINAL: a generation's clocks row is the same in every version."""
+    if not namespaces or not source_ids:
+        return {}
+    rows = await (ch or _default_client()).query_all(
+        _newest_clocks_sql("namespace IN {nss:Array(String)} AND source_id IN {ids:Array(String)}"),
+        params={
+            "org": org,
+            "nss": sorted(set(namespaces)),
+            "ids": sorted(set(source_ids)),
+            "limit": len(set(namespaces)) * len(set(source_ids)),
+        },
+    )
+    return _clocked(rows)
+
+
+async def newest_clocks(org: str, *, ch: _CHClient | None = None) -> dict[tuple[str, str], Clocked]:
+    """{(namespace, source id): newest clocks row} of every source of the org shown to
+    every reader of its namespace, within the table's TTL: when each was last refreshed
+    and when its copies were last counted. A mirror's rows are not read: the governance
+    pass, whose figures are public, never reaches one. One statement over the key's
     prefix."""
     rows = await (ch or _default_client()).query_all(
-        "SELECT namespace, source_id, max(computed_at) AS computed_at"
-        f" FROM {TABLE_STATS} WHERE org = {{org:String}} AND kind = 'clocks'"
-        " GROUP BY namespace, source_id LIMIT {limit:UInt32}",
+        _newest_clocks_sql("namespace = home_namespace"),
         params={"org": org, "limit": CARDS_FLEET_READ},
     )
-    return {(str(r["namespace"]), str(r["source_id"])): r["computed_at"] for r in rows}
+    return _clocked(rows)
 
 
 async def write_stats(rows: Sequence[StatRow], *, ch: _CHClient | None = None) -> None:
@@ -582,16 +621,16 @@ async def contract_incidents(
     *,
     scope: str,
     scope_params: Mapping[str, Any],
-    limit: int,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """Up to `limit` sources of the org, newest first, that break their contract now, each
-    once a reason ({namespace, source_id, source_name, reason, detail, computed_at}):
-    `deletion_lag`, a source shown to every reader of its namespace whose newest clocks row
-    has its last complete listing past twice its bound, the bound in seconds the detail.
-    `scope` is a WHERE fragment on `namespace` with its `scope_params`
-    (`collection_clause`), Loom's text, never a caller's. Whether each source is still
-    active is the caller's to read."""
+    """Every source of the org, newest first, that breaks its contract now, each once a
+    reason ({namespace, source_id, source_name, reason, detail, computed_at}), at most
+    CARDS_FLEET_READ: `deletion_lag`, a source shown to every reader of its namespace
+    whose newest clocks row has its deletion clock past twice its bound, the bound in
+    seconds the detail. `scope` is a WHERE fragment on `namespace` with its
+    `scope_params` (`collection_clause`), Loom's text, never a caller's. Whether each
+    source is still active is the caller's to read, which cuts the rows to its own
+    bound once the inactive ones are left out."""
     rows = await (ch or _default_client()).query_all(
         "SELECT namespace, source_id, source_name, 'deletion_lag' AS reason,"
         " toString(JSONExtractUInt(body, 'clocks', 'deletion', 'bound_s')) AS detail,"
@@ -603,6 +642,6 @@ async def contract_incidents(
         " ORDER BY computed_at DESC LIMIT 1 BY namespace, source_id)"
         " WHERE JSONExtractBool(body, 'deletion_incident')"
         " ORDER BY computed_at DESC, namespace, source_name LIMIT {n:UInt32}",
-        params={**scope_params, "org": org, "n": int(limit)},
+        params={**scope_params, "org": org, "n": CARDS_FLEET_READ},
     )
     return [dict(r) for r in rows]

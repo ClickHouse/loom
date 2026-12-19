@@ -86253,6 +86253,8 @@ pub enum OpsIncidentKind {
     Quota,
     #[serde(rename = "source_contract")]
     SourceContract,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

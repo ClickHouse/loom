@@ -23,9 +23,10 @@ the pass read them, and leaves a source removed or replaced since.
 Before the retags, the leg refreshes the catalogue's rows of each source it takes
 (`catalog_stats.refresh`): every one whose newest clocks row is missing or older than
 `catalog_stats.REFRESH_AFTER_S`, missing rows first and then the oldest, under the same
-lease and with the same concurrency, until `refresh_stop_at`. That phase has its own
-share of the pass, so a large retag never holds a source's clocks back, and it writes
-nothing until every live replica runs the stats table's migration.
+lease and with the same concurrency, until `refresh_stop_at`. The copies of the due
+sources whose count is due are read first, in one read per copy namespace. That phase has
+its own share of the pass, so a large retag never holds a source's clocks back, and it
+writes nothing until every live replica runs the stats table's migration.
 
 A mirrored source's copies are brought at the end of its sync turn (`in_turn`), under the
 turn's lease and inside its private scope, and its catalogue rows are refreshed there:
@@ -220,10 +221,16 @@ async def _visit(owner: Owner, budget: PassBudget, tally: Tally) -> bool:
 StatsKey = tuple[str, str, str]  # (org, copies' namespace, source id)
 
 
-async def _refresh_visit(owner: Owner) -> bool:
+def _stats_key(owner: Owner) -> StatsKey:
+    assert owner.source is not None
+    return owner.org, owner.copies[0], owner.source.source_id
+
+
+async def _refresh_visit(owner: Owner, counted: catalog_stats.Counted | None) -> bool:
     """One source's catalogue rows refreshed under its lease, in its org's context, on its
-    registration read again; whether a generation was written. A source refreshed by
-    another replica since the pass read its clocks is left."""
+    registration read again, with the count the pass read for it (`counted`); whether a
+    generation was written. A source refreshed by another replica since the pass read its
+    clocks is left."""
     with customer.for_org(owner.org, namespace=owner.namespace):
         set_worker_identity(WORKER, org=owner.org, namespace=owner.namespace)
         with query_tag(catalog_stats.ROUTE):
@@ -231,42 +238,89 @@ async def _refresh_visit(owner: Owner) -> bool:
                 fresh = await _registered(owner)
                 if fresh is None or fresh.source is None:
                     return False
-                result = await catalog_stats.refresh(fresh.source, now=utc_now(), only_due=True)
+                result = await catalog_stats.refresh(
+                    fresh.source,
+                    now=utc_now(),
+                    only_due=True,
+                    counted=counted,
+                    read_counts=False,
+                )
                 return result.rows > 0
+
+
+async def _count_reads(
+    due: Sequence[Owner],
+    newest: dict[StatsKey, catalog_store.Clocked],
+    *,
+    budget: PassBudget,
+    now: datetime,
+) -> dict[StatsKey, catalog_stats.Counted]:
+    """The copies of the due sources whose count is due, from one read of each copy
+    namespace for all of them (`catalog_stats.count_owners`), CATALOG_CONCURRENCY
+    namespaces at once and none started past the budget. A namespace whose read fails is
+    noted and its sources keep the count that stands."""
+    places: dict[tuple[str, str], list[tuple[Owner, catalog_stats.CountRead | None]]] = {}
+    for o in due:
+        clocked = newest.get(_stats_key(o))
+        last = catalog_stats.standing(clocked[1]).counts if clocked else None
+        places.setdefault((o.org, o.copies[0]), []).append((o, last))
+    out: dict[StatsKey, catalog_stats.Counted] = {}
+
+    async def read(org: str, namespace: str) -> None:
+        if budget.exhausted():
+            return
+        try:
+            with customer.for_org(org, namespace=namespace), query_tag(catalog_stats.ROUTE):
+                found = await catalog_stats.count_owners(
+                    org, namespace, places[(org, namespace)], now
+                )
+        except Exception as e:  # noqa: BLE001 — one namespace's count must not stop the others
+            pass_context.note_failure(e, "catalog count")
+            return
+        out.update({(org, namespace, sid): c for sid, c in found.items()})
+
+    await bounded_gather(CATALOG_CONCURRENCY, [read(*p) for p in sorted(places)])
+    return out
 
 
 async def refresh_phase(found: Sequence[Owner], *, stop_at: float, tally: Tally) -> None:
     """The catalogue rows of every source among `found` that is due, missing rows first
     and then the oldest, CATALOG_CONCURRENCY at once; none starts past `stop_at`, and a
-    due source left marks the tally behind. One clocks read per org; nothing is read or
-    written until every live replica runs the stats table's migration."""
-    keyed: list[tuple[Owner, StatsKey]] = [
-        (o, (o.org, o.copies[0], o.source.source_id)) for o in found if o.source is not None
-    ]
+    due source left marks the tally behind. One clocks read per org, and one count read
+    per copy namespace for the due sources whose count is due there, before their visits;
+    nothing is read or written until every live replica runs the stats table's
+    migration."""
+    keyed = [(o, _stats_key(o)) for o in found if o.source is not None]
     if not keyed or not await catalog_stats.require_stats_fleet():
         return
-    newest: dict[StatsKey, datetime] = {}
+    newest: dict[StatsKey, catalog_store.Clocked] = {}
     for org in sorted({o.org for o, _ in keyed}):
         with sequential_reads():
             clocks = await catalog_store.newest_clocks(org)
-        newest.update({(org, *key): at for key, at in clocks.items()})
+        newest.update({(org, *key): clocked for key, clocked in clocks.items()})
     now = utc_now()
 
+    def refreshed_at(key: StatsKey) -> datetime | None:
+        return newest[key][0] if key in newest else None
+
     def order(owner_key: tuple[Owner, StatsKey]) -> float:
-        at = newest.get(owner_key[1])
+        at = refreshed_at(owner_key[1])
         return as_aware_utc(at).timestamp() if at is not None else float("-inf")
 
     due = [
-        o for o, key in sorted(keyed, key=order) if catalog_stats.refresh_due(newest.get(key), now)
+        o
+        for o, key in sorted(keyed, key=order)
+        if catalog_stats.refresh_due(refreshed_at(key), now)
     ]
     budget = PassBudget(time.monotonic(), stop_at)
+    counted = await _count_reads(due, newest, budget=budget, now=now)
 
     async def visit(owner: Owner) -> None:
         if budget.exhausted():
             tally.behind = True
             return
         try:
-            if await _refresh_visit(owner):
+            if await _refresh_visit(owner, counted.get(_stats_key(owner))):
                 tally.refreshed += 1
         except leases.LeaseBusy:
             pass  # a sync turn holds the source: the next pass

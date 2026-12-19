@@ -358,21 +358,23 @@ async def _requests(org: str, minutes: int) -> _OrgCalls:
 
 class _SourceReads(NamedTuple):
     """The org's failing sources, and the incidents of its sources that break their
-    contract, read and cached together."""
+    contract, read and cached together; `contract_unread` is the error kind of a contract
+    read that failed, named in `degraded` on every answer that serves it."""
 
     sources: OpsIncidentSources
     contract: list[OpsIncident]
+    contract_unread: str = ""
 
 
 # A contract reason's detail, from the bound it was judged against.
 _CONTRACT_DETAIL = {
-    "deletion_lag": "last complete listing older than twice its {} s deletion bound",
+    "deletion_lag": "no complete listing within twice its {} s deletion bound",
 }
 
 
-async def _contract(org: str, scope: str, params: dict[str, Any]) -> list[OpsIncident]:
+async def _contract(org: str, scope: str, params: dict[str, Any]) -> tuple[list[OpsIncident], str]:
     """The org's sources that break their contract, in the namespaces and collections
-    `scope` admits; none when they could not be read, which `degraded` names."""
+    `scope` admits; none and the error's kind when they could not be read."""
     from server.knowledge.app.catalog import contract_incidents
 
     try:
@@ -380,9 +382,8 @@ async def _contract(org: str, scope: str, params: dict[str, Any]) -> list[OpsInc
             org, scope=scope, scope_params=params, limit=MAX_SOURCE_SAMPLE
         )
     except Exception as e:  # noqa: BLE001 — the contract read must not fail the sources' answer
-        degradations.partial("ops.incidents", "source_contract_unread", error_kind(e))
-        return []
-    return [
+        return [], error_kind(e)
+    found = [
         OpsIncident(
             kind="source_contract",
             subject=f"{r['namespace']}/{r['source_name']}",
@@ -392,6 +393,7 @@ async def _contract(org: str, scope: str, params: dict[str, Any]) -> list[OpsInc
         )
         for r in rows
     ]
+    return found, ""
 
 
 async def _sources(org: str, scope: str, params: dict[str, Any]) -> _SourceReads:
@@ -407,7 +409,7 @@ async def _sources(org: str, scope: str, params: dict[str, Any]) -> _SourceReads
         sample=[OpsFailingSource(**row) for row in sample],
         read="read",
     )
-    return _SourceReads(sources, await _contract(org, scope, params))
+    return _SourceReads(sources, *await _contract(org, scope, params))
 
 
 def _sources_unread(kind: str) -> _SourceReads:
@@ -447,6 +449,8 @@ async def _sources_read(org: str) -> _SourceReads:
         _SourceReads(OpsIncidentSources(), []),
         ttl=_SOURCES_TTL_S,
     )
+    if sources.contract_unread:
+        degradations.partial("ops.incidents", "source_contract_unread", sources.contract_unread)
     return sources
 
 

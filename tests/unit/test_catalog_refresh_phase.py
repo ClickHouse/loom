@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -46,31 +47,61 @@ def _owner(name: str) -> Owner:
     return owner
 
 
+def _counted_at(at: datetime, mark: str = "1:1") -> str:
+    """A clocks row's body whose copies were last counted at `at` under `mark`."""
+    return json.dumps({"counts": {"read_at": at.isoformat(), "mark": mark, "at": at.isoformat()}})
+
+
 class _Phase:
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.clock = ManualClock(t=1000.0)
         self.fleet = True
         self.newest: dict[tuple[str, str], datetime] = {}
+        self.bodies: dict[tuple[str, str], str] = {}  # clocks bodies other than '{}'
+        self.marks: dict[str, str] = {}  # copy namespace: its mark
         self.events: list[str] = []
         self.tags: list[str] = []
         self.only_due: list[bool] = []
+        self.counted: dict[str, Any] = {}  # source: the count its visit was handed
+        self.read_counts: list[bool] = []  # whether each refresh may count its own copies
         self.failures: list[tuple[str, str]] = []
         self.failing: set[str] = set()
+        self.count_failing: set[str] = set()  # copy namespaces whose count read fails
         self.busy: set[str] = set()
         self.slow: dict[str, float] = {}  # seconds a source's refresh takes
         self.clock_reads: list[str] = []
+        self.count_reads: list[tuple[str, list[str]]] = []
 
         async def require_stats_fleet() -> bool:
             return self.fleet
 
-        async def newest_clocks(org: str) -> dict[tuple[str, str], datetime]:
+        async def newest_clocks(org: str) -> dict[tuple[str, str], Any]:
             self.clock_reads.append(org)
-            return dict(self.newest)
+            return {k: (at, self.bodies.get(k, "{}")) for k, at in self.newest.items()}
 
-        async def refresh(src: KnowledgeSource, *, now: datetime, only_due: bool = False) -> Any:
+        async def copies_mark(org: str, namespace: str) -> str:
+            return self.marks.get(namespace, "1:1")
+
+        async def count_rows(org: str, namespace: str, **kw: Any) -> list[dict[str, Any]]:
+            self.count_reads.append((namespace, sorted(kw["tags"])))
+            self.tags.append(current_query_tag())
+            if namespace in self.count_failing:
+                raise OverloadedError("the count read failed")
+            return []
+
+        async def refresh(
+            src: KnowledgeSource,
+            *,
+            now: datetime,
+            only_due: bool = False,
+            counted: Any = None,
+            read_counts: bool = True,
+        ) -> Any:
             self.events.append(f"refresh:{src.name}")
+            self.read_counts.append(read_counts)
             self.tags.append(current_query_tag())
             self.only_due.append(only_due)
+            self.counted[src.name] = counted
             self.clock.advance(self.slow.get(src.name, 0.0))
             if src.name in self.failing:
                 raise OverloadedError("the stats write failed")
@@ -91,6 +122,8 @@ class _Phase:
         monkeypatch.setattr(catalog_stats, "require_stats_fleet", require_stats_fleet)
         monkeypatch.setattr(catalog_stats, "refresh", refresh)
         monkeypatch.setattr(catalog_store, "newest_clocks", newest_clocks)
+        monkeypatch.setattr(catalog_store, "copies_mark", copies_mark)
+        monkeypatch.setattr(catalog_store, "count_rows", count_rows)
         monkeypatch.setattr(leases, "cluster_lease", cluster_lease)
         monkeypatch.setattr(source_store, "get_source", get_source)
         monkeypatch.setattr(catalog_leg, "utc_now", lambda: NOW)
@@ -122,6 +155,36 @@ def test_missing_rows_go_first_then_the_oldest_and_a_fresh_one_is_left(phase: _P
     assert set(phase.tags) == {catalog_stats.ROUTE}
     assert phase.only_due == [True] * 3  # read again under the lease
     assert phase.clock_reads == [ORG]
+
+
+def test_one_count_read_per_copy_namespace_serves_every_due_visit(phase: _Phase) -> None:
+    """The due sources' copies are counted before their visits, in one read of their
+    namespace; a source counted under the namespace's current mark is not counted again
+    and its visit keeps the count that stands."""
+    phase.newest = {(NS, "id-kept"): NOW - timedelta(hours=1)}
+    phase.bodies = {(NS, "id-kept"): _counted_at(NOW - timedelta(hours=1))}
+    owners = [_owner(n) for n in ("a", "b", "kept")]
+    tally = phase.run(owners)
+    assert phase.count_reads == [(NS, ["source:a", "source:b"])]
+    assert phase.events[0] == "refresh:a" and tally.refreshed == 3
+    assert phase.counted["a"] is not None and phase.counted["a"].groups == []
+    assert phase.counted["b"] is not None and phase.counted["kept"] is None
+    assert set(phase.tags) == {catalog_stats.ROUTE}
+    assert phase.read_counts == [False] * 3  # the pass read every count before its visits
+
+    # Its namespace moved since: counted again with the others.
+    phase.events.clear()
+    phase.count_reads.clear()
+    phase.marks[NS] = "2:2"
+    phase.run(owners)
+    assert phase.count_reads == [(NS, ["source:a", "source:b", "source:kept"])]
+
+
+def test_a_failed_count_read_is_noted_and_its_sources_keep_their_counts(phase: _Phase) -> None:
+    phase.count_failing = {NS}
+    tally = phase.run([_owner("a"), _owner("b")])
+    assert phase.failures == [("catalog count", "OverloadedError")]
+    assert phase.counted == {"a": None, "b": None} and tally.refreshed == 2
 
 
 def test_no_refresh_starts_past_its_stop_and_the_tally_is_behind(
@@ -200,6 +263,7 @@ def test_a_mirrored_turn_refreshes_its_source_when_due(
     src = _source("private", access=MIRRORED_ACCESS, mirror=MIRROR)
     asyncio.run(catalog_leg.in_turn(src, pass_end=phase.clock.t + 600))
     assert phase.events == ["refresh:private"] and phase.only_due == [True]
+    assert phase.read_counts == [True]  # a mirror's turn counts its own copies
 
     phase.failing = {"private"}
     asyncio.run(catalog_leg.in_turn(src, pass_end=phase.clock.t + 600))

@@ -11053,6 +11053,30 @@ in ClickHouse as before.
      file name, and the mixed-version gate does not check this rule
      ([speaker erasure](speaker-erasure.md#rolling-upgrade)).
 
+536. **Source catalogue rows and the source-contract incident**
+     (`loom.knowledge_source_stats`, migration `297_knowledge_source_stats.sql`; the op
+     `knowledge.catalog`; the `ops.incidents` kind `source_contract`): N writes a
+     source's item, count and clocks rows from the governance pass and at the end of a
+     mirrored source's sync turn, and writes nothing until every live replica runs
+     migration 297 (`machines.fleet_at(STATS_MIGRATION)`,
+     `catalog_stats.require_stats_fleet`): N-1's namespace erasure has no statement for
+     the table, so a row written beside it could outlive the namespace's erasure. Reads
+     need only N's schema, so before the mark `knowledge.catalog` finds no rows and its
+     cards carry no items, counts or clocks until the first refresh. A clocks body N
+     cannot read stands for no generation, and the next refresh writes both again. N-1
+     never reads or writes the table and answers `knowledge.catalog` as an unknown op.
+     N lists an active source whose clocks row marks a deletion incident as an
+     `ops.incidents` entry of kind `source_contract`; N-1 lists none, so the entry comes
+     and goes as polls reach either build. The Python, TypeScript, Go and Ruby clients
+     read the kind as a plain value, and the dashboard has no incidents view. A Rust
+     crate whose `OpsIncidentKind` has no `Unknown` variant returns `Error::Protocol` for
+     an answer that lists the kind, so upgrade Rust clients together with the server; N's
+     crate reads a kind it does not know as `Unknown`. A rollback leaves rows nothing
+     reads, which the table's 7-day TTL removes; erasing a namespace on N-1 leaves its
+     rows until then. `tests/unit/test_catalog_stats.py` and
+     `tests/unit/test_catalog_refresh_phase.py` check the gate; the mixed-version gate
+     does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

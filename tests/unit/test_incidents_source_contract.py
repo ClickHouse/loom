@@ -110,6 +110,47 @@ async def test_a_failed_read_leaves_the_kind_out_and_the_rest_answers(monkeypatc
     ]
 
 
+@pytest.mark.asyncio
+async def test_a_cached_failed_read_is_named_on_every_answer_that_serves_it(
+    monkeypatch, active
+) -> None:
+    """The sources' read is cached with the contract read beside it: a poll served from
+    the cache after the contract read failed says so too, never a complete answer."""
+
+    def _down(sql: str, params: Any) -> Any:
+        raise server_error("Connection refused", code=210)
+
+    ch = _ch(monkeypatch, contract=_down)
+
+    for _ in range(2):
+        degradations.begin()
+        out = await _incidents()
+        assert out.incidents == [] and out.sources.read == "read"
+        assert [n.split(" (")[0] for n in degradations.current()] == [
+            "ops.incidents: source_contract_unread"
+        ]
+    assert len(ch.statements("loom.knowledge_source_stats")) == 1  # the second poll's cached
+
+
+@pytest.mark.asyncio
+async def test_removed_sources_fill_no_place_of_an_active_one(monkeypatch, active) -> None:
+    """The read takes every source's newest row, and the removed ones are left out before
+    the answer is cut to its sample."""
+    from server.insights.app import incidents
+
+    gone = [
+        {**LAG, "source_id": f"id-gone-{i}", "source_name": f"gone-{i}"}
+        for i in range(incidents.MAX_SOURCE_SAMPLE + 2)
+    ]
+    ch = _ch(monkeypatch, contract=[*gone, LAG])
+
+    out = await _incidents()
+
+    assert [i.subject for i in out.incidents] == ["team/decks"]
+    [read] = ch.statements("loom.knowledge_source_stats")
+    assert read.params["n"] > incidents.MAX_SOURCE_SAMPLE + 3
+
+
 def test_the_contract_reasons_each_have_their_detail() -> None:
     from server.insights.app import incidents
     from server.knowledge.store.catalog import CONTRACT_REASONS

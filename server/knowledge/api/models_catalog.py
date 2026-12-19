@@ -211,16 +211,19 @@ class ClockView(BaseModel):
 
 
 class ClocksView(BaseModel):
-    # How current the copies' content is: the last complete turn; of a mirrored source,
-    # the last sync, but to a platform admin.
+    # How current the copies' content is: the last complete turn. Of a mirrored source,
+    # only a platform admin reads that clock; every other caller reads one from the last
+    # sync.
     content: ClockView | None = None
     # How current a mirrored source's access lists are: its last complete listing. Of a
-    # mirrored source, to its admins only, its time to a platform admin only.
+    # mirrored source, only its admins read this clock, and its time is shown to platform
+    # admins only; every other admin reads a null time.
     permissions: ClockView | None = None
     # How current the reach of shared links is; no source reads it yet.
     discoverability: ClockView | None = None
     # How soon an upstream deletion leaves the copies: the last complete listing. Of a
-    # mirrored source, to its admins only, its time to a platform admin only.
+    # mirrored source, only its admins read this clock, and its time is shown to platform
+    # admins only; every other admin reads a null time.
     deletion: ClockView | None = None
 
 

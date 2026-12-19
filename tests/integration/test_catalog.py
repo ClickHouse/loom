@@ -177,40 +177,93 @@ async def test_knowledge_catalog_out_of_reach_answers_as_missing(
     assert refused.status_code == 403, refused.text[:300]
 
 
-async def test_a_stats_row_reads_back_whole_and_a_namespace_erasure_deletes_it(
+def _standing_body(at: datetime) -> str:
+    """A clocks row's body naming the item and count generations written at `at`."""
+    when = at.isoformat()
+    return json.dumps(
+        {
+            "items": {"at": when, "digest": "i"},
+            "counts": {"read_at": when, "mark": "1:1", "at": when, "digest": "c"},
+        }
+    )
+
+
+async def test_a_stats_row_reads_back_whole_by_its_key_and_a_namespace_erasure_deletes_it(
     served: Any,
 ) -> None:
     from server.core.ch import own_write_reads
     from server.core.datetimes import as_aware_utc
     from server.erasure.store import steps_ledgers
+    from server.knowledge.app import catalog_stats
     from server.knowledge.store import catalog as store
 
     org, ns = unique_org("catalog-stats"), "support"
-    at = datetime.now(UTC).replace(microsecond=0)
-    row = store.stat_row(
-        org,
-        ns,
-        "src-1",
-        home_namespace=ns,
-        source_name="chat",
-        kind="count",
-        computed_at=at,
+    at = datetime.now(UTC).replace(microsecond=123000)
+    older = at - timedelta(hours=1)
+
+    def row(kind: Any, computed_at: datetime, **columns: Any) -> Any:
+        return store.stat_row(
+            org,
+            ns,
+            "src-1",
+            home_namespace=ns,
+            source_name="chat",
+            kind=kind,
+            computed_at=computed_at,
+            **columns,
+        )
+
+    counted = row(
+        "count",
+        at,
         item_key="channel:C1",
         documents=3,
         oldest_at=at,
         newest_at=at,
-        body=json.dumps({"digest": "d"}),
     )
-    await store.write_stats([row])
+    await store.write_stats([row("count", older, item_key="channel:C1", documents=1)])
+    await store.write_stats([counted, row("clocks", at, body=_standing_body(at))])
     with own_write_reads():
-        [back] = await store.read_stats(org, [ns], ["src-1"], ["count"])
-        [(newest, digest)] = (await store.newest_generations(org, ns, "src-1")).values()
-    assert (as_aware_utc(newest), digest) == (at, "d")
-    assert {k: as_aware_utc(v) if isinstance(v, datetime) else v for k, v in back.items()} == row
+        [(newest, body)] = (await store.clocks_of(org, [ns], ["src-1"])).values()
+        standing = catalog_stats.standing(body)
+        assert standing.count_generation is not None
+        [back] = await store.read_stats(org, [(ns, "src-1", "count", standing.count_generation.at)])
+    assert as_aware_utc(newest) == at and standing.count_generation.at == at
+    assert {
+        k: as_aware_utc(v) if isinstance(v, datetime) else v for k, v in back.items()
+    } == counted
 
     await steps_ledgers.delete_source_stats_by_namespace(org, ns)
     with own_write_reads():
-        assert await store.read_stats(org, [ns], ["src-1"], ["count"]) == []
+        assert await store.read_stats(org, [(ns, "src-1", "count", at)]) == []
+        assert await store.clocks_of(org, [ns], ["src-1"]) == {}
+
+
+async def test_the_governance_pass_reads_no_clocks_row_of_a_mirror(served: Any) -> None:
+    """A mirrored source's rows live in its mirror: `newest_clocks`, the governance pass's
+    read, takes the home namespace's row and never the mirror's."""
+    from server.core.ch import own_write_reads
+    from server.knowledge.store import catalog as store
+
+    org, ns, mirror = unique_org("catalog-home"), "support", "acl-" + uuid.uuid4().hex[:24]
+    at = datetime.now(UTC).replace(microsecond=0)
+    for namespace, source in ((ns, "shared"), (mirror, "private")):
+        await store.write_stats(
+            [
+                store.stat_row(
+                    org,
+                    namespace,
+                    source,
+                    home_namespace=ns,
+                    source_name=source,
+                    kind="clocks",
+                    computed_at=at,
+                )
+            ]
+        )
+    with own_write_reads():
+        assert set(await store.newest_clocks(org)) == {(ns, "shared")}
+        assert set(await store.clocks_of(org, [mirror], ["private"])) == {(mirror, "private")}
 
 
 async def test_a_shared_source_past_its_deletion_bound_is_a_contract_incident(
@@ -244,7 +297,7 @@ async def test_a_shared_source_past_its_deletion_bound_is_a_contract_incident(
         )
         await sources.insert_source(src)
         clock = {"at": None, "bound_s": 7200, "state": "behind"}
-        body = {"clocks": {"deletion": clock}, "deletion_incident": incident, "counts": "read"}
+        body = {"clocks": {"deletion": clock}, "deletion_incident": incident}
         rows.append(
             store.stat_row(
                 org,
@@ -332,7 +385,10 @@ class _Mirrored:
                 ),
                 counted(self.member, 4),
                 counted("other-person", 9),
-                row("clocks", body=json.dumps({"clocks": clocks, "counts": "read"})),
+                row(
+                    "clocks",
+                    body=json.dumps({**json.loads(_standing_body(at)), "clocks": clocks}),
+                ),
             ]
         )
 

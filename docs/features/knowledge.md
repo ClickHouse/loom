@@ -1847,17 +1847,24 @@ source, whose codes are its owner's, a namespace admin sees what any reader sees
 
 The deletion bound is `knowledge_source_deletion_lag_max_seconds` (3 days by default), or
 a worker source's copy withhold bound when that is lower. A source shown to every reader
-of its namespace whose deletion clock is past twice its bound is an `ops.incidents`
-incident of kind `source_contract` with reason `deletion_lag`. A mirrored source's clocks
+of its namespace, not a worker's, with no complete listing within twice its deletion bound
+is an `ops.incidents` incident of kind `source_contract` with reason `deletion_lag`; a new
+source is judged from when it was added. A mirrored source's clocks
 go to its admins as codes, with their times to a platform admin alone; anyone else sees
 its content clock, from the last sync its entry shows.
 
 The counts and clocks come from the governance worker's catalogue leg, which refreshes a
 source shown to every reader of its namespace every 15 minutes, and a mirrored source at
-the end of its sync turn, in its mirror: a read computes none of them. A source whose
-copies fall into more than 20,000 item and access-list groups shows no count. When a
-mirror's access evidence cannot be read, its items are left out and `coverage` names the
-`catalog` leg `partial` with `reach_unverified`.
+the end of its sync turn, in its mirror: a read computes none of them. The copies are
+counted again when their namespace changed since the last count, and at least once a day.
+A source whose copies fall into more than 20,000 item and access-list groups shows no
+count. When part of a namespace could not be read, `coverage` names the `catalog` leg
+`partial` with the namespaces concerned and the most telling reason: `reach_unverified`
+when a mirror's access evidence could not be read and its items are left out,
+`sources_unread` when the sources' states or catalogue rows could not be read,
+`cards_unread` when their cards could not be read and the cards answer without a
+description or tags, and `hits` when the catalogue rows passed the bound one read returns
+and the sources it may have cut answer no item and no count.
 
 ### Excluding documents from a source
 

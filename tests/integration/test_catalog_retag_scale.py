@@ -169,7 +169,9 @@ async def test_one_owner_retags_fifty_thousand_copies_in_few_statements_and_in_t
     # The target: an owner at the copy bound is brought within the full check interval on
     # LEG_SECONDS of each pass, the passes running back to back while it is behind.
     gov = source_governance
-    assert LEG_SECONDS <= (gov.CATALOG_SHARE - gov.REFRESH_SHARE) * gov.MAX_PASS_SECONDS
+    # The retags' window: the leg's stop less its refresh phase's, as the worker sets both.
+    retags = gov.MAX_PASS_SECONDS * gov.CATALOG_SHARE - gov.MAX_PASS_SECONDS * gov.REFRESH_SHARE
+    assert LEG_SECONDS <= retags, retags
     cycle = gov.MAX_PASS_SECONDS + settings.knowledge_source_governance_behind_interval_seconds
     seconds = settings.knowledge_source_sync_full_interval_seconds / cycle * LEG_SECONDS
     needed = settings.knowledge_source_max_documents / seconds

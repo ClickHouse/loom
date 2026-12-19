@@ -43,9 +43,11 @@ def _ts(at: datetime) -> str:
     return f"{int(at.timestamp())}.000100"
 
 
-def _group(item: str, documents: int, access: str = "", *, days: int = 1) -> dict[str, Any]:
+def _group(
+    item: str, documents: int, access: str = "", *, days: int = 1, owner_tag: str = ""
+) -> dict[str, Any]:
     return {
-        "owner_tag": "",
+        "owner_tag": owner_tag,
         "actor": "",
         "item_key": item,
         "access_json": access,
@@ -58,8 +60,9 @@ def _group(item: str, documents: int, access: str = "", *, days: int = 1) -> dic
 @dataclass
 class _Stores:
     detail: dict[str, Any] = field(default_factory=dict)
-    newest: dict[str, tuple[datetime, str]] = field(default_factory=dict)
+    newest: tuple[datetime, str] | None = None  # the source's newest clocks row
     groups: list[dict[str, Any]] = field(default_factory=list)
+    mark: str = "7:70"  # the copy namespace's mark
     listed_at: datetime | None = None
     written: list[dict[str, Any]] = field(default_factory=list)
     state_reads: list[tuple[str, dict[str, str]]] = field(default_factory=list)
@@ -67,17 +70,22 @@ class _Stores:
     lags: list[tuple[str, float]] = field(default_factory=list)
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> _Stores:
-        async def newest_generations(org: str, namespace: str, source_id: str) -> Any:
-            return dict(self.newest)
+        async def clocks_of(org: str, namespaces: Any, ids: Any) -> Any:
+            [ns], [sid] = namespaces, ids
+            return {(ns, sid): self.newest} if self.newest else {}
 
         async def read_states(org: str, namespace: str, sources: dict[str, str]) -> Any:
             self.state_reads.append((namespace, dict(sources)))
             name = next(iter(sources))
             return {name: {"detail": json.dumps(self.detail)}}
 
+        async def copies_mark(org: str, namespace: str) -> str:
+            return self.mark
+
         async def count_rows(org: str, namespace: str, **kw: Any) -> Any:
             self.count_reads.append({"namespace": namespace, **kw})
-            return list(self.groups)
+            [tag], [actor] = kw["tags"], kw["actors"]
+            return [{**g, "owner_tag": tag, "actor": actor} for g in self.groups]
 
         async def listings(org: str, keys: Any) -> Any:
             return [{"started_at": self.listed_at}] if self.listed_at else []
@@ -86,7 +94,8 @@ class _Stores:
             self.written.extend(dict(r) for r in rows)
 
         store = catalog_stats.catalog_store
-        monkeypatch.setattr(store, "newest_generations", newest_generations)
+        monkeypatch.setattr(store, "clocks_of", clocks_of)
+        monkeypatch.setattr(store, "copies_mark", copies_mark)
         monkeypatch.setattr(store, "count_rows", count_rows)
         monkeypatch.setattr(store, "write_stats", write_stats)
         monkeypatch.setattr(catalog_stats.source_store, "read_states", read_states)
@@ -103,6 +112,12 @@ class _Stores:
         [row] = self.rows("clocks")
         return json.loads(row["body"])
 
+    def refreshed(self, at: datetime) -> None:
+        """The clocks row the last refresh wrote stands as the newest, written at `at`."""
+        [row] = self.rows("clocks")
+        self.newest = (at, row["body"])
+        self.written.clear()
+
 
 @pytest.fixture
 def stores(monkeypatch: pytest.MonkeyPatch) -> _Stores:
@@ -113,7 +128,7 @@ def stores(monkeypatch: pytest.MonkeyPatch) -> _Stores:
 
 
 def _refresh(src: KnowledgeSource, **kw: Any) -> catalog_stats.RefreshResult:
-    return asyncio.run(catalog_stats.refresh(src, now=NOW, **kw))
+    return asyncio.run(catalog_stats.refresh(src, **{"now": NOW, **kw}))
 
 
 def test_a_channel_past_its_content_bound_reads_behind(stores: _Stores) -> None:
@@ -153,7 +168,7 @@ def test_counts_are_keyed_by_item_and_summed_for_a_namespace_source(stores: _Sto
     assert result.counts == "read"
     [read] = stores.count_reads
     assert read["namespace"] == NS and read["tags"] == ["source:chat"]
-    assert read["limit"] == catalog_stats.STATS_ROWS_MAX + 1
+    assert read["per_owner"] == catalog_stats.STATS_ROWS_MAX + 1
 
 
 def test_a_mirrored_source_keeps_every_row_in_its_mirror_per_access_list(
@@ -181,28 +196,50 @@ def test_a_mirrored_source_keeps_every_row_in_its_mirror_per_access_list(
 
 def test_an_unchanged_generation_writes_only_its_clocks_row(stores: _Stores) -> None:
     stores.groups = [_group("channel:C1", 3)]
-    stores.detail = {"last_synced_at": (NOW - timedelta(hours=2)).isoformat()}
     _refresh(_source())
-    item_digest = json.loads(stores.rows("item")[0]["body"])["digest"]
-    count_digest = json.loads(stores.rows("count")[0]["body"])["digest"]
-    an_hour_ago = NOW - timedelta(hours=1)
-    stores.newest = {
-        "item": (an_hour_ago, item_digest),
-        "count": (an_hour_ago, count_digest),
-        "clocks": (an_hour_ago, ""),
-    }
-    stores.written.clear()
+    first = stores.clocks()
+    assert first["items"]["at"] == first["counts"]["at"] == NOW.isoformat()
+    stores.refreshed(NOW - timedelta(hours=1))
+
+    # The copies' namespace moved (another source wrote there): counted again, and the
+    # same counts write no row; the generations that stand stay named.
+    stores.mark = "8:80"
     result = _refresh(_source())
     assert [r["kind"] for r in stores.written] == ["clocks"]
-    assert result.counts == "kept" and stores.clocks()["counts"] == "kept"
-    assert len(stores.count_reads) == 1  # no write since the count generation
+    assert result.counts == "read" and len(stores.count_reads) == 2
+    body = stores.clocks()
+    assert (body["items"], body["counts"]["at"]) == (first["items"], first["counts"]["at"])
+    assert body["counts"]["mark"] == "8:80"
+    stores.refreshed(NOW - timedelta(minutes=30))
 
-    # Past STATS_REWRITE_S both generations are written again, unchanged.
+    # Nothing moved since: no count read at all.
+    result = _refresh(_source())
+    assert result.counts == "kept" and len(stores.count_reads) == 2
+    assert stores.clocks()["counts"] == body["counts"]
+
+    # Past STATS_REWRITE_S both generations are counted and written again, unchanged.
     old = NOW - timedelta(seconds=catalog_stats.STATS_REWRITE_S)
-    stores.newest = {"item": (old, item_digest), "count": (old, count_digest)}
+    stale = {
+        **body,
+        "items": {**body["items"], "at": old.isoformat()},
+        "counts": {**body["counts"], "read_at": old.isoformat(), "at": old.isoformat()},
+    }
+    stores.newest = (old, json.dumps(stale))
     stores.written.clear()
     _refresh(_source())
     assert sorted(r["kind"] for r in stores.written) == ["clocks", "count", "item", "item"]
+    assert len(stores.count_reads) == 3
+
+
+def test_a_sync_turn_that_wrote_nothing_counts_nothing_again(stores: _Stores) -> None:
+    """A turn stamps its sync state whether or not it wrote: the copies are counted again
+    for a change in their namespace, never for a turn alone."""
+    stores.groups = [_group("channel:C1", 3)]
+    stores.detail = {"last_synced_at": (NOW - timedelta(hours=2)).isoformat()}
+    _refresh(_source())
+    stores.refreshed(NOW - timedelta(hours=1))
+    stores.detail = {"last_synced_at": NOW.isoformat()}
+    assert _refresh(_source()).counts == "kept" and len(stores.count_reads) == 1
 
 
 def test_a_source_with_too_many_groups_gets_no_count_rows(
@@ -212,24 +249,83 @@ def test_a_source_with_too_many_groups_gets_no_count_rows(
     stores.groups = [_group(f"channel:C{i}", 1) for i in range(3)]
     result = _refresh(_source())
     assert stores.rows("count") == []
-    assert result.counts == "too_many" and stores.clocks()["counts"] == "too_many"
-    assert stores.count_reads[0]["limit"] == 3
+    assert result.counts == "too_many" and stores.clocks()["counts"]["at"] is None
+    assert stores.count_reads[0]["per_owner"] == 3
+    assert catalog_stats.standing(stores.rows("clocks")[0]["body"]).count_generation is None
+
+    # It is not counted again at each refresh, even after a write, until STATS_REWRITE_S.
+    stores.refreshed(NOW - timedelta(hours=1))
+    stores.mark = "8:80"
+    assert _refresh(_source()).counts == "kept" and len(stores.count_reads) == 1
+    stores.refreshed(NOW)
+    later = NOW + timedelta(seconds=catalog_stats.STATS_REWRITE_S)
+    assert _refresh(_source(), now=later).counts == "too_many"
+    assert len(stores.count_reads) == 2
 
 
-def test_an_empty_generation_is_one_row_without_an_item_key(stores: _Stores) -> None:
+def test_an_empty_generation_writes_no_row_and_stands(stores: _Stores) -> None:
     _refresh(_source(items=[]))
-    assert [(r["kind"], r["item_key"]) for r in stores.written if r["kind"] != "clocks"] == [
-        ("item", ""),
-        ("count", ""),
-    ]
+    assert [r["kind"] for r in stores.written] == ["clocks"]
+    standing = catalog_stats.standing(stores.rows("clocks")[0]["body"])
+    assert standing.items is not None and standing.items.at == NOW
+    assert standing.count_generation is not None
 
 
 def test_only_due_leaves_a_source_refreshed_within_the_cadence(stores: _Stores) -> None:
-    stores.newest = {"clocks": (NOW - timedelta(seconds=60), "")}
+    stores.newest = (NOW - timedelta(seconds=60), "{}")
     assert _refresh(_source(), only_due=True) == catalog_stats.RefreshResult()
     assert stores.written == []
-    stores.newest = {"clocks": (NOW - timedelta(seconds=catalog_stats.REFRESH_AFTER_S), "")}
+    stores.newest = (NOW - timedelta(seconds=catalog_stats.REFRESH_AFTER_S), "{}")
     assert _refresh(_source(), only_due=True).rows > 0
+
+
+def test_a_count_read_by_the_caller_is_used_and_none_is_read(stores: _Stores) -> None:
+    counted = catalog_stats.Counted(NOW, "9:90", [_group("channel:C1", 6, owner_tag="x")])
+    result = _refresh(_source(), counted=counted, read_counts=False)
+    assert result.counts == "read" and stores.count_reads == []
+    [row] = stores.rows("count")
+    assert row["documents"] == 6 and stores.clocks()["counts"]["mark"] == "9:90"
+    stores.written.clear()
+    assert _refresh(_source(), read_counts=False).counts == "kept"
+    assert stores.count_reads == []
+
+
+def test_one_read_counts_every_due_owner_of_a_namespace(
+    stores: _Stores, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`count_owners` reads the namespace once for every owner whose count is due, splits
+    the groups by ownership tag and writer, and leaves an owner counted under the same
+    mark."""
+    from server.knowledge.app import catalog_tags
+
+    def owner(name: str) -> Any:
+        found = catalog_tags.source_owner(_source(name=name, source_id=f"id-{name}"))
+        assert found is not None
+        return found
+
+    reads: list[dict[str, Any]] = []
+
+    async def count_rows(org: str, namespace: str, **kw: Any) -> Any:
+        reads.append(kw)
+        return [
+            {**_group("channel:C1", 2), "owner_tag": "source:a", "actor": owner("a").actor},
+            {**_group("channel:C1", 5), "owner_tag": "source:b", "actor": owner("b").actor},
+            {**_group("channel:C1", 9), "owner_tag": "source:b", "actor": "someone-else"},
+        ]
+
+    monkeypatch.setattr(catalog_stats.catalog_store, "count_rows", count_rows)
+    fresh = catalog_stats.CountRead(NOW, stores.mark, catalog_stats.Generation(NOW, "d"))
+    found = asyncio.run(
+        catalog_stats.count_owners(
+            ORG, NS, [(owner("a"), None), (owner("b"), None), (owner("c"), fresh)], NOW
+        )
+    )
+    [read] = reads
+    assert sorted(read["tags"]) == ["source:a", "source:b"]
+    assert {sid: [g["documents"] for g in c.groups or []] for sid, c in found.items()} == {
+        "id-a": [2],
+        "id-b": [5],
+    }
 
 
 @pytest.mark.parametrize(
@@ -270,6 +366,24 @@ def test_the_deletion_incident_starts_at_twice_its_bound(stores: _Stores) -> Non
         body = stores.clocks()
         assert body["clocks"]["deletion"]["bound_s"] == bound
         assert body["clocks"]["deletion"]["state"] == state
+        assert body["deletion_incident"] is incident
+
+
+def test_a_new_source_raises_no_deletion_incident_before_a_listing_could_complete(
+    stores: _Stores,
+) -> None:
+    """With no complete listing yet, the deletion clock is judged from when the source was
+    added: none within twice its bound, then the incident."""
+    bound = 86_400
+    for added, incident in [
+        (NOW - timedelta(minutes=5), False),
+        (NOW - timedelta(seconds=2 * bound - 1), False),
+        (NOW - timedelta(seconds=2 * bound + 1), True),
+    ]:
+        stores.written.clear()
+        _refresh(_source(created_at=added))
+        body = stores.clocks()
+        assert body["clocks"]["deletion"]["at"] is None
         assert body["deletion_incident"] is incident
 
 

@@ -30,6 +30,7 @@ from server.settings import settings
 ORG, NS, OTHER = "acme", "support", "finance"
 MIRROR = "acl-" + "f" * 24
 NOW = datetime(2026, 3, 2, 12, 0, tzinfo=UTC)
+WRITTEN = NOW - timedelta(minutes=5)  # when the stats rows' generations were written
 M_LIST = json.dumps({"users": ["m@example.com"]})
 X_LIST = json.dumps({"users": ["x@example.com"]})
 
@@ -58,7 +59,7 @@ def _row(src: KnowledgeSource, kind: Any, at: str, **columns: Any) -> dict[str, 
             home_namespace=src.namespace,
             source_name=src.name,
             kind=kind,
-            computed_at=NOW - timedelta(minutes=5),
+            computed_at=WRITTEN,
             **columns,
         )
     )
@@ -81,12 +82,16 @@ def _count(
     )
 
 
-def _clocks(src: KnowledgeSource, at: str, counts: str = "read") -> dict[str, Any]:
+def _clocks(src: KnowledgeSource, at: str, *, counted: bool = True) -> dict[str, Any]:
+    """The source's clocks row, naming the item and count generations of `_row`'s time;
+    with no count generation when its last count found too many groups."""
     clock = {"at": NOW.isoformat(), "bound_s": 3600, "state": "current"}
+    when = WRITTEN.isoformat()
     body = {
         "clocks": {n: clock for n in ("content", "permissions", "discoverability", "deletion")},
         "deletion_incident": False,
-        "counts": counts,
+        "items": {"at": when, "digest": "i"},
+        "counts": {"read_at": when, "mark": "1:1", "at": when if counted else None},
     }
     return _row(src, "clocks", at, body=json.dumps(body))
 
@@ -148,6 +153,7 @@ class _World:
     plans: list[_Plan] = field(default_factory=list)
     marks: int = 0
     mirror_fails: bool = False
+    cards_fail: bool = False
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> _World:
         async def list_sources(org: str, namespace: str) -> list[KnowledgeSource]:
@@ -156,17 +162,38 @@ class _World:
         async def read_states_of(org: str, keys: Any) -> Any:
             return {k: {"detail": json.dumps(self.states[k])} for k in keys if k in self.states}
 
-        async def read_stats(org: str, nss: Any, ids: Any, wanted: Any) -> Any:
-            self.stats_reads.append((list(nss), tuple(wanted)))
+        async def clocks_of(org: str, nss: Any, ids: Any) -> Any:
+            self.stats_reads.append((list(nss), ("clocks",)))
             if self.mirror_fails and MIRROR in nss:
                 raise RuntimeError("the mirror read failed")
-            return [
-                r
+            return {
+                (r["namespace"], r["source_id"]): (r["computed_at"], r["body"])
                 for r in self.stats
-                if r["namespace"] in nss and r["source_id"] in ids and r["kind"] in wanted
-            ]
+                if r["kind"] == "clocks" and r["namespace"] in nss and r["source_id"] in ids
+            }
+
+        async def read_stats(org: str, keys: Any) -> Any:
+            if not keys:
+                return []
+            self.stats_reads.append(
+                (sorted({k[0] for k in keys}), tuple(sorted({k[2] for k in keys})))
+            )
+            wanted = set(keys)
+            rows = sorted(
+                (
+                    r
+                    for r in self.stats
+                    if (r["namespace"], r["source_id"], r["kind"], r["computed_at"]) in wanted
+                ),
+                key=lambda r: tuple(
+                    r[c] for c in ("namespace", "source_id", "kind", "item_key", "access_digest")
+                ),
+            )
+            return rows[: catalog.catalog_store.STATS_READ_MAX + 1]
 
         async def read_shown_cards(org: str, namespace: str, keys: Any, *, maps: Any = ()) -> Any:
+            if self.cards_fail:
+                raise RuntimeError("the cards read failed")
             return {k: {**self.cards[k], "version": 1} for k in keys if k in self.cards}
 
         async def read_owner_states(keys: Any) -> Any:
@@ -197,6 +224,7 @@ class _World:
 
         monkeypatch.setattr(catalog.source_store, "list_sources", list_sources)
         monkeypatch.setattr(catalog.source_store, "read_states_of", read_states_of)
+        monkeypatch.setattr(catalog.catalog_store, "clocks_of", clocks_of)
         monkeypatch.setattr(catalog.catalog_store, "read_stats", read_stats)
         monkeypatch.setattr(
             catalog.catalog_admin.catalog_store, "read_shown_cards", read_shown_cards
@@ -235,8 +263,10 @@ def test_a_member_sees_the_item_counted_from_their_own_access_set(world: _World)
     assert item.oldest_at == NOW - timedelta(days=6) and item.content_state == "current"
     assert card.documents == 4
     # Only the plan's bound source's sets are judged, inside the plan.
-    assert world.plans[0].asked == [
-        [(MIRROR, PRIVATE.source_id, M_LIST), (MIRROR, PRIVATE.source_id, X_LIST)]
+    [asked] = world.plans[0].asked
+    assert sorted(asked) == [
+        (MIRROR, PRIVATE.source_id, M_LIST),
+        (MIRROR, PRIVATE.source_id, X_LIST),
     ]
 
 
@@ -293,6 +323,80 @@ def test_a_failed_mirror_read_leaves_its_items_out_and_says_so(world: _World) ->
     assert out.coverage is not None and not out.coverage.complete
     [leg] = out.coverage.legs
     assert (leg.leg, leg.state, leg.reason) == ("catalog", "partial", "reach_unverified")
+    assert leg.namespaces == [NS]
+
+
+def test_a_failed_card_read_says_so_and_the_cards_stand_bare(world: _World) -> None:
+    world.cards_fail = True
+    out = _ask()
+    assert [c.name for c in out.sources] == ["handbook", "private"]
+    assert _card(out, "handbook").description is None
+    assert out.coverage is not None and not out.coverage.complete
+    [leg] = out.coverage.legs
+    assert (leg.state, leg.reason, leg.namespaces) == ("partial", "cards_unread", [NS])
+
+
+def test_the_most_telling_reason_names_the_leg(world: _World) -> None:
+    """Unverified access outranks unread cards, whichever word sorts first."""
+    world.admitted = frozenset({M_LIST})
+    world.cards_fail = world.mirror_fails = True
+    [leg] = (_ask().coverage or pytest.fail("no coverage")).legs
+    assert leg.reason == "reach_unverified"
+
+
+def test_a_stats_read_cut_at_its_bound_counts_nothing_it_may_have_cut(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The rows past the bound would be the later sources': each source the cut may reach
+    shows no item and no count, never a partial figure, and the leg names the cap."""
+    wiki = _source("wiki")
+    world.sources[NS] = [SHARED, wiki]
+    world.stats += [
+        _row(wiki, "item", NS, item_key="folder:w", item_name="Wiki", content_state="current"),
+        _count(wiki, NS, "folder:w", 5),
+        _clocks(wiki, NS),
+    ]
+    monkeypatch.setattr(catalog.catalog_store, "STATS_READ_MAX", 6)  # the handbook's six rows
+    out = _ask()
+    handbook, cut = _card(out, "handbook"), _card(out, "wiki")
+    assert handbook.documents == 12 and len(handbook.items) == 3
+    assert cut.documents is None and cut.items == [] and cut.clocks is not None
+    [leg] = (out.coverage or pytest.fail("no coverage")).legs
+    assert (leg.state, leg.reason, leg.namespaces) == ("partial", "hits", [NS])
+
+
+def test_namespaces_and_their_grants_are_read_at_once(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each read of one namespace waits for the other's to start: read one after the
+    other, the answer never comes."""
+    third = "legal"
+    world.sources[OTHER] = [_source("ledger", namespace=OTHER)]
+    world.sources[third] = [_source("contracts", namespace=third)]
+    world.readable |= {OTHER, third}
+    real_reach = catalog.authz.row_reach
+    started: dict[str, asyncio.Event] = {}
+
+    async def together(key: str, *pair: str) -> None:
+        for k in pair:
+            started.setdefault(k, asyncio.Event())
+        started[key].set()
+        other = pair[1] if key == pair[0] else pair[0]
+        await asyncio.wait_for(started[other].wait(), timeout=5)
+
+    async def list_sources(org: str, namespace: str) -> list[KnowledgeSource]:
+        await together(namespace, NS, OTHER) if namespace in (NS, OTHER) else None
+        return list(world.sources.get(namespace, []))
+
+    async def row_reach(org: str, namespace: str, role: Role) -> bool | None:
+        if role == Role.VIEWER:
+            await together(f"reach:{namespace}", f"reach:{OTHER}", f"reach:{third}")
+        return await real_reach(org, namespace, role)
+
+    monkeypatch.setattr(catalog.source_store, "list_sources", list_sources)
+    monkeypatch.setattr(catalog.authz, "row_reach", row_reach)
+    out = _ask(namespaces=[OTHER, third])
+    assert [c.namespace for c in out.sources] == [NS, NS, OTHER, third]
 
 
 def test_items_are_described_first_then_by_documents(world: _World) -> None:
@@ -412,7 +516,7 @@ def test_a_connected_sources_items_are_no_namespace_admins(world: _World) -> Non
 
 def test_a_count_generation_with_too_many_groups_counts_nothing(world: _World) -> None:
     world.stats = [r for r in world.stats if r["kind"] != "clocks"] + [
-        _clocks(SHARED, NS, "too_many")
+        _clocks(SHARED, NS, counted=False)
     ]
     card = _card(_ask(), "handbook")
     assert card.documents is None and all(i.documents is None for i in card.items)

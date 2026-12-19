@@ -546,14 +546,24 @@ copies counted per item and access list, and its four clocks, one generation of
 or 15 minutes old; missing rows go first, then the oldest, four at a time, each under its
 sync turn's lease, and none starts past 85% of the pass's deadline, a share no retag can
 take, so a large retag never holds a source's clocks back. A due source left marks the
-pass behind. The clocks row is written at every refresh; the item rows and the count rows
-only when they changed or their newest generation is a day old, so the table's 7-day TTL
-never takes a source's only generation. The copies are counted again only when the source
-wrote since its last count, and a source with more than 20,000 item and access-list groups
-gets no count rows. A mirrored source's rows are refreshed at the end of its sync turn, in
-its mirror, after its retag. Nothing is written until every live replica runs the table's
-migration, so every build that erases a namespace deletes its rows; the pass counts the
-sources it refreshed as `cards_refreshed`.
+pass behind. The clocks row is written at every refresh and names the item and count
+generations that stand, so a read takes their rows by key rather than grouping over every
+generation the TTL keeps; the item rows and the count rows are written only when they
+changed or the generation that stands is a day old, so the table's 7-day TTL never takes
+it.
+
+Counting the copies is the costly read: a `FINAL` read of the copy namespace's documents.
+Before its visits, the phase reads each copy namespace once for every due source whose
+count is due there, the groups split by ownership tag and writer, at most 20,001 groups a
+source. A count is due when there is none, when it is a day old, or when the namespace
+changed since: a cheap read of the namespace's row count and newest row version (its
+mark) that any write or delete moves, whichever path made it. A sync turn that wrote
+nothing leaves the mark as it was, so it causes no count. A source with more than 20,000
+item and access-list groups gets no count rows and is not counted again for a day. A
+mirrored source's rows are refreshed at the end of its sync turn, in its mirror, after
+its retag, its copies counted there under the same rule. Nothing is written until every
+live replica runs the table's migration, so every build that erases a namespace deletes
+its rows; the pass counts the sources it refreshed as `cards_refreshed`.
 
 ### Audit rows and pass ids
 

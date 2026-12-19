@@ -218,16 +218,11 @@ class ReadPlan:
         owners: dict[str, str] = {}
         out: set[AccessSet] = set()
         for (ns, sid, raw), access in lists.items():
-            owner = ""
-            if access.owner and reader:
-                if access.owner not in owners:
-                    owners[access.owner] = await canonical_subject(self.org, access.owner)
-                owner = owners[access.owner]
             evidence = AccessEvidence(
                 ns,
                 sid,
                 access,
-                owner,
+                await self._owner_subject(access, owners),
                 tuple(groups.get((ns, sid), {}).items()),
                 reader.emails if reader else frozenset(),
             )
@@ -333,24 +328,28 @@ class ReadPlan:
             if chunks and not pg.enabled() and int(candidate["revision"]) != doc["revision"]:
                 continue
             access = permissions[pair]
-            owner = ""
-            if access.owner and reader:
-                if access.owner not in owners:
-                    owners[access.owner] = await canonical_subject(self.org, access.owner)
-                owner = owners[access.owner]
             out.append(
                 Admitted(
                     original,
                     candidate,
                     doc,
                     access,
-                    owner,
+                    await self._owner_subject(access, owners),
                     tuple(groups.get(key, {}).items()),
                     reader.emails if reader else frozenset(),
                     heads[pair].serving if pg.enabled() else None,
                 )
             )
         return out
+
+    async def _owner_subject(self, access: AccessList, owners: dict[str, str]) -> str:
+        """The canonical subject of the list's owner, read once per owner into `owners`;
+        '' for a list with no owner or a plan with no reader."""
+        if not access.owner or not self.reader:
+            return ""
+        if access.owner not in owners:
+            owners[access.owner] = await canonical_subject(self.org, access.owner)
+        return owners[access.owner]
 
     async def _groups(
         self,

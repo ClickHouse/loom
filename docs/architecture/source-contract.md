@@ -171,9 +171,11 @@ discoverability `knowledge_source_acl_stale_seconds`, and deletion
 complete turn, else the last sync; deletion reads the last full listing; a worker
 source's both read its last verified turn. Permissions applies to a mirrored source
 alone, discoverability to none yet. Mirrored and worker copies always withhold on the
-deletion clock. A source shown to every reader of its namespace flags it, and past twice
-its bound, or with no full listing read, is an `ops.incidents` incident of kind
-`source_contract` with reason `deletion_lag`.
+deletion clock. A source shown to every reader of its namespace flags it, and with no
+full listing within twice its bound is an `ops.incidents` incident of kind
+`source_contract` with reason `deletion_lag`; a source with no full listing yet is judged
+from when it was added, so a new one raises none before its first listing could
+complete.
 
 ## Native kinds
 

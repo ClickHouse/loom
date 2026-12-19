@@ -235,8 +235,8 @@ class OpsIncident(BaseModel):
     # `requests` (the org's calls of one SLO class failing on the server's side), `quota`
     # (the org holds 80% or more of a limit that holds on this deployment) or
     # `source_contract` (a document source shown to every reader of its namespace that
-    # breaks its contract: `deletion_lag`, its last complete listing older than twice its
-    # deletion bound; listed to a caller that reads the org whole).
+    # breaks its contract: `deletion_lag`, no complete listing within twice its deletion
+    # bound; listed to a caller that reads the org whole).
     kind: Literal["readiness", "provider", "worker", "requests", "quota", "source_contract"]
     # Which one: the readiness check, the provider, the worker, the SLO class (`code`,
     # `search`, `read`, `write`, `admin`), the limit's unit (`memories`, `documents`,
