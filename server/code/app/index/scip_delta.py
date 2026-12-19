@@ -1038,7 +1038,8 @@ async def _late_unbuilt(
     changed, and for the TypeScript tier each file of a name a file it added or deleted has
     beside it (`_with_same_names`), are marked at `commit`; each other one that a build
     input the window changed, or for the TypeScript tier an index file it added or
-    deleted, can reach (`_reach`) is marked with `WINDOW_MARK` and that window, the mark
+    deleted, can reach (`_reach`, with the Go module layout where a workspace file changed,
+    `_workspace_layout`) is marked with `WINDOW_MARK` and that window, the mark
     the next batch from `later` gives a file the late batch wrote at the watermark's commit
     (`_window_reached`), so that batch keeps it, and the batch of exactly that window ends
     it where it does not name the file, but for the Go tier (`end_window_marks`). Empty for
@@ -1072,7 +1073,8 @@ async def _late_unbuilt(
         raise RuntimeError(f"no mirror here holds {commit[:12]}, which the watermark follows")
     with own_write_reads():
         rowed = await repo.scip_rowed_paths(org, ns, sorted(written))
-    reach = _reach(tier, changed, moved)
+    modules = await _workspace_layout(repo, org, ns, tier, changed)
+    reach = _reach(tier, changed, moved, modules=modules)
     window = f"{WINDOW_MARK}{commit}..{later}"
     reached = tuple((p, window) for p in sorted(rowed - changed) if _under(p, reach))
     return Unbuilt(tuple(sorted(rowed & changed)), commit, reached)

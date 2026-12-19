@@ -2882,7 +2882,7 @@ each file of its tier with compiler rows that it does not list and that the chan
 reach: the files of a Go module for its `go.mod` or `go.sum`, those of the modules in a Go
 workspace's directory or below for its `go.work` or `go.work.sum` (every file below that
 directory where the namespace holds more `go.mod` files than the 4,000 the read of its
-layout takes, or for a late batch's window), and every file of the
+layout takes), and every file of the
 tier for any other such change, as a manifest's `exports` or a tsconfig another project extends can
 retarget an import anywhere. For TypeScript, a window that adds or deletes a file named
 `index` with a TypeScript or JavaScript ending reaches every file too, as a package's
