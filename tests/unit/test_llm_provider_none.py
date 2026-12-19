@@ -1104,6 +1104,37 @@ def test_the_other_planes_drop_their_llm_legs(no_llm: Any, monkeypatch) -> None:
     )
 
 
+async def test_every_plane_keeps_the_local_reranker(
+    no_llm: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # builtin:local is a cross-encoder in this process, not an LLM: none keeps it as a
+    # memory, code or knowledge search's reranker.
+    import server.memory.app.rerank as rerank_mod
+    from server.code.app.search import rerank as code_rerank
+    from server.knowledge.api.models_knowledge import KnowledgeSearchInput
+    from server.knowledge.app.knowledge_search import _rerank_endpoint
+
+    scored: list[str] = []
+
+    async def local(alias: str, query: str, candidates: list[Any], **kw: Any) -> list[Any]:
+        scored.append(alias)
+        return candidates[::-1]
+
+    monkeypatch.setattr(rerank_mod, "_rerank_with_builtin_local", local)
+    pool = [rerank_mod.RerankCandidate(f"k{i}", "ns", f"text {i}", "fact", 0.5) for i in range(2)]
+    out = await rerank_mod.rerank(
+        endpoint="builtin:local", prompt_template="", query="q", candidates=pool
+    )
+    assert len(scored) == 1 and out == pool[::-1]
+    monkeypatch.setattr(
+        "server.code.domain.index.question_kind.kind_allowed", lambda kind, kinds: True
+    )
+    monkeypatch.setattr(no_llm, "code_search_rerank_default", "builtin:local")
+    assert code_rerank._default_rerank({"question_kind": "other"})[0] == "builtin:local"
+    search = KnowledgeSearchInput(org="o", namespace="ns", query="q", rerank="builtin:local")
+    assert _rerank_endpoint(search) == "builtin:local"
+
+
 async def test_the_tracker_and_bisect_model_steps_keep_their_deterministic_answer(
     no_llm: Any, monkeypatch
 ) -> None:
