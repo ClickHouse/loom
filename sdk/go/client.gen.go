@@ -14011,7 +14011,7 @@ var operationPolicies = map[string]operationPolicy{
 	"knowledge.source.worker_accounts":       {idempotent: true, readOnly: true},
 	"knowledge.source.worker_approve":        {idempotent: false, readOnly: false},
 	"knowledge.source.worker_assign":         {idempotent: false, readOnly: false},
-	"knowledge.source.worker_assign_preview": {idempotent: false, readOnly: false},
+	"knowledge.source.worker_assign_preview": {idempotent: true, readOnly: false},
 	"knowledge.source.worker_capabilities":   {idempotent: true, readOnly: true},
 	"knowledge.source.worker_disconnect":     {idempotent: true, readOnly: false},
 	"knowledge.source.worker_enroll":         {idempotent: false, readOnly: false},

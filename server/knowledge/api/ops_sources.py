@@ -216,16 +216,18 @@ knowledge_source_worker_assign = Operation(
     audit=True,
     audit_subject=worker_assign_audit_subject,
 )
-# The assignment's checks with no write and no audit row. Not idempotent, as the
-# assignment. `replays=False`: the answer is a read under the caller's access now, so a
-# keyed call leaves no replay row and a resend runs the checks again.
+# The assignment's checks with no write, no lease and no audit row. Idempotent: a resend
+# only reads again, so its 5xx answers keep their `retryable` (the rollout gate's 503 says
+# to retry) and SDKs retry it as any idempotent op. `replays=False`: the answer is a read
+# under the caller's access now, so a keyed call leaves no replay row and a resend runs
+# the checks again. The admin role keeps it from being `read_only`.
 knowledge_source_worker_assign_preview = Operation(
     name="knowledge.source.worker_assign_preview",
     maturity="experimental",
     input_model=KnowledgeSourceWorkerAssignPreviewInput,
     output_model=KnowledgeSourceWorkerAssignPreviewOutput,
     handler=handle_knowledge_source_worker_assign_preview,
-    idempotent=False,
+    idempotent=True,
     required_role=Role.ADMIN,
     audit=False,
     replays=False,

@@ -65,6 +65,10 @@ for op in ALL_OPERATIONS:
         "request_fields": sorted(op.input_model.model_fields),
         "response_fields": sorted(op.output_model.model_fields),
     }
+    # As the capability catalogue serves it. A revision from before the mark records
+    # none, and the diff skips an attribute missing on either side.
+    if hasattr(op, "replays"):
+        ops[op.name]["replays"] = not op.read_only and op.replays
 json.dump({"ops": dict(sorted(ops.items()))}, sys.stdout)
 """
 
@@ -127,8 +131,8 @@ _COMPARED_ATTRS = (
 
 def diff_snapshots(a: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
     """Per-op changes a client can see: ops added/removed; request and
-    response fields added/removed; role, budget, tier, tool name, idempotency
-    and audit changes."""
+    response fields added/removed; role, budget, tier, tool name, idempotency,
+    replay and audit changes."""
     ops_a, ops_b = a.get("ops", {}), b.get("ops", {})
     out: dict[str, Any] = {
         "from": a.get("build_commit", ""),

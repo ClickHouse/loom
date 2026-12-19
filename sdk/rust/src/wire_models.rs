@@ -822,7 +822,7 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ),
     (
         "knowledge.source.worker_assign_preview",
-        false,
+        true,
         false,
         &["namespace", "org"],
         &[],

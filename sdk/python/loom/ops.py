@@ -4191,7 +4191,7 @@ OPS: dict[str, OpSpec] = {
         "KnowledgeSourceWorkerAssignPreviewInput",
         "KnowledgeSourceWorkerAssignPreviewBody",
         "KnowledgeSourceWorkerAssignPreviewOutput",
-        False,
+        True,
         "admin",
         "experimental",
         400,

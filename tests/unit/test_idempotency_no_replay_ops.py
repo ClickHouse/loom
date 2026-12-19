@@ -43,7 +43,6 @@ NO_REPLAY_WRITES = {
     "knowledge.source.worker.put": "work a source worker holds, kept out of every store",
     "grants.invite": "an invite link",
     "assistant.ask": "a read under the caller's access now",
-    "knowledge.source.worker_assign_preview": "a read under the caller's access now",
     "instance.export": "other orgs' rows",
     "instance.import": "other orgs' rows",
     "knowledge.source.worker_enroll": "a status that asks for a retry",
@@ -58,6 +57,16 @@ def test_a_write_whose_answer_must_not_be_stored_runs_again(name: str) -> None:
     op = OPERATIONS_BY_NAME[name]
     assert not op.idempotent and not op.read_only
     assert not op.replays, f"{name} answers {NO_REPLAY_WRITES[name]}"
+
+
+def test_the_assignment_preview_is_safe_to_resend_and_keeps_no_replay() -> None:
+    """It only reads, so it is idempotent: its 5xx answers stay retryable and SDKs retry it.
+    Its answer is a read under the caller's access now, so a keyed call stores none. The
+    admin role keeps it from being read-only: its MCP `readOnlyHint` stays false and the
+    `readonly` toolset leaves it out."""
+    op = OPERATIONS_BY_NAME["knowledge.source.worker_assign_preview"]
+    assert op.idempotent and not op.replays
+    assert not op.read_only and not op.audit
 
 
 def test_every_other_write_that_is_not_idempotent_replays() -> None:
