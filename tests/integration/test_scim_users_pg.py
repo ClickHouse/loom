@@ -315,7 +315,7 @@ async def test_create_patch_deactivate_reactivate_and_delete_write_postgres_alon
         assert row["user_name"] == email and row["addresses"] == row["work_addresses"] == [email]
         assert (row["created_at"], row["updated_at"]) == (made["created_at"], made["updated_at"])
         assert row["folded"] == email
-        assert await scim.get(uid) == {k: v for k, v in row.items() if k not in ("org", "folded")}
+        assert await scim.get(uid) == {k: v for k, v in row.items() if k != "folded"}
 
         home = [{"value": f"Home-{u}@example.com", "type": "home"}]
         await scim.update(uid, user_name=f"Dana-{u}", emails=[*json.loads(row["emails"]), *home])

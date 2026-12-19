@@ -148,6 +148,7 @@ TABLE_CLASSES: Mapping[str, str] = {
     "org_sync_state": "empty by design",
     "org_usage_counts": "empty by design",
     "org_oidc_connections": "empty by design",
+    "org_scim_tokens": "empty by design",
     "org_token_issuers": "empty by design",
     "cell_readers": "empty by design",
     "mcp_worker_enrollment_challenges": "empty by design",

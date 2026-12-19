@@ -8953,6 +8953,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # The backfill markers, the live builds, a claim on the org's row, its read and
     # insert, and on a change the hold lists and the restamp estimate's reads.
     "org.set_retention": 400,
+    # One Postgres write.
+    "org.scim.issue": 100,
+    "org.scim.revoke": 100,
     # A Postgres read or one-row write; a set resolves the issuer's host once to vet it.
     "org.sso.delete": 200,
     "org.sso.get": 100,

@@ -18021,6 +18021,34 @@ export interface OrgRetentionOutput {
   retention_applies_by?: string | null;
 }
 
+export interface OrgScimIssueInput {
+  /** The org whose SCIM tokens these are: the caller's own. */
+  org: string;
+}
+
+export interface OrgScimIssueOutput {
+  /** The org the token provisions people of. */
+  org: string;
+  /** The bearer token the org's identity provider sends; answered only here, never again. */
+  token: string;
+  /** The token's id, which org.scim.revoke takes. */
+  token_id: string;
+  /** The SCIM base URL on the org's host, where alone the token is accepted. */
+  scim_url: string;
+}
+
+export interface OrgScimRevokeInput {
+  /** The org whose SCIM tokens these are: the caller's own. */
+  org: string;
+  /** The token to revoke, as org.scim.issue answered it; empty revokes all. */
+  token_id?: string;
+}
+
+export interface OrgScimRevokeOutput {
+  /** How many live tokens this call revoked. */
+  revoked: number;
+}
+
 export interface OrgSetModelCallsInput {
   org: string;
   enabled: boolean;
@@ -21782,6 +21810,8 @@ export type OpName =
   | "org.list"
   | "org.model_calls"
   | "org.retention"
+  | "org.scim.issue"
+  | "org.scim.revoke"
   | "org.set_model_calls"
   | "org.set_retention"
   | "org.sso.delete"
@@ -22340,6 +22370,8 @@ export interface OpMap {
   "org.list": { input: OrgListInput; output: OrgListOutput };
   "org.model_calls": { input: OrgModelCallsInput; output: OrgModelCallsOutput };
   "org.retention": { input: OrgRetentionInput; output: OrgRetentionOutput };
+  "org.scim.issue": { input: OrgScimIssueInput; output: OrgScimIssueOutput };
+  "org.scim.revoke": { input: OrgScimRevokeInput; output: OrgScimRevokeOutput };
   "org.set_model_calls": { input: OrgSetModelCallsInput; output: OrgModelCallsOutput };
   "org.set_retention": { input: OrgSetRetentionInput; output: OrgRetentionOutput };
   "org.sso.delete": { input: OrgSsoDeleteInput; output: OrgSsoDeleteOutput };
@@ -22898,6 +22930,8 @@ export const OPS: readonly OpSpec[] = [
   { name: "org.list", group: "org", method: "list", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: false },
   { name: "org.model_calls", group: "org", method: "modelCalls", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
   { name: "org.retention", group: "org", method: "retention", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
+  { name: "org.scim.issue", group: "org", method: "scimIssue", idempotent: false, role: "org_admin", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false },
+  { name: "org.scim.revoke", group: "org", method: "scimRevoke", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false },
   { name: "org.set_model_calls", group: "org", method: "setModelCalls", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false },
   { name: "org.set_retention", group: "org", method: "setRetention", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "org.sso.delete", group: "org", method: "ssoDelete", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 200, audit: true, readOnly: false },

@@ -95,7 +95,7 @@ class _World(_AuthorityWorld):
             return {"role": "viewer"}
         return await super().query_one(query, params, **kw)
 
-    async def deactivated(self, email: str) -> bool:
+    async def deactivated(self, email: str, *, org: str = "") -> bool:
         if email == "reader@example.com":
             return False
         return await super().deactivated(email)

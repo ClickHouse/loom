@@ -1,4 +1,13 @@
-"""Bounded active-person decisions for a cell's complete admission ancestry."""
+"""Bounded active-person decisions for a cell's complete admission ancestry.
+
+A decision is for one org (the sign-in's, the token's or the request's) and reads the
+cell's SCIM users and, under the Postgres authority, that org's own (`scim.decision_org`),
+never another org's: an inactive or deleted user in either refuses. Where provisioning is
+required, an email counts as provisioned by the cell's active user, or by the org's own
+active user while the org holds a live SCIM token (`org_scim_tokens`): an org without one
+keeps needing the cell's users, and once its tokens are all revoked its active users admit
+nobody while its inactive ones still refuse.
+"""
 
 from __future__ import annotations
 
@@ -9,7 +18,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
-from server.auth import pg_machines, pg_scim
+from server.auth import org_scim_tokens, pg_machines, pg_scim
 from server.core import cell, ch, pg, pg_grants, pg_registry
 from server.core.datetimes import as_aware_utc
 from server.core.grant_sql import VERIFIED_EMAIL_SQL
@@ -76,7 +85,7 @@ async def refuses_subject(
     required = requires_provisioning()
     if not required:
         for address in {scim.normalized(s) for s in (subject, email, *extra) if "@" in s}:
-            if await authz._remembered(("scim", address), scim.deactivated):
+            if await scim.remembered_deactivated(address, org):
                 return True
         return False
     key = ("scim_people", cell.deployment_id(), settings.cell, org, email, extra, subject)
@@ -131,6 +140,8 @@ class _Decision:
     edges: int = 0
     accounts: int = 0
     transferred: int = 0
+    # Whether the org holds a live SCIM token of its own, read once, when first needed.
+    holds: bool | None = None
 
     def remaining(self) -> float:
         seconds = self.deadline - _now()
@@ -333,21 +344,43 @@ class _Decision:
         mandatory, witnesses = await self.account_emails(subject)
         if not witnesses:
             return True
+        scope = scim.decision_org(self.org)
         by_id = {scim.user_id(email): email for email in mandatory}
-        found = set()
-        for row in await self.scim_rows(list(by_id)):
+        own_ids = {scim.user_id(email, scope): email for email in mandatory} if scope else {}
+        found, own_found = set(), set()
+        for row in await self.scim_rows(list(by_id), scope, list(own_ids)):
             if not row["active"] or row["deleted"]:
                 return True
-            found.add(by_id[row["id"]])
+            if row.get("org"):
+                own_found.add(own_ids[row["id"]])
+            else:
+                found.add(by_id[row["id"]])
         missing = mandatory - found
+        if missing & own_found and await self.holds_token(scope):
+            missing -= own_found
         if not missing:
             return False
         ids = [scim.user_id(email) for email in witnesses]
-        return not missing.issubset(await self.qualified(ids, sorted(witnesses), sorted(missing)))
+        own = [scim.user_id(email, scope) for email in witnesses]
+        own = own if scope and await self.holds_token(scope) else []
+        qualified = await self.qualified(ids, sorted(witnesses), sorted(missing), scope, own)
+        return not missing.issubset(qualified)
 
-    async def scim_rows(self, ids: list[str]) -> list[Any]:
-        """The id, `active` and `deleted` of the SCIM users `ids`."""
+    async def holds_token(self, org: str) -> bool:
+        """Whether `org` holds a live SCIM token of its own, read once a decision."""
+        if self.holds is None:
+            self.holds = await org_scim_tokens.holds_token(org)
+        return self.holds
+
+    async def scim_rows(
+        self, ids: list[str], org: str = "", org_ids: list[str] | None = None
+    ) -> list[Any]:
+        """The id, `active` and `deleted` of the cell's SCIM users `ids`, and with `org` the
+        org, id, `active` and `deleted` of its own users `org_ids` too."""
         if pg.enabled():
+            if org:
+                self.bounded({"ids": ids, "org": org, "org_ids": org_ids})
+                return await pg_scim.states_in(ids, org, org_ids or [], 2 * MAX_ITEMS)
             self.bounded({"ids": ids})
             return await pg_scim.states(ids, MAX_ITEMS)
         rows: list[Any] = await self.query(
@@ -358,11 +391,24 @@ class _Decision:
         )
         return rows
 
-    async def qualified(self, ids: list[str], witnesses: list[str], missing: list[str]) -> set[str]:
-        """The addresses of `missing` among the work entries of the live SCIM users `ids`
-        whose email is one of `witnesses`."""
+    async def qualified(
+        self,
+        ids: list[str],
+        witnesses: list[str],
+        missing: list[str],
+        org: str = "",
+        org_ids: list[str] | None = None,
+    ) -> set[str]:
+        """The addresses of `missing` among the work entries of the cell's live SCIM users
+        `ids`, and of `org`'s own live users `org_ids`, whose email is one of
+        `witnesses`."""
         params = {"ids": ids, "witnesses": witnesses, "missing": missing}
         if pg.enabled():
+            if org_ids:
+                self.bounded({**params, "org": org, "org_ids": org_ids})
+                return await pg_scim.work_addresses_in(
+                    ids, org, org_ids, witnesses, missing, MAX_ITEMS + 1
+                )
             self.bounded(params)
             return await pg_scim.work_addresses_among(ids, witnesses, missing, MAX_ITEMS + 1)
         row = await self.query(

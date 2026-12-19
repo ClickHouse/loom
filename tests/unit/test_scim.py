@@ -1230,7 +1230,7 @@ async def test_a_deactivated_email_is_refused_where_every_sso_sign_in_ends(monke
     async def no_account(email: str, *, org: str = "", platform_org: str = "") -> None:
         return None
 
-    async def deactivated(email: str) -> bool:
+    async def deactivated(email: str, *, org: str = "") -> bool:
         return email == "lee@example.com"
 
     async def emit(event: str, **kw: Any) -> str:
@@ -2535,12 +2535,12 @@ async def test_the_transition_is_audited_even_when_the_re_read_fails(world, monk
     reads = scim._subjects
     calls = 0
 
-    async def second_read_fails(email: str) -> dict[str, str]:
+    async def second_read_fails(email: str, org: str = "") -> dict[str, str]:
         nonlocal calls
         calls += 1
         if calls == 2:  # the re-read after the row landed
             raise RuntimeError("ClickHouse is away")
-        return await reads(email)
+        return await reads(email, org)
 
     monkeypatch.setattr(scim, "_subjects", second_read_fails)
     with pytest.raises(RuntimeError):
@@ -3334,7 +3334,7 @@ async def test_a_repair_leaves_the_stop_and_owner_erasure_their_own_bounds(
 
     finished: list[list[str]] = []
 
-    async def subjects(email: str) -> dict[str, set[str]]:
+    async def subjects(email: str, org: str = "") -> dict[str, set[str]]:
         return {"alias": set()}
 
     async def stop(subjects: list[str], **kwargs: Any) -> None:
@@ -3355,7 +3355,7 @@ async def test_a_repair_whose_directory_lookup_hangs_ends_in_one_window(
 
     stopped: list[list[str]] = []
 
-    async def hanging(email: str) -> dict[str, set[str]]:
+    async def hanging(email: str, org: str = "") -> dict[str, set[str]]:
         await asyncio.Event().wait()
         return {}
 

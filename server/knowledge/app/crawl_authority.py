@@ -280,6 +280,7 @@ class Authority:
                         standing=self,
                         limits=self.bounds,
                         deadline=self.deadline,
+                        org=self.source.org,
                     )
                     if result.customer != self.source.crawl_customer_id:
                         raise CredentialRefused("crawl workspace changed")
@@ -299,7 +300,8 @@ class Authority:
         Batched: a turn-wide checkout costs one read per `scim._IDS_PER_READ` addresses,
         not one per person."""
         self._listed(people)
-        if await scim.any_deactivated([a for p in people for a in p.addresses]):
+        addresses = [a for p in people for a in p.addresses]
+        if await scim.any_deactivated(addresses, org=self.source.org):
             raise CredentialRefused("crawl person unavailable")
 
     async def _directory(self, person: Person) -> None:

@@ -1819,7 +1819,7 @@ def _nobody_deactivated_over_scim() -> Iterator[None]:
     no such table. test_scim.py drives the real read. No `monkeypatch`, as above."""
     from server.auth import scim
 
-    async def not_deactivated(email: str) -> bool:
+    async def not_deactivated(email: str, *, org: str = "") -> bool:
         return False
 
     from server.auth import authz

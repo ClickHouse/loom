@@ -493,6 +493,8 @@ OpName = Literal[
     "org.list",
     "org.model_calls",
     "org.retention",
+    "org.scim.issue",
+    "org.scim.revoke",
     "org.set_model_calls",
     "org.set_retention",
     "org.sso.delete",
@@ -1051,6 +1053,8 @@ OP_NAMES: tuple[str, ...] = (
     "org.list",
     "org.model_calls",
     "org.retention",
+    "org.scim.issue",
+    "org.scim.revoke",
     "org.set_model_calls",
     "org.set_retention",
     "org.sso.delete",
@@ -6506,6 +6510,30 @@ OPS: dict[str, OpSpec] = {
         "experimental",
         50,
         False,
+        False,
+    ),
+    "org.scim.issue": OpSpec(
+        "org.scim.issue",
+        "OrgScimIssueInput",
+        "OrgScimIssueBody",
+        "OrgScimIssueOutput",
+        False,
+        "org_admin",
+        "experimental",
+        100,
+        True,
+        False,
+    ),
+    "org.scim.revoke": OpSpec(
+        "org.scim.revoke",
+        "OrgScimRevokeInput",
+        "OrgScimRevokeBody",
+        "OrgScimRevokeOutput",
+        True,
+        "org_admin",
+        "experimental",
+        100,
+        True,
         False,
     ),
     "org.set_model_calls": OpSpec(
@@ -32442,6 +32470,35 @@ class OrgRetentionOutput(TypedDict, total=False):
     updated_by: NotRequired[str]
     retention_changed_at: NotRequired[Optional[str]]
     retention_applies_by: NotRequired[Optional[str]]
+
+
+class OrgScimIssueInput(TypedDict, total=False):
+    org: Required[str]
+
+
+class OrgScimIssueBody(TypedDict, total=False):
+    org: NotRequired[str]
+
+
+class OrgScimIssueOutput(TypedDict, total=False):
+    org: Required[str]
+    token: Required[str]
+    token_id: Required[str]
+    scim_url: Required[str]
+
+
+class OrgScimRevokeInput(TypedDict, total=False):
+    org: Required[str]
+    token_id: NotRequired[str]
+
+
+class OrgScimRevokeBody(TypedDict, total=False):
+    org: NotRequired[str]
+    token_id: NotRequired[str]
+
+
+class OrgScimRevokeOutput(TypedDict, total=False):
+    revoked: Required[int]
 
 
 class OrgSetModelCallsInput(TypedDict, total=False):

@@ -1049,7 +1049,7 @@ def test_a_link_page_open_across_a_deactivation_writes_nothing(
     c = _client()
     page = _sso_round_trip(c, _start(c)["user_code"])
 
-    async def deactivated(email: str) -> bool:
+    async def deactivated(email: str, *, org: str = "") -> bool:
         return email == "bob@example.com"  # SCIM deactivated bob while the page was open
 
     monkeypatch.setattr(scim, "deactivated", deactivated)

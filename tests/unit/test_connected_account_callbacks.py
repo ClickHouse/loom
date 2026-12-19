@@ -184,7 +184,7 @@ class _World:
         assert org == "team" and "person" in spellings
         return self.active
 
-    async def deactivated(self, _email: str) -> bool:
+    async def deactivated(self, _email: str, *, org: str = "") -> bool:
         return False
 
     async def cutoffs(self, subjects: list[str]) -> dict[str, int | None]:

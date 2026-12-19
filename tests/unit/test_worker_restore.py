@@ -275,7 +275,7 @@ class _Directory:
         assert org == ORG
         return self.spellings.get(subject, [subject])
 
-    async def named(self, subjects: list[str]) -> set[str]:
+    async def named(self, subjects: list[str], *, org: str = "") -> set[str]:
         return self.deleted.intersection(subjects)
 
     async def revoked(self, spellings: list[str]) -> dict[str, int | None]:

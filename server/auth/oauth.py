@@ -1670,7 +1670,7 @@ async def _dashboard_signed_in(
 ) -> Response:
     """Deliver a short-lived token at `/me`, which never redirects to another origin."""
     from server.auth.login import roles_at_issue
-    from server.auth.revocation import subjects_revoked
+    from server.auth.revocation import org_scim_keys, subjects_revoked
 
     subject, org, namespaces, roles = identity
     if refused := await _refused_sign_in(
@@ -1683,7 +1683,8 @@ async def _dashboard_signed_in(
     from_connection = bool(org_connections.Via.from_pending(pending).connection_id)
     roles, issued_at = await roles_at_issue(subject, org, roles, from_connection=from_connection)
     try:
-        revoked = await subjects_revoked([subject], issued_at=issued_at)
+        named = [subject, *org_scim_keys(org, [subject])]
+        revoked = await subjects_revoked(named, issued_at=issued_at)
     except Exception as e:  # noqa: BLE001 — unchecked, nobody is signed in: the user retries
         log.warning("dashboard sign-in: revocations not read: %s", e)
         return sign_in_unavailable(restart_url(pending))
@@ -1767,7 +1768,7 @@ async def issue_tokens(
     no call the gate checks."""
     from server.auth.device import DEVICE_CLIENT_ID
     from server.auth.login import roles_at_issue
-    from server.auth.revocation import subjects_revoked
+    from server.auth.revocation import org_scim_keys, subjects_revoked
 
     await _refuse_unadmitted_org(grant["org"])
     if await scim.refuses_subject(
@@ -1785,7 +1786,8 @@ async def issue_tokens(
         read_must_answer=True,
         from_connection=from_connection,
     )
-    if await subjects_revoked([grant["subject"]], issued_at=since):
+    named = [grant["subject"], *org_scim_keys(grant["org"], [grant["subject"]])]
+    if await subjects_revoked(named, issued_at=since):
         raise _invalid_grant("this account's tokens are revoked")
     access = mint_token(
         subject=grant["subject"],
@@ -1942,14 +1944,17 @@ async def _write_session_revocation(
 async def _revoke_current_upstream(end: FamilyEnd | None) -> None:
     """Revoke the IdP token of the refresh token the key named when this call
     ended it. Without the deployment's IdP, only a session of an org connection holds
-    one, and only where connections serve."""
+    one, and only where the connection of the grant's org serves."""
     if end is None or end.current_token_id is None:
         return
-    if settings.oauth_login_provider != "oidc" and org_connections.serve_refusal():
+    own_idp = settings.oauth_login_provider == "oidc"
+    if not own_idp and org_connections.deployment_refusal():
         return
     try:
         current = await store.refresh_grant(end.current_token_id)
-        if current is not None:
+        if current is not None and (
+            own_idp or not await org_connections.serve_refusal(current["org"])
+        ):
             await _revoke_upstream(current)
     except Exception:  # the session has ended either way
         log.exception("oauth: could not revoke the identity provider token of an ended session")

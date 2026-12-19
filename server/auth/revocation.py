@@ -123,6 +123,13 @@ SCIM_PREFIX = "\x00scim:"
 # org_admin in that org (`jwt._check_org_admin_kept`), never the same subject name's
 # tokens in another org. An org name holds no `/`.
 ORG_ADMIN_PREFIX = "\x00org_admin:"
+# A deactivation by an org's own SCIM token (server/auth/org_scim_tokens.py) revokes the
+# subject in that org alone, under ORG_SCIM_PREFIX + "<org>/<subject>": the token check
+# compares it with the token's org (`jwt._check_org_scim`), as for an org admin removal.
+# Written only under the Postgres authority, where org SCIM tokens exist.
+ORG_SCIM_PREFIX = "\x00org_scim:"
+# The kinds of key that name an org, `<org>/<subject>` past the prefix.
+_ORG_KINDS = ((CUTOFF_PREFIX + ORG_ADMIN_PREFIX, "org_admin"), (ORG_SCIM_PREFIX, "org_scim"))
 # Writes folded into the snapshot here, kept a while: every refresh lays them
 # over what it read, so neither a read already in flight nor one from a replica
 # behind drops them. One is laid back only while the read holds no newer row
@@ -284,6 +291,35 @@ def readiness_check() -> readiness.CheckResult:
 def org_admin_key(org: str, subject: str) -> str:
     """The key whose cutoff ends `subject`'s org_admin tokens in `org`."""
     return f"{ORG_ADMIN_PREFIX}{org}/{subject}"
+
+
+def org_scim_key(org: str, subject: str) -> str:
+    """The key of `org`'s SCIM revocation of `subject`."""
+    return f"{ORG_SCIM_PREFIX}{org}/{subject}"
+
+
+def org_scim_keys(org: str, subjects: Sequence[str]) -> list[str]:
+    """The keys of `org`'s SCIM revocations of `subjects`, for a store read to take beside
+    theirs (`subjects_revoked`, `cutoffs`), where each counts as an outright revocation of
+    its own: none for no one org, and under ClickHouse-only."""
+    if org in ("", "*", "-") or not pg.enabled():
+        return []
+    return [org_scim_key(org, s) for s in subjects]
+
+
+def revoked_in_org(org: str, subject: str, *, issued_at: int | None = None) -> bool:
+    """`is_revoked` of `org`'s SCIM revocation of `subject`: False for no one org ('' or
+    `*`) and under ClickHouse-only, where no org holds a SCIM token. Sync, hot-path safe."""
+    if org in ("", "*") or not pg.enabled():
+        return False
+    return is_revoked(org_scim_key(org, subject), issued_at=issued_at)
+
+
+def revoked_in_org_any_case(org: str, subject: str) -> bool:
+    """`revoked_outright_any_case` of `org`'s SCIM revocation of `subject`."""
+    if org in ("", "*") or not pg.enabled():
+        return False
+    return org_scim_key(org, subject.lower()).lower() in _revoked_folded
 
 
 def revoked_outright_any_case(subject: str) -> bool:
@@ -574,12 +610,14 @@ async def scim_revoke(
     revoked_by: str,
     issued_before: datetime | None = None,
     reread: bool = True,
+    org: str = "",
 ) -> dict[str, Any]:
     """Write SCIM's revocation of `subject` under its own key: outright, or with
     `issued_before` only the tokens issued before it. It never lapses, and it
-    leaves the subject's own row (an operator's) as it is."""
+    leaves the subject's own row (an operator's) as it is. With `org`, the revocation
+    of an org's own SCIM token, in that org alone (`org_scim_key`)."""
     return await _write(
-        SCIM_PREFIX + subject,
+        org_scim_key(org, subject) if org else SCIM_PREFIX + subject,
         expires_at=None,
         reason=reason,
         revoked_by=revoked_by,
@@ -849,14 +887,15 @@ async def cutoffs(subjects: list[str], *, permanent: bool = False) -> dict[str, 
     return found
 
 
-async def scim_revocations(subjects: list[str]) -> dict[str, dict[str, Any]]:
+async def scim_revocations(subjects: list[str], *, org: str = "") -> dict[str, dict[str, Any]]:
     """SCIM's revocation of each of `subjects` that has one, read from the
     store: its `issued_before` (None when outright), `revoked_by` and
-    `revoked_at`."""
+    `revoked_at`. With `org`, the revocations of the org's own SCIM token."""
     if not subjects:
         return {}
-    rows = await _read_revocations(sorted({SCIM_PREFIX + s for s in subjects}))
-    return {str(r["jti"]).removeprefix(SCIM_PREFIX): r for r in rows}
+    prefix = f"{ORG_SCIM_PREFIX}{org}/" if org else SCIM_PREFIX
+    rows = await _read_revocations(sorted({prefix + s for s in subjects}))
+    return {str(r["jti"]).removeprefix(prefix): r for r in rows}
 
 
 def _keys_of(subjects: list[str]) -> list[str]:
@@ -933,10 +972,12 @@ _REVOKER_BOT_PARAMS = {"by_re": f"^(?:{'|'.join(_REVOKER_PREFIXES)})?sa:([^:]+)"
 
 
 def _key_org(key: str) -> str | None:
-    """`_NAMED_ORG` of a stored key, for the rows Postgres holds under its authority."""
-    if key.startswith(CUTOFF_PREFIX + ORG_ADMIN_PREFIX):
-        org, slash, _ = key.removeprefix(CUTOFF_PREFIX + ORG_ADMIN_PREFIX).partition("/")
-        return org if slash and org else None
+    """`_NAMED_ORG` of a stored key, for the rows Postgres holds under its authority; an org
+    SCIM token's revocation names its org as an org admin removal does."""
+    for prefix, _kind in _ORG_KINDS:
+        if key.startswith(prefix):
+            org, slash, _ = key.removeprefix(prefix).partition("/")
+            return org if slash and org else None
     return org_of_end_user_revocation(key.removeprefix(CUTOFF_PREFIX).removeprefix(SCIM_PREFIX))
 
 
@@ -1056,13 +1097,14 @@ async def list_active(
     paid for at that cadence. It grows with the revoked tokens not yet expired and with
     every subject an operator or SCIM cut off, whose row never expires. An operator cutoff's
     row says `kind: cutoff`, SCIM's `kind: scim`, an org admin removal's `kind: org_admin`
-    with its `org`, and each names its subject. With `subject`, only the rows of that
-    subject (its own, an operator cutoff's, SCIM's and its org admin removals in every org);
-    with `since`, only those written since; with `orgs`, the rows that name no org and those
-    that name one of them (`_NAMED_ORG`), without the rows of a registered bot, or of its
-    agents, of another org (`_NAMED_BOT`: an `sa:` subject the registry holds no row for
-    names no org and is listed) and without the rows such a bot or agent revoked
-    (`_REVOKER_BOT`); at most `limit` of the rows left."""
+    and an org SCIM token's `kind: org_scim`, each with its `org`, and each names its
+    subject. With `subject`, only the rows of that subject (its own, an operator cutoff's,
+    SCIM's, and its org admin removals and org SCIM revocations in every org); with `since`,
+    only those written since; with `orgs`, the rows that name no org and those that name one
+    of them (`_NAMED_ORG`), without the rows of a registered bot, or of its agents, of
+    another org (`_NAMED_BOT`: an `sa:` subject the registry holds no row for names no org
+    and is listed) and without the rows such a bot or agent revoked (`_REVOKER_BOT`); at
+    most `limit` of the rows left."""
     if not pg.enabled():
         rows = await _ch_active(subject, since, limit, orgs)
     elif orgs is None:
@@ -1071,21 +1113,24 @@ async def list_active(
         # The rows are read whole, then judged against these orgs and cut to `limit` here,
         # so the rows judged are the rows listed.
         rows = (await _of_orgs(await _pg_active(subject, since, None), orgs))[:limit]
-    out = []
-    for r in rows:
-        key = str(r["jti"])
-        if key.startswith(CUTOFF_PREFIX + ORG_ADMIN_PREFIX):
-            org, _, subject = key.removeprefix(CUTOFF_PREFIX + ORG_ADMIN_PREFIX).partition("/")
-            out.append({**r, "jti": subject, "kind": "org_admin", "org": org})
-            continue
-        kind = "revocation"
-        if key.startswith(CUTOFF_PREFIX):
-            kind = "cutoff"
-        elif key.startswith(SCIM_PREFIX):
-            kind = "scim"
-        subject = key.removeprefix(CUTOFF_PREFIX).removeprefix(SCIM_PREFIX)
-        out.append({**r, "jti": subject, "kind": kind})
-    return out
+    return [_listed(r) for r in rows]
+
+
+def _listed(r: dict[str, Any]) -> dict[str, Any]:
+    """A row as `list_active` answers it: its subject as `jti`, its `kind`, and the `org`
+    of a key that names one."""
+    key = str(r["jti"])
+    for prefix, kind in _ORG_KINDS:
+        if key.startswith(prefix):
+            org, _, subject = key.removeprefix(prefix).partition("/")
+            return {**r, "jti": subject, "kind": kind, "org": org}
+    kind = "revocation"
+    if key.startswith(CUTOFF_PREFIX):
+        kind = "cutoff"
+    elif key.startswith(SCIM_PREFIX):
+        kind = "scim"
+    subject = key.removeprefix(CUTOFF_PREFIX).removeprefix(SCIM_PREFIX)
+    return {**r, "jti": subject, "kind": kind}
 
 
 async def _ch_active(

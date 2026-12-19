@@ -211,11 +211,11 @@ class _World:
         assert org == "team" and "person" in spellings
         return self.account_active
 
-    async def deactivated(self, email: str) -> bool:
+    async def deactivated(self, email: str, *, org: str = "") -> bool:
         assert email == "person@example.com"
         return self.scim_ended
 
-    async def any_deactivated(self, emails: list[str]) -> bool:
+    async def any_deactivated(self, emails: list[str], *, org: str = "") -> bool:
         return any([await self.deactivated(email) for email in emails])
 
     async def revoked(self, subjects: list[str]) -> dict[str, int | None]:
