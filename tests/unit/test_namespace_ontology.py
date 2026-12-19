@@ -363,6 +363,69 @@ async def test_a_register_reaches_load_relations_at_once(
     assert after.spellings["shuts"] == ("closes", False)
 
 
+def _stored(name: str, **fields: Any) -> dict[str, Any]:
+    """A relation_verb row as a later build may have stored it."""
+    return {
+        "org": "acme",
+        "namespace": "eng",
+        "kind": "relation_verb",
+        "name": name,
+        "status": "accepted",
+        "description": "",
+        "cardinality": "",
+        "created_by": "admin@example.com",
+        "created_at": T0,
+        "updated_at": T0,
+        "inverse": "",
+        "direction": "",
+        "authority_class": "",
+        "from_types": [],
+        "to_types": [],
+        "attributes": "[]",
+        "aliases": [],
+        **fields,
+    }
+
+
+async def test_an_entry_this_build_cannot_read_refuses_links_under_its_seed_spellings(
+    table: Ontology,
+) -> None:
+    row = _stored("fixes", status="tombstoned", authority_class="absolute")
+    await table.ch.insert("loom.namespace_ontology", [row])
+    ix = await onto.load_relations("acme", "eng")
+    for spelling in ("fixes", "fixed_by"):
+        assert relations.normalise(ix, spelling, "item", "item", "a", "b") == relations.Refusal(
+            "relation_unknown", "relation", spelling
+        )
+
+
+async def test_an_entry_this_build_cannot_read_is_replaced_only_with_all_seven_fields(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    colour = json.dumps([{"name": "sev", "type": "colour"}])
+    await table.ch.insert("loom.namespace_ontology", [_stored("rates", attributes=colour)])
+    six = {"inverse": "rated_by", "direction": "", "authority_class": "", "from_types": []}
+    six |= {"to_types": [], "aliases": []}
+    for fields in ({}, six):
+        with pytest.raises(ValidationError) as refused:
+            await _register(name="rates", status="tombstoned", **fields)
+        assert refused.value.extra["reason"] == "relation_unreadable"
+        assert refused.value.message == (
+            "Not registered: the stored relation fields of rates are in a form this server "
+            "cannot read; send all seven relation fields to replace them."
+        )
+    assert len(table.ch.inserted("namespace_ontology")) == 1
+    attributes = [{"name": "sev", "type": "keyword"}]
+    out = await _register(name="rates", status="tombstoned", attributes=attributes, **six)
+    [row] = table.final()
+    assert (row["status"], row["inverse"], row["attributes"]) == (
+        "tombstoned",
+        "rated_by",
+        '[{"name":"sev","type":"keyword"}]',
+    )
+    assert out.previous is not None and out.previous.attributes == []
+
+
 async def test_load_ontology_never_holds_seed_relations(table: Ontology, fleet: list[int]) -> None:
     await _register(kind="entity_type", name="service", description="x" * 300)
     await _register(name="works_at", cardinality="one")

@@ -129,8 +129,10 @@ export function RelationDialog({
     try {
       const r = await registerRelation(scope, body);
       if (!mounted.current) return;
-      // A server a release behind does not store the relation fields.
+      // A server a release behind stores the entry without its relation fields: the list
+      // shows what it stored, and the dialog stays open for another try.
       if (r.ignored_args?.some((f) => Object.hasOwn(RELATION_DEFAULTS, f))) {
+        onSaved();
         setError(t("ui.structure.relation_older_server"));
         return;
       }

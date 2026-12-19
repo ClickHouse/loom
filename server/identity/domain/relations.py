@@ -19,7 +19,7 @@ import json
 import logging
 import math
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from functools import cache
@@ -50,7 +50,8 @@ AUTHORITY_CLASSES: Final = ("", "strong", "lead")
 ATTRIBUTE_TYPES: Final = ("keyword", "enum", "number", "datetime", "boolean", "address")
 Origin = Literal["seed", "namespace"]
 
-_NAME_RULE = (
+# What NAME_RE takes, in the words of a refusal.
+NAME_RULE: Final = (
     "lower-case letters, digits and underscores, starting with a letter, at most 64 characters"
 )
 _INT_RE = re.compile(r"[+-]?[0-9]{1,30}")
@@ -132,7 +133,8 @@ class Normalised:
 class RelationIndex:
     # by name, seed merged under the namespace's entries, every status
     relations: Mapping[str, RelationDef]
-    # fold(spelling) -> (name, is_inverse); a spelling two namespace entries claim is absent
+    # fold(spelling) -> (name, is_inverse); a spelling two namespace entries claim, or one
+    # an entry this build cannot read may hold, is absent
     spellings: Mapping[str, tuple[str, bool]]
 
     def get(self, name: str) -> RelationDef | None:
@@ -239,7 +241,7 @@ def _check_attribute_defs(attributes: tuple[AttributeDef, ...]) -> Refusal | Non
     for i, a in enumerate(attributes):
         at = f"attributes[{i}]"
         if not NAME_RE.fullmatch(a.name):
-            detail = f"is not an attribute name ({_NAME_RULE}): {a.name}"
+            detail = f"is not an attribute name ({NAME_RULE}): {a.name}"
             return Refusal("relation_attribute", f"{at}.name", detail)
         if a.name in seen:
             return Refusal("relation_attribute", f"{at}.name", f"repeats the attribute {a.name}")
@@ -284,8 +286,8 @@ def _alias_conflict(rel: RelationDef, others: RelationIndex) -> Refusal | None:
 
 def from_row(row: Mapping[str, Any]) -> RelationDef | None:
     """A stored `relation_verb` row as a definition; None for a row this build cannot
-    parse (a later build's format), which `index` leaves out, so links under it are
-    refused `relation_unknown`."""
+    parse (a later build's format), whose name the caller hands `index` as unreadable, so
+    links under it are refused `relation_unknown`."""
     try:
         attributes = tuple(_attribute_of(a) for a in json.loads(row.get("attributes") or "[]"))
         direction = split_direction(str(row.get("direction") or ""))
@@ -354,14 +356,38 @@ def inherited(entry: RelationDef) -> RelationDef:
     )
 
 
-def index(namespace_rows: Iterable[RelationDef]) -> RelationIndex:
+def index(
+    namespace_rows: Sequence[RelationDef], *, unreadable: Collection[str] = ()
+) -> RelationIndex:
     """The seed merged under a namespace's entries. A namespace entry replaces the seed
     entry of its name (`inherited`), and its spellings shadow the seed's; a spelling two
     namespace entries claim (a registration race) is dropped, so links under it are
     refused until an admin removes one claim. A memory verb, an entry with no relation
     fields once inherited, spells only its name, and only where no relation with fields
-    spells it, so a memory verb `fixed_by` leaves `fixed_by` the inverse of `fixes`."""
+    spells it, so a memory verb `fixed_by` leaves `fixed_by` the inverse of `fixes`.
+
+    `unreadable` names the entries this build cannot parse (`from_row`). What they say is
+    unknown, so each one hides the seed entry of its name, and neither its name nor a
+    spelling of that seed entry resolves: a link under one is refused, never read with the
+    seed's fields."""
+    if not namespace_rows and not unreadable:
+        return _seed_index()
+    return _merged(namespace_rows, unreadable)
+
+
+@cache
+def _seed_index() -> RelationIndex:
+    """The index of every namespace without relation verbs, built once: the snapshot
+    cache holds an index per namespace."""
+    return _merged((), ())
+
+
+def _merged(namespace_rows: Sequence[RelationDef], unreadable: Collection[str]) -> RelationIndex:
     relations: dict[str, RelationDef] = {d.name: d for d in seed()}
+    refused: set[str] = set()
+    for name in unreadable:
+        hidden = relations.pop(name, None) or RelationDef(name)
+        refused.update(fold(spelling) for spelling, _inverse in hidden.spellings())
     for entry in namespace_rows:
         relations[entry.name] = inherited(entry)
     spellings: dict[str, tuple[str, bool]] = {}
@@ -381,10 +407,11 @@ def index(namespace_rows: Iterable[RelationDef]) -> RelationIndex:
                     dropped.setdefault(key, (first, rel.name))
                     continue
             spellings[key] = (rel.name, inverse)
-    for key in dropped:
+    refused.update(dropped)
+    for key in refused:
         spellings.pop(key, None)
     for name in verbs:
-        if (key := fold(name)) not in dropped:
+        if (key := fold(name)) not in refused:
             spellings.setdefault(key, (name, False))
     if dropped:
         key, (first, second) = min(dropped.items())

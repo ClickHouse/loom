@@ -23,7 +23,7 @@ from typing import Any, NamedTuple
 from server.auth import machines
 from server.core.ch import get_client, sequential_reads
 from server.core.datetimes import naive_utc_now_seconds, to_naive_utc
-from server.core.errors import OverloadedError, ValidationError
+from server.core.errors import ValidationError
 from server.core.ttl_cache import TtlCache
 from server.identity.api.models_namespace_catalog import (
     RELATION_FIELDS,
@@ -55,10 +55,7 @@ _TEXT = {
         "Not registered: the stored relation fields of {name} are in a form this server "
         "cannot read; send all seven relation fields to replace them."
     ),
-    "relation_name": (
-        "Not registered: {field} is not a relation name (lower-case letters, digits and "
-        "underscores, starting with a letter, at most 64 characters): {detail}."
-    ),
+    "relation_name": "Not registered: {field} is not a relation name ({rule}): {detail}.",
     "relation_endpoint": (
         "Not registered: {field} is not an endpoint type (item, item:<kind>, entity or "
         "entity:<kind>): {detail}."
@@ -86,10 +83,7 @@ _TEXT = {
 async def require_registry_fleet() -> None:
     """A relation field is stored only once every live replica runs the registry
     migration: an older build's register would write the row without them."""
-    if not await machines.fleet_at(get_client(), relations.RELATION_REGISTRY_MIGRATION):
-        raise OverloadedError(
-            machines.ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete"
-        )
+    await machines.require_fleet(get_client(), relations.RELATION_REGISTRY_MIGRATION)
 
 
 async def handle_namespace_register_ontology(
@@ -197,14 +191,21 @@ def _check_definition(
     candidate: RelationDef, rows: list[dict[str, Any]], *, attributes_sent: bool
 ) -> None:
     """Refuses a definition the registry does not take, checked against the namespace's
-    other relations and the seed. The attribute limit holds for attributes the call sends,
-    so an entry stored with more before the limit was lowered can still be retired."""
-    others = relations.index(_relation_defs(r for r in rows if r["name"] != candidate.name))
+    other relations and the seed. An entry this build cannot read keeps the seed entry of
+    its name here, so no new spelling takes one of the seed's. The attribute limit holds
+    for attributes the call sends, so an entry stored with more before the limit was
+    lowered can still be retired."""
+    defs, _unreadable = _relation_defs(r for r in rows if r["name"] != candidate.name)
+    others = relations.index(defs)
     limit = settings.knowledge_relation_attributes_max if attributes_sent else None
     refused = relations.check_definition(candidate, others, attributes_max=limit)
     if refused is not None:
         text = _TEXT[refused.reason].format(
-            field=refused.field, detail=refused.detail, other=refused.other, max=limit
+            field=refused.field,
+            detail=refused.detail,
+            other=refused.other,
+            max=limit,
+            rule=relations.NAME_RULE,
         )
         raise ValidationError(text, reason=refused.reason, field=refused.field)
 
@@ -243,9 +244,9 @@ def _columns(rel: RelationDef) -> dict[str, Any]:
     }
 
 
-def _relation_defs(rows: Iterable[Mapping[str, Any]]) -> list[RelationDef]:
-    """The relation verbs among stored rows as definitions, leaving out a row this build
-    cannot parse, with one warning for the read."""
+def _relation_defs(rows: Iterable[Mapping[str, Any]]) -> tuple[list[RelationDef], list[str]]:
+    """The relation verbs among stored rows as definitions, and the names of those this
+    build cannot parse, with one warning for the read."""
     defs: list[RelationDef] = []
     unread: list[str] = []
     for r in rows:
@@ -263,7 +264,7 @@ def _relation_defs(rows: Iterable[Mapping[str, Any]]) -> list[RelationDef]:
             len(unread),
             unread[0],
         )
-    return defs
+    return defs, unread
 
 
 def _relation_wire(rel: RelationDef) -> dict[str, Any]:
@@ -424,6 +425,7 @@ async def _snapshot(org: str, namespace: str) -> OntologySnapshot:
     if hit is not None and now - hit[0] < settings.namespace_ontology_cardinality_ttl_s:
         return hit[1]
     rows = await store.read_snapshot(org, namespace, chars=DESCRIPTION_CHARS)
+    defs, unreadable = _relation_defs(rows)
     snapshot = OntologySnapshot(
         entries=tuple(
             OntologyEntry(
@@ -435,7 +437,7 @@ async def _snapshot(org: str, namespace: str) -> OntologySnapshot:
             for r in rows
             if r["status"] == "accepted"
         ),
-        relations=relations.index(_relation_defs(rows)),
+        relations=relations.index(defs, unreadable=unreadable),
     )
     _ontology_cache.put(key, (now, snapshot), started=now)
     return snapshot

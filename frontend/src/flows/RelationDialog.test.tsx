@@ -203,7 +203,8 @@ describe("RelationDialog", () => {
     await userEvent.type(screen.getByLabelText("Aliases"), "resolves");
     await userEvent.click(screen.getByRole("button", { name: "Save relation" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("the server that answered runs an older version");
-    expect(onSaved).not.toHaveBeenCalled();
+    // It stored the rest, so the list reloads, and the dialog stays open for another try.
+    expect(onSaved).toHaveBeenCalledTimes(1);
     expect(onClose).not.toHaveBeenCalled();
   });
 

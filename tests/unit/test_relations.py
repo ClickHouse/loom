@@ -328,6 +328,23 @@ def test_a_spelling_two_namespace_entries_claim_is_dropped(
     ]
 
 
+def test_an_entry_this_build_cannot_read_refuses_its_name_and_the_seeds_spellings() -> None:
+    # A `fixes` row a later build wrote is never read as the seed's `fixes`, and a memory
+    # verb does not take a spelling the row may hold.
+    ix = index([RelationDef("fixed_by")], unreadable=["fixes", "closes"])
+    assert ix.get("fixes") is None and ix.get("blocks") == relations.seed_entry("blocks")
+    for spelling in ("fixes", "Fixed by", "closes"):
+        assert normalise(ix, spelling, "item", "item", "a", "b") == Refusal(
+            "relation_unknown", "relation", spelling
+        )
+    assert ix.spellings["blocked_by"] == ("blocks", True)
+
+
+def test_a_namespace_without_relation_verbs_shares_the_seed_index() -> None:
+    assert index([]) is SEED and index([RelationDef("closes")]) is not SEED
+    assert set(SEED.relations) == {d.name for d in relations.seed()}
+
+
 def test_the_inverse_spelling_swaps_the_ends() -> None:
     ix = index([RelationDef("fixes", inverse="fixed_by", direction=("item:change", "item:issue"))])
     assert normalise(

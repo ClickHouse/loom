@@ -325,8 +325,11 @@ the seed again, register the seven fields at their defaults.
 A spelling two namespace entries with relation fields claim, which two registrations
 racing can store, is dropped from the namespace's index with a warning in the server
 log: a link under it is refused until an admin changes one of the entries. A row this
-build cannot parse is left out of the index the same way, and a registration of its name
-must send all seven fields (`relation_unreadable`).
+build cannot parse, such as one a later build stored, is left out of the index with a
+warning, and so is every spelling it may hold: its name and, for a seed name, each of the
+seed entry's spellings, so a link under them is refused rather than read with the seed's
+fields. The list serves the row with its relation fields empty, and a registration of
+its name must send all seven fields (`relation_unreadable`).
 
 ### Links under the registry
 
