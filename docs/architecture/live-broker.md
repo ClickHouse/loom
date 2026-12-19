@@ -131,15 +131,16 @@ under the leg's serve bound, the lowest of:
 - the request's `max_age_s`, whose 0 always reads the upstream;
 - `live_cache_ttl_max_s` (300 s; 0 caches nothing).
 
-The cache holds at most `live_cache_max_entries` (10,000) results and an eighth of the
-process's memory share, counted at 8 bytes per byte of row JSON, between 32 and 256 MiB:
-the container's memory limit over its web processes, or half of it on chDB, whose engine
-shares the process; 256 MiB when no limit can be read. The least recently used result
-leaves first. Only a `searched` result is kept, only when four of it fit that bound (8
-MiB of row JSON at 256 MiB, 1 MiB at 32 MiB), so one result never empties the cache, and
-only for what is left of its serve bound when it lands: a call slower than the bound
-keeps nothing. A leg answered from the cache takes no slot, asks no breaker, draws
-nothing, reads `from_cache: true` in its audit row and counts no upstream call.
+The cache holds at most `live_cache_max_entries` (10,000) results and a weight bound of an
+eighth of the process's memory share, at least 32 MiB and at most 256 MiB, each result
+weighed at 8 bytes per byte of row JSON. The share is the container's memory limit over its
+web processes, or half of it on chDB, whose engine shares the process; with no limit to
+read, the bound is 256 MiB. The least recently used result leaves first. Only a `searched`
+result is kept, only when four of it fit that bound (8 MiB of row JSON at 256 MiB, 1 MiB at
+32 MiB), so one result never empties the cache, and only for what is left of its serve
+bound when it lands: a call slower than the bound keeps nothing. A leg answered from the
+cache takes no slot, asks no breaker, draws nothing, reads `from_cache: true` in its audit
+row and counts no upstream call.
 
 ## Shared calls
 
@@ -307,7 +308,7 @@ carry a credential, and a person removes a source.
 
 `loom.live.legs` {`kind`, `state`, `reason`}, `loom.live.leg_duration` (s) {`kind`,
 `state`}, `loom.live.breaker_transitions` {`kind`, `state`} and `loom.live.cache`
-{`outcome`: `hit`, `miss`, `shared`, `stored`}; `reason` is a coverage or
+{`outcome`: `hit`, `miss`, `shared`, `left`, `stored`}; `reason` is a coverage or
 refusal reason, empty for none and `other` for anything else, so every attribute is a
 closed set ([telemetry](../features/observability/telemetry.md#live-legs)). The alerts
 `LoomLiveLegFailing`, `LoomLiveCeilingHits` and `LoomLiveBreakerOpen` read them

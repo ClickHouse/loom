@@ -91,7 +91,11 @@ async def test_no_second_call_when_the_registration_bound_ended_it(
     assert engine.calls == {"first": 1}
 
 
-async def test_leaving_waiter_does_not_cancel_leader(engine: ScriptedEngine) -> None:
+async def test_leaving_waiter_does_not_cancel_leader(
+    engine: ScriptedEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    counted: list[dict[str, str]] = []
+    monkeypatch.setattr(broker.metrics, "record_live_cache", lambda **kw: counted.append(kw))
     engine.script("leader", Answer(delay_s=0.6, items=2))
     began = time.monotonic()
     leader = asyncio.create_task(broker.run([_leg(engine, "leader")], began + 3, reach()))
@@ -103,6 +107,7 @@ async def test_leaving_waiter_does_not_cancel_leader(engine: ScriptedEngine) -> 
     assert (answered.state, answered.rows) == ("searched", 2)
     assert "leader" not in engine.cancelled
     assert engine.calls == {"leader": 1}
+    assert [c["outcome"] for c in counted] == ["miss", "left", "stored"]
 
 
 async def test_a_cancelled_first_leg_leaves_the_call_to_the_others(

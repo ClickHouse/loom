@@ -19,9 +19,10 @@ class SingleFlight[K: Hashable, T]:
     A caller keeps its own instance, so its keys and answers are its own."""
 
     def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
-        # The task running for each key and the clock's reading when it started; an entry
-        # leaves when its task ends or a newer task for its key replaces it.
-        self._running: dict[K, tuple[asyncio.Future[T], float]] = {}
+        # The task running for each key, and the clock's reading when it started; a key
+        # leaves both when its task ends, and a newer task for it replaces both.
+        self._running: dict[K, asyncio.Future[T]] = {}
+        self._began: dict[K, float] = {}
         self._clock = clock
 
     async def run(
@@ -53,7 +54,8 @@ class SingleFlight[K: Hashable, T]:
         if (task := self.running(key, max_age_s=max_age_s)) is not None:
             return task
         task = asyncio.get_running_loop().create_task(make(), context=context)
-        self._running[key] = (task, self._clock())
+        self._running[key] = task
+        self._began[key] = self._clock()
         task.add_done_callback(functools.partial(self._finished, key))
         return task
 
@@ -61,22 +63,19 @@ class SingleFlight[K: Hashable, T]:
         """The task for `key` that runs on this event loop and started less than
         `max_age_s` ago, which `start` joins rather than starting another; None when there
         is none."""
-        entry = self._running.get(key)
-        if entry is None:
-            return None
-        task, began = entry
+        task = self._running.get(key)
         if (
-            task.done()
+            task is None
+            or task.done()
             or task.get_loop() is not asyncio.get_running_loop()
-            or self._clock() - began >= max_age_s
+            or self._clock() - self._began[key] >= max_age_s
         ):
             return None
         return task
 
     def _finished(self, key: K, task: asyncio.Future[T]) -> None:
-        entry = self._running.get(key)
-        if entry is not None and entry[0] is task:
-            del self._running[key]
+        if self._running.get(key) is task:
+            del self._running[key], self._began[key]
         if not task.cancelled():
             # Retrieved: a task every caller left must not log "never retrieved".
             task.exception()

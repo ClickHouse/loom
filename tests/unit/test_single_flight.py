@@ -47,7 +47,7 @@ def test_a_cancelled_first_caller_does_not_cancel_the_task_the_others_share() ->
         first.cancel()
         got = await second
         assert first.cancelled()
-        assert not flights._running, "the finished task leaves the table"
+        assert not flights._running and not flights._began, "the finished task leaves both tables"
         return got
 
     assert asyncio.run(run()) == "answer"

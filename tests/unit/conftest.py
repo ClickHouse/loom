@@ -137,9 +137,10 @@ def _no_live_broker_state() -> Iterator[None]:
         broker._CACHE.clear()
         broker._CACHE.maxweight = 0
         broker.memory_share.cache_clear()
-        for call, _ in broker._FLIGHTS._running.values():
+        for call in broker._FLIGHTS._running.values():
             call.cancel()
         broker._FLIGHTS._running.clear()
+        broker._FLIGHTS._began.clear()
 
     emit = broker._emit
     reset()

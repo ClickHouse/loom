@@ -284,8 +284,8 @@ _ENDED_EARLY: Final = frozenset({("cut_off", "deadline"), ("skipped", "budget")}
 
 
 def _cache_max_bytes() -> int:
-    """The cache's weight bound: an eighth of this process's memory share, 32 to
-    256 MiB."""
+    """The cache's weight bound: an eighth of this process's memory share, at least 32 MiB
+    and at most 256 MiB."""
     return int(min(max(memory_share() / 8, 32 * admission.MIB), 256 * admission.MIB))
 
 
@@ -552,6 +552,7 @@ async def _shared(
                 async with asyncio.timeout_at(cut):
                     call = await asyncio.shield(shared)
             except TimeoutError:
+                metrics.record_live_cache(outcome="left")
                 return _ended(leg, started, "cut_off", "deadline")
         if again or not _runs_on(call, cut):
             break

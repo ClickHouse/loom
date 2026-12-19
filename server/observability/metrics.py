@@ -899,12 +899,13 @@ def _init_live_instruments(meter: Any) -> None:
         unit="1",
     )
     # A low share of hits beside misses says the operations' cache times, or the
-    # registrations' permission lag, are shorter than the reads' repeat interval.
+    # registrations' permission lag, are shorter than the reads' repeat interval; a high
+    # share of `left` beside `shared` says upstream calls outlast the legs that join them.
     _live_cache = meter.create_counter(
         name="loom.live.cache",
         description=(
             "Live legs looked up in a process's result cache, by outcome: hit, miss, shared"
-            " (served by an identical leg in flight) or stored"
+            " (served by an identical leg in flight), left (stopped waiting for it) or stored"
         ),
         unit="1",
     )
@@ -1595,7 +1596,7 @@ def record_live_breaker_transition(*, kind: str, state: str) -> None:
 
 @public_only
 def record_live_cache(*, outcome: str) -> None:
-    """One tick of `loom.live.cache`: `hit`, `miss`, `shared` or `stored`. Never
+    """One tick of `loom.live.cache`: `hit`, `miss`, `shared`, `left` or `stored`. Never
     raises."""
     if _live_cache is None:
         return
