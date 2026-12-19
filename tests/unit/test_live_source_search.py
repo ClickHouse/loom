@@ -407,7 +407,10 @@ async def test_a_live_search_that_cannot_answer_says_why_in_coverage(
         output = await indexed.handle_search(request)
     legs = {one.leg: (one.state, one.reason) for one in output.coverage.legs}
     assert legs["live"] == leg
-    if change not in ("none_connected", "store_fails"):
+    if change in ("none_connected", "store_fails"):
+        # No source was searched, so none has a leg of its own.
+        assert not [name for name in legs if name.startswith("live:")]
+    else:
         # The source's own leg says the same.
         assert legs["live:personal"] == leg
     assert output.live is None and not output.coverage.complete
@@ -1115,7 +1118,7 @@ async def test_a_live_deadline_past_its_ceiling_is_served_at_it_and_named(
     async with _request(native.auth):
         output = await indexed.handle_search(request)
     assert [(a.field, a.requested, a.served, a.setting) for a in output.applied] == [
-        ("live_deadline_ms", 120_000, 30_000, "LOOM_KNOWLEDGE_LIVE_SEARCH_TIMEOUT_MAX_S")
+        ("live_deadline_ms", 120_000, 30_000, "knowledge_live_search_timeout_max_s")
     ]
     # The account is resolved until the clamped deadline.
     assert began + 30 <= native.deadline <= time.monotonic() + 30
@@ -1135,6 +1138,105 @@ async def test_sources_past_the_limit_read_source_limit_and_are_not_asked(named,
     assert [asked[0] for asked in named.asked] == ["one", "two"]
     # Each searched source asks for its share of the budget.
     assert {asked[2] for asked in named.asked} == {3}
+
+
+async def test_sources_past_the_hit_budget_read_searched_and_leave_the_answer_complete(
+    named, indexed
+):
+    """Fails when a source that answered reads `cut_off` once the sources before it
+    filled the budget: its quota only shares out `top_k`, so the answer stays complete."""
+    for name in ("one", "two", "three"):
+        named.add(name)
+    request = SearchInput(org="org", namespace="allowed", query="question", top_k=2, live=True)
+    async with _request(named.auth):
+        output = await indexed.handle_search(request)
+    assert output.live is not None
+    assert [hit.id for hit in output.live.results] == ["one-0", "two-0"]
+    legs = {leg.leg: (leg.state, leg.reason, leg.hits) for leg in output.coverage.legs}
+    assert legs["live"] == ("searched", None, 2)
+    assert [legs[f"live:{name}"] for name in ("one", "two", "three")] == [
+        ("searched", None, 1),
+        ("searched", None, 1),
+        ("searched", None, 0),
+    ]
+    assert output.coverage.complete
+
+
+async def test_rows_outside_a_sources_scope_are_withheld_and_leave_the_answer_incomplete(
+    native, indexed, monkeypatch
+):
+    """Fails when a row the member check rejected is served, goes uncounted, or leaves the
+    answer complete: it took a place in the provider's one page, so the source may hold
+    matches that were not returned."""
+    found = native.hits[native.source.source_id]
+
+    async def search(selected, access, query, *, top_k, deadline):
+        return live_search.live_provider_search.ProviderPage(found, unplaceable=2)
+
+    monkeypatch.setattr(live_search.live_provider_search, "search", search)
+    request = SearchInput(org="org", namespace="allowed", query="question", top_k=2, live=True)
+    async with _request(native.auth):
+        output = await indexed.handle_search(request)
+    assert output.live is not None and [hit.id for hit in output.live.results] == ["private-id"]
+    legs = {leg.leg: (leg.state, leg.hits) for leg in output.coverage.legs}
+    assert legs["live:personal"] == ("searched", 1)
+    assert output.coverage.withheld == {"unplaceable": 2}
+    assert not output.coverage.complete
+
+
+async def test_a_cancelled_renewal_check_cancels_every_renewal(named, monkeypatch):
+    """Fails when a caller's cancellation during the renewal leaves a renewal running."""
+    named.add("first")
+    named.add("second")
+    started, cancelled = [], []
+    both_started, both_cancelled = asyncio.Event(), asyncio.Event()
+
+    async def revalidate(selected, access, hit, *, deadline):
+        started.append(selected.name)
+        if len(started) == 2:
+            both_started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.append(selected.name)
+            if len(cancelled) == 2:
+                both_cancelled.set()
+            raise
+        return True
+
+    monkeypatch.setattr(live_search.live_provider_search, "revalidate", revalidate)
+    async with _request(named.auth):
+        result = await live_search.search("org", ["allowed"], "question", top_k=4)
+        check = asyncio.create_task(result.check())
+        await asyncio.wait_for(both_started.wait(), 1)
+        check.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await check
+        await asyncio.wait_for(both_cancelled.wait(), 1)
+    assert sorted(cancelled) == ["first", "second"]
+
+
+async def test_a_renewal_that_raises_cancels_the_rest_of_its_source(named, monkeypatch):
+    named.add("wide", hits=3)
+    cancelled = []
+
+    async def revalidate(selected, access, hit, *, deadline):
+        if hit.id == "wide-0":
+            raise RuntimeError("provider detail")
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.append(hit.id)
+            raise
+        return True
+
+    monkeypatch.setattr(live_search.live_provider_search, "revalidate", revalidate)
+    async with _request(named.auth):
+        result = await live_search.search("org", ["allowed"], "question", top_k=3)
+        await result.check()
+    assert sorted(cancelled) == ["wide-1", "wide-2"]
+    assert result.contributions == ()
+    assert [(r.state, r.rows) for r in result.legs] == [("unavailable", 0)]
 
 
 async def test_one_hung_renewal_keeps_the_other_sources_hits(named, monkeypatch):

@@ -341,11 +341,24 @@ async def test_the_org_share_is_divided_across_processes(monkeypatch: pytest.Mon
     assert peak == 8 and taken.count(False) == 12
 
 
-def test_a_request_keeps_its_fan_out_when_processes_outnumber_the_cap(
-    monkeypatch: pytest.MonkeyPatch,
+async def test_a_request_keeps_its_fan_out_when_processes_outnumber_the_cap(
+    engine: ScriptedEngine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """At 24 processes the default cap shares out under one leg a process, yet a request's
+    legs still run `ORG_FLOOR` at once, and a fifth waits for a slot rather than refusing."""
     monkeypatch.setattr("server.core.ratelimit.effective_divisor", lambda shared=False: 24)
-    assert broker.org_cap() == 4
+    assert broker.org_cap() == broker.ORG_FLOOR == 4
+    legs = [leg(registration(f"r{n}"), engine) for n in range(5)]
+    for one in legs:
+        engine.script(one.id, Answer(delay_s=0.3))
+    began = time.monotonic()
+    results = await broker.run(legs, began + 5, reach())
+    assert _states(results) == [("searched", None)] * 5
+    assert time.monotonic() - began < 0.9
+    first = [engine.started_at[f"live:r{n}"] for n in range(4)]
+    assert max(first) - min(first) < 0.05
+    assert engine.started_at["live:r4"] >= min(engine.ended_at[f"live:r{n}"] for n in range(4))
+    # A cap under the floor stays the cap.
     monkeypatch.setattr(settings, "live_legs_in_flight_per_org", 2)
     assert broker.org_cap() == 2
 

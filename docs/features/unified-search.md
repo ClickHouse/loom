@@ -105,9 +105,9 @@ returned to the caller and never ingested or stored. Every registration searched
 most `LOOM_KNOWLEDGE_LIVE_SEARCH_MAX_SOURCES`, runs at once as its own leg under one
 deadline (`LOOM_KNOWLEDGE_LIVE_SEARCH_TIMEOUT_S`); `live_deadline_ms` asks for a
 different one, clamped to `LOOM_KNOWLEDGE_LIVE_SEARCH_TIMEOUT_MAX_S` and reported in
-`applied` when clamped. As a section of the search it also ends at the search's
-deadline, whichever comes first. Queries over 1,000 characters, tags, `since` or
-`until`, and later pages do not run it.
+`applied` when clamped, with `setting` `knowledge_live_search_timeout_max_s`. As a section
+of the search it also ends at the search's deadline, whichever comes first. Queries over
+1,000 characters, tags, `since` or `until`, and later pages do not run it.
 `coverage` lists each source as a `live:<name>` leg after the `live` leg, with its
 state, reason, hits and time ([live broker](../architecture/live-broker.md)). A source
 that fails, misses the deadline or loses its hits in the check cuts only its own hits:

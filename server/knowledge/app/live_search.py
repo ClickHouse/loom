@@ -24,6 +24,7 @@ from server.clients import upstream_draw
 from server.clients._checked_access import CheckedAccess
 from server.clients._vendor import RateLimited
 from server.core import request_tail, request_work
+from server.core.background import bounded_gather, gather_or_cancel
 from server.core.ch import set_query_tag
 from server.core.diagnostics import private_work
 from server.core.errors import BackendUnavailableError, ValidationError
@@ -103,19 +104,20 @@ class LiveResult:
 
     async def _renew(self, part: Contribution) -> bool:
         """True when the account still stands and every hit of `part` is still in its
-        source; False when the provider says one is not."""
-        gate = asyncio.Semaphore(_REVALIDATE_CONCURRENCY)
+        source; False when the provider says one is not. The first renewal to raise
+        cancels the others."""
         source = part.authority.source
 
         async def verify(access: CheckedAccess) -> bool:
-            async def one(hit: live_provider_search.LiveProviderHit) -> bool:
-                async with gate:
-                    return await live_provider_search.revalidate(
-                        source, access, hit, deadline=self.deadline
-                    )
-
             with source_draw.live_scope(source, deadline=self.deadline):
-                return all(await asyncio.gather(*(one(hit) for hit in part.hits)))
+                renewed = await bounded_gather(
+                    _REVALIDATE_CONCURRENCY,
+                    (
+                        live_provider_search.revalidate(source, access, hit, deadline=self.deadline)
+                        for hit in part.hits
+                    ),
+                )
+            return all(renewed)
 
         return await part.authority.run(verify)
 
@@ -128,12 +130,13 @@ class LiveResult:
         with private_work():
             tasks = {asyncio.create_task(self._renew(part)): part for part in self.contributions}
             done: set[asyncio.Task[bool]] = set()
-            if tasks:
-                now = time.monotonic()
-                done, pending = await asyncio.wait(
-                    tasks, timeout=max(0.0, (self.deadline - now) / 2)
-                )
-                for task in pending:
+            try:
+                if tasks:
+                    now = time.monotonic()
+                    done, _ = await asyncio.wait(tasks, timeout=max(0.0, (self.deadline - now) / 2))
+            finally:
+                # A renewal past its time, or one the caller's cancellation left running.
+                for task in tasks:
                     task.cancel()
                     task.add_done_callback(_retrieve)
             kept: list[Contribution] = []
@@ -171,8 +174,8 @@ class LiveResult:
 
     async def recheck(self) -> None:
         """The publication tail's renewal of the kept contributions, all at once: the
-        reply already holds their hits, so any failure raises."""
-        renewed = await asyncio.gather(*(self._renew(part) for part in self.contributions))
+        reply already holds their hits, so any failure raises, and cancels the others."""
+        renewed = await gather_or_cancel(*(self._renew(part) for part in self.contributions))
         if not all(renewed):
             raise RuntimeError("Live search unavailable")
 
@@ -212,7 +215,7 @@ def _unserved(leg: LegResult, state: LegState, reason: str | None) -> LegResult:
 
 
 def _retrieve(task: asyncio.Task[bool]) -> None:
-    """Take a cut renewal's outcome, so its error is not reported as never retrieved."""
+    """Take a renewal's outcome, so its error is not reported as never retrieved."""
     if not task.cancelled():
         task.exception()
 
@@ -397,11 +400,12 @@ def _dropped(leg: LegResult) -> bool:
 
 
 def _fill(
-    results: Sequence[LegResult], parts: dict[str, Contribution], budget: int
+    results: Sequence[LegResult], parts: dict[str, Contribution], budget: int, *, named: bool
 ) -> tuple[list[Contribution], list[LegResult]]:
     """The hits served, `budget` at most, taken leg by leg in order, and each leg as
-    served: one whose hits were all displaced reads `cut_off` with `hits`, one partly
-    displaced keeps its state with the hits served."""
+    served: it keeps its state with the hits served, none when earlier legs filled the
+    budget. A named source whose hits were all displaced reads `cut_off` with `hits`;
+    an unnamed one was searched as asked, since its quota only shares out the budget."""
     kept: list[Contribution] = []
     legs: list[LegResult] = []
     left = budget
@@ -409,13 +413,14 @@ def _fill(
         part = parts.get(r.id)
         if r.state in SERVED_STATES and part is not None and part.hits:
             take = part.hits[:left]
-            if not take:
-                r = _unserved(r, "cut_off", "hits")
-            else:
+            left -= len(take)
+            if take:
                 kept.append(replace(part, hits=take))
-                left -= len(take)
+            if take or not named:
                 n = len(take)
                 r = replace(r, rows=n, items=r.items[:n], locators=r.locators[:n])
+            else:
+                r = _unserved(r, "cut_off", "hits")
         legs.append(r)
     return kept, legs
 
@@ -451,12 +456,12 @@ async def search(
     deadline = time.monotonic() + window
     if selection is not None:
         named = _Named(selection)
-        if refusal or auth is None:
+        if refusal or auth is None:  # narrows `auth`: `_refusal` refuses None
             return LiveResult((), deadline, named.outcomes("unavailable"), refusal)
         set_query_tag("knowledge.search.live")
         with private_work():
             return await _search_named(auth, org, namespaces, query, top_k, named, deadline)
-    if refusal or auth is None:
+    if refusal or auth is None:  # narrows `auth`: `_refusal` refuses None
         return LiveResult((), deadline, reason=refusal)
     set_query_tag("search.query.live")
     with private_work():
@@ -485,7 +490,7 @@ async def search(
         quota = math.ceil(budget / len(searched))
         asked = [_Ask(source, quota) for source in searched]
         results, parts = await _run_legs(org, auth, query, asked, deadline)
-        contributions, legs = _fill(results, parts, budget)
+        contributions, legs = _fill(results, parts, budget, named=False)
         for source in unasked:
             leg = _leg(org, _Ask(source, quota), query, deadline, parts)
             legs.append(broker.not_run(leg, "skipped", "source_limit"))
@@ -534,7 +539,7 @@ async def _search_named(
     budget = min(top_k, settings.knowledge_live_search_max_hits)
     asked = [_Ask(source, budget, named.names[at]) for at, source in positions]
     results, parts = await _run_legs(org, auth, query, asked, deadline)
-    contributions, legs = _fill(results, parts, budget)
+    contributions, legs = _fill(results, parts, budget, named=True)
     for (at, _), leg in zip(positions, legs, strict=True):
         status, reason = leg_outcomes.knowledge_outcome(leg.state, leg.reason)
         named.settle(at, status, hits=leg.rows if status == "searched" else 0, reason=reason)

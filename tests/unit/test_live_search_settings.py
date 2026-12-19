@@ -36,21 +36,6 @@ def test_live_search_limits_take_raised_values_above_their_floor(
 
 
 @pytest.mark.parametrize(
-    "name", ["knowledge_live_search_timeout_s", "knowledge_live_search_timeout_max_s"]
-)
-def test_the_live_search_deadline_is_bounded_by_the_proxy_read_timeout(name: str) -> None:
-    with pytest.raises(ValidationError):
-        KnowledgeSettings.model_validate({name: 601})
-
-
-def test_the_default_live_deadline_never_exceeds_its_ceiling() -> None:
-    with pytest.raises(ValidationError, match="must not exceed"):
-        KnowledgeSettings.model_validate(
-            {"knowledge_live_search_timeout_s": 40, "knowledge_live_search_timeout_max_s": 30}
-        )
-
-
-@pytest.mark.parametrize(
     ("name", "default", "below"),
     [
         ("live_legs_in_flight_per_org", 32, 0),

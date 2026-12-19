@@ -30,8 +30,8 @@ monotonic deadline and the caller's reach:
 6. **Judge.** One rule (`outcomes.breaker_verdict`) judges every final outcome, returned
    or raised, for the breaker.
 7. **Record.** The results, in the order of the legs, join the request's record of live
-   legs (`broker.request_legs()`), each counts once in the metrics, and each leaves one
-   audit row.
+   legs (`broker.request_legs()`), each leaves one audit row, and each counts once in the
+   metrics unless it ran under [private work](#private-work).
 
 `broker.run_service_legs(legs, deadline)` runs Loom's own legs, under no caller: every
 namespace is admitted, the context's principal is `service`, the rows are
@@ -83,23 +83,25 @@ What counts:
 | `cut_off: deadline`; `unavailable: upstream_error` of no class, `timeout` or `other`                                                                                                        | failure                     |
 | an `upstream_error` the upstream gave this one request (`unknown_identifier`, `access_denied`, `limit`, `columns_mismatch`), a refusal, a skip, `not_found`, `rate_limited`, a cancellation | no verdict: frees the probe |
 
-Each transition is logged, counted in `loom.live.breaker_transitions` and written as a
-`live.breaker` audit row with its `from` and `to` states.
+Each transition is written as a `live.breaker` audit row with its `from` and `to` states,
+and, outside private work, logged and counted in `loom.live.breaker_transitions`.
 
 ## Spans and audit rows
 
 A leg runs inside a span named after it, `live <operation>` or `live search <source>`,
 with `loom.live.engine`, `loom.live.registration` and `loom.live.outcome`. When the span
-is recorded, the runner gets its W3C `traceparent` to send upstream.
+is recorded, the runner gets its W3C `traceparent` to send upstream; under private work
+there is no span and no `traceparent`.
 
-Each leg leaves one `live.leg` audit row (`live.service_run` for Loom's own legs), whose
-actor is `system:live` as the token's writer names it. Its subject holds ids, counts and
-digests, never a value, a parameter or a query: `source_id`, `source_name`, `engine`,
-`credential_mode`, `operation_id`, `digest` (of the operation and its parameters, or of
-the statement), `params_digest`, `state`, `reason`, `rows`, `bytes`, `rows_read`,
-`bytes_read`, `remote_query_id`, `elapsed_ms` and `from_cache`. The rows of one run go in
-one fail-open insert per namespace, answered once ClickHouse queued them, and awaited
-through a shield so a late cancel never drops one.
+Each leg leaves one `live.leg` audit row (`live.service_run` for Loom's own legs). Its
+actor is the caller's writer actor, and `system:live` for Loom's own legs and for a run
+without a token; a breaker's `live.breaker` rows are always `system:live`. Its subject
+holds ids, counts and digests, never a value, a parameter or a query: `source_id`,
+`source_name`, `engine`, `credential_mode`, `operation_id`, `digest` (of the operation
+and its parameters, or of the statement), `params_digest`, `state`, `reason`, `rows`,
+`bytes`, `rows_read`, `bytes_read`, `remote_query_id`, `elapsed_ms` and `from_cache`. The
+rows of one run go in one fail-open insert per namespace, answered once ClickHouse queued
+them, and awaited through a shield so a late cancel never drops one.
 
 `broker.leg_states(org, namespaces)` reads each registration's state across the
 deployment from these rows: its outcomes over the last day, and its breaker, open when
@@ -118,6 +120,15 @@ caller named by `subject:<s>`. A reach that cannot be read refuses: a missing or
 unreadable token, or a role check that raises, makes every leg read
 `unavailable: reach_unverified`, and no upstream is called.
 
+## Private work
+
+A request that reads a mirrored or connected source runs as private work, which keeps
+what it read out of logs, spans and metrics ([the mirror](document-sources.md#the-mirror)).
+Every connected source's native search runs so. A leg run under private work records no
+metric, opens no span, sends no `traceparent`, and its failure and breaker log lines are
+dropped: its `live.leg` audit row is its only record, and its breaker's transitions leave
+only their `live.breaker` rows.
+
 ## Metrics
 
 `loom.live.legs` {`kind`, `state`, `reason`}, `loom.live.leg_duration` (s) {`kind`,
@@ -125,7 +136,9 @@ unreadable token, or a role check that raises, makes every leg read
 refusal reason, empty for none and `other` for anything else, so every attribute is a
 closed set ([telemetry](../features/observability/telemetry.md#live-legs)). The alerts
 `LoomLiveLegFailing`, `LoomLiveCeilingHits` and `LoomLiveBreakerOpen` read them
-([alerts](../operations/alerts.md#loomlivelegfailing)).
+([alerts](../operations/alerts.md#loomlivelegfailing)). They count only the legs run
+outside [private work](#private-work), so a connected source's search is in none of them;
+its `live.leg` and `live.breaker` audit rows, and `broker.leg_states`, report it.
 
 ## Rolling upgrades
 

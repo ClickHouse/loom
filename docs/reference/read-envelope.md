@@ -22,13 +22,13 @@ summary sentence, and how `render_next` renders a continuation for each transpor
 
 An `applied` entry:
 
-| Field       | Meaning                                                       |
-| ----------- | ------------------------------------------------------------- |
-| `field`     | The input field.                                              |
-| `requested` | The value the request sent.                                   |
-| `served`    | The value the read used.                                      |
-| `setting`   | The setting that bounded it, when one did.                    |
-| `reason`    | Why it was served differently, as a code, such as `no_query`. |
+| Field       | Meaning                                                                                                               |
+| ----------- | --------------------------------------------------------------------------------------------------------------------- |
+| `field`     | The input field.                                                                                                      |
+| `requested` | The value the request sent.                                                                                           |
+| `served`    | The value the read used.                                                                                              |
+| `setting`   | The setting that bounded it, when one did, by its settings field name, such as `knowledge_live_search_timeout_max_s`. |
+| `reason`    | Why it was served differently, as a code, such as `no_query`.                                                         |
 
 `cut`:
 

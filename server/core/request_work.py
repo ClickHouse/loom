@@ -3,17 +3,18 @@ wall went, and which legs it could not run.
 
 `agent_events` says how long a request took and what its LLM calls cost. This bag adds what
 the request read from ClickHouse, the statements it ran on pooled Postgres connections and
-its wait for them, its waits on model providers, the stages measured by code spans and
-`memory.ask`, and which legs were skipped because the service lacks a table this build
-reads. Those facts otherwise sit in `system.query_log` on whichever replica ran the
+its wait for them, its waits on model providers and live upstreams, the stages measured
+by code spans and `memory.ask`, and which legs were skipped because the service lacks a
+table this build reads. Those facts otherwise sit in `system.query_log` on whichever replica ran the
 statement and in log lines, one of them not readable by the loom login.
 
 This module is the request-scoped place those facts accumulate. The transport binds a fresh
 bag at op start (next to the cost accumulator and the degradation notes); the ClickHouse
-client, the Postgres pool, code spans, the ask service, the provider clients and the schema
-guard write into it. `event_args` flattens it onto the ledger row. It also carries one
-authorization outcome the row's `status_class` reads: `answered_unverified`, set by
-`server.auth.fail_closed` when the request hid a row because a read the check needed failed.
+client, the Postgres pool, code spans, the ask service, the provider clients, the live
+broker and the schema guard write into it. `event_args` flattens it onto the ledger row.
+It also carries one authorization outcome the row's `status_class` reads:
+`answered_unverified`, set by `server.auth.fail_closed` when the request hid a row because
+a read the check needed failed.
 While a history policy mode judges calls, the bag holds the call the transport's gate
 judged, its arguments included, only until the call ends (`drop_policy_call`), and its
 repr leaves that call out.
@@ -134,10 +135,11 @@ class RequestWork:
     # above `OP_BUDGETS_P99_MS` lists them). The budget the request is judged by gains them
     # (`budgets.judged_budget_ms`).
     gate_wait_ms: float = 0.0
-    # Waits on model providers (embedders, LLMs, rerankers), which the request's Loom time
-    # leaves out (`budgets.loom_ms`): `provider_calls` are the calls in flight now,
-    # `provider_since` is when the first of them started, and `provider_wait_ms` is the time
-    # at least one was in flight, so calls that overlap count once.
+    # Waits on model providers (embedders, LLMs, rerankers) and on the upstreams of live
+    # legs, which the request's Loom time leaves out (`budgets.loom_ms`): `provider_calls`
+    # are the calls in flight now, `provider_since` is when the first of them started, and
+    # `provider_wait_ms` is the time at least one was in flight, so calls that overlap
+    # count once.
     provider_calls: int = 0
     provider_since: float = 0.0
     provider_wait_ms: float = 0.0
@@ -295,8 +297,9 @@ def watch_provider_waits() -> Iterator[None]:
 @contextmanager
 def provider_wait() -> Iterator[None]:
     """Count the time inside as a wait on a model provider (an embedder, an LLM, a
-    reranker), also when the call raises, in the request's bag and in the bag watching it
-    (`watch_provider_waits`). Waits that overlap count once in each."""
+    reranker) or on a live leg's upstream, also when the call raises, in the request's bag
+    and in the bag watching it (`watch_provider_waits`). Waits that overlap count once in
+    each."""
     bags = [bag for bag in (_current.get(), _provider_watch.get()) if bag is not None]
     if len(bags) == 2 and bags[0] is bags[1]:
         bags.pop()

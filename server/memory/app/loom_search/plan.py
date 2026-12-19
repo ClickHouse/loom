@@ -126,7 +126,7 @@ def _live_deadline(requested: int | None) -> tuple[float, Applied | None]:
         field="live_deadline_ms",
         requested=requested,
         served=int(max_s * 1000),
-        setting="LOOM_KNOWLEDGE_LIVE_SEARCH_TIMEOUT_MAX_S",
+        setting="knowledge_live_search_timeout_max_s",
     )
     return max_s, applied
 

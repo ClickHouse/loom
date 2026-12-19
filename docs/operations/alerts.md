@@ -923,7 +923,9 @@ does.
 
 More than a quarter of one engine kind's live legs over 15 minutes, with at least 20 legs,
 end `unavailable: upstream_error`: the upstream the registrations of that kind read
-answers with errors, or cannot be reached.
+answers with errors, or cannot be reached. The live metrics count only legs run outside
+private work; a connected source's search runs under it and leaves only its audit rows
+([live broker](../architecture/live-broker.md#private-work)).
 
 First step: list the failing legs with `audit.list` for `event_type` `live.leg`; each row
 names the registration (`source_id`, `source_name`), its state and reason, and the request.
@@ -934,15 +936,11 @@ each process to one probe per cooldown (`live_breaker_cooldown_s`) meanwhile.
 
 ## LoomLiveCeilingHits
 
-More than a fifth of all live legs over an hour end `cut_off` for one reason, with at
-least 20 of them. The alert's `reason` names the bound:
+More than a fifth of all live legs run outside private work over an hour end `cut_off`
+for one reason, with at least 20 of them. The alert's `reason` names the bound:
 
-- `deadline`: the legs ran out of time. A search's live part takes
-  `knowledge_live_search_timeout_s` unless the request sends `live_deadline_ms`, at most
-  `knowledge_live_search_timeout_max_s`; slow upstreams, or a deadline set too short, cut
-  them.
-- `hits`: the answer's hit budget (`knowledge_live_search_max_hits`) was filled before
-  this leg's hits were served.
+- `deadline`: the legs ran out of time before their upstream answered: a slow upstream,
+  or a request deadline set too short for it.
 - `bytes`, `rows` or `series`: the engine stopped the leg at its own bound.
 
 First step: compare the `elapsed_ms` of the `live.leg` audit rows with the deadline in
@@ -950,11 +948,12 @@ force. Raise a limit only after every replica runs a build that accepts the new 
 
 ## LoomLiveBreakerOpen
 
-Live breakers of one engine kind opened at least 3 times in 15 minutes. Each process keeps
-its own breaker per registration: it opens after `live_breaker_failures` failures in a
-row, refuses that registration's legs (`unavailable: breaker_open`) for
-`live_breaker_cooldown_s`, then lets one probe through. A registration that stays down
-opens again after each cooldown, in each process.
+Live breakers of one engine kind opened at least 3 times in 15 minutes, counted outside
+private work only, as the leg metrics are. Each process keeps its own breaker per
+registration: it opens after `live_breaker_failures` failures in a row, refuses that
+registration's legs (`unavailable: breaker_open`) for `live_breaker_cooldown_s`, then
+lets one probe through. A registration that stays down opens again after each cooldown,
+in each process.
 
 First step: list the `live.breaker` audit rows (`audit.list` with `event_type`
 `live.breaker`); each names the registration and its `from` and `to` states. Then read

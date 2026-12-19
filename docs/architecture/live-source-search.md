@@ -79,9 +79,10 @@ reports a leg of its own, `live`, and one leg per registration, `live:<name>`
 (`live:<namespace>/<name>` when two share a name), with the registration's state, reason,
 hits and time:
 
-- `searched`: the registration answered;
+- `searched`: the registration answered; its `hits` count the hits served, 0 when the
+  registrations before it filled the hit budget, which leaves the answer complete;
 - `cut_off` with `deadline`: its leg ran out of time, or its hits could not be renewed in
-  time; with `hits`: the hit budget was filled before its hits were served;
+  time;
 - `unavailable`: the search failed (`upstream_error`, no cause given), its breaker is open
   (`breaker_open`), its hits failed their renewal, or the caller's access could not be
   verified (`reach_unverified`);
@@ -90,11 +91,15 @@ hits and time:
   of the org ran at once.
 
 The `live` leg is `searched` when every registration's leg searched, `partial` when some
-did, and otherwise reads as the first registration's leg. A row a registration's scope
-does not hold is not served and is counted in `coverage.withheld.unplaceable`. The `live`
-leg reads `skipped` with `not_configured` when the caller has no connected registration
-to search, and `unavailable` with `BACKEND_UNAVAILABLE` and no cause when the
-registrations cannot be listed. It runs beside the indexed sections: one of them that
+did, and otherwise reads as the first registration's leg. A row the provider returned
+that the registration's scope does not hold is not served and is counted in
+`coverage.withheld.unplaceable`, which makes the answer incomplete: the row took a place
+in the provider's one page of results, so the registration may hold matches that were not
+returned. Notion's search covers the whole workspace, so a Notion registration whose
+workspace holds matching pages outside its scope reads incomplete. The `live` leg reads
+`skipped` with `not_configured` when the caller has no connected registration to search,
+and `unavailable` with `BACKEND_UNAVAILABLE` and no cause when the registrations cannot be
+listed. It runs beside the indexed sections: one of them that
 fails reports its own leg and leaves the live search running. The search's deadline
 cancels a live search still running, whose leg then reads `cut_off` with `deadline` while
 the finished sections are served, and the caller's cancellation cancels it with every

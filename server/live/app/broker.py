@@ -24,7 +24,8 @@ cancels its legs. Each leg leaves one `live.leg` audit row (`live.service_run` f
 own legs), holding ids, counts and digests, never a value; the rows of a run go in one
 fail-open insert per namespace, awaited through a shield so a late cancel never drops one.
 Per-process breakers report their transitions as `live.breaker` audit rows, which
-`leg_states` reads across the deployment.
+`leg_states` reads across the deployment. Under private work a leg's metric, span and log
+lines are dropped, as all of that work's are: its audit row is its only record.
 """
 
 from __future__ import annotations
@@ -239,13 +240,13 @@ async def _run(
     request_id = request_id_var.get() or ""
     # Every classification reads at once, and before any leg starts.
     early = await asyncio.gather(*(_classify(leg, reach, started) for leg in legs))
-    results: list[LegResult | None] = list(early)
     # No await between creations: every leg starts in this loop turn.
     tasks = {
         i: asyncio.create_task(_one(i, leg, deadline, reach, started), name=f"live.leg.{i}")
         for i, leg in enumerate(legs)
         if early[i] is None
     }
+    done: set[asyncio.Task[LegResult]] = set()
     if tasks:
         try:
             done, pending = await asyncio.wait(
@@ -259,19 +260,22 @@ async def _run(
             for task in tasks.values():
                 task.cancel()
                 task.add_done_callback(_retrieve)
-            for i, task in tasks.items():
-                results[i] = _cut(legs[i], task, started)
-            rows = _audit(legs, results, event=event, actor=actor, request_id=request_id)
+            cut = [
+                r if r is not None else _cut(legs[i], tasks[i], started)
+                for i, r in enumerate(early)
+            ]
+            rows = _audit(legs, cut, event=event, actor=actor, request_id=request_id)
             _TASKS.spawn(rows, name=f"{event}.audit")
             raise
         for task in pending:  # a runner that ignores its deadline
             task.cancel()
             task.add_done_callback(_retrieve)
-        for i, task in tasks.items():
-            results[i] = (
-                task.result() if task in done else _ended(legs[i], started, "cut_off", "deadline")
-            )
-    finished = [r for r in results if r is not None]
+    finished: list[LegResult] = []
+    for i, r in enumerate(early):
+        if r is None:
+            task = tasks[i]
+            r = task.result() if task in done else _ended(legs[i], started, "cut_off", "deadline")
+        finished.append(r)
     if not service:
         request_work.note_live_legs(finished)
     for r in finished:
@@ -495,7 +499,7 @@ def _subject(r: LegResult) -> dict[str, Any]:
 
 async def _audit(
     legs: Sequence[Leg],
-    results: Sequence[LegResult | None],
+    results: Sequence[LegResult],
     *,
     event: str,
     actor: str,
@@ -504,8 +508,7 @@ async def _audit(
     """One audit row per leg, one fail-open insert per (org, namespace), all at once."""
     groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for leg, r in zip(legs, results, strict=True):
-        if r is not None:
-            groups.setdefault((leg.registration.org, r.namespace), []).append(_subject(r))
+        groups.setdefault((leg.registration.org, r.namespace), []).append(_subject(r))
     await asyncio.gather(
         *(
             _emit(event, org, namespace, actor, subjects, request_id)
@@ -553,8 +556,8 @@ def _thresholds() -> tuple[int, float]:
 
 
 def _breaker_changed(reg: Registration, old: str, new: str) -> None:
-    """A breaker's transition: counted, logged and written as a `live.breaker` audit row,
-    which `leg_states` reads across the deployment."""
+    """A breaker's transition: written as a `live.breaker` audit row, which `leg_states`
+    reads across the deployment, and counted and logged outside private work."""
     metrics.record_live_breaker_transition(kind=reg.engine, state=new.lower())
     log.info("live breaker %s: %s -> %s", reg.source_id, old.lower(), new.lower())
     subject = {

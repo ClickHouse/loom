@@ -181,7 +181,7 @@ class Applied(BaseModel):
     requested: Any
     # The value the read used.
     served: Any
-    # The setting that bounded it, when one did.
+    # The setting that bounded it, when one did, by its settings field name.
     setting: str | None = None
     # Why it was served differently, as a code (`no_query`).
     reason: str | None = None

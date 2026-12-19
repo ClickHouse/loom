@@ -872,7 +872,8 @@ def _init_egress_instruments(meter: Any) -> None:
 def _init_live_instruments(meter: Any) -> None:
     """The live broker's instruments. `kind` is the engine (or a re-read leg's source
     kind), `state` the leg's or breaker's state, `reason` the leg's from a closed set:
-    never a registration, a source name or an org."""
+    never a registration, a source name or an org. A leg or transition under private
+    work, such as a connected source's search, is not counted (`public_only`)."""
     global _live_legs, _live_leg_duration, _live_breaker_transitions
     _live_legs = meter.create_counter(
         name="loom.live.legs",

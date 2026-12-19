@@ -701,16 +701,25 @@ _LEG_NAME_MAX = 80
 
 def _live_leg_names(legs: Sequence[LegResult]) -> list[str]:
     """`live:<source name>` for each leg, or `live:<namespace>/<source name>` for names
-    two legs share, the namespace cut from the left to fit the leg name's bound."""
-    counts = Counter(r.source_name for r in legs)
-    names: list[str] = []
-    for r in legs:
-        name = f"live:{r.source_name}"
-        if counts[r.source_name] > 1:
-            room = _LEG_NAME_MAX - len(name) - 1
-            name = f"live:{r.namespace[-room:] if room > 0 else ''}/{r.source_name}"
-        names.append(name[:_LEG_NAME_MAX])
+    two legs share, the namespace cut from the left to fit the leg name's bound. Names
+    the cut leaves equal end in `#<n>`, the n-th of them; a source name has no `#`."""
+    shared = Counter(r.source_name for r in legs)
+    names = [_live_leg_name(r, shared[r.source_name] > 1) for r in legs]
+    equal = Counter(names)
+    seen: Counter[str] = Counter()
+    for i, (r, name) in enumerate(zip(legs, names, strict=True)):
+        if equal[name] > 1:
+            seen[name] += 1
+            names[i] = _live_leg_name(r, True, f"#{seen[name]}")
     return names
+
+
+def _live_leg_name(r: LegResult, qualified: bool, tag: str = "") -> str:
+    name = f"live:{r.source_name}"
+    if qualified:
+        room = _LEG_NAME_MAX - len(name) - len(tag) - 1
+        name = f"live:{r.namespace[-room:] if room > 0 else ''}/{r.source_name}"
+    return name[: _LEG_NAME_MAX - len(tag)] + tag
 
 
 for _section in (

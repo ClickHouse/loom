@@ -14,6 +14,7 @@ import logging
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
+from server.auth import authz
 from server.operations.base import Role
 
 log = logging.getLogger(__name__)
@@ -41,8 +42,6 @@ class LiveReach:
             return None
         key = (namespace, role)
         if key not in self._verdicts:
-            from server.auth import authz
-
             try:
                 self._verdicts[key] = await authz.row_reach(self.org, namespace, role)
             except Exception as e:  # noqa: BLE001 — an unreadable reach refuses the leg, never serves it

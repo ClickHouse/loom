@@ -808,16 +808,19 @@ extraction that fails outright is not a drop: `set_from_messages` answers 502
 
 ### Live legs
 
-Each web process counts the live legs it ran: a read of a registered upstream at request
-time, such as a connected source's native search
-([live broker](../../architecture/live-broker.md)). Every attribute is a closed set; no
-metric names a registration, which the `live.leg` and `live.breaker` audit rows do.
+Each web process counts the live legs it ran outside private work: a read of a registered
+upstream at request time ([live broker](../../architecture/live-broker.md)). A leg run
+under private work, as every connected source's native search is, records none of these,
+no span and no log line; its `live.leg` audit row is its only record
+([private work](../../architecture/live-broker.md#private-work)). Every attribute is a
+closed set; no metric names a registration, which the `live.leg` and `live.breaker` audit
+rows do.
 
-| Metric                          | Type      | Meaning                                                                                                                                                                                                                                                                               |
-| ------------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `loom.live.legs`                | counter   | live legs, by `kind` (the engine: `native` for a connected source's search), `state` (`searched`, `partial`, `cut_off`, `rate_limited`, `unavailable`, `skipped`, `refused`, `not_found`) and `reason` (a coverage reason or a refusal reason, empty for none, `other` for any other) |
-| `loom.live.leg_duration`        | histogram | seconds from the start of a broker run to the leg's end, by `kind` and `state`                                                                                                                                                                                                        |
-| `loom.live.breaker_transitions` | counter   | a live registration's breaker changing state in one process, by `kind` and the `state` it moved to (`open`, `half_open`, `closed`); openings past a few in 15 minutes raise `LoomLiveBreakerOpen`                                                                                     |
+| Metric                          | Type      | Meaning                                                                                                                                                                                                                                                    |
+| ------------------------------- | --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `loom.live.legs`                | counter   | live legs, by `kind` (the registration's engine), `state` (`searched`, `partial`, `cut_off`, `rate_limited`, `unavailable`, `skipped`, `refused`, `not_found`) and `reason` (a coverage reason or a refusal reason, empty for none, `other` for any other) |
+| `loom.live.leg_duration`        | histogram | seconds from the start of a broker run to the leg's end, by `kind` and `state`                                                                                                                                                                             |
+| `loom.live.breaker_transitions` | counter   | a live registration's breaker changing state in one process, by `kind` and the `state` it moved to (`open`, `half_open`, `closed`); openings past a few in 15 minutes raise `LoomLiveBreakerOpen`                                                          |
 
 ### Backlogs and process state
 

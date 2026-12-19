@@ -121,3 +121,43 @@ def test_mcp_body_none_omits_live_excerpts_without_mutating_the_payload() -> Non
         assert live["results"][0]["live"] is True
         assert "content" not in live["results"][0]
     assert payload == before
+
+
+def test_live_leg_names_stay_distinct_within_their_bound() -> None:
+    """Fails when two sources share a coverage leg name, or one passes the leg name's
+    bound: a shared source name takes its namespace, and names the cut leaves equal
+    take their order."""
+    from server.live.domain.model import LegResult
+    from server.memory.app.loom_search.fanout import _live_leg_names
+
+    def searched(namespace: str, name: str) -> LegResult:
+        return LegResult(
+            id=f"live:{namespace}/{name}",
+            namespace=namespace,
+            registration_id=f"{namespace}-{name}",
+            source_name=name,
+            engine="native",
+            operation_id="",
+            credential_mode="connected",
+            state="searched",
+            reason=None,
+            rows=0,
+            bytes=0,
+            locators=(),
+        )
+
+    longest = "s" + "x" * 31
+    names = _live_leg_names(
+        [
+            searched("acme", "docs"),
+            searched("team-a/" + "n" * 50, longest),
+            searched("team-b/" + "n" * 50, longest),
+            searched("beta", "docs"),
+            searched("solo", "notes"),
+        ]
+    )
+    assert names[0] == "live:acme/docs" and names[3] == "live:beta/docs"
+    assert names[4] == "live:notes"
+    assert names[1] == f"live:{'n' * 40}/{longest}#1"
+    assert names[2] == f"live:{'n' * 40}/{longest}#2"
+    assert len(set(names)) == 5 and max(map(len, names)) == 80
