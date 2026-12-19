@@ -1241,11 +1241,11 @@ def test_an_operator_can_leave_a_bots_account_out_of_adoption(monkeypatch) -> No
             for e, ns in (("lee@acme.io", "lee"), ("CI-Bot@acme.io", "ci-bot"))
         ]
 
-    async def on_sso(emails: list[str]) -> dict[str, bool]:
+    async def reaches_now(emails: list[str]) -> dict[str, bool]:
         return {}
 
     monkeypatch.setattr(account_admin.sso_links, "unlinked_in_domain", unlinked)
-    monkeypatch.setattr(account_admin.sso_links, "reached_by_sso", on_sso)
+    monkeypatch.setattr(account_admin.sso_links, "reached_by_sso", reaches_now)
     plan = asyncio.run(account_admin.adopt_plan("acme.io", skip=["ci-bot@acme.io"]))
     assert {a["namespace"]: a["skip"] for a in plan} == {
         "lee": "",
@@ -1274,11 +1274,11 @@ def test_an_address_only_an_orgs_connection_reaches_is_not_sent_to_a_password_li
             for e, ns in (("dave@a.io", "dave"), ("lee@a.io", "lee"), ("kim@a.io", "kim"))
         ]
 
-    async def on_sso(emails: list[str]) -> dict[str, bool]:
+    async def reaches_now(emails: list[str]) -> dict[str, bool]:
         return {"dave@a.io": False, "lee@a.io": True}
 
     monkeypatch.setattr(account_admin.sso_links, "unlinked_in_domain", unlinked)
-    monkeypatch.setattr(account_admin.sso_links, "reached_by_sso", on_sso)
+    monkeypatch.setattr(account_admin.sso_links, "reached_by_sso", reaches_now)
     plan = asyncio.run(account_admin.adopt_plan("a.io"))
     assert {a["namespace"]: a["skip"] for a in plan} == {
         "dave": "already signs in with SSO through an org's own connection",

@@ -76,7 +76,7 @@ async def adopt_plan(
         raise ValueError(
             f"no unlinked account at {domain} has email {', '.join(sorted(unmatched))}"
         )
-    on_sso = await sso_links.reached_by_sso(list(by_email))
+    idp_reaches_now = await sso_links.reached_by_sso(list(by_email))
     return [
         {
             "email": email,
@@ -86,7 +86,7 @@ async def adopt_plan(
             "created_at": str(r["created_at"])[:10],
             "skip": "left out by the operator"
             if email.lower() in left_out
-            else _skip_reason(accounts, on_sso.get(email)),
+            else _skip_reason(accounts, idp_reaches_now.get(email)),
         }
         for email, accounts in by_email.items()
         for r in accounts
@@ -102,13 +102,14 @@ async def _admitted(orgs: Iterable[str], admit: Admit | None) -> set[str]:
     return {org for org in found if await admit(org)}
 
 
-def _skip_reason(accounts: list[dict[str, Any]], on_sso: bool | None) -> str:
+def _skip_reason(accounts: list[dict[str, Any]], idp_reaches_now: bool | None) -> str:
     """Each of these would land an SSO sign-in on someone else's subject, or on none.
-    `on_sso`: whether the deployment's own IdP reaches an SSO account or a link naming the
-    address now; None when none names it (`sso_links.reached_by_sso`)."""
-    if on_sso:
+    `idp_reaches_now`: True when the deployment's own IdP reaches an SSO account or a link
+    naming the address now, False when only an org's connection does, None when none names
+    it (`sso_links.reached_by_sso`)."""
+    if idp_reaches_now:
         return "already signs in with SSO; link by its password instead"
-    if on_sso is not None:
+    if idp_reaches_now is False:
         # Only an org's own connection reaches it now. A password link through the
         # deployment's IdP would leave that IdP reaching two accounts for the address once
         # the connection is turned off, so this reason advises none.

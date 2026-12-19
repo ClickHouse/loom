@@ -131,20 +131,20 @@ async def unlinked_in_domain(domain: str, org: str = "") -> list[dict[str, Any]]
 
 async def reached_by_sso(emails: list[str]) -> dict[str, bool]:
     """Which of `emails` an SSO account or a link names, in every org, for `loom sso adopt`:
-    each maps to whether the deployment's own IdP reaches one now. Under Postgres it leaves
-    out what an org's connection made, which that IdP never reaches, and maps to False an
-    address named only in orgs whose connection serves, which that IdP reaches again once
-    the connection is turned off."""
+    each maps to True when the deployment's own IdP reaches one now, and to False when only
+    orgs whose connection serves name it: that IdP reaches it again once the connection is
+    turned off. Under Postgres it leaves out what an org's connection made, which that IdP
+    never reaches."""
     if not emails:
         return {}
     if pg.enabled():
         from server.auth import org_connections
 
         closed = await org_connections.closed_orgs()
-        now: dict[str, bool] = {}
+        reaches_now: dict[str, bool] = {}
         for email, org in await pg_sso_links.reached(emails, _own_idp_view()):
-            now[email] = now.get(email, False) or org not in closed
-        return now
+            reaches_now[email] = reaches_now.get(email, False) or org not in closed
+        return reaches_now
     rows = await get_client().query_all(
         f"""
         SELECT contact_email AS email FROM loom.namespaces FINAL
