@@ -339,6 +339,7 @@ async def test_a_keys_list_one_parameter_cannot_carry_is_refused_before_any_read
         await nv.handle_namespace_validate(_inp(keys=keys))
     assert (waits, ch.sqls) == ([], [])
     assert not any(key in refused.value.message for key in keys)
+    assert refused.value.extra == {"field": "keys"}
 
 
 @pytest.mark.asyncio
@@ -356,9 +357,9 @@ async def test_a_keys_list_whose_characters_pass_the_bound_is_refused_unrendered
         return fits(values, **kw)
 
     monkeypatch.setattr(nv.ch_params, "fits", recorded)
-    with pytest.raises(errors.ValidationError, match="keys is too long for one read"):
+    with pytest.raises(errors.ValidationError, match="keys is too long for one read") as refused:
         await nv.handle_namespace_validate(_inp(keys=["a" * 40_000, "b" * 40_000]))
-    assert rendered == []
+    assert rendered == [] and refused.value.extra == {"field": "keys"}
     # A list whose characters fit is measured as it renders.
     with pytest.raises(errors.ValidationError, match="keys is too long for one read"):
         await nv.handle_namespace_validate(_inp(keys=_two_hundred_keys("k" * 321)))

@@ -661,7 +661,7 @@ def _require_one_parameter(keys: list[str]) -> None:
     # characters alone pass the bound is refused unrendered: a list as long as a request
     # may be takes seconds to render.
     if sum(map(len, keys)) > ch_params.FIELD_BYTES:
-        raise ValidationError(_KEYS_TOO_LONG)
+        raise ValidationError(_KEYS_TOO_LONG, field="keys")
     # `fits` encodes the list to measure it, so a key UTF-8 cannot encode is refused first.
     if not ch_params.encodes(keys):
         raise ValidationError(
@@ -670,7 +670,7 @@ def _require_one_parameter(keys: list[str]) -> None:
         )
     # The keys travel as one bound parameter, which ClickHouse refuses past its field limit.
     if not ch_params.fits(keys):
-        raise ValidationError(_KEYS_TOO_LONG)
+        raise ValidationError(_KEYS_TOO_LONG, field="keys")
 
 
 async def handle_namespace_validate(input: NamespaceValidateInput) -> NamespaceValidateOutput:
