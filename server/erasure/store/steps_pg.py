@@ -1496,12 +1496,24 @@ def _pg_blob_filter(f: DocFilter | None, first: int) -> tuple[str, list[Any]]:
     )
 
 
+# The user's step sends this first on its session, and a user's census before its count
+# of the upload records beside a hold: Postgres then plans every execution with its bound
+# values. At the default it may run a statement, from its sixth execution on one session,
+# by a plan made without them, in which the list of `_not_held_originals` has ten rows and
+# a page of the delete compares each record with the whole list. Each session is the
+# step's or the census's own, outside the pool, and closes with it: no pooled connection
+# inherits the mode.
+_PLANNED_WITH_ITS_VALUES = "SET plan_cache_mode = force_custom_plan"
+
+
 def _not_held_originals(first: int) -> str:
     """Leaves out the rows of the originals a held head names, bound as their namespaces
     and hashes at `first` and `first + 1`: one condition for the user's step and its
-    census, so the census counts no row the step keeps. `NOT EXISTS` plans as an
-    anti-join at any length of the list; `NOT IN` compares each row with the whole list
-    once the list outgrows the planner's hash memory."""
+    census, so the census counts no row the step keeps. Planned with the bound list,
+    `NOT EXISTS` is an anti-join by merge or by hash at any length of the list; `NOT IN`
+    compares each row with the whole list once the list outgrows the planner's hash
+    memory. So a session that sends it plans every execution with its values
+    (`_PLANNED_WITH_ITS_VALUES`)."""
     return (
         f" AND NOT EXISTS (SELECT 1 FROM unnest(${first}::text[], ${first + 1}::text[])"
         " AS h(ns, sha) WHERE h.ns = namespace AND h.sha = sha256)"
@@ -1621,6 +1633,7 @@ async def delete_pg_document_catalog_by_user(
         n += await delete_user_catalog_rows(org, user_id, originals[at : at + page])
     kept, held_args = _pg_upload_filter(current_doc_filter(), 3)
     async with pg.dedicated(session_class="long") as conn:
+        await conn.execute(_PLANNED_WITH_ITS_VALUES)
         n += await _delete_pages(
             conn, _UPLOADERS, "org = $1 AND user_id = $2" + kept, [org, user_id, *held_args]
         )
@@ -3567,6 +3580,7 @@ async def _held_namespace_originals(
     (`_pg_upload_filter`); any other count, the rows outside `held_namespaces`."""
     if table == _UPLOADERS and scope_type != "namespace":
         where, held_args = _not_held_originals(3), _storable_pairs(held_originals)
+        await conn.execute(_PLANNED_WITH_ITS_VALUES)
     else:
         where, held_args = " AND NOT (namespace = ANY($3::text[]))", [list(held_namespaces)]
     n = await conn.fetchval(

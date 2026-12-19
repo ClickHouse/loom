@@ -9,8 +9,9 @@ parameters), `outside` skips every held namespace (the first run of a step whose
 lists do not fit), and `include` keeps to the documents it names (a page of a held
 namespace's erasable documents after the `outside` run, or the release runner's
 documents once their holds are released). One statement skips neither the held
-documents nor the held namespaces under `exclude` and `outside`: a user's upload records
-under the Postgres authority, which go by `held_blobs`, in a held namespace too.
+documents nor the held namespaces under `exclude` and `outside`: the delete of a user's
+upload records under the Postgres authority, which keeps only those of the originals in
+`held_blobs`, in a held namespace too.
 docs/architecture/legal-holds.md, "Erasures and legal holds", has the design.
 """
 
@@ -51,8 +52,9 @@ def _ors(terms: Sequence[str]) -> str:
 @dataclass(frozen=True, slots=True)
 class DocFilter:
     """What a document table's statements skip (`exclude`), keep to (`include`) or leave
-    out by namespace (`outside`), but for a user's upload records under the Postgres
-    authority, which under `exclude` and `outside` alike go by `held_blobs`."""
+    out by namespace (`outside`), but for the delete of a user's upload records under the
+    Postgres authority, which under `exclude` and `outside` alike keeps only those of the
+    originals in `held_blobs`."""
 
     mode: Mode
     doc_keys: tuple[tuple[int, ...], ...] = ()  # chunks of cityHash64(namespace, source_uri)
