@@ -506,16 +506,17 @@ def _fact_mode_rank_score(
             params["query_anchor"] = q.query_anchor_iso
             params["anchor_window"] = int(q.anchor_window_days)
             # Require the row's date in the window; undated rows can't answer
-            # a dated query, so they're filtered out.
+            # a dated query, so they're filtered out. The legs join WHERE
+            # entries with AND, so the OR stays inside one parenthesised term.
             where.append(
-                "(e.temporal_anchor IS NOT NULL AND "
+                "((e.temporal_anchor IS NOT NULL AND "
                 "abs(dateDiff('day', e.temporal_anchor, "
                 "parseDateTimeBestEffortOrNull({query_anchor:String}))) "
                 "<= {anchor_window:UInt32}) "
                 "OR (e.valid_at IS NOT NULL AND "
                 "abs(dateDiff('day', e.valid_at, "
                 "parseDateTimeBestEffortOrNull({query_anchor:String}))) "
-                "<= {anchor_window:UInt32})"
+                "<= {anchor_window:UInt32}))"
             )
             # Rank within the window by cosine + entity + chronological +
             # temporal-anchor, so ordering/diff questions surface the
