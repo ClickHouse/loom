@@ -3144,6 +3144,11 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "operator-written names and patterns (namespaces, orgs, agents, tool globs), no "
         "memory content; copied once from the ClickHouse table at the first boot."
     ),
+    "loom.provider_configuration": (
+        "the deployment's model provider configurations: sealed provider keys and rebuild "
+        "view recipes, model names, states and rebuild cursors, no memory content; copied "
+        "once from the ClickHouse table at the first boot."
+    ),
     "loom.suite_sends": (
         "a random token and a deadline per row; no content, and no build writes it."
     ),
