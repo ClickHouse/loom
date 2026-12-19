@@ -186,7 +186,9 @@ in ClickHouse as before.
    from the recorded keys, as it does mid-walk.
    The build-from-a-base state is one control-state document per namespace
    (`seed/<org>:<namespace>`, `code/app/index/seed_state.py`), N's. A published branch's
-   chunk-id seed stays in its document as long as the namespace lives on one authority.
+   chunk-id seed stays in its document as long as the namespace lives. The first boot
+   under the Postgres authority copies the documents, revisions included, before it serves
+   (`boot.MODE_STEPS`, `control_state_copied`).
    The feature ships in the first release after 1.4: the full stop from 1.4 puts no
    earlier build beside it ([upgrades](../operations/upgrades.md#the-full-stop-from-14)),
    so the gate that guarded a reader beside an older build stays dropped, and no earlier
@@ -6607,7 +6609,8 @@ in ClickHouse as before.
      process of N serves, its boot runs each step `boot.MODE_STEPS` names that has not
      passed, and N's CLI refuses a command that runs an erasure saga until every one has
      ([how a table moves](storage-layout.md#how-a-table-moves)); `loom migrate` run before
-     the start runs them first. N names these steps, in this order:
+     the start runs them first. N names these steps, in this order: `control_state_copied`,
+     which copies the control-state documents and keeps the KeeperMap's (rule 4),
      `queue_carried:delete_version_checks`, which carries the owed delete_version checks
      into Postgres jobs (rule 323), `run_claims_copied`, which copies the run id claims
      (rule 343), `tasks_copied`, which copies the live tasks and empties the lease KeeperMap
