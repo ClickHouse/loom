@@ -78,6 +78,9 @@ mod session_protection;
 #[path = "model_tools/mod.rs"]
 mod model_tools;
 
+#[path = "read_parity/mod.rs"]
+mod read_parity;
+
 #[cfg(feature = "blocking")]
 #[path = "blocking_cases/mod.rs"]
 mod blocking_cases;

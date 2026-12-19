@@ -215,13 +215,30 @@ def test_a_replica_that_loads_a_graph_again_fails() -> None:
     assert check.lines[-1] == "over: r1 (misses 13 > 12 loads)"
 
 
-def test_a_cache_too_small_build_fails() -> None:
+def test_a_build_held_for_the_budget_fails() -> None:
+    held = state(
+        "big",
+        build=vi.HELD,
+        detail={"reason": vi.REASON_BUDGET, "limit": "vector_index_memory_org_share_max"},
+    )
+    check = p1h.check_cache(
+        [replica()], churn=0, states={DOCUMENT_INDEX: [ready(), held]}, hours=24
+    )
+    assert check.verdict == p1h.FAIL
+    assert "held builds 1" in check.lines
+    assert any(
+        "acme/big" in line and "held by vector_index_memory_org_share_max" in line
+        for line in check.lines
+    )
+
+
+def test_a_build_the_release_before_failed_for_the_cache_reads_as_held() -> None:
     failed = state("big", build=vi.FAILED, detail={"reason": vi.CACHE_TOO_SMALL})
     check = p1h.check_cache(
         [replica()], churn=0, states={DOCUMENT_INDEX: [ready(), failed]}, hours=24
     )
     assert check.verdict == p1h.FAIL
-    assert any("acme/big" in line for line in check.lines)
+    assert any("acme/big" in line and "the index cache" in line for line in check.lines)
 
 
 def test_the_memory_build_reads_count_in_the_whole_check() -> None:
@@ -235,7 +252,7 @@ def test_the_memory_build_reads_count_in_the_whole_check() -> None:
 
 
 def test_the_bytes_a_cache_holds_are_recorded_not_judged() -> None:
-    # a loaded graph outweighs its bytes on disk: a full cache missing once a part passes
+    # a full cache missing once a part passes
     full = replica("r1", cache_bytes=50 << 20, held_bytes=49 << 20, graph_parts=1, search_misses=1)
     check = p1h.check_cache([full], churn=0, states={DOCUMENT_INDEX: [ready()]}, hours=24)
     assert check.verdict == p1h.PASS

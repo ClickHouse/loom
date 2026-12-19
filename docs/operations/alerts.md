@@ -382,22 +382,43 @@ First step: the `code_ingest` worker's log for a failing heal.
 re-ingests them ([repairs](code-index-operations.md#repairs)). Heals that succeed and
 still fall behind need a larger `LOOM_CODE_RECONCILE_HEAL_PER_PASS`.
 
-## LoomVectorIndexCacheTooSmall
+## LoomVectorIndexBudget
 
-A vector index build failed with `cache_too_small`: the graphs of the ready indexes and
-this one would fill more than 80% of ClickHouse's `vector_similarity_index_cache_size`,
-and a graph the cache cannot hold is loaded again by every read. `index` names the index
-table: for `chunk_vectors` the document namespace's searches rank by the exact scan
-meanwhile, correct and slower; no memory search reads `memory_vectors`. The worker takes
-the check again on each pass and builds the index once it fits, so the alert holds while
-the cache stays too small.
+For 15 minutes a vector index build has been `held`, or the loaded bytes of the graphs
+already counted (`loom.vector_index.budget_used_bytes`) have passed the vector index
+memory budget (`loom.vector_index.budget_bytes`). A build is held once it has filled
+its index and its graphs would pass `vector_index_memory_budget_bytes` (unset: 80% of
+each replica's `vector_similarity_index_cache_size`) or, for its org,
+`vector_index_memory_org_share_max` of it: a graph the cache cannot keep is loaded again
+by every read. The held namespace's searches rank by the exact scan meanwhile, correct
+and slower; writers keep copying into its index, and each pass checks it again, so the
+build goes on once there is room and a build slot is free. An index that has been ready
+keeps serving past the budget, and only new builds are held.
 
-First step: the build row in the index's state table carries both figures, `graph_bytes`
-and `cache_bytes`: `loom.memory_vector_state` in ClickHouse, and
+First step: the held builds' rows in the index's state table name the setting under
+`limit`, and every row its graph's `graph_bytes` and whether they were `observed` or
+modelled (`loaded_by`): `loom.memory_vector_state` in ClickHouse, and
 `loom.chunk_vector_state` in Postgres under the Postgres authority or in ClickHouse
-otherwise. Raise `vector_similarity_index_cache_size` on every replica
-([document vector index](deployment.md#document-vector-index)); a document namespace set
-back to `brute_force` gives its graph's room to the others.
+otherwise. `loom knowledge vector-search status --namespace NS` prints the same for a
+document namespace. Raise the setting the row names, or the cache on every replica
+([document vector index](deployment.md#document-vector-index)), or set a namespace
+back to `brute_force` to give its graph's room to the others.
+
+## LoomVectorBuildsQueued
+
+For 6 hours at least one vector index build has been `queued` for a build slot at every
+evaluation: one build that waited all that time, or a queue that moves but never
+empties. At most `vector_index_builds_in_flight` builds of an index that has never been
+ready run at once, and at most `vector_index_builds_in_flight_per_org` of one org, and
+the oldest queued build takes the next free slot. The queued namespaces' searches rank
+by the exact scan meanwhile. A queue that does not move is builds in flight that do not
+finish; one that moves without emptying is bounds too low for the namespaces that ask
+for an index.
+
+First step: the `building` rows of the state tables, by org, and their `phase`: a build
+that stays in one phase, or whose `knowledge_vector_index` or `memory_vector_index`
+worker fails its passes, holds its slot. Raise the bound the queued rows name under
+`limit` once the builds in flight move.
 
 ## LoomDocumentIndexCacheMisses
 

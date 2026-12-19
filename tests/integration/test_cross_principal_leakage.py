@@ -10709,9 +10709,16 @@ def test_a_namespaces_vector_search_method_answers_no_other_principal(
     control_plane_url, mint_test_token
 ) -> None:
     """Fails when `knowledge.vector_search_status` or `knowledge.vector_search_set` tells
-    a caller with no role on a namespace anything of its method or its index, lets a
-    caller below `admin` or a caller of another org set it, or answers another org's
-    namespace of the same name with this one's state."""
+    a caller with no role on a namespace anything of its method or its index, a build the
+    memory budget holds and the setting that holds it among them, tells the namespace's
+    own admin the deployment's graph bytes that a build of the release before recorded
+    in a row it failed for the index cache, lets a caller below `admin` or a caller of
+    another org set it, or answers another org's namespace of the same name with this
+    one's state."""
+    from server.core.vectors.index import budget as vector_budget
+    from server.core.vectors.index import domain as vi
+    from server.core.vectors.index import state as index_state
+    from server.knowledge.domain.vector_index import DOCUMENT_INDEX
     from tests.integration import _vector_index
 
     org, other_org = unique_org("leak-vs"), unique_org("leak-vs-other")
@@ -10735,6 +10742,39 @@ def test_a_namespaces_vector_search_method_answers_no_other_principal(
         return mine.json()["method"], mine.json()["chunks_live"]
 
     assert held() == ("hnsw", 1)
+    # The build is held by the org's share of the memory budget: the namespace's admin
+    # reads the setting and the graph's loaded bytes.
+    share, figure = "vector_index_memory_org_share_max", 987_654_321
+    by_share = {
+        "reset": 0,
+        "reason": vi.REASON_BUDGET,
+        vi.LIMIT: share,
+        vi.GRAPH_BYTES: figure,
+        vi.LOADED_BY: vector_budget.BLOCK_CAPACITY,
+    }
+
+    def written(value: str, detail: dict[str, Any]) -> httpx.Response:
+        """The namespace's admin's status once the build row says `value` and `detail`."""
+        _in_process.run(
+            lambda: index_state.write_build(
+                DOCUMENT_INDEX, org, ns, value, detail=json.dumps(detail), actor="test"
+            )
+        )
+        answer = _post(control_plane_url, owner, status, at)
+        assert answer.status_code == 200, answer.text[:300]
+        return answer
+
+    # The release before this one failed a build for the index cache with the sum of
+    # every org's graphs: the admin reads the model of the namespace's own parts.
+    deployment = 98_765_432_109
+    older = {"reset": 0, "reason": vi.CACHE_TOO_SMALL, vi.GRAPH_BYTES: deployment}
+    for kept in ({}, {vi.LOADED_BY: vector_budget.OBSERVED}):
+        before = written(vi.FAILED, {**older, **kept})
+        assert before.json()["memory_counted_by"] == vector_budget.BLOCK_CAPACITY
+        assert str(deployment) not in before.text, before.text[:300]
+    budget = written(vi.HELD, by_share)
+    assert (budget.json()["reason"], budget.json()["budget_limit"]) == ("held", share)
+    assert budget.json()["memory_bytes"] == figure, budget.text[:300]
 
     # A reader of the namespace reads the status and may not change the method.
     reader = mint_test_token(org=org, namespaces=[ns], roles=["viewer"], subject="carol")
@@ -10759,6 +10799,7 @@ def test_a_namespaces_vector_search_method_answers_no_other_principal(
         assert refused.status_code == absent.status_code == 403, (op, refused.text[:300])
         assert refused.json()["detail"]["code"] == absent.json()["detail"]["code"]
         assert "hnsw" not in refused.text and "chunks_live" not in refused.text, op
+        assert share not in refused.text and str(figure) not in refused.text, op
 
     # Another org with a namespace of the same name: its own state, and no way across.
     there = {"org": other_org, "namespace": ns}
@@ -10766,10 +10807,13 @@ def test_a_namespaces_vector_search_method_answers_no_other_principal(
     theirs = _post(control_plane_url, stranger, status, there)
     assert theirs.status_code == 200, theirs.text[:300]
     assert (theirs.json()["method"], theirs.json()["chunks_live"]) == ("brute_force", 0)
+    assert theirs.json()["budget_limit"] == "" and share not in theirs.text
+    assert str(figure) not in theirs.text, theirs.text[:300]
     for op, body in calls:
         crossed = _post(control_plane_url, stranger, op, {**at, **body})
         assert crossed.status_code == 403, (op, crossed.text[:300])
         assert "hnsw" not in crossed.text and "chunks_live" not in crossed.text, op
+        assert share not in crossed.text and str(figure) not in crossed.text, op
 
     assert held() == ("hnsw", 1)  # none of the refused calls wrote a method row
 

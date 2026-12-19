@@ -327,6 +327,37 @@ describe("NamespaceSettingsDialog document vector search", () => {
     expect(button("Build index")).toBeNull();
   });
 
+  // Fails when a build waiting for a slot, or held for the memory budget, reads as copying
+  // chunks, or without the server's sentence naming the setting.
+  it("a queued or a held build shows the server's sentence and no progress", async () => {
+    const queued =
+      "The build waits for a free slot under vector_index_builds_in_flight. It starts on its own, oldest first.";
+    await open({
+      ...BUILDING,
+      chunks_indexed: 0,
+      reason: "queued",
+      budget_limit: "vector_index_builds_in_flight",
+      detail: queued,
+    });
+    expect(state().textContent).toBe(`${queued} Searches use brute force.`);
+    cleanup();
+    const held =
+      "The build is held: its loaded bytes would pass vector_index_memory_org_share_max. Searches use brute force until memory is freed or the limit is raised.";
+    await open({ ...BUILDING, reason: "held", budget_limit: "vector_index_memory_org_share_max", detail: held });
+    expect(state().textContent).toBe(held);
+    expect(state()).not.toHaveTextContent("Building:");
+  });
+
+  // Fails when a ready index's memory does not say how the server counted it, or a server
+  // that does not say is given a word it did not answer.
+  it("a ready index says whether its memory was observed or modelled", async () => {
+    await open({ ...READY, memory_counted_by: "observed" });
+    expect(state()).toHaveTextContent("768.0 MiB of ClickHouse memory loaded (observed).");
+    cleanup();
+    await open({ ...READY, memory_counted_by: "block_capacity" });
+    expect(state()).toHaveTextContent("768.0 MiB of ClickHouse memory loaded (block model).");
+  });
+
   // Fails when a ready index shows less than the status answers about it, when a figure or
   // a time is not the answer's, or when the line joins the announced state sentence.
   it("a ready index shows its model, when it was built and verified, its parts and its dead rows", async () => {
@@ -408,7 +439,7 @@ describe("NamespaceSettingsDialog document vector search", () => {
   // Fails when a namespace whose method is `hnsw`, on a deployment with the index turned
   // off, shows the method and no word that searches use brute force.
   it("an index turned off for the deployment says searches use brute force", async () => {
-    const DISABLED = "The HNSW index is turned off for this deployment.";
+    const DISABLED = "Vector indexes are turned off for this deployment: vector_index_memory_budget_bytes is 0.";
     await open(
       { ...READY, state: "off", serving: false, eligible: false, refusal: DISABLED, detail: DISABLED },
       "viewer",

@@ -23052,32 +23052,34 @@ type VectorSearchSetInput struct {
 
 // VectorSearchSetOutput is a model used by Loom operations.
 type VectorSearchSetOutput struct {
-	IgnoredArgs    *[]string                       `json:"ignored_args,omitempty"`
-	DidYouMean     *map[string]string              `json:"did_you_mean,omitempty"`
-	Mirrored       *bool                           `json:"mirrored,omitempty"`
-	Degraded       *[]string                       `json:"degraded,omitempty"`
-	Method         string                          `json:"method"`
-	State          string                          `json:"state"`
-	Serving        bool                            `json:"serving"`
-	Reason         *string                         `json:"reason,omitempty"`
-	Detail         *string                         `json:"detail,omitempty"`
-	EmbeddingModel string                          `json:"embedding_model"`
-	EmbeddingDim   int64                           `json:"embedding_dim"`
-	ChunksLive     int64                           `json:"chunks_live"`
-	ChunksIndexed  *int64                          `json:"chunks_indexed,omitempty"`
-	DeadShare      *float64                        `json:"dead_share,omitempty"`
-	Parts          *int64                          `json:"parts,omitempty"`
-	CheckedRecall  Optional[float64]               `json:"checked_recall,omitempty"`
-	BuiltAt        Optional[string]                `json:"built_at,omitempty"`
-	VerifiedAt     Optional[string]                `json:"verified_at,omitempty"`
-	IndexBytes     *int64                          `json:"index_bytes,omitempty"`
-	MemoryBytes    *int64                          `json:"memory_bytes,omitempty"`
-	Estimate       VectorSearchEstimate            `json:"estimate"`
-	Reference      Optional[VectorSearchReference] `json:"reference,omitempty"`
-	Eligible       bool                            `json:"eligible"`
-	Refusal        *string                         `json:"refusal,omitempty"`
-	ClassDefaults  *[]VectorClassDefault           `json:"class_defaults,omitempty"`
-	Changed        *bool                           `json:"changed,omitempty"`
+	IgnoredArgs     *[]string                       `json:"ignored_args,omitempty"`
+	DidYouMean      *map[string]string              `json:"did_you_mean,omitempty"`
+	Mirrored        *bool                           `json:"mirrored,omitempty"`
+	Degraded        *[]string                       `json:"degraded,omitempty"`
+	Method          string                          `json:"method"`
+	State           string                          `json:"state"`
+	Serving         bool                            `json:"serving"`
+	Reason          *string                         `json:"reason,omitempty"`
+	Detail          *string                         `json:"detail,omitempty"`
+	EmbeddingModel  string                          `json:"embedding_model"`
+	EmbeddingDim    int64                           `json:"embedding_dim"`
+	ChunksLive      int64                           `json:"chunks_live"`
+	ChunksIndexed   *int64                          `json:"chunks_indexed,omitempty"`
+	DeadShare       *float64                        `json:"dead_share,omitempty"`
+	Parts           *int64                          `json:"parts,omitempty"`
+	CheckedRecall   Optional[float64]               `json:"checked_recall,omitempty"`
+	BuiltAt         Optional[string]                `json:"built_at,omitempty"`
+	VerifiedAt      Optional[string]                `json:"verified_at,omitempty"`
+	IndexBytes      *int64                          `json:"index_bytes,omitempty"`
+	MemoryBytes     *int64                          `json:"memory_bytes,omitempty"`
+	MemoryCountedBy *string                         `json:"memory_counted_by,omitempty"`
+	BudgetLimit     *string                         `json:"budget_limit,omitempty"`
+	Estimate        VectorSearchEstimate            `json:"estimate"`
+	Reference       Optional[VectorSearchReference] `json:"reference,omitempty"`
+	Eligible        bool                            `json:"eligible"`
+	Refusal         *string                         `json:"refusal,omitempty"`
+	ClassDefaults   *[]VectorClassDefault           `json:"class_defaults,omitempty"`
+	Changed         *bool                           `json:"changed,omitempty"`
 }
 
 // VectorSearchStatusInput is a model used by Loom operations.
@@ -23088,31 +23090,33 @@ type VectorSearchStatusInput struct {
 
 // VectorSearchStatusOutput is a model used by Loom operations.
 type VectorSearchStatusOutput struct {
-	IgnoredArgs    *[]string                       `json:"ignored_args,omitempty"`
-	DidYouMean     *map[string]string              `json:"did_you_mean,omitempty"`
-	Mirrored       *bool                           `json:"mirrored,omitempty"`
-	Degraded       *[]string                       `json:"degraded,omitempty"`
-	Method         string                          `json:"method"`
-	State          string                          `json:"state"`
-	Serving        bool                            `json:"serving"`
-	Reason         *string                         `json:"reason,omitempty"`
-	Detail         *string                         `json:"detail,omitempty"`
-	EmbeddingModel string                          `json:"embedding_model"`
-	EmbeddingDim   int64                           `json:"embedding_dim"`
-	ChunksLive     int64                           `json:"chunks_live"`
-	ChunksIndexed  *int64                          `json:"chunks_indexed,omitempty"`
-	DeadShare      *float64                        `json:"dead_share,omitempty"`
-	Parts          *int64                          `json:"parts,omitempty"`
-	CheckedRecall  Optional[float64]               `json:"checked_recall,omitempty"`
-	BuiltAt        Optional[string]                `json:"built_at,omitempty"`
-	VerifiedAt     Optional[string]                `json:"verified_at,omitempty"`
-	IndexBytes     *int64                          `json:"index_bytes,omitempty"`
-	MemoryBytes    *int64                          `json:"memory_bytes,omitempty"`
-	Estimate       VectorSearchEstimate            `json:"estimate"`
-	Reference      Optional[VectorSearchReference] `json:"reference,omitempty"`
-	Eligible       bool                            `json:"eligible"`
-	Refusal        *string                         `json:"refusal,omitempty"`
-	ClassDefaults  *[]VectorClassDefault           `json:"class_defaults,omitempty"`
+	IgnoredArgs     *[]string                       `json:"ignored_args,omitempty"`
+	DidYouMean      *map[string]string              `json:"did_you_mean,omitempty"`
+	Mirrored        *bool                           `json:"mirrored,omitempty"`
+	Degraded        *[]string                       `json:"degraded,omitempty"`
+	Method          string                          `json:"method"`
+	State           string                          `json:"state"`
+	Serving         bool                            `json:"serving"`
+	Reason          *string                         `json:"reason,omitempty"`
+	Detail          *string                         `json:"detail,omitempty"`
+	EmbeddingModel  string                          `json:"embedding_model"`
+	EmbeddingDim    int64                           `json:"embedding_dim"`
+	ChunksLive      int64                           `json:"chunks_live"`
+	ChunksIndexed   *int64                          `json:"chunks_indexed,omitempty"`
+	DeadShare       *float64                        `json:"dead_share,omitempty"`
+	Parts           *int64                          `json:"parts,omitempty"`
+	CheckedRecall   Optional[float64]               `json:"checked_recall,omitempty"`
+	BuiltAt         Optional[string]                `json:"built_at,omitempty"`
+	VerifiedAt      Optional[string]                `json:"verified_at,omitempty"`
+	IndexBytes      *int64                          `json:"index_bytes,omitempty"`
+	MemoryBytes     *int64                          `json:"memory_bytes,omitempty"`
+	MemoryCountedBy *string                         `json:"memory_counted_by,omitempty"`
+	BudgetLimit     *string                         `json:"budget_limit,omitempty"`
+	Estimate        VectorSearchEstimate            `json:"estimate"`
+	Reference       Optional[VectorSearchReference] `json:"reference,omitempty"`
+	Eligible        bool                            `json:"eligible"`
+	Refusal         *string                         `json:"refusal,omitempty"`
+	ClassDefaults   *[]VectorClassDefault           `json:"class_defaults,omitempty"`
 }
 
 // VisibleTo is a model used by Loom operations.

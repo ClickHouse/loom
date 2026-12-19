@@ -812,9 +812,86 @@ def _register_store_gauges(meter: Any, _reading: Callable[[str], Callable[[Any],
         name="loom.vector_index.failed_builds_total",
         callbacks=[_failed_builds_cb],
         description="Vector index builds this process wrote as failed, by index table and "
-        "reason (cumulative): cache_too_small when the ready graphs would fill more than "
-        "their share of ClickHouse's vector index cache, recall_check_failed below the "
-        "recall floor",
+        "reason (cumulative): recall_check_failed below the recall floor",
+        unit="{build}",
+    )
+    _register_vector_budget_gauges(meter)
+
+
+def _latest_level(name: str) -> Any:
+    """The deployment-wide level `name` (`limit` or `used`) as the build pass that read
+    it here last found it, None when none did lately. A pass of an index with no
+    namespace to build reads neither, and leaves them to the other index's pass."""
+    from server.core.vectors.index.budget import levels
+
+    found = [v for v in levels().values() if getattr(v, name) is not None]
+    return getattr(max(found, key=lambda v: v.at), name) if found else None
+
+
+def _register_vector_budget_gauges(meter: Any) -> None:
+    """The vector index memory budget, as this process's build passes last read it: a
+    process that runs no build pass reports none."""
+    from opentelemetry.metrics import Observation
+
+    def _budget_cb(_options: Any) -> Any:
+        limit = _latest_level("limit")
+        return [] if limit is None else [Observation(limit)]
+
+    def _used_cb(_options: Any) -> Any:
+        used = _latest_level("used")
+        return [] if used is None else [Observation(used)]
+
+    def _loaded_cb(_options: Any) -> Any:
+        from server.core.vectors.index.budget import levels
+
+        return [Observation(v.loaded, attributes={"index": k}) for k, v in levels().items()]
+
+    def _waiting_cb(_options: Any) -> Any:
+        from server.core.vectors.index.budget import levels
+
+        return [
+            Observation(n, attributes={"index": k, "state": state})
+            for k, v in levels().items()
+            for state, n in (("queued", v.queued), ("held", v.held))
+        ]
+
+    def _disagreed_cb(_options: Any) -> Any:
+        from server.core.vectors.index.budget import disagreed
+
+        return [Observation(n, attributes={"index": k}) for k, n in disagreed().items()]
+
+    meter.create_observable_gauge(
+        name="loom.vector_index.budget_bytes",
+        callbacks=[_budget_cb],
+        description="The vector index memory budget: vector_index_memory_budget_bytes, or 80% "
+        "of the replica's vector index cache while it is unset; 0 with every index off",
+        unit="By",
+    )
+    meter.create_observable_gauge(
+        name="loom.vector_index.budget_used_bytes",
+        callbacks=[_used_cb],
+        description="The loaded bytes of every vector index graph a search may load, as the "
+        "builds counted them; above loom.vector_index.budget_bytes new builds are held",
+        unit="By",
+    )
+    meter.create_observable_gauge(
+        name="loom.vector_index.loaded_bytes",
+        callbacks=[_loaded_cb],
+        description="The loaded bytes of one index table's graphs, by index table",
+        unit="By",
+    )
+    meter.create_observable_gauge(
+        name="loom.vector_index.builds_waiting",
+        callbacks=[_waiting_cb],
+        description="Vector index builds waiting after the last pass, by index table and "
+        "state: queued for a build slot, held for room in the memory budget",
+        unit="{build}",
+    )
+    meter.create_observable_gauge(
+        name="loom.vector_index.loaded_bytes_disagreed_total",
+        callbacks=[_disagreed_cb],
+        description="Vector index cache growths a build measured outside the band of its "
+        "block model, which kept the model (cumulative), by index table",
         unit="{build}",
     )
 

@@ -102,6 +102,7 @@ from server.knowledge.domain.chunking import (
     WindowSpec,
     chunk_document,
     embedding_text,
+    turn_spans,
 )
 from server.knowledge.domain.discussion import (
     DiscussionItem,
@@ -586,8 +587,8 @@ def _spec(
 async def _parse_transcript(job: dict[str, Any]) -> Parsed:
     """A transcript upload converted by the server, never sent to an extractor: its text
     laid out as a Zoom recording's, chunked as one (`chunk_document`, whose chunks record
-    where they start in the text), with its turn map. Its windows are planned in a worker
-    thread: counting tokens must not hold the event loop."""
+    where they start in the text) in windows snapped to its turns, with its turn map. Its
+    windows are planned in a worker thread: counting tokens must not hold the event loop."""
     from server.embedding import get_embedder
 
     data = await _original(job)
@@ -607,7 +608,11 @@ async def _parse_transcript(job: dict[str, Any]) -> Parsed:
     embedder = get_embedder()
     spec = _spec(job, c.text, title, metadata, embedder)
     chunks = await asyncio.to_thread(
-        chunk_document, c.text, spec=spec, max_chunks=settings.knowledge_ingest_max_chunks
+        chunk_document,
+        c.text,
+        spec=spec,
+        turns=turn_spans(c.turn_map),
+        max_chunks=settings.knowledge_ingest_max_chunks,
     )
     parsed = Parsed(
         artifact=artifact,
@@ -1363,19 +1368,22 @@ async def _recut_rows(
     job: dict[str, Any], r: _Recheck, *, version: int
 ) -> tuple[list[ChunkInsertRow], str]:
     """A synced document's chunks cut again with its new hidden passages apart, so no
-    context or section path names a heading the original hid: each one's stored vector
-    reused when its embedding input is unchanged, the rest embedded. Returns the rows and
-    the content class their windows were sized by."""
+    context or section path names a heading the original hid: a discussion's windows
+    snapped to the turns of its map, each one's stored vector reused when its embedding
+    input is unchanged, the rest embedded. Returns the rows and the content class their
+    windows were sized by."""
     from server.embedding import get_embedder
     from server.knowledge.app.writes import embedding_texts, plan_text
     from server.knowledge.store import chunks as chunks_repo
 
     live, embedder = r.live, get_embedder()
+    turn_map = (await discussion_writes.head_maps([live])).get(live.source_uri)
+    shape = replace(window_settings.stored_shape(dict(live)), turns=turn_spans(turn_map))
     chunks = await plan_text(
         live.content,
         what="the document",
         marks=hidden_text.HiddenMarks(r.rendered.spans, r.checked),
-        shape=window_settings.stored_shape(dict(live)),
+        shape=shape,
         counter=embedder,
     )
     vectors, _ = await _vectors(job, embedding_texts(chunks), embedder)
