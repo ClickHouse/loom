@@ -547,16 +547,18 @@ def test_a_repository_with_no_documents_in_the_namespace_is_refused(
 
 
 def test_a_remote_that_names_no_repository_is_refused_naming_no_user_info(
-    held_elsewhere: HoldsWorld, placing: None
+    world: HoldsWorld,
 ) -> None:
     """Fails when the refusal of a repository target holds the user info of the remote it
-    was sent, on a dry run or a write."""
+    was sent, on a dry run or a write, or when a statement is sent before it."""
     for dry_run in (True, False):
         with pytest.raises(ValidationError) as e:
             place(_repo("https://ci:made-up@git.example/api.git"), dry_run=dry_run)
-        assert "ci" not in e.value.message and "made-up" not in e.value.message
-        assert "git.example/api" in e.value.message
-    assert held_elsewhere.writes == []
+        assert e.value.message == (
+            "target repository: 'git.example/api' names no repository; "
+            "name one by its remote (host/owner/name) or its repo:<id> tag"
+        )
+    assert world.statements == [] and world.writes == []
 
 
 def test_a_repository_holds_waiting_erasures_are_the_rows_in_its_document_set(
