@@ -32,6 +32,10 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
+# Where a namespace admin declares or widens a restricted namespace's audience. The
+# refusals reach agents: they name this place, never the op.
+_AUDIENCE_PLACE = "the dashboard's Trackers list on the Repositories page (Edit audience)"
+
 # A read's rows by source, read and arguments, kept the TTL from its read's start.
 _cache: TtlCache[str, list[dict[str, Any]]] = TtlCache(
     lambda: settings.tracker_live_cache_ttl_s, name="tracker.source_rows", maxsize=4096
@@ -174,9 +178,17 @@ class SourceBase:
             raise AudienceRequired(
                 ["audience"],
                 f"{self.namespace} is a restricted tracker namespace with no audience; it serves "
-                "nothing until a namespace admin declares one in the dashboard's Trackers list "
-                "on the Repositories page (Edit audience)",
+                f"nothing until a namespace admin declares one in {_AUDIENCE_PLACE}",
             )
+
+    def _unreached(self, what: str, lacking: list[str]) -> AudienceRequired:
+        """The refusal of a read the declared audience does not reach (`lacking` names its
+        tables), with where a namespace admin widens it."""
+        return AudienceRequired(
+            lacking,
+            f"{self.namespace}'s audience does not reach {what}; a namespace admin widens it "
+            f"in {_AUDIENCE_PLACE}",
+        )
 
     async def _admit_contract(self) -> None:
         """The source serves only while its schema meets the
@@ -226,15 +238,22 @@ class SourceBase:
             for table in tables
         )
 
+    def _readable_ids(self, *tables: str) -> str:
+        """A subquery of the ids of every row of `tables` the namespace reads. A read that
+        counts edges counts only those whose other end is one of them: an edge to a row out
+        of scope changes nothing it answers."""
+        scope = self._item_scope()
+        return " UNION ALL ".join(
+            f"SELECT id FROM {self.db}.{table} FINAL WHERE {scope}1" for table in tables
+        )
+
     def _restricted_scope(self, table: str, *, alias: str = "") -> str:
         """A restricted-only table's clause; a standard namespace is refused first,
         and a table the audience does not reach raises `AudienceRequired`."""
         self._require_restricted(table)
         clause = self._scope(table, alias=alias)
         if not clause.admits:
-            raise AudienceRequired(
-                list(clause.lacking), f"{self.namespace}'s audience does not reach {table}"
-            )
+            raise self._unreached(table, list(clause.lacking))
         return clause.sql
 
     def _restricted_scope_or_none(self, table: str, *, alias: str = "") -> str | None:

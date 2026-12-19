@@ -215,9 +215,10 @@ them, so a changed audience applies on a server's next read once that server has
 its sources: at once on the server that took the change, within
 `LOOM_TRACKER_SOURCES_REFRESH_SECONDS` on the others.
 
-`edges` and `rel_instance_mentions` are read only by the ids of rows already admitted:
-an edge from a row the namespace reads to one it does not changes nothing it answers, not
-even a count. The snapshot tables hold no item rows.
+`edges` and `rel_instance_mentions` are read only by the ids of rows already admitted,
+and an edge counts only when the namespace reads both of its ends: an edge from a row the
+namespace reads to one it does not changes nothing it answers, not even a count. The
+snapshot tables hold no item rows.
 
 ```json
 "namespaces": {

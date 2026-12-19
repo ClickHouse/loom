@@ -1148,7 +1148,7 @@ def start_tracker_sources_refresher(ch: Any) -> asyncio.Task[None]:
     self-service tracker registry at boot and keeps it within
     `tracker_sources_refresh_seconds`. The read statements resolve their
     namespace from this snapshot before any read (`TrackerSource.repos`,
-    `_privacy`), so a process that never refreshed would answer "not a
+    `_item_scope`), so a process that never refreshed would answer "not a
     configured tracker namespace" for every tracker added from the page. One
     small read a minute."""
 

@@ -473,11 +473,11 @@ class CodeHistoryReads(SourceBase):
         """Every merged original PR of the window with the three facts the
         risk calibration fits on and its label: author,
         lines added, files changed, merge time, and whether the record says
-        it was reverted (`is_reverted`, or the target of a `reverts` edge)
-        or an issue was traced to it (`caused_by`). One statement, oldest
-        first; the label subqueries are keyed reads on `edges`' first key
-        column. A pass-time read for the weekly refit, budgeted as a scan
-        (12,821 rows in 160–180 ms live)."""
+        it was reverted (`is_reverted`, or the target of a `reverts` edge
+        from a PR the namespace reads) or an issue it reads was traced to it
+        (`caused_by`). One statement, oldest first; the label subqueries are
+        keyed reads on `edges`' first key column. A pass-time read for the
+        weekly refit, budgeted as a scan (12,821 rows in 160–180 ms live)."""
         repos = self.repos()
         if not repos:
             return []
@@ -485,10 +485,10 @@ class CodeHistoryReads(SourceBase):
         lim = max(100, min(int(limit), 50000))
         sql = f"""
             SELECT pr_number, author, additions, changed_files_count, closed_at, is_reverted,
-                   id IN (SELECT to_id FROM {self.db}.edges WHERE rel_type = 'reverts')
-                       AS revert_edge,
-                   id IN (SELECT to_id FROM {self.db}.edges WHERE rel_type = 'caused_by')
-                       AS caused_edge
+                   id IN (SELECT to_id FROM {self.db}.edges WHERE rel_type = 'reverts'
+                          AND from_id IN ({self._readable_ids("github_prs")})) AS revert_edge,
+                   id IN (SELECT to_id FROM {self.db}.edges WHERE rel_type = 'caused_by'
+                          AND from_id IN ({self._readable_ids("github_issues")})) AS caused_edge
             FROM {self.db}.github_prs FINAL
             WHERE {self._item_scope()}is_merged = 1 AND {ORIGINAL_PR_PRED}
               AND closed_at >= now() - INTERVAL {{months:UInt32}} MONTH

@@ -12,7 +12,11 @@ Each repository has a public and a private issue; `core_incidents` holds an inci
 `acme/incidents`, `support_cases` (with an `audience` column) a case in `acme/cases`, the
 instances table (with one too) an instance of the `billing` audience. A `caused_by` edge
 runs from the private widgets issue to the billing case, and a `fixes` edge from the
-public billing PR to the private billing issue."""
+public billing PR to the private billing issue. Two pairs of private rows share a number
+across the repositories, each joined by an edge from its billing row: issue 8, a
+`duplicate_of` edge between the two issues, and 9, a `fixes` edge from the billing PR to
+the widgets issue. The private widgets issue 8 blames the private billing PR 9 with a
+`caused_by` edge."""
 
 from __future__ import annotations
 
@@ -83,6 +87,9 @@ def _create(ch_client: Any, database: str) -> None:
             tables[table].update(cols)
     for table in ("core_incidents", "support_cases", "slack_incidents", INSTANCES):
         tables[table] = dict(COLUMNS_READ[table])
+    # the item tables also hold every column a reader reads outside the contract
+    for table in ("github_issues", "github_prs"):
+        tables[table] = {**COLUMNS_READ[table], **tables[table]}
     for table, cols in tables.items():
         ddl = ", ".join(f"`{name}` {_TYPES[kind]}" for name, kind in cols.items())
         # a key that tells rows apart: under one shared key, FINAL keeps one row
@@ -104,6 +111,9 @@ def _fill(ch_client: Any, database: str) -> None:
         ("acme/widgets#2", 2, "Widget private canary", 1),
         ("acme/billing#21", 21, "Billing crash", 0),
         ("acme/billing#22", 22, "Billing private canary", 1),
+        ("acme/widgets#8", 8, "Widget private duplicate", 1),
+        ("acme/billing#8", 8, "Billing private duplicate", 1),
+        ("acme/widgets#9", 9, "Widget private fix target", 1),
     ]
     ch_client.insert(
         f"{database}.github_issues",
@@ -133,22 +143,24 @@ def _fill(ch_client: Any, database: str) -> None:
             "updated_at",
         ],
     )
+    prs = [("github_pr", "acme/billing#31", 31, 0), ("github_pr_private", "acme/billing#9", 9, 1)]
     ch_client.insert(
         f"{database}.github_prs",
         [
             [
-                doc_id("github_pr", "acme/billing#31"),
-                "acme/billing#31",
-                31,
-                31,
-                "https://example.com/pulls/31",
-                "Fix the billing canary",
-                0,
+                doc_id(kind, sid),
+                sid,
+                number,
+                number,
+                f"https://example.com/pulls/{number}",
+                f"Fix pull request {number}",
+                private,
                 1,
                 now,
                 now,
                 now,
             ]
+            for kind, sid, number, private in prs
         ],
         column_names=[
             "id",
@@ -222,6 +234,30 @@ def _fill(ch_client: Any, database: str) -> None:
                 "github_issue_private",
                 doc_id("github_pr", "acme/billing#31"),
                 doc_id("github_issue_private", "acme/billing#22"),
+                now,
+            ],
+            [
+                "duplicate_of",
+                "github_issue_private",
+                "github_issue_private",
+                doc_id("github_issue_private", "acme/billing#8"),
+                doc_id("github_issue_private", "acme/widgets#8"),
+                now,
+            ],
+            [
+                "fixes",
+                "github_pr_private",
+                "github_issue_private",
+                doc_id("github_pr_private", "acme/billing#9"),
+                doc_id("github_issue_private", "acme/widgets#9"),
+                now,
+            ],
+            [
+                "caused_by",
+                "github_issue_private",
+                "github_pr_private",
+                doc_id("github_issue_private", "acme/widgets#8"),
+                doc_id("github_pr_private", "acme/billing#9"),
                 now,
             ],
         ],

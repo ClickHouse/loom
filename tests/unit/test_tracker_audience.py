@@ -256,8 +256,9 @@ async def test_an_add_stores_a_private_namespaces_audience_and_refuses_a_public_
 async def test_an_add_answers_the_check_of_each_private_namespace_it_names(_cfg, present) -> None:
     """A private namespace added without an audience shows its check failing, by name. One
     with an audience has its containers read once the source is stored; a dry run, before
-    there is a stored source to read them with, leaves them unchecked."""
-    other = f"{PRIVATE}-b"
+    there is a stored source to read them with, leaves them unchecked, and says so only to
+    a namespace that names containers."""
+    other, by_value = f"{PRIVATE}-b", f"{PRIVATE}-c"
     namespaces = [
         {"namespace": STANDARD, "repos": ["acme/a"]},
         {"namespace": PRIVATE, "repos": ["acme/b"], "restricted": True},
@@ -267,15 +268,27 @@ async def test_an_add_answers_the_check_of_each_private_namespace_it_names(_cfg,
             "restricted": True,
             "audience": {"containers": ["acme/a", "acme/gone"]},
         },
+        {
+            "namespace": by_value,
+            "repos": ["acme/b"],
+            "restricted": True,
+            "audience": {"values": ["v"]},
+        },
     ]
     dry = await handle_tracker_source_add(_add_input(namespaces=namespaces, dry_run=True))
-    none, declared = dry.audiences
+    none, declared, values_only = dry.audiences
     assert (none.namespace, none.ok) == (PRIVATE, False) and PRIVATE in none.problem
     assert declared.namespace == other and declared.ok
     assert declared.notes == ["containers unchecked: the source is not added yet"]
+    assert values_only.namespace == by_value and values_only.ok
+    assert not [n for n in values_only.notes if "containers" in n]
     assert present == []
     out = await handle_tracker_source_add(_add_input(namespaces=namespaces))
-    assert [(c.namespace, c.ok) for c in out.audiences] == [(PRIVATE, False), (other, True)]
+    assert [(c.namespace, c.ok) for c in out.audiences] == [
+        (PRIVATE, False),
+        (other, True),
+        (by_value, True),
+    ]
     assert out.audiences[1].unmatched_containers == ["acme/gone"]
     assert present == [["acme/a", "acme/gone"]]
 
@@ -334,7 +347,7 @@ def test_a_remembered_duplicate_check_is_not_replayed_once_an_audience_it_read_c
 
 
 async def test_without_an_audience_the_check_fails_naming_the_namespace() -> None:
-    out = await audience_check(SOURCE, "db", None, PRIVATE, None, admin=True, deadline=_deadline())
+    out = await audience_check(SOURCE, "db", None, PRIVATE, None, deadline=_deadline())
     assert not out.ok and not out.declared
     assert out.problem == (
         f"private namespace {PRIVATE} declares no audience; it serves nothing until a "
@@ -345,15 +358,16 @@ async def test_without_an_audience_the_check_fails_naming_the_namespace() -> Non
 async def test_unmatched_containers_are_named_to_an_admin_and_counted_for_anyone(present) -> None:
     report = rc.diff(SOURCE, "db", _full_schema())
     aud = Audience(containers=["acme/a", "acme/gone"], values=["v"])
-    admin = await audience_check(
-        SOURCE, "db", report, PRIVATE, aud, admin=True, deadline=_deadline()
-    )
+    admin = await audience_check(SOURCE, "db", report, PRIVATE, aud, deadline=_deadline())
     assert admin.ok and admin.unmatched_containers == ["acme/gone"] and admin.unmatched_count == 1
     assert (admin.containers, admin.values) == (2, 1)
     assert admin.tables["support_cases"] == "containers+values"
     assert admin.tables[INSTANCES] == "values"
-    viewer = await audience_check(
-        SOURCE, "db", report, PRIVATE, aud, admin=False, deadline=_deadline()
+    entry = qs.NamespaceEntry(
+        namespace=PRIVATE, source=SOURCE, repos=(), restricted=True, audience=aud
+    )
+    (viewer,) = await h.audience_checks(
+        SOURCE, "db", report, [entry], admin=set(), deadline=_deadline()
     )
     assert viewer.unmatched_containers == [] and viewer.unmatched_count == 1
 
@@ -388,7 +402,7 @@ async def test_values_on_a_table_without_the_column_are_noted() -> None:
     del described["support_cases"]["audience"]
     report = rc.diff(SOURCE, "db", described)
     out = await audience_check(
-        SOURCE, "db", report, PRIVATE, Audience(values=["v"]), admin=True, deadline=_deadline()
+        SOURCE, "db", report, PRIVATE, Audience(values=["v"]), deadline=_deadline()
     )
     assert "values match nothing in support_cases: it has no audience column" in out.notes
     assert out.tables["support_cases"] == "not covered"
@@ -403,11 +417,9 @@ async def test_a_failed_read_is_a_note_and_the_verdict_follows_the_declaration(
     monkeypatch.setattr(source_health, "containers_present", _fails)
     report = rc.diff(SOURCE, "db", _full_schema())
     aud = Audience(containers=["acme/a"])
-    out = await audience_check(SOURCE, "db", report, PRIVATE, aud, admin=True, deadline=_deadline())
+    out = await audience_check(SOURCE, "db", report, PRIVATE, aud, deadline=_deadline())
     assert out.ok and out.notes == ["containers unchecked: RuntimeError"]
-    unreachable = await audience_check(
-        SOURCE, "db", None, PRIVATE, aud, admin=True, deadline=_deadline()
-    )
+    unreachable = await audience_check(SOURCE, "db", None, PRIVATE, aud, deadline=_deadline())
     assert unreachable.ok and unreachable.notes == [
         "containers unchecked: the source did not answer"
     ]

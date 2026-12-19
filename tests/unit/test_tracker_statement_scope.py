@@ -25,6 +25,7 @@ from tests.unit._tracker_statements import (
     READER_CALLS,
     REPO,
     SOURCE,
+    T0,
     Captured,
     RecordingGate,
     capture,
@@ -157,9 +158,47 @@ async def test_a_graph_read_looks_up_its_own_ends_under_the_scope(monkeypatch, r
     under the scope before their edges: a row out of reach has none."""
     statements, _ = await capture(monkeypatch, PRIV, reader, restricted=RESTRICTED)
     (s,) = [s for s in statements if ".edges" in s.sql]
-    assert "source_id IN {refs:Array(String)} AND id IN {ids:Array(UUID)}" in s.sql
+    lookup = "source_id IN {refs:Array(String)} AND id IN {ids:Array(UUID)}"
+    assert lookup in s.sql
+    # the derived ids are bound only where the scope reads them by key: no side of an
+    # edge is decided from an id the scope did not reach
+    assert s.sql.count("{ids:Array(UUID)}") == s.sql.count(lookup)
     assert s.params["refs"] == [f"{REPO}#7"]
     assert s.params["scope_containers"] == sorted([CONTAINER, INCIDENTS])
+
+
+async def test_an_edge_a_ref_out_of_scope_asserts_is_not_read_as_ours(monkeypatch) -> None:
+    """A graph read derives every ref it is asked for, those out of scope too. An edge from
+    one of those to a ref in scope is the in-scope ref's edge in, so its far end is the ref
+    out of scope, which resolves to nothing: no edge is answered."""
+    from server.tracker.domain.namespaces import doc_id
+
+    outside = doc_id("github_pr_private", "acme/billing#9")
+    inside = doc_id("github_issue_private", f"{REPO}#9")
+    edge = {
+        "rel_type": "fixes",
+        "from_type": "github_pr_private",
+        "to_type": "github_issue_private",
+        "from_id": outside,
+        "to_id": inside,
+        "from_reached": 0,
+        "created_at": T0,
+    }
+
+    def respond(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        if ".edges" in sql:
+            return [edge]
+        # only the ref in scope resolves
+        found = inside in params["ids"]
+        return [{"id": inside, "source_id": f"{REPO}#9", "kind": "github_issue"}] if found else []
+
+    gate = RecordingGate(RESTRICTED, respond=respond)
+    monkeypatch.setattr(base, "_gate", gate)
+    source = TrackerSource(ORG, PRIV)
+    refs = ["acme/billing#9", f"{REPO}#9"]
+    assert await source.edges_from(ORG, PRIV, refs, ["fixes"]) == []
+    edges, resolve = gate.statements
+    assert "AS from_reached" in edges.sql and resolve.params["ids"] == [outside]
 
 
 async def test_a_refusal_names_where_a_person_declares_the_audience_never_an_op(
@@ -174,7 +213,7 @@ async def test_a_refusal_names_where_a_person_declares_the_audience_never_an_op(
             refusals.append((reader, str(error)))
     assert len(refusals) >= 9
     for reader, text in refusals:
-        assert VALUES in text, reader
+        assert VALUES in text and "Edit audience" in text, reader
         assert "set_audience" not in text and "tracker.source" not in text, reader
 
 

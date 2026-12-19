@@ -162,7 +162,9 @@ async def test_new_restricted_readers_refuse_standard_and_keep_their_shapes(monk
         "rel_type IN ('duplicate_of', 'related_to', 'reproduces')" in sql
         and "is_private = 0" in sql
     )
-    assert "from_id IN {ids:Array(UUID)}" in sql and "id IN (SELECT other_id FROM linked)" in sql
+    # the side of an edge is the one the scope reached, never a derived id alone
+    assert "from_id IN (SELECT id FROM" in sql and "if(from_reached, 'out', 'in')" in sql
+    assert "id IN (SELECT other_id FROM linked)" in sql
     # a source whose restricted tables carry the audience column
     reports.mark_for_tests("qa", rc.diff("qa", "qa_intelligence", _full_schema()))
     r = src.TrackerSource(ORG, PRIV)

@@ -18,6 +18,7 @@ from server.tracker.domain.scope import (
     CONTAINER_TABLES,
     RESTRICTED_ONLY,
     Audience,
+    basis,
     bugs_scope,
     scope_digest,
     scope_sql,
@@ -109,13 +110,22 @@ def test_no_repository_container_or_value_is_ever_part_of_the_text() -> None:
     assert "zz-" not in bugs_scope(ns, audience_column=True).sql
 
 
-def test_the_basis_says_what_admits_each_table() -> None:
-    ns = _ns(containers=("acme/incidents",), values=("billing",))
-    assert scope_sql(ns, "support_cases").basis == "containers"
-    assert scope_sql(ns, "support_cases", audience_column=True).basis == "containers+values"
-    assert scope_sql(_ns(values=("v",)), "support_cases", audience_column=True).basis == "values"
-    assert scope_sql(ns, "slack_incidents").basis == "configured container"
-    assert scope_sql(ns, INSTANCES).basis == "not covered"
+def test_the_basis_says_what_admits_each_table_and_the_clause_follows_it() -> None:
+    containers, values = ("acme/incidents",), ("billing",)
+    cases = [
+        ("support_cases", containers, values, False, "containers"),
+        ("support_cases", containers, values, True, "containers+values"),
+        ("support_cases", (), values, True, "values"),
+        ("support_cases", (), values, False, "not covered"),
+        ("slack_incidents", containers, values, False, "configured container"),
+        ("slack_incidents", ("acme/widgets",), values, True, "values"),
+        (INSTANCES, containers, values, False, "not covered"),
+        (INSTANCES, containers, values, True, "values"),
+    ]
+    for table, cs, vs, column, expected in cases:
+        assert basis(table, cs, vs, audience_column=column) == expected, (table, cs, column)
+        clause = scope_sql(_ns(containers=cs, values=vs), table, audience_column=column)
+        assert clause.admits == (expected != "not covered"), (table, cs, column)
 
 
 def test_the_bug_view_reads_each_class_as_its_own_table_does() -> None:

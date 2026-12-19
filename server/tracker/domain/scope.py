@@ -104,19 +104,16 @@ class Audience(ClosedModel):
 @dataclass(frozen=True)
 class ScopeClause:
     """One table's predicate for one namespace. `sql` binds only names of `params`;
-    it is "" when the table is refused, and `lacking` then names it. `basis` says what
-    admits a restricted-only table's rows, in the words the admin check shows:
-    `containers`, `values`, `containers+values`, `configured container` or `not covered`."""
+    it is "" when the table is refused, and `lacking` then names it."""
 
     sql: str
     params: dict[str, list[str]] = field(default_factory=dict)
     admits: bool = True
     lacking: tuple[str, ...] = ()
-    basis: str = ""
 
 
 def _refused(table: str) -> ScopeClause:
-    return ScopeClause("", admits=False, lacking=(f"audience:{table}",), basis="not covered")
+    return ScopeClause("", admits=False, lacking=(f"audience:{table}",))
 
 
 def restricted_repo(kind: str) -> str:
@@ -133,6 +130,27 @@ def restricted_repo(kind: str) -> str:
 def _container(alias: str) -> str:
     # the whole expression in every predicate: an alias of it would shadow `source_id`
     return f"splitByChar('#', {alias}source_id)[1]"
+
+
+_NOT_COVERED: Final = "not covered"
+_CONFIGURED_CONTAINER: Final = "configured container"
+
+
+def basis(
+    table: str, containers: Sequence[str], values: Sequence[str], *, audience_column: bool
+) -> str:
+    """What admits a restricted-only table's rows under an audience, in the words the admin
+    check shows: `containers`, `values`, `containers+values`, `configured container`, or
+    `not covered` when nothing does. `audience_column` says the source holds a real
+    `audience` column on the table: without one, values admit nothing."""
+    by_values = audience_column and bool(values)
+    if table in CONTAINER_TABLES:
+        named = (("containers", bool(containers)), ("values", by_values))
+        return "+".join(w for w, on in named if on) or _NOT_COVERED
+    kind = CONTAINERLESS.get(table)
+    if kind is not None and (repo := restricted_repo(kind)) and repo in containers:
+        return _CONFIGURED_CONTAINER
+    return "values" if by_values else _NOT_COVERED
 
 
 def scope_sql(
@@ -153,23 +171,20 @@ def scope_sql(
         )
     if not ns.restricted or table not in RESTRICTED_ONLY:
         return _refused(table)
-    by_values = audience_column and bool(ns.aud_values)
+    how = basis(table, ns.aud_containers, ns.aud_values, audience_column=audience_column)
+    if how == _NOT_COVERED:
+        return _refused(table)
+    if how == _CONFIGURED_CONTAINER:
+        return ScopeClause("1")
+    by_value = f"{a}audience IN {{scope_values:Array(String)}}"
     values = {"scope_values": list(ns.aud_values)}
-    if table in CONTAINER_TABLES:
-        if not ns.aud_containers and not by_values:
-            return _refused(table)
-        sql = f"{c} IN {{scope_containers:Array(String)}}"
-        params = {"scope_containers": list(ns.aud_containers)}
-        if by_values:
-            sql, params = f"{sql} OR {a}audience IN {{scope_values:Array(String)}}", params | values
-        named = (("containers", bool(ns.aud_containers)), ("values", by_values))
-        return ScopeClause(f"({sql})", params, basis="+".join(w for w, on in named if on))
-    kind = CONTAINERLESS[table]
-    if kind is not None and (repo := restricted_repo(kind)) and repo in ns.aud_containers:
-        return ScopeClause("1", basis="configured container")
-    if by_values:
-        return ScopeClause(f"{a}audience IN {{scope_values:Array(String)}}", values, basis="values")
-    return _refused(table)
+    if table not in CONTAINER_TABLES:
+        return ScopeClause(by_value, values)
+    sql = f"{c} IN {{scope_containers:Array(String)}}"
+    params = {"scope_containers": list(ns.aud_containers)}
+    if how.endswith("values"):
+        sql, params = f"{sql} OR {by_value}", params | values
+    return ScopeClause(f"({sql})", params)
 
 
 def bugs_scope(ns: TrackerNamespace, *, audience_column: bool = False) -> ScopeClause:
@@ -214,6 +229,7 @@ __all__ = [
     "RESTRICTED_ONLY",
     "Audience",
     "ScopeClause",
+    "basis",
     "bugs_scope",
     "restricted_repo",
     "scope_digest",

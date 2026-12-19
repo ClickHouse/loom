@@ -477,23 +477,27 @@ class SimilarReads(SourceBase):
     ) -> list[dict[str, Any]]:
         """The negatives of the duplicate fit: issues of the
         same period closed `completed` or `not planned` that carry no
-        `related_to` / `duplicate_of` edge in either direction — a
-        hash-ordered sample of `limit`, the same rows every pass for one
-        `seed`. A negative nobody labelled as a duplicate is the known noise
-        of this set. Budgeted as a scan (5,077 candidates live)."""
+        `related_to` / `duplicate_of` edge in either direction to an issue
+        or PR the namespace reads — a hash-ordered sample of `limit`, the
+        same rows every pass for one `seed`. A negative nobody labelled as a
+        duplicate is the known noise of this set. Budgeted as a scan (5,077
+        candidates live)."""
         repos = self.repos()
         if not repos:
             return []
         lim = max(1, min(int(limit), 5000))
+        readable = self._readable_ids("github_issues", "github_prs")
         sql = f"""
             SELECT source_id, created_at
             FROM {self.db}.github_issues FINAL
             WHERE {self._item_scope()}state_reason IN ('completed', 'not planned')
               AND created_at >= {{since:DateTime64(3)}} AND created_at <= {{until:DateTime64(3)}}
               AND id NOT IN (SELECT from_id FROM {self.db}.edges
-                             WHERE rel_type IN ('related_to', 'duplicate_of'))
+                             WHERE rel_type IN ('related_to', 'duplicate_of')
+                               AND to_id IN ({readable}))
               AND id NOT IN (SELECT to_id FROM {self.db}.edges
-                             WHERE rel_type IN ('related_to', 'duplicate_of'))
+                             WHERE rel_type IN ('related_to', 'duplicate_of')
+                               AND from_id IN ({readable}))
             ORDER BY cityHash64(source_id, {{seed:UInt64}})
             LIMIT {{limit:UInt32}}
         """

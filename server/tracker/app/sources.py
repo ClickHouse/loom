@@ -59,8 +59,7 @@ from server.tracker.api.models import (
 )
 from server.tracker.app import contract
 from server.tracker.domain import contract as record_contract
-from server.tracker.domain.namespaces import TrackerNamespace
-from server.tracker.domain.scope import RESTRICTED_ONLY, Audience, restricted_repo, scope_sql
+from server.tracker.domain.scope import RESTRICTED_ONLY, Audience, basis, restricted_repo
 from server.tracker.domain.sources import SOURCE_NAME_RE, NamespaceEntry
 from server.tracker.store.source import contract_reports, source_health
 
@@ -1143,9 +1142,7 @@ async def handle_tracker_source_set_audience(
         )
     deadline = time.monotonic() + float(settings.tracker_source_check_timeout_s)
     report = await _report_within(name, src.database, deadline)
-    check = await audience_check(
-        name, src.database, report, ns, input.audience, admin=True, deadline=deadline
-    )
+    check = await audience_check(name, src.database, report, ns, input.audience, deadline=deadline)
     if not input.dry_run:
         kept = {k: v for k, v in spec.items() if k != "audience"}
         if input.audience is not None:
@@ -1195,16 +1192,15 @@ async def audience_check(
     namespace: str,
     audience: Audience | None,
     *,
-    admin: bool,
     deadline: float,
 ) -> AudienceCheck:
     """Whether a restricted namespace of source `name` serves under `audience`, and what
-    each restricted table the source provides is admitted by. It fails only without an
-    audience; declared containers no row carries are a count, and their names for an
-    `admin` of the namespace. A read that fails or runs past `deadline` leaves a note."""
+    each restricted table the source provides is admitted by, for an admin of the
+    namespace. It fails only without an audience; declared containers no row carries are
+    named. A read that fails or runs past `deadline` leaves a note."""
     containers = audience.containers if audience is not None else []
     present = await _containers_found(name, database, report, containers, deadline=deadline)
-    return _audience_verdict(name, report, namespace, audience, admin=admin, present=present)
+    return _audience_verdict(report, namespace, audience, admin=True, present=present)
 
 
 async def audience_checks(
@@ -1230,7 +1226,7 @@ async def audience_checks(
     )
     return [
         _audience_verdict(
-            name, report, e.namespace, e.audience, admin=e.namespace in admin, present=present
+            report, e.namespace, e.audience, admin=e.namespace in admin, present=present
         )
         for e in restricted
     ]
@@ -1249,10 +1245,10 @@ async def _containers_found(
     not read."""
     if report is None:
         return "containers unchecked: the source did not answer"
-    if not stored:
-        return "containers unchecked: the source is not added yet"
     if not containers:
         return set()
+    if not stored:
+        return "containers unchecked: the source is not added yet"
     try:
         present = await asyncio.wait_for(
             source_health.containers_present(
@@ -1268,7 +1264,6 @@ async def _containers_found(
 
 
 def _audience_verdict(
-    name: str,
     report: Any,
     namespace: str,
     audience: Audience | None,
@@ -1290,22 +1285,18 @@ def _audience_verdict(
         values=len(audience.values),
     )
     if report is not None:
-        cfg = TrackerNamespace(
-            org="",
-            namespace=namespace,
-            restricted=True,
-            source=name,
-            audience_declared=True,
-            aud_containers=tuple(audience.containers),
-            aud_values=tuple(audience.values),
-        )
         for table in sorted(t for t in RESTRICTED_ONLY if report.provides(t)):
             column = report.has_column(table, "audience")
-            out.tables[table] = scope_sql(cfg, table, audience_column=column).basis
+            out.tables[table] = basis(
+                table, audience.containers, audience.values, audience_column=column
+            )
             if audience.values and not column:
                 out.notes.append(f"values match nothing in {table}: it has no audience column")
     if isinstance(present, str):
-        out.notes.append(present)
+        # the note concerns a namespace that names containers, or one whose tables are
+        # left out because the source did not answer
+        if audience.containers or report is None:
+            out.notes.append(present)
         return out
     unmatched = sorted(set(audience.containers) - present)
     out.unmatched_count = len(unmatched)

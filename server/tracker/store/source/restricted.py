@@ -10,7 +10,7 @@ import asyncio
 from typing import Any
 
 from server.tracker.domain.columns import INSTANCES
-from server.tracker.domain.errors import AudienceRequired, NotProvided
+from server.tracker.domain.errors import NotProvided
 from server.tracker.domain.scope import restricted_repo
 from server.tracker.store.source.base import SourceBase
 from server.tracker.store.source.rows import doc_row, str_list, upstream_dt
@@ -262,10 +262,7 @@ class RestrictedReads(SourceBase):
             # the lifecycle is a part only beside a found incident; with none, the
             # refused lifecycle read is the whole answer
             if not ctx:
-                raise AudienceRequired(
-                    ["audience:slack_incidents"],
-                    f"{self.namespace}'s audience does not reach slack_incidents",
-                )
+                raise self._unreached("slack_incidents", ["audience:slack_incidents"])
             return {**ctx, "not_provided": {"lifecycle": ["audience:slack_incidents"]}}
         rows = await self._rows(
             "slack_incident",
@@ -423,9 +420,8 @@ class RestrictedReads(SourceBase):
         scopes = {part: self._restricted_scope_or_none(t) for part, t in parts.items()}
         refused = {part: [f"audience:{parts[part]}"] for part, sql in scopes.items() if sql is None}
         if len(refused) == len(parts):
-            raise AudienceRequired(
-                [need for needs in refused.values() for need in needs],
-                f"{self.namespace}'s audience does not reach the customer's tables",
+            raise self._unreached(
+                "the customer's tables", [need for needs in refused.values() for need in needs]
             )
         lim = max(1, min(int(limit), 50))
         tp: dict[str, Any] = {}

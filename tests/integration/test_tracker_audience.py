@@ -11,14 +11,7 @@ from typing import Any
 
 import pytest
 
-from tests.integration._tracker_contract_db import (
-    CASES,
-    INCIDENTS,
-    TrackerContractDb,
-    tracker_contract_db,
-)
-
-__all__ = ["tracker_contract_db"]
+from tests.integration._tracker_contract_db import CASES, INCIDENTS, TrackerContractDb
 
 pytestmark = [
     pytest.mark.usefixtures("ch_target_required"),
@@ -201,6 +194,51 @@ async def test_the_links_of_an_issue_out_of_reach_read_as_those_of_a_missing_one
     # values only: the private issue is out of reach, and so are its links
     _declare(monkeypatch, db.billing, {"values": ["billing"]})
     assert await record(22) == await record(999) == {"status": "empty", "numbers": []}
+
+
+async def test_an_edge_a_ref_out_of_reach_asserts_links_nothing(
+    tracker_contract_db, monkeypatch
+) -> None:
+    """A graph read asks for one ref per repository of the namespace: the PR and the issue
+    numbered 9, or the two issues numbered 8. When one of a pair is out of reach, the edge
+    it asserts to the other is not the other's edge, and links nothing."""
+    from server.tracker.app.handlers import links_record
+
+    db = tracker_contract_db
+    # both repositories, and the private rows of acme/widgets only
+    _declare(monkeypatch, db.none, {"containers": ["acme/widgets"]})
+    src = _source(db, db.none)
+    assert await src.edges_from(db.org, db.none, ["acme/billing#9", "acme/widgets#9"]) == []
+    empty = {"status": "empty", "numbers": []}
+    assert await links_record(src, db.org, db.none, issue=0, pr=9) == empty
+    assert await src.duplicates_of(db.org, db.none, number=8) == []
+    # an audience that reaches both ends of each edge reads it
+    _declare(monkeypatch, db.none, {"containers": ["acme/widgets", "acme/billing"]})
+    src = _source(db, db.none)
+    served = {"status": "served", "numbers": [9]}
+    assert await links_record(src, db.org, db.none, issue=0, pr=9) == served
+    dups = await src.duplicates_of(db.org, db.none, number=8)
+    assert [(d["rel_type"], d["direction"], d["source_id"]) for d in dups] == [
+        ("duplicate_of", "out", "acme/widgets#8")
+    ]
+
+
+async def test_a_pr_blamed_only_by_an_issue_out_of_reach_is_not_labelled_caused(
+    tracker_contract_db, monkeypatch
+) -> None:
+    """The risk calibration labels a PR an issue was traced to. An issue the namespace does
+    not read changes no label: the billing audience reads PR 9 but not the widgets issue
+    that blames it."""
+    db = tracker_contract_db
+
+    async def caused(ns: str) -> dict[int, int]:
+        rows = await _source(db, ns).merged_pr_outcomes(db.org, ns, months=1)
+        return {r["pr_number"]: r["caused"] for r in rows}
+
+    assert await caused(db.billing) == {9: 0, 31: 0}
+    # an audience that reads the issue too reads its blame
+    _declare(monkeypatch, db.none, {"containers": ["acme/widgets", "acme/billing"]})
+    assert await caused(db.none) == {9: 1, 31: 0}
 
 
 async def _registered(db: TrackerContractDb) -> str:
