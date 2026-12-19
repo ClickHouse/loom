@@ -1057,6 +1057,44 @@ def test_a_macos_child_follows_the_links_python_names_its_interpreter_by(
     assert f'"{root}"' not in profile and f'"{root / "real"}"' not in profile
 
 
+def test_a_link_whose_target_climbs_out_of_another_link_names_that_link(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The kernel follows `sub` before `..`, so `sub/../v` reads from beside where
+    `sub` leads: the walk keeps `sub` rather than collapsing it away."""
+    from loom_extractor import child
+
+    (tmp_path / "elsewhere" / "deep").mkdir(parents=True)
+    (tmp_path / "elsewhere" / "v").mkdir()
+    (tmp_path / "real").mkdir()
+    (tmp_path / "real" / "sub").symlink_to(tmp_path / "elsewhere" / "deep")
+    (tmp_path / "real" / "named").symlink_to("sub/../v")
+    named = str(tmp_path / "real" / "named")
+    roots = [os.path.realpath(named)]
+    assert roots == [str((tmp_path / "elsewhere" / "v").resolve())]
+    monkeypatch.setattr(child, "_named_paths", lambda _pythonpath: [named])
+    links = set(child.root_links(roots))
+    root = tmp_path.resolve()
+    assert links - {"/etc", "/var", "/tmp"} == {
+        str(root / "real" / "named"),
+        str(root / "real" / "sub"),
+    }
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Seatbelt is macOS's")
+def test_the_macos_start_check_imports_python_under_the_profile(tmp_path: Path) -> None:
+    """The service starts where a confined child imports a module it has not loaded,
+    and refuses where the profile closes Python's own library."""
+    import sysconfig
+
+    from loom_extractor import __main__ as entry
+
+    entry.refuse_unsandboxed(str(tmp_path))
+    stdlib = os.path.realpath(sysconfig.get_paths()["stdlib"])
+    with pytest.raises(SystemExit, match="none could extract"):
+        entry.refuse_unsandboxed(stdlib)
+
+
 def test_the_macos_profile_opens_no_data_under_usr_local_or_the_system_volumes(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
