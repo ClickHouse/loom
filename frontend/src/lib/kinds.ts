@@ -1,7 +1,7 @@
 // How the dashboard words a row's kind and state: the twins of the server's
 // `record_kinds` (`REASON_WORDS`, `pursuit`) and `served_label` (`set_aside_words`,
 // `kind_label`), so a badge reads as the label every other read prints; and the note lines
-// and confirms of a refuted or set-aside upstream.
+// and confirms of a refuted or set-aside upstream, or of one that holds again.
 import { useEffect, useState } from "react";
 import { getMemoryById } from "../api";
 import type { Kind, KindState } from "../api/kinds";
@@ -9,7 +9,7 @@ import type { UpstreamChange } from "../api/upstream";
 import { formatValue } from "./format";
 import { sharedTurn } from "./inTurn";
 import { shared } from "./sharedReads";
-import { dayOf } from "./upstream";
+import { dayOf, writerName } from "./upstream";
 
 export const KINDS: readonly Kind[] = ["requirement", "hypothesis", "experiment", "decision"];
 
@@ -87,10 +87,10 @@ export function kindLabel(state?: KindState | null): string {
   return words ? `(${words})` : "";
 }
 
-// ===== Upstream notes on a refuted or set-aside row =====
+// ===== Upstream notes on a refuted, set-aside or reinstated row =====
 
 // The changes whose note line quotes the upstream's text.
-const NOTED = new Set(["refuted", "set_aside"]);
+const NOTED = new Set(["refuted", "set_aside", "reinstated"]);
 // The longest excerpt a note line quotes.
 const EXCERPT_CHARS = 80;
 
@@ -107,7 +107,7 @@ const readExcerpt = (org: string, memoryId: string): Promise<string | null> =>
     .then((r) => (r.found && r.value != null ? firstWords(formatValue(r.value), EXCERPT_CHARS) : null))
     .catch(() => null);
 
-/** The excerpts of the refuted and set-aside upstreams of `changes`, by upstream
+/** The excerpts of the refuted, set-aside and reinstated upstreams of `changes`, by upstream
  *  `memory_id`; an id still reading is absent. */
 export function useExcerpts(org: string, changes: UpstreamChange[]): Map<string, string | null> {
   const ids = [...new Set(changes.filter((c) => NOTED.has(c.change)).map((c) => c.memory_id))];
@@ -133,13 +133,15 @@ export function useExcerpts(org: string, changes: UpstreamChange[]): Map<string,
 export const excerptPending = (c: UpstreamChange, excerpts: Map<string, string | null>) =>
   NOTED.has(c.change) && !excerpts.has(c.memory_id);
 
-/** The note under a refuted or set-aside upstream, quoting `excerpt` (the key when it is
- *  null); null under every other change. */
+/** The note under a refuted or set-aside upstream, or one that holds again under a row set
+ *  aside for it, quoting `excerpt` (the key when it is null); null under every other change. */
 export function noteLine(c: UpstreamChange, excerpt: string | null): string | null {
   const up = excerpt === null ? c.key : `"${excerpt}"`;
   const day = dayOf(c.changed_at);
   if (c.change === "refuted")
     return `Rests on ${up}, refuted by ${c.cause?.experiment_key || "its writer"} on ${day}. Does this still hold?`;
+  if (c.change === "reinstated")
+    return `Rested on ${up}, which holds again since ${day}${c.changed_by ? ` (${writerName(c.changed_by)})` : ""}. Bring this back?`;
   if (c.change !== "set_aside") return null;
   const reason = c.cause?.reason;
   const words =
@@ -165,10 +167,18 @@ export const asideConfirm = (row: string, k: number): Confirm =>
         confirmLabel: "Set aside",
       };
 
-/** The confirm before Restore brings the set-aside `row` back. */
-export const restoreConfirm = (row: string): Confirm => ({
-  title: `Bring ${row} back?`,
-  message:
-    "It is no longer labelled set aside. The notes its set-aside raised clear, and the notes it settled show again.",
-  confirmLabel: "Restore",
-});
+/** The confirm before Restore brings the set-aside `row`, or these `k` rows, back. */
+export const restoreConfirm = (row: string, k = 1): Confirm =>
+  k === 1
+    ? {
+        title: `Bring ${row} back?`,
+        message:
+          "It is no longer labelled set aside. The notes its set-aside raised clear, and the notes it settled show again.",
+        confirmLabel: "Restore",
+      }
+    : {
+        title: `Bring these ${k.toLocaleString()} back?`,
+        message:
+          "They are no longer labelled set aside. The notes their set-aside raised clear, and the notes it settled show again.",
+        confirmLabel: "Restore",
+      };

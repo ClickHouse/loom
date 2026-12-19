@@ -95,8 +95,29 @@ describe("upstream words", () => {
       expect(U.confirmOf("still", change({ change: kind, changed_by: null }), 1, U.rowReach(0)).message).toContain(
         " If it is written again, they will be flagged.",
       );
-    for (const kind of ["refuted", "set_aside", "a_new_kind", "expired"]) expect(U.comparable(kind)).toBe(false);
+    for (const kind of ["refuted", "set_aside", "reinstated", "a_new_kind", "expired"])
+      expect(U.comparable(kind)).toBe(false);
     for (const kind of ["revised", "superseded", "retired"]) expect(U.comparable(kind)).toBe(true);
+  });
+
+  // Fails if a premise that holds again reads as an identifier, or its keep confirm promises
+  // the row back instead of keeping it set aside.
+  it("words a premise that holds again, and asks before keeping its memories set aside", () => {
+    const back = change({ key: "hyp:x", change: "reinstated", changed_at: "2026-12-16 10:00:00" });
+    expect(U.changePhrase({ ...back, changed_by: "human:alice" })).toBe(" was reinstated on 16 Dec by alice");
+    expect(U.confirmOf("keepAside", back, 1, U.rowReach(0))).toEqual({
+      title: "Keep set aside?",
+      message:
+        "hyp:x holds again since 16 Dec. This memory stays set aside. This settles the note on every row at this key: 1 row, 0 of them written by others. Their text is not marked verified.",
+      confirmLabel: "Keep set aside",
+    });
+    expect(U.confirmOf("keepAside", back, 3, { rows: 4, others: 1 }).message).toBe(
+      "hyp:x holds again since 16 Dec. These 3 memories stay set aside. This settles the note on every row at these keys: 4 rows, 1 of them written by others. Their text is not marked verified.",
+    );
+    expect(U.rowNames.keepSetAside("dec:y", "hyp:x")).toBe("Keep set aside: dec:y, upstream hyp:x");
+    expect(U.rowNames.restore("dec:y", "hyp:x")).toBe("Restore: dec:y, upstream hyp:x");
+    expect(U.lineNames.keepSetAside("hyp:x")).toBe("Keep set aside, upstream hyp:x");
+    expect(U.lineNames.restore("hyp:x")).toBe("Restore, upstream hyp:x");
   });
 
   it("says how much of the list shows, at least when capped", () => {
@@ -185,6 +206,10 @@ describe("upstream words", () => {
     expect(U.resultLine("remove", 2, 0)).toBe("2 removed");
     expect(U.resultLine("aside", 3, 0)).toBe("3 set aside");
     expect(U.resultLine("aside", 1_200, 2)).toBe(`${(1_200).toLocaleString()} set aside, 2 refused`);
+    expect(U.progressLine("restore", 1, 2)).toBe("1 of 2 restored");
+    expect(U.progressLine("keepAside", 1, 2)).toBe("1 of 2 kept set aside");
+    expect(U.resultLine("restore", 2, 1)).toBe("2 restored, 1 refused");
+    expect(U.resultLine("keepAside", 1, 0)).toBe("1 kept set aside");
     expect(U.refusalLine(new ApiError({ status: 404 }), "assumption/pg")).toBe(U.GONE_LINK);
     expect(
       U.refusalLine(
@@ -339,7 +364,9 @@ describe("the bulk runner", () => {
       from_key: "decisions/db",
       to_key: "assumption/pg",
       row: row("decisions/db"),
+      restore: false,
     });
+    expect(U.asideCall(change(), row("decisions/db"), "ns", true)).toMatchObject({ restore: true });
     // Two agents' team rows at one key share a call; a user's own row needs its own.
     const users: string[] = [];
     const calls = [
@@ -366,6 +393,10 @@ describe("the bulk runner", () => {
       relation: "depends_on",
       reaffirm: true,
     });
+    // Keep set aside re-affirms the edge as Still holds does.
+    expect(U.callFor("keepAside", change({ change: "reinstated" }), "decisions/db", "ns")).toEqual(
+      U.callFor("still", change(), "decisions/db", "ns"),
+    );
     const replaced = change({ change: "superseded", successor });
     expect(U.callFor("repoint", replaced, "decisions/db", "ns")).toMatchObject({ successor_key: "assumption/pg2" });
     expect(U.callFor("keep", replaced, "decisions/db", "ns")).not.toHaveProperty("successor_key");

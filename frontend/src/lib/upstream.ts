@@ -72,6 +72,10 @@ export const OPEN = "Open";
 export const STILL_HOLDS = "Still holds after this change";
 /** Sets the resting memory aside too, for its premise, offered on the four kinds. */
 export const SET_ASIDE_TOO = "Set this aside too";
+/** The two answers to a premise that holds again: bring the memory set aside for it back, or
+ *  settle the note and leave it set aside. */
+export const RESTORE = "Restore";
+export const KEEP_SET_ASIDE = "Keep set aside";
 export const UNKNOWN = "Could not check what this rests on.";
 export const READING = "Reading the texts";
 export const GONE_LINK = "This link was removed, so there is nothing to settle.";
@@ -176,6 +180,8 @@ export const rowNames = {
   keepResting: (row: string, up: string) => `Still holds; keep resting on ${up}: ${row}`,
   noLongerRestsOn: (row: string, up: string) => `No longer rests on ${up}: ${row}`,
   setAsideToo: (row: string, up: string) => `${SET_ASIDE_TOO}: ${row}, upstream ${up}`,
+  restore: (row: string, up: string) => `${RESTORE}: ${row}, upstream ${up}`,
+  keepSetAside: (row: string, up: string) => `${KEEP_SET_ASIDE}: ${row}, upstream ${up}`,
   edit: (row: string) => `Edit ${row}`,
   open: (row: string) => `Open ${row}`,
   step: (label: string, k: number, up: string) => `${label}, for these ${memories(k)}, upstream ${up}`,
@@ -190,13 +196,19 @@ export const lineNames = {
   stillHolds: (up: string) => `${STILL_HOLDS}, upstream ${up}`,
   noLongerRestsOn: (up: string) => `No longer rests on ${up}`,
   setAsideToo: (up: string) => `${SET_ASIDE_TOO}, upstream ${up}`,
+  restore: (up: string) => `${RESTORE}, upstream ${up}`,
+  keepSetAside: (up: string) => `${KEEP_SET_ASIDE}, upstream ${up}`,
 };
 
 /** Which settle a person picked: re-affirm, re-point to the successor, re-affirm a replaced
- *  upstream where it is, remove the link, or set the resting memory aside too. */
-export type SettleKind = "still" | "repoint" | "keep" | "remove" | "aside";
-/** The settles of an edge, each a `memory.link` call. */
-export type LinkKind = Exclude<SettleKind, "aside">;
+ *  upstream where it is, remove the link, set the resting memory aside too, or, under a
+ *  premise that holds again, restore the memory or keep it set aside. */
+export type SettleKind = "still" | "repoint" | "keep" | "remove" | "aside" | "restore" | "keepAside";
+/** The settles that change the resting memory's state, each a `memory.set_aside` call. */
+export type AsideKind = "aside" | "restore";
+/** The settles of an edge, each a `memory.link` call: Keep set aside re-affirms the edge. */
+export type LinkKind = Exclude<SettleKind, AsideKind>;
+export const isAsideKind = (kind: SettleKind): kind is AsideKind => kind === "aside" || kind === "restore";
 
 /** The rows a settle reaches at the keys it covers, and how many of them other writers wrote. */
 export type Reach = { rows: number; others: number };
@@ -216,6 +228,12 @@ export function confirmOf(
   const settle = `This settles the note on every row at ${k === 1 ? "this key" : "these keys"}: ${all}, ${others.toLocaleString()} of them written by others.`;
   const hold = k === 1 ? "Does this memory still hold" : `Do these ${memories(k)} still hold`;
   const successor = c.successor?.key ?? "";
+  if (kind === "keepAside")
+    return {
+      title: `${KEEP_SET_ASIDE}?`,
+      message: `${key} holds again since ${day}. ${k === 1 ? "This memory stays" : `These ${memories(k)} stay`} set aside. ${settle} ${NOT_VERIFIED}`,
+      confirmLabel: KEEP_SET_ASIDE,
+    };
   if (kind === "remove")
     return {
       title: `No longer rests on ${key}?`,
@@ -255,15 +273,22 @@ export function confirmOf(
 }
 
 /** What a settle did to each row, as its progress and result lines say it. */
-const settledWord = (kind: SettleKind) =>
-  kind === "remove" ? "removed" : kind === "aside" ? "set aside" : "re-affirmed";
+const SETTLED: Record<SettleKind, string> = {
+  still: "re-affirmed",
+  repoint: "re-affirmed",
+  keep: "re-affirmed",
+  remove: "removed",
+  aside: "set aside",
+  restore: "restored",
+  keepAside: "kept set aside",
+};
 
 export const progressLine = (kind: SettleKind, done: number, total: number) =>
-  `${done.toLocaleString()} of ${total.toLocaleString()} ${settledWord(kind)}`;
+  `${done.toLocaleString()} of ${total.toLocaleString()} ${SETTLED[kind]}`;
 
 /** The result a settle announces: "12 re-affirmed, 1 refused". */
 export function resultLine(kind: SettleKind, done: number, refused: number): string {
-  const said = `${done.toLocaleString()} ${settledWord(kind)}`;
+  const said = `${done.toLocaleString()} ${SETTLED[kind]}`;
   return refused > 0 ? `${said}, ${refused.toLocaleString()} refused` : said;
 }
 
@@ -689,24 +714,26 @@ export const alsoRestOnCall = (
 ): KeepCallArguments => ({ ...keepCall(c, fromKey, namespace), successor_key: other });
 
 /** The `memory.set_aside` call Set this aside too sends for `row`: reason `premise`, with the
- *  upstream's key `to_key` as its note, which the row's set-aside label quotes. */
-export type AsideCall = { namespace: string; from_key: string; to_key: string; row: RowRef };
+ *  upstream's key `to_key` as its note, which the row's set-aside label quotes; with
+ *  `restore`, the call Restore sends to bring the row back. */
+export type AsideCall = { namespace: string; from_key: string; to_key: string; row: RowRef; restore: boolean };
 export type SettleCall = LinkCall | AsideCall;
 
-/** Set `row`, which rests on `c`, aside too, in `namespace`. */
-export const asideCall = (c: UpstreamChange, row: RowRef, namespace: string): AsideCall => ({
+/** Set `row`, which rests on `c`, aside too, or with `restore` bring it back, in `namespace`. */
+export const asideCall = (c: UpstreamChange, row: RowRef, namespace: string, restore = false): AsideCall => ({
   namespace,
   from_key: row.key,
   to_key: c.key,
   row,
+  restore,
 });
 
 const callId = (c: SettleCall) =>
   JSON.stringify(
     "row" in c
-      ? // A set-aside acts as the row's user and reaches that user's rows at the key and the
-        // team's: one call per user.
-        [c.namespace, c.from_key, c.to_key, c.row.user_id]
+      ? // A set-aside or a restore acts as the row's user and reaches that user's rows at
+        // the key and the team's: one call per user.
+        [c.namespace, c.from_key, c.to_key, c.row.user_id, c.restore]
       : [
           c.namespace,
           c.from_key,
