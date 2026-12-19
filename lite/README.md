@@ -122,10 +122,12 @@ for the Docker stack, into `loom.env`, and names the model to pull.
 `LOOM_LOCAL_MODELS=ollama` writes it too, but only on the first start of a new data
 directory with no LLM key, provider or model set, so a start that repeats it keeps your
 edits. Lite edits only that directory's `loom.env`: with `LOOM_ENV_FILE` naming another
-file or empty, either one prints the lines to set there instead and stops the start
-(exit 2). On a directory Lite has served, which can hold a key saved under Models & keys,
-it writes nothing, and with no local LLM chosen it prints a line naming
-`--local-llm ollama`. The first start of a new data directory, run from a terminal,
+file or empty, the option, and the variable where it would write, print the lines to set
+in that file or in Lite's environment instead and stop the start (exit 2). On a
+directory Lite has served, which can hold a key saved under Models & keys, the variable
+writes nothing, and with no local LLM chosen it prints a line naming
+`--local-llm ollama`, or naming `LOOM_ENV_FILE` when that names another file or is
+empty. The first start of a new data directory, run from a terminal,
 asks when Ollama is running, no LLM is set and Lite reads that directory's `loom.env`
 (`LOOM_ENV_FILE` unset or naming it); a start from the SDK, the user service or
 the background of a shell never asks, nor does `--local-llm off`.

@@ -199,7 +199,10 @@ def test_start_names_the_log_when_lite_exits_without_serving(
     monkeypatch.setattr(
         lite.subprocess, "Popen", lambda argv, **kw: _Proc(1)
     )  # another Loom on the port
-    with pytest.raises(RuntimeError, match="could not be installed, or port 7777 is taken") as e:
+    with pytest.raises(
+        RuntimeError,
+        match="could not be installed, port 7777 is taken, or its settings refused the start",
+    ) as e:
         lite.start(tmp_path)
     assert str(tmp_path / "lite.log") in str(e.value)
 
