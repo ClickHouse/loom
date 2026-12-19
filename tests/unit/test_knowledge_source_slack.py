@@ -1101,7 +1101,9 @@ def test_a_channel_shows_what_its_last_completed_walk_saw(world: _World) -> None
     # An entry made for another read_from (the channel was read again) shows none of it.
     entry["read_from"] = (T0 - timedelta(days=1)).isoformat()
     state["detail"] = json.dumps(_detail(world) | {"slack_channels": {DESIGN: entry}})
-    [channel] = slack_sources.channels_answer(src, _detail(world), backfill_days=30)
+    [channel] = slack_sources.channels_answer(
+        src, _detail(world), backfill_days=30, retention_days=0
+    )
     assert (channel.oldest_seen, channel.beyond_api_window) == ("", 0)
 
 
@@ -1166,6 +1168,20 @@ def test_a_narrower_window_needs_no_attestation_and_removes_nothing(world: _Worl
     # The same window again changes nothing.
     out = asyncio.run(app.handle_knowledge_source_update(_update(backfill_days=7)))
     assert out.backfill_days == 7
+
+
+def test_an_added_channel_keeps_the_full_pass_a_wider_window_asked(world: _World) -> None:
+    """Fails when a later update's own sync request turns a waiting full pass into a plain
+    one: the wider floor would wait for the next daily walk."""
+    _added(world)
+    body = _update(backfill_days=3650, members_notified=True)
+    asyncio.run(app.handle_knowledge_source_update(body))
+    assert _asked(world)[1] is True
+    link = f"https://acme.slack.com/archives/{LEADERSHIP}"
+    body = _update(add_links=[link], members_notified=True)
+    asyncio.run(app.handle_knowledge_source_update(body))
+    assert set(_detail(world)["slack_channels"]) == {DESIGN, LEADERSHIP}
+    assert _asked(world)[1] is True
 
 
 def test_the_update_audit_row_records_the_window(world: _World) -> None:

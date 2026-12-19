@@ -10,9 +10,11 @@ import {
   updateKnowledgeSource,
   type KnowledgeSourceParsedLink,
   type KnowledgeSourceUpdateChanges,
+  type KnowledgeSourceUpdateResult,
 } from "../api/knowledgeSources";
 import { docsText } from "../lib/docsText";
 import { humanizeError } from "../lib/errorWords";
+import { fmtInt } from "../lib/format";
 import { ApiError } from "../lib/errors";
 import { useMounted } from "../lib/hooks";
 import {
@@ -153,12 +155,19 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
     ...(Object.keys(options).length ? { kind_options: options } : {}),
     ...(daysChanged ? { backfill_days: days } : {}),
   };
+  const switchedWords = [
+    miningChanged && `decision mining turned ${mining ? "on" : "off"}`,
+    daysChanged && `threads read back ${fmtInt(days)} ${days === 1 ? "day" : "days"}`,
+    tagsChanged && `author tags turned ${tags}`,
+    commentsChanged && `comments turned ${comments ? "on" : "off"}`,
+  ];
   const [review, setReview] = useState<{ stamp: string; links: KnowledgeSourceParsedLink[]; valid: boolean } | null>(
     null,
   );
   const [error, setError] = useState<string | null>(null);
-  // A save an older server answered without a field it sent: that field stays as edited.
-  const [unapplied, setUnapplied] = useState<string | null>(null);
+  // A save an older server answered without a field it sent (that field stays as edited),
+  // or a check the server saved.
+  const [saveNote, setSaveNote] = useState<string | null>(null);
   // A refused slack check or save, one line per channel or reason.
   const [refusal, setRefusal] = useState<string[] | null>(null);
   // A slack update's check that answered the notice for the channels it adds, and the
@@ -199,7 +208,7 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
     running.current = true;
     setBusy(save ? "save" : "preview");
     setError(null);
-    setUnapplied(null);
+    setSaveNote(null);
     setRefusal(null);
     try {
       if (!save) {
@@ -233,27 +242,11 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
         if (!current()) return;
         const missed = notApplied(out, sent);
         if (missed.length) {
-          // An older build served the call without these fields and stored the rest. What
-          // it stored leaves the form, which takes the items as the answer holds them: the
-          // links and the switch it missed stay as edited, so Save sends only those again,
-          // while the members' statement leaves with the links it was given for and the
-          // removals with the rows they picked. No success is said: the page reads the
-          // source again when the dialog closes.
+          // An older build served the call without these fields and stored the rest. No
+          // success is said: the page reads the source again when the dialog closes.
           const stored = missed.length < sent.length;
-          if (stored) {
-            setItems(out.items);
-            setChannels(slackChannelsOf(out));
-            setRemoved([]);
-            if (!missed.includes("add_links")) setLinksText("");
-            if (!missed.includes("mine_decisions")) setStoredMining(mining);
-            if (!missed.includes("kind_options")) {
-              setStoredTags(tags);
-              setStoredComments(comments);
-            }
-            if (!missed.includes("backfill_days")) setStoredDays(out.backfill_days ?? storedDays);
-            setReview(null);
-          }
-          setUnapplied(unappliedLine(missed, stored));
+          if (stored) takeStored(out, missed);
+          setSaveNote(unappliedLine(missed, stored));
           return;
         }
         onUpdated();
@@ -287,16 +280,37 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
     }
   };
 
+  /** What an update stored, taken into the form: the items as the answer holds them, and
+   *  the stored edits leave it. A field an older server `missed` stays as edited, so Save
+   *  sends only those again, while the members' statement leaves with the links it was
+   *  given for and the removals with the rows they picked. */
+  const takeStored = (out: KnowledgeSourceUpdateResult, missed: string[]) => {
+    setItems(out.items);
+    setChannels(slackChannelsOf(out));
+    setRemoved([]);
+    if (!missed.includes("add_links")) setLinksText("");
+    if (!missed.includes("mine_decisions")) setStoredMining(mining);
+    if (!missed.includes("kind_options")) {
+      setStoredTags(tags);
+      setStoredComments(comments);
+    }
+    if (!missed.includes("backfill_days")) setStoredDays(days ?? storedDays);
+    setReview(null);
+  };
+
   /** The update's check of the channels a slack source adds or of a wider window: an update
    *  naming channels to add or widening the window without the statement writes nothing,
    *  and answers the notice once every added channel is readable, with the channels to post
    *  it in. The switches and the window go with the links, so the notice says whether a
    *  language model reads the channels after the save and how far back; removals are left
-   *  out, as the notice does not depend on them. */
+   *  out, as the notice does not depend on them. A window that no longer widens the one
+   *  the server holds, which another change moved since the form read it, needs no notice:
+   *  the server saves that check, and the form says what it saved. */
   const checkChannels = async (signal: AbortSignal) => {
+    const body = { ...(links.length ? { add_links: links } : {}), ...switched };
+    let out: KnowledgeSourceUpdateResult;
     try {
-      const added = links.length ? { add_links: links } : {};
-      await updateKnowledgeSource({ org, namespace }, source.name, { ...added, ...switched }, { signal });
+      out = await updateKnowledgeSource({ org, namespace }, source.name, body, { signal });
     } catch (e) {
       if (!current()) return;
       if (!noticeAsked(e)) throw e;
@@ -306,7 +320,21 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
         notice: typeof e.detail.notice === "string" ? e.detail.notice : "",
         names: named.map((c) => channelName((c ?? {}) as { id: string; name: string })),
       });
+      return;
     }
+    if (!current()) return;
+    const sent = Object.keys(body);
+    const missed = notApplied(out, sent);
+    const stored = missed.length < sent.length;
+    if (stored) {
+      takeStored(out, missed);
+      onUpdated();
+    }
+    setSaveNote(
+      missed.length
+        ? unappliedLine(missed, stored)
+        : `Saved: ${switchedWords.filter(Boolean).join(" · ")}. The source changed since this dialog opened, so this needed no notice.`,
+    );
   };
 
   const reloadItems = async () => {
@@ -535,10 +563,7 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
                 links.length > 0 && `${links.length} ${links.length === 1 ? "link" : "links"} to add`,
                 removals > 0 &&
                   `${removals} ${slack ? (removals === 1 ? "channel" : "channels") : removals === 1 ? "item" : "items"} to remove`,
-                miningChanged && `decision mining turned ${mining ? "on" : "off"}`,
-                daysChanged && `threads read back ${days} ${days === 1 ? "day" : "days"}`,
-                tagsChanged && `author tags turned ${tags}`,
-                commentsChanged && `comments turned ${comments ? "on" : "off"}`,
+                ...switchedWords,
               ]
                 .filter(Boolean)
                 .join(" · ")}
@@ -558,7 +583,7 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
         />
       )}
       {refusal && <SlackRefusal lines={refusal} />}
-      {unapplied && <Alert role="status" state="warning" text={unapplied} />}
+      {saveNote && <Alert role="status" state="warning" text={saveNote} />}
       {error && <ErrorNote>{error}</ErrorNote>}
     </DialogFrame>
   );

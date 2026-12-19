@@ -409,7 +409,7 @@ def config_of(src: KnowledgeSource, detail: dict[str, Any]) -> dict[str, Any]:
 
 
 def channels_answer(
-    src: KnowledgeSource, detail: dict[str, Any], *, backfill_days: int, retention_days: int = 0
+    src: KnowledgeSource, detail: dict[str, Any], *, backfill_days: int, retention_days: int
 ) -> list[KnowledgeSourceChannel]:
     """The source's channels in item order, each with its read floor, and the name, status
     and last completed walk of its sync entry while that entry is the item's (the same
@@ -527,21 +527,22 @@ class _Change(NamedTuple):
     options: dict[str, Any]
     # The source's sync-state detail as the change read it.
     detail: dict[str, Any]
-    # The backfill window before the update, and whether `config`'s moves a channel's read
-    # floor down: the write then asks for a full pass.
+    # The backfill window after the update (`config`'s) and before it, and whether the new
+    # one moves a channel's read floor down: the write then asks for a full pass.
+    backfill: int
     held_backfill: int
     deepens: bool
 
     @property
     def backfill_changed(self) -> bool:
-        return int(self.config["backfill_days"]) != self.held_backfill
+        return self.backfill != self.held_backfill
 
     @property
     def widens(self) -> bool:
         """Whether it sets a wider window. The notice names the window, so without the
         attestation the update is a check, even while a shorter retention bounds every
         channel's reading."""
-        return int(self.config["backfill_days"]) > self.held_backfill
+        return self.backfill > self.held_backfill
 
 
 async def _change(
@@ -593,10 +594,10 @@ async def _change(
         raise BadConfigError(f"at most {MAX_SLACK_CHANNELS} channels for a slack source")
     detail = domain.json_object((await source_ops._read_state(src)).get("detail", ""))
     config = config_of(src, detail)
-    held_days = config["backfill_days"]
-    if input.backfill_days is not None:
-        # Each channel keeps its read_from: its floor moves by the difference.
-        config = {**config, "backfill_days": input.backfill_days}
+    held_days: int = config["backfill_days"]
+    days = held_days if input.backfill_days is None else input.backfill_days
+    # Each channel keeps its read_from: a new window moves its floor by the difference.
+    config["backfill_days"] = days
     change = _Change(
         new=new,
         again=again,
@@ -609,8 +610,9 @@ async def _change(
         probe=KnowledgeSourceProbe(),
         options=options,
         detail=detail,
+        backfill=days,
         held_backfill=held_days,
-        deepens=await _deepens(src, held_days, config["backfill_days"]),
+        deepens=await _deepens(src, held_days, days),
     )
     if not new and not again:
         return change
@@ -650,7 +652,7 @@ async def _require_attested_update(
     notice = _source_notice(
         await _title(src.org, src.namespace),
         await _controls(src),
-        backfill_days=change.config["backfill_days"],
+        backfill_days=change.backfill,
         mining=mining,
     )
     channels = [{"id": c.id, "name": c.name, "status": c.status} for c in change.probe.channels]
@@ -801,8 +803,10 @@ async def _write(
             keys["slack_config"] = config_copy(updated.config)
         asked = change.found is not None or bool(optout) or change.deepens
         if asked:
-            # A full pass when a floor moved down: each channel's walk lists down to it.
-            keys |= source_ops._asked(full=change.deepens)
+            # A full pass when a floor moved down: each channel's walk lists down to it. A
+            # full request that waits stays full.
+            full = change.deepens or source_ops._full_request_waiting(state)
+            keys |= source_ops._asked(full=full)
         if keys:
             await source_ops._update_state(updated, state, keys)
         if asked:
@@ -842,7 +846,7 @@ async def update(
     updated, detail = await _write(src, input, change, items, stamped, optout)
     # The notice as it reads now, so a client can tell when the update changed it.
     in_force = await _controls(updated)
-    backfill = change.config["backfill_days"]
+    backfill = change.backfill
     notice = _source_notice(title, in_force, backfill_days=backfill, mining=domain.mines(updated))
     retention = in_force.retention_days if in_force is not None else 0
     return KnowledgeSourceUpdateOutput(

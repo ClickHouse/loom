@@ -22076,7 +22076,7 @@ class KnowledgeSourceSyncNowOutput(TypedDict, total=False):
 
 
 class KnowledgeSourceUpdateInput(TypedDict, total=False):
-    "Add items to a registered document source or remove them, change a gdrive source's file"
+    "Add items to a registered document source or remove them, change a gdrive"
 
     org: Required[str]
     namespace: Required[str]
@@ -22107,7 +22107,7 @@ class KnowledgeSourceUpdateInput(TypedDict, total=False):
 
 
 class KnowledgeSourceUpdateBody(TypedDict, total=False):
-    "Add items to a registered document source or remove them, change a gdrive source's file"
+    "Add items to a registered document source or remove them, change a gdrive"
 
     org: NotRequired[str]
     namespace: NotRequired[str]

@@ -35,7 +35,7 @@ const OWNER_LIVE = "As its owner you also get live results from the provider in 
 function retentionShortens(detail: KnowledgeSourceDetail): string {
   const floor = detail.read_floor_days;
   return floor != null && floor < (detail.backfill_days ?? 0)
-    ? `; retention keeps ${floor} ${floor === 1 ? "day" : "days"}`
+    ? `; retention keeps ${fmtInt(floor)} ${floor === 1 ? "day" : "days"}`
     : "";
 }
 
@@ -145,7 +145,7 @@ export function Overview({
           // Its channels are in Coverage; the row says what each reads.
           <MetaRow label="Earlier threads">
             {detail.backfill_days
-              ? `Threads started up to ${detail.backfill_days} ${detail.backfill_days === 1 ? "day" : "days"} before each channel was added${retentionShortens(detail)}`
+              ? `Threads started up to ${fmtInt(detail.backfill_days)} ${detail.backfill_days === 1 ? "day" : "days"} before each channel was added${retentionShortens(detail)}`
               : "None: only messages posted after each channel was added"}
           </MetaRow>
         ) : detail.items?.length ? (

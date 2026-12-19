@@ -282,8 +282,9 @@ operation.
   Not served over MCP: its input carries a credential.
 - `knowledge.source.update` ([reference](../reference/operations/knowledge.md#knowledgesourceupdate)):
   in the dashboard, a source's Edit items, which also changes a Slack source's backfill
-  window; `loom knowledge source update`; `loom call knowledge.source.update`. Over MCP an update that sends `members_notified` or
-  a new `optout_reaction` is refused: only a person gives them.
+  window; `loom knowledge source update`; `loom call knowledge.source.update`. Over MCP an
+  update that sends `members_notified` or a new `optout_reaction` is refused: only a
+  person gives them.
 - `knowledge.source.set_rules` ([reference](../reference/operations/knowledge.md#knowledgesourceset_rules)):
   in the dashboard, a document's Exclude from its source… → Delete for good now on the
   Documents page, or a source's Privacy and retention… → Exclusion rules;
@@ -2950,15 +2951,15 @@ every channel that is not `ok` with `SOURCE_UNREACHABLE`, naming each in
 `detail.channels` with the app's `bot_name`, so the caller knows whom to invite.
 
 Before a channel is read its members are told. `add` without `dry_run`, and an update
-that names channels to add or widens `backfill_days`, need `members_notified: true`: the caller's statement that
-they posted the notice Loom wrote in each channel. Without it the call checks the
-channels, answers `BAD_CONFIG` with `reason` `members_not_notified` and the notice in
-`detail.notice`, and writes nothing. A dry run, `add`, `update` and `list` answer the
-notice as `notice`. It names the namespace's title and the window, and says whether a
-language model reads the messages. The audit row records the statement and the notice's
-SHA-256, never its text. When the namespace's title cannot be read the notice is empty,
-and a confirmed call answers 503 `BACKEND_UNAVAILABLE` without writing. MCP serves no
-`knowledge.source.add`, since its input can carry a credential, and refuses
+that names channels to add or widens `backfill_days`, need `members_notified: true`: the
+caller's statement that they posted the notice Loom wrote in each channel. Without it the
+call checks the channels, answers `BAD_CONFIG` with `reason` `members_not_notified` and
+the notice in `detail.notice`, and writes nothing. A dry run, `add`, `update` and `list`
+answer the notice as `notice`. It names the namespace's title and the window, and says
+whether a language model reads the messages. The audit row records the statement and the
+notice's SHA-256, never its text. When the namespace's title cannot be read the notice is
+empty, and a confirmed call answers 503 `BACKEND_UNAVAILABLE` without writing. MCP serves
+no `knowledge.source.add`, since its input can carry a credential, and refuses
 `members_notified: true` on `update` with `OP_NOT_ON_MCP`, so an agent never confirms for
 a person.
 

@@ -726,6 +726,15 @@ def _probes(world: _World) -> list[httpx.Request]:
     ]
 
 
+def _days_read_again(world: _World) -> set[date]:
+    """The days whose history the turn read again for a stored channel-day."""
+    return {
+        slack_domain.utc_day(slack_domain.parse_ts(r.url.params["oldest"]) or T0)
+        for r in _requests_of(world, "conversations.history")
+        if "inclusive" in r.url.params
+    }
+
+
 def _stored_entry(world: _World, cid: str = DESIGN) -> dict[str, Any]:
     """The channel's entry in the stored sync state."""
     entry: dict[str, Any] = _detail(world)["slack_channels"][cid]
@@ -766,7 +775,9 @@ def test_a_walk_records_the_oldest_message_slack_returns(
         "",
     )
     assert _thread_uri(DESIGN, hidden) not in docs.written()
-    [channel] = slack_sources.channels_answer(src, _detail(world), backfill_days=3650)
+    [channel] = slack_sources.channels_answer(
+        src, _detail(world), backfill_days=3650, retention_days=0
+    )
     assert channel.oldest_seen == (T0 - timedelta(days=80)).date().isoformat()
     assert channel.read_floor == (T0 - timedelta(days=3650)).date().isoformat()
     world.advance(900)
@@ -782,8 +793,9 @@ def test_copies_older_than_slack_s_history_are_kept_counted_and_go_with_a_privat
     world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a walk removes a stored copy older than every message Slack returns,
-    leaves it uncounted, spends more than one probe on such copies, keeps a thread
-    deleted above that history, or keeps any copy once the channel turns private."""
+    leaves it uncounted, spends more than one probe or any call of its own on such copies
+    once a probe answered, keeps a thread deleted above that history, or keeps any copy
+    once the channel turns private."""
     src = _added(world, backfill_days=3650)
     world.slack.history_floor[DESIGN] = _ts(T0 - timedelta(days=90))
     _thread(world, DESIGN, T0 - timedelta(days=85), [T0 - timedelta(days=84)])
@@ -796,14 +808,24 @@ def test_copies_older_than_slack_s_history_are_kept_counted_and_go_with_a_privat
         beyond.append(_thread_uri(DESIGN, ts))
         docs.put(beyond[-1], f"{DESIGN}/{ts}")
         docs.rows[beyond[-1]]["reply_count"] = "0"
-    beyond += [_put_day(docs, DESIGN, (T0 - timedelta(days=210 + i)).date()) for i in range(5)]
+    days = {(T0 - timedelta(days=210 + i)).date() for i in range(5)}
+    beyond += [_put_day(docs, DESIGN, d) for d in sorted(days)]
     result = _turn(world, src, monkeypatch)
     assert _stored_entry(world)["walked_at"] and _stored_entry(world)["beyond_api_window"] == "25"
     assert docs.removals == [("store_deleted", [_thread_uri(DESIGN, deleted)])]
     assert result.removed == 1 and all(uri in docs.rows for uri in beyond)
     assert _detail(world)[source_sync_slack.BEYOND_KEPT] == 25
     # One probe for the deleted thread, which older history answers; one for all 25 below.
-    assert len(_probes(world)) == 2
+    assert len(_probes(world)) == 2 and not _days_read_again(world) & days
+    # The next walk probes first below `oldest_seen`: one probe, and no call of their own.
+    world.advance(settings.knowledge_source_sync_full_interval_seconds)
+    world.slack.requests.clear()
+    _turn(world, src, monkeypatch)
+    assert _stored_entry(world)["walked_at"] == slack_domain.iso_second(world.now[0])
+    assert len(_probes(world)) == 1 and not _days_read_again(world) & days
+    asked = {r.url.params["ts"] for r in _requests_of(world, "conversations.replies")}
+    assert not asked & {slack_domain.parse_address(uri).thread_ts for uri in beyond[:20]}
+    assert len(docs.removals) == 1 and _stored_entry(world)["beyond_api_window"] == "25"
     world.slack.channel(DESIGN, "design", private=True)
     world.advance(900)
     _turn(world, src, monkeypatch)
@@ -811,6 +833,27 @@ def test_copies_older_than_slack_s_history_are_kept_counted_and_go_with_a_privat
         uri for cause, uris in docs.removals[1:] for uri in uris if cause == "channel_change"
     ]
     assert set(beyond) <= set(private)
+
+
+def test_a_day_below_the_oldest_message_seen_is_answered_by_the_probe_alone(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a walk reads a stored day again that is below the oldest message the
+    last completed walk saw: each such day would cost a call at every daily walk."""
+    src = _added(world, backfill_days=3650)
+    world.slack.history_floor[DESIGN] = _ts(T0 - timedelta(days=90))
+    _thread(world, DESIGN, T0 - timedelta(days=50), [T0 - timedelta(days=49)])
+    days = {(T0 - timedelta(days=200 + i)).date() for i in range(3)}
+    kept = [_put_day(docs, DESIGN, d) for d in sorted(days)]
+    _turn(world, src, monkeypatch)
+    # With no completed walk yet, one day is read again and its probe answers the others.
+    assert len(_days_read_again(world) & days) == 1 and len(_probes(world)) == 1
+    world.advance(settings.knowledge_source_sync_full_interval_seconds)
+    world.slack.requests.clear()
+    _turn(world, src, monkeypatch)
+    assert not _days_read_again(world) & days and len(_probes(world)) == 1
+    assert docs.removals == [] and all(uri in docs.rows for uri in kept)
+    assert _stored_entry(world)["beyond_api_window"] == "3"
 
 
 def test_the_reply_rounds_keep_a_thread_below_slack_s_history_then_skip_it(

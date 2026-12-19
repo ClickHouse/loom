@@ -2375,7 +2375,7 @@ module ClickHouse
         end
 
         # `knowledge.source.update` (writer, experimental).
-        # Add items to a registered document source or remove them, change a gdrive source's file
+        # Add items to a registered document source or remove them, change a gdrive
         # Required: org, namespace, name.
         def source_update(body = nil, request_options: nil, **fields)
           call_op("knowledge.source.update", body, fields, request_options)

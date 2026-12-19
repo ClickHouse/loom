@@ -1929,11 +1929,15 @@ def _from(copy: dict[str, str], a: slack_domain.SlackAddress, lo: datetime) -> b
     return first is None or first >= lo
 
 
+def _window(t: _Turn, cid: str) -> _Window:
+    """What this turn's probes learned of a channel's history."""
+    return t.windows.setdefault(cid, _Window())
+
+
 def _history_below(t: _Turn, cid: str, first_ts: str) -> bool | None:
     """What this turn's probes already say of whether Slack returns a message of the
     channel older than `first_ts`; None while they do not say."""
-    w = t.windows.setdefault(cid, _Window())
-    k = slack_domain.ts_key(first_ts)
+    w, k = _window(t, cid), slack_domain.ts_key(first_ts)
     if w.some_below and k > slack_domain.ts_key(w.some_below):
         return True
     if w.none_below and k <= slack_domain.ts_key(w.none_below):
@@ -1948,7 +1952,7 @@ async def _absence_is_evidence(t: _Turn, cid: str, first_ts: str) -> bool | None
     probe answers every older copy of the channel in a turn."""
     if (known := _history_below(t, cid, first_ts)) is not None:
         return known
-    w, k = t.windows[cid], slack_domain.ts_key(first_ts)
+    w, k = _window(t, cid), slack_domain.ts_key(first_ts)
     if w.failed:
         return None
     try:
@@ -1981,21 +1985,30 @@ async def _remove_absent(t: _Turn, cid: str, uri: str, first_ts: str) -> bool:
     return False
 
 
-async def _missing_thread(t: _Turn, cid: str, ts: str, uri: str) -> str:
-    """A stored thread whose parent the listing did not show: removed when Slack has no
-    such thread and returns older history of its channel. Below the oldest message the
-    last completed walk saw, the history probe goes first: one probe answers every such
-    thread of the channel, where a replies call per thread learns nothing. After a failed
-    probe nothing is asked: no answer could remove the copy this turn."""
-    known = _history_below(t, cid, ts)
+async def _settled_unasked(t: _Turn, cid: str, uri: str, first_ts: str, last_ts: str) -> bool:
+    """Whether a stored copy the listing did not show is settled without a call of its
+    own: kept below Slack's history, or left after a failed probe. For a copy that ends
+    (`last_ts`) below the oldest message the last completed walk saw, the history probe
+    goes first: one probe answers every such copy of the channel, where a call per copy
+    learns nothing. After a failed probe nothing is asked: no answer could remove the copy
+    this turn."""
+    known = _history_below(t, cid, first_ts)
     seen = t.entries[cid]["oldest_seen"]
-    below = bool(seen) and slack_domain.ts_key(ts) < slack_domain.ts_key(seen)
-    if known is None and (below or t.windows[cid].failed):
-        if (known := await _absence_is_evidence(t, cid, ts)) is None:
-            return "channel" if cid in t.unreadable else ""
+    below = bool(seen) and slack_domain.ts_key(last_ts) < slack_domain.ts_key(seen)
+    if known is None and (below or _window(t, cid).failed):
+        if (known := await _absence_is_evidence(t, cid, first_ts)) is None:
+            return True  # nothing is decided this turn
     if known is False:
         t.beyond.add(uri)  # older than all Slack returns
-        return ""
+        return True
+    return False
+
+
+async def _missing_thread(t: _Turn, cid: str, ts: str, uri: str) -> str:
+    """A stored thread whose parent the listing did not show: removed when Slack has no
+    such thread and returns older history of its channel."""
+    if await _settled_unasked(t, cid, uri, ts, ts):
+        return "channel" if cid in t.unreadable else ""
     try:
         await slack.replies(t.token, cid, ts, limit=1)
     except slack.ThreadNotFound:
@@ -2043,7 +2056,13 @@ async def _missing_day(t: _Turn, cid: str, d: date, copy: dict[str, str]) -> str
     """A stored channel-day the listing did not show: written again on what is left,
     removed when a stored message is gone (with no message of the day returned, only
     while Slack returns older history), retired when every stored message became a
-    thread parent."""
+    thread parent. One below Slack's history is kept with no listing of its own."""
+    uri = copy["source_uri"]
+    first = parse_iso_aware(copy.get("first_message_at")) or slack_domain.day_start(d)
+    first_ts = slack_domain.ts_of(first)
+    last_ts = copy.get("last_message_ts") or first_ts
+    if await _settled_unasked(t, cid, uri, first_ts, last_ts):
+        return "channel" if cid in t.unreadable else ""
     try:
         messages = await _day_listing(t, cid, d, floor=_walk_floor(t, cid))
     except slack.VendorError as e:
@@ -2059,10 +2078,8 @@ async def _missing_day(t: _Turn, cid: str, d: date, copy: dict[str, str]) -> str
     if kept:
         ok = await _day_item(t, cid, d, kept, copy, None, parents)
         return "" if ok else "stop"
-    uri = copy["source_uri"]
     if not parents:
-        first = parse_iso_aware(copy.get("first_message_at")) or slack_domain.day_start(d)
-        await _remove_absent(t, cid, uri, slack_domain.ts_of(first))
+        await _remove_absent(t, cid, uri, first_ts)
         return "channel" if cid in t.unreadable else ""
     got = await _stored_ts(t, uri)
     if got is None:

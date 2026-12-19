@@ -84,9 +84,6 @@ SLACK_CHANNEL_ID_RE = re.compile(r"C[A-Z0-9]{6,20}")
 MAX_SLACK_CHANNELS = 50  # not a setting: the add and update ops' wire contract
 DEFAULT_BACKFILL_DAYS = 30  # not a setting: the wire default of backfill_days
 MAX_BACKFILL_DAYS = 3_650  # not a setting: the wire bound of backfill_days
-# A wider window is stored only once every live process runs SLACK_BACKFILL_MIGRATION: an
-# older build reads a window above this as unknown and reads nothing before each
-# channel's read_from.
 # not a setting: the highest window a build without SLACK_BACKFILL_MIGRATION reads
 BACKFILL_GATED_ABOVE = 365
 # The migration whose build first knows the `slack` kind: a `slack` source is added or

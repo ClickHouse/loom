@@ -4,10 +4,11 @@
  * form that passed; a refused check names each channel; a stored source's check lists each
  * channel's status; Edit items removes a channel by its id, names a link to a held channel,
  * and checks added links, with a changed mining switch, and a wider window through the
- * update's own check; Source details list the channels with their read floors, the oldest
- * day Slack returned and the copies kept past it, the notice, what each stopped channel's
- * status means, Read again and Remove from this source, and up to when Slack's deletions and
- * edits are reflected. The notice itself is SlackNotice.test.tsx's.
+ * update's own check, saying what a check saved; Source details list the channels with
+ * their read floors, the oldest day Slack returned and the copies kept past it, the notice,
+ * what each stopped channel's status means, Read again and Remove from this source, and up
+ * to when Slack's deletions and edits are reflected. The notice itself is
+ * SlackNotice.test.tsx's.
  */
 import { cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
@@ -648,6 +649,37 @@ describe("editing a slack source's channels", () => {
     expect(vi.mocked(updateKnowledgeSource).mock.calls[2]?.[2]).toEqual({ backfill_days: 7 });
   });
 
+  // Fails when a check the server saved is ignored: a window that no longer widens the one
+  // stored, which another change moved since the dialog opened, needs no notice, so the
+  // server saves it, and the dialog must say so and take the saved window.
+  it("says what a check saved once the stored window moved since the dialog opened", async () => {
+    vi.mocked(updateKnowledgeSource).mockResolvedValueOnce({
+      ...UPDATED,
+      items: SOURCE.items ?? [],
+      channels: SOURCE.channels,
+      backfill_days: 60,
+    });
+    const { onUpdated, onClose } = editSlack();
+    const user = userEvent.setup();
+    const field = screen.getByRole("spinbutton", { name: "Days of earlier threads to read, 0 to 3,650" });
+    await user.clear(field);
+    await user.type(field, "60");
+    await user.click(screen.getByRole("button", { name: "Review changes" }));
+    expect(
+      await screen.findByText(
+        "Saved: threads read back 60 days. The source changed since this dialog opened, so this needed no notice.",
+      ),
+    ).toBeInTheDocument();
+    expect(vi.mocked(updateKnowledgeSource).mock.calls).toHaveLength(1);
+    expect(vi.mocked(updateKnowledgeSource).mock.calls[0]?.[2]).toEqual({ backfill_days: 60 });
+    expect(onUpdated).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(field).toHaveValue(60);
+    expect(screen.queryByRole("checkbox", { name: /^I've told the members/ })).toBeNull();
+    expect(screen.getByRole("button", { name: "Review changes" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Save changes" })).toBeDisabled();
+  });
+
   it("refuses a window past ten years before any call", async () => {
     editSlack();
     const user = userEvent.setup();
@@ -716,7 +748,7 @@ describe("a slack source's details", () => {
     expect(screen.getAllByText(/^Oldest seen/)).toHaveLength(1);
     expect(screen.getByText("25 copies kept that Slack no longer returns")).toBeInTheDocument();
     expect(
-      screen.getByText("Threads started up to 3650 days before each channel was added; retention keeps 30 days"),
+      screen.getByText("Threads started up to 3,650 days before each channel was added; retention keeps 30 days"),
     ).toBeInTheDocument();
   });
 });

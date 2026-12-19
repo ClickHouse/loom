@@ -1478,27 +1478,28 @@ class KnowledgeSourceAddOutput(BaseModel):
 
 
 class KnowledgeSourceUpdateInput(BaseModel):
-    """Add items to a registered document source or remove them, change a gdrive source's file
-    kinds, turn a shared source's decision mining on or off (`mine_decisions`), a recording
-    source's recording links (`recording_links`, turned on with `confirm`), or a Slack
-    source's opt-out reaction (`optout_reaction`, set with `confirm`) and backfill window
-    (`backfill_days`: a wider one is read over the next sync passes, a narrower one removes
-    nothing, and one over 365 days answers 503 until every Loom process knows the bound).
-    A namespace admin may for a shared source, and its owner, with writer, for a connected
-    one. The added items are probed with the source's credential or
-    its owner's connection (every one, or the 20 given last) before anything is stored, and
-    a changed `include` probes the file items the source keeps; a probe that fails stores
-    nothing. Removing every item is refused: remove the source instead. A crawl update
-    requires org and namespace administration and reapproves its exact selectors, items and
-    credential for a fresh generation; it probes the delegation, not the items, which each
-    sync pass checks as each selected person. `paused` alone pauses or resumes a worker
-    source, the only other change this operation makes to one: a source worker's
-    registration for its owner, with writer, or a namespace admin, and a source assigned to
-    a worker subject for the subject that assigned it (SOURCE_MANAGED_BY_REGISTRANT for
-    anyone else), whose resume also needs admin. The card fields (`description`, `tags`,
-    `item_descriptions`, `item_tags`, `authority`) set the source's card, of any kind, for a
-    namespace admin, sent with no other change; a text that instructs agents or links to
-    another origin, or a tag Loom sets itself, is refused and nothing is written."""
+    """Add items to a registered document source or remove them, change a gdrive
+    source's file kinds, turn a shared source's decision mining on or off
+    (`mine_decisions`), a recording source's recording links (`recording_links`, turned
+    on with `confirm`), or a Slack source's opt-out reaction (`optout_reaction`, set
+    with `confirm`) and backfill window (`backfill_days`: a wider one is read over the
+    next sync passes, a narrower one removes nothing, and one over 365 days answers 503
+    until every Loom process knows the bound). A namespace admin may for a shared
+    source, and its owner, with writer, for a connected one. The added items are probed
+    with the source's credential or its owner's connection (every one, or the 20 given
+    last) before anything is stored, and a changed `include` probes the file items the
+    source keeps; a probe that fails stores nothing. Removing every item is refused:
+    remove the source instead. A crawl update requires org and namespace administration
+    and reapproves its exact selectors, items and credential for a fresh generation; it
+    probes the delegation, not the items, which each sync pass checks as each selected
+    person. `paused` alone pauses or resumes a worker source, the only other change this
+    operation makes to one: a source worker's registration for its owner, with writer,
+    or a namespace admin, and a source assigned to a worker subject for the subject that
+    assigned it (SOURCE_MANAGED_BY_REGISTRANT for anyone else), whose resume also needs
+    admin. The card fields (`description`, `tags`, `item_descriptions`, `item_tags`,
+    `authority`) set the source's card, of any kind, for a namespace admin, sent with no
+    other change; a text that instructs agents or links to another origin, or a tag Loom
+    sets itself, is refused and nothing is written."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")
