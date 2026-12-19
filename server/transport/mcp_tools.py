@@ -181,9 +181,20 @@ def _synthetic_tool_descriptors(
 
 # The loom_search fields a tier's listing leaves out, since the listing sits at its
 # ceiling; a call that sends one is still served. The coding and tasks tiers leave out
-# the section options and the live deadline, and the coding tier the date window too.
+# the section options and the live deadline, and the coding tier the date window and
+# the every-tag and excluded-tag filters too.
 _UNLISTED_SEARCH_FIELDS: dict[str, frozenset[str]] = {
-    "coding": frozenset({"since", "until", "sections", "coverage", "live_deadline_ms"}),
+    "coding": frozenset(
+        {
+            "since",
+            "until",
+            "tags_every",
+            "exclude_tags",
+            "sections",
+            "coverage",
+            "live_deadline_ms",
+        }
+    ),
     "tasks": frozenset({"sections", "coverage", "live_deadline_ms"}),
 }
 
@@ -203,6 +214,20 @@ _SECTION_OPTIONS: dict[str, Any] = {
         "enum": list(get_args(CoverageView)),
         "default": "summary",
         "description": "full lists every leg and namespace.",
+    },
+}
+
+
+# loom_search's tag options beside `tags`: every tag, and the tags to leave out.
+_TAG_OPTIONS: dict[str, Any] = {
+    "tags_every": {
+        "type": "boolean",
+        "description": "Require every one of `tags`, not any one.",
+    },
+    "exclude_tags": {
+        "type": "array",
+        "items": {"type": "string"},
+        "description": "Leave out memory and documents carrying any of these.",
     },
 }
 
@@ -288,6 +313,7 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                             "`project:<folder>` and `repo:<id>` (the id in the session primer)."
                         ),
                     },
+                    **_TAG_OPTIONS,
                     "recipe": {
                         "type": "string",
                         # search.query's own values, so listing and validation agree.

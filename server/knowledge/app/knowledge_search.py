@@ -729,6 +729,7 @@ async def _attempt(
 # `tags_every` is not one: it narrows only a search that names `tags`.
 _HARD_FILTERS = (
     "tags",
+    "exclude_tags",
     "since_seconds",
     "since",
     "until",
@@ -919,8 +920,8 @@ def _cursor_digest(input: KnowledgeSearchInput) -> str:
     filters = ("tags", "tags_every", "since_seconds", "since", "until", "uri_prefix")
     kinds = ("session_ids", "source_classes", "formats", "block_types")
     # In the digest only when the request sets one, so a cursor of a request that sets
-    # neither reads the same on a build without these fields.
-    exact = tuple(name for name in ("match", "contains") if _narrows(input, name))
+    # none reads the same on a build without these fields.
+    exact = tuple(name for name in ("match", "contains", "exclude_tags") if _narrows(input, name))
     exact += ("contains_whole",) if docset_of(input).contains_whole else ()
     exact += ("include_hidden",) if input.include_hidden else ()
     return filters_digest(
@@ -1041,6 +1042,7 @@ def _namespaces_search(
             top_k=top_k,
             tags=list(input.tags or []),
             tags_every=input.tags_every,
+            exclude_tags=list(input.exclude_tags),
             since_seconds=input.since_seconds,
             dated=dated,
             uri_prefixes=list(input.uri_prefix or []),

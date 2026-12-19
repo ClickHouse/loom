@@ -1289,6 +1289,7 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 | `query` | `str` | required | Natural-language query; it is embedded for the vector leg and tokenized for BM25. |
 | `tags` | `list[str]` | *(computed)* | Keep only chunks carrying at least one of these tags, exact case; empty = no tag filter. |
 | `tags_every` | `bool` | `False` | Require every one of `tags` on the chunk's document instead of any one; default off. |
+| `exclude_tags` | `list[str]` | *(computed)* | Leave out chunks whose document carries any one of these tags, exact case, at most 64; empty (the default) leaves none out. |
 | `since_seconds` | `int \| None` | `None` | Keep only chunks Loom wrote in the last this many seconds: the write time, whatever the source's date. |
 | `since` | `AwareDatetime \| None` | `None` | Keep only chunks of documents dated at or after this time, ISO 8601 with an offset: a document's date is its `source_modified_at`, or its write time when it has none. |
 | `until` | `AwareDatetime \| None` | `None` | Keep only chunks of documents dated at or before this time, by the date `since` compares; one earlier than `since` is refused (DATE_RANGE_EMPTY). |

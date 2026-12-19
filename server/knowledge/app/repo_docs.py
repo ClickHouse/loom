@@ -227,6 +227,9 @@ async def resolve_repo_search(
                         query=input.query,
                         top_k=max(1, min(int(input.top_k), 20)),
                         namespace_scope="this",
+                        # The repository's documents join a search whatever tags it asks
+                        # for, but never one carrying a tag the caller left out.
+                        exclude_tags=list(input.exclude_tags),
                         # A model reranker would outlast this additive leg's deadline.
                         rerank="none",
                     )

@@ -10339,6 +10339,7 @@ type KnowledgeSearchInput struct {
 	Query              string           `json:"query"`
 	Tags               *[]string        `json:"tags,omitempty"`
 	TagsEvery          *bool            `json:"tags_every,omitempty"`
+	ExcludeTags        *[]string        `json:"exclude_tags,omitempty"`
 	SinceSeconds       Optional[int64]  `json:"since_seconds,omitempty"`
 	Since              Optional[string] `json:"since,omitempty"`
 	Until              Optional[string] `json:"until,omitempty"`
@@ -20595,6 +20596,8 @@ type SearchInput struct {
 	Phrase         Optional[string]   `json:"phrase,omitempty"`
 	TopK           *int64             `json:"top_k,omitempty"`
 	Tags           *[]string          `json:"tags,omitempty"`
+	TagsEvery      *bool              `json:"tags_every,omitempty"`
+	ExcludeTags    *[]string          `json:"exclude_tags,omitempty"`
 	KindsFirst     *[]string          `json:"kinds_first,omitempty"`
 	NamespaceScope Optional[string]   `json:"namespace_scope,omitempty"`
 	KnownAsOf      Optional[string]   `json:"known_as_of,omitempty"`

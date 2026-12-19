@@ -1,5 +1,5 @@
 """Tag predicates: the any-case matches memory.list and knowledge.list share, and the exact
-matches memory.search's legs use."""
+matches the legs of memory.search and knowledge.search use."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 # folded_any / folded_all: one tag / every tag in any case (memory.list, knowledge.list);
-# exact_any / exact_all: one tag / every tag as written (memory.search's legs).
+# exact_any / exact_all: one tag / every tag as written (memory.search, knowledge.search).
 TagMatch = Literal["folded_any", "folded_all", "exact_any", "exact_all"]
 
 
@@ -75,6 +75,19 @@ def list_tag_filter(tags: Sequence[str], *, every: bool) -> TagFilter | None:
     if not kept:
         return None
     return TagFilter(kept, "folded_all" if every else "folded_any")
+
+
+def exact_tag_filter(
+    tags: Sequence[str] | None, *, every: bool, exclude: Sequence[str] | None
+) -> TagFilter | None:
+    """A search's filter, matched as written: any one of `tags` (every one when `every`
+    is set) and none of `exclude`. Empty tags are dropped; None when neither list names
+    one."""
+    kept = tuple(str(t) for t in (tags or []) if t)
+    left_out = tuple(str(t) for t in (exclude or []) if t)
+    if not kept and not left_out:
+        return None
+    return TagFilter(kept, "exact_all" if every else "exact_any", left_out)
 
 
 def tags_match(tag_filter: TagFilter, tags: Sequence[str]) -> bool:

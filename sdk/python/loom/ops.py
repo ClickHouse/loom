@@ -8104,7 +8104,12 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     "knowledge.ingest": {"recheck_hidden": ""},
     "knowledge.outline": {"include_hidden": ""},
-    "knowledge.search": {"contains_whole": "", "include_hidden": "", "include_turns": ""},
+    "knowledge.search": {
+        "contains_whole": "",
+        "exclude_tags": "",
+        "include_hidden": "",
+        "include_turns": "",
+    },
     "knowledge.synthesize": {"include_hidden": "", "include_turns": ""},
     "knowledge.update_metadata": {
         "auto_anchors": "",
@@ -8130,7 +8135,14 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.set_from_messages": {"source_class": ""},
     "namespace.worklist": {"upstream_key": ""},
     "run.active": {"my_repos": "", "pr_number": ""},
-    "search.query": {"include_turns": "", "live_deadline_ms": "", "since": "", "until": ""},
+    "search.query": {
+        "exclude_tags": "",
+        "include_turns": "",
+        "live_deadline_ms": "",
+        "since": "",
+        "tags_every": "",
+        "until": "",
+    },
     "session.brief_list": {
         "branch": "",
         "key_prefixes": "",
@@ -20876,6 +20888,7 @@ class KnowledgeSearchInput(TypedDict, total=False):
     query: Required[str]
     tags: NotRequired[list[str]]
     tags_every: NotRequired[bool]
+    exclude_tags: NotRequired[list[str]]
     since_seconds: NotRequired[Optional[int]]
     since: NotRequired[Optional[str]]
     until: NotRequired[Optional[str]]
@@ -20920,6 +20933,7 @@ class KnowledgeSearchBody(TypedDict, total=False):
     query: Required[str]
     tags: NotRequired[list[str]]
     tags_every: NotRequired[bool]
+    exclude_tags: NotRequired[list[str]]
     since_seconds: NotRequired[Optional[int]]
     since: NotRequired[Optional[str]]
     until: NotRequired[Optional[str]]
@@ -34636,6 +34650,8 @@ class SearchQueryInput(TypedDict, total=False):
     phrase: NotRequired[Optional[str]]
     top_k: NotRequired[int]
     tags: NotRequired[list[str]]
+    tags_every: NotRequired[bool]
+    exclude_tags: NotRequired[list[str]]
     kinds_first: NotRequired[list[str]]
     namespace_scope: NotRequired[Optional[Literal["this", "all_mine"]]]
     known_as_of: NotRequired[Optional[str]]
@@ -34669,6 +34685,8 @@ class SearchQueryBody(TypedDict, total=False):
     phrase: NotRequired[Optional[str]]
     top_k: NotRequired[int]
     tags: NotRequired[list[str]]
+    tags_every: NotRequired[bool]
+    exclude_tags: NotRequired[list[str]]
     kinds_first: NotRequired[list[str]]
     namespace_scope: NotRequired[Optional[Literal["this", "all_mine"]]]
     known_as_of: NotRequired[Optional[str]]

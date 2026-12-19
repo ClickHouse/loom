@@ -1,7 +1,7 @@
 """knowledge.search's legs over `loom.chunks`: the vector leg, the BM25 lexical leg
-and the exact-key leg, each under the same filters (tags, recency, the document's
-date, URI prefix, session, class, format, block type, every word of the query, a
-literal string), and their reciprocal-rank fusion.
+and the exact-key leg, each under the same filters (tags required and excluded,
+recency, the document's date, URI prefix, session, class, format, block type, every
+word of the query, a literal string), and their reciprocal-rank fusion.
 A search ordered by date runs the lexical leg alone, newest document first. The vector
 leg of an unfiltered request reads a namespace's verified vector index where it has one
 (`vector_index_read`).
@@ -18,6 +18,7 @@ from typing import Any, Protocol, TypedDict
 from server.core.datetimes import parse_iso_dt
 from server.core.past_time import bound_time
 from server.core.repo_base import _default_client
+from server.core.tag_sql import exact_tag_filter, tag_where
 from server.core.vectors.search_settings import vector_search_settings
 from server.knowledge.app import copy_freshness
 from server.knowledge.domain.assigned_source import counted_columns
@@ -51,6 +52,8 @@ class HybridSearchQuery:
     tags: list[str] = field(default_factory=list)
     # Every one of `tags` must be on the chunk, not any one.
     tags_every: bool = False
+    # No chunk carrying any one of these tags; empty leaves none out.
+    exclude_tags: list[str] = field(default_factory=list)
     # Only chunks written in the last this many seconds (`ingested_at`).
     since_seconds: int | None = None
     # Only chunks of documents dated inside the range (`dated_at`); None = any date.
@@ -426,10 +429,9 @@ def _filters(q: HybridSearchQuery) -> tuple[list[str], dict[str, Any]]:
     params: dict[str, Any] = {}
     if q.shared_only:
         where.append("user_id = '-'")
-    if q.tags:
-        match = "hasAll" if q.tags_every else "hasAny"
-        where.append(f"{match}(tags, {{tags:Array(String)}})")
-        params["tags"] = q.tags
+    tag_filter = exact_tag_filter(q.tags, every=q.tags_every, exclude=q.exclude_tags)
+    if tag_filter is not None:
+        where.append(tag_where(tag_filter, params))
     if q.since_seconds is not None:
         # Counted back from the time a search at a past time reads at.
         read_at = datetime.now(UTC) if q.record_ns is None else bound_time(q.record_ns)
