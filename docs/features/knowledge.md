@@ -3756,7 +3756,8 @@ knowledge without a rerank call. The legs then fetch at least
 `LOOM_KNOWLEDGE_SEARCH_RERANK_TOP` hits (30), and the reranker reads each one's context
 (title, description, breadcrumb; at most half the excerpt) and text,
 `LOOM_KNOWLEDGE_SEARCH_RERANK_EXCERPT_CHARS` characters (800), and orders them before
-sections collapse and the page is cut. `reranked_by` on the response names the reranker
+sections collapse and the page is cut; `builtin:local` reads and orders only the first 30,
+and the rest follow them in fused order. `reranked_by` on the response names the reranker
 that produced the order; it is empty when no reranker ran, it failed (fail-open), it took
 longer than `LOOM_KNOWLEDGE_SEARCH_RERANK_TIMEOUT_S` (8 s) or it kept the fused order. A
 model call the gateway holds or refuses fails the search instead. An LLM-free read
