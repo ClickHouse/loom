@@ -6574,7 +6574,7 @@ in ClickHouse as before.
      process of N serves, its boot runs each step `boot.MODE_STEPS` names that has not
      passed, and N's CLI refuses a command that runs an erasure saga until every one has
      ([how a table moves](storage-layout.md#how-a-table-moves)); `loom migrate` run before
-     the start runs them first. N names these thirty-nine steps:
+     the start runs them first. N names these forty steps:
      `queue_carried:delete_version_checks`, which carries the owed delete_version checks
      into Postgres jobs (rule 323), `run_claims_copied`, which copies the run id claims
      (rule 343), `tasks_copied`, which copies the live tasks and empties the lease KeeperMap
@@ -6619,7 +6619,8 @@ in ClickHouse as before.
      `heads_copied:knowledge_source_retirements` and
      `heads_copied:knowledge_source_exclusions`, the retirement queue's and the exclusion
      lists' copies (rule 460), `heads_copied:record_schemas`, the record schemas' copy (rule
-     487), and `shared_copy` and `shared_unpartition`, which copy each shared copy's newest
+     487), `heads_copied:legal_holds`, the legal holds' copy into their record (rule 527),
+     and `shared_copy` and `shared_unpartition`, which copy each shared copy's newest
      `loom.shared` row into its Postgres head, then rebuild `loom.shared` without its
      partition key. A step may be added only by a release whose upgrade is a full stop: a
      process of the build before it would run sagas while the step copies. N is the first
@@ -10853,19 +10854,24 @@ in ClickHouse as before.
      `tests/integration/test_restore_reconcile.py` and
      `tests/integration/test_document_drafts.py` check N's side; the mixed-version gate
      does not check this rule.
+
 527. **The record of the legal holds** (Postgres `loom.legal_holds`, migration
      `121_legal_holds.sql`; the one-time step `heads_copied:legal_holds`; no ClickHouse
      migration, no wire field): under the Postgres authority every hold write of N
-     inserts its ClickHouse row and then records it in Postgres, the higher version kept.
-     The migration is additive and creates one table no other build reads, and every
-     hold read stays on ClickHouse, so N-1 serves beside N as before. N's first boot
-     records the holds ClickHouse holds. A hold N-1 writes beside N is not recorded by
-     that write: its next write on N records it, as does `loom reconcile` after a
-     Postgres restore, and until then a ClickHouse restore returns it to the restore
-     point. A missing or older record never moves a hold back: the reconcile inserts
-     into ClickHouse only a recorded row with a higher version than ClickHouse holds. A
-     rollback needs no step, since N-1 reads nothing of the record.
-     `tests/unit/test_legal_holds_record.py`, `tests/unit/test_restore_reconcile.py` and
+     inserts its ClickHouse row and then records it in Postgres, the higher version kept,
+     and every hold read stays on ClickHouse. N's first boot runs the step
+     `heads_copied:legal_holds`, which records each hold's newest ClickHouse row, leaves
+     out the rows of an org whose deletion has passed its Postgres batches, and leaves
+     the ClickHouse rows in place. The first pass of the release leg records what a hold
+     write left behind: each pass records the newest ClickHouse row of a hold the record
+     lacks or holds at an older version. N-1 writes a hold to ClickHouse alone: N is the
+     first release after 1.4, whose upgrade is a full stop, so no N-1 process writes a
+     hold beside N. Under the ClickHouse authority N writes no record and reads none. A
+     missing or older record never moves a hold back: the reconcile inserts into
+     ClickHouse only a recorded row with a higher version than ClickHouse holds. A
+     rollback is the full stop's restore: N-1 ignores the Postgres table.
+     `tests/unit/test_legal_holds_record.py`, `tests/unit/test_hold_release_leg.py`,
+     `tests/unit/test_restore_reconcile.py` and
      `tests/integration/test_restore_reconcile.py` check N's side; the mixed-version gate
      does not check this rule.
 

@@ -22,8 +22,16 @@ from typing import Any
 
 import pytest
 
+from server.core import pg
 from server.core.errors import LegalHoldError, OverloadedError
-from server.knowledge.app import document_removals, hold_release, legal_holds, slack_release
+from server.erasure.store import org_deletions
+from server.knowledge.app import (
+    document_removals,
+    hold_release,
+    legal_holds,
+    legal_holds_boot,
+    slack_release,
+)
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable, held_params
 from server.knowledge.domain.removals import TRANSITIONS, Removal
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource, source_tag
@@ -726,6 +734,102 @@ def _noting(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     noted: list[str] = []
     monkeypatch.setattr(pass_context, "note_failure", lambda e, what="": noted.append(what))
     return noted
+
+
+# ---- the record of the holds ----
+
+
+async def _past_batches() -> frozenset[str]:
+    return frozenset()
+
+
+def _levelling(
+    leg: Leg, monkeypatch: pytest.MonkeyPatch, *, postgres: bool, fails: bool = False
+) -> list[Any]:
+    """The pass's steps in the order they ran: each levelling of the record with what it
+    was called with, the read of the scrubbed holds, and each namespace's first read."""
+    ran: list[Any] = []
+    client = object()
+
+    async def record_behind(ch: Any, past_batches: Any, *, apply: bool) -> Any:
+        ran.append(("level", ch is client, past_batches, apply))
+        if fails:
+            raise ConnectionError("postgres unreachable")
+        return legal_holds_boot.Brought(0, [])
+
+    async def scrubbed_with_older(limit: int) -> list[tuple[str, str, int, int]]:
+        ran.append("scrubs")
+        return []
+
+    async def held_set(org: str, ns: str) -> HeldSet:
+        ran.append("namespace")
+        return HeldSet({}, {})
+
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+    monkeypatch.setattr(hold_release, "get_client", lambda: client)
+    monkeypatch.setattr(hold_release, "_past_batches", _past_batches)
+    monkeypatch.setattr(legal_holds_boot, "record_behind", record_behind)
+    monkeypatch.setattr(hold_release.holds_store, "scrubbed_with_older", scrubbed_with_older)
+    monkeypatch.setattr(legal_holds, "held_set", held_set)
+    leg.add(record("u1"))
+    leg.head("u1")
+    return ran
+
+
+def test_a_pass_under_the_postgres_authority_levels_the_hold_record_once_and_first(
+    leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a pass leaves a hold write whose record write failed unrecorded, levels
+    without writing, levels over another reader than the one wired, or levels after its
+    work on the namespaces."""
+    ran = _levelling(leg, monkeypatch, postgres=True)
+    r = _run_pass(leg)
+    assert ran == [("level", True, _past_batches, True), "scrubs", "namespace"]
+    assert r.released == 1
+
+
+def test_a_levelling_that_fails_is_noted_and_the_pass_goes_on(
+    leg: Leg, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    noted = _noting(monkeypatch)
+    ran = _levelling(leg, monkeypatch, postgres=True, fails=True)
+    with caplog.at_level(logging.WARNING, logger=hold_release.__name__):
+        r = _run_pass(leg)
+    assert [step if isinstance(step, str) else step[0] for step in ran] == [
+        "level",
+        "scrubs",
+        "namespace",
+    ]
+    assert noted == ["legal hold record"] and r.released == 1
+    assert [rec.getMessage() for rec in caplog.records] == [
+        "knowledge_source_governance: levelling the legal hold record failed: ConnectionError"
+    ]
+
+
+def test_a_pass_with_no_reader_wired_notes_it_and_goes_on(
+    leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    noted = _noting(monkeypatch)
+    ran = _levelling(leg, monkeypatch, postgres=True)
+    monkeypatch.setattr(hold_release, "_past_batches", None)
+    r = _run_pass(leg)
+    assert ran == ["scrubs", "namespace"]  # nothing is recorded over an unread deletion ledger
+    assert noted == ["legal hold record"] and r.released == 1
+
+
+def test_a_pass_under_the_clickhouse_authority_levels_nothing(
+    leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ran = _levelling(leg, monkeypatch, postgres=False)
+    assert _run_pass(leg).released == 1
+    assert ran == ["scrubs", "namespace"]
+
+
+def test_the_wiring_hands_the_leg_the_deletion_ledgers_reader() -> None:
+    """Fails when the leg levels over another reader than the deletion ledger's: a row
+    recorded for an org past its batches outlives the org's deletion. The session's
+    fixture has run `wire()` (tests/conftest.py)."""
+    assert hold_release._past_batches is org_deletions.past_batches
 
 
 def test_a_busy_namespace_waits_and_the_others_are_released(

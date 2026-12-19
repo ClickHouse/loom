@@ -1,17 +1,21 @@
 """The record of the legal holds under the Postgres authority: loom.legal_holds, one row per
 (org, namespace, hold_no) holding the hold's newest ClickHouse row under the same column
 names (schemas/pg_migrations/121_legal_holds.sql). Every hold write records its row after
-its ClickHouse insert (`server/knowledge/store/legal_holds.py`), and `loom reconcile`
-reads the record to bring the store that was restored up to the other
-(`server/knowledge/app/legal_holds_boot.py`). No request reads it: every hold read stays on
-ClickHouse.
+its ClickHouse insert (`server/knowledge/store/legal_holds.py`), each pass of the release
+leg records what a hold write left behind, and `loom reconcile` reads the record to bring
+the store that was restored up to the other (`server/knowledge/app/legal_holds_boot.py`).
+No request reads it: every hold read stays on ClickHouse.
 
 An upsert replaces a row only with a newer version, compared by Postgres, so a write that
-repeats or arrives late changes nothing. `reason`, `placed_by`, `updated_by`,
-`released_by` and `targets` hold JSON text (json.dumps), so any string ClickHouse stores
-round-trips byte for byte and no hold write is refused for its text. A row whose org,
-namespace, identity or state Postgres cannot store has no record (`storable`); no handler
-writes one.
+repeats or arrives late changes nothing. It records nothing for an org whose deletion has
+left its stop wait (`loom.org_deletions`): that deletion's Postgres batches delete the
+org's rows, and a row recorded after them would outlive it. The upsert locks the deletion
+rows of its orgs in share mode, so the step that ends an org's wait waits for the
+statement, and a row recorded while the org still waited is there for the batches to
+delete. `reason`, `placed_by`, `updated_by`, `released_by` and `targets` hold JSON text
+(json.dumps), so any string ClickHouse stores round-trips byte for byte and no hold write
+is refused for its text; a target is stored as `[kind, value, source_id]` whichever shape
+the row carries it in.
 """
 
 from __future__ import annotations
@@ -25,8 +29,7 @@ from server.core import pg
 from server.core.datetimes import as_aware_utc
 
 KEY = ("org", "namespace", "hold_no")
-# The columns Postgres stores as plain text, the times, and the columns stored as JSON text.
-_PLAIN = ("org", "namespace", "agent", "user_id", "session_id", "state")
+# The times, and the columns stored as JSON text; the rest is stored as it is.
 _TIMES = ("placed_at", "updated_at", "released_at", "erased_at")
 _JSON = ("reason", "targets", "placed_by", "updated_by", "released_by")
 # Every column of a ClickHouse loom.legal_holds row, in the order a statement binds them.
@@ -51,8 +54,16 @@ COLUMNS = (
 )
 _TYPES = {"hold_no": "integer", "version": "bigint"} | dict.fromkeys(_TIMES, "timestamptz")
 _UNNEST = ", ".join(f"${i}::{_TYPES.get(c, 'text')}[]" for i, c in enumerate(COLUMNS, 1))
+# `$1` is the rows' orgs. A deletion still in its stop wait, or cancelled, deletes no row
+# yet or none at all (`server.erasure.store.org_deletions`: WAIT, CANCELLED); at every other
+# step the org gets no row.
 _RECORD = (
-    f"INSERT INTO loom.legal_holds AS h ({', '.join(COLUMNS)}) SELECT * FROM unnest({_UNNEST}) "
+    "WITH deleting AS MATERIALIZED (SELECT org, step FROM loom.org_deletions "
+    "WHERE org = ANY($1::text[]) FOR SHARE) "
+    f"INSERT INTO loom.legal_holds AS h ({', '.join(COLUMNS)}) "
+    f"SELECT k.* FROM unnest({_UNNEST}) AS k({', '.join(COLUMNS)}) "
+    "WHERE NOT EXISTS (SELECT 1 FROM deleting d WHERE d.org = k.org "
+    "AND d.step NOT IN ('wait', 'cancelled')) "
     "ON CONFLICT (org, namespace, hold_no) DO UPDATE SET "
     + ", ".join(f"{c} = EXCLUDED.{c}" for c in COLUMNS if c not in KEY)
     + " WHERE EXCLUDED.version > h.version RETURNING 1"
@@ -71,10 +82,12 @@ _BEHIND = (
 FIRST: tuple[str, str, int] = ("", "", 0)
 
 
-def storable(hold_row: Mapping[str, Any]) -> bool:
-    """Whether Postgres can store the plain-text columns of `hold_row`, a loom.legal_holds
-    row; its other text is stored as JSON text, which holds any string."""
-    return not pg.unstorable([hold_row[c] for c in _PLAIN])
+def _target(raw: Any) -> list[Any]:
+    """`[kind, value, source_id]`: a handler builds a tuple, and the driver reads the named
+    tuple of a stored row as a mapping."""
+    if isinstance(raw, Mapping):
+        return [raw["kind"], raw["value"], raw["source_id"]]
+    return list(raw)
 
 
 def _values(hold_row: Mapping[str, Any]) -> tuple[Any, ...]:
@@ -82,6 +95,7 @@ def _values(hold_row: Mapping[str, Any]) -> tuple[Any, ...]:
     out: dict[str, Any] = {c: hold_row[c] for c in COLUMNS}
     out |= {c: as_aware_utc(hold_row[c]) for c in _TIMES}
     out |= {c: json.dumps(hold_row[c]) for c in _JSON}
+    out["targets"] = json.dumps([_target(t) for t in hold_row["targets"]])
     return tuple(out[c] for c in COLUMNS)
 
 
@@ -134,4 +148,4 @@ async def behind(
     return {(str(r["org"]), str(r["namespace"]), int(r["hold_no"])) for r in rows}
 
 
-__all__ = ["COLUMNS", "FIRST", "KEY", "behind", "page", "record", "record_on", "storable"]
+__all__ = ["COLUMNS", "FIRST", "KEY", "behind", "page", "record", "record_on"]

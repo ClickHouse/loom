@@ -3392,8 +3392,9 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "the record of the legal holds: a matter name, targets and admin subjects, no "
         "memory or document content; a hold released before its namespace's erasure is "
         "scrubbed to its number with its ClickHouse row (`legal_holds.release_erased`), an "
-        "active hold outlives the erasure, marked erased_at, and is written scrubbed when "
-        "it is released, and the rows are deleted with the org."
+        "active hold outlives the erasure, marked erased_at, and is scrubbed when it is "
+        "released, in the record by the release leg's next pass at the latest, and the "
+        "rows are deleted with the org."
     ),
 }
 

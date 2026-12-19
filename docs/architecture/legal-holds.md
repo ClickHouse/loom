@@ -330,12 +330,19 @@ A place, an update, a release, the erasure's mark and the erasure's scrub each i
 ClickHouse row and then upsert the record, which keeps the row with the higher version,
 and answer success only after both. The record therefore never holds a change ClickHouse
 did not take. A record write that fails fails the call and the ClickHouse row stays: the
-hold's next write records the newer row, and the repeat of an `update` that changes
-nothing, or of a `release` of a released hold, records the stored row. The matter name,
-the subjects and the targets are stored as JSON text, which holds any string ClickHouse
-stores, so no hold write is refused for its text. The namespace erasure scrubs a released
-hold's record with its ClickHouse row, an org's deletion deletes the org's rows, and no
-request reads the record: every hold read stays on ClickHouse.
+next pass of the release leg records the stored row, and the repeat of an `update` that
+changes nothing, or of a `release` of a released hold, records it at once. The repeat of
+an `update` that removed a target is refused, the removal being stored. A `place` whose
+record write failed has placed its hold: the repeat places a second hold, and the first
+is recorded by the release leg's next pass. Each pass of the release leg first records
+the newest ClickHouse row of every hold the record lacks or holds at an older version
+(`record_behind`), so a released hold's record is scrubbed by the next pass at the
+latest; the upsert writes nothing over a row of the same or a newer version, and nothing
+for an org whose deletion has left its stop wait. The matter name, the subjects and the
+targets are stored as JSON text, which holds any string ClickHouse stores, so no hold
+write is refused for its text. The namespace erasure scrubs a released hold's record with
+its ClickHouse row, an org's deletion deletes the org's rows, and no request reads the
+record: every hold read stays on ClickHouse.
 
 The first boot under the Postgres authority records the holds ClickHouse holds (the
 one-time step `heads_copied:legal_holds`, `server/knowledge/app/legal_holds_boot.py`),
@@ -360,7 +367,7 @@ reconcile before any erasure
 
 Under the ClickHouse authority there is one store and no record: a ClickHouse restore
 returns the holds to the backup's time, and an administrator places and releases again
-what changed since, before any server or worker starts.
+what changed since, before any worker or deleting request runs.
 
 ## Erasures and legal holds
 
@@ -374,13 +381,13 @@ leaves what the holds keep out of its counts. The erasure completes; the documen
 skipped wait for their holds, and the release leg erases them once no hold keeps them.
 The step that records them (`erasure_hold_waits.record`) runs at every run of the saga,
 whatever its checkpoint names: a step that runs again beside a hold placed since the last
-run skips a document, and the record writes its `waiting` row. A replay after a restore
+run skips a document, and the step writes its `waiting` row. A replay after a restore
 (`loom reconcile`) runs the same steps beside the holds `loom.legal_holds` has then,
-which the reconcile first brings up to their record ([a restore](#a-restore)).
-After a ClickHouse restore it runs the record last, and its completed row names the
-step. Every head committed since the restore point is owed to ClickHouse again by then,
-so of the held heads a delivery still owes the record takes those last committed up to
-the second the erasure completed in. A head keeps the time of its last commit alone
+which the reconcile has first brought up to date ([a restore](#a-restore)).
+After a ClickHouse restore it runs the step `erasure_hold_waits.record` last, and its
+completed row names the step. Every head committed since the restore point is owed to
+ClickHouse again by then, so of the held heads a delivery still owes the step takes
+those last committed up to the second the erasure completed in. A head keeps the time of its last commit alone
 (`committed_at` of `loom.knowledge_heads`), so a head committed after that second gets
 no row: a document first written after the erasure, and also a document the erasure
 kept that was committed again since. A kept one is left out only where the restored
@@ -526,8 +533,9 @@ store's own copies) before an org is deleted.
 - `server/knowledge/store/legal_holds.py`: every statement on `loom.legal_holds` and the
   coverage reads; `server/knowledge/store/pg_legal_holds.py`: the holds' record under the
   Postgres authority.
-- `server/knowledge/app/legal_holds_boot.py`: the first boot's copy into the record, and
-  the two directions of `loom reconcile` (`write_back`, `record_behind`).
+- `server/knowledge/app/legal_holds_boot.py`: the first boot's copy into the record, the
+  two directions of `loom reconcile` (`write_back`, `record_behind`), and the levelling
+  each pass of the release leg starts with (`record_behind`).
 - `server/knowledge/app/legal_holds.py`: `held_set`, `held_documents`, `assert_not_held`,
   `assert_tags_kept`, `table_ttl_reason`, the five handlers and the admin-only fields.
 - `server/knowledge/store/documents.py`: `_refuse_held`, the funnel's backstop.

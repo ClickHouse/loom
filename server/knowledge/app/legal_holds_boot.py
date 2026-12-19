@@ -1,7 +1,8 @@
 """The record of the legal holds kept level with ClickHouse: the one-time step
 `heads_copied:legal_holds` of the first boot under the Postgres authority
-(`boot.MODE_STEPS`, `server/core/mode_steps.py`) and the legal holds step of
-`loom reconcile`.
+(`boot.MODE_STEPS`, `server/core/mode_steps.py`), the legal holds step of
+`loom reconcile`, and the levelling at the start of each pass of the release leg
+(`server/knowledge/app/hold_release.py`).
 
 Under the Postgres authority every hold write records its row in Postgres loom.legal_holds
 after its ClickHouse insert (`server/knowledge/store/pg_legal_holds.py`). The boot step
@@ -9,8 +10,8 @@ records the holds written before the record existed: it walks ClickHouse loom.le
 in key order (`boot_copies.walk`) and records each hold's newest row. It leaves out the
 rows of an org whose deletion has passed its Postgres batches (`past_batches`, read once):
 the deletion would delete no row recorded now, and its count would find it. A row whose
-org or namespace Postgres cannot store is left unrecorded, logged by its key and counted.
-The step clears nothing.
+org or namespace Postgres cannot store stops the copy, named by its key, as its hold
+write fails. The step clears nothing.
 
 `loom reconcile` writes one direction, into the store that was restored, before it runs
 any erasure again. After a ClickHouse restore `write_back` inserts into ClickHouse each
@@ -19,21 +20,24 @@ After a Postgres restore `record_behind` walks ClickHouse as the boot step does 
 records each row the record lacks or holds at an older version. Both compare versions in
 the store they read, write only rows a hold write wrote, and never move a hold back to an
 older version; the store that was not restored is not written.
+
+The release leg runs `record_behind` once a pass, so a hold write whose record write
+failed is recorded by the next pass. It runs beside hold writes, erasures and org
+deletions: the upsert writes nothing over a row of the same or a newer version, so a row
+an erasure scrubbed meanwhile stays scrubbed, and nothing for an org whose deletion has
+left its stop wait.
 """
 
 from __future__ import annotations
 
-import logging
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any, NamedTuple
 
-from server.core import boot_copies, mode_steps
+from server.core import boot_copies, mode_steps, pg
 from server.core.ch import sequential_reads
 from server.knowledge.domain.legal_holds import hold_label
 from server.knowledge.store import legal_holds as store
 from server.knowledge.store import pg_legal_holds
-
-log = logging.getLogger("loom.knowledge.legal_holds_boot")
 
 # Reads the orgs whose open deletion has passed its Postgres batches
 # (`server.erasure.store.org_deletions.past_batches`).
@@ -70,44 +74,30 @@ def _versions(rows: Sequence[Mapping[str, Any]]) -> list[tuple[str, str, int, in
     return [(*_key(r), int(r["version"])) for r in rows]
 
 
-def _recordable(
-    rows: Sequence[dict[str, Any]], deleting: frozenset[str]
-) -> tuple[list[dict[str, Any]], int]:
-    """The rows to record, and how many Postgres cannot store, each logged by its key. The
-    rows of an org in `deleting` are neither."""
-    kept, unstorable = [], 0
-    for row in rows:
-        if row["org"] in deleting:
-            continue
-        if pg_legal_holds.storable(row):
-            kept.append(row)
-            continue
-        unstorable += 1
-        log.warning(
-            "legal holds record: the hold %r holds text Postgres cannot store; left unrecorded",
-            _key(row),
-        )
-    return kept, unstorable
+def _recordable(rows: Sequence[dict[str, Any]], deleting: frozenset[str]) -> list[dict[str, Any]]:
+    """The rows to record: all but those of an org in `deleting`. A row whose org or
+    namespace Postgres cannot store stops the copy, named by its key: its hold write fails
+    the same way, and no hold is left unrecorded without a word."""
+    kept = [row for row in rows if row["org"] not in deleting]
+    for row in kept:
+        if pg.unstorable([row["org"], row["namespace"]]):
+            raise ValueError(
+                f"legal holds record: the hold {_key(row)!r} is in an org or namespace "
+                "whose name Postgres cannot store"
+            )
+    return kept
 
 
 def mode_step(ch: Any, past_batches: PastBatches) -> mode_steps.Step:
     """The step's pages, leaving out the orgs `past_batches` names."""
     deleting: frozenset[str] | None = None
-    skipped = 0
 
     async def page(after: Any) -> mode_steps.Page:
-        nonlocal deleting, skipped
+        nonlocal deleting
         if deleting is None:
             deleting = await past_batches()
         rows, last = await store.copy_page(after, ch=ch)
-        kept, unstorable = _recordable(rows, deleting)
-        skipped += unstorable
-        # A boot that resumed the walk counts the pages it read; an earlier boot logged
-        # the keys of its own.
-        if last is None and skipped:
-            log.warning(
-                "legal holds record: %d hold(s) Postgres cannot store left unrecorded", skipped
-            )
+        kept = _recordable(rows, deleting)
 
         async def insert(conn: Any) -> int:
             return await pg_legal_holds.record_on(conn, kept)
@@ -141,15 +131,16 @@ async def write_back(ch: Any, *, apply: bool) -> Brought:
 
 
 async def record_behind(ch: Any, past_batches: PastBatches, *, apply: bool) -> Brought:
-    """After a Postgres restore: each hold's newest ClickHouse row the record lacks or
-    holds at an older version, recorded with `apply`, leaving out the orgs `past_batches`
-    names. ClickHouse is not written."""
+    """Each hold's newest ClickHouse row the record lacks or holds at an older version,
+    recorded with `apply`, leaving out the orgs `past_batches` names: the legal holds step
+    of a reconcile after a Postgres restore, and the release leg's levelling. ClickHouse
+    is not written."""
     deleting = await past_batches()
     compared, behind, after = 0, [], None
     while True:
         with sequential_reads():
             rows, after = await store.copy_page(after, ch=ch)
-        kept, _ = _recordable(rows, deleting)
+        kept = _recordable(rows, deleting)
         compared += len(kept)
         keys = await pg_legal_holds.behind(_versions(kept))
         late = [r for r in kept if _key(r) in keys]

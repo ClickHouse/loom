@@ -31,6 +31,7 @@ from server.erasure.app.saga_steps import (
 )
 from server.erasure.domain.held_scope import DocFilter, HeldScope
 from server.erasure.domain.scopes import PERSON_COLUMNS
+from server.erasure.store import org_deletions
 from server.erasure.store.ledger import trusted_row as _trusted_row
 from server.knowledge.app import (
     latch_boot,
@@ -1057,6 +1058,9 @@ def _hold_directions(monkeypatch: pytest.MonkeyPatch, order: list[str]) -> None:
         return legal_holds_boot.Brought(5, [behind])
 
     async def record_behind(ch: Any, past: Any, *, apply: bool) -> legal_holds_boot.Brought:
+        # The orgs left out are the deletion ledger's: a row recorded for an org past its
+        # batches would outlive the org's deletion.
+        assert past is org_deletions.past_batches
         order.append(f"record_behind apply={apply}")
         return legal_holds_boot.Brought(5, [behind._replace(why="")])
 
@@ -1120,12 +1124,16 @@ def test_the_restored_store_gets_the_legal_holds_before_any_erasure_runs_again(
     assert printed in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("apply", [True, False])
 @pytest.mark.parametrize("restored", ["clickhouse", "postgres"])
 def test_legal_holds_not_brought_forward_run_no_erasure(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], restored: str
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    restored: str,
+    apply: bool,
 ) -> None:
-    """Fails when the reconcile runs an erasure again, or ends as done, on legal holds it
-    could not bring forward."""
+    """Fails when the reconcile, or its dry run, runs an erasure again, or ends as done,
+    on legal holds it could not bring forward."""
     order: list[str] = []
     _erasure_order(monkeypatch, order)
 
@@ -1135,7 +1143,7 @@ def test_legal_holds_not_brought_forward_run_no_erasure(
     monkeypatch.setattr(legal_holds_boot, "write_back", unreachable)
     monkeypatch.setattr(legal_holds_boot, "record_behind", unreachable)
     steps: list[cli_restore.StepTime] = []
-    rc = asyncio.run(cli_restore.reconcile(restored, _now(), apply=True, ch=_CH(), steps=steps))
+    rc = asyncio.run(cli_restore.reconcile(restored, _now(), apply=apply, ch=_CH(), steps=steps))
     assert rc == 1
     assert "erase" not in order and "requeue" not in order and "reset" not in order
     assert steps[-1].step == "legal_holds"

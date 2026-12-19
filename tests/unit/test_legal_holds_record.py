@@ -3,15 +3,15 @@
 then records it with one upsert that replaces only an older version; the ClickHouse
 authority sends Postgres nothing; a hold's free text is recorded as JSON text and read
 back byte for byte; the write-back after a ClickHouse restore inserts only the recorded
-rows ClickHouse lacks or holds at an older version; and the first boot's step records
-each hold's newest row a page at a time. The statements run on both stores in
-tests/integration/test_restore_reconcile.py."""
+rows ClickHouse lacks or holds at an older version; the first boot's step records each
+hold's newest row a page at a time; and a target is recorded as `[kind, value, source_id]`
+whether a handler built the row or the driver read it. The statements run on both stores
+in tests/integration/test_restore_reconcile.py."""
 
 from __future__ import annotations
 
 import asyncio
 import json
-import logging
 import re
 from datetime import UTC, datetime
 from typing import Any
@@ -21,6 +21,7 @@ import pytest
 from server import boot
 from server.core import boot_copies, pg
 from server.core.ch import sequential_reads_active
+from server.erasure.store import org_deletions
 from server.knowledge.app import legal_holds_boot
 from server.knowledge.app.legal_holds_boot import Behind, Brought
 from server.knowledge.store import legal_holds as store
@@ -31,6 +32,8 @@ from tests.unit.schema_ddl import column_names
 ORG, NS = "acme", "legal"
 PLACED = datetime(2026, 12, 3, 9, 30)
 STEP = "heads_copied:legal_holds"
+# The targets of `_hold`, as the record stores them.
+TARGETS = json.dumps([["source", "weekly-planning", "id-1"], ["document", "doc://a.md", ""]])
 
 
 def _hold(no: int, *, version: int, state: str = "active", org: str = ORG) -> dict[str, Any]:
@@ -54,6 +57,13 @@ def _hold(no: int, *, version: int, state: str = "active", org: str = ORG) -> di
         "erased_at": None,
         "version": version,
     }
+
+
+def _read(row: dict[str, Any]) -> dict[str, Any]:
+    """`row` as the driver reads it from ClickHouse: each target, a named tuple of the
+    table, comes back as a mapping."""
+    names = ("kind", "value", "source_id")
+    return row | {"targets": [dict(zip(names, t, strict=True)) for t in row["targets"]]}
 
 
 class FakePG:
@@ -115,14 +125,53 @@ def test_a_hold_write_inserts_then_records_with_one_guarded_upsert(
     asyncio.run(store.write(row, ch=ch))  # type: ignore[arg-type]
     assert ch.inserted == [("loom.legal_holds", [row])]
     assert events == ["clickhouse", "postgres"]
-    ((sql, _),) = fake_pg.calls
-    assert sql.startswith("INSERT INTO loom.legal_holds AS h (org, namespace, hold_no, ")
+    ((sql, args),) = fake_pg.calls
+    assert " INSERT INTO loom.legal_holds AS h (org, namespace, hold_no, " in sql
     assert "ON CONFLICT (org, namespace, hold_no) DO UPDATE SET " in sql
     assert sql.endswith(" WHERE EXCLUDED.version > h.version RETURNING 1")
     updated = dict(re.findall(r"(\w+) = EXCLUDED\.(\w+)", sql))
     written = [c for c in pg_legal_holds.COLUMNS if c not in pg_legal_holds.KEY]
     assert updated == {c: c for c in written}  # the newer row replaces every column
     assert fake_pg.stored()["version"] == 41 and fake_pg.stored()["hold_no"] == 7
+    assert args[0] == [ORG]  # `$1`, the orgs the statement reads the deletions of
+
+
+def test_the_upsert_records_nothing_for_an_org_whose_deletion_left_its_stop_wait(
+    fake_pg: FakePG, events: list[str]
+) -> None:
+    """Fails when the statement that records a hold can write a row the org's deletion
+    no longer deletes: it reads the org's deletion and writes in one statement, under a
+    share lock the step that ends the stop wait waits for. The statement runs against
+    Postgres in tests/integration/test_restore_reconcile.py."""
+    asyncio.run(store.write(_hold(7, version=41), ch=_CH(events)))  # type: ignore[arg-type]
+    ((sql, _),) = fake_pg.calls
+    assert sql.startswith(
+        "WITH deleting AS MATERIALIZED (SELECT org, step FROM loom.org_deletions "
+        "WHERE org = ANY($1::text[]) FOR SHARE) INSERT INTO loom.legal_holds AS h ("
+    )
+    assert pg_legal_holds.COLUMNS[0] == "org"  # what `$1` binds
+    guard = re.search(r"WHERE NOT EXISTS \(SELECT 1 FROM deleting d WHERE (.+?)\) ON CONFLICT", sql)
+    assert guard is not None
+    writable = sorted(re.findall(r"'(\w+)'", guard.group(1)))
+    assert guard.group(1) == "d.org = k.org AND d.step NOT IN ('wait', 'cancelled')"
+    assert writable == sorted([org_deletions.WAIT, org_deletions.CANCELLED])
+
+
+def test_a_target_is_recorded_as_one_shape_from_a_handler_and_from_the_driver(
+    fake_pg: FakePG, events: list[str]
+) -> None:
+    """Fails when a row read from ClickHouse, whose targets the driver hands as mappings,
+    is recorded in another shape than the row a handler built, or is read back as
+    anything but (kind, value, source_id)."""
+    built = _hold(7, version=41)
+    asyncio.run(store.record([built]))
+    from_handler = fake_pg.stored()
+    asyncio.run(store.record([_read(built)]))
+    from_driver = fake_pg.stored()
+    assert from_handler["targets"] == from_driver["targets"] == TARGETS
+    assert from_handler == from_driver
+    fake_pg.rows = [from_driver]
+    assert asyncio.run(pg_legal_holds.page(pg_legal_holds.FIRST, 10)) == [built]
 
 
 def test_the_clickhouse_authority_sends_postgres_nothing(
@@ -151,7 +200,6 @@ def test_text_postgres_cannot_store_as_text_is_recorded_and_read_back_byte_for_b
         "targets": [("document", "doc://a\x00b.md", ""), ("source", "plan\udfff", "id-1")],
         "released_at": datetime(2026, 12, 4, 10, 0, 0, 250000),
     }
-    assert pg_legal_holds.storable(row)
     asyncio.run(store.write(row, ch=_CH(events)))  # type: ignore[arg-type]
     stored = fake_pg.stored()
     for column in ("reason", "targets", "placed_by", "updated_by", "released_by"):
@@ -180,12 +228,6 @@ def test_a_record_write_that_fails_fails_the_hold_write_after_its_insert(
     with pytest.raises(ConnectionError):
         asyncio.run(store.write(row, ch=ch))  # type: ignore[arg-type]
     assert ch.inserted == [("loom.legal_holds", [row])]
-
-
-def test_only_a_key_postgres_cannot_store_is_unstorable() -> None:
-    assert not pg_legal_holds.storable(_hold(7, version=1, org="ac\x00me"))
-    assert not pg_legal_holds.storable(_hold(7, version=1) | {"namespace": "le\udc00gal"})
-    assert pg_legal_holds.storable(_hold(7, version=1) | {"reason": "\x00"})
 
 
 def test_the_rows_behind_are_one_join_over_the_bound_versions(fake_pg: FakePG) -> None:
@@ -275,11 +317,12 @@ def test_the_write_back_reads_the_record_in_keyset_pages(monkeypatch: pytest.Mon
 
 class _Walked:
     """loom.legal_holds as `boot_copies.walk` reads it: the probe and the page answered
-    from `rows` in key order, a hold number compared as a number, as ClickHouse compares
-    its UInt32 column with a bound String. Each read's parameters are recorded."""
+    from `rows` in key order, each row as the driver reads it (`_read`), a hold number
+    compared as a number, as ClickHouse compares its UInt32 column with a bound String.
+    Each read's parameters are recorded."""
 
     def __init__(self, rows: list[dict[str, Any]]) -> None:
-        self.rows = sorted(rows, key=self._key)
+        self.rows = sorted((_read(r) for r in rows), key=self._key)
         self.reads: list[tuple[str, dict[str, Any]]] = []
 
     @staticmethod
@@ -311,10 +354,12 @@ class _Walked:
 
 
 class _Conn:
-    """The connection a page's insert runs on: the rows each upsert bound."""
+    """The connection a page's insert runs on: the rows each upsert bound, and the
+    targets bound with them."""
 
     def __init__(self) -> None:
         self.recorded: list[tuple[str, str, int, int]] = []
+        self.targets: list[str] = []
 
     async def fetch(self, sql: str, *args: Any) -> list[Any]:
         assert sql.endswith(" WHERE EXCLUDED.version > h.version RETURNING 1")
@@ -323,6 +368,7 @@ class _Conn:
             zip(*(bound[c] for c in ("org", "namespace", "hold_no", "version")), strict=True)
         )
         self.recorded.extend(keys)
+        self.targets.extend(bound["targets"])
         return [1] * len(keys)
 
 
@@ -347,11 +393,21 @@ def _run_step(ch: Any, past: frozenset[str] = frozenset()) -> tuple[_Conn, int]:
     return asyncio.run(run())
 
 
-def test_the_boot_step_is_registered_and_built_over_the_orgs_past_their_batches() -> None:
+def test_the_boot_step_is_registered_and_built_over_the_orgs_past_their_batches(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the registered step is built over another reader than the deletion
+    ledger's: a row recorded for an org past its batches outlives the org's deletion."""
     assert STEP in boot.MODE_STEPS
     assert list(boot.MODE_STEPS).index(STEP) > list(boot.MODE_STEPS).index(
         "heads_copied:record_schemas"
     )
+    built: list[tuple[Any, ...]] = []
+    monkeypatch.setattr(legal_holds_boot, "mode_step", lambda *args: built.append(args) or "step")
+    ch = object()
+    assert boot.MODE_STEPS[STEP](ch, None) == "step"  # type: ignore[arg-type]
+    ((client, reader),) = built
+    assert client is ch and reader is org_deletions.past_batches
 
 
 def test_the_boot_step_records_each_hold_once_across_a_page_inside_one_namespace(
@@ -364,64 +420,67 @@ def test_the_boot_step_records_each_hold_once_across_a_page_inside_one_namespace
     ch = _Walked([_hold(no, version=100 + no) for no in range(1, 13)])
     conn, pages = _run_step(ch)
     assert conn.recorded == [(ORG, NS, no, 100 + no) for no in range(1, 13)]
+    assert conn.targets == [TARGETS] * 12
     assert pages == 5  # four of three holds, and the empty tail
     cursors = [params.get("k2") for sql, params in ch.reads if " FINAL" in sql]
     assert cursors == [None, 3, 6, 9, 12]  # the fourth starts past hold 9 and reads 10 to 12
     assert all("FROM loom.legal_holds FINAL" in sql for sql, _ in ch.reads if "LIMIT 1" not in sql)
 
 
-def test_the_boot_step_leaves_out_an_org_past_its_batches_and_a_key_postgres_cannot_store(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """Fails when the step records a row the org's deletion would no longer delete, or
-    stops on a key Postgres cannot store instead of leaving it, logged and counted."""
-    rows = [
-        _hold(1, version=11),
-        _hold(1, version=12, org="gone"),
-        _hold(1, version=13, org="ze\x00ro"),
-        _hold(2, version=14),
-    ]
-    with caplog.at_level(logging.WARNING, logger="loom.knowledge.legal_holds_boot"):
-        conn, _ = _run_step(_Walked(rows), frozenset({"gone"}))
+def test_the_boot_step_leaves_out_an_org_past_its_batches() -> None:
+    """Fails when the step records a row the org's deletion would no longer delete."""
+    rows = [_hold(1, version=11), _hold(1, version=12, org="gone"), _hold(2, version=14)]
+    conn, _ = _run_step(_Walked(rows), frozenset({"gone"}))
     assert conn.recorded == [(ORG, NS, 1, 11), (ORG, NS, 2, 14)]
-    messages = [r.getMessage() for r in caplog.records]
-    assert any("('ze\\x00ro', 'legal', 1)" in m and "left unrecorded" in m for m in messages)
-    assert messages[-1] == "legal holds record: 1 hold(s) Postgres cannot store left unrecorded"
+    assert conn.targets == [TARGETS] * 2
+
+
+@pytest.mark.parametrize("name", ["org", "namespace"])
+def test_the_copy_stops_on_a_hold_whose_name_postgres_cannot_store(name: str) -> None:
+    """Fails when the copy passes over a hold it cannot record, or records the holds
+    past it and reports the copy done: it stops, naming the hold's key."""
+    rows = [_hold(1, version=11), _hold(2, version=13) | {name: "ze\x00ro"}]
+    with pytest.raises(ValueError, match="whose name Postgres cannot store") as stopped:
+        _run_step(_Walked(rows))
+    assert "ze\\x00ro" in str(stopped.value) and ", 2)" in str(stopped.value)
+
+    async def past_batches() -> frozenset[str]:
+        return frozenset()
+
+    with pytest.raises(ValueError, match="whose name Postgres cannot store"):
+        asyncio.run(legal_holds_boot.record_behind(_Walked(rows), past_batches, apply=True))
 
 
 def test_a_postgres_restore_records_only_the_rows_the_record_is_behind_on(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, fake_pg: FakePG
 ) -> None:
     """Fails when the copy after a Postgres restore writes a row the record holds at the
-    ClickHouse version, records an org past its batches, or writes on a dry run."""
+    ClickHouse version, records an org past its batches, writes on a dry run, or binds
+    the targets the driver read in another shape than a hold write binds."""
     rows = [_hold(no, version=100 + no) for no in (1, 2, 3)] + [_hold(1, version=7, org="gone")]
     asked: list[list[tuple[str, str, int, int]]] = []
-    recorded: list[list[dict[str, Any]]] = []
 
     async def behind(versions: list[tuple[str, str, int, int]]) -> set[tuple[str, str, int]]:
         asked.append(list(versions))
         return {(ORG, NS, 2), (ORG, NS, 3)} & {v[:3] for v in versions}
 
-    async def record(late: list[dict[str, Any]]) -> int:
-        recorded.append(list(late))
-        return len(late)
-
     async def past_batches() -> frozenset[str]:
         return frozenset({"gone"})
 
     monkeypatch.setattr(pg_legal_holds, "behind", behind)
-    monkeypatch.setattr(pg_legal_holds, "record", record)
     monkeypatch.setattr(boot_copies, "PAGE", 2)
     expected = Brought(3, [Behind(ORG, NS, 2, "active"), Behind(ORG, NS, 3, "active")])
     walked = _Walked(rows)
     assert (
         asyncio.run(legal_holds_boot.record_behind(walked, past_batches, apply=False)) == expected
     )
-    assert recorded == []  # a dry run sends no upsert
+    assert fake_pg.calls == []  # a dry run sends no upsert
     asked.clear()
     assert asyncio.run(legal_holds_boot.record_behind(walked, past_batches, apply=True)) == expected
     assert [v for page in asked for v in page] == [(ORG, NS, no, 100 + no) for no in (1, 2, 3)]
-    assert [r["hold_no"] for page in recorded for r in page] == [2, 3]
+    bound = [dict(zip(pg_legal_holds.COLUMNS, args, strict=True)) for _, args in fake_pg.calls]
+    assert [no for page in bound for no in page["hold_no"]] == [2, 3]
+    assert [targets for page in bound for targets in page["targets"]] == [TARGETS] * 2
 
 
 def test_the_reconcile_prints_one_line_for_each_hold_behind() -> None:

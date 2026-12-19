@@ -21,7 +21,7 @@ import contextlib
 import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -116,6 +116,48 @@ def _rows(ch_client: Any, table: str, org: str, ns: str, uri: str) -> int:
             parameters={"o": org, "n": ns, "u": uri},
         ).result_rows[0][0]
     )
+
+
+_HOLD_TIMES = ("placed_at", "updated_at", "released_at", "erased_at")
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+
+
+def _hold_fields(row: dict[str, Any]) -> dict[str, Any]:
+    """A hold row to compare across the stores: each time as milliseconds since the epoch
+    and each target as (kind, value, source_id), whichever way a driver hands them."""
+    out = dict(row)
+    for column in _HOLD_TIMES:
+        at = out[column]
+        if at is not None:
+            at = at.replace(tzinfo=UTC) if at.tzinfo is None else at.astimezone(UTC)
+            out[column] = (at - _EPOCH) // timedelta(milliseconds=1)
+    out["targets"] = [
+        (t["kind"], t["value"], t["source_id"]) if isinstance(t, dict) else tuple(t)
+        for t in out["targets"]
+    ]
+    return out
+
+
+def hold_rows(ch_client: Any, org: str) -> dict[tuple[str, int], dict[str, Any]]:
+    """Every column of the newest ClickHouse row of each hold of `org`:
+    (namespace, hold number) -> the row."""
+    from server.knowledge.store import pg_legal_holds
+
+    got = ch_client.query(
+        f"SELECT {', '.join(pg_legal_holds.COLUMNS)} FROM loom.legal_holds FINAL "
+        "WHERE org = {o:String}",
+        parameters={"o": org},
+    )
+    rows = [dict(zip(got.column_names, r, strict=True)) for r in got.result_rows]
+    return {(r["namespace"], r["hold_no"]): _hold_fields(r) for r in rows}
+
+
+async def recorded_holds(org: str) -> dict[tuple[str, int], dict[str, Any]]:
+    """The same of the org's record in Postgres, read as a reconcile reads it."""
+    from server.knowledge.store import pg_legal_holds
+
+    rows = await pg_legal_holds.page((org, "", 0), 10_000)
+    return {(r["namespace"], r["hold_no"]): _hold_fields(r) for r in rows if r["org"] == org}
 
 
 def _versions_left(ch_client: Any, org: str, ns: str, uri: str) -> int:
@@ -227,9 +269,27 @@ async def test_a_namespace_erasure_skips_a_held_document_and_finishes_when_relea
     refused = api.call("namespace.delete")
     assert refused.status_code == 423, refused.text[:400]
     assert refused.json()["detail"]["hold_ids"] == ["H-1"]
+    if pg.enabled():
+        # The record holds the hold the erasure outlived as ClickHouse does, field for
+        # field: active, marked erased, with its matter and target.
+        async with stores():
+            recorded = await recorded_holds(org)
+        assert recorded == hold_rows(ch_client, org)
+        (row,) = recorded.values()
+        assert row["state"] == "active" and row["erased_at"] is not None
+        assert (row["reason"], row["targets"]) == ("Matter 2026-14", [("document", held, "")])
 
     released = _release(api, "H-1")
     assert released["released"] is True
+    if pg.enabled():
+        # The release wrote it scrubbed, in the record too: its number and times only.
+        async with stores():
+            recorded = await recorded_holds(org)
+        assert recorded == hold_rows(ch_client, org)
+        (row,) = recorded.values()
+        assert (row["state"], row["reason"], row["targets"]) == ("released", "", [])
+        assert row["placed_by"] == row["updated_by"] == row["released_by"] == ""
+        assert row["released_at"] is not None and row["erased_at"] is not None
     assert await _leg(org, ns) == 1
     for table in ("loom.documents", "loom.chunks"):
         assert _rows(ch_client, table, org, ns, held) == 0, table

@@ -574,8 +574,10 @@ says; then:
 Under the ClickHouse authority the legal holds live in ClickHouse alone, and a restore
 returns them to the backup's time: a hold placed since is absent, one released since is
 active, and a change of targets since is undone. After the restore, and before any worker
-or deleting request runs, list the holds (`loom holds list --all-namespaces --include-released`), place
-again each hold placed since the backup and release again each one released since.
+or deleting request runs, start the server with its workers off
+(`LOOM_BACKGROUND_WORKERS=off`), on an address no client is configured for, list the holds
+(`loom holds list --all-namespaces --include-released`), place again each hold placed
+since the backup and release again each one released since.
 
 A [cell](../architecture/cells.md)'s Postgres carries org triggers that refuse a row for an
 org the cell holds no tenancy row for, and a `loom.tenancy` guard that refuses a tenancy
@@ -671,7 +673,7 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   in, in Postgres's heads and owed rows and on ClickHouse's versions: a name set after
   that second is a write the erasure did not cover. A replay keeps the documents a legal
   hold covers, as every run of the erasure does: it reads the holds from ClickHouse
-  `loom.legal_holds`, which the legal holds step below has brought up to their record,
+  `loom.legal_holds`, which the legal holds step below has brought up to date,
   and after a ClickHouse restore it writes the erasure's `waiting` rows of
   `loom.erasure_hold_waits` again as its last step. Every head committed since the point is owed to ClickHouse
   again by then, so of the held documents whose head a delivery still owes it records

@@ -1355,8 +1355,9 @@ async def handle_knowledge_legal_hold_update(
             )
             await store.write(hold_row(hold))
     if not changed:
-        # The repeat of a call whose record write failed changes nothing and brings the
-        # record up to the stored row.
+        # A hold write whose record write failed fails the call, and the next pass of the
+        # release leg records the stored row. The repeat of an update that changes nothing
+        # records it at once; the repeat of a removal is refused, the removal being stored.
         await record([hold_row(hold)])
     return KnowledgeLegalHoldUpdateOutput(hold=await _answered(hold), would_run=wr, changed=changed)
 
@@ -1384,7 +1385,8 @@ async def handle_knowledge_legal_hold_release(
 ) -> KnowledgeLegalHoldReleaseOutput:
     """Release a hold: as an update removing every target, with nothing to keep. A hold
     already released answers `released: false` and writes no hold row; unless a dry run,
-    it records the stored row, as the repeat of a call whose record write failed needs."""
+    it records the stored row, so the repeat of a release whose record write failed is
+    recorded at once and not by the release leg's next pass."""
     org, ns, no = input.org, input.namespace, parse_hold_label(input.hold_id)
     hold = await _stored_hold(org, ns, no)
     if hold.state != "active":

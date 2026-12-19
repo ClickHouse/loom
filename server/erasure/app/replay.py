@@ -307,10 +307,11 @@ def _beside_holds(scope_type: str, name: str, step: Any, erasure_id: str) -> Any
     or namespace erasure has one) beside legal holds, as the erasure's own run runs it
     (`saga_steps.beside_holds`), so a document a hold covers keeps its rows, chunks,
     original and head and the names on it. The holds are the ones the stores hold when
-    the step runs: after a ClickHouse restore, the restored `loom.legal_holds`. A step
-    of the Postgres authority, which a replay runs after a Postgres restore alone, runs
-    once under the filter by address (`saga_steps.held_by_address`), however many
-    documents are held: it leaves out the held documents the erasure waits on.
+    the step runs: after a ClickHouse restore, `loom.legal_holds` as the reconcile's legal
+    holds step left it. A step of the Postgres authority, which a replay runs after a
+    Postgres restore alone, runs once under the filter by address
+    (`saga_steps.held_by_address`), however many documents are held: it leaves out the
+    held documents the erasure waits on.
     `beside_holds` past one filter runs a page of the scope's addresses in ClickHouse
     that no hold covers, and a completed erasure left none, so no page would reach the
     restored heads of a held namespace. A catalog row or upload record of a held
