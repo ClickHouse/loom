@@ -151,37 +151,118 @@ def test_apply_sends_the_revision_the_note_and_the_source_given(
     server.calls.clear()
     capsys.readouterr()
     flags = ["--apply", "--expected-revision", "1", "--note", "second cut"]
-    flags += ["--source-repo", "https://example.test/team/skills", "--source-commit", "c0ffee"]
+    flags += ["--source-repo", "https://git.example/acme/api.git", "--source-commit", "c0ffee"]
     assert _save(folder, *flags, "--json") == 0
     answer = json.loads(capsys.readouterr().out)
     assert (answer["written"], answer["revision"], answer["revision_state"]) == (True, 2, "draft")
     ((_, sent),) = server.calls
     assert (sent["expected_revision"], sent["note"]) == (1, "second cut")
-    assert sent["source"] == {"repo": "https://example.test/team/skills", "commit": "c0ffee"}
+    assert sent["source"] == {"repo": "git.example/acme/api", "commit": "c0ffee"}
     assert [f["path"] for f in sent["files"]] == ["SKILL.md", "reference.md"]
     assert server.store.rows[-1]["note"] == "second cut"
 
 
-def test_a_source_repo_url_is_sent_stored_and_printed_without_its_user_info(
-    server: _Server, folder: Path, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize(
+    "typed",
+    [
+        "https://ci:made-up@git.example/acme/api.git",
+        "ci:made-up@git.example/acme/api",
+        "ci@git.example:acme/api.git",
+    ],
+)
+def test_a_source_repo_is_sent_stored_and_printed_as_its_host_owner_and_name(
+    server: _Server, folder: Path, capsys: pytest.CaptureFixture[str], typed: str
 ) -> None:
     """Fails when the plan or the command it prints, the `source.repo` a save sends or
-    the `origin` the saved revision holds carries the user info of the URL
-    `--source-repo` was given. The printed command is read as a shell splits it, not
-    through the parser, whose reading of the option would hide a printed user info."""
-    typed = ("--source-repo", "https://ci:made-up@example.test/team/skills")
-    named = "https://example.test/team/skills"
-    assert _save(folder, *typed) == 0
-    plan = capsys.readouterr().out
-    words = shlex.split(plan.splitlines()[-1])
+    the `origin` the saved revision holds names the repository of a `--source-repo` with
+    a login otherwise than by its `host/owner/name`, or holds another part of the value.
+    The printed command is read as a shell splits it, not through the parser, whose
+    reading of the option would hide a printed user info."""
+    named = "git.example/acme/api"
+    assert _save(folder, "--source-repo", typed) == 0
+    plan = capsys.readouterr()
+    words = shlex.split(plan.out.splitlines()[-1])
     assert words[words.index("--source-repo") + 1] == named
     server.calls.clear()
-    assert _save(folder, "--apply", *typed) == 0
+    assert _save(folder, "--apply", "--source-repo", typed, "--json") == 0
     ((_, sent),) = server.calls
     assert sent["source"] == {"repo": named}
     assert json.loads(server.store.rows[-1]["origin"])["source"]["repo"] == named
-    said = (plan, capsys.readouterr().out, json.dumps(sent), server.store.rows[-1]["origin"])
+    saved = capsys.readouterr()
+    said = (plan.out, plan.err, saved.out, saved.err, json.dumps(sent))
     assert not any(mark in text for text in said for mark in ("ci:", "ci@", "made-up"))
+
+
+def test_a_source_repo_whose_path_has_more_than_two_parts_is_sent_by_every_part(
+    server: _Server, folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the `source.repo` a save sends, or the command its plan prints, leaves
+    out a part of the path of a `--source-repo` whose path has more than two parts."""
+    typed = ("--source-repo", "https://ci:made-up@git.example/acme/platform/api.git")
+    assert _save(folder, *typed) == 0
+    words = shlex.split(capsys.readouterr().out.splitlines()[-1])
+    assert words[words.index("--source-repo") + 1] == "git.example/acme/platform/api"
+    server.calls.clear()
+    assert _save(folder, "--apply", *typed) == 0
+    ((_, sent),) = server.calls
+    assert sent["source"] == {"repo": "git.example/acme/platform/api"}
+
+
+# What `loom skill save` says of a `--source-repo` that names no repository: the forms
+# that name one, and none of the value.
+SOURCE_NOT_NAMED = (
+    "loom skill save: --source-repo names no repository: pass repo:<id>, a code namespace, "
+    "an owner/name or host/owner/name with no @, ? or #, or a URL of a host, an owner and "
+    "a name with no @, ? or # after the host; nothing was sent\n"
+)
+
+
+@pytest.mark.parametrize(
+    "typed",
+    [
+        "https://made/up@git.example/acme/api.git",
+        "ci:made-up@git.example/api",
+        "ci:made/up/more@git.example/acme/api",
+        "https://git.example/api.git",
+        "https://git.example/acme/api.git?name=made-up",
+        "git.example/acme/api#made-up",
+        "git.example/acme/api@v2",
+    ],
+)
+@pytest.mark.parametrize("flags", [(), ("--apply",), ("--json",), ("--apply", "--json")])
+def test_a_source_repo_that_names_no_repository_is_not_sent_or_printed(
+    server: _Server,
+    folder: Path,
+    capsys: pytest.CaptureFixture[str],
+    typed: str,
+    flags: tuple[str, ...],
+) -> None:
+    """Fails when `loom skill save`, with or without `--apply` and `--json`, for a
+    `--source-repo` that names no `host/owner/name` and holds `://`, an `@`, a `?` or a
+    `#`, sends a request, saves a revision, prints a part of the value on standard
+    output or on standard error, or ends otherwise than with exit 2 and the line that
+    names what `--source-repo` takes."""
+    assert _save(folder, "--source-repo", typed, *flags) == 2
+    said = capsys.readouterr()
+    assert (said.out, said.err) == ("", SOURCE_NOT_NAMED)
+    assert server.calls == [] and server.store.rows == []
+
+
+@pytest.mark.parametrize(
+    "named", ["repo:f838eeb29e", "code-api", "acme/api", "git.example/acme/api"]
+)
+def test_each_name_the_refusal_of_a_source_repo_offers_is_sent_as_given(
+    server: _Server, folder: Path, capsys: pytest.CaptureFixture[str], named: str
+) -> None:
+    """Fails when a `--source-repo` in a form the refusal offers is refused, or is sent
+    or printed as another text than the one given."""
+    assert _save(folder, "--source-repo", named) == 0
+    words = shlex.split(capsys.readouterr().out.splitlines()[-1])
+    assert words[words.index("--source-repo") + 1] == named
+    server.calls.clear()
+    assert _save(folder, "--apply", "--source-repo", named) == 0
+    ((_, sent),) = server.calls
+    assert sent["source"] == {"repo": named}
 
 
 def test_apply_of_the_latest_revisions_files_says_unchanged_and_exits_0(

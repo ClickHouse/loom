@@ -1201,16 +1201,28 @@ The project name is the **git toplevel basename** of the working directory
 The repository's **stable identity is its remote**: every
 capture, run and session memory also carries `repo:<id>`, where `id` is the
 first ten hex digits of `sha256` over a remote's normalised URL (scheme, user,
-`.git`, port, trailing slash and case dropped, so `git@github.com:Acme/App.git`
-and `https://github.com/acme/app` agree). The remote is the one the checkout's
+`.git`, the port of a URL, trailing slash and case dropped, so
+`git@github.com:Acme/App.git` and `https://github.com/acme/app` agree). The remote is the one the checkout's
 index matched, else `upstream`, else `origin`, else the first remote. Two clones
 of different repositories both called `app` do not share memory, and a renamed
 clone keeps its history. `LOOM_REPO_REMOTE` overrides the URL the hooks read; a checkout with
 no remote carries the `project:` tag only. A remote's URL and that override are
 read by [the rule for a repository reference](../../docs/features/code-index/repositories.md#how-loom-reads-a-repository-reference),
-as the server reads one: the id is that of the address without its user info. One that is
+as the server reads one: the id is that of the address without its user info, and it is the
+id the server derives from the same address. One that is
 longer than 1,024 characters once read by that rule (its user info is not counted) names no
-repository, and the checkout carries the `project:` tag only. A checkout is asked about at
+repository, and neither does one with no repository identity by that rule: an `@`, a `?` or
+a `#` in a part of its reduction to host and path, the first three parts or one past them,
+once the host is read after its last `@` (`https://host/owner/name@v2`,
+`https://host/owner/name.git?ref=main`). Such a checkout carries no `repo:` tag: it
+sends no `X-Loom-Repo` header, an empty `repo` with `run.begin`, none with `run.intent` and
+no `repo_id` or `repo_slug` with its run or its observations, the
+session's first lines print no part of that remote, and the code index is asked about no
+name from it. A configured repository (`code_repo`) with no identity is not asked about
+either, and neither is a remote or a configured repository that is a local path written
+with backslashes (`C:\repo\app`). `LOOM_REPO_REMOTE` set to an address of the repository
+that has an identity tags the checkout by it; a repository whose own path holds an `@` is named in an operation by its
+`repo:<id>`, its code namespace or its `owner/name`. A checkout is asked about at
 most eight repositories in the code index: `origin`, `upstream` and the configured one, then
 the other remotes in `git remote` order; name another with `code_repo`. Observations also record
 `repo_slug` (`owner/name`) and `rel_dir` (where under the root the agent was
