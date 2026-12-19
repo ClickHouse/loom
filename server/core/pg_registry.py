@@ -389,7 +389,7 @@ def exactly(column: str, param: str) -> str:
     """`column = param` for a read of one org. The folded half lets the read use the
     `(org, lower(column COLLATE "C"))` index; the exact half keeps the case-sensitive
     match ClickHouse-only makes."""
-    return f"{folded(column)} = {folded(param + '::text')} AND {column} = {param}"
+    return f"({folded(column)} = {folded(param + '::text')} AND {column} = {param})"
 
 
 def _column(name: str) -> str:
