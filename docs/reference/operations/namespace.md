@@ -746,7 +746,7 @@ Integrity report for one namespace, in one call, shaped for the agent that just 
 | `confidence_floor` | `float` | `0.5` | Rows below this confidence with no source pointer are the agent's own unqualified inferences — reported as info, not error. |
 | `embed_grace_seconds` | `int` | `600` | A memory without a vector younger than this is the embedding worker's normal lag, not a finding. |
 | `strict` | `bool` | `False` | True makes `healthy` require zero warnings as well as zero errors. |
-| `keys` | `list[str]` | *(computed)* | Scope every check to these memory keys — the keys one session wrote — so a Stop hook can run the report per task at O(session) cost. |
+| `keys` | `list[str]` | *(computed)* | Scope every check to these memory keys — the keys one session wrote — so a Stop hook can run the report per task at O(session) cost; a list too long for one read is refused with 422. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

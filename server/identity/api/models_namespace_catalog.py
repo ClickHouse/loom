@@ -384,7 +384,8 @@ class NamespaceValidateInput(BaseModel):
     strict: bool = False
     # Scope every check to these memory keys — the keys one
     # session wrote — so a Stop hook can run the report per task at O(session)
-    # cost. Empty (the default) is the whole-namespace report.
+    # cost; a list too long for one read is refused with 422. Empty (the default)
+    # is the whole-namespace report.
     keys: list[str] = Field(default_factory=list, max_length=200)
 
 

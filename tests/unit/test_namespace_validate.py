@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from server.core import errors
 from server.identity.api.models_namespace_catalog import NamespaceValidateInput
 from server.identity.app import namespace_validate as nv
 from server.memory.app import code_link_reads, event_ref_reads
@@ -290,6 +291,60 @@ def test_keys_are_bounded_to_two_hundred() -> None:
     _inp(keys=[f"k{i}" for i in range(200)])
     with pytest.raises(ValidationError):
         _inp(keys=[f"k{i}" for i in range(201)])
+
+
+def _two_hundred_keys(tail: str) -> list[str]:
+    """200 distinct keys: three digits, then `tail`."""
+    return [f"{i:03d}{tail}" for i in range(200)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "keys",
+    [
+        # 324 bytes a key: the list renders 65,600 bytes, 64 past the bound.
+        pytest.param(_two_hundred_keys("k" * 321), id="ascii"),
+        # The same bytes in 110 characters: the measure is bytes, not characters.
+        pytest.param(_two_hundred_keys("€" * 107), id="three-byte characters"),
+    ],
+)
+async def test_a_keys_list_too_long_for_one_read_is_refused_before_any_read(
+    monkeypatch: pytest.MonkeyPatch, keys: list[str]
+) -> None:
+    """The keys travel whole as one bound parameter in every check. A list longer than
+    one parameter carries is refused with 422, before the wait on the projection and
+    before any statement: a report whose checks ClickHouse refused would list them as
+    skipped and still read `healthy`."""
+    from server.memory.app.search import pg_validation
+
+    waits: list[Any] = []
+
+    async def admit(*args: Any) -> bool:
+        waits.append(args)
+        return False
+
+    monkeypatch.setattr(pg_validation, "admit", admit)
+    ch = _CH({})
+    monkeypatch.setattr(nv, "get_client", lambda: ch)
+    with pytest.raises(errors.ValidationError, match="keys is too long for one read"):
+        await nv.handle_namespace_validate(_inp(keys=keys))
+    assert (waits, ch.sqls) == ([], [])
+
+
+@pytest.mark.asyncio
+async def test_two_hundred_keys_that_fit_one_read_reach_every_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """200 keys of 323 bytes render 65,400 bytes, inside the bound: the report is the
+    scoped one, with the list bound whole in every check."""
+    keys = _two_hundred_keys("k" * 320)
+    ch = _CH({})
+    monkeypatch.setattr(nv, "get_client", lambda: ch)
+    out = await nv.handle_namespace_validate(_inp(keys=keys))
+    assert out.keys_scoped == 200 and out.skipped == []
+    assert {f.check for f in out.findings} >= {*nv._CHECKS}
+    assert len(ch.params) >= len(nv._CHECKS)
+    assert all(p.get("keys") == keys for p in ch.params)
 
 
 @pytest.mark.asyncio

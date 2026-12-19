@@ -37,8 +37,10 @@ from collections import Counter
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from server.core import ch_params
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now_seconds
+from server.core.errors import ValidationError
 from server.identity.api.models_namespace_catalog import (
     NamespaceValidateInput,
     NamespaceValidateOutput,
@@ -647,6 +649,9 @@ def meaning(check: str) -> str:
 
 
 async def handle_namespace_validate(input: NamespaceValidateInput) -> NamespaceValidateOutput:
+    # The keys travel as one bound parameter, which ClickHouse refuses past its field limit.
+    if not ch_params.fits(input.keys):
+        raise ValidationError("keys is too long for one read; send fewer or shorter keys")
     rules = RuleLog()
     published = pg_validation.published_reads(
         input.org, [input.namespace], lambda reason: rules.skip(pg_validation.PROJECTION, reason)
