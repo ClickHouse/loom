@@ -45755,7 +45755,15 @@
                 "mining",
                 "paused",
                 "paused",
-                "members_notified"
+                "members_notified",
+                "description",
+                "tag",
+                "add_tag",
+                "remove_tag",
+                "clear_tags",
+                "item_description",
+                "item_tag",
+                "authority"
                ]
               }
              ],
@@ -46046,6 +46054,131 @@
                "type": null,
                "required": false,
                "help": "slack: say you posted the notice in each channel added; a dry run, or a call without it, prints the notice and writes nothing",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--description"
+               ],
+               "dest": "description",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The card's description: what the source holds, what its dates mean and where it stops, at most 500 characters; '' clears it",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--tag"
+               ],
+               "dest": "tag",
+               "action": "_AppendAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "A tag of the card, <prefix>:<value>; repeatable. The tags given replace the stored list",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--add-tag"
+               ],
+               "dest": "add_tag",
+               "action": "_AppendAction",
+               "default": [],
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "A tag to add to the card's; repeatable",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--remove-tag"
+               ],
+               "dest": "remove_tag",
+               "action": "_AppendAction",
+               "default": [],
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "A tag to remove from the card's; repeatable",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--clear-tags"
+               ],
+               "dest": "clear_tags",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Remove every tag of the card",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--item-description"
+               ],
+               "dest": "item_description",
+               "action": "_AppendAction",
+               "default": [],
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "An item's description, by its item key such as channel:<id>; KEY= removes it; repeatable",
+               "metavar": "KEY=TEXT"
+              },
+              {
+               "option_strings": [
+                "--item-tag"
+               ],
+               "dest": "item_tag",
+               "action": "_AppendAction",
+               "default": [],
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Tag an item, KEY=TAG; repeat for more tags on one item. The tags given for an item replace its stored tags; KEY= removes them.",
+               "metavar": "KEY=TAG"
+              },
+              {
+               "option_strings": [
+                "--authority"
+               ],
+               "dest": "authority",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": [
+                "primary",
+                "authoritative",
+                "corroborating",
+                "unrated"
+               ],
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "How far readers may rely on the source",
                "metavar": null
               }
              ]
@@ -50659,7 +50792,7 @@
             },
             {
              "dest": "update",
-             "help": "Add and remove a source's items, read a Slack channel again, change its file kinds or turn its decision mining on or off, the added items probed with the stored credential; or pause or resume a worker source (knowledge.source.update).",
+             "help": "Add and remove a source's items, read a Slack channel again, change its file kinds or turn its decision mining on or off, the added items probed with the stored credential; pause or resume a worker source; or set a source's card (knowledge.source.update).",
              "metavar": "update"
             },
             {
@@ -70112,7 +70245,7 @@
     },
     {
      "dest": "tracker-contract-check",
-     "help": "Read-only: does each tracker source's schema meet the record contract (docs/features/tracker/record-contract.md)? Names missing tables / columns, optional tables present, feature columns. Exit 0 when every checked source meets it.",
+     "help": "Read-only: does each tracker source's schema meet the record contract (docs/features/tracker/record-contract.md)? Names missing tables / columns, optional tables present, feature columns. Exit 0 when every checked source meets it and every restricted namespace declares an audience.",
      "metavar": "tracker-contract-check"
     },
     {

@@ -124,6 +124,12 @@ async def tracker_record(ch_client: Any, monkeypatch: pytest.MonkeyPatch) -> Any
                             "source": suffix,
                             "repos": ["Acme/widgets"],
                             "restricted": ns == restricted,
+                            # the private rows of its repository
+                            **(
+                                {"audience": {"containers": ["Acme/widgets"]}}
+                                if ns == restricted
+                                else {}
+                            ),
                         }
                         for ns in (standard, second, restricted)
                     },

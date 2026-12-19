@@ -4,8 +4,9 @@ announced on `loom_generation` once it commits; why it waits for the commit:
 docs/architecture/storage-layout.md#cache-generations.
 
 A notice is `kind:generation:org[:namespace]`, the namespace last so a reserved name that
-holds ':' still parses. The deployment's `config` kind, on org '', is poll-only: its bump
-sends no notice, and a process reads it with `current` (why: the same page).
+holds ':' still parses. The deployment's `config` and `providers` kinds, on org '', are
+poll-only: their bumps send no notice, and a process reads them with `current` (why: the
+same page).
 """
 
 from __future__ import annotations
@@ -22,6 +23,10 @@ log = logging.getLogger(__name__)
 CHANNEL = "loom_generation"
 # The runtime overrides' kind, on org '' (`server.core.pg_overrides`).
 CONFIG = "config"
+# The model provider configurations' kind, on org ''
+# (`server.insights.store.pg_provider_configuration`): apart from `config`, since a rebuild
+# writes its checkpoint every few seconds for as long as it runs.
+PROVIDERS = "providers"
 
 _BUMP = (
     "INSERT INTO loom.cache_generations AS g (org, kind, generation) VALUES ($1, $2, 1) "

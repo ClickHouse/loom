@@ -104,6 +104,12 @@ type AssistantCitation = wire.AssistantCitation
 // AssistantMessage is a model used by Loom operations.
 type AssistantMessage = wire.AssistantMessage
 
+// Audience is a model used by Loom operations.
+type Audience = wire.Audience
+
+// AudienceCheck is a model used by Loom operations.
+type AudienceCheck = wire.AudienceCheck
+
 // AuditListInput is the request to audit.list.
 type AuditListInput = wire.AuditListInput
 
@@ -232,6 +238,9 @@ type CalibrationGetInput = wire.CalibrationGetInput
 
 // CalibrationGetOutput is the response from calibration.get.
 type CalibrationGetOutput = wire.CalibrationGetOutput
+
+// CardLintFinding is a model used by Loom operations.
+type CardLintFinding = wire.CardLintFinding
 
 // CarriedEdge is a model used by Loom operations.
 type CarriedEdge = wire.CarriedEdge
@@ -4571,6 +4580,12 @@ type RelatedEntity = wire.RelatedEntity
 // RelatedGrepEvidence is a model used by Loom operations.
 type RelatedGrepEvidence = wire.RelatedGrepEvidence
 
+// RelationAttribute is a model used by Loom operations.
+type RelationAttribute = wire.RelationAttribute
+
+// RelationAttributeIn is a model used by Loom operations.
+type RelationAttributeIn = wire.RelationAttributeIn
+
 // RemovalEffect is a model used by Loom operations.
 type RemovalEffect = wire.RemovalEffect
 
@@ -5096,6 +5111,9 @@ type SnapshotMemoryRow = wire.SnapshotMemoryRow
 // SnapshotTypeRow is a model used by Loom operations.
 type SnapshotTypeRow = wire.SnapshotTypeRow
 
+// SourceCardSummary is a model used by Loom operations.
+type SourceCardSummary = wire.SourceCardSummary
+
 // SourceCoverage is a model used by Loom operations.
 type SourceCoverage = wire.SourceCoverage
 
@@ -5518,6 +5536,12 @@ type TrackerSourceRotateInput = wire.TrackerSourceRotateInput
 
 // TrackerSourceRotateOutput is the response from tracker.source.rotate.
 type TrackerSourceRotateOutput = wire.TrackerSourceRotateOutput
+
+// TrackerSourceSetAudienceInput is the request to tracker.source.set_audience.
+type TrackerSourceSetAudienceInput = wire.TrackerSourceSetAudienceInput
+
+// TrackerSourceSetAudienceOutput is the response from tracker.source.set_audience.
+type TrackerSourceSetAudienceOutput = wire.TrackerSourceSetAudienceOutput
 
 // TrackerSourceSetMappingInput is the request to tracker.source.set_mapping.
 type TrackerSourceSetMappingInput = wire.TrackerSourceSetMappingInput
@@ -13355,6 +13379,20 @@ func (s TrackerService) SourceRotate(ctx context.Context, in TrackerSourceRotate
 	return callOperation[TrackerSourceRotateOutput](s.client, ctx, "tracker.source.rotate", in)
 }
 
+// SourceSetAudience calls tracker.source.set_audience.
+// Use WithInput to supply additional request fields.
+func (s TrackerService) SourceSetAudience(ctx context.Context, name string, opts ...Option[TrackerSourceSetAudienceInput]) (*TrackerSourceSetAudienceOutput, error) {
+	in := applyOptions(opts)
+	in.Name = name
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[TrackerSourceSetAudienceOutput](s.client, ctx, "tracker.source.set_audience", in)
+}
+
 // SourceSetMapping calls tracker.source.set_mapping.
 // Use WithInput to supply additional request fields.
 func (s TrackerService) SourceSetMapping(ctx context.Context, name string, opts ...Option[TrackerSourceSetMappingInput]) (*TrackerSourceSetMappingOutput, error) {
@@ -14104,6 +14142,7 @@ var operationPolicies = map[string]operationPolicy{
 	"tracker.source.list":                    {idempotent: true, readOnly: true},
 	"tracker.source.remove":                  {idempotent: true, readOnly: false},
 	"tracker.source.rotate":                  {idempotent: false, readOnly: false},
+	"tracker.source.set_audience":            {idempotent: true, readOnly: false},
 	"tracker.source.set_mapping":             {idempotent: true, readOnly: false},
 	"tracker.test_signal":                    {idempotent: true, readOnly: true},
 	"ui.vitals":                              {idempotent: true, readOnly: false},
@@ -14198,7 +14237,7 @@ var pastTimeOperations = map[string]pastTimeOperation{
 var appliedFieldOperations = map[string][]appliedField{
 	"audit.list":                 {{"document", ""}, {"document_day", ""}, {"document_source", ""}},
 	"code.review_brief":          {{"order", ""}},
-	"code.repo.set_documents":    {{"auto_anchor_exclude", ""}, {"auto_anchors", ""}, {"body_marks", ""}},
+	"code.repo.set_documents":    {{"auto_anchor_exclude", ""}, {"auto_anchors", ""}, {"body_marks", ""}, {"description", "card"}, {"item_descriptions", "card"}, {"tags", "card"}},
 	"code.repo.set_pr_decisions": {{"read_back", "read_back"}},
 	"cost.summary":               {{"measures", ""}},
 	"decision.precedents":        {{"namespaces", ""}},
@@ -14206,8 +14245,8 @@ var appliedFieldOperations = map[string][]appliedField{
 	"erasure.list":               {{"person_email", ""}},
 	"namespace.register":         {{"document_auto_anchors", "document_rules"}, {"document_repo", "document_rules"}, {"document_review", "document_rules"}, {"link_suggestions", ""}, {"protected_prefixes", "document_rules"}},
 	"namespace.list_mine":        {{"include_review_counts", ""}},
-	"knowledge.source.add":       {{"repo", ""}, {"members_notified", ""}, {"backfill_days", ""}, {"recording_links", ""}},
-	"knowledge.source.update":    {{"repo", ""}, {"members_notified", ""}, {"read_again", ""}, {"recording_links", ""}, {"confirm", ""}, {"optout_reaction", ""}},
+	"knowledge.source.add":       {{"repo", ""}, {"members_notified", ""}, {"backfill_days", ""}, {"recording_links", ""}, {"authority", "card"}, {"description", "card"}, {"item_descriptions", "card"}, {"item_tags", "card"}, {"tags", "card"}},
+	"knowledge.source.update":    {{"repo", ""}, {"members_notified", ""}, {"read_again", ""}, {"recording_links", ""}, {"confirm", ""}, {"optout_reaction", ""}, {"authority", "card"}, {"description", "card"}, {"item_descriptions", "card"}, {"item_tags", "card"}, {"tags", "card"}},
 	"knowledge.add":              {{"change_note", ""}, {"decisions", ""}, {"derived_from", ""}, {"expected_draft_sha256", ""}, {"expected_revision", "outcome"}, {"replaces", ""}},
 	"knowledge.bulk_add":         {{"entries[].derived_from", "sources_linked"}, {"entries[].expected_revision", "outcomes"}, {"entries[].replaces", "replaces_linked"}},
 	"knowledge.delete":           {{"expected_revision", "outcome"}},

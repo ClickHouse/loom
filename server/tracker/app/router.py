@@ -548,15 +548,24 @@ def _render_dict(s: Section, d: dict[str, Any], max_rows: int) -> list[str]:
             )
         return lines
     if s.template == "customer_state":
-        inst = d.get("instances") or {}
-        lines.append(
-            f"Customer {d.get('org_name')}: {len(d.get('escalations') or [])} escalation(s) "
-            f"in the window, "
-            f"{inst.get('count', 0)} instance(s) ({inst.get('running', 0)} running; versions "
-            f"{', '.join(inst.get('versions') or []) or 'n/a'}; "
-            f"tiers {', '.join(inst.get('tiers') or []) or 'n/a'}), "
-            f"{len(d.get('incidents') or [])} incident(s) affecting them."
-        )
+        # a part the audience refused is absent, never counted as none: it is named
+        parts: list[str] = []
+        if "escalations" in d:
+            parts.append(f"{len(d['escalations'])} escalation(s) in the window")
+        if "instances" in d:
+            inst = d["instances"] or {}
+            parts.append(
+                f"{inst.get('count', 0)} instance(s) ({inst.get('running', 0)} running; "
+                f"versions {', '.join(inst.get('versions') or []) or 'n/a'}; "
+                f"tiers {', '.join(inst.get('tiers') or []) or 'n/a'})"
+            )
+        if "incidents" in d:
+            parts.append(f"{len(d['incidents'])} incident(s) affecting them")
+        parts += [
+            f"{part} not provided, it needs {', '.join(needs)}"
+            for part, needs in (d.get("not_provided") or {}).items()
+        ]
+        lines.append(f"Customer {d.get('org_name')}: {', '.join(parts)}.")
         for r in (d.get("escalations") or [])[:max_rows]:
             lines.append("- " + _row_line("area_escalations", r))
         for r in (d.get("incidents") or [])[:max_rows]:

@@ -1012,12 +1012,15 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # user erasure, since a rule naming a person keeps that person's meetings out; a
     # speaker erasure rewrites a document rule's note that names the person
     # (source_rules.retitle_document_notes), so no title naming an erased speaker stays.
+    # And the source cards: an admin's description and tags of a source and its items,
+    # and who wrote them; no memory content.
     "knowledge_sources.retire": (
         "loom.knowledge_sources",
         "loom.knowledge_source_controls",
         "loom.knowledge_source_changes",
         "loom.knowledge_source_kept_items",
         "loom.knowledge_source_rules",
+        "loom.knowledge_source_cards",
     ),
     # Connection metadata and sealed credentials, no query text; removed so the source
     # cannot draft again into the erased namespace.

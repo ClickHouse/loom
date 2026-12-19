@@ -193,8 +193,10 @@ server/knowledge/app/removal_requests.py::_each_taken_by::1                     
 server/knowledge/app/removal_requests.py::release_for_erasure::1                       write  # hands back a request taken for a failed registration; the registration's error is what the caller reads
 server/knowledge/app/reports.py::_settled::1                                           write  # the taken version is written and answered; a finishing hook or the next resolve settles the request
 server/knowledge/app/restore.py::_erasure_found::1                                     write  # the undo after a failed restore; the row goes back retired and the failure answers
+server/knowledge/app/revalidation.py::run_phase::1                                     logged_only_nonanswer  # the sync turn's revalidation pass; recorded as its error, the rotation kept, retried next turn
 server/knowledge/app/slack_release.py::_heads_checked::1                               logged_only_nonanswer  # the release leg's Slack evaluator: unread heads keep the would-be cancels deferred, asked again next pass
 server/knowledge/app/slack_release.py::channel_change::1                               logged_only_nonanswer  # the release leg's Slack evaluator: an unread sync state keeps the records deferred, asked again next pass
+server/knowledge/app/slack_release.py::credential_revoked::1                           logged_only_nonanswer  # the release leg's Slack evaluator: an unread sync state keeps the records deferred, asked again next pass
 server/knowledge/app/slack_sources.py::_title::1                                       noted_by_caller  # _attested_title refuses an attested add or update without the title; a read answers notice '', which the wire field says means it could not be built
 server/knowledge/app/source_access.py::ReadPlan.check::1                               fail_closed  # a candidate read: its failure drops mirrored results unmarked, so degraded says nothing of what matched (document-sources.md)
 server/knowledge/app/source_access.py::_eligible_sources::1                            fail_closed  # an unverifiable crawl authority admits no mirror leg, as a refused one
@@ -229,6 +231,7 @@ server/knowledge/app/source_retirements.py::_expire_unverified::1               
 server/knowledge/app/source_retirements.py::_judge::1                                  logged_only_nonanswer  # the source-retirement worker's copy age scan; one source's failure is counted
 server/knowledge/app/source_retirements.py::_run_once::1                               logged_only_nonanswer  # the source-retirement worker's pass; one source's failure is counted
 server/knowledge/app/source_retirements.py::retire_removed::1                          write  # knowledge.source.remove's own retirement of an assigned source's copies; the removal is committed and documents_pending counts what is live
+server/knowledge/app/source_revocation.py::_receipt::1                                 write  # the sync turn's purge receipt; an unwritten one is written by the next turn
 server/knowledge/app/source_search.py::hydrate::1                                      fail_closed  # an admitted document's re-read: unmarked like a candidate read, so degraded says nothing of what matched (document-sources.md)
 server/knowledge/app/source_search_passes.py::SearchPasses.collect::1                  fail_closed  # a candidate read: its failure drops mirrored results unmarked, so degraded says nothing of what matched (document-sources.md)
 server/knowledge/app/source_search_passes.py::SearchPasses.finish::1                   fail_closed  # an admitted document's re-read: unmarked like a candidate read, so degraded says nothing of what matched (document-sources.md)
@@ -284,6 +287,7 @@ server/knowledge/app/turn_backfill.py::_mirrored_source::1                      
 server/knowledge/app/turn_backfill.py::_served_source::1                               logged_only_nonanswer  # the turn backfill worker's pass; one source's failure is counted on the pass, and the source is mapped again next pass
 server/knowledge/app/turn_backfill.py::_zoom_one::1                                    logged_only_nonanswer  # the turn backfill worker's transcript read; a failure counts one try, and the transcript is read again next pass
 server/knowledge/app/vector_index_read.py::page::1                                     noted_by_caller  # a failed read of a vector index: the scan answers in full, and `vector_index_read.record` names the namespace `failed`
+server/knowledge/app/vector_reuse.py::_lookup::1                                       cache_fallback  # stored vectors a write reuses: a lookup that cannot answer embeds every input it did not find, and loom.embed.reuse counts them `lookup_failed`
 server/knowledge/app/vector_search_option.py::_read::1                                 noted_by_caller  # a fact that decides whether `hnsw` may be set: unreadable refuses it, and the status answers the sentence that names the unread fact as `refusal`
 server/knowledge/app/writes.py::_drop_own_chunks::1                                    write  # cleanup of an erased write's chunks; the write's own error answers
 server/knowledge/app/writes.py::_drop_own_chunks::2                                    write  # retiring a failed write's unpublished chunks; the write's own error answers
@@ -653,10 +657,12 @@ server/tracker/app/registry_sources.py::_namespaces_of::1                       
 server/tracker/app/router.py::_record::1                                               telemetry  # the section's QA metric
 server/tracker/app/sources.py::_admits::1                                              noted_by_caller  # refuses; sources._authority marks it the server's with note_answered_unverified
 server/tracker/app/sources.py::_breaker_view::1                                        full_answer_fallback  # a source with no breaker slot has failed nothing: CLOSED is its state
+server/tracker/app/sources.py::_containers_found::1                                    answer  # the admin check's notes name the containers it could not read
 server/tracker/app/sources.py::_forget_feed::1                                         write  # the source is retired either way; a report left behind is replaced by the next run
 server/tracker/app/sources.py::_publish::1                                             write  # publishing the view for other processes; this answer is whole
 server/tracker/app/sources.py::_published::1                                           cache_fallback  # a failed read of the published view reads the source live
 server/tracker/app/sources.py::_published::2                                           cache_fallback  # an unparsable published view reads the source live
+server/tracker/app/sources.py::_report_within::1                                       noted_by_caller  # returns None; sources._containers_found notes the containers unchecked
 server/tracker/app/sources.py::handle_tracker_source_remove::1                         write  # the source is retired either way; namespaces_retired lists what was
 server/tracker/app/test_signal.py::_baseline::1                                        full_answer_fallback  # the live statement reads the window's baseline
 server/tracker/app/test_signal.py::_rollup_leg::1                                      full_answer_fallback  # the live read takes the whole window

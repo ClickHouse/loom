@@ -70,7 +70,7 @@ class ItemReads(SourceBase):
         namespace's predicate (the dashboard's source card):
         `{issues, prs, last_refresh_at}`. Two bounded count reads, cached.
         """
-        priv = self._privacy()
+        priv = self._item_scope()
 
         async def one(table: str) -> dict[str, Any]:
             rows = await self._rows(
@@ -103,7 +103,7 @@ class ItemReads(SourceBase):
         if not nums or not repos:
             return {}
         refs = [f"{repo}#{n}" for repo in repos for n in nums]
-        priv = self._privacy()
+        priv = self._item_scope()
         # two key reads side by side: the issue and PR column lists differ in
         # width, so one UNION ALL is refused (verified live)
         issues, prs = await asyncio.gather(
@@ -141,7 +141,7 @@ class ItemReads(SourceBase):
         sql = f"""
             SELECT title, substring(body, 1, {{chars:UInt32}}) AS body
             FROM {self.db}.github_issues FINAL
-            WHERE {self._privacy()}source_id IN {{refs:Array(String)}}
+            WHERE {self._item_scope()}source_id IN {{refs:Array(String)}}
             LIMIT 1
         """
         rows = await self._rows(
@@ -165,8 +165,8 @@ class ItemReads(SourceBase):
     ) -> list[dict[str, Any]]:
         """The graph around `refs` (`repo#number`): edges asserted FROM them
         (`direction = out`) and TO them (`direction = in`), the other end
-        resolved to its `repo#number`. An end the credential cannot see is
-        dropped with its edge."""
+        resolved to its `repo#number`. A ref outside the namespace's scope has
+        no edges, and an end outside it is dropped with its edge."""
         wanted = sorted({str(r) for r in refs if r})[:64]
         if not wanted:
             return []
@@ -175,48 +175,42 @@ class ItemReads(SourceBase):
         assert self.cfg is not None
         ours = ids_of(wanted, bool(self.cfg.is_private))
         ids = sorted(ours)
-        # our ends are derived, not looked up: one keyed read of
-        # the edges table on both sides, then the other ends resolved
+        # our ends are derived, then read by key under the scope: one read of
+        # the edges table on both sides, then the other ends resolved. An edge
+        # is ours on the side the scope reached: every ref asked for is derived,
+        # those out of scope too, and an edge one of them asserts is not ours
+        reached = self._reached_ids("github_issues", "github_prs")
         sql = f"""
-            SELECT rel_type, from_type, to_type, from_id, to_id, created_at
+            SELECT rel_type, from_type, to_type, from_id, to_id, created_at,
+                   from_id IN ({reached}) AS from_reached
             FROM {self.db}.edges
-            WHERE (from_id IN {{ids:Array(UUID)}} OR to_id IN {{ids:Array(UUID)}}){rel_pred}
+            WHERE (from_reached OR to_id IN ({reached})){rel_pred}
             LIMIT 2000
         """
-        # `edges` is keyed (rel_type, from_id, to_id) but a read by our ids is a
-        # range scan whatever its shape (live, typed parameters: OR of
-        # the two sides 223k rows / 249 ms warm; the two keyed legs unioned 413k
-        # rows / 387 ms; cold 600–2,600 ms) — the point-read budget lost the
-        # whole QA half of four ops to it, so the graph reads under the scan
-        # budget
+        # `edges` is keyed (rel_type, from_id, to_id), so a read by our ids is a
+        # scan whatever its shape, and the graph reads under the scan budget.
+        # The lookups of our ends are keyed reads of a granule or so per ref,
+        # built once for the statement
         raw = await self._rows(
             "edges",
             sql,
-            {"ids": ids, "rels": rels},
+            {"ids": ids, "refs": wanted, "rels": rels},
             cache_key=[ids, rels],
             budget_ms=budget_ms or self._text_budget(),
         )
         edges: list[dict[str, Any]] = []
         for e in raw:
             fid, tid = str(e.get("from_id") or ""), str(e.get("to_id") or "")
-            if fid in ours:
+            outward = bool(e.get("from_reached"))
+            mine, far = (fid, tid) if outward else (tid, fid)
+            if mine in ours:
                 edges.append(
                     {
                         **e,
-                        "our_ref": ours[fid][0],
-                        "other_id": tid,
-                        "direction": "out",
-                        "other_type": str(e.get("to_type") or ""),
-                    }
-                )
-            elif tid in ours:
-                edges.append(
-                    {
-                        **e,
-                        "our_ref": ours[tid][0],
-                        "other_id": fid,
-                        "direction": "in",
-                        "other_type": str(e.get("from_type") or ""),
+                        "our_ref": ours[mine][0],
+                        "other_id": far,
+                        "direction": "out" if outward else "in",
+                        "other_type": str(e.get("to_type" if outward else "from_type") or ""),
                     }
                 )
         if not edges:
@@ -257,18 +251,21 @@ class ItemReads(SourceBase):
         if not repos or int(number) <= 0:
             return []
         refs = [f"{repo}#{int(number)}" for repo in repos]
-        priv = self._privacy()
+        priv = self._item_scope()
         assert self.cfg is not None
         ids = sorted(ids_of(refs, bool(self.cfg.is_private)))
-        # `me` is derived, not looked up; `reproduces` edges do
-        # not exist upstream (verified live) and cost nothing to keep
+        reached = self._reached_ids("github_issues", "github_prs")
+        # `me` is derived, then read by key under the scope, and the side an edge
+        # is ours on is the reached one; `reproduces` edges do not exist upstream
+        # (verified live) and cost nothing to keep
         sql = f"""
             WITH linked AS (
-                SELECT rel_type, if(from_id IN {{ids:Array(UUID)}}, 'out', 'in') AS direction,
-                       if(from_id IN {{ids:Array(UUID)}}, to_id, from_id) AS other_id
+                SELECT rel_type, from_id IN ({reached}) AS from_reached,
+                       if(from_reached, 'out', 'in') AS direction,
+                       if(from_reached, to_id, from_id) AS other_id
                 FROM {self.db}.edges
                 WHERE rel_type IN ('duplicate_of', 'related_to', 'reproduces')
-                  AND (from_id IN {{ids:Array(UUID)}} OR to_id IN {{ids:Array(UUID)}})
+                  AND (from_reached OR to_id IN ({reached}))
             )
             SELECT l.rel_type AS rel_type, l.direction AS direction, i.source_id AS source_id,
                    i.url AS url, i.title AS title, i.severity_level AS severity_level,
@@ -284,7 +281,10 @@ class ItemReads(SourceBase):
         """
         lim = max(1, min(int(limit), 50))
         rows = await self._rows(
-            "duplicates", sql, {"ids": ids, "limit": lim}, cache_key=["dups", refs, lim]
+            "duplicates",
+            sql,
+            {"ids": ids, "refs": refs, "limit": lim},
+            cache_key=["dups", refs, lim],
         )
         return [
             {
@@ -421,7 +421,7 @@ class ItemReads(SourceBase):
                 "blocker_issues",
                 f"""SELECT source_id, url, title, severity_level, primary_component, assignees
                     FROM {self.db}.github_issues FINAL
-                    WHERE {self._privacy()}source_id IN {{refs:Array(String)}}""",
+                    WHERE {self._item_scope()}source_id IN {{refs:Array(String)}}""",
                 {"refs": sids},
                 cache_key=["blocker_issues", sids],
             ),
@@ -438,7 +438,7 @@ class ItemReads(SourceBase):
             await self._rows(
                 "blocker_prs",
                 f"""SELECT id, source_id, is_merged, minor_version FROM {self.db}.github_prs FINAL
-                WHERE {self._privacy()}id IN {{ids:Array(UUID)}}""",
+                WHERE {self._item_scope()}id IN {{ids:Array(UUID)}}""",
                 {"ids": pr_ids},
                 cache_key=["blocker_prs", pr_ids],
             )
@@ -508,9 +508,8 @@ class ItemReads(SourceBase):
         sql = f"""
             SELECT {ISSUE_COLS}
             FROM {self.db}.github_issues FINAL
-            WHERE {self._privacy()}primary_component = {{component:String}}
+            WHERE {self._item_scope()}primary_component = {{component:String}}
               AND closed_at <= toDateTime64(0, 3)
-              AND splitByChar('#', source_id)[1] IN {{repos:Array(String)}}
               {sev_pred}
             ORDER BY multiIf(severity_level = 'critical', 0, severity_level = 'major', 1,
                              severity_level = 'medium', 2, 3) ASC,
@@ -518,7 +517,7 @@ class ItemReads(SourceBase):
             LIMIT {{limit:UInt32}}
         """
         lim = max(1, min(int(limit), CELL_LIMIT if sevs else 50))
-        params: dict[str, Any] = {"component": component, "repos": repos, "limit": lim}
+        params: dict[str, Any] = {"component": component, "limit": lim}
         if sevs:
             params["sev"] = sevs
         rows = await self._rows(
@@ -555,10 +554,9 @@ class ItemReads(SourceBase):
         comps = sorted({str(c) for c in (components or []) if c})[:64]
         window = int(days or 0)
         conds = [
-            f"{self._privacy()}closed_at <= toDateTime64(0, 3)",
-            "splitByChar('#', source_id)[1] IN {repos:Array(String)}",
+            f"{self._item_scope()}closed_at <= toDateTime64(0, 3)",
         ]
-        params: dict[str, Any] = {"repos": repos}
+        params: dict[str, Any] = {}
         if comps:
             conds.append("primary_component IN {comps:Array(String)}")
             params["comps"] = comps
@@ -607,13 +605,12 @@ class ItemReads(SourceBase):
         if not repos or not toks:
             return []
         lim = max(1, min(int(limit), 50))
-        params: dict[str, Any] = {"repos": repos, "limit": lim}
+        params: dict[str, Any] = {"limit": lim}
         sql = f"""
             SELECT {ISSUE_COLS}
             FROM {self.db}.github_issues FINAL
-            WHERE {self._privacy()}is_flaky_test = 1
+            WHERE {self._item_scope()}is_flaky_test = 1
               AND {all_tokens("title", toks, params)}
-              AND splitByChar('#', source_id)[1] IN {{repos:Array(String)}}
             ORDER BY created_at DESC
             LIMIT {{limit:UInt32}}
         """
@@ -633,13 +630,12 @@ class ItemReads(SourceBase):
         if not repos or not toks:
             return []
         lim = max(1, min(int(limit), 20))
-        params: dict[str, Any] = {"repos": repos, "limit": lim}
+        params: dict[str, Any] = {"limit": lim}
         sql = f"""
             SELECT {ISSUE_COLS}
             FROM {self.db}.github_issues FINAL
-            WHERE {self._privacy()}closed_at <= toDateTime64(0, 3)
+            WHERE {self._item_scope()}closed_at <= toDateTime64(0, 3)
               AND {any_tokens("body", toks, params)}
-              AND splitByChar('#', source_id)[1] IN {{repos:Array(String)}}
             ORDER BY multiIf(severity_level = 'critical', 0, severity_level = 'major', 1,
                              severity_level = 'medium', 2, 3) ASC,
                      created_at DESC
@@ -666,8 +662,9 @@ class ItemReads(SourceBase):
         limit: int = 10,
     ) -> list[dict[str, Any]]:
         """Bugs whose title or body carries every token of `text`, across the
-        sources the namespace may see: issues on a standard namespace; issues,
-        incidents and escalations on a restricted one. Component and version
+        sources the namespace may see: its repositories' public issues on a
+        standard namespace; on a restricted one also the private issues,
+        incidents and escalations its audience reaches. Component and version
         narrow it; newest first, then most reacted."""
         toks = text_tokens(text)
         if len(" ".join(toks)) < 4:
@@ -685,19 +682,13 @@ class ItemReads(SourceBase):
                 "(has(affected_versions, {version:String}) OR position(body, {version:String}) > 0)"
             )
             params["version"] = version
-        assert self.cfg is not None
-        sources = (
-            ("github_issue", "github_issue_private", "core_incident", "support_case")
-            if (self.cfg.restricted)
-            else ("github_issue",)
-        )
-        params["sources"] = list(sources)
+        scope = await self._bugs_scope()
         sql = f"""
             SELECT source_id, url, title, source, severity_level, primary_component, labels,
                    affected_versions, has_test, reactions_total, created_at, closed_at,
                    error_type, top_function
             FROM {self.db}.qa_bugs
-            WHERE source IN {{sources:Array(String)}} AND {" AND ".join(conds)}
+            WHERE {scope} AND {" AND ".join(conds)}
             ORDER BY {all_tokens("title", toks, params)} DESC, created_at DESC, reactions_total DESC
             LIMIT {{limit:UInt32}}
         """
@@ -720,7 +711,7 @@ class ItemReads(SourceBase):
                    affected_versions, has_test, reactions_total, created_at, closed_at,
                    error_type, top_function, {score} AS matched
             FROM {self.db}.qa_bugs
-            WHERE source IN {{sources:Array(String)}} AND {" AND ".join(conds)}
+            WHERE {scope} AND {" AND ".join(conds)}
               AND {score} >= {{need:UInt32}}
             ORDER BY matched DESC, created_at DESC, reactions_total DESC
             LIMIT {{limit:UInt32}}

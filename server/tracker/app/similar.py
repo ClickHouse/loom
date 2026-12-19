@@ -20,7 +20,7 @@ from server.tracker.api.models import (
 from server.tracker.app import common
 from server.tracker.app import source as tsource
 from server.tracker.app.handlers import links_record
-from server.tracker.domain.errors import TrackerUnavailable
+from server.tracker.domain.errors import AudienceRequired, TrackerUnavailable
 
 logger = logging.getLogger(__name__)
 
@@ -383,15 +383,22 @@ async def _similar_frames_leg(
         if kind == "incident" and not contract.provides(cfg, "core_incidents"):
             status["frames_incident"] = "not_provided"
             continue
-        rows = await src.similar_frames(
-            input.org,
-            input.namespace,
-            kind=kind,
-            frame_tokens=frame_tokens,
-            paths=paths,
-            before=before,
-            exclude=exclude,
-        )
+        try:
+            rows = await src.similar_frames(
+                input.org,
+                input.namespace,
+                kind=kind,
+                frame_tokens=frame_tokens,
+                paths=paths,
+                before=before,
+                exclude=exclude,
+            )
+        except AudienceRequired:
+            if kind != "incident":
+                raise
+            # an audience that does not reach the incidents keeps the issues scored
+            status["frames_incident"] = "not_provided"
+            continue
         for r in rows:
             hits = list(r.get("frame_hits") or [])
             hits += [False] * (len(q.frames) - len(hits))

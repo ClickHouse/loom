@@ -20,8 +20,16 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A read that asked for the reading order: an older server answers the stored order,
     # and names `order` in `ignored_args`.
     "code.review_brief": {"order": ""},
-    # The switches of automatic anchors, which `ignored_args` alone tells.
-    "code.repo.set_documents": {"auto_anchor_exclude": "", "auto_anchors": "", "body_marks": ""},
+    # The switches of automatic anchors, which `ignored_args` alone tells. A server that
+    # stores the document set's card answers it in `card`.
+    "code.repo.set_documents": {
+        "auto_anchor_exclude": "",
+        "auto_anchors": "",
+        "body_marks": "",
+        "description": "card",
+        "item_descriptions": "card",
+        "tags": "card",
+    },
     # A server a release behind stores offers alone and answers without `read_back`.
     "code.repo.set_pr_decisions": {"read_back": "read_back"},
     # A server a release behind answers the ledger sums without the measures, and names
@@ -48,11 +56,17 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     # A server that counts answers the counts on the rows it may; `ignored_args` tells.
     "namespace.list_mine": {"include_review_counts": ""},
+    # A server that stores a source's card answers it in `card`.
     "knowledge.source.add": {
         "repo": "",
         "members_notified": "",
         "backfill_days": "",
         "recording_links": "",
+        "authority": "card",
+        "description": "card",
+        "item_descriptions": "card",
+        "item_tags": "card",
+        "tags": "card",
     },
     "knowledge.source.update": {
         "repo": "",
@@ -61,6 +75,11 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "recording_links": "",
         "confirm": "",
         "optout_reaction": "",
+        "authority": "card",
+        "description": "card",
+        "item_descriptions": "card",
+        "item_tags": "card",
+        "tags": "card",
     },
     # A guarded write answers `outcome`; a guarded bulk add answers `outcomes`. A bulk add
     # that reads `derived_from` answers `sources_linked`, one that reads `replaces`

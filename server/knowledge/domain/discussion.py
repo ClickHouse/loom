@@ -27,6 +27,9 @@ TimePrecision = Literal["turn", "marker", "section"]
 KINDS: tuple[Kind, ...] = get_args(Kind)
 TIME_PRECISIONS: tuple[TimePrecision, ...] = get_args(TimePrecision)
 ITEM_TYPES = ("meeting_transcript", "slack_thread", "slack_channel_day", "other_document")
+# Who wrote a turn: a person, a bot (an integration, app or webhook account) or an agent.
+AuthorKind = Literal["person", "bot", "agent"]
+AUTHOR_KINDS: tuple[AuthorKind, ...] = get_args(AuthorKind)
 # The prefixes of a speaker key, equal to the kinds a person hash takes.
 SpeakerKeyKind = Literal["email", "slack_id", "name"]
 MAX_HIT_TURNS = 20  # not a setting: wire contract, the cited turns one hit may list
@@ -44,6 +47,8 @@ class Participant:
     name: str
     email: str  # lower-cased; '' when none
     store_id: str  # the store's user id (a Zoom user, a Slack member); '' when none
+    # A bot, app, integration or webhook account, never a person; not a speaker key.
+    non_human: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,6 +68,9 @@ class Turn:
     # The 1-based recording file the turn's words come from; 1 for a single recording,
     # 0 for chat and Meet exports, which name no file.
     recording_file: int = 0
+    # One of AUTHOR_KINDS; '' when the store does not say (a meeting, a map written before
+    # the author was kept).
+    author_kind: AuthorKind | Literal[""] = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -360,6 +368,7 @@ def raw_span(text: str, canonical_start: int, canonical_len: int) -> tuple[int, 
 
 
 __all__ = [
+    "AUTHOR_KINDS",
     "DISCUSSION_DOC_SQL",
     "ITEM_TYPES",
     "KINDS",
@@ -368,6 +377,7 @@ __all__ = [
     "TIME_PRECISIONS",
     "TURNS_CURSOR_CHARS",
     "TURNS_PAGE",
+    "AuthorKind",
     "CitedSpan",
     "DiscussionItem",
     "DiscussionSource",

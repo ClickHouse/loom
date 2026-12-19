@@ -9123,8 +9123,9 @@ in ClickHouse as before.
      and `tests/integration/test_calibration_pg.py` checks them on a live Postgres;
      `tests/unit/test_moved_auth_tables.py` and the Postgres-mode integration runs
      (`tests/integration/_moved_tables.py`) check that under the Postgres authority no
-     server statement but the copy's and org deletion's names the ClickHouse tables. The
-     mixed-version gate does not check this rule.
+     server statement but the copy's, org deletion's and the erasure reclaim pass's
+     `APPLY DELETED MASK` names the ClickHouse tables. The mixed-version gate does not check
+     this rule.
 
 447. **A narrowed call is told a per-call hint only when its scope completes on every
      operation the hint points at, and a brief names a key only while a live row holds
@@ -10472,7 +10473,6 @@ in ClickHouse as before.
      the orgs they remove. `tests/unit/test_governance_journal_record.py` and
      `tests/unit/test_quorum_writes.py` check N's side; the mixed-version gate does not
      check this rule.
-
 510. **Archive import jobs, the hold on their parts and the absence guard** (migration
      `280_knowledge_source_archive_imports.sql`): N creates
      `loom.knowledge_source_archive_imports`, which N-1 never reads. N's originals sweep
@@ -10492,8 +10492,26 @@ in ClickHouse as before.
      deciding principals' names, no memory content
      ([document sources](document-sources.md#archive-import)). The mixed-version gate does
      not check this rule.
+511. **A Slack token that stays revoked** (`282_revoked_purge_gate.sql`, no statement):
+     N removes the copies of a Slack source whose token stayed revoked past
+     `knowledge_source_revoked_purge_days` as privacy removals with the cause
+     `credential_revoked`, a value N-1's `knowledge.restore` cannot answer (its
+     `purge_cause` does not list it). N writes the cause only once `machines.fleet_at`
+     says every live process runs the gate; until then a due purge removes nothing and the
+     clock keeps running. The status `credential_revoked` and the sync-state keys
+     `revoked_since` and `revoked_purged_at` need no gate: N-1 counts the
+     status as failing, its dashboard shows its default badge, its `_tally` counts the
+     turn as failed rather than refused (a metric only), and its `_write_state` keeps the
+     keys it does not know. A turn N-1 runs on the source ends `credential_invalid` and
+     neither clears nor moves the clock. The answer fields `sync.revoked_since` and
+     `sync.revoked_purge_at` are additive. A rollback leaves the records N wrote: N-1's
+     release leg has no evaluator for the cause and keeps a deferred one, and its
+     `knowledge.restore` of an address purged with the cause answers an error until N
+     serves again.
+     `tests/unit/test_source_revocation.py` checks the gate, and the mixed-version gate
+     does not check this rule.
 
-511. **A source's document bound above 200,000** (`281_source_max_documents_gate.sql`,
+512. **A source's document bound above 200,000** (`281_source_max_documents_gate.sql`,
      no statement). In N `LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS` has no upper bound and
      defaults to 500,000, and N decodes an assigned source of any `max_documents`, while
      its `knowledge.source.worker_assign` still stores at most 200,000
@@ -10518,12 +10536,89 @@ in ClickHouse as before.
      filled past 50,000 at its own paged read's cost and writes no new document to it,
      and its next pass after a new commit retires a repository's documents past the
      first 50,000 paths; set the override back to 200,000 or less before the rollback,
-     since N-1 ignores it. `tests/unit/test_knowledge_source_copy_reads.py` and
-     `tests/unit/test_repo_documents.py` check N's side; the mixed-version gate does not
+     since N-1 ignores it. `tests/unit/test_knowledge_source_copy_reads.py`,
+     `tests/unit/test_setting_gates.py` and `tests/unit/test_repo_documents.py` check N's
+     side; the mixed-version gate checks that N refuses a bound of 1,000,000 while N-1
+     serves and stores nothing, then stores it once N-1 stops and clears it before N-1
+     starts again (`document_bound_waits_for_the_fleet`).
+513. **Relation fields of the namespace ontology wait for the whole fleet** (migration
+     283, seven columns of `loom.namespace_ontology` with defaults; no `rmt_carry`): N-1
+     reads and writes the table as before, and its insert leaves the new columns at their
+     defaults. N's `namespace.register_ontology` that sends a relation field (`inverse`,
+     `direction`, `authority_class`, `from_types`, `to_types`, `attributes` or `aliases`)
+     answers 503 `OVERLOADED` (`reason: "rollout_incomplete"`, `retry_after_s` 30;
+     nothing was written) until `machines.fleet_at(RELATION_REGISTRY_MIGRATION)` says
+     every live replica runs the migration; a registration without one is served, and
+     carries the stored relation fields, so it is safe from an older client after the
+     gate too. Once the gate passes no N-1 writes, so no carry of the columns is needed.
+     N-1 names a relation field in `ignored_args` and stores the entry without it, and
+     answers no `previous` or `entry`, which an SDK of N decodes as null; N-1 lists the
+     namespace's entries alone, without the seed relations or `origin`. A rollback leaves
+     the columns, which N-1 never reads, and a registration by N-1 of an entry N gave
+     relation fields writes them back to their defaults, so a relation of a seed name
+     follows the seed again and any other loses its fields until N registers them again.
+     `tests/unit/test_namespace_ontology.py` checks N's gate; the mixed-version gate
+     checks that N-1 names `inverse` in `ignored_args` and stores none, that N refuses it
+     with a 503, a 30-second retry and reason `rollout_incomplete` while N-1 serves, and
+     that N registers an entry without relation fields meanwhile.
+514. **Source cards** (`loom.knowledge_source_cards`, migration
+     `284_knowledge_source_cards.sql`): N writes a source's or a repository document
+     set's card from `knowledge.source.add`, `knowledge.source.update` and
+     `code.repo.set_documents`, and answers it on `knowledge.source.list` and `inspect`.
+     A card write answers 503 `OVERLOADED`, reason `rollout_incomplete`, until every live
+     replica runs migration 284 (`machines.fleet_at`): N-1's namespace erasure has no
+     statement for the table, so a card written beside it could outlive the namespace's
+     erasure. A dry run of an add lints its card without the gate. N-1 serves the card
+     fields by naming them in `ignored_args`, and its answers carry no `card`, so a client
+     raises not-applied. A card row keeps the columns a later build adds: every write
+     starts from the stored row (`catalog_store.card_row`), and `rmt_carry` covers an older
+     build's write. The source id is in the table's key and the carry's, so an older
+     build's write carries a later column only within one source's card, never into the
+     first row of a source re-added under the same name. A rollback leaves rows nothing reads; erasing a namespace on the older
+     build leaves its cards, which the next N erasure of the name deletes.
+     `tests/unit/test_catalog_admin.py` checks the gate; the mixed-version gate does not
      check this rule.
 
-512. **A session erasure's audit rows around its ledger rows** (migration
-     `282_session_erasure_receipts.sql`, no schema change: its number tells N's heartbeats
+515. **Each turn of a discussion map says who wrote it** (migration
+     `285_discussion_turn_author_kind.sql`; `author_kind` on a `knowledge.get` turn and on
+     a hit's `discussion` turn): the migration adds `turn_author_kind` to
+     `loom.discussion_turns` with the default `[]`, so nothing is gated. N writes each
+     turn's author kind, and `non_human` on a bot participant in the `participants` JSON.
+     N-1 inserts with its own column list, so its rows hold `[]`, which N reads as `''`
+     for every turn; N-1 ignores `non_human` and serves no `author_kind`. A map N-1 writes
+     again, by a same-text rewrite that carries it (a re-index, `loom rechunk`, a move) or
+     by a speaker erasure, holds neither, and its turns read `''` until N writes the
+     document's text again. N's Slack turns render a message's attachments and blocks and
+     N-1's its text alone, so for a channel-day holding a message whose attachments or
+     blocks add a line their listing keys and texts differ: while both run Slack turns,
+     each build writes such a day again at every listing, and a thread holding one takes
+     the render of whichever build fetches it next. Each such write is a versioned write
+     `lost_content` does not flag, since the message ts are equal, and the alternation
+     ends once N-1 is gone. A rollback leaves the column, which N-1 never names; N-1 then
+     writes each such day once more at its next listing, and each such thread at its next
+     fetch, without those lines. `tests/unit/test_discussion_turns_store.py` and
+     `tests/unit/test_knowledge_source_sync_slack.py` check N's side; the mixed-version
+     gate does not check this rule.
+516. **A sync turn ends with its kind's revalidation pass** (no migration): N ends each
+     turn of a kind with a registered revalidator with a pass that hands it the source's
+     oldest-checked copies, and keeps the pass's rotation in the source's sync state
+     under `revalidate`, with `LOOM_KNOWLEDGE_REVALIDATE_ITEMS_PER_PASS` and
+     `LOOM_KNOWLEDGE_REVALIDATE_AGE_DAYS` as live settings
+     ([revalidation](document-sources.md#revalidation)). While both builds serve:
+     - N-1 runs no pass and writes `revalidate` back as it read it, as it does every
+       detail key it does not know, so the rotation pauses on N-1's turns and resumes on
+       N's. N writes the entry over the one it read, so a key a later build adds stays.
+     - A pass and an N-1 turn of one source never overlap: both take the source's turn
+       lease.
+     - N-1 does not know the two settings; `loom settings` lists them on N alone.
+
+     The pass retires nothing and writes no alias, so a rollback leaves `revalidate`
+     unread and nothing else behind. `tests/unit/test_revalidation_core.py` (a state
+     without the key starts a rotation, and an unknown key in it stays) checks N's side;
+     the mixed-version gate does not check this rule.
+
+517. **A session erasure's audit rows around its ledger rows** (migration
+     `286_session_erasure_receipts.sql`, no schema change: its number tells N's heartbeats
      from N-1's): N writes a session saga's `erasure.started` audit row before its
      `in_progress` row and fails the request when the write fails, another before the
      steps of each run again, failing that run, then that run's `in_progress` row, and its
@@ -10556,7 +10651,7 @@ in ClickHouse as before.
      both after those rows and passes a failed write, so a session erasure N-1 ran may have
      neither once the ledger's 6 days have passed, and the export neither carries nor names
      it. N-1 here is a build from migration `205_session_erasure.sql`, which brought the
-     session scope, to 281: a deployment upgraded from 1.4 by the full stop ran none
+     session scope, to 285: a deployment upgraded from 1.4 by the full stop ran none
      before N. The export's file holds session erasures from the last beat of such a
      process in `loom.instances`, or of an older one after migration 205 was applied (a
      rollback past it), plus a live window and the shutdown drain (`receipts_from`), and
@@ -10587,7 +10682,7 @@ in ClickHouse as before.
      `tests/unit/test_audit_retention.py` and `tests/unit/test_retention_overrides.py`
      check N's side, and the mixed-version gate does not check this rule.
 
-513. **A delete's audit row names the tombstone it wrote** (no migration, no stored form,
+518. **A delete's audit row names the tombstone it wrote** (no migration, no stored form,
      no statement): N's `memory.delete` answer adds `removed_agent` and
      `removed_session_id`, the identity of the row it tombstoned, and its audit row adds
      them with `tombstoned` and `version`, the tombstone's version as decimal text. N's

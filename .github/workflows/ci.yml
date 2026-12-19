@@ -1927,6 +1927,8 @@ jobs:
           tests/integration/test_namespace_grants_head_pg.py
           tests/integration/test_groups_collections_head_pg.py
           tests/integration/test_runtime_overrides_head_pg.py
+          tests/integration/test_provider_configuration_head_pg.py
+          tests/integration/test_org_model_calls_pg.py
           tests/integration/test_registry_reads_pg.py
           tests/integration/test_code_repos_head_pg.py
           tests/integration/test_code_repos_changes_pg.py
@@ -2197,7 +2199,8 @@ jobs:
       # tenant-isolation files are. The plugin's question cases record a person's in-session
       # answer as a decision on their run, which writes memory under the authority. A brief
       # save's claim is a Postgres row lease under the authority, so its two concurrent-save
-      # cases run here as well.
+      # cases run here as well. The org limit routes refuse an org admin only under auth,
+      # and only this authority counts an org's documents against its limit.
       - name: pytest isolation gates (Postgres authority, auth on)
         if: ${{ !cancelled() && matrix.profile == 'isolation' && steps.auth_on.outcome == 'success' }}
         env:
@@ -2221,6 +2224,7 @@ jobs:
           tests/integration/test_run_presence_leakage.py
           tests/integration/test_pg_authority.py
           tests/integration/test_run_begin_claims.py
+          tests/integration/test_tenant_quota_routes.py
           tests/integration/test_copy_rule_unattended.py::test_a_requested_run_proposes_under_the_postgres_authority
           tests/integration/test_copy_rule_runs_worker.py::test_a_scheduled_pass_proposes_under_the_postgres_authority
           tests/integration/test_copy_rule_runs_worker.py::test_a_pass_stopped_between_a_rules_writes_and_its_run_record_copies_nothing_twice

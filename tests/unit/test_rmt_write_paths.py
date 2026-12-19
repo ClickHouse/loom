@@ -51,6 +51,7 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     "knowledge_source_controls": ("builder", "test_source_controls.py"),
     "knowledge_source_changes": ("builder", "test_source_controls.py"),
     "knowledge_source_rules": ("builder", "test_source_rules.py"),
+    "knowledge_source_cards": ("builder", "test_catalog_store.py"),
     "knowledge_source_kept_items": ("builder", "test_source_controls.py"),
     "knowledge_group_members": ("builder", "test_crawl_storage_contracts.py"),
     "machine_identities": ("builder", "test_machines.py"),
@@ -221,7 +222,7 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     "namespace_finding_counts": ("builder", "test_repository_column_sets_match_schema.py"),
     "namespace_grants": ("gap", "platform"),
     "namespace_invites": ("builder", "test_grants_invite.py"),
-    "namespace_ontology": ("gap", "platform"),
+    "namespace_ontology": ("builder", "test_repository_column_sets_match_schema.py"),
     "namespace_policies": ("builder", "test_repository_column_sets_match_schema.py"),
     "namespace_types": ("gap", "platform"),
     "namespace_visits": ("gap", "platform"),
@@ -288,4 +289,4 @@ def test_each_classification_carries_its_evidence(name: str, path: tuple[str, st
 
 def test_the_gap_list_only_shrinks() -> None:
     """A new table is classified, not parked: lower the bound as gaps close."""
-    assert sum(kind == "gap" for kind, _v in WRITE_PATHS.values()) <= 76
+    assert sum(kind == "gap" for kind, _v in WRITE_PATHS.values()) <= 71

@@ -49,10 +49,17 @@ Then it writes from each build and reads from the other, and checks:
 - while N-1 serves, N refuses `outbound_hosts_mode=enforce` with a 409
   `fleet_not_ready` and stores nothing, so `ops.capabilities` still answers `egress: off`
   (skipped where N-1 carries the egress gate migration);
+- while N-1 serves, N refuses `knowledge_source_max_documents` above 200,000 with a 409
+  `fleet_not_ready` and stores nothing, and stores it once N-1 stops (skipped where N-1
+  carries the document bound's gate migration);
 - a workstream brief each build saves from its own branch reads on N with both
   branches, which the revisions view fills from the head row any build writes, and on
   N-1 with both revisions; while N-1 serves, N refuses `session.brief_close` with a 503
   and a 30-second retry (skipped where N-1 carries the marks table);
+- a relation field sent to `namespace.register_ontology` on N-1 is named in
+  `ignored_args` and not stored; while N-1 serves, N refuses it with a 503, a 30-second
+  retry and reason `rollout_incomplete`, and registers an entry with no relation field
+  (skipped where N-1 declares the field);
 - a report filed through N that cites a schema check's result as evidence
   (`schema_check:<result id>`) is served by N with the reference, and N takes more
   evidence on it; a base build that does not know the reference kind serves the report
@@ -614,7 +621,9 @@ class Scenario:
         self.capture_offer_across()
         self.schema_checks_wait_for_the_fleet()
         self.egress_enforce_waits_for_the_fleet()
+        self.document_bound_waits_for_the_fleet()
         self.workstream_briefs_across()
+        self.relation_fields_across()
         self.check_evidence_across()
         self.review_without_revision_across()
         for a, b in (("N", "N-1"), ("N-1", "N")):
@@ -1405,21 +1414,66 @@ class Scenario:
             print("  skip  outbound_hosts_mode=enforce: N-1 runs the outbound host check")
             return
         operator = mint(self.org, "*", role="platform_admin")
+        status, reason = self.setting_saved(operator, "outbound_hosts_mode", "enforce")
+        self.check(
+            (status, reason) == (409, "fleet_not_ready"),
+            f"N refuses outbound_hosts_mode=enforce while N-1 serves ({status} {reason})",
+        )
+        caps = self.call("N", "ops.capabilities", {})
+        self.check(caps.get("egress") == "off", "N reports egress off after the refused save")
+
+    def document_bound_waits_for_the_fleet(self) -> None:
+        """N refuses `knowledge_source_max_documents` above 200,000 at save (409
+        `fleet_not_ready`) while N-1, which holds its sources to its own bound, serves, and
+        stores nothing. Once N-1 stops, N stores it; the override is then cleared and N-1
+        starts again for the cases after this one. A base build that carries the gate
+        migration is no such replica."""
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if any(migrations.glob("*_source_max_documents_gate.sql")):
+            print("  skip  knowledge_source_max_documents: N-1 reads a bound above 200,000")
+            return
+        operator = mint(self.org, "*", role="platform_admin")
+        name, bound = "knowledge_source_max_documents", 1_000_000
+
+        def stored() -> bool:
+            listed = self.call("N", "admin/settings.list", {"prefix": name}, operator)
+            [row] = [s for s in listed["settings"] if s["name"] == name]
+            return (row["source"], row["value"]) == ("override", bound)
+
+        status, reason = self.setting_saved(operator, name, bound)
+        self.check(
+            (status, reason) == (409, "fleet_not_ready"),
+            f"N refuses {name}={bound} while N-1 serves ({status} {reason})",
+        )
+        self.check(not stored(), f"N stores no {name} after the refused save")
+        base = self.builds["N-1"]
+        base.stop()
+        try:
+            deadline = time.monotonic() + REOPEN_WAIT_S
+            status, reason = self.setting_saved(operator, name, bound)
+            while status == 409 and time.monotonic() < deadline:
+                time.sleep(2)  # until N-1's stop row lands, or its last beat leaves the live window
+                status, reason = self.setting_saved(operator, name, bound)
+            self.check(
+                status == 200 and stored(),
+                f"N stores {name}={bound} once N-1 has stopped ({status} {reason})",
+            )
+        finally:
+            self.call("N", "admin/settings.set", {"name": name, "clear": True}, operator)
+            base.start()
+
+    def setting_saved(self, operator: str, name: str, value: Any) -> tuple[int, str]:
+        """The status N answers a save of `name`=`value` with, and its refusal's reason."""
         r = httpx.post(
             f"{self.new.url}/v1/admin/settings.set",
-            json={"name": "outbound_hosts_mode", "value": "enforce"},
+            json={"name": name, "value": value},
             headers={"Authorization": f"Bearer {operator}"},
             timeout=CALL_TIMEOUT_S,
         )
         reason = ""
         with contextlib.suppress(ValueError, AttributeError, KeyError):
             reason = r.json()["detail"].get("reason", "")
-        self.check(
-            (r.status_code, reason) == (409, "fleet_not_ready"),
-            f"N refuses outbound_hosts_mode=enforce while N-1 serves ({r.status_code} {reason})",
-        )
-        caps = self.call("N", "ops.capabilities", {})
-        self.check(caps.get("egress") == "off", "N reports egress off after the refused save")
+        return r.status_code, reason
 
     def workstream_briefs_across(self) -> None:
         """A workstream brief both builds save, each from its own branch. The revisions
@@ -1449,6 +1503,52 @@ class Scenario:
         self.check(
             self.refusal("N", "session.brief_close", {**key, "state": "closed"}) == (503, 30),
             "N refuses a workstream close with a 503 and a 30-second retry while N-1 serves",
+        )
+
+    def relation_fields_across(self) -> None:
+        """A relation field sent to `namespace.register_ontology`. N-1 does not know it:
+        it names the field in `ignored_args` and stores none. While N-1 serves, N refuses
+        the same call with a 503, a 30-second retry and reason `rollout_incomplete`, and
+        still registers an entry with no relation field. Skipped where N-1's models
+        declare the field: it then stores it as N does."""
+        models = self.builds["N-1"].tree / "server" / "identity" / "api"
+        models /= "models_namespace_catalog.py"
+        if models.is_file() and "inverse:" in models.read_text():
+            print("  skip  relation fields on N-1: N-1 declares them")
+            return
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        body = {**scope, "kind": "relation_verb", "name": "closes", "inverse": "closed_by"}
+        old = self.call("N-1", "namespace.register_ontology", body)
+        self.check(
+            "inverse" in (old.get("ignored_args") or []),
+            "N-1 names a relation field it does not know in ignored_args",
+        )
+        listed = self.call(
+            "N",
+            "namespace.list_ontology",
+            {**scope, "kind": "relation_verb", "origin": "namespace"},
+        )
+        stored = {e.get("name"): e for e in listed.get("entries") or []}
+        self.check(
+            stored.get("closes", {}).get("inverse") == "",
+            "N-1 stores the entry without the relation field",
+        )
+        r = httpx.post(
+            f"{self.builds['N'].url}/v1/namespace.register_ontology",
+            json=body,
+            headers={"Authorization": f"Bearer {self.token}"},
+            timeout=CALL_TIMEOUT_S,
+        )
+        detail = {} if r.status_code == 200 else (r.json().get("detail") or {})
+        self.check(
+            (r.status_code, detail.get("retry_after_s"), detail.get("reason"))
+            == (503, 30, "rollout_incomplete"),
+            "N refuses a relation field with a 503 and a 30-second retry while N-1 serves",
+        )
+        plain = {**scope, "kind": "entity_type", "name": "service"}
+        self.check(
+            self.refusal("N", "namespace.register_ontology", plain)[0] == 200,
+            "N registers an entry with no relation field while N-1 serves",
         )
 
     def check_evidence_across(self) -> None:

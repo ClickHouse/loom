@@ -138,23 +138,50 @@ def test_eight_puts_of_one_document_with_different_tags_leave_one_live_version(
     versions: list[int] = []
     chunk_rows: list[dict[str, Any]] = []
     inside = most = 0
+    count = 8
+    # Each upload plans its chunks in a worker thread (`writes.plan_text`), so the uploads
+    # reach their chunk insert and their document row apart, in the order their threads
+    # end, which also orders their versions: each step waits for all of them.
+    together, all_in = asyncio.Event(), asyncio.Event()
+    landed: dict[int, asyncio.Event] = {}
+    deadline: float | None = None
+
+    async def wait_by_deadline(event: asyncio.Event) -> None:
+        """`event`, waited for until one deadline shared by every wait; past it, every
+        waiter goes on, so uploads that cannot overlap fail the sentinel within it."""
+        nonlocal deadline
+        if deadline is None:
+            deadline = asyncio.get_running_loop().time() + 5
+        try:
+            async with asyncio.timeout_at(deadline):
+                await event.wait()
+        except TimeoutError:
+            event.set()
 
     async def insert_one(row: Any, **_: Any) -> None:
-        # The upload of revision r<n> waits 8 - n steps, so the last one sent lands first.
-        for _step in range(8 - int(json.loads(row["metadata"])["source_revision"][1:])):
-            await asyncio.sleep(0)
+        # The newest version lands first: each row waits for the next newer one to land.
+        version = int(row["version"])
+        landed[version] = asyncio.Event()
+        if len(landed) == count:
+            all_in.set()
+        await wait_by_deadline(all_in)
+        if newer := [v for v in landed if v > version]:
+            await wait_by_deadline(landed[min(newer)])
         # As ReplacingMergeTree(version) reads it: the highest version is the live row.
         library.writes += 1
-        versions.append(int(row["version"]))
+        versions.append(version)
         held = library.docs.get(row["source_uri"])
-        if held is None or int(held["version"]) < int(row["version"]):
+        if held is None or int(held["version"]) < version:
             library.docs[row["source_uri"]] = dict(row)
+        landed[version].set()
 
     async def insert_chunks(batch: Any, *, ch: Any = None) -> int:
         nonlocal inside, most
         inside += 1
         most = max(most, inside)
-        await asyncio.sleep(0)  # the other uploads reach their chunk insert
+        if inside == count:
+            together.set()
+        await wait_by_deadline(together)
         inside -= 1
         chunk_rows.extend(dict(row) for row in batch)
         return await library.insert_chunks(batch, ch=ch)
@@ -167,7 +194,7 @@ def test_eight_puts_of_one_document_with_different_tags_leave_one_live_version(
             revision=f"r{n}",
             tags=[f"upload:{n}", f"state:{n % 2}"],
         )
-        for n in range(8)
+        for n in range(count)
     ]
     scope = {"org": ops.ORG, "namespace": ops.HOME, "name": "notes", "claim": claim}
 
@@ -182,10 +209,10 @@ def test_eight_puts_of_one_document_with_different_tags_leave_one_live_version(
                 )
             )
 
-    assert [answer.status for answer in asyncio.run(send())] == ["stored"] * 8
-    assert most == 8  # the sentinel: the uploads overlapped
+    assert [answer.status for answer in asyncio.run(send())] == ["stored"] * count
+    assert most == count  # the sentinel: the uploads overlapped
     # Eight versions of one address, landed newest first, and one of them the live row.
-    assert len(set(versions)) == 8 and versions == sorted(versions, reverse=True)
+    assert len(set(versions)) == count and versions == sorted(versions, reverse=True)
     assert library.copies(src.source_id) == [uri]
     live = library.docs[uri]
     assert live["version"] == max(versions)

@@ -2372,18 +2372,22 @@ def test_a_delete_request_past_the_bound_waits_and_marks_the_pass_cut(
 def test_a_removed_sources_retirement_runs_in_no_source_turn(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Only a sync turn and a mining leg write the rows a turn id joins its statements to."""
+    """Only a sync turn and a mining leg write the rows a turn id joins its statements to:
+    the retirement's statements name the source in their tag instead."""
     from server.core import source_context
 
     world.sources = [_source("aaa", active=False, pending_delete=True, credential_enc="")]
     turns: list[source_context.SourceTurn | None] = []
+    tags: list[str] = []
 
     async def _retire_all(*_: Any) -> None:
         turns.append(source_context.current())
+        tags.append(current_query_tag())
 
     monkeypatch.setattr(source_sync, "_retire_all", _retire_all)
     asyncio.run(source_sync.run_sync())
     assert turns == [None]
+    assert tags == [f"worker.{source_sync.WORKER}:{world.sources[0].source_id}"]
 
 
 def test_a_full_run_turns_a_waiting_plain_request_into_a_full_one(world: _World) -> None:
@@ -3672,6 +3676,7 @@ def test_a_slow_first_of_the_rest_does_not_hold_back_the_others_behind_a_request
         ("gdrive", "meet", "provider_removed", 1),
         ("recording", "meet", "failed", 1),
         ("recording", "meet", "credential_invalid", 1),
+        ("slack", "", "credential_revoked", 1),
     ],
 )
 def test_only_a_retired_meet_turn_is_not_a_pass_failure(
@@ -3708,8 +3713,9 @@ def test_only_a_retired_meet_turn_is_not_a_pass_failure(
     turn = asyncio.run(source_sync._sync_turn(src, run, result))
     assert turn is not None and turn.status == status and not turn.complete
     assert result.failed == len(result.errors) == expected_failures
-    # A refused credential is its org's to rotate: it is left out of the tally.
-    if status == "credential_invalid":
+    # A refused credential, a revoked one included, is its org's to rotate: it is left out
+    # of the tally.
+    if status in ("credential_invalid", "credential_revoked"):
         assert (result.turns.ran, result.refused_orgs) == ({}, {ORG})
     else:
         assert (result.turns.ran, result.turns.failed[ORG]) == ({ORG: 1}, expected_failures)

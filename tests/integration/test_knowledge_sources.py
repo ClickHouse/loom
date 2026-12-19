@@ -234,6 +234,7 @@ def test_sync_now_and_remove_write_state_and_registry_rows(
         "verified_gap_seconds": 0,
         "outside_bound": "",
         "next_due_at": "",
+        "paused_until": "",
         "documents_seen": 0,
         "changed": 0,
         "removed": 0,
@@ -253,6 +254,8 @@ def test_sync_now_and_remove_write_state_and_registry_rows(
         "slack_changes_reflected_at": "",
         "slack_reply_edits_reflected_at": "",
         "slack_old_reply_edits_reflected_at": "",
+        "revoked_since": "",
+        "revoked_purge_at": "",
     }
 
     wrong = {"org": org, "namespace": ns, "name": name, "confirm": "x"}

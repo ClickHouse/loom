@@ -75,6 +75,11 @@ EXEMPT: dict[str, str] = {
         "written for, which a later owner's source does not carry, and the namespace "
         "erasure deletes them"
     ),
+    "loom.knowledge_source_cards": (
+        "an admin's description and tags of a source or a repository document set; a "
+        "source's card counts only for the source id it was written for, which a later "
+        "owner's source does not carry, and the namespace erasure deletes them"
+    ),
     "loom.legal_holds": (
         "a matter and its targets, no document text; a namespace with an active hold is "
         "never removed, and the namespace erasure scrubs a released hold to its number"

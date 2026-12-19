@@ -88,3 +88,60 @@ def test_the_transitions(before: str, after: str, allowed: bool) -> None:
 
 def test_no_holds_covers_nothing() -> None:
     assert removals.NoHolds().covers(["a"], "a.md") == ()
+
+
+def test_a_revoked_credential_is_a_privacy_cause() -> None:
+    assert "credential_revoked" in removals.PRIVACY_CAUSES
+    assert "credential_revoked" not in removals.RESTORABLE_CAUSES
+
+
+RECEIPT_KEYS = {
+    "source",
+    "source_id",
+    "kind",
+    "cause",
+    "mechanism",
+    "removed",
+    "deferred",
+    "done_at",
+}
+
+
+def _receipt(**extra: object) -> dict[str, object]:
+    return removals.receipt_subject(
+        source="eng-chat",
+        source_id="id-1",
+        kind="slack",
+        cause="credential_revoked",
+        mechanism="revocation",
+        removed=12,
+        deferred=1,
+        done_at="2026-12-23T10:00:00+00:00",
+        **extra,  # type: ignore[arg-type]
+    )
+
+
+def test_a_receipt_names_the_source_the_cause_and_the_counts_and_nothing_unset() -> None:
+    subject = _receipt()
+    assert set(subject) == RECEIPT_KEYS
+    assert (subject["removed"], subject["deferred"]) == (12, 1)
+    assert None not in subject.values()
+
+
+def test_a_receipt_with_the_optional_keys_keeps_the_required_ones_unchanged() -> None:
+    given = {
+        "learned_at": "2026-12-20T09:00:00+00:00",
+        "due_by": "2026-12-21T09:00:00+00:00",
+        "late": False,
+        "purged": 0,
+        "hold_ids": (7,),
+        "decisions_kept": 2,
+        "copies_reached": ({"store": "chunks", "rows": 3},),
+    }
+    subject = _receipt(**given)
+    assert {k: subject[k] for k in RECEIPT_KEYS} == _receipt()
+    assert {k: subject[k] for k in given} == {
+        **given,
+        "hold_ids": [7],
+        "copies_reached": [{"store": "chunks", "rows": 3}],
+    }

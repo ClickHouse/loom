@@ -142,7 +142,8 @@ LOOM_TRACKER_SOURCES_JSON='{
   },
   "namespaces": {
     "tracker-widgets":         {"source": "widgets", "repos": ["acme/widgets"]},
-    "tracker-widgets-private": {"source": "widgets", "repos": ["acme/widgets-private"], "restricted": true}
+    "tracker-widgets-private": {"source": "widgets", "repos": ["acme/widgets-private"], "restricted": true,
+                                "audience": {"containers": ["acme/widgets-private"]}}
   }
 }'
 LOOM_TRACKER_CREDENTIALS_JSON='{"widgets": {"user": "loom_ro", "password": "…"}}'
@@ -191,14 +192,51 @@ Every tracker setting is in the [configuration reference](../../reference/config
 
 ## Public and private
 
-A tracker namespace is either **standard** or **restricted**, enforced by Loom statement
-by statement:
+A tracker namespace is either **standard** or **restricted** (private in the dashboard),
+enforced by Loom statement by statement. Every statement reads only the namespace's
+`repos`. A row's container is the part of its `source_id` before `#`: `acme/widgets` for
+`acme/widgets#12`.
 
-- A standard namespace's every statement carries `is_private = 0`, and the tables that
-  hold only private data (`core_incidents`, `support_cases`, `slack_threads`) are refused
-  before any read.
-- A restricted namespace lifts that predicate, reads only its own `repos`, and is gated
-  by the restricted-namespace rules: a token that names it and a direct grant.
+| Table                                                    | Standard namespace         | Restricted namespace                                                                                                             |
+| -------------------------------------------------------- | -------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `github_issues`, `github_prs`                            | the public rows of `repos` | the public rows of `repos`, and their private rows in a declared container                                                       |
+| `core_incidents`, `support_cases`, `slack_threads`       | refused                    | rows in a declared container, or whose `audience` column holds a declared value                                                  |
+| `slack_incidents`                                        | refused                    | every row when the audience declares the incident repository (`LOOM_TRACKER_RESTRICTED_REPOS_JSON.incident`), else by `audience` |
+| the instance table ([optional tables](#optional-tables)) | refused                    | rows whose `audience` column holds a declared value                                                                              |
+| `qa_bugs`                                                | its public issues          | its public issues, its private issues in a declared container, and its incidents and escalations reached as the tables above are |
+
+A restricted namespace declares its **audience**: `containers` and `values`, up to 300
+entries each. Without one it serves nothing. Each `tracker.answer` section answers
+`not_provided` with `lacking: ["audience"]`. Every other op that reads the tracker answers
+as for a source that cannot serve, without the reason: `tracker.item`, `tracker.release`,
+`tracker.component` and `tracker.flaky` answer `tracker_unavailable: true`.
+[The check](#checking-a-source) reports the namespace failing, naming it. A table the
+audience reaches by nothing is refused, never answered as empty: a `tracker.answer`
+section names it under `lacking` as `audience:<table>`. The repositories, containers and
+values are bound as query parameters, never written into a statement, and a cached read
+is keyed by them, so a changed audience applies on a server's next read once that server
+has refreshed its sources: at once on the server that took the change, within
+`LOOM_TRACKER_SOURCES_REFRESH_SECONDS` on the others.
+
+`edges` and `rel_instance_mentions` are read only by the ids of rows already admitted,
+and an edge counts only when the namespace reads both of its ends: an edge from a row the
+namespace reads to one it does not changes nothing it answers, not even a count. The
+snapshot tables hold no item rows.
+
+```json
+"namespaces": {
+  "tracker-widgets":         {"source": "widgets", "repos": ["acme/widgets"]},
+  "tracker-widgets-private": {"source": "widgets", "repos": ["acme/widgets"], "restricted": true,
+                              "audience": {"containers": ["acme/widgets", "acme/incidents"], "values": ["widgets"]}}
+}
+```
+
+Here `tracker-widgets-private` reads the private issues and PRs of `acme/widgets`, the
+incidents numbered in `acme/incidents`, and the escalations, threads and instances whose
+`audience` is `widgets`. In a registered source an admin of the namespace sets the
+audience (`tracker.source.set_audience`, or Edit audience in the dashboard); in the
+operator's JSON it is the namespace's `audience` key. A restricted namespace is also
+gated by the restricted-namespace rules: a token that names it and a direct grant.
 
 Three layouts work:
 
@@ -314,9 +352,18 @@ read its defaults when it holds only its minimum.
 | `cloud_instances`                            | `instance_id`                                                                                                                                                                                          |
 | `rel_instance_mentions`                      | `from_id`, `instance_id`                                                                                                                                                                               |
 | `slack_incidents`                            | `incident_id`                                                                                                                                                                                          |
+| `qa_bugs`                                    | `source_id`, `title`, `source`, `created_at`                                                                                                                                                           |
 
-`core_incidents`, `support_cases` and `slack_threads` are read only through a restricted
-namespace.
+`core_incidents`, `support_cases`, `slack_threads`, `slack_incidents` and the instance
+table are read only through a restricted namespace. `qa_bugs` is one view of
+bugs across classes, read by the `similar_bugs` section of `tracker.answer`; its `source`
+names each row's class (`github_issue`, `github_issue_private`, `core_incident`,
+`support_case`), which decides who reads it ([public and private](#public-and-private)).
+
+Those tables and `qa_bugs` may carry an `audience` column (`String`): a restricted
+namespace reads a row whose value its audience declares. Without the column a declared
+value admits nothing there, and the check notes it. A view whose rows all belong to one
+audience can add the column as a constant, such as `'acme' AS audience`.
 
 ### Issue documents of a feed record
 
@@ -460,6 +507,32 @@ another way, such as a timeout, and the tables not yet described are unknown, li
 under `undescribed`: a `tracker.answer` section that needs one is read, not answered
 `not_provided`, and the parts of a read listed under [optional tables](#optional-tables)
 are left out. `tracker.source.check` runs the check on demand.
+
+The check also reports each restricted namespace's audience: whether it declares one
+(`ok`), what admits each restricted table's rows (`containers`, `values`,
+`containers+values`, `configured container` or `not covered`), and the declared containers
+no row carries, named for an admin of the namespace and counted for anyone else. A read
+the check could not finish is a note. `tracker.source.add` answers the same check for
+each restricted namespace it names, under `audiences`; its dry run leaves the containers
+unchecked, since the source is not stored yet. `loom tracker-contract-check` prints one line
+per restricted namespace, exits 1 when one declares no audience, and lists them under
+`audiences` with `--json`.
+
+## Where to use it
+
+Where a person or a program reaches each operation of this page that is not served the same
+way everywhere: the dashboard, the command line and MCP. HTTP and the five SDKs serve every
+operation.
+
+- `tracker.source.set_audience` ([reference](../../reference/operations/tracker.md#trackersourceset_audience)):
+  a namespace admin declares a private namespace's repositories and audience values in the
+  dashboard's Trackers list on the Repositories page (Edit audience, Check, Save);
+  `loom call tracker.source.set_audience`. Not served over MCP: a person decides what a
+  namespace reads.
+- `tracker.source.add` ([reference](../../reference/operations/tracker.md#trackersourceadd)):
+  Add a tracker in the dashboard's Trackers list on the Repositories page, with a private
+  namespace's audience under Advanced; `loom call tracker.source.add`. Not served over
+  MCP: its input carries a credential.
 
 ## Related
 

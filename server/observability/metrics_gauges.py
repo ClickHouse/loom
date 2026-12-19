@@ -42,6 +42,10 @@ _purge_lag: list[tuple[float, float]] = []
 # A process reports the lag for this long after its pass read it: one whose worker moved
 # to another process stops reporting a stale age.
 _PURGE_LAG_FRESH_S = 3600.0  # not a setting: past a pass interval and its deadline
+# (unit, orgs at or past the near share of a limit, when the pass counted them (Unix
+# seconds)), set by `org_usage_recount` (`server/identity/workers/org_usage_recount.py`) and
+# reported as long as the purge lag.
+_quota_near: list[tuple[str, int, float]] = []
 # The decision cascade's lags and when its pass read them (Unix seconds), set at each pass
 # of `decision_cascade` (`server/memory/app/decision_cascade.py`), keyed by gauge name:
 # the oldest gone document a mined decision still answers for, and the longest wait of a
@@ -1121,6 +1125,15 @@ def _register_worker_gauges(meter: Any) -> None:
     )
 
     meter.create_observable_gauge(
+        name="loom.quota.orgs_near",
+        callbacks=[_quota_near_orgs],
+        description="Orgs holding 80% or more of their memories or documents limit under the "
+        "Postgres authority, by unit, as the org_usage_recount pass last counted them. "
+        "Reported for an hour after that pass, by its process.",
+        unit="{org}",
+    )
+
+    meter.create_observable_gauge(
         name=CASCADE_LAG,
         callbacks=[_lineage_lag(CASCADE_LAG)],
         description="Seconds the decision cascade is behind: the oldest document that left "
@@ -1693,6 +1706,16 @@ def set_purge_lag(lag_s: float) -> None:
         pass
 
 
+def set_quota_near(counts: Mapping[str, int]) -> None:
+    """Publish how many orgs are near a limit in each unit. Never raises."""
+    try:
+        at = time.time()
+        with _worker_failure_lock:
+            _quota_near[:] = [(unit, int(n), at) for unit, n in counts.items()]
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
 def set_compaction_due(due: float, *, fresh_for: float) -> None:
     """Record when the next compaction pass is due, an interval after the start of the last
     one in which no table's mask failed, or after the first look until a pass has gone
@@ -1715,6 +1738,19 @@ def _purge_lag_age(_options: Any) -> Any:
     return [
         Observation(lag + max(0.0, now - at) if lag > 0 else 0.0)
         for lag, at in items
+        if now - at <= _PURGE_LAG_FRESH_S
+    ]
+
+
+def _quota_near_orgs(_options: Any) -> Any:
+    from opentelemetry.metrics import Observation
+
+    with _worker_failure_lock:
+        items = list(_quota_near)
+    now = time.time()
+    return [
+        Observation(n, attributes={"unit": unit})
+        for unit, n, at in items
         if now - at <= _PURGE_LAG_FRESH_S
     ]
 

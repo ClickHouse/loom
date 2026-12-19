@@ -128,6 +128,7 @@ COLUMNS_READ: dict[str, dict[str, str]] = {
         "rca_same_root_cause": "Array(String)",
         "rca_duplicates_of": "Array(String)",
         "rca_notes": "String",
+        "audience": "String",
     },
     "support_cases": {
         "id": "UUID",
@@ -150,6 +151,7 @@ COLUMNS_READ: dict[str, dict[str, str]] = {
         "closed_at": "DateTime",
         "first_response_days": "Float",
         "author": "String",
+        "audience": "String",
     },
     "slack_threads": {
         "source_id": "String",
@@ -163,6 +165,7 @@ COLUMNS_READ: dict[str, dict[str, str]] = {
         "severity_level": "String",
         "created_at": "DateTime",
         "is_bot": "UInt",
+        "audience": "String",
     },
     "component_risk_snapshot": {
         "computed_at": "DateTime",
@@ -237,6 +240,7 @@ COLUMNS_READ: dict[str, dict[str, str]] = {
         "version_limit_reason": "String",
         "version_limit_max": "String",
         "has_version_limit": "UInt",
+        "audience": "String",
     },
     "rel_instance_mentions": {
         "from_id": "UUID",
@@ -258,6 +262,7 @@ COLUMNS_READ: dict[str, dict[str, str]] = {
         "affected_instances": "Array(String)",
         "rca_status": "String",
         "url": "String",
+        "audience": "String",
     },
     "qa_bugs": {
         "source_id": "String",
@@ -275,8 +280,13 @@ COLUMNS_READ: dict[str, dict[str, str]] = {
         "closed_at": "DateTime",
         "error_type": "String",
         "top_function": "String",
+        "audience": "String",
     },
 }
+
+# The instance snapshot table (which release each instance runs), named once above:
+# the one table whose first column is `instance_id`.
+(INSTANCES,) = (t for t, cols in COLUMNS_READ.items() if next(iter(cols)) == "instance_id")
 
 LOGICAL_TABLES: frozenset[str] = frozenset(COLUMNS_READ)
 

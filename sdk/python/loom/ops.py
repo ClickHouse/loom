@@ -583,6 +583,7 @@ OpName = Literal[
     "tracker.source.list",
     "tracker.source.remove",
     "tracker.source.rotate",
+    "tracker.source.set_audience",
     "tracker.source.set_mapping",
     "tracker.test_signal",
     "ui.vitals",
@@ -1134,6 +1135,7 @@ OP_NAMES: tuple[str, ...] = (
     "tracker.source.list",
     "tracker.source.remove",
     "tracker.source.rotate",
+    "tracker.source.set_audience",
     "tracker.source.set_mapping",
     "tracker.test_signal",
     "ui.vitals",
@@ -7579,6 +7581,18 @@ OPS: dict[str, OpSpec] = {
         True,
         False,
     ),
+    "tracker.source.set_audience": OpSpec(
+        "tracker.source.set_audience",
+        "TrackerSourceSetAudienceInput",
+        "TrackerSourceSetAudienceBody",
+        "TrackerSourceSetAudienceOutput",
+        True,
+        "writer",
+        "experimental",
+        10000,
+        True,
+        False,
+    ),
     "tracker.source.set_mapping": OpSpec(
         "tracker.source.set_mapping",
         "TrackerSourceSetMappingInput",
@@ -7842,7 +7856,14 @@ PAST_TIME_OPS: dict[str, tuple[tuple[str, ...], str]] = {
 APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "audit.list": {"document": "", "document_day": "", "document_source": ""},
     "code.review_brief": {"order": ""},
-    "code.repo.set_documents": {"auto_anchor_exclude": "", "auto_anchors": "", "body_marks": ""},
+    "code.repo.set_documents": {
+        "auto_anchor_exclude": "",
+        "auto_anchors": "",
+        "body_marks": "",
+        "description": "card",
+        "item_descriptions": "card",
+        "tags": "card",
+    },
     "code.repo.set_pr_decisions": {"read_back": "read_back"},
     "cost.summary": {"measures": ""},
     "decision.precedents": {"namespaces": ""},
@@ -7861,6 +7882,11 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "members_notified": "",
         "backfill_days": "",
         "recording_links": "",
+        "authority": "card",
+        "description": "card",
+        "item_descriptions": "card",
+        "item_tags": "card",
+        "tags": "card",
     },
     "knowledge.source.update": {
         "repo": "",
@@ -7869,6 +7895,11 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "recording_links": "",
         "confirm": "",
         "optout_reaction": "",
+        "authority": "card",
+        "description": "card",
+        "item_descriptions": "card",
+        "item_tags": "card",
+        "tags": "card",
     },
     "knowledge.add": {
         "change_note": "",
@@ -11359,6 +11390,9 @@ class CodeRepoSetDocumentsInput(TypedDict, total=False):
     auto_anchors: NotRequired[Optional[bool]]
     auto_anchor_exclude: NotRequired[Optional[list[str]]]
     body_marks: NotRequired[Optional[Literal["demote", "label"]]]
+    description: NotRequired[Optional[str]]
+    tags: NotRequired[Optional[list[str]]]
+    item_descriptions: NotRequired[Optional[dict[str, str]]]
 
 
 class CodeRepoSetDocumentsBody(TypedDict, total=False):
@@ -11372,6 +11406,9 @@ class CodeRepoSetDocumentsBody(TypedDict, total=False):
     auto_anchors: NotRequired[Optional[bool]]
     auto_anchor_exclude: NotRequired[Optional[list[str]]]
     body_marks: NotRequired[Optional[Literal["demote", "label"]]]
+    description: NotRequired[Optional[str]]
+    tags: NotRequired[Optional[list[str]]]
+    item_descriptions: NotRequired[Optional[dict[str, str]]]
 
 
 class CodeRepoSetDocumentsOutput(TypedDict, total=False):
@@ -11389,6 +11426,23 @@ class CodeRepoSetDocumentsOutput(TypedDict, total=False):
     previous_auto_anchor_exclude: NotRequired[list[str]]
     body_marks: NotRequired[Literal["demote", "label"]]
     previous_body_marks: NotRequired[Literal["demote", "label"]]
+    card: NotRequired[Optional["SourceCardSummary"]]
+
+
+class SourceCardSummary(TypedDict, total=False):
+    description: NotRequired[Optional[str]]
+    tags: NotRequired[list[str]]
+    item_descriptions: NotRequired[Optional[dict[str, str]]]
+    item_tags: NotRequired[Optional[dict[str, list[str]]]]
+    card_lint: NotRequired[Optional[list["CardLintFinding"]]]
+    authority: NotRequired[Literal["primary", "authoritative", "corroborating", "unrated"]]
+
+
+class CardLintFinding(TypedDict, total=False):
+    rule: Required[str]
+    action: Required[Literal["refuse", "advise"]]
+    field: Required[str]
+    detail: Required[str]
 
 
 class CodeRepoSetPrDecisionsInput(TypedDict, total=False):
@@ -13292,6 +13346,7 @@ class Turn(TypedDict, total=False):
 
     turn_id: Required[int]
     speaker: NotRequired[str]
+    author_kind: NotRequired[Literal["", "person", "bot", "agent"]]
     offset_start_ms: NotRequired[Optional[int]]
     offset_end_ms: NotRequired[Optional[int]]
     recording_file: NotRequired[int]
@@ -20394,7 +20449,16 @@ class KnowledgeRestoreOutput(TypedDict, total=False):
     ]
     moved_to: NotRequired[str]
     purge_cause: NotRequired[
-        Literal["", "retention", "store_deleted", "rule", "channel_change", "optout", "erasure"]
+        Literal[
+            "",
+            "retention",
+            "store_deleted",
+            "rule",
+            "channel_change",
+            "optout",
+            "erasure",
+            "credential_revoked",
+        ]
     ]
     purged_at: NotRequired[Optional[str]]
     doc_id: NotRequired[str]
@@ -20885,6 +20949,13 @@ class KnowledgeSourceAddInput(TypedDict, total=False):
     retention: NotRequired[Optional["SourceRetentionInput"]]
     rules: NotRequired[Optional[list["RuleInput"]]]
     recording_links: NotRequired[bool]
+    description: NotRequired[Optional[str]]
+    tags: NotRequired[Optional[list[str]]]
+    item_descriptions: NotRequired[Optional[dict[str, str]]]
+    item_tags: NotRequired[Optional[dict[str, list[str]]]]
+    authority: NotRequired[
+        Optional[Literal["primary", "authoritative", "corroborating", "unrated"]]
+    ]
     dry_run: NotRequired[bool]
 
 
@@ -20941,6 +21012,13 @@ class KnowledgeSourceAddBody(TypedDict, total=False):
     retention: NotRequired[Optional["SourceRetentionInput"]]
     rules: NotRequired[Optional[list["RuleInput"]]]
     recording_links: NotRequired[bool]
+    description: NotRequired[Optional[str]]
+    tags: NotRequired[Optional[list[str]]]
+    item_descriptions: NotRequired[Optional[dict[str, str]]]
+    item_tags: NotRequired[Optional[dict[str, list[str]]]]
+    authority: NotRequired[
+        Optional[Literal["primary", "authoritative", "corroborating", "unrated"]]
+    ]
     dry_run: NotRequired[bool]
 
 
@@ -20960,6 +21038,7 @@ class KnowledgeSourceAddOutput(TypedDict, total=False):
     backfill_days: NotRequired[Optional[int]]
     notice: NotRequired[str]
     recording_links: NotRequired[bool]
+    card: NotRequired[Optional["SourceCardSummary"]]
 
 
 class KnowledgeSourceCrawlProof(TypedDict, total=False):
@@ -21130,6 +21209,7 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     rules: NotRequired[Optional[list["RuleOut"]]]
     cascade: NotRequired["CascadeCounts"]
     decisions: NotRequired["SourceDecisions"]
+    card: NotRequired[Optional["SourceCardSummary"]]
 
 
 class KnowledgeSourceSync(TypedDict, total=False):
@@ -21155,6 +21235,8 @@ class KnowledgeSourceSync(TypedDict, total=False):
     slack_changes_reflected_at: NotRequired[str]
     slack_reply_edits_reflected_at: NotRequired[str]
     slack_old_reply_edits_reflected_at: NotRequired[str]
+    revoked_since: NotRequired[str]
+    revoked_purge_at: NotRequired[str]
     documents_seen: NotRequired[int]
     changed: NotRequired[int]
     removed: NotRequired[int]
@@ -21360,6 +21442,7 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     excluded_items: NotRequired[dict[str, int]]
     rules: NotRequired[Optional[list["RuleOut"]]]
     cascade: NotRequired[Optional["CascadeCounts"]]
+    card: NotRequired[Optional["SourceCardSummary"]]
 
 
 class KnowledgeSourceCopyCounts(TypedDict, total=False):
@@ -21753,6 +21836,13 @@ class KnowledgeSourceUpdateInput(TypedDict, total=False):
     optout_reaction: NotRequired[Optional[str]]
     recording_links: NotRequired[Optional[bool]]
     confirm: NotRequired[str]
+    description: NotRequired[Optional[str]]
+    tags: NotRequired[Optional[list[str]]]
+    item_descriptions: NotRequired[Optional[dict[str, str]]]
+    item_tags: NotRequired[Optional[dict[str, list[str]]]]
+    authority: NotRequired[
+        Optional[Literal["primary", "authoritative", "corroborating", "unrated"]]
+    ]
 
 
 class KnowledgeSourceUpdateBody(TypedDict, total=False):
@@ -21775,6 +21865,13 @@ class KnowledgeSourceUpdateBody(TypedDict, total=False):
     optout_reaction: NotRequired[Optional[str]]
     recording_links: NotRequired[Optional[bool]]
     confirm: NotRequired[str]
+    description: NotRequired[Optional[str]]
+    tags: NotRequired[Optional[list[str]]]
+    item_descriptions: NotRequired[Optional[dict[str, str]]]
+    item_tags: NotRequired[Optional[dict[str, list[str]]]]
+    authority: NotRequired[
+        Optional[Literal["primary", "authoritative", "corroborating", "unrated"]]
+    ]
 
 
 class KnowledgeSourceUpdateOutput(TypedDict, total=False):
@@ -21794,6 +21891,7 @@ class KnowledgeSourceUpdateOutput(TypedDict, total=False):
     notice: NotRequired[str]
     optout_reaction: NotRequired[Optional[str]]
     recording_links: NotRequired[bool]
+    card: NotRequired[Optional["SourceCardSummary"]]
 
 
 class KnowledgeSourceWorkerClaimInput(TypedDict, total=False):
@@ -30264,6 +30362,7 @@ class NamespaceListOntologyInput(TypedDict, total=False):
     namespace: Required[str]
     kind: NotRequired[Optional[Literal["entity_type", "relation_verb", "attribute"]]]
     status: NotRequired[Optional[Literal["accepted", "pending", "tombstoned"]]]
+    origin: NotRequired[Optional[Literal["seed", "namespace"]]]
 
 
 class NamespaceListOntologyBody(TypedDict, total=False):
@@ -30271,6 +30370,7 @@ class NamespaceListOntologyBody(TypedDict, total=False):
     namespace: NotRequired[str]
     kind: NotRequired[Optional[Literal["entity_type", "relation_verb", "attribute"]]]
     status: NotRequired[Optional[Literal["accepted", "pending", "tombstoned"]]]
+    origin: NotRequired[Optional[Literal["seed", "namespace"]]]
 
 
 class NamespaceListOntologyOutput(TypedDict, total=False):
@@ -30287,6 +30387,21 @@ class OntologyEntry(TypedDict, total=False):
     cardinality: NotRequired[str]
     created_by: Required[str]
     updated_at: Required[str]  # date-time as ISO-8601 text
+    inverse: NotRequired[str]
+    direction: NotRequired[str]
+    authority_class: NotRequired[str]
+    from_types: NotRequired[list[str]]
+    to_types: NotRequired[list[str]]
+    attributes: NotRequired[list["RelationAttribute"]]
+    aliases: NotRequired[list[str]]
+    origin: NotRequired[Literal["seed", "namespace"]]
+
+
+class RelationAttribute(TypedDict, total=False):
+    name: Required[str]
+    type: Required[str]
+    enum: NotRequired[list[str]]
+    required: NotRequired[bool]
 
 
 class NamespaceMarkSeenInput(TypedDict, total=False):
@@ -30486,6 +30601,20 @@ class NamespaceRegisterOntologyInput(TypedDict, total=False):
     description: NotRequired[str]
     status: NotRequired[Literal["accepted", "pending", "tombstoned"]]
     cardinality: NotRequired[Literal["", "one", "many"]]
+    inverse: NotRequired[Optional[str]]
+    direction: NotRequired[Optional[str]]
+    authority_class: NotRequired[Optional[Literal["", "strong", "lead"]]]
+    from_types: NotRequired[Optional[list[str]]]
+    to_types: NotRequired[Optional[list[str]]]
+    attributes: NotRequired[Optional[list["RelationAttributeIn"]]]
+    aliases: NotRequired[Optional[list[str]]]
+
+
+class RelationAttributeIn(TypedDict, total=False):
+    name: Required[str]
+    type: Required[Literal["keyword", "enum", "number", "datetime", "boolean", "address"]]
+    enum: NotRequired[list[str]]
+    required: NotRequired[bool]
 
 
 class NamespaceRegisterOntologyBody(TypedDict, total=False):
@@ -30498,6 +30627,13 @@ class NamespaceRegisterOntologyBody(TypedDict, total=False):
     description: NotRequired[str]
     status: NotRequired[Literal["accepted", "pending", "tombstoned"]]
     cardinality: NotRequired[Literal["", "one", "many"]]
+    inverse: NotRequired[Optional[str]]
+    direction: NotRequired[Optional[str]]
+    authority_class: NotRequired[Optional[Literal["", "strong", "lead"]]]
+    from_types: NotRequired[Optional[list[str]]]
+    to_types: NotRequired[Optional[list[str]]]
+    attributes: NotRequired[Optional[list["RelationAttributeIn"]]]
+    aliases: NotRequired[Optional[list[str]]]
 
 
 class NamespaceRegisterOntologyOutput(TypedDict, total=False):
@@ -30507,6 +30643,8 @@ class NamespaceRegisterOntologyOutput(TypedDict, total=False):
     kind: Required[str]
     name: Required[str]
     status: Required[str]
+    previous: NotRequired[Optional["OntologyEntry"]]
+    entry: NotRequired[Optional["OntologyEntry"]]
 
 
 class NamespaceRestoreInput(TypedDict, total=False):
@@ -31358,7 +31496,7 @@ class OpsIncidentsOutput(TypedDict, total=False):
 
 
 class OpsIncident(TypedDict, total=False):
-    kind: Required[Literal["readiness", "provider", "worker", "requests"]]
+    kind: Required[Literal["readiness", "provider", "worker", "requests", "quota"]]
     subject: Required[str]
     severity: Required[Literal["warn", "error"]]
     detail: Required[str]
@@ -35917,6 +36055,14 @@ class TrackerSourceNamespaceSpec(TypedDict, total=False):
     repos: NotRequired[list[str]]
     restricted: NotRequired[bool]
     join_policy: NotRequired[Optional[Literal["open", "approval"]]]
+    audience: NotRequired[Optional["Audience"]]
+
+
+class Audience(TypedDict, total=False):
+    "Which restricted rows a restricted tracker namespace's readers may see."
+
+    containers: NotRequired[list[str]]
+    values: NotRequired[list[str]]
 
 
 class TrackerSourceAddBody(TypedDict, total=False):
@@ -35946,6 +36092,22 @@ class TrackerSourceAddOutput(TypedDict, total=False):
     dry_run: NotRequired[bool]
     written: NotRequired[bool]
     view_templates: NotRequired[dict[str, str]]
+    audiences: NotRequired[list["AudienceCheck"]]
+
+
+class AudienceCheck(TypedDict, total=False):
+    "Whether one restricted tracker namespace's audience lets it serve, and what it"
+
+    namespace: Required[str]
+    declared: Required[bool]
+    ok: Required[bool]
+    problem: NotRequired[str]
+    containers: NotRequired[int]
+    values: NotRequired[int]
+    tables: NotRequired[dict[str, str]]
+    unmatched_containers: NotRequired[list[str]]
+    unmatched_count: NotRequired[int]
+    notes: NotRequired[list[str]]
 
 
 class TrackerSourceCheckInput(TypedDict, total=False):
@@ -35968,6 +36130,7 @@ class TrackerSourceCheckOutput(TypedDict, total=False):
     reachable: NotRequired[bool]
     contract: NotRequired[dict[str, Any]]
     view_templates: NotRequired[dict[str, str]]
+    audiences: NotRequired[list["AudienceCheck"]]
 
 
 class TrackerSourceInspectInput(TypedDict, total=False):
@@ -36070,6 +36233,35 @@ class TrackerSourceRotateOutput(TypedDict, total=False):
     name: Required[str]
     contract: NotRequired[dict[str, Any]]
     rotated_at: NotRequired[str]
+
+
+class TrackerSourceSetAudienceInput(TypedDict, total=False):
+    "Declare which restricted rows one restricted namespace of a registered tracker"
+
+    org: Required[str]
+    name: Required[str]
+    namespace: Required[str]
+    audience: NotRequired[Optional["Audience"]]
+    dry_run: NotRequired[bool]
+
+
+class TrackerSourceSetAudienceBody(TypedDict, total=False):
+    "Declare which restricted rows one restricted namespace of a registered tracker"
+
+    org: NotRequired[str]
+    name: Required[str]
+    namespace: NotRequired[str]
+    audience: NotRequired[Optional["Audience"]]
+    dry_run: NotRequired[bool]
+
+
+class TrackerSourceSetAudienceOutput(TypedDict, total=False):
+    name: Required[str]
+    namespace: Required[str]
+    audience: NotRequired[Optional["Audience"]]
+    check: Required["AudienceCheck"]
+    dry_run: NotRequired[bool]
+    written: NotRequired[bool]
 
 
 class TrackerSourceSetMappingInput(TypedDict, total=False):

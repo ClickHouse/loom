@@ -1879,7 +1879,8 @@ _TAGGED_COPIES = (
     "WHERE org = {org:String} AND namespace = {ns:String} AND has(tags, {tag:String}) "
     "AND actor = {actor:String} AND superseded_at IS NULL"
 )
-# The addresses of one page of `_revisions`, and of one batch of `revisions_at`.
+# The addresses of one page of `_revisions` or `revalidation_page`, and of one batch of
+# `revisions_at`.
 _PAGE_RANGE = "source_uri > {after:String} AND source_uri <= {last:String}"
 _LISTED = "source_uri IN (SELECT source_uri FROM listed)"
 # A read in key order stops near its LIMIT only in blocks of one granule of
@@ -1955,6 +1956,35 @@ async def _revisions(
                 break
             after = uris[-1]
     return found
+
+
+async def revalidation_page(
+    org: str, namespace: str, tag: str, after: str, limit: int, *, ch: _CHClient | None = None
+) -> tuple[list[dict[str, Any]], str]:
+    """One page of the live copies the sync wrote under `tag` (`domain.home`), in address
+    order past `after`, at most `limit`: each copy's address, when its live version was
+    written and its metadata (which holds its item id, revision and link), never its text;
+    and the page's last address, '' when no address past `after` holds a copy. Two
+    statements: the page's addresses (`page_addresses`), then the copies of the closed
+    range (after, last] under FINAL, so neither reads past the page. A copy retired
+    between the two is left out, so a page may hold fewer rows than addresses, or none,
+    while its last address still moves the reader past them. Decision statements: the
+    page decides which copies are re-read and where the reader's cursor moves."""
+    client = ch or _default_client()
+    with decision_reads():
+        uris = await page_addresses(org, namespace, tag, after, limit, ch=client)
+        if not uris:
+            return [], ""
+        rows = await client.query_all(
+            "SELECT source_uri, ingested_at, metadata "
+            f"FROM loom.documents FINAL {_TAGGED_COPIES} AND {_PAGE_RANGE} ORDER BY source_uri",
+            params={
+                **_revision_params(org, namespace, tag, False),
+                "after": after,
+                "last": uris[-1],
+            },
+        )
+    return rows, uris[-1]
 
 
 async def revisions_at(
@@ -2399,6 +2429,7 @@ __all__ = [
     "read_states_across",
     "read_states_by_id",
     "read_states_of",
+    "revalidation_page",
     "revisions_at",
     "source_documents",
     "source_revisions",

@@ -149,32 +149,95 @@ export async function clearProfileSchema(id: Scope): Promise<ProfileSchema> {
 
 export type OntologyKind = "entity_type" | "relation_verb" | "attribute";
 
-export interface OntologyEntry {
+/** `seed`: Loom's vocabulary, not stored for the namespace; `namespace`: registered here. */
+export type OntologyOrigin = "seed" | "namespace";
+
+export type RelationAuthority = "" | "strong" | "lead";
+
+export type RelationAttributeType = "keyword" | "enum" | "number" | "datetime" | "boolean" | "address";
+
+export interface RelationAttribute {
+  name: string;
+  type: RelationAttributeType;
+  /** The allowed values of an `enum` attribute; empty for any other type. */
+  enum: string[];
+  /** A link of the relation that leaves the attribute out is refused. */
+  required: boolean;
+}
+
+/** What a relation verb says about links; memory verbs ignore them. */
+export interface RelationFields {
+  /** The relation's name read from the other end; "" for none. */
+  inverse: string;
+  /** "" (links stored as stated) or "<from type>-><to type>". */
+  direction: string;
+  authority_class: RelationAuthority;
+  /** Endpoint types allowed at each end: item, item:<kind>, entity or entity:<kind>; [] allows any. */
+  from_types: string[];
+  to_types: string[];
+  attributes: RelationAttribute[];
+  /** Upstream spellings stored under this name. */
+  aliases: string[];
+}
+
+/** Every relation field at its default: sent for a seed name, the seed relation's fields apply again. */
+export const RELATION_DEFAULTS: RelationFields = {
+  inverse: "",
+  direction: "",
+  authority_class: "",
+  from_types: [],
+  to_types: [],
+  attributes: [],
+  aliases: [],
+};
+
+/** The seed relations' names (server/identity/domain/relation_seed.py; tests/unit/test_relation_seed.py
+ *  holds the two equal). A namespace entry of one of them can follow the seed again. */
+export const SEED_RELATIONS: readonly string[] = [
+  "references",
+  "duplicate_of",
+  "parent_of",
+  "blocks",
+  "fixes",
+  "reverts",
+  "backport_of",
+  "caused_by",
+  "mentions",
+  "member_of",
+  "moved_to",
+];
+
+export interface OntologyEntry extends Partial<RelationFields> {
   kind: OntologyKind;
   name: string;
-  /** `accepted`, or `pending` until an admin accepts it. */
+  /** `accepted`, `pending` until an admin accepts it, or `tombstoned` (a retired relation). */
   status: string;
   description: string;
   /** A relation's or attribute's `one` or `many`; "" lets the seed list decide. */
   cardinality: string;
+  /** "" for a seed entry. */
   created_by: string;
+  /** 1970-01-01T00:00:00Z for a seed entry. */
   updated_at: string;
+  /** Unset from a server a release behind, which lists the namespace's entries only. */
+  origin?: OntologyOrigin;
 }
 
-/** The accepted and pending terms, pending first. */
+/** The accepted and pending terms, pending first, with the seed relations and the retired
+ *  relations, so a retired seed relation can be restored. */
 export async function listOntology(id: Scope, opts: RequestOpts = {}): Promise<OntologyEntry[]> {
   const r = await post<{ entries: OntologyEntry[] }>(
     "/v1/namespace.list_ontology",
     { ...scope(id), status: null },
     opts.signal,
   );
-  const live = r.entries.filter((e) => e.status !== "tombstoned");
+  const live = r.entries.filter((e) => e.status !== "tombstoned" || e.kind === "relation_verb");
   return [...live.filter((e) => e.status === "pending"), ...live.filter((e) => e.status !== "pending")];
 }
 
 /** POST /v1/namespace.register_ontology: a new term, or a pending one accepted. A
- *  registration replaces the whole entry, so it sends the term's kind, name, description
- *  and cardinality as accepted; fields only the list returns are dropped. */
+ *  registration replaces the entry's kind, name, description and cardinality as accepted;
+ *  a relation's fields, left out, keep their stored values. */
 export async function registerOntologyTerm(
   id: Scope,
   term: Pick<OntologyEntry, "kind" | "name" | "description" | "cardinality">,
@@ -188,6 +251,28 @@ export async function registerOntologyTerm(
     cardinality,
     status: "accepted",
   });
+}
+
+export interface RelationEntry extends RelationFields {
+  name: string;
+  description: string;
+  cardinality: string;
+  /** `pending` waits for an admin's accept, and `tombstoned` retires the relation; links
+   *  under either are refused. */
+  status: "accepted" | "pending" | "tombstoned";
+}
+
+/** A relation's registration: a relation field left out keeps the stored one, or the seed's for
+ *  an entry that follows the seed. */
+export type RelationRegistration = Omit<RelationEntry, keyof RelationFields> & Partial<RelationFields>;
+
+/** POST /v1/namespace.register_ontology for a relation. A server a release behind names the
+ *  relation fields sent in `ignored_args`. */
+export async function registerRelation(
+  id: Scope,
+  entry: RelationRegistration,
+): Promise<{ registered: boolean; ignored_args?: string[] }> {
+  return post("/v1/namespace.register_ontology", { ...scope(id), kind: "relation_verb", ...entry });
 }
 
 // ===== Categories =====
