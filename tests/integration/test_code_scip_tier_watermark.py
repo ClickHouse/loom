@@ -2709,6 +2709,47 @@ async def test_a_batch_past_a_window_that_changed_a_package_json_marks_its_impor
 
 
 @pytest.mark.asyncio
+async def test_a_batch_past_a_window_that_changed_a_member_config_of_any_name_marks_the_files(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The root `tsconfig.json` references the member config `web/build.json` by its path,
+    and `a` changes only that config; `b` changes `pkg/b.ts`. The batch of `b`, built from
+    `a`, applies first: it marks `web/app.ts`, which it does not list, with the window, as
+    a `.json` file of any name can be a project's config."""
+    other, member = "pkg/b.ts", "web/build.json"
+    root = tmp_path / "mirror"
+    c = _commits(
+        root,
+        [
+            (
+                "base",
+                {
+                    "tsconfig.json": '{"files": [], "references": [{"path": "web/build.json"}]}\n',
+                    member: '{"compilerOptions": {}}\n',
+                    TS: "f()\n",
+                    other: "// base\n",
+                },
+            ),
+            ("a", {member: '{"compilerOptions": {"paths": {"lib": ["lib"]}}}\n'}),
+            ("b", {other: "// b\n"}),
+        ],
+    )
+    org, ns = unique_org("scip-ts-member-gap"), "code-ts-member-gap"
+    _entry(monkeypatch, org, ns, str(root / ".git"))
+    repo = await _repo()
+    paths = [TS, other]
+    blobs = {p: _git(root, "rev-parse", f"{c['b']}:{p}") for p in paths}
+    _fast_tier_writes(ch_client, org, ns, paths, _ago(180), c["b"], blobs)
+    seeded = ScipDelta(commit=c["base"], files=[_symbol_file(p, p) for p in paths])
+    await _stage_and_apply(repo, org, ns, monkeypatch, seeded, 150)
+    later = ScipDelta(commit=c["b"], base=c["a"], files=[_symbol_file(other, "b.b")])
+    await _stage_and_apply(repo, org, ns, monkeypatch, later, 120)
+    window = f"window:{c['base']}..{c['a']}"
+    assert await repo.scip_stale_marks(org, ns, "typescript", value=window) == {TS}
+    assert await repo.scip_stale_paths(org, ns, paths) == {TS}
+
+
+@pytest.mark.asyncio
 async def test_a_window_mark_gives_way_to_a_later_unbuilt_window_s_mark(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

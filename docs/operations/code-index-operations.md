@@ -2840,8 +2840,8 @@ moves; the batch of the window between, late then, applies them and ends the mar
 the TypeScript tier it also marks each file of a name an added or deleted file of that
 window has beside it (`view.tsx` beside an added `view.ts`), as a project's `include` keeps
 one file of a name. Where that window changes a file the tier's build reads beside its
-sources (for TypeScript a package manifest, a lockfile, a workspace file, or a
-`tsconfig*.json` or `jsconfig*.json` by its name; for Go a `go.mod`, `go.sum`, `go.work` or
+sources (for TypeScript any `.json` file, as a project's `references` or `extends` can name
+a config by any name, and a lockfile or a workspace file; for Go a `go.mod`, `go.sum`, `go.work` or
 `go.work.sum`; for Python the root `pyrightconfig.json` or `scip-pyrightconfig.json`; for
 C++ a `CMakeLists.txt`, a `.cmake` file or a `compile_commands.json`), the batch also marks
 each file of its tier with compiler rows that it does not list and that the change can
@@ -2855,8 +2855,7 @@ the file, or the tier's next full run, ends the rest, and so the marks of a wind
 batches built and of a Go window, whose producer uploads a batch per module. A later
 unbuilt window that changes the file's bytes or reaches it replaces such a mark with one
 at its batch's commit, and so it does a `revision:` mark, which a move ends once the
-file's row holds the bytes of the mark's commit, whatever the window. A config a tsconfig
-extends under another name is not counted. Each delta
+file's row holds the bytes of the mark's commit, whatever the window. Each delta
 records each file it deletes that holds no compiler row (`scip_dropped:<tier>:<path>` in
 `loom.code_index_state`, holding its commit), a late one only where no later build recorded
 the file, and a late batch of an earlier commit leaves such a file, marked stale at its

@@ -224,29 +224,16 @@ _ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
 
 
 # The files beside its sources that each tier's harness reads to decide what its build
-# compiles and how it resolves a name: a TypeScript package manifest, lockfile, tsconfig or
-# jsconfig, by name (`scip_ts_projects.is_project_config_change`), a Go module's go.mod or
-# go.sum and a workspace's go.work, the config scip-python reads at the root
-# (`run_python_delta.sh`), and what cmake configures the compilation database from
-# (`run_delta.sh`). A window that changes one can change the rows of a file whose bytes it
-# leaves. A config a tsconfig extends under another name is not one: the harness follows
-# `extends` in the checkout, which the server does not read. The JVM tier's batches read
-# no window: their watermark is dated by indexed_at.
+# compiles and how it resolves a name: for TypeScript every `.json` file, as a project's
+# `references` or `extends` names a config by any name, which the server does not read,
+# and `resolveJsonModule` imports one, and a lockfile or a workspace file, by name
+# (`scip_ts_projects.is_project_config_change`); a Go module's go.mod or go.sum and a
+# workspace's go.work, the config scip-python reads at the root (`run_python_delta.sh`),
+# and what cmake configures the compilation database from (`run_delta.sh`). A window that
+# changes one can change the rows of a file whose bytes it leaves. The JVM tier's batches
+# read no window: their watermark is dated by indexed_at.
 _TS_CONFIG_NAMES = frozenset(
-    {
-        "package-lock.json",
-        "yarn.lock",
-        "pnpm-lock.yaml",
-        "bun.lock",
-        "bun.lockb",
-        "npm-shrinkwrap.json",
-        "package.json",
-        "pnpm-workspace.yaml",
-        "lerna.json",
-        "nx.json",
-        "turbo.json",
-        "rush.json",
-    }
+    {"yarn.lock", "pnpm-lock.yaml", "bun.lock", "bun.lockb", "pnpm-workspace.yaml"}
 )
 
 
@@ -254,8 +241,7 @@ def build_input(producer: str, path: str) -> bool:
     """Whether `path` is a file `producer`'s tier reads beside its sources to build them."""
     tier, name = normalize_producer(producer), path.rsplit("/", 1)[-1]
     if tier == "typescript":
-        configured = name.startswith(("tsconfig", "jsconfig")) and name.endswith(".json")
-        return configured or name in _TS_CONFIG_NAMES
+        return name.endswith(".json") or name in _TS_CONFIG_NAMES
     if tier == "go":
         return name in ("go.mod", "go.sum", "go.work", "go.work.sum")
     if tier == "python":

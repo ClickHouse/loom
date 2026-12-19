@@ -86,8 +86,10 @@ def test_one_tier_owns_a_file_for_its_watermark_its_runs_and_the_reads_in_sql(pa
         (
             "scip-typescript",
             ["web/tsconfig.json", "tsconfig.base.json", "jsconfig.json", "pkg/package.json"],
-            ["web/app.ts", "web/locales/en.json", "config/base.json", "README.md", "go.mod"],
+            ["web/app.ts", "README.md", "go.mod", "web/build.jsonc"],
         ),
+        # a project's `references` or `extends` names a config by any name
+        ("scip-typescript", ["web/build.json", "config/base.json", "web/locales/en.json"], []),
         ("scip-typescript", ["yarn.lock", "pnpm-workspace.yaml", "web/bun.lockb"], []),
         ("scip-go", ["svc/go.mod", "go.sum", "go.work"], ["svc/main.go", "package.json"]),
         (
