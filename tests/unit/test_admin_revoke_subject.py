@@ -421,7 +421,10 @@ def test_a_subjects_revocation_is_written_only_for_a_caller_every_org_admits(
     tokens in every org. Fails when a caller one org refuses writes one, when the refusal
     differs by the subject or by `issued_before` or names an org, when a refused call
     stores a row, marks a token or audits, or when a caller every org admits is refused or
-    revokes the subject without the spelling the named org's directory pairs with it."""
+    revokes the subject without the spelling the named org's directory pairs with it.
+    Fails too when a body that names an org that refuses the caller is answered anything
+    but that org's 403, or when a subject or an instant the route does not take is
+    answered anything but its 422."""
     _two_orgs(store, monkeypatch, "globex")
     bot = mint_token("sa:globex-ci", "globex", ["ns"], ["writer"])
     lee = mint_token("lee", "globex", ["ns"], ["writer"])
@@ -442,6 +445,21 @@ def test_a_subjects_revocation_is_written_only_for_a_caller_every_org_admits(
     assert "acme" not in refused[0].text and "globex" not in refused[0].text
     _wrote_nothing(store)
     assert verify_token(bot).subject == "sa:globex-ci" and verify_token(lee).subject == "lee"
+
+    body = {"org": "globex", "subject": "lee"}
+    named = client.post("/v1/admin/revoke_subject", json=body, headers=_as_admin())
+    assert named.status_code == 403, named.text
+    message = named.json()["detail"]["message"]
+    assert message != _REFUSED_BY_AN_ORG and "globex" in message
+    _wrote_nothing(store)
+    not_taken: tuple[dict[str, str], ...] = (
+        {"org": "acme", "subject": ""},
+        {"org": "acme", "subject": "lee", "issued_before": "2026-01-31T12:00:00"},
+    )
+    for body in not_taken:
+        answer = client.post("/v1/admin/revoke_subject", json=body, headers=_as_admin())
+        assert answer.status_code == 422, answer.text
+        _wrote_nothing(store)
 
     _refusing(monkeypatch)
     store.accounts.append(

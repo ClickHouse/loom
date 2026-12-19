@@ -137,8 +137,9 @@ async def sso_adopt(input: AdoptInput, info: Admin) -> dict[str, Any]:
     An `apply` without `keep_tokens` cuts off the tokens of each owner it links, by a
     cutoff that names no org, so it is applied with auth off, or for a caller every org
     admits (`every_org_admits`); any other caller answers 403 `AUTH_INSUFFICIENT`, the
-    same for every body, before the plan is read, and the orgs or a decision that cannot
-    be read answer 503. The plan, and an `apply` with `keep_tokens`, write no cutoff."""
+    same for every body whose org admits the caller, before the plan is read, and the
+    orgs or a decision that cannot be read answer 503. The plan, and an `apply` with
+    `keep_tokens`, write no cutoff."""
     set_query_tag("admin.sso_adopt")  # this route is not under the transports
     await admit_org(info, input.org, "adopt accounts in")
     if input.apply:
@@ -441,9 +442,10 @@ async def revoke_subject(input: RevokeSubjectInput, info: Admin) -> dict[str, An
 
     A subject's own revocation and its cutoff name no org, so they are written with
     auth off, or for a caller every org admits (`every_org_admits`); any other caller
-    answers 403 `AUTH_INSUFFICIENT`, the same for every subject, and the orgs or a
-    decision that cannot be read answer 503. An end user's key names its org, so it is
-    decided in that org alone and revoked alone, with no spelling of the directory.
+    answers 403 `AUTH_INSUFFICIENT`, the same for every subject, in a body the route
+    takes whose org admits the caller, and the orgs or a decision that cannot be read
+    answer 503. An end user's key names its org, so it is decided in that org alone and
+    revoked alone, with no spelling of the directory.
     """
     set_query_tag("admin.revoke_subject")  # this route is not under the transports
     org, subject = input.org, input.subject.strip()

@@ -128,7 +128,8 @@ HEALTH_ROOTS = (
     "server/transport/served_skills",
 )
 # The words of each paragraph that names the health block or says that the Stop hook's
-# line arrives, and the files that hold them.
+# line arrives, and the files that hold them: the texts of the plugins and the skills,
+# and the hook's row on the plugin's page.
 HEALTH_TEXTS = {
     HEALTH_BLOCK: (
         "integrations/claude-code-plugin/skills/loom-memory/reference.md",
@@ -144,6 +145,7 @@ HEALTH_TEXTS = {
         "integrations/codex-plugin/skills/loom-memory/reference.md",
     ),
     "**loom-namespace-health.**": ("integrations/claude-code-plugin/hooks/HOOKS.md",),
+    "`loom-namespace-health.mjs`": ("docs/features/integrations/claude-code.md",),
 }
 
 
@@ -635,10 +637,11 @@ def _paragraphs(path: Path) -> list[str]:
 
 
 def test_every_text_that_promises_the_health_block_says_which_sessions_get_it() -> None:
-    """Fails when a paragraph that names the pack's `namespace_health` block, or says
-    that the Stop hook's line arrives, does not say that a request narrowed to one user
-    or session gets none, in the guide page's words: an agent in such a session waits
-    for a cue that never comes. Fails too when a text of the plugins or the skills
+    """Fails when a paragraph of the plugins, the skills or the plugin's page that names
+    the pack's `namespace_health` block, or says that the Stop hook's line arrives, does
+    not say that a request narrowed to one user or session gets none, in the guide
+    page's words: an agent in such a session waits for a cue that never comes, and a
+    reader of the page expects a line. Fails too when a text of the plugins or the skills
     names the block outside the block's row of the table, and when the read scope list
     serves `namespace.audit` to a narrowed token, which the texts say it refuses."""
     from server.identity.domain.read_scope import honours_read_scope

@@ -8849,7 +8849,8 @@ in ClickHouse as before.
      `POST /v1/admin/bots.create` with `platform_admin`; no migration): N
      writes a subject's own revocation and its operator cutoff, which hold in every
      org, only for a caller every org admits, and with auth off. Any other token
-     caller answers 403 `AUTH_INSUFFICIENT`, the same for every subject, and nothing
+     caller answers 403 `AUTH_INSUFFICIENT`, the same for every subject, in a body the
+     route takes whose org admits the caller, and nothing
      is written; the orgs or a decision that cannot be read answer 503. An end user's
      key, `<org>/user:<id>`, is decided in the org it names and, on N, revoked alone;
      N-1 also revokes the spellings the directory of that org pairs with it. An
@@ -9395,6 +9396,7 @@ in ClickHouse as before.
      `tests/unit/test_policy_row_namespace.py`,
      `tests/unit/test_ledger_row_admitted_tenant.py` and
      `tests/unit/test_mcp_assistant_toolset.py` check N's side; the mixed-version gate
+     does not check this rule.
 
 457. **`knowledge.get` is listed as `loom_fetch`** (no migration): N lists the op as
      `loom_fetch` on every toolset that carries it, where N-1 lists
@@ -9983,6 +9985,7 @@ in ClickHouse as before.
      it is removed. No server path sends media to a transcriber, so leaving the keys unset
      while both builds serve loses nothing.
      `tests/unit/test_knowledge_extractors.py` checks N's side; the mixed-version gate does
+     not check this rule.
 
 486. **A write, a registration or a saved default that names the namespace `*` answers
      422** (no migration, no stored form; wire change): a call that files something new
@@ -10674,6 +10677,33 @@ in ClickHouse as before.
      `tests/unit/test_knowledge_source_kind_options.py` checks the gate; the mixed-version
      gate does not.
 
+519. **A commit an N-1 ingest worker is publishing** (`code.branch.diff`'s `heads_stable`):
+     N sets a slice cursor before the first row and clears it after `git_head` moves.
+     N-1 may omit that cursor for a one-round commit and clear it before publishing the
+     head. The reader repeats the file and definition reads to detect changes during the call.
+     For a deletion already in progress, a live file row that records chunks and has
+     only tombstones under the served model shows a retirement. This check is scoped
+     to the paths whose definitions were read and, for an overlap sibling, every path
+     the diff names, because a sibling's file row can still match `against` while its
+     chunks are retired. It counts all live chunks, including
+     untagged chunks such as those of a file reduced to a constant. It uses no writer
+     clock or commit ancestry. The git legs check recorded commits against the pinned
+     head's history and compare live and deleted file rows against its tree.
+     `heads_stable=true` reports agreement of the available checks. An older write
+     without a cursor or observable evidence can escape the fence. N-1 records no
+     repair evidence. N records the identity and version of each tombstone a completed
+     repair wrote in `loom.code_repair_done` (migration `249_code_repair_done.sql`).
+     The reader matches this evidence to the tombstone and the published head.
+     Tombstones from an interrupted repair or a different writer remain counted.
+     An already retired row from an interrupted repair can keep the answer unstable
+     until a new head publishes. N-1 never reads the evidence table.
+     Examples include
+     a partial replacement before either read, a legacy file row without a chunk
+     count and, without a usable mirror, a deletion that has already retired the
+     file row. `tests/integration/test_code_branch_diff.py` pauses a slower writer
+     before its symbols and file row with and without a mirror. The mixed-version
+     gate does not run this scenario.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
@@ -10920,30 +10950,3 @@ behind does not check:
 - Build N-1 compares no hash on a rejection, accepts one without it, and rejects the
   newest row of the key, whichever pending proposal the reviewer read. While both builds
   serve, decide a key that several pending proposals hold only once every server is on N.
-
-306. **A commit an N-1 ingest worker is publishing** (`code.branch.diff`'s `heads_stable`):
-     N sets a slice cursor before the first row and clears it after `git_head` moves.
-     N-1 may omit that cursor for a one-round commit and clear it before publishing the
-     head. The reader repeats the file and definition reads to detect changes during the call.
-     For a deletion already in progress, a live file row that records chunks and has
-     only tombstones under the served model shows a retirement. This check is scoped
-     to the paths whose definitions were read and, for an overlap sibling, every path
-     the diff names, because a sibling's file row can still match `against` while its
-     chunks are retired. It counts all live chunks, including
-     untagged chunks such as those of a file reduced to a constant. It uses no writer
-     clock or commit ancestry. The git legs check recorded commits against the pinned
-     head's history and compare live and deleted file rows against its tree.
-     `heads_stable=true` reports agreement of the available checks. An older write
-     without a cursor or observable evidence can escape the fence. N-1 records no
-     repair evidence. N records the identity and version of each tombstone a completed
-     repair wrote in `loom.code_repair_done` (migration `249_code_repair_done.sql`).
-     The reader matches this evidence to the tombstone and the published head.
-     Tombstones from an interrupted repair or a different writer remain counted.
-     An already retired row from an interrupted repair can keep the answer unstable
-     until a new head publishes. N-1 never reads the evidence table.
-     Examples include
-     a partial replacement before either read, a legacy file row without a chunk
-     count and, without a usable mirror, a deletion that has already retired the
-     file row. `tests/integration/test_code_branch_diff.py` pauses a slower writer
-     before its symbols and file row with and without a mirror. The mixed-version
-     gate does not run this scenario.

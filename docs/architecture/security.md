@@ -1740,12 +1740,14 @@ installs or clears it: any other answers 403 `AUTH_INSUFFICIENT`, the same for e
 name, and 503 while the orgs or a decision cannot be read. A subject's own revocation
 and its operator cutoff (`/v1/admin/revoke_subject`) are keyed by the subject, which
 names no org, and refuse the subject's tokens in every org, so only such a caller writes
-them: any other answers 403 `AUTH_INSUFFICIENT`, the same for every subject, with
+them: any other answers 403 `AUTH_INSUFFICIENT`, the same for every subject, in a body
+the route takes whose org admits the caller, with
 nothing written, and 503 while the orgs or a decision cannot be read. An end user's
 key, `<org>/user:<id>`, names its org, so it is decided in that org alone and revoked
 alone, with no spelling of the directory. An `sso.adopt` that applies
 without `keep_tokens` writes the same cutoff for each owner it links, so only such a
-caller applies it: any other answers 403 `AUTH_INSUFFICIENT`, the same for every body,
+caller applies it: any other answers 403 `AUTH_INSUFFICIENT`, the same for every body
+whose org admits the caller,
 before the plan is read, and the plan and an `apply` with `keep_tokens` answer as below.
 Every token of a bot registered with `platform_admin` holds the role in every org, so
 `bots.create` with the flag registers it only for such a caller: any other answers 403

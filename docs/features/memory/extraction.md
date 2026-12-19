@@ -1291,7 +1291,8 @@ $ loom call extraction_policy.set org=dev scope=namespace namespace=local \
 From a terminal, `loom guardrails rules set --scope namespace --namespace <ns> --from <file>`
 sets the same text from a file (`--from -` reads standard input) and is a dry run until
 `--apply`; `loom guardrails rules show --namespace <ns>` prints what the namespace runs
-under.
+under; `loom guardrails rules clear --scope namespace --namespace <ns>` removes the
+namespace's rule and is a dry run until `--apply`.
 
 `namespace.guide_set` (writer) stores the same convention where the next session can
 read it. Pass `expected_revision` from `namespace.guide_get` (`0` when the namespace
