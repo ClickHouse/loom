@@ -23,8 +23,7 @@ EXISTS = "Transaction failed (Node exists): Op #0"
 class _Keeper:
     """One KeeperMap row. `script` is the list of outcomes of successive INSERT attempts:
     `land` (row written, then the answer is an error `then`), `exists` (Node exists, no
-    write), `err` (a transient error, nothing written), `deadline` (the attempt check
-    refuses), `ok` (written, answered).
+    write), `err` (a transient error, nothing written), `ok` (written, answered).
 
     `row` is there from the first read (`create` finds it before it sends anything). `late`
     is a row a foreign writer puts in between `create`'s first read, which finds no key, and
@@ -44,8 +43,6 @@ class _Keeper:
         self.after_land: Any = None
 
     async def execute(self, sql: str, params: dict[str, Any] | None = None) -> None:
-        from server.core.ch import _check_attempt
-
         params = dict(params or {})
         if sql == cs.REVIVE:
             self.sent.append(sql)
@@ -63,10 +60,6 @@ class _Keeper:
         assert sql == cs.INSERT
         while True:
             step = self.script.pop(0)
-            if step == "deadline":
-                _check_attempt()  # raises RequestDeadlineError when the test set it so
-                raise AssertionError("the attempt check did not refuse")
-            _check_attempt()
             self.sent.append(sql)
             if self.late is not None:
                 self.row, self.late = self.late, None
@@ -182,16 +175,17 @@ async def test_node_exists_on_the_one_attempt_over_a_tombstone_that_appeared_is_
     assert ch.revives == [] and ch.sent == [cs.INSERT]
 
 
-async def test_node_exists_with_no_row_read_back_answers_false() -> None:
-    """The key vanished between the refusal and the read-back (a row KeeperMap can drop):
-    `Node exists` is not raised, the create answers False and `mutate` decides again."""
+async def test_node_exists_with_no_row_read_back_raises_the_insert_error() -> None:
+    """The key vanished between the refusal and the read-back: no key is read, so the
+    insert's error is raised, not answered as False."""
     ch = _Keeper(["exists"], row=_live_row())
 
     async def gone(sql: str, params: dict[str, Any] | None = None) -> Any:
         return None
 
     ch.query_one = gone  # type: ignore[method-assign]
-    assert await cs.KeeperControlState(ch).create("f:k", {"n": "a"}) is False
+    with pytest.raises(RuntimeError, match="Node exists"):
+        await cs.KeeperControlState(ch).create("f:k", {"n": "a"})
 
 
 async def test_an_error_that_is_not_node_exists_and_no_row_is_raised() -> None:
@@ -224,54 +218,7 @@ async def test_the_decided_again_create_revives_a_foreign_tombstone_in_one_write
     assert len(ch.revives) == 1
 
 
-# ----- (3) a 242 retry after the deadline -----
-
-
-def _deadline_after(monkeypatch: pytest.MonkeyPatch, sends: int) -> None:
-    """The write deadline holds for the first `sends` attempts and passes after."""
-    state = {"n": 0}
-    real = write_deadline.check
-
-    def left() -> float:
-        return 100.0 if state["n"] <= sends else -1.0
-
-    def check(what: str) -> None:
-        state["n"] += 1
-        real(what)
-
-    monkeypatch.setattr(write_deadline, "left_s", left)
-    monkeypatch.setattr(write_deadline, "check", check)
-
-
-async def test_a_242_retry_after_the_deadline_with_nothing_landed_raises(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Attempt 1 is refused by the server (242), nothing landed; the retry is refused by the
-    deadline. No row: the deadline error is raised, not swallowed."""
-    # create's own pre-check (1), attempt 1's check (2) pass; attempt 2's check (3) refuses
-    _deadline_after(monkeypatch, 2)
-    ch = _Keeper(["err", "deadline"])
-    with pytest.raises(RequestDeadlineError):
-        await cs.KeeperControlState(ch).create("f:k", {"n": "a"})
-    assert ch.revives == []
-
-
-async def test_a_242_retry_after_the_deadline_reads_back_a_landed_first_attempt(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _deadline_after(monkeypatch, 2)
-    ch = _Keeper(["land", "deadline"])
-    assert await cs.KeeperControlState(ch).create("f:k", {"n": "a"}) == 1
-    assert ch.revives == []
-
-
-async def test_a_242_retry_after_the_deadline_over_a_foreign_tombstone_revives_nothing(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _deadline_after(monkeypatch, 2)
-    ch = _Keeper(["err", "deadline"], late=_tomb_row(4))
-    assert await cs.KeeperControlState(ch).create("f:k", {"n": "a"}) is False
-    assert ch.revives == [] and ch.sent == [cs.INSERT]
+# ----- (3) the deadline before the revive -----
 
 
 async def test_a_deadline_that_passes_between_the_read_and_the_revive_sends_nothing(

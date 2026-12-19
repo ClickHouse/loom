@@ -3213,8 +3213,7 @@ same `gen` and keeps the row (a KeeperMap key is never physically removed), whil
 `read_prefix` skip tombstones and a conditional write or delete never matches one. `create`
 revives a tombstoned key with a new `gen` at `rev + 1` past the tombstone, so a key's revision
 keeps climbing across delete and revive; a feature body equal to the tombstone body is
-refused. The contract (`ControlStore`: read, read by prefix ordered by key with `after_key`
-paging and a limit, create, compare-and-set, delete at a revision) has one backend per
+refused. The contract (`ControlStore`: read, read by prefix ordered by key with a limit, create, compare-and-set, delete at a revision) has one backend per
 authority, chosen where the server starts (`control_state()`, `pg.enabled()`):
 
 1. ClickHouse authority, Loom Lite included: `KeeperControlState`, a key of the KeeperMap table
@@ -3225,26 +3224,11 @@ authority, chosen where the server starts (`control_state()`, `pg.enabled()`):
    (the `control_state` migration in `schemas/pg_migrations`) written by `UPDATE … WHERE key = $1 AND rev = $2 AND gen = $3`, imported only under
    `pg.enabled()`.
 
-A write that carries a lease or a deadline (`mutate` with `before_write`, a seeder's entry
-lease, the write deadline) runs that check before every HTTP send of the statement under
-ClickHouse authority, the driver's own resends included: clickhouse-connect sends a request
-again after a connection timeout or a dropped connection whatever `query_retries` says, so
-`server/core/ch.py` hooks the driver's aiohttp session (`_install_send_fence`, one place, for
-every client it builds) and the check's own error comes out of the call with nothing more sent.
-A driver whose session cannot be hooked refuses a fenced write with a 503 naming its version;
-reads and ordinary writes are unaffected. What remains: a send already on the wire when the
-lease ends is not recalled, and a lease that ends while the connection is being opened (a pool
-wait or a connect) is seen at the next send only. Ordinary inserts under the write deadline
-(`write_deadline.check`) and the retention stamp check run once per attempt of ours, not per
-driver send.
-
-A fenced write follows no HTTP redirect. aiohttp answers a 301, 302 or 303 with a GET and no
-statement, and a 307 or 308 can point at a Location that lost the query carrying the statement
-(a document sent as a table does), so the target can answer 200 for a write nobody ran: any
-redirect fails the write as not done (`WriteRedirectRefused`, a 503, from the same session
-hook), without comparing the two requests. No document is reported written that no row holds.
-A `create` has no read-back of its own after a plain success, so this refusal is what keeps its
-answer true. Reads follow redirects as the client does.
+A write checks the write deadline once before its statement, and `mutate` calls `before_write`
+(a seeder's entry lease) once before each write. A `create` under ClickHouse authority reads the
+key back after its insert, whatever the insert answered, and decides from that one read: this
+call's `gen` there is revision 1, another incarnation (live or tombstoned) is False, and no key
+raises.
 
 A key is checked before either store is reached (`check_key`), for a write, a read, a delete
 and the prefix or cursor of a prefix selector: it holds no NUL character (KeeperMap stores one,

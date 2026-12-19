@@ -64,8 +64,7 @@ import logging
 import math
 import random
 import secrets
-from collections.abc import Awaitable, Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, Literal, Protocol
@@ -73,7 +72,7 @@ from typing import Any, Literal, Protocol
 from clickhouse_connect.driver.external import ExternalData
 
 from server.core import pg, write_deadline
-from server.core.errors import OverloadedError
+from server.core.errors import BackendUnavailableError, OverloadedError
 
 log = logging.getLogger(__name__)
 
@@ -309,11 +308,9 @@ class ControlStore(Protocol):
         """The key as it reads now, None when it holds none or is tombstoned."""
         ...
 
-    async def read_prefix(
-        self, prefix: str, *, limit: int | None = None, after_key: str | None = None
-    ) -> list[Versioned]:
-        """Every live key that starts with `prefix` (up to `limit`), sorted by key, after
-        `after_key` (exclusive) when given; tombstones are skipped."""
+    async def read_prefix(self, prefix: str, *, limit: int | None = None) -> list[Versioned]:
+        """Every live key that starts with `prefix` (up to `limit`), sorted by key;
+        tombstones are skipped."""
         ...
 
     async def create(self, key: str, body: dict[str, Any]) -> int | Literal[False]:
@@ -416,19 +413,12 @@ class KeeperControlState:
         now = await self._read_raw(key)
         return None if now is None or is_tombstone(now.body) else now
 
-    async def read_prefix(
-        self, prefix: str, *, limit: int | None = None, after_key: str | None = None
-    ) -> list[Versioned]:
+    async def read_prefix(self, prefix: str, *, limit: int | None = None) -> list[Versioned]:
         from server.core.ch import decision_reads, sequential_reads
 
         check_key(prefix)
-        if after_key is not None:
-            check_key(after_key)
         sql = f"{READ} WHERE startsWith(key, {{prefix:String}}) AND body != {{tombstone:String}}"
         params: dict[str, Any] = {"prefix": prefix, "tombstone": TOMBSTONE_JSON}
-        if after_key is not None:
-            sql += " AND key > {after:String}"
-            params["after"] = after_key
         sql += " ORDER BY key"
         if limit is not None:
             sql += " LIMIT {limit:UInt64}"
@@ -447,30 +437,17 @@ class KeeperControlState:
 
         The key is read first. (1) A tombstone: the create revives it by compare-and-set from
         that revision and generation, with a new `gen`; the revive answers the revision
-        written, or False when another writer moved the key first (a lost race), and a
-        replay of it by the client library lands nothing a second time, because the
-        compare-and-set no longer matches. (2) A live key: False, nothing sent. (3) No key: an
-        insert. Its answer is (a) success: revision 1; (b) an error, `Node exists` included.
-        Neither is trusted to say whether this insert landed: the client library may resend
-        a request on its own (clickhouse-connect 1.9 resends once after a dropped
-        connection whatever `query_retries` says; each resend runs the block's check at the
-        HTTP session, `ch.checked_attempts`), so a first send that landed answers
-        `Node exists` to its resend, and by then other writers may have deleted, revived and
-        deleted the key again. (4) A read-back follows (b): a key at this call's `gen` (live,
-        or tombstoned by a delete, which keeps `gen`) answers revision 1, the insert landed;
-        a live key of another incarnation or a tombstone of another incarnation answers False,
-        and a tombstone is never revived after an insert, since this call cannot prove its own
-        insert did not land and a revive of that tombstone would write this call's body a
-        second time and undo the other writers' delete. `mutate` reads the key again and
-        decides again from what is there (`decide` must be idempotent given the key as read),
-        and the next create finds the tombstone in step (1). No row and an error that is not
-        `Node exists` is raised. The write deadline is checked before the insert, before every
-        send the driver makes through `checked_attempts` (its own resends included), and
-        before the revive's `ALTER … UPDATE`, which a revive after the deadline never sends.
-        False can also mean this call's write landed and a later incarnation superseded it
-        before the read-back."""
-        from server.core.ch import checked_attempts
-
+        written, or False when another writer moved the key first (a lost race). (2) A live
+        key: False, nothing sent. (3) No key: an insert, whatever it answers (success, an
+        error, `Node exists` included: the client library may resend a request on its own),
+        and then one read of the key decides: this call's `gen` there (live, or tombstoned by
+        a delete, which keeps `gen`) answers revision 1; another incarnation, live or
+        tombstoned, answers False (a tombstone is never revived after an insert: this call
+        cannot prove its own insert did not land), and `mutate` decides again from what is
+        there (`decide` must be idempotent given the key as read); no key raises the insert's
+        error, or `BackendUnavailableError` when the insert answered success. The write
+        deadline is checked before the insert and before the revive. False can also mean this
+        call's write landed and a later incarnation superseded it before the read-back."""
         check_key(key)
         _reject_tombstone_body(body)
         by = _nonce()
@@ -484,25 +461,21 @@ class KeeperControlState:
             if is_tombstone(before.body):
                 return await self._revive(key, before, by, gen, body)
             return False
+        failed: Exception | None = None
         try:
-            # The deadline gates every attempt the client may send internally (a 242
-            # retry included), not just the first.
-            with checked_attempts(lambda: write_deadline.check("a control-state create")):
-                await self.ch.execute(sql, params=params, **extra)
-            return 1
-        except Exception as e:
-            now = await self._read_raw(key)
-            if now is not None and now.gen == gen:
-                return 1
-            if now is not None or key_exists(e):
-                return False
-            raise
+            await self.ch.execute(sql, params=params, **extra)
+        except Exception as e:  # noqa: BLE001 - the read-back decides, the error is kept
+            failed = e
+        now = await self._read_raw(key)
+        if now is not None:
+            return 1 if now.gen == gen else False
+        if failed is not None:
+            raise failed
+        raise BackendUnavailableError("a control-state create was answered and wrote no row")
 
     async def _revive(
         self, key: str, tombstone: Versioned, by: str, gen: str, body: dict[str, Any]
     ) -> int | Literal[False]:
-        from server.core.ch import checked_attempts
-
         sql, params, extra = _with_body(
             REVIVE,
             REVIVE_DOC,
@@ -519,10 +492,7 @@ class KeeperControlState:
         write_deadline.check("a control-state revive")
         written = tombstone.rev + 1
         try:
-            # The deadline gates every attempt the client may send internally (a 242
-            # retry included), not just the first.
-            with checked_attempts(lambda: write_deadline.check("a control-state revive")):
-                await self.ch.execute(sql, params=params, **extra)
+            await self.ch.execute(sql, params=params, **extra)
         except Exception as e:
             if not lost_race(e):
                 now = await self._read_raw(key)
@@ -539,8 +509,6 @@ class KeeperControlState:
         given the key as read. The read-back reads tombstones too: a delete that lands right
         after this write hides its nonce from `read`, and answering False there would let
         `mutate` create the key again and revive the deleted one."""
-        from server.core.ch import checked_attempts
-
         check_key(key)
         _reject_tombstone_body(body)
         by = _nonce()
@@ -552,10 +520,7 @@ class KeeperControlState:
         )
         write_deadline.check("a control-state write")
         try:
-            # The deadline gates every attempt the client may send internally (a 242
-            # retry included), not just the first.
-            with checked_attempts(lambda: write_deadline.check("a control-state write")):
-                await self.ch.execute(sql, params=params, **extra)
+            await self.ch.execute(sql, params=params, **extra)
         except Exception as e:
             if not lost_race(e):
                 if _landed(await self._read_raw(key), rev, by, gen):
@@ -567,8 +532,6 @@ class KeeperControlState:
         """Post a tombstone at `rev + 1` with the same `gen` while the key is at `rev` and
         `gen`, keeping the replaced value's `by` so the tombstone names the write it
         superseded; True when it is gone (tombstoned by this write or an earlier one)."""
-        from server.core.ch import checked_attempts
-
         check_key(key)
         params = {
             "key": key,
@@ -579,33 +542,13 @@ class KeeperControlState:
         }
         write_deadline.check("a control-state delete")
         try:
-            # The deadline gates every attempt the client may send internally (a 242
-            # retry included), not just the first.
-            with checked_attempts(lambda: write_deadline.check("a control-state delete")):
-                await self.ch.execute(TOMBSTONE_UPDATE, params=params)
+            await self.ch.execute(TOMBSTONE_UPDATE, params=params)
         except Exception as e:
             if not lost_race(e):
                 if await self.read(key) is None:
                     return True
                 raise
         return await self.read(key) is None
-
-
-@contextmanager
-def _send_fence(check: Callable[[], None] | None) -> Iterator[None]:
-    """`check` (a mutate `before_write`, None for a caller with no fence) also runs at
-    dispatch, once the connection is out of the pool, and before every attempt the
-    ClickHouse client may send internally (a replica-bound 242 retry included): a lease
-    that moved during a pool checkout, a tombstone read or a first attempt still refuses
-    the next write. `pg.send_check` and `ch.checked_attempts` each compose it with any
-    check already armed (the backend's own deadline fence): both decide."""
-    if check is None:
-        yield
-        return
-    from server.core.ch import checked_attempts
-
-    with pg.send_check(check), checked_attempts(check):
-        yield
 
 
 @dataclass(frozen=True)
@@ -823,14 +766,13 @@ async def mutate[T](
             return Done(change.result, cur.rev if cur is not None else 0)
         if before_write is not None:
             before_write()
-        with _send_fence(before_write):
-            if cur is None:
-                written = await state.create(key, body)
-                if written is not False:
-                    return Done(change.result, written)
-                landed, rev = False, 0
-            else:
-                landed, rev = await state.cas(key, cur.rev, cur.gen, body), cur.rev + 1
+        if cur is None:
+            written = await state.create(key, body)
+            if written is not False:
+                return Done(change.result, written)
+            landed, rev = False, 0
+        else:
+            landed, rev = await state.cas(key, cur.rev, cur.gen, body), cur.rev + 1
         if landed:
             return Done(change.result, rev)
         await asyncio.sleep(random.uniform(0.0, PAUSE_S * min(attempt + 1, 10)))

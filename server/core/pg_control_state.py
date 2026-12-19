@@ -14,9 +14,7 @@ revision and generation with a new `gen` and
 never restarts. Each statement is its own short transaction on the pool (`pg.fetchrow`), and no
 ClickHouse call waits inside one. Every write (the insert, the revive, a compare-and-set and a
 delete) is refused past the request's write deadline, so a revive cannot make a tombstone live
-after erasure assumed writes stopped. Each write re-checks the deadline at dispatch
-(`pg.send_check`), so a pool checkout that overruns the deadline refuses the statement
-too, not only one that started its call too late.
+after erasure assumed writes stopped.
 """
 
 from __future__ import annotations
@@ -77,17 +75,10 @@ class PgControlState:
         now = await self._read_raw(key)
         return None if now is None or is_tombstone(now.body) else now
 
-    async def read_prefix(
-        self, prefix: str, *, limit: int | None = None, after_key: str | None = None
-    ) -> list[Versioned]:
+    async def read_prefix(self, prefix: str, *, limit: int | None = None) -> list[Versioned]:
         check_key(prefix)
-        if after_key is not None:
-            check_key(after_key)
         sql = f"{READ} WHERE starts_with(key, $1) AND body <> $2::jsonb"
         args: list[Any] = [prefix, TOMBSTONE_BODY]
-        if after_key is not None:
-            args.append(after_key)
-            sql += f" AND key > ${len(args)}"
         sql += " ORDER BY key"
         if limit is not None:
             args.append(int(limit))
@@ -112,8 +103,8 @@ class PgControlState:
         body_text = _body_jsonb_text(body)
         by = secrets.token_hex(8)
         gen = secrets.token_hex(8)
-        with pg.send_check(lambda: write_deadline.check("a control-state create")):
-            row = await pg.fetchrow(INSERT, key, by, gen, body_text)
+        write_deadline.check("a control-state create")
+        row = await pg.fetchrow(INSERT, key, by, gen, body_text)
         if row is not None:
             return int(row["rev"])
         current = await self._read_raw(key)
@@ -130,10 +121,9 @@ class PgControlState:
     ) -> int | Literal[False]:
         body_text = _body_jsonb_text(body)
         write_deadline.check("a control-state revive")
-        with pg.send_check(lambda: write_deadline.check("a control-state revive")):
-            row = await pg.fetchrow(
-                REVIVE, key, tombstone.rev, tombstone.gen, by, gen, body_text, TOMBSTONE_BODY
-            )
+        row = await pg.fetchrow(
+            REVIVE, key, tombstone.rev, tombstone.gen, by, gen, body_text, TOMBSTONE_BODY
+        )
         if row is not None:
             return int(row["rev"])
         now = await self._read_raw(key)
@@ -144,21 +134,17 @@ class PgControlState:
         _reject_tombstone_body(body)
         body_text = _body_jsonb_text(body)
         write_deadline.check("a control-state write")
-        with pg.send_check(lambda: write_deadline.check("a control-state write")):
-            return (
-                await pg.fetchrow(
-                    UPDATE, key, rev, gen, secrets.token_hex(8), body_text, TOMBSTONE_BODY
-                )
-                is not None
-            )
+        row = await pg.fetchrow(
+            UPDATE, key, rev, gen, secrets.token_hex(8), body_text, TOMBSTONE_BODY
+        )
+        return row is not None
 
     async def delete_if(self, key: str, rev: int, gen: str) -> bool:
         """Tombstone while the row is at `rev` and `gen`."""
         check_key(key)
         write_deadline.check("a control-state delete")
         args = (key, rev, gen, TOMBSTONE_BODY, TOMBSTONE_BODY)
-        with pg.send_check(lambda: write_deadline.check("a control-state delete")):
-            row = await pg.fetchrow(TOMBSTONE_UPDATE, *args)
+        row = await pg.fetchrow(TOMBSTONE_UPDATE, *args)
         if row is not None:
             return True
         return await self.read(key) is None

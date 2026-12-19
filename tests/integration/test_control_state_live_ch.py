@@ -251,7 +251,6 @@ async def test_read_prefix_skips_tombstones_and_pages_in_key_order(store: Contro
     assert await store.delete_if(b, middle.rev, middle.gen) is True
     assert [v.key for v in await store.read_prefix(prefix)] == [a, c]
     assert [v.key for v in await store.read_prefix(prefix, limit=1)] == [a]
-    assert [v.key for v in await store.read_prefix(prefix, limit=10, after_key=a)] == [c]
     assert await store.read(b) is None
 
 
@@ -852,3 +851,42 @@ def _revive_with(body: dict[str, Any]) -> Any:
         return write(body, "w") if cur is None else keep("w")
 
     return decide
+
+
+async def test_a_writer_that_lost_its_lease_cannot_overwrite_a_newer_document(
+    store: ControlStore,
+) -> None:
+    """The old holder read the key, the new holder wrote, and the old holder's compare-and-set
+    arrives after: it matches nothing, and the newer document stays."""
+    key = _key()
+    assert await store.create(key, {"n": "first"}) == 1
+    old = await store.read(key)
+    assert old is not None
+    assert await store.cas(key, old.rev, old.gen, {"n": "new holder"}) is True
+    assert await store.cas(key, old.rev, old.gen, {"n": "old holder"}) is False
+    got = await store.read(key)
+    assert got is not None and (got.rev, got.body) == (2, {"n": "new holder"})
+
+
+async def test_a_late_writer_lands_before_the_new_holder_and_the_new_holder_decides_again(
+    store: ControlStore,
+) -> None:
+    """The old holder's compare-and-set lands before the new holder has written: it stands, and
+    the new holder's compare-and-set on the revision it read fails, so the new holder decides
+    again from the old holder's document."""
+    key = _key()
+    assert await store.create(key, {"n": "first"}) == 1
+    seen: list[Any] = []
+
+    async def decide(cur: Versioned | None) -> Change[str]:
+        assert cur is not None
+        seen.append(cur.body)
+        if len(seen) == 1:  # the old holder's write lands while the new holder decides
+            assert await store.cas(key, cur.rev, cur.gen, {"n": "old holder"}) is True
+        return write({"n": "new holder", "after": cur.body["n"]}, "w")
+
+    done = await mutate(store, key, decide)
+    assert seen == [{"n": "first"}, {"n": "old holder"}]
+    got = await store.read(key)
+    assert got is not None and got.rev == done.rev == 3
+    assert got.body == {"n": "new holder", "after": "old holder"}

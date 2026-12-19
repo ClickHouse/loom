@@ -1,66 +1,15 @@
-"""R37: a fenced write follows no redirect (reviews 4988411463, 4988419112, 4988821050); one key check before either store is reached (4988411465);
-a document over the form field limit goes as an external table (4988427136, 4988545859); and
-the refusal path of `create` is tried (4988546242)."""
+"""R37: one key check before either store is reached (4988411465); a document over the form
+field limit goes as an external table (4988427136, 4988545859); and the refusal path of
+`create` is tried (4988546242)."""
 
 from __future__ import annotations
 
 from typing import Any
 
-import aiohttp
 import pytest
-from yarl import URL
 
-from server.core import ch, pg
 from server.core import control_state as cs
-from server.core.errors import BackendUnavailableError
-
-
-class _Resp:
-    def __init__(self, status: int) -> None:
-        self.status = status
-
-
-class _Session:
-    def __init__(self) -> None:
-        self.trace_configs: list[aiohttp.TraceConfig] = []
-
-
-class _Driver:
-    def __init__(self) -> None:
-        self._backend = type("B", (), {"session": _Session(), "_new_session": _Session})()
-
-
-async def _redirect(session: _Session, status: int) -> None:
-    """What aiohttp does on a redirect's answer: every trace config's on_request_redirect."""
-    params = aiohttp.TraceRequestRedirectParams("POST", URL("http://h/"), {}, _Resp(status))  # type: ignore[arg-type]
-    for trace in session.trace_configs:
-        for cb in trace.on_request_redirect:
-            await cb(session, object(), params)
-
-
-def _hooked() -> _Driver:
-    d = _Driver()
-    ch._install_send_fence(d)
-    return d
-
-
-@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
-async def test_a_fenced_write_refuses_every_redirect(status: int) -> None:
-    d = _hooked()
-    ran: list[int] = []
-    with ch.checked_attempts(lambda: ran.append(1)), ch._wire_fence(d):
-        with pytest.raises(ch.WriteRedirectRefused, match=f"HTTP {status}"):
-            await _redirect(d._backend.session, status)
-    assert not ran, "refused on the redirect itself, whatever the lease says"
-    assert issubclass(ch.WriteRedirectRefused, BackendUnavailableError)
-
-
-@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
-async def test_a_statement_that_is_not_a_fenced_write_follows_every_redirect(status: int) -> None:
-    d = _hooked()
-    await _redirect(d._backend.session, status)  # a read, or a write outside a checked block
-    with ch.checked_attempts(lambda: None):
-        await _redirect(d._backend.session, status)  # in a block, but no write armed the hook
+from server.core import pg
 
 
 @pytest.mark.parametrize(
@@ -102,7 +51,6 @@ async def _every_call(store: Any, key: str) -> list[str]:
     calls = {
         "read": lambda: store.read(key),
         "read_prefix": lambda: store.read_prefix(key),
-        "read_prefix after": lambda: store.read_prefix("p", after_key=key),
         "create": lambda: store.create(key, {"n": 1}),
         "cas": lambda: store.cas(key, 1, "g", {"n": 1}),
         "delete_if": lambda: store.delete_if(key, 1, "g"),
@@ -128,7 +76,7 @@ async def test_a_key_with_a_nul_reaches_neither_the_keeper_map_client_nor_postgr
     monkeypatch.setattr(pg, "fetchrow", no_pg)
     monkeypatch.setattr(pg, "fetch", no_pg)
     postgres = await _every_call(PgControlState(), key)
-    assert keeper == postgres and len(keeper) == 6
+    assert keeper == postgres and len(keeper) == 5
 
 
 class _Sent:
@@ -138,6 +86,9 @@ class _Sent:
 
     async def execute(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> None:
         self.sent.append((sql, dict(params or {}), kw))
+        if sql.startswith("INSERT"):  # a server that keeps what it answers
+            p = dict(params or {})
+            self.rows.insert(0, _row(p["key"], 1, p["gen"], p["by"], "{}"))
 
     async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
         return self.rows.pop(0) if self.rows else None
