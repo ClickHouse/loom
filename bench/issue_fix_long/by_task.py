@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Prints the long tasks one by one from a rows file: a session's dollars and seconds, by arm.
 
-    python3 by_task.py bench/results/issue_fix_long_sessions.tsv
-    python3 by_task.py bench/results/issue_fix_timeline_sessions.tsv
+    python3 bench/issue_fix_long/by_task.py bench/results/issue_fix_long_sessions.tsv
+    python3 bench/issue_fix_long/by_task.py bench/results/issue_fix_timeline_sessions.tsv
 
-The tasks are the 23 of tasks.json beside this file. A repetition of a task counts when both arms
-hold a session of it that is valid and not set aside (a rows file without those columns holds
-counted sessions only). Dollars and seconds are means over the task's counted repetitions; with one
-to five repetitions a task they are noisy, and the benchmark's own reader gives the intervals.
+The tasks are the 23 of tasks.json beside this file, each linked to its bug report. A repetition
+of a task counts when both arms hold a session of it that is valid and not set aside (a rows file
+without those columns holds counted sessions only). Dollars and seconds are means over the task's
+counted repetitions; with one to five repetitions a task they are noisy, and the benchmark's own
+reader gives the totals' intervals.
 """
 
 import csv
@@ -21,13 +22,14 @@ Pair = tuple[dict[str, str], dict[str, str]]  # a repetition's sessions: without
 def line(name: str, pairs: list[Pair]) -> str:
     cells = [name, str(len(pairs))]
     for column, digits in (("dollars", 3), ("wall_seconds", 0)):
-        none, loom = (sum(float(p[arm][column]) for p in pairs) / len(pairs) for arm in (0, 1))
-        cells.append(f"{none:.{digits}f} → {loom:.{digits}f}")
-        cells.append(f"{100 * (loom / none - 1):+.0f}%".replace("-", "−"))
+        without, loom = (sum(float(p[arm][column]) for p in pairs) / len(pairs) for arm in (0, 1))
+        cells.append(f"{without:.{digits}f} → {loom:.{digits}f}")
+        cells.append(f"{100 * (loom / without - 1):+.0f}%".replace("-", "−"))
     return "| " + " | ".join(cells) + " |"
 
 
-def table(rows_file: str) -> list[str]:
+def pairs(rows_file: str) -> list[tuple[dict[str, str], list[Pair]]]:
+    """Each task of tasks.json that the rows hold, with its counted repetitions."""
     tasks = json.loads(Path(__file__).with_name("tasks.json").read_text(encoding="utf-8"))
     with open(rows_file, encoding="utf-8", newline="") as f:
         rows = [
@@ -36,19 +38,33 @@ def table(rows_file: str) -> list[str]:
             if r.get("state", "valid") == "valid" and not r.get("set_aside")
         ]
     by_arm = {(r["task"], r["repetition"], r["arm"]): r for r in rows}
-    out, every = [], []
+    out = []
     for t in tasks:
         reps = sorted({k[1] for k in by_arm if k[0] == t["id"]})
-        pairs = [
+        both = [
             (by_arm[t["id"], rep, "N"], by_arm[t["id"], rep, "L"])
             for rep in reps
             if (t["id"], rep, "N") in by_arm and (t["id"], rep, "L") in by_arm
         ]
-        if pairs:
-            out.append(line(f"`{t['id']}`", pairs))
-            every += pairs
-    return [*out, line("All long tasks", every)]
+        if both:
+            out.append((t, both))
+    return out
+
+
+def report(task: dict[str, str]) -> str:
+    """The bug report a task's id names: an issue of its repository, or a pull request."""
+    number = task["id"].rsplit("-", 1)[1]  # an issue's number; "pr" before a pull request's
+    kind = f"pull/{number[2:]}" if number.startswith("pr") else f"issues/{number}"
+    return f"https://github.com/{task['repository']}/{kind}"
+
+
+def table(rows_file: str) -> list[str]:
+    counted = pairs(rows_file)
+    out = [line(f"[`{t['id']}`]({report(t)})", both) for t, both in counted]
+    return [*out, line("All long tasks", [p for _, both in counted for p in both])]
 
 
 if __name__ == "__main__":
-    print("\n".join(table(sys.argv[1])) if len(sys.argv) == 2 else __doc__)
+    if len(sys.argv) != 2:
+        sys.exit(__doc__)
+    print("\n".join(table(sys.argv[1])))

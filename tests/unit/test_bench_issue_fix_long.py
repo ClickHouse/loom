@@ -1,6 +1,9 @@
 """The committed long-task rows reproduce what the results page quotes, and the sealed texts are intact."""
 
 import hashlib
+import json
+import re
+import runpy
 import subprocess
 import sys
 from pathlib import Path
@@ -139,3 +142,46 @@ def test_the_task_by_task_tables_on_the_page_are_what_the_rows_give() -> None:
         cmd = [sys.executable, str(BENCH / "by_task.py"), str(ROOT / "bench/results" / rows)]
         out = subprocess.run(cmd, capture_output=True, text=True, check=True).stdout.splitlines()
         assert len(out) == 24 and [cells(x) for x in block] == [cells(x) for x in out]
+
+
+def test_the_tasks_table_links_each_report_and_both_commits() -> None:
+    page = (ROOT / "docs/benchmarks/issue-fix-long.md").read_text(encoding="utf-8")
+    commits = json.loads((ROOT / "bench/issue_fix_timeline/tasks.json").read_text(encoding="utf-8"))
+    commits = {t["id"]: t for t in commits}
+    tasks = json.loads((BENCH / "tasks.json").read_text(encoding="utf-8"))
+    for t in tasks:
+        (row,) = [x for x in page.splitlines() if x.startswith(f"| `{t['id']}`")]
+        repo, number = f"https://github.com/{t['repository']}", t["id"].rsplit("-", 1)[1]
+        report = f"pull/{number[2:]}" if number.startswith("pr") else f"issues/{number}"
+        for link in (
+            report,
+            *(f"commit/{commits[t['id']][c]}" for c in ("base_commit", "fix_commit")),
+        ):
+            assert f"({repo}/{link})" in row, (t["id"], link)
+    assert len(tasks) == 23
+
+
+def test_the_page_counts_the_pairs_where_loom_saved_no_request() -> None:
+    counted = runpy.run_path(str(BENCH / "by_task.py"))["pairs"]
+    page = " ".join((ROOT / "docs/benchmarks/results.md").read_text(encoding="utf-8").split())
+    for rows, said in (
+        (
+            "issue_fix_timeline_sessions.tsv",
+            "fewer requests in 32 of the 44 pairs and cost more in 6 of those; it made as many or "
+            "more in the other 12 and cost more in all 12",
+        ),
+        (
+            "issue_fix_long_sessions.tsv",
+            "fewer in 63 of the 111 pairs and cost more in 3 of those; it made as many or more in "
+            "the other 48 and cost more in 46",
+        ),
+    ):
+        pairs = [p for _, both in counted(str(ROOT / "bench/results" / rows)) for p in both]
+        fewer = [
+            p for p in pairs if int(p[1]["answered_requests"]) < int(p[0]["answered_requests"])
+        ]
+        dearer = [p for p in pairs if float(p[1]["dollars"]) > float(p[0]["dollars"])]
+        got = (len(fewer), len(pairs), sum(p in dearer for p in fewer))
+        got += (len(pairs) - len(fewer), sum(p not in fewer for p in dearer))
+        assert got == tuple(int(n) for n in re.findall(r"\d+", said)), rows
+        assert said in page, rows
