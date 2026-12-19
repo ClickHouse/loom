@@ -695,7 +695,7 @@ async def test_a_carried_tombstone_is_traced_retired_strictly_and_never_announce
     async def write(existing: Any, **kwargs: Any) -> None:
         written.append(kwargs)
 
-    async def retire(existing: Any, *, version: int, op: str, strict: bool) -> tuple[int, int]:
+    async def retire(existing: Any, *, version: int, strict: bool, **_: Any) -> tuple[int, int]:
         retired.append((version, strict))
         return 0, 0
 

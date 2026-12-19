@@ -1469,6 +1469,33 @@ async def test_delete_version_retires_only_the_removed_versions_chunks(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("finish", [False, True])
+@pytest.mark.parametrize("checked", [True, False])
+async def test_a_carried_delete_retires_the_chunks_its_delete_retired(
+    ch: KeptCH, finish: bool, checked: bool
+) -> None:
+    # `loom restore-carry` writes a delete again in a restored copy, or finishes the
+    # tombstone an earlier apply wrote, and retires the chunks the delete it carries
+    # retired: a memory.delete_version's those of the version it removed, so another
+    # session's value of the key keeps its own; a memory.delete's every chunk of the key.
+    from server.memory.domain.delete_marks import restore_carry_trace
+
+    ch.create("SET enable_quantized_codec = 1", ddl("memory_embeddings"))  # retired strictly
+    head, _removed, newer = await _seed_long_value_with_chunks(ch)
+    existing = await _read_back(ch)
+    trace = restore_carry_trace("2026-01-02T00:00:00+00:00", head + 1, head if checked else None)
+    if finish:
+        tombstone = existing.model_copy(
+            update={"version": head + 1, "source_trace": trace, "tombstoned_at": datetime.now()}
+        )
+        await hm.retire_tombstoned(tombstone)
+    else:
+        await hm.carry_tombstone(existing, expire_reason="", trace=trace)
+    kept = sorted(r["content"] for r in newer) if checked else []
+    assert await _live_chunk_contents(ch) == kept
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("newer_state", ["live", "high", "deleted again"])
 async def test_a_set_after_the_check_keeps_the_chunks_it_shares_with_the_removed_version(
     ch: KeptCH, monkeypatch: pytest.MonkeyPatch, newer_state: str

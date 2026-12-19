@@ -1122,18 +1122,31 @@ async def handle_memory_delete(
 async def carry_tombstone(existing: Any, *, expire_reason: str, trace: str) -> None:
     """`loom restore-carry`'s tombstone of `existing`, a restored copy's head older than a
     delete it carries: with the apply's `trace`, and a sweep's marker as `expire_reason`
-    for a sweep's, what was derived from it retired strictly, and no announcement:
-    receivers heard of the delete when it was made. The refusal is the apply's to write."""
+    for a sweep's, what was derived from it retired strictly, as the delete retired it
+    (`_carried_retire`), and no announcement: receivers heard of the delete when it was
+    made. The refusal is the apply's to write."""
     version = version_over(existing)
     await _write_tombstone_row(existing, version=version, trace=trace, expire_reason=expire_reason)
-    await _retire_derived(existing, version=version, op="memory.delete", strict=True)
+    await _carried_retire(existing, version=version, trace=trace)
 
 
 async def retire_tombstoned(tombstone: Any) -> None:
     """Retire what was derived from the row `tombstone` removed, the tombstone holding its
-    columns, `strict`ly: `loom restore-carry` finishes a tombstone an earlier apply wrote
-    and stopped after."""
-    await _retire_derived(tombstone, version=tombstone.version, op="memory.delete", strict=True)
+    columns, strictly and as its trace's delete retired it (`_carried_retire`): `loom
+    restore-carry` finishes a tombstone an earlier apply wrote and stopped after."""
+    await _carried_retire(tombstone, version=tombstone.version, trace=tombstone.source_trace)
+
+
+async def _carried_retire(row: Any, *, version: int, trace: str | None) -> None:
+    """`_retire_derived` of a delete `loom restore-carry` carries, strict: one whose trace
+    names the version a memory.delete_version checked retires only the chunks of the
+    removed value, as that op does, so another row's value of the key keeps its own."""
+    from server.memory.domain.delete_marks import restore_carry_delete
+
+    carried = restore_carry_delete(trace)
+    checked = carried is not None and carried[1] is not None
+    op = "memory.delete_version" if checked else "memory.delete"
+    await _retire_derived(row, version=version, op=op, only_its_chunks=checked, strict=True)
 
 
 async def handle_memory_delete_version(
