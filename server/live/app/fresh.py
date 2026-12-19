@@ -92,9 +92,11 @@ def item_of(
 ) -> FreshItem | None:
     """The copy `document` is, as a fresh read re-reads it for a caller who named the
     source's `namespace`, or None when no reader can: a row no source sync wrote, of a
-    kind with no reader, at an address its reader does not bind, or of a source not
-    registered in `namespace`. `range` is the [start, end) of the copy the caller read,
-    None for none."""
+    kind with no reader, at an address its reader does not bind, outside `namespace` or
+    without its source's tag, or in a mirror without a registration's id. `verify`
+    checks that the source is registered in `namespace` and that a mirrored copy is its
+    registration's. `range` is the [start, end) of the copy the caller read, None for
+    none."""
     from server.knowledge.app import read_item
 
     raw = document.get("metadata") or {}
@@ -128,18 +130,13 @@ def item_of(
         source_uri=uri,
         copy_namespace=copy_namespace,
         source_id=source_id,
-        stored_read_at=str(metadata.get("read_at") or ""),
-        stored_reply_count=_count(metadata.get("source_reply_count")),
-        stored_message_count=_count(metadata.get("source_message_count")),
+        # As the sync's own read of its copies answers them: a count the copy lacks is "0".
+        stored={
+            "read_at": str(metadata.get("read_at") or ""),
+            "reply_count": str(metadata.get("source_reply_count") or 0),
+            "message_count": str(metadata.get("source_message_count") or 0),
+        },
     )
-
-
-def _count(value: Any) -> int:
-    """A count the copy's metadata holds; 0 for none."""
-    try:
-        return int(value or 0)
-    except (TypeError, ValueError):
-        return 0
 
 
 async def verify(
@@ -160,8 +157,6 @@ async def verify(
     if not entry.binds(item.source_uri):
         return _done(item, FreshUnavailable(reason="no_binding"))
     # Before the registry is read, so a namespace the caller may not read says nothing.
-    if reach.unreadable:
-        return _done(item, FreshUnavailable(reason="unavailable"))
     admitted = await reach.admits(item.namespace) if reach.org == item.org else False
     if admitted is None:
         return _done(item, FreshUnavailable(reason="unavailable"))
@@ -178,13 +173,13 @@ async def verify(
     if refusal is not None:
         return _done(item, refusal)
     if not (item.mirrored or src.credential_mode == "connected"):
-        return await _verify(item, src, entry, reach, deadline)
+        return await _reread(item, src, entry, reach, deadline)
     # A mirrored copy or a person's own account: read as their private work, in a
     # response that carries the privacy flag.
     with private_work():
         if not request_work.mark_mirrored():
             return _done(item, FreshUnavailable(reason="unavailable"))
-        return await _verify(item, src, entry, reach, deadline)
+        return await _reread(item, src, entry, reach, deadline)
 
 
 async def _refusal(item: FreshItem, src: KnowledgeSource) -> FreshUnavailable | None:
@@ -214,11 +209,11 @@ async def _refusal(item: FreshItem, src: KnowledgeSource) -> FreshUnavailable | 
     return None
 
 
-async def _verify(
+async def _reread(
     item: FreshItem, src: KnowledgeSource, entry: ReaderEntry, reach: LiveReach, deadline: float
 ) -> Fresh | FreshUnavailable:
-    """One `verify` leg on the budget `src`'s sync turns draw on, for a copy none of
-    `src`'s exclusion rules removes."""
+    """`item` re-read upstream in one `verify` leg, on the budget `src`'s sync turns draw
+    on; `excluded`, with nothing read, when one of `src`'s exclusion rules removes it."""
     from server.knowledge.app import read_item, source_draw
 
     try:
@@ -236,9 +231,7 @@ async def _verify(
             deadline=ctx.deadline,
             upstream_id=item.upstream_id,
             stored_revision=item.stored_revision,
-            stored_read_at=item.stored_read_at,
-            stored_reply_count=item.stored_reply_count,
-            stored_message_count=item.stored_message_count,
+            stored=item.stored,
         )
         got = await read_item.read_once(src, entry, item.source_uri, opts)
         if isinstance(got, read_item.ReadUnavailable):
@@ -261,7 +254,8 @@ async def _verify(
         ),
         kind="verify",
         runner=runner,
-        # Never cached: a fresh read always reads its upstream.
+        # Names the leg in its `live.leg` audit row (operation_id, digest) and its span. The
+        # cache never answers it: the broker caches no `verify` leg.
         operation=Operation(
             id=item.kind,
             kind="get",

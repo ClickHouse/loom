@@ -79,12 +79,25 @@ def test_a_thread_binds_and_a_channel_day_does_not() -> None:
         (0, 10),
         False,
     )
-    assert (item.stored_read_at, item.stored_reply_count, item.stored_message_count) == (
-        "2026-01-02T03:05:00.000Z",
-        2,
-        3,
-    )
+    # The strings the sync's own read of its copies answers, the JSON numbers as text.
+    assert item.stored == {
+        "read_at": "2026-01-02T03:05:00.000Z",
+        "reply_count": "2",
+        "message_count": "3",
+    }
     assert fresh.item_of("acme", "team", _document(day), None) is None
+
+
+def test_a_copy_without_counts_holds_zero_counts() -> None:
+    """A count the copy's metadata lacks reads "0", as the sync's read answers it."""
+    thread = slack_domain.thread_address(TEAM, "C0123", "1700000000.000100")
+    row = _document(thread)
+    row["metadata"] = {
+        k: v for k, v in row["metadata"].items() if k not in ("source_reply_count", "read_at")
+    }
+    item = fresh.item_of("acme", "team", row, None)
+    assert item is not None
+    assert item.stored == {"read_at": "", "reply_count": "0", "message_count": "3"}
 
 
 def test_an_unknown_kind_has_no_reader() -> None:

@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import functools
 import importlib
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Literal
@@ -71,11 +71,8 @@ class ReadOptions:
     upstream_id: str = ""
     # The copy's revision: a reader may skip the text when the live revision equals it.
     stored_revision: str = ""
-    # When the copy was read, and the replies and messages a slack thread's copy holds
-    # (`FreshItem`).
-    stored_read_at: str = ""
-    stored_reply_count: int = 0
-    stored_message_count: int = 0
+    # The values the copy's sync reads back for it (`FreshItem.stored`).
+    stored: Mapping[str, str] = field(default_factory=dict)
     # What `read_once` checked out; None outside it.
     credential: Credential | None = field(default=None, repr=False)
 

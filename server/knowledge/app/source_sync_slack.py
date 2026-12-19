@@ -1351,14 +1351,15 @@ def _count(value: Any) -> int:
 def thread_behind(
     parent: Mapping[str, Any], prior: Mapping[str, str]
 ) -> Literal["", "grew", "changed"]:
-    """How the stored copy `prior` (its `reply_count`, `message_count` and `read_at`) trails
-    the thread its live `parent` heads: `changed` when the parent was edited after the copy
-    was read, became a tombstone the copy still holds, or the thread lost replies; `grew`
-    when it only gained replies; '' when neither. A turn fetches the thread again on
-    either (`_thread`), and a fresh read reads either as changed."""
+    """How the stored copy `prior` (its `reply_count`, `message_count` and `read_at`, each
+    none when absent) trails the thread its live `parent` heads: `changed` when the parent
+    was edited after the copy was read, became a tombstone the copy still holds, or the
+    thread lost replies; `grew` when it only gained replies; '' when neither. A turn
+    fetches the thread again on either (`_thread`), and a fresh read reads either as
+    changed."""
     replies = _count(parent.get("reply_count"))
-    stored = _count(prior["reply_count"])
-    tomb = parent.get("subtype") == "tombstone" and _count(prior["message_count"]) > replies
+    stored = _count(prior.get("reply_count"))
+    tomb = parent.get("subtype") == "tombstone" and _count(prior.get("message_count")) > replies
     if _edited_after(parent, prior) or tomb:
         return "changed"
     if replies > stored:
