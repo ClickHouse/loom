@@ -880,8 +880,8 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
     # Every namespace's and embedding space's calibration; the ClickHouse tables are kept.
     "table_copied:namespace_calibration_result": _namespace_calibrations,
     "table_copied:embedder_calibration": _embedder_calibrations,
-    # The grants' rows into their Postgres head (`server.core.pg_grants.STEP`), which leaves
-    # the ClickHouse rows frozen.
+    # The grants' rows into their Postgres head (`server.core.pg_grants`), which leaves the
+    # ClickHouse rows frozen; the key is `pg_grants.STEP`.
     "head_copied:namespace_grants": _copy_grants,
     COPY_GROUPS: _copy_groups,
     COPY_COLLECTIONS: _copy_collections,

@@ -84,8 +84,8 @@ async def _boot(ch: Any) -> int:
 
 
 async def _grants_copied(admin: Any) -> None:
-    """The grants' copy recorded as passed, as the boot records it after the links': the
-    speaker check reads their head too, and no test here has a grant to copy."""
+    """The grants' copy recorded as passed: the speaker check reads their head too, and no
+    test here has a grant to copy."""
     await admin.execute(
         "INSERT INTO loom.mode_step_passes (step, passed_at) VALUES ($1, now())", pg_grants.STEP
     )
