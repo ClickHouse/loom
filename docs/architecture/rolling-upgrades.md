@@ -7983,7 +7983,14 @@ in ClickHouse as before.
      character as it is; N writes an unknown key by the same rule, N-1 as `repr`
      does. N's `loom_op` refusal of a key it does not read lists its keys by the same
      rule, or names none when they cannot be listed together, where N-1 writes each
-     as `repr` does. N's refusal of a code
+     as `repr` does. N's `UNKNOWN_ARGUMENT` refusal of a write, the `did you mean`
+     clause of N's HTTP validation refusal and N's refusal of an argument nested too
+     deep write the argument's name by the same rule, or `(name not shown)` where its
+     quoted form is past the bound (the nesting refusal then names no argument and has
+     no `field`), where N-1 writes it as `repr` does; `ignored_args`, `did_you_mean`
+     and `field` hold the name as sent on both builds. N's `too_many_keys` error of an
+     object that has one field reads `at most 1 key`, where N-1 reads
+     `at most 1 keys`, with the same `type`, `loc` and `ctx`. N's refusal of a code
      operation that checks several namespaces at once gives the count of the refused
      namespaces when they cannot be listed together, where N-1 lists them. N's code or
      tracker index refusal over MCP writes the token's subject quoted, N-1 bare.

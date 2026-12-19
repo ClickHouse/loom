@@ -23,6 +23,8 @@ import pytest
 from pydantic import BaseModel, Field, ValidationError
 
 import server.transport.mcp_call as mcp_call
+from server.core.invisible_chars import strip_invisible
+from server.core.listed_names import quoted_name
 from server.memory.api.models_apply import ApplyTarget
 from server.observability.audit import is_credential
 from server.operations.arguments import IDENTITY_KEYS
@@ -1086,6 +1088,51 @@ def test_a_refused_write_names_its_args(monkeypatch: pytest.MonkeyPatch) -> None
     assert result["isError"] is True and not ran
     text = result["content"][0]["text"]
     assert "'block' → 'block_key'" in text and "optional: block_key" in text
+
+
+_SET_CALL = {"org": "o", "namespace": "n", "agent": "a", "memory_key": "k"}
+
+
+@pytest.mark.parametrize(
+    ("key", "written"),
+    [
+        ("valuㅤe", "'valu\\u3164e'"),
+        ("va'lue", "'va\\x27lue'"),
+        ("valueᅟ", "'value\\u115f'"),
+    ],
+    ids=["a-character-that-renders-as-nothing", "a-quote-mark", "a-filler-at-the-end"],
+)
+def test_an_unknown_argument_is_named_as_a_quoted_name(key: str, written: str) -> None:
+    """Fails when the refusal of a write writes an unknown key that holds a quote mark or
+    a character that renders as nothing as it is, or when `ignored_args` or
+    `did_you_mean` stops holding the key as sent."""
+    op = OPERATIONS_BY_NAME["memory.set"]
+    refused = arg_check.refusal(op, arg_check.ignored_block(op, {**_SET_CALL, key: "v"}))
+    assert refused is not None
+    message = refused["message"]
+    assert written == quoted_name(key)
+    assert message == (
+        f"memory.set has no argument {written}; did you mean {written} → 'value'? "
+        "Nothing was written."
+    )
+    assert strip_invisible(message) == message and '"' not in message
+    assert refused["ignored_args"] == [key]
+    assert refused["did_you_mean"] == {key: "value"}
+
+
+def test_an_unknown_argument_too_long_to_quote_is_not_shown() -> None:
+    """Fails when the refusal of a write holds an unknown key whose quoted form is past
+    the bound on a listed name, or when `ignored_args` stops holding the key as sent."""
+    op = OPERATIONS_BY_NAME["memory.set"]
+    key = "value_" + "'" * 600
+    refused = arg_check.refusal(op, arg_check.ignored_block(op, {**_SET_CALL, key: "v"}))
+    assert refused is not None
+    assert refused["message"] == (
+        "memory.set has no argument (name not shown); did you mean "
+        "(name not shown) → 'value'? Nothing was written."
+    )
+    assert refused["ignored_args"] == [key]
+    assert refused["did_you_mean"] == {key: "value"}
 
 
 # ------------------------------------------------------------ loom_op help

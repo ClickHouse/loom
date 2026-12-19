@@ -7,6 +7,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from server.core.listed_names import quoted_name
 from server.settings import settings
 
 
@@ -31,6 +32,30 @@ def test_a_refused_read_names_the_field_a_key_meant(client: TestClient) -> None:
     assert detail["did_you_mean"] == {"key": "memory_key"}
     assert detail["ignored_args"] == ["key"]
     assert detail["errors"][0]["loc"] == ["memory_key"]
+
+
+@pytest.mark.parametrize(
+    ("key", "written"),
+    [
+        ("memory_keㅤy", "'memory_ke\\u3164y'"),
+        ("memory_ke'y", "'memory_ke\\x27y'"),
+        ("memory_key_" + "'" * 600, "(name not shown)"),
+    ],
+    ids=["a-character-that-renders-as-nothing", "a-quote-mark", "too-long-to-quote"],
+)
+def test_a_refused_read_names_an_unknown_key_as_a_quoted_name(
+    client: TestClient, key: str, written: str
+) -> None:
+    """Fails when the clause writes an unknown key that holds a quote mark or a character
+    that renders as nothing as it is, holds one whose quoted form is past the bound on a
+    listed name, or when `ignored_args` or `did_you_mean` stops holding the key as sent."""
+    r = client.post("/v1/memory.get", json={"org": "o", "namespace": "n", key: "k"})
+    assert r.status_code == 422, r.text
+    detail = r.json()["detail"]
+    assert written == quoted_name(key)
+    assert detail["message"] == f"Input validation failed; did you mean 'memory_key' for {written}?"
+    assert detail["did_you_mean"] == {key: "memory_key"}
+    assert detail["ignored_args"] == [key]
 
 
 def test_a_refusal_with_no_unknown_key_is_unchanged(client: TestClient) -> None:

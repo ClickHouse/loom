@@ -453,9 +453,10 @@ def _validate_payload(op: Operation, request_id: str, raw_body: Any) -> Any:
         )
         left_out = errors_more(e, errors)
         # The field an unknown key meant, as a served read names it: `key` for `memory_key`.
+        # The message writes the key as a quoted name; the fields hold it as sent.
         unread = ignored_block(op, body)
         guesses = unread.get("did_you_mean") or {}
-        meant = ", ".join(f"{v!r} for {k!r}" for k, v in sorted(guesses.items()))
+        meant = ", ".join(f"{v!r} for {quoted_name(k)}" for k, v in sorted(guesses.items()))
         raise HTTPException(
             status_code=422,
             detail={

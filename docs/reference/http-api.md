@@ -284,8 +284,11 @@ curl -sX POST "$LOOM/v1/memory.set" \
   key as a path (a key of 101 dot-separated parts is past the bound). A call with a
   deeper argument is refused before validation with 422 `VALIDATION_FAILED`, on every op,
   read or write, and for an argument the op has no field for too. The `message` and
-  `field` name the first such argument in sorted order, never its value; a name that
-  cannot be echoed is left out. Nothing is written and nothing runs. A write that builds
+  `field` name the first such argument in sorted order, never its value: the message
+  writes the name quoted and escaped, as
+  [a refusal writes a name](errors.md#the-error-envelope-over-http), `field` holds it as
+  sent, and a name that rule writes `(name not shown)` is left out of both. Nothing is
+  written and nothing runs. A write that builds
   a memory value around its arguments, as `procedure.add` does around `metadata`, answers
   422 `VALIDATION_FAILED` when the value it would store nests deeper, and stores nothing.
 
@@ -415,7 +418,10 @@ the key instead of dropping it silently (`server/transport/arg_check.py`):
 - An op that **changes state** (role `writer` or higher, or a viewer op that
   is audited or records state: any op the catalogue does not mark read-only)
   refuses a near-miss key with `422 UNKNOWN_ARGUMENT` and writes nothing: the
-  write it would have made is not the one asked for.
+  write it would have made is not the one asked for. Its message and the
+  `did you mean` clause above write the key quoted and escaped, as
+  [a refusal writes a name](errors.md#the-error-envelope-over-http), or as
+  `(name not shown)`; `ignored_args` and `did_you_mean` hold the key as sent.
 - A call is refused with `422 VALIDATION_FAILED` before it runs, on any op, when
   the keys the op has no field for cannot all be listed: one is empty or not
   valid UTF-8, or together they pass 2,048 bytes, each counted as the longer of
