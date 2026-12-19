@@ -11,10 +11,12 @@ first), and, in a namespace that holds kind rows (`holds_state_rows`, read once 
 those whose refuted or set-aside state began after it or before an edge into them was
 declared, or ended after it; it judges the rows resting on them `BATCH` keys at a time
 with the reads every upstream note makes (`upstream.edge_notes`), inside the reader's
-scope on both sides. Given an upstream key it reads only the edges into that key. The
-walk stops at the namespace's end, at its slice or, counting, at `COUNT_STOP` notes; one
-that stopped early, or whose prefilter filled, is `capped`, and its counts are floors. A
-row whose history cannot be read whole is neither listed nor counted, and the answer's
+scope on both sides. A decision restored since it was set aside holds no `set-aside:` tag
+for the prefilter to find it by, so the `reinstated` notes of rows resting on it show on
+reads only. Given an upstream key it reads only the edges into that key. The walk stops
+at the namespace's end, at its slice or, counting, at `COUNT_STOP` notes; one that
+stopped early, or whose prefilter filled, is `capped`, and its counts are floors. A row
+whose history cannot be read whole is neither listed nor counted, and the answer's
 `degraded` names it. A namespace with no counted edge answers after one statement
 (`any_counted_edge`).
 

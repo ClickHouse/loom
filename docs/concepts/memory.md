@@ -1327,7 +1327,10 @@ set aside with reason `premise` and the upstream's key as its note (what **Set t
 too** writes) reads one when that upstream stops being refuted or set aside after the row
 last stood behind it, which its set-aside counts as. It names who ended the state and
 carries no `cause`. A row set aside for another reason or another key reads none, and a
-note cut at 300 characters matches no longer key.
+note cut at 300 characters matches no longer key. The row's printed lines keep its
+set-aside label, which wins over an upstream one. `namespace.worklist` does not find a
+decision upstream restored from a set-aside, so a note on one shows only on the row's
+reads.
 
 One hop counts: a change two links away raises nothing. An edge belongs to a key pair, so
 every writer's row at the resting key rests on it. A read that cannot check in time serves

@@ -7,9 +7,11 @@ state. An edge another person writes to a row already refuted is noted; one the
 dependent's own writer writes is not, and a settled note comes back only for a new edge.
 Setting a row aside notes its dependents with the reason and note, and restoring it clears
 them; setting a dependent aside settles its notes, and the next hop hears of it then.
-A decision a second person confirms settles its note, as Still true does. A namespace
-without these kinds reads the upstream JSON it read before, but for the kind a decision's
-worklist entry names.
+A decision or requirement set aside for its premise reads `reinstated` once a later
+experiment supports that hypothesis; Still holds clears it and keeps the row set aside,
+and a restore answers it in `notes_settled`. A decision a second person confirms settles
+its note, as Still true does. A namespace without these kinds reads the upstream JSON it
+read before, but for the kind a decision's worklist entry names.
 
 The rows are written and read over HTTP with people's tokens. Runs under both
 authorities (the `integration-postgres` job names the file). Skips without LOOM_BASE_URL.

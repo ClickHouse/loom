@@ -1,8 +1,9 @@
 """`memory.set_aside` over stubbed stores: the refusals in their order, each before any
 write (a note's before any read), the rows it may change (a team row and the caller's
 own, never another person's), the tags and trace of every version it writes, a repeat
-that writes nothing, and the notes a set-aside settles and a restore ends. The write stub applies `skip` and `update` to the rows the write
-re-reads, as `write_versions_by_ids` does."""
+that writes nothing, and the notes a set-aside settles and a restore ends. The write
+stub applies `skip` and `update` to the rows the write re-reads, as
+`write_versions_by_ids` does."""
 
 from __future__ import annotations
 
