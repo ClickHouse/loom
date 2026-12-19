@@ -79,9 +79,10 @@ hypothesis gets a `refuted` note
 replaced or no longer chosen. Its new end is a decided decision: not a proposal, and not
 one the assistant alone stated that no person attested. Its other end is a stored decision
 under a decision key, as `decision.record` writes one: an accept retires as
-`decision.record` with `supersedes` does, which names decision keys only. A memory that
-became a decision through an accepted kind suggestion keeps its own key, so it may
-replace an older decision but is never suggested replaced. The older decision is a team
+`decision.record` with `supersedes` does, which names decision keys only. A decision
+under any other key, such as one a capture wrote or a memory adopted as a decision
+through an accepted kind suggestion, may replace an older decision but is never
+suggested replaced. The older decision is a team
 decision or the new decision's writer's own, since an accept retires it as that writer,
 and the only live decision at its key that the capture's writer can read, since an
 accept retires nothing at a key that holds another.

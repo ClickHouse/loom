@@ -757,7 +757,8 @@ async def test_a_decision_adopted_from_a_kind_suggestion_is_never_suggested_repl
     async with _in_process.stores():
         await store.put_suggestions([s])
     (result,) = await ns.decide("accept", s | {"content_sha256": domain.content_sha256(s)})
-    assert not result["decided"], result
+    answer = (result["decided"], result["state"], result["code"])
+    assert answer == (False, "pending", "not_found"), result
     async with _in_process.stores():
         kept = await get_by_id(
             rows[old].memory_id,
