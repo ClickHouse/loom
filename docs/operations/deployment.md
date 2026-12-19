@@ -922,9 +922,12 @@ unavailable, named by `loom doctor`, until the profile is fixed.
 `LOOM_CH_ANALYST_HOST` sends every statement run as the analyst to that host, on the
 serving connection's port, user and TLS, and keeps every other statement on
 `LOOM_CH_HOST`. On ClickHouse Cloud that is a second compute group of the same service.
-Point SQL-surface clients at the same host. A host that does not answer leaves
-`insights.query` unavailable; Loom never runs the analyst's statements on the serving
-compute in its place. Loom Lite (`LOOM_STORAGE=chdb`) refuses the setting.
+Point SQL-surface clients at the same host. While the host does not answer,
+`insights.query` answers 503 (`BACKEND_UNAVAILABLE`, or `OVERLOADED` until a probe reaches
+the host), which a client retries; Loom never runs the analyst's statements on the serving
+compute in its place. When the host refuses the analyst's login, `loom doctor` names
+`LOOM_CH_ANALYST_HOST`: the host must share the serving one's access entities. Loom Lite
+(`LOOM_STORAGE=chdb`) refuses the setting.
 
 ## Providers
 

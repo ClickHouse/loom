@@ -401,8 +401,8 @@ settingsFile:
 Give SQL-surface clients the compute group's endpoint too. The analyst's main profile
 picks up the operator profile at the next entity write and the SQL-surface profiles at the
 next `loom sql-access grant`. While the compute group does not answer, `insights.query`
-answers that analysis is unavailable; memory traffic on the serving endpoint is not
-affected.
+answers 503 (`BACKEND_UNAVAILABLE`, or `OVERLOADED` until a probe reaches the compute
+group), which a client retries; memory traffic on the serving endpoint is not affected.
 
 ## Restoring a service
 

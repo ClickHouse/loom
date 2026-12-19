@@ -1451,7 +1451,7 @@ def test_a_named_analyst_host_gets_a_client_of_its_own(monkeypatch: pytest.Monke
     [connection] = opened
     assert connection["host"] == "analyst.example.com"
     assert connection["client_name"].endswith(" analyst")
-    # A slot and a connection past the users' cap, which the probe's statement finds.
+    # A slot and a connection past the users' cap, for the probe's statement.
     assert client._slots is not None
     assert client._slots.size() == limits[0] == settings.ch_analysis_max_concurrent + 1
     asyncio.run(ch.disconnect_analyst_client())
@@ -1513,3 +1513,127 @@ def test_callers_queued_behind_a_failed_analyst_connect_fail_at_once(
     with pytest.raises(BackendUnavailableError):
         asyncio.run(ch.analyst_client())
     assert len(tries) == 2
+
+
+class _AnalystCompute:
+    """ClickHouse as the analyst user sees it: a clean probe's answers, each user statement
+    held until `finish` lets one go, and code 202 for any statement past the user's cap."""
+
+    def __init__(self, cap: int) -> None:
+        self.cap = cap
+        self.running = 0
+        self.finish = asyncio.Semaphore(0)
+        self.full = asyncio.Event()
+        self.refused = asyncio.Event()
+
+    async def run(self, sql: str, *, extra: dict[str, Any], **_: Any) -> Any:
+        if self.running >= self.cap:
+            self.refused.set()
+            raise RuntimeError(
+                "Code: 202. DB::Exception: Too many simultaneous queries for user loom_analyst. "
+                "(TOO_MANY_SIMULTANEOUS_QUERIES)"
+            )
+        self.running += 1
+        if self.running == self.cap:
+            self.full.set()
+        try:
+            if extra.get(NAMES.org) == "acme":
+                await self.finish.acquire()
+                return ["1"], ["UInt8"], [(1,)]
+            if sql.startswith("SELECT 1 FROM"):
+                raise RuntimeError("Code: 115. DB::Exception: Unknown setting")
+            if sql in {r.format(db="`loom`") for r in app.store.REFUSED_READS.values()}:
+                raise RuntimeError(_REFUSED_READ)
+            return [], [], [(int(boundary.CANARY_TABLE in sql),)]
+        finally:
+            self.running -= 1
+
+
+def test_a_probe_past_the_users_cap_waits_for_a_slot_and_the_replica_stays_ready(
+    monkeypatch: pytest.MonkeyPatch, ready: None
+) -> None:
+    # ClickHouse counts the analyst's cap across every statement, the probe's included:
+    # with the cap's statements running, the probe's is refused with 202. The probe waits,
+    # and the replica admits one statement fewer, so the next to finish frees its slot.
+    from server.settings import settings
+
+    _clean_ran(monkeypatch)
+    monkeypatch.setattr(settings, "ch_analysis_max_concurrent", 2)
+    monkeypatch.setattr(app, "_CAP_PAUSE_S", 0.05)
+    compute = _AnalystCompute(cap=2)
+    monkeypatch.setattr(app.store, "run_statement", compute.run)
+    monkeypatch.setattr(app.store, "own_grants", _returns(boundary.allowed_columns()))
+
+    async def load() -> None:
+        users = [asyncio.create_task(app.handle_insights_query(_query())) for _ in range(2)]
+        await compute.full.wait()
+        probe = asyncio.create_task(app.reprobe())
+        await compute.refused.wait()
+        compute.finish.release()
+        await asyncio.wait(users, return_when=asyncio.FIRST_COMPLETED)
+        # One statement runs: the slot the other left is the probe's.
+        other = InsightsQueryInput(org="globex", namespace="ns", sql="SELECT 1")
+        with pytest.raises(RateLimitedError, match="the analyst user already runs"):
+            await app.handle_insights_query(other)
+        await probe
+        assert not app._probe_waiting
+        compute.finish.release()
+        await asyncio.gather(*users)
+
+    asyncio.run(load())
+    assert app.analysis_state() == (True, "", "")
+
+
+def test_a_cap_refusal_that_lasts_a_probe_interval_is_no_answer(
+    monkeypatch: pytest.MonkeyPatch, ready: None
+) -> None:
+    sent: list[int] = []
+
+    async def refused() -> Any:
+        sent.append(1)
+        raise RuntimeError("Code: 202. DB::Exception: Too many simultaneous queries")
+
+    monkeypatch.setattr(app, "_probe_interval_s", lambda: 0.05)
+    monkeypatch.setattr(app, "_CAP_PAUSE_S", 0.01)
+    with pytest.raises(RuntimeError) as caught:
+        asyncio.run(app._past_the_cap(refused))
+    assert app._no_answer(caught.value)
+    assert len(sent) > 1 and not app._probe_waiting
+
+
+def test_analyst_statements_take_no_serving_pool_slot(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.core import ch
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "ch_analysis_max_concurrent", 1)
+    monkeypatch.setattr(settings, "ch_pool_wait_ms", 10)
+    client = ch.AnalystCHClient("analyst.example.com")
+    serving = ch.pool_reading()
+
+    async def hold_both() -> None:
+        assert await client._acquire_slot("query", "acme")
+        assert await client._acquire_slot("query", "")
+        assert ch.pool_reading() == serving
+        with pytest.raises(OverloadedError, match="connections to the analyst compute"):
+            await client._acquire_slot("query", "globex")
+        client._release_slot("acme")
+        client._release_slot("")
+
+    asyncio.run(hold_both())
+    assert client._slots is not None and client._slots.in_use == 0
+    assert ch.pool_reading() == serving
+
+
+def test_a_login_the_analyst_host_refuses_names_that_host(
+    monkeypatch: pytest.MonkeyPatch, ready: None
+) -> None:
+    # A host without the serving one's access entities refuses the login; dropping the
+    # user on the serving ClickHouse, and the write that follows, would not reach it.
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "ch_analyst_host", "analyst.example.com")
+    monkeypatch.setattr(app.store, "run_statement", _failing(_REFUSED_LOGIN))
+    problem, repairable, detail = asyncio.run(app._probe())
+    assert problem.startswith("ClickHouse at LOOM_CH_ANALYST_HOST refused loom_analyst's login")
+    assert "DROP USER" not in problem
+    assert not repairable and detail == _REFUSED_LOGIN

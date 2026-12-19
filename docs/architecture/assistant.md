@@ -676,16 +676,24 @@ the defaults (8 for the user, 2 per org) an org holds half the share on two repl
 all of it on four, and a deployment with more replicas lowers the per-org setting or
 raises the user's.
 
+The probe runs as the analyst too, so with the user's cap of statements running,
+ClickHouse refuses the probe's with code 202. The probe sends a refused step again every
+quarter second for up to one probe interval, and while it waits its replica admits one
+statement fewer, so the next of the replica's own statements to finish leaves it the slot.
+Only a refusal that outlasts the interval counts as no answer.
+
 The analyst's statements share the serving compute unless `LOOM_CH_ANALYST_HOST` names
 another: then every statement run as the analyst, the probe's and each `insights.query`
 statement, goes to that host over a client of its own with one slot past the analyst
-user's concurrency cap, which the probe always finds, while the entity writes and every
+user's concurrency cap, for the probe's statement, while the entity writes and every
 other read and write stay on `LOOM_CH_HOST`. The host must share storage and access
 entities with the serving one (a second compute group on the same service), since the
-entities are written there once and the analyst reads the same tables. A host that does
-not answer leaves analysis unavailable (503); the calls queued behind a failed connect
-fail with it rather than each trying the host again, and Loom never falls back to the
-serving compute.
+entities are written there once and the analyst reads the same tables; a login that host
+refuses is a finding that names the setting, and the probe writes nothing for it. A host
+that does not answer makes `insights.query` answer 503 `BACKEND_UNAVAILABLE`, and
+`OVERLOADED` until a probe reaches it, both of which a client retries; the calls queued
+behind a failed connect fail with it rather than each trying the host again, and Loom
+never falls back to the serving compute.
 
 Each call writes one `agent_events` row with its row count and latency (identifier keys
 in `server/observability/event_args.py`) and the statement's digest and length. The

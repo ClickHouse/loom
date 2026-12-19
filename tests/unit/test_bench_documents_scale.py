@@ -476,16 +476,16 @@ def test_the_analyst_leg_holds_the_knowledge_leg_to_its_bars() -> None:
 
 
 class _Log:
-    """A replica's system.query_log: `value` for every read, flushes recorded."""
+    """A replica's system.query_log: `rows` for every read, flushes recorded."""
 
-    def __init__(self, value: float) -> None:
-        self.value = value
+    def __init__(self, *rows: tuple[Any, ...]) -> None:
+        self.rows = list(rows)
         self.commands: list[str] = []
         self.reads: list[dict[str, Any]] = []
 
     def query(self, sql: str, parameters: dict[str, Any] | None = None) -> _Result:
         self.reads.append({**(parameters or {}), "sql": sql})
-        return _Result([(self.value,)])
+        return _Result(self.rows)
 
     def command(self, sql: str, **_kw: Any) -> None:
         self.commands.append(sql)
@@ -494,12 +494,17 @@ class _Log:
 def test_the_analyst_compute_is_read_on_every_replica() -> None:
     from bench import documents_scale_analyst as analyst
 
-    replicas = (_Log(40_000), _Log(30_000))
+    # (exception_code, the time of statements that ran, statements): a statement a cap cut
+    # held the compute until then, and one refused past the user's cap held nothing.
+    replicas = (_Log((0, 30_000, 12), (159, 10_000, 1)), _Log((0, 30_000, 9), (202, 0, 4)))
     # 70 s of statements over a 10 s window: seven running at once on average.
-    assert analyst.busy_share(replicas, 100.0, 110.0) == 7.0
+    assert analyst.analyst_load(replicas, 100.0, 110.0) == (7.0, {"159": 1, "202": 4})
     assert all(r.commands == ["SYSTEM FLUSH LOGS query_log"] for r in replicas)
-    assert replicas[0].reads[0]["u"] == "loom_analyst"
-    serving = (_Log(0), _Log(2))
+    read = replicas[0].reads[0]
+    assert read["u"] == "loom_analyst"
+    assert "'ExceptionWhileProcessing'" in read["sql"]
+    assert "sumIf(query_duration_ms, type != 'ExceptionBeforeStart')" in read["sql"]
+    serving = (_Log((0,)), _Log((2,)))
     assert analyst.serving_statements(serving, 100.0) == 2
     # Each statement once, not its start row and its end row.
     assert "uniqExact(query_id)" in serving[1].reads[0]["sql"]
@@ -528,12 +533,14 @@ def test_the_analyst_leg_needs_a_saturating_load_and_no_serving_statement(
     monkeypatch.setattr(analyst, "_loop", lambda run, org, ns, stop, answers: loops.append(org))
     measured = {"p95_ms": 10, "p99_ms": 20, "failed": {}}
     monkeypatch.setattr(ds, "measure_case", lambda run, case, rate: measured)
-    monkeypatch.setattr(analyst, "busy_share", lambda clients, since, until: busy)
+    load = (busy, {"159": 2})
+    monkeypatch.setattr(analyst, "analyst_load", lambda clients, since, until: load)
     monkeypatch.setattr(analyst, "serving_statements", lambda clients, since: leaked)
     kept: list[dict[str, Any]] = []
     row = analyst.analyst_isolation(_run(), kept.append)
     assert sorted(loops) == ["scale-z0", "scale-z0", "scale-z1", "scale-z1"]
     assert len(row["baseline"]) == len(row["rates"]) == len(ds.RATES)
     assert row["analyst"]["threads"] == 4
+    assert row["analyst"]["failed"] == {"159": 2}
     assert {k: row[k] for k in verdict} == verdict
     assert ("not_built" in row) == ("not_built" in verdict)

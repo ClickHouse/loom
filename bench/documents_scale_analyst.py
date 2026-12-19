@@ -11,7 +11,9 @@ serving replica (`--serving-ch-url`) and of each analyst replica (`--analyst-ch-
 Bars, at both rates: the search's p95 at most 1,500 ms and its p99 at most 3,000 ms, no
 failed search, and no statement of the analyst user on a serving replica. A run with no
 such statement whose analyst statements kept the analyst compute below 90% of
-`ch_analysis_max_concurrent` busy is "not built": it measured no saturating load.
+`ch_analysis_max_concurrent` busy is "not built": it measured no saturating load. A
+statement cut at a cap held the compute until then, so it counts toward that share, and
+the row counts the analyst statements' ClickHouse error codes.
 """
 
 from __future__ import annotations
@@ -31,10 +33,12 @@ ORGS = 4
 SEED_ROWS = 20_000_000
 ANALYST = "loom_analyst"
 # A GROUP BY over a namespace's memory rows (one per identity and key, its current
-# version): seconds at the default caps on each org's largest namespace.
+# version): on the largest namespace's 8.6 million keys, a few seconds and well under a
+# gigabyte at the default caps. A per-key aggregate state, such as uniqExact, makes it
+# run past the default 10 s cap.
 ANALYST_SQL = (
-    "SELECT memory_key, count() AS copies, uniqExact(memory_id) AS ids, "
-    "max(updated_at) AS last_update FROM memory GROUP BY memory_key ORDER BY copies DESC"
+    "SELECT memory_key, count() AS copies, max(updated_at) AS last_update "
+    "FROM memory GROUP BY memory_key ORDER BY copies DESC"
 )
 P95_MS = 1500
 P99_MS = 3000
@@ -106,23 +110,31 @@ def _loop(run: ds.Run, org: str, ns: str, stop: threading.Event, answers: Counte
                 stop.wait(float(r.headers.get("Retry-After") or 1))
 
 
-def busy_share(clients: tuple[Any, ...], since: float, until: float) -> float:
-    """The analyst's statements running at once on average over the window: their
-    finished time on every replica over the window's length."""
-    total = 0.0
+def analyst_load(
+    clients: tuple[Any, ...], since: float, until: float
+) -> tuple[float, dict[str, int]]:
+    """The analyst's statements running at once on average over the window, and the
+    ClickHouse error codes of those that failed, counted, over every replica. A statement
+    that failed while it ran (a cap cut it) held the compute as one that finished does;
+    one refused before it started held nothing."""
+    busy_ms = 0.0
+    failed: Counter[str] = Counter()
     for ch in clients:
         flush_logs(ch, log="query_log")
-        total += float(
-            ch.query(
-                "SELECT sum(query_duration_ms) FROM system.query_log "
-                "WHERE type = 'QueryFinish' AND user = {u:String} "
-                "AND event_time_microseconds BETWEEN fromUnixTimestamp64Micro({a:Int64}) "
-                "AND fromUnixTimestamp64Micro({b:Int64})",
-                parameters={"u": ANALYST, "a": int(since * 1e6), "b": int(until * 1e6)},
-            ).result_rows[0][0]
-            or 0
-        )
-    return total / ((until - since) * 1000)
+        rows = ch.query(
+            "SELECT exception_code, sumIf(query_duration_ms, type != 'ExceptionBeforeStart'), "
+            "count() FROM system.query_log "
+            "WHERE type IN ('QueryFinish', 'ExceptionWhileProcessing', 'ExceptionBeforeStart') "
+            "AND user = {u:String} "
+            "AND event_time_microseconds BETWEEN fromUnixTimestamp64Micro({a:Int64}) "
+            "AND fromUnixTimestamp64Micro({b:Int64}) GROUP BY exception_code",
+            parameters={"u": ANALYST, "a": int(since * 1e6), "b": int(until * 1e6)},
+        ).result_rows
+        for code, ms, statements in rows:
+            busy_ms += float(ms or 0)
+            if code:
+                failed[str(code)] += int(statements)
+    return busy_ms / ((until - since) * 1000), dict(failed)
 
 
 def serving_statements(clients: tuple[Any, ...], since: float) -> int:
@@ -189,11 +201,12 @@ def analyst_isolation(run: ds.Run, keep: ds.Keep) -> dict[str, Any]:
             t.join()
     t1 = time.time()
     concurrent = int(_setting(run, "ch_analysis_max_concurrent") or 1)
-    busy = busy_share(run.analyst_ch, t0, t1)
+    busy, failed = analyst_load(run.analyst_ch, t0, t1)
     out["analyst"] = {
         "namespaces": [f"{org}/{ns}" for org, ns in namespaces],
         "threads": len(threads),
         "answers": dict(sum(answers, Counter[str]())),
+        "failed": failed,
         "busy": round(busy, 2),
         "max_concurrent": concurrent,
     }

@@ -3072,12 +3072,20 @@ proof a `bench` or `background` caller starts is not queued behind production re
 scheduler ranks those statements under the operator's workload while Loom's pins and caps,
 written after it, keep their values. `LOOM_CH_ANALYST_HOST` moves every statement run as
 the analyst to a second compute that shares the serving one's storage and access entities:
-its own client (`AnalystCHClient` in `server/core/ch.py`), its own slots (one past
-`LOOM_CH_ANALYSIS_MAX_CONCURRENT`, which `insights.query` holds each replica to, so the
-probe always finds one), and its own client name in `system.query_log`'s user agent. The entity writes, which need access management, stay on the serving client. A live
-ClickHouse registration ([live broker](live-broker.md)) holds a profile of the same kind:
-with `LOOM_CH_PROFILE_LIVE` set, its checklist refuses a user that does not have that
-profile enabled.
+its own client (`AnalystCHClient` in `server/core/ch.py`), its own slots, counted apart
+from the serving pool's (one past `LOOM_CH_ANALYSIS_MAX_CONCURRENT`, which
+`insights.query` holds each replica to, for the probe's statement), and its own client
+name in `system.query_log`'s user agent. ClickHouse enforces the same cap per node for the
+analyst user, the probe's statements included, and refuses one past it with code 202. A
+probe step refused that way is sent again every quarter second for up to one probe
+interval, and while it waits its replica admits one statement fewer, so the next of the
+replica's own statements to finish leaves it the slot. Replicas that share one analyst node
+compete for that slot, so a probe can still run out its interval and leave its replica
+answering `OVERLOADED` until a later probe passes. The entity writes, which need access
+management, stay on the serving client. A live ClickHouse registration
+([live broker](live-broker.md)) holds a profile of the same kind: with
+`LOOM_CH_PROFILE_LIVE` set, its checklist refuses a user that does not have that profile
+enabled.
 
 **Schema guard.** A server built from a branch can be migrations ahead of the database.
 A statement naming a table a pending migration would

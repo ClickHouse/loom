@@ -12,12 +12,13 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import json
 import logging
 import secrets
 import time
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import date, datetime
 from decimal import Decimal
 from ipaddress import IPv4Address, IPv6Address
@@ -126,8 +127,14 @@ _fix = ""  # the finding's own fix, or '' for health's default
 
 # Statements each org is running on this replica, so one org's slow
 # statements cannot take the analyst user's whole share of ClickHouse. Their sum
-# stays within the user's cap, so the analyst client keeps a slot for the probe.
+# stays within the user's cap, and one under it while the probe waits for a slot
+# of that cap in ClickHouse (`_past_the_cap`).
 _running: dict[str, int] = {}
+# Whether the probe loop's one task waits for ClickHouse to free one of the analyst
+# user's statement slots.
+_probe_waiting = False
+# not a setting: how soon a probe step ClickHouse refused for the user's cap is sent again
+_CAP_PAUSE_S = 0.25
 # A call past the user's cap, counted on this replica or by ClickHouse.
 _ANALYST_BUSY = "the analyst user already runs as many statements as it may at once; retry"
 
@@ -407,10 +414,10 @@ async def reprobe() -> None:
     try:
         stored = _opened(await store.sealed_secrets())
         if stored is not None and stored != _loaded:
-            refused, _ = await _canary_refusal(stored)
+            refused, _ = await _past_the_cap(functools.partial(_canary_refusal, stored))
             if not refused:
                 _loaded = stored
-        problem, repairable, detail = await _probe()
+        problem, repairable, detail = await _past_the_cap(_probe)
         manages = await store.can_manage_access()
     except Exception as e:  # noqa: BLE001 — a failed probe is a reported problem
         _probe_failed(f"probing {boundary.ANALYST_USER} failed", e)
@@ -421,7 +428,7 @@ async def reprobe() -> None:
             if blocked:
                 problem, detail = blocked, blocked_detail
             else:
-                problem, _, detail = await _probe()
+                problem, _, detail = await _past_the_cap(_probe)
         elif not problem and manages:
             # A policy added since the last write widens other users, not the
             # analyst, so only this check sees it.
@@ -436,6 +443,31 @@ async def reprobe() -> None:
         # The write that repairs it never comes from this server.
         problem, fix = f"{problem}; {_CANNOT_WRITE}", _ADMIN_WRITES
     _set_problem(problem, detail.lstrip("; "), fix)
+
+
+async def _past_the_cap[T](step: Callable[[], Awaitable[T]]) -> T:
+    """`step`, sent again while ClickHouse refuses it as past the analyst user's statement
+    cap (202). The probe runs as the analyst, and ClickHouse counts the cap per node across
+    every process, so a full load of insights.query statements refuses it. While it waits,
+    this replica admits one statement fewer, so the next of its own to finish leaves the
+    probe that slot. A refusal that lasts a probe interval is raised: no answer."""
+    global _probe_waiting
+    deadline = 0.0
+    try:
+        while True:
+            try:
+                return await step()
+            except Exception as e:
+                if error_code(e) != _TOO_MANY_SIMULTANEOUS_QUERIES:
+                    raise
+                now = time.monotonic()
+                deadline = deadline or now + _probe_interval_s()
+                if now + _CAP_PAUSE_S > deadline:
+                    raise
+            _probe_waiting = True
+            await asyncio.sleep(_CAP_PAUSE_S)
+    finally:
+        _probe_waiting = False
 
 
 _LOOM_DID_NOT_WRITE = "Loom did not write"
@@ -534,6 +566,17 @@ def start_probe_loop() -> asyncio.Task[None]:
     return asyncio.get_running_loop().create_task(_run(), name="loom-analysis-probe")
 
 
+# The canary's login refused on LOOM_CH_ANALYST_HOST. The probe writes nothing for it: the
+# entities are written on the serving ClickHouse, which a host without its access
+# entities never sees.
+_ANALYST_HOST_LOGIN = (
+    f"ClickHouse at LOOM_CH_ANALYST_HOST refused {boundary.ANALYST_USER}'s login: that host "
+    "must share the serving ClickHouse's access entities, as a second compute group of the "
+    "same service does; with LOOM_CH_ANALYST_HOST empty, the probe reads the serving "
+    "ClickHouse and names any other cause"
+)
+
+
 async def _canary_refusal(secrets_: tuple[bytes, str]) -> tuple[str, str]:
     """('', '') when a scope signed with this key reads the canary's one row,
     else why not, for `/v1/health`, and ClickHouse's error line, for the log
@@ -546,6 +589,9 @@ async def _canary_refusal(secrets_: tuple[bytes, str]) -> tuple[str, str]:
     except Exception as e:
         if _no_answer(e):
             raise  # no answer about the key
+        if error_code(e) == _AUTHENTICATION_FAILED and settings.ch_analyst_host:
+            # The canary ran on that host; a DROP USER on the serving one would not reach it.
+            return _ANALYST_HOST_LOGIN, error_line(e)
         if error_code(e) == _AUTHENTICATION_FAILED:
             return (
                 f"ClickHouse refused {boundary.ANALYST_USER}'s login: the user does not exist, "
@@ -608,7 +654,7 @@ async def _probe() -> tuple[str, bool, str]:
         )
     canary, detail = await _canary_refusal(_loaded)
     if canary:
-        return canary, True, detail
+        return canary, canary != _ANALYST_HOST_LOGIN, detail
     if await store.own_version(_names(), password=_password(), extra={}) > boundary.ENTITY_VERSION:
         # The key canary stays mandatory; the newer build owns its changed catalog and grants.
         return "", False, ""
@@ -764,7 +810,7 @@ async def handle_insights_query(input: InsightsQueryInput) -> InsightsQueryOutpu
         raise RateLimitedError(
             "this org already runs as many analysis statements as it may at once; retry"
         )
-    if sum(_running.values()) >= int(settings.ch_analysis_max_concurrent):
+    if sum(_running.values()) + _probe_waiting >= int(settings.ch_analysis_max_concurrent):
         raise RateLimitedError(_ANALYST_BUSY)
     _running[input.org] = _running.get(input.org, 0) + 1
     try:

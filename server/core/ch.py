@@ -2606,8 +2606,8 @@ class ExternalCHClient(CHClient):
 
 def _analyst_slots() -> int:
     """The analyst client's slots and connections: the users' statements, which
-    insights.query holds each process to `ch_analysis_max_concurrent`, and one the probe's
-    statement always finds."""
+    insights.query holds each process to `ch_analysis_max_concurrent`, and one for the
+    probe's statement."""
     return int(settings.ch_analysis_max_concurrent) + 1
 
 
@@ -2641,6 +2641,28 @@ class AnalystCHClient(CHClient):
         )
         self._connection_config = self._analyst_connection
         self._disconnecting = False
+
+    async def _acquire_slot(self, op_name: str, key: str, *, retry: bool = False) -> bool:
+        """One of this client's slots, waited for up to `ch_pool_wait_ms` as a serving one
+        is, or 503 OVERLOADED. Its statements run on the other compute, so they stay out
+        of the serving pool's counts: its room (`pool_has_room`) and its gauges."""
+        del op_name, retry  # no bulk share: the analyst client has none
+        pool = self._slots
+        wait_ms = int(settings.ch_pool_wait_ms)
+        if pool is None or wait_ms <= 0:
+            return False
+        if not await pool.enter(wait_ms / 1000.0, key):
+            request_work.note_ch_refused()
+            raise OverloadedError(
+                f"all {pool.size()} of this process's connections to the analyst compute "
+                "(LOOM_CH_ANALYST_HOST) are busy; retry shortly",
+                retry_after_s=_POOL_RETRY_AFTER_S,
+            )
+        return True
+
+    def _release_slot(self, key: str) -> None:
+        if self._slots is not None:
+            self._slots.give(key)
 
     async def connect_once(self) -> None:
         """Connect unless connected. A failed connect answers 503, and so does every caller

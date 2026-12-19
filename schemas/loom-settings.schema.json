@@ -438,7 +438,7 @@
           "maximum": 256,
           "minimum": 1,
           "type": "integer",
-          "description": "Statements the analyst user runs at once across every org and replica; a replica running that many answers another call RATE_LIMITED."
+          "description": "Statements the analyst user runs at once across every org and replica; a replica running that many, or one fewer while its probe waits for a slot, answers another call RATE_LIMITED."
         },
         "ch_analysis_max_concurrent_per_org": {
           "default": 2,

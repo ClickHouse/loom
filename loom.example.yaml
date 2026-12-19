@@ -224,7 +224,8 @@ settings:
   # ch_analysis_max_result_bytes: 4000000
 
   # Statements the analyst user runs at once across every org and replica; a replica
-  # running that many answers another call RATE_LIMITED. [restart]
+  # running that many, or one fewer while its probe waits for a slot, answers another
+  # call RATE_LIMITED. [restart]
   # ch_analysis_max_concurrent: 8
 
   # Threads one statement may use (pinned as a MAX, so a statement cannot take the
