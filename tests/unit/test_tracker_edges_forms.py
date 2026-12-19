@@ -68,10 +68,10 @@ def _forms(ref: str) -> set[str]:
 @dataclass
 class Tracker:
     """A tracker's rows, answering what the readers send as the statements read them: items
-    by key, each with its earlier refs, or by id, within the bound repositories (public rows
-    only, as for a standard namespace); edges by the bound ids; the moved items an earlier
-    form names; and which refs an item row holds, in scope or not. `aliases` are
-    (source_id, earlier_source_id), the newest move first."""
+    by key, each with the earlier refs it moved from last, or by id, within the bound
+    repositories (public rows only, as for a standard namespace); edges by the bound ids;
+    the moved items an earlier form names; and which refs an item row holds, in scope or
+    not. `aliases` are (source_id, earlier_source_id), the newest move first."""
 
     items: list[dict[str, Any]]
     edges: list[dict[str, Any]]
@@ -105,17 +105,24 @@ class Tracker:
         repos = set(params["scope_repos"])
         reached = {i["sid"]: i for i in self.items if i["sid"].split("#")[0] in repos}
         if "{refs:" in sql:
-            # the earlier refs are read with the rows, left out the ones a row holds where
-            # the statement asks
+            # the earlier refs are read with the rows, left out the ones a row holds and
+            # those another item moved from later where the statement asks
             moves = self.aliases if ".item_aliases" in sql else []
             taken = held if "IN (SELECT earlier_source_id FROM" in sql else set()
+            last: dict[str, str] = {}
+            for s, o in moves if "argMax(source_id, (moved_at, source_id))" in sql else ():
+                last.setdefault(o, s)
             return [
                 {
                     "id": i["id"],
                     "source_id": sid,
                     "upstream_id": "",
                     "family": _FAMILY[i["kind"]],
-                    "earlier": [o for s, o in moves if s == sid and o not in taken][:EARLIER_MAX],
+                    "earlier": [
+                        o
+                        for s, o in moves
+                        if s == sid and o not in taken and last.get(o, sid) == sid
+                    ][:EARLIER_MAX],
                 }
                 for sid, i in reached.items()
                 if sid in params["refs"] and f"'{_FAMILY[i['kind']]}' AS family" in sql
@@ -247,26 +254,36 @@ async def test_an_earlier_ref_another_item_holds_now_is_never_the_moved_items(
     assert "{scope_" not in held_read.sql
 
 
-async def test_a_far_end_two_items_moved_from_resolves_to_the_later_move(monkeypatch) -> None:
+async def test_a_ref_two_items_moved_from_is_the_later_movers_from_both_sides(
+    monkeypatch,
+) -> None:
     """B and then M moved from one ref: an edge naming its earlier form resolves to M, the
-    later move, one row per far end."""
-    tracker = Tracker(
-        items=[A, B, M],
-        edges=[
-            _edge(
-                "fixes",
-                "github_issue",
-                A["id"],
-                "github_issue",
-                legacy_id("github_issue", MOVED_FROM),
-            )
-        ],
-        aliases=[(M["sid"], MOVED_FROM), (B["sid"], MOVED_FROM)],
+    later move, one row per far end, and M reads it. From B's side it is not B's edge: B's
+    answer equals the one without it."""
+    edge = _edge(
+        "fixes", "github_issue", A["id"], "github_issue", legacy_id("github_issue", MOVED_FROM)
     )
-    found, gate = await _edges(monkeypatch, tracker, [A["sid"]])
+
+    def tracker(*edges: dict[str, Any]) -> Tracker:
+        return Tracker(
+            items=[A, B, M],
+            edges=list(edges),
+            aliases=[(M["sid"], MOVED_FROM), (B["sid"], MOVED_FROM)],
+        )
+
+    found, gate = await _edges(monkeypatch, tracker(edge), [A["sid"]])
     assert found == [("fixes", A["sid"], M["sid"], "out")]
     (moved,) = [s for s in gate.statements if "{far:" in s.sql]
-    assert "ORDER BY moved_at DESC, source_id LIMIT 1 BY far_id" in " ".join(moved.sql.split())
+    assert "ORDER BY moved_at DESC, source_id DESC LIMIT 1 BY far_id" in " ".join(moved.sql.split())
+    found, _ = await _edges(monkeypatch, tracker(edge), [M["sid"]])
+    assert found == [("fixes", M["sid"], A["sid"], "in")]
+    found, gate = await _edges(monkeypatch, tracker(edge), [B["sid"]])
+    assert found == (await _edges(monkeypatch, tracker(), [B["sid"]]))[0] == []
+    # the earlier refs read with B's row are those no item moved from after it, by the
+    # far end's order
+    (ours,) = [s for s in gate.statements if "{refs:" in s.sql]
+    assert "argMax(source_id, (moved_at, source_id)) AS last_mover" in ours.sql
+    assert "HAVING last_mover IN {refs:Array(String)}" in ours.sql
 
 
 async def test_one_link_held_under_two_forms_of_an_item_is_answered_once(monkeypatch) -> None:

@@ -1587,14 +1587,9 @@ def id_basis(
     report: record_contract.ContractReport,
 ) -> tuple[Literal["upstream_id", "source_id"], str]:
     """What a source's item ids follow, and what that means for a moved item: the
-    `stable_ids` feature of a source's views (its columns present at their types), or the
-    columns a mapping maps, which sets no feature."""
-    if report.mode == "mapping":
-        stable = record_contract.FEATURES["stable_ids"]
-        upstream = all(report.has_column(t, c) for t, cols in stable.items() for c in cols)
-    else:
-        upstream = report.features.get("stable_ids", False)
-    if upstream:
+    `stable_ids` feature, its `upstream_id` columns present at their types, through the
+    source's views or its mapping, and real data in a sampled row."""
+    if report.features.get("stable_ids", False):
         return "upstream_id", ""
     held = " (item_aliases present)" if report.provides("item_aliases") else ""
     return "source_id", f"ids follow source_id; moves need item_aliases{held}"

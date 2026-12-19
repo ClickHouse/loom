@@ -51,15 +51,6 @@ def legacy_ids(family: Family, source_id: str) -> tuple[UUID, UUID]:
     return legacy_id(kind, source_id), legacy_id(f"{kind}_private", source_id)
 
 
-def legacy_ids_sql(family: Family, sid_expr: str) -> tuple[str, str]:
-    """`legacy_ids` in ClickHouse, over the String expression `sid_expr`."""
-    kind = LEGACY_KIND[family]
-    return (
-        uuid5_sql(f"concat('{kind}:', {sid_expr})"),
-        uuid5_sql(f"concat('{kind}_private:', {sid_expr})"),
-    )
-
-
 def forms_sql(sid_expr: str) -> str:
     """An `Array(UUID)` expression of the stable and both older ids of `sid_expr` in each
     family: the forms an edge row may name an item by that once had that `source_id`. Each
@@ -111,5 +102,4 @@ __all__ = [
     "item_id_sql",
     "legacy_id",
     "legacy_ids",
-    "legacy_ids_sql",
 ]

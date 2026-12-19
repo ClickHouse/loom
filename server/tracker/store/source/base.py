@@ -508,18 +508,19 @@ class SourceBase:
         refs: Sequence[str],
         *,
         tables: Sequence[str] = ("github_issues", "github_prs"),
-        cols: str = "",
+        cols: Sequence[str] = (),
         budget_ms: int | None = None,
     ) -> list[dict[str, Any]]:
         """The rows of `tables` that `refs` name and the namespace reads, each with `id`,
-        `source_id`, `upstream_id`, its `family`, the extra `cols` (`, a, b`) and, when the
+        `source_id`, `upstream_id`, its `family`, the extra columns `cols` and, when the
         source holds `item_aliases`, its earlier `source_id`s (`earlier`), in one statement."""
         wanted = sorted(set(refs))
         if not wanted:
             return []
         scope = self._item_scope()
+        select = ", ".join(("id", "source_id", "upstream_id", *cols))
         sql = " UNION ALL ".join(
-            f"SELECT id, source_id, upstream_id, '{FAMILY_OF_TABLE[t]}' AS family{cols}"
+            f"SELECT {select}, '{FAMILY_OF_TABLE[t]}' AS family"
             f" FROM {self.db}.{t} FINAL WHERE {scope}source_id IN {{refs:Array(String)}}"
             for t in tables
         )
@@ -531,30 +532,34 @@ class SourceBase:
             tag,
             sql,
             {"refs": wanted},
-            cache_key=[wanted, list(tables), cols, aliased],
+            cache_key=[wanted, list(tables), list(cols), aliased],
             budget_ms=budget_ms,
         )
 
     def _earlier_sql(self) -> str:
         """A subquery of each item among `{refs}` with its earlier `source_id`s (`earlier`),
-        the `EARLIER_MAX` newest by `moved_at` in the source's optional `item_aliases`, left
-        out a blank ref, the item's own and one a current item row holds (`held_refs`)."""
+        the `EARLIER_MAX` newest by `moved_at` in the source's optional `item_aliases`. A ref
+        is the item's only when it moved from it last, the greatest `(moved_at, source_id)`
+        as `_resolve_far` resolves a far end under it; a blank ref, the item's own and one
+        a current item row holds (`held_refs`) are left out."""
         earlier = (
             f"(SELECT earlier_source_id FROM {self.db}.item_aliases"
             " WHERE source_id IN {refs:Array(String)})"
         )
         return f"""
-            SELECT source_id, groupArray(earlier_source_id) AS earlier FROM (
-                SELECT source_id, earlier_source_id, max(moved_at) AS last_moved
+            SELECT last_mover AS source_id, groupArray(earlier_source_id) AS earlier FROM (
+                SELECT earlier_source_id, argMax(source_id, (moved_at, source_id)) AS last_mover,
+                       max(moved_at) AS last_moved
                 FROM {self.db}.item_aliases
-                WHERE source_id IN {{refs:Array(String)}}
+                WHERE earlier_source_id IN {earlier}
                   AND earlier_source_id NOT IN ('', source_id)
                   AND earlier_source_id NOT IN ({held_refs(self.db, earlier)})
-                GROUP BY source_id, earlier_source_id
-                ORDER BY source_id, last_moved DESC, earlier_source_id
-                LIMIT {EARLIER_MAX} BY source_id
+                GROUP BY earlier_source_id
+                HAVING last_mover IN {{refs:Array(String)}}
+                ORDER BY last_mover, last_moved DESC, earlier_source_id
+                LIMIT {EARLIER_MAX} BY last_mover
             )
-            GROUP BY source_id"""
+            GROUP BY last_mover"""
 
     @staticmethod
     def _forms_of(rows: Sequence[Mapping[str, Any]]) -> dict[str, str]:
@@ -585,9 +590,9 @@ class SourceBase:
         stored id, each read under its table's scope: by row id (`_resolve_ids`), then, for
         an issue or PR end still unresolved, as an earlier form of a moved item through
         `item_aliases`, to the item's current row. Of two items that moved from one ref the
-        later move wins, and an earlier ref a current item row holds is that item's
-        (`held_refs`). An end that resolves to nothing in scope is dropped with its edge,
-        and never counted."""
+        last mover wins, the greatest `(moved_at, source_id)` as in `_earlier_sql`, and an
+        earlier ref a current item row holds is that item's (`held_refs`). An end that
+        resolves to nothing in scope is dropped with its edge, and never counted."""
         ids = sorted(ends)
         rows = await self._resolve_ids(
             ids, set(ends.values()), tag=tag, cols=cols, budget_ms=budget_ms
@@ -601,7 +606,7 @@ class SourceBase:
             f"""SELECT f AS far_id, source_id, earlier_source_id FROM {self.db}.item_aliases
                 ARRAY JOIN {forms_sql("earlier_source_id")} AS f
                 WHERE f IN {{far:Array(UUID)}} AND earlier_source_id NOT IN ('', source_id)
-                ORDER BY moved_at DESC, source_id
+                ORDER BY moved_at DESC, source_id DESC
                 LIMIT 1 BY far_id""",
             {"far": moved},
             cache_key=moved,

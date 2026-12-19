@@ -1,7 +1,8 @@
 """A tracker item's edges are read under every id an edge row may name it by, on a live
 tracker database: a moved item's under its earlier ids, an item made public under its
-private and public ids, and never under an earlier ref another row holds now. The source
-check counts the edges of a sample with an end that matches no item row."""
+private and public ids, and never under an earlier ref another row holds now or another
+item moved from later. The source check counts the edges of a sample with an end that
+matches no item row."""
 
 from __future__ import annotations
 
@@ -9,7 +10,14 @@ from typing import Any
 
 import pytest
 
-from tests.integration._tracker_contract_db import MOVED, REUSED, VISIBLE, TrackerContractDb
+from tests.integration._tracker_contract_db import (
+    MOVED,
+    REUSED,
+    SHARED_FROM,
+    VISIBLE,
+    TrackerContractDb,
+    doc_id,
+)
 
 pytestmark = [
     pytest.mark.usefixtures("ch_target_required"),
@@ -66,6 +74,27 @@ async def test_an_earlier_ref_a_row_holds_now_stays_that_rows(tracker_contract_d
     assert ("duplicate_of", "in", "acme/widgets#1") not in await _edges(db, MOVED)
 
 
+async def test_a_ref_two_items_moved_from_is_the_later_movers(
+    tracker_contract_db, ch_client
+) -> None:
+    """Widgets issue 1 and then billing issue 8, outside the namespace, moved from a ref no
+    row holds: billing issue 8's edge under that ref to issue 12 is not issue 1's, and from
+    issue 12's side its far end does not resolve to issue 1. Both answers equal those
+    without the edge."""
+    from server.tracker.store.source import reset_cache_for_tests
+
+    db = tracker_contract_db
+    refs = ("acme/widgets#1", VISIBLE)
+    with_edge = [await _edges(db, ref) for ref in refs]
+    ch_client.command(
+        f"ALTER TABLE {db.database}.edges DELETE WHERE from_id = {{id:UUID}}"
+        " SETTINGS mutations_sync = 2",
+        parameters={"id": str(doc_id("github_issue_private", SHARED_FROM))},
+    )
+    reset_cache_for_tests()
+    assert with_edge == [await _edges(db, ref) for ref in refs]
+
+
 async def test_an_item_made_public_keeps_the_edges_of_both_ids(tracker_contract_db) -> None:
     db = tracker_contract_db
     # `caused_by` was written under the private id, `duplicate_of` under the public one,
@@ -102,5 +131,5 @@ async def test_the_source_check_counts_the_dangling_edges(tracker_contract_db) -
     dangling: Any = out.dangling_edges
     # the PR issue 1 names, and the two edges under issue 12's private id: an end stored
     # under the other visibility form of a current row matches no row
-    assert (dangling.sampled, dangling.dangling) == (13, 3)
+    assert (dangling.sampled, dangling.dangling) == (14, 3)
     assert dangling.by_reason == {"change": 1, "issue": 2} and dangling.note == ""

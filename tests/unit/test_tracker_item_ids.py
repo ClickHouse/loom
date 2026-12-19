@@ -18,7 +18,6 @@ from server.tracker.domain.item_ids import (
     item_id_sql,
     legacy_id,
     legacy_ids,
-    legacy_ids_sql,
 )
 from tests.unit import clickhouse_local
 
@@ -83,13 +82,11 @@ def test_the_sql_forms_equal_the_python_ones() -> None:
     (row,) = clickhouse_local.run(
         [],
         f"SELECT toString({item_id_sql('issue', sid)}) AS new,"
-        f" arrayMap(x -> toString(x), [{', '.join(legacy_ids_sql('issue', sid))}]) AS old,"
         f" arrayMap(x -> toString(x), {forms_sql(sid)}) AS forms"
         " FROM (SELECT {sid:String} AS s)",
         {"sid": ISSUE},
     )
     assert row["new"] == str(item_id("issue", ISSUE))
-    assert row["old"] == [str(u) for u in legacy_ids("issue", ISSUE)]
     assert row["forms"] == [
         str(u)
         for family in ("issue", "change")

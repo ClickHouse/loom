@@ -456,7 +456,7 @@ class ItemReads(SourceBase):
             "blocker_issues",
             sids,
             tables=("github_issues",),
-            cols=", url, title, severity_level, primary_component, assignees",
+            cols=("url", "title", "severity_level", "primary_component", "assignees"),
         )
         ours = self._forms_of(issues)
         ids = sorted(ours)
@@ -464,7 +464,7 @@ class ItemReads(SourceBase):
         fix_spellings = [] if lacking or not ids else await self._spellings(REL_FIXES)
         fixes = (
             f"SELECT DISTINCT to_id, from_id FROM {self.db}.edges"
-            " WHERE rel_type IN {fixes:Array(String)} AND to_id IN {ids:Array(UUID)} LIMIT 1000"
+            " WHERE rel_type IN {fixes:Array(String)} AND to_id IN {ids:Array(UUID)}"
         )
         fixed = (
             await self._rows(
@@ -476,7 +476,8 @@ class ItemReads(SourceBase):
                         SELECT id, source_id, is_merged, minor_version
                         FROM {self.db}.github_prs FINAL
                         WHERE {self._item_scope()}id IN (SELECT from_id FROM ({fixes}))
-                    ) AS p ON p.id = e.from_id""",
+                    ) AS p ON p.id = e.from_id
+                    LIMIT 1000""",
                 {"fixes": fix_spellings, "ids": ids},
                 cache_key=[ids, fix_spellings],
                 budget_ms=self._text_budget(),

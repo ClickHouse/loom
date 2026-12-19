@@ -23,7 +23,9 @@ eight older moves from `acme/archive#1` to `#8`, and a blank ref and its own lis
 and widgets issue 1 names it by that earlier id in a `caused_by` edge and by the eighth
 newest, `acme/archive#7`, in a `related_to` edge. Widgets issue 1 moved from billing issue
 21, which a row holds now, and billing issue 21 names issue 11 in a `duplicate_of` edge.
-The widgets issue 12 was private and is public now: a `caused_by` edge to issue 1 under its
+Widgets issue 1 and then the private billing issue 8 moved from `acme/gadgets#5`, which no
+row holds, and billing issue 8 names widgets issue 12 under its private id there in a
+`caused_by` edge. The widgets issue 12 was private and is public now: a `caused_by` edge to issue 1 under its
 private id, a `duplicate_of` edge to issue 11 under its public one, and a `related_to` edge
 to issue 11 under each. Issue 1 also names a PR the source does not hold, so a sample of
 the edges finds three dangling: that one, and the two edges under issue 12's private id."""
@@ -43,7 +45,7 @@ from tests.integration._resources import ch_target, unique_org
 
 INCIDENTS, CASES = "acme/incidents", "acme/cases"
 MOVED, MOVED_FROM, VISIBLE = "acme/widgets#11", "acme/gadgets#4", "acme/widgets#12"
-REUSED = "acme/billing#21"
+REUSED, SHARED_FROM = "acme/billing#21", "acme/gadgets#5"
 _TYPES = {
     "String": "String",
     "UInt": "UInt64",
@@ -246,6 +248,9 @@ def _fill(ch_client: Any, database: str) -> None:
             [MOVED, "", later],
             [MOVED, MOVED, later],
             ["acme/widgets#1", REUSED, now],
+            # two items moved from one ref, the later is its mover
+            ["acme/widgets#1", SHARED_FROM, now - timedelta(days=2)],
+            ["acme/billing#8", SHARED_FROM, now - timedelta(days=1)],
         ],
         column_names=["source_id", "earlier_source_id", "moved_at"],
     )
@@ -349,6 +354,14 @@ def _fill(ch_client: Any, database: str) -> None:
                 "github_issue",
                 doc_id("github_issue", REUSED),
                 doc_id("github_issue", MOVED),
+                now,
+            ],
+            [
+                "caused_by",
+                "github_issue_private",
+                "github_issue",
+                doc_id("github_issue_private", SHARED_FROM),
+                doc_id("github_issue", VISIBLE),
                 now,
             ],
         ],

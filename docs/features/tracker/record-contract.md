@@ -334,16 +334,17 @@ every id an edge row may name it by:
 - the stable and older ids of each earlier `source_id` `item_aliases` lists for a moved
   item, the eight newest by `moved_at`, a blank one and the item's own left out.
 
-An earlier `source_id` that a current issue or pull request row holds, in the namespace's
-scope or not, names that row's item and is none of the moved item's: a repository renamed
-and its name reused keeps each item's edges its own.
+An earlier `source_id` is the item's that moved from it last (the latest `moved_at`, then
+the greatest `source_id`), and none of an item's when a current issue or pull request row
+holds it, in the namespace's scope or not: a repository renamed and its name reused keeps
+each item's edges its own.
 
 The other end of an edge resolves to an item row in the namespace's scope by its `id`, or
-through `item_aliases` when it names an earlier `source_id` of an item, the one that moved
-from it last when two did; an end that resolves to nothing is dropped with its edge. A
-link held under two ids of an item is answered once. An end written under the other
-visibility form of a current row (while the item was private, read now that it is
-public) resolves to nothing, and [the check](#checking-a-source) counts it as dangling.
+through `item_aliases` when it names an earlier `source_id` of an item, by the same rule;
+an end that resolves to nothing is dropped with its edge. A link held under two ids of an
+item is answered once. An end written under the other visibility form of a current row
+(while the item was private, read now that it is public) resolves to nothing, and [the
+check](#checking-a-source) counts it as dangling.
 
 ### Optional tables
 
@@ -582,8 +583,7 @@ logical column, an expression over that table's columns:
   `to_id` from the mapped `from_ref` / `to_ref` (`Org/repo#number`). They are never mapped.
 - `tracker.source.add` and `tracker.source.set_mapping` refuse a mapping that names the
   `item_aliases` table or an `upstream_id` column (`BAD_MAPPING`), and the proposed
-  mapping leaves them out: a replica of the previous release refuses a stored mapping that
-  names one, and fails the source. A source provides them through its own views.
+  mapping leaves them out. A source provides them through its own views.
 - Each mapped table needs its core columns: `github_issues` `source_id`, `number`,
   `title`, `created_at`; `github_prs` `source_id`, `pr_number`, `title`, `created_at`;
   `edges` `from_ref`, `to_ref`, `from_type`, `to_type`, `rel_type`; `core_incidents`
@@ -659,12 +659,12 @@ unchecked, since the source is not stored yet. `loom tracker-contract-check` pri
 per restricted namespace, exits 1 when one declares no audience, and lists them under
 `audiences` with `--json`.
 
-It says what item ids follow (`id_basis`): `upstream_id` when the source has it (the
-`stable_ids` feature, or a mapping that maps both columns), else `source_id`, with the
-note `ids follow source_id; moves need item_aliases` (and `(item_aliases present)` when the
-source holds that table). For an admin of one of the source's namespaces it also counts
-the dangling edges (`dangling_edges`): among the first
-`LOOM_TRACKER_FEATURE_SAMPLE_ROWS` (1,000) rows of `edges`, read in no order, those with an
+It says what item ids follow (`id_basis`): `upstream_id` when the source has the
+`stable_ids` feature (both columns, through its views or its mapping, and a sampled row
+that holds one), else `source_id`, with the note `ids follow source_id; moves need
+item_aliases` (and `(item_aliases present)` when the source holds that table). For an
+admin of one of the source's namespaces it also counts the dangling edges
+(`dangling_edges`): among the first `LOOM_TRACKER_FEATURE_SAMPLE_ROWS` (1,000) rows of `edges`, read in no order, those with an
 end that matches no row of a table an edge type names nor an earlier id of a moved item
 that no current row holds, across every namespace. Each counts once, under the reason of
 its first unmatched end, the `to` end first: `issue`, `change`, `restricted` (an

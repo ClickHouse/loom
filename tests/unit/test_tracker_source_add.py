@@ -1197,9 +1197,10 @@ async def test_a_check_says_what_item_ids_follow(monkeypatch) -> None:
 
 
 def test_a_mapped_source_says_what_item_ids_follow() -> None:
-    """A stored mapping that maps each item's `upstream_id` reads it, so its ids follow it,
-    as with a source's own views that hold the column."""
+    """A stored mapping that maps each item's `upstream_id` reads it, so its ids follow it
+    once a sampled row holds one, as with a source's own views that hold the column."""
     from server.tracker.app.sources import id_basis
+    from server.tracker.domain import feature_sample
     from server.tracker.domain import mapping as m
 
     item = {"ref": "String", "num": "UInt64", "t": "String", "c": "DateTime", "node": "String"}
@@ -1218,11 +1219,17 @@ def test_a_mapped_source_says_what_item_ids_follow() -> None:
         }
         return rc.diff_mapped("qa", "loom_qa", m.parse(raw), live)
 
-    assert report(True).ok and id_basis(report(True)) == ("upstream_id", "")
-    assert id_basis(report(False)) == (
-        "source_id",
-        "ids follow source_id; moves need item_aliases",
-    )
+    def sampled(verdict: str) -> rc.ContractReport:
+        rep = report(True)
+        tables = dict.fromkeys(rc.FEATURES["stable_ids"], verdict)
+        feature_sample.advertise(rep, {"stable_ids": tables})
+        return rep
+
+    moves = ("source_id", "ids follow source_id; moves need item_aliases")
+    assert sampled(feature_sample.REAL).ok
+    assert id_basis(sampled(feature_sample.REAL)) == ("upstream_id", "")
+    # mapped to a column no sampled row holds, as a view of the same data reads
+    assert id_basis(sampled(feature_sample.EMPTY)) == id_basis(report(False)) == moves
 
 
 @pytest.mark.asyncio
