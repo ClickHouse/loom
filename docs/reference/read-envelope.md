@@ -230,8 +230,8 @@ read counts the copies that rank ahead of the last row it serves, each document 
 keyword ranking those that score at least its page's last hit, and one from a
 namespace's postings, which leaves such copies out, ranks them from their text beside it
 to count them; when that count fails, the page is still served and `degraded` names
-`knowledge: withheld_copies_uncounted`. `acl_stale` counts a mirrored copy the caller's access list admits but
-whose source's listing or group read is older than
+`knowledge: withheld_copies_uncounted`. `acl_stale` counts a mirrored copy the caller's
+access list admits but whose source's listing or group read is older than
 `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`, and the source stays listed; a copy whose
 access list excludes the caller is counted nowhere.
 
