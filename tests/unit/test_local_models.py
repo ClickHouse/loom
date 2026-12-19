@@ -8,6 +8,8 @@ import email.message
 import hashlib
 import io
 import json
+import sys
+import types
 import urllib.error
 from pathlib import Path
 
@@ -326,3 +328,40 @@ def test_fetch_reranker_refuses_an_alias_that_is_not_pinned(
     monkeypatch.setattr(local_models, "check_listing", lambda: None)
     assert local_models.main(["fetch-reranker", "bge-small"]) == 2
     assert "minilm-l6" in capsys.readouterr().err
+
+
+class _CrossEncoder:
+    """Stands in for fastembed's TextCrossEncoder: records how it is built and the batch
+    size of each call, and scores a passage 1 when it names the model file."""
+
+    made: list[dict[str, object]] = []
+    batch_sizes: list[int] = []
+
+    def __init__(self, model_name: str, specific_model_path: str, threads: int) -> None:
+        _CrossEncoder.made.append(
+            {"model_name": model_name, "path": specific_model_path, "threads": threads}
+        )
+
+    def rerank(self, query: str, documents: list[str], batch_size: int = 64) -> list[float]:
+        _CrossEncoder.batch_sizes.append(batch_size)
+        return [float("model file" in d) for d in documents]
+
+
+def test_fetch_reranker_runs_the_model_as_the_server_does(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Built on the server's ONNX threads, a pair to each inference run, as a server with
+    few threads runs it (`local_rerank.ONE_PAIR_MAX_THREADS`)."""
+    cross = types.ModuleType("fastembed.rerank.cross_encoder")
+    cross.TextCrossEncoder = _CrossEncoder  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "fastembed", types.ModuleType("fastembed"))
+    monkeypatch.setitem(sys.modules, "fastembed.rerank", types.ModuleType("fastembed.rerank"))
+    monkeypatch.setitem(sys.modules, "fastembed.rerank.cross_encoder", cross)
+    monkeypatch.setattr("server.embedding.local.onnx_threads", lambda: 3)
+    monkeypatch.setattr(_CrossEncoder, "made", [])
+    monkeypatch.setattr(_CrossEncoder, "batch_sizes", [])
+    local_models._reranks("minilm-l6", tmp_path)
+    assert _CrossEncoder.made == [
+        {"model_name": LOCAL_RERANK_MODELS["minilm-l6"], "path": str(tmp_path), "threads": 3}
+    ]
+    assert _CrossEncoder.batch_sizes == [1]

@@ -362,14 +362,16 @@ def _embeds(alias: str, where: Path) -> None:
 
 
 def _reranks(alias: str, where: Path) -> None:
-    """Load the files in `where` as the server does and score two passages, the one that
-    answers the query first."""
-    from fastembed.rerank.cross_encoder import TextCrossEncoder
+    """Load the files in `where` and score two passages, a pair to each inference run,
+    through the server's own calls; the one that answers the query must score first."""
+    # imported here: the reranker imports this module
+    from server.embedding import local_rerank
+    from server.embedding.local import onnx_threads
 
-    model = TextCrossEncoder(model_name=LOCAL_RERANK_MODELS[alias], specific_model_path=str(where))
+    model = local_rerank.load_model(alias, where, onnx_threads())
     query = "Which file does the image carry?"
     answer, other = "The image carries this model file.", "Rain is forecast for Tuesday."
-    scores = list(model.rerank(query, [other, answer]))
+    scores = local_rerank.score(model, query, [other, answer], batch=1)
     if len(scores) != 2 or not scores[1] > scores[0]:
         raise ModelFileMismatch(f"builtin:local:{alias} does not rank the answer first: {scores}")
 

@@ -22,6 +22,7 @@ import logging
 import time
 import weakref
 from collections.abc import Iterable
+from pathlib import Path
 from typing import Protocol
 
 from server.core import cut_deadline, request_work
@@ -67,6 +68,22 @@ class _CrossEncoder(Protocol):
     def rerank(
         self, query: str, documents: list[str], batch_size: int = ...
     ) -> Iterable[float]: ...
+
+
+def load_model(alias: str, path: Path, threads: int) -> _CrossEncoder:
+    """`alias`'s cross-encoder from the files in `path`, run on `threads` ONNX threads. The
+    server loads it here, and so does the image build's check (`local_models._reranks`)."""
+    from fastembed.rerank.cross_encoder import TextCrossEncoder
+
+    model: _CrossEncoder = TextCrossEncoder(
+        model_name=LOCAL_RERANK_MODELS[alias], specific_model_path=str(path), threads=threads
+    )
+    return model
+
+
+def score(model: _CrossEncoder, query: str, passages: list[str], batch: int) -> list[float]:
+    """One score per passage, in input order, `batch` pairs to an inference run."""
+    return [float(s) for s in model.rerank(query, passages, batch_size=batch)]
 
 
 class Unready(Exception):
@@ -162,7 +179,6 @@ class LocalReranker:
 
     def __init__(self, alias: str) -> None:
         self.alias = alias
-        self.model_name = LOCAL_RERANK_MODELS[alias]
         self._model: _CrossEncoder | None = None
         # One load shared by every caller and owned by none (`detached_task`): no caller
         # waits for it, and it runs to its end whatever their deadlines.
@@ -171,14 +187,10 @@ class LocalReranker:
         self._threads = 1  # the loaded model's
 
     def _load(self) -> _CrossEncoder:
-        from fastembed.rerank.cross_encoder import TextCrossEncoder
-
         path = local_models.model_dir(self.alias, local_models.RERANKERS)
         threads = onnx_threads()
         log.info("loading local reranker %s from %s (threads=%d)", self.alias, path, threads)
-        model: _CrossEncoder = TextCrossEncoder(
-            model_name=self.model_name, specific_model_path=str(path), threads=threads
-        )
+        model = load_model(self.alias, path, threads)
         self._threads = threads
         return model
 
@@ -220,10 +232,6 @@ class LocalReranker:
         model = self.model()
         query = query[:QUERY_CHARS]
         batch = 1 if self._threads <= ONE_PAIR_MAX_THREADS else MANY_THREADS_BATCH
-
-        def _run() -> list[float]:
-            return [float(s) for s in model.rerank(query, passages, batch_size=batch)]
-
         chars = max(1, sum(len(query) + len(p) + PAIR_CHARS for p in passages))
         loop = asyncio.get_running_loop()
         deadline = loop.time() + budget_s
@@ -232,7 +240,7 @@ class LocalReranker:
         # Nothing suspends from here until `_done` is attached, which alone releases the slot,
         # so no cancellation can leave it held.
         started = loop.time()
-        work = asyncio.ensure_future(asyncio.to_thread(_run))
+        work = asyncio.ensure_future(asyncio.to_thread(score, model, query, passages, batch))
         waiter = asyncio.shield(work)
 
         def _done(task: asyncio.Future[list[float]]) -> None:
