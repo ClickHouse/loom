@@ -4045,6 +4045,15 @@ settings:
   # [live]
   # knowledge_replaces_max: 10
 
+  # The most relations (relation_verb entries not tombstoned, memory verbs included) a
+  # namespace registers, 16 to 4,096; a new one past it is refused with 422
+  # `relations_max`. [live]
+  # knowledge_relations_max: 256
+
+  # The most typed attributes one relation declares, 1 to 64; more is refused with 422
+  # `relation_attributes_max`. [live]
+  # knowledge_relation_attributes_max: 16
+
   # ===== The MCP transport: tool listing, lean results, session runs =====
 
   # loom_search drops knowledge hits below this cosine similarity (the conversation

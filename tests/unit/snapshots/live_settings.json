@@ -140,6 +140,8 @@
  "knowledge_query_history_min_users",
  "knowledge_query_history_read_timeout_s",
  "knowledge_query_history_window_days",
+ "knowledge_relation_attributes_max",
+ "knowledge_relations_max",
  "knowledge_replaces_max",
  "knowledge_repo_docs_list_ttl_s",
  "knowledge_repo_docs_timeout_s",

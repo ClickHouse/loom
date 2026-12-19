@@ -32,7 +32,6 @@ from server.core.errors import (
     BadConfigError,
     HoldsUnreadableError,
     NotFoundError,
-    OverloadedError,
     PreconditionFailedError,
     ValidationError,
 )
@@ -137,10 +136,7 @@ T = TypeVar("T")
 async def require_controls_fleet() -> None:
     """A write of source controls is refused until every live replica runs the controls
     migration: a build before it would fetch an item past a retention it does not read."""
-    if not await machines.fleet_at(ch.get_client(), SOURCE_CONTROLS_MIGRATION):
-        raise OverloadedError(
-            machines.ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete"
-        )
+    await machines.require_fleet(ch.get_client(), SOURCE_CONTROLS_MIGRATION)
 
 
 def require_governable(src: KnowledgeSource) -> None:

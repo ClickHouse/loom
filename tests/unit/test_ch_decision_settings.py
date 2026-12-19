@@ -25,6 +25,7 @@ from server.core import ch, grant_cache, idempotency
 from server.core.ch_params import chunks
 from server.erasure.app import org_delete, speaker_entries, speaker_saga
 from server.erasure.domain.held_scope import include
+from server.erasure.domain.speaker_match import HashedPerson
 from server.erasure.store import census
 from server.erasure.store.org_deletions import Deletion
 from server.erasure.store.steps_held import ReleaseKeys
@@ -137,6 +138,8 @@ async def _speaker_census(client: _SettingsRecorder) -> None:
         org="acme",
         scope=SimpleNamespace(namespaces=()),
         items=SimpleNamespace(decisions={("docs", "notes", "-", "-", "decision-1"): None}),
+        person=HashedPerson("acme", frozenset(), frozenset(), frozenset()),
+        principals={},
     )
     await speaker_saga.speaker_residue(run)  # type: ignore[arg-type]
 

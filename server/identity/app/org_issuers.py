@@ -16,7 +16,7 @@ from typing import Any
 from server.auth import machines, org_issuers
 from server.core import pg
 from server.core.ch import get_client
-from server.core.errors import NotFoundError, OverloadedError, PreconditionFailedError
+from server.core.errors import NotFoundError, PreconditionFailedError
 from server.identity.api.models_org_issuers import (
     OrgIssuer,
     OrgIssuersDeleteInput,
@@ -70,10 +70,7 @@ async def _refuse(issuer: str, jwks_url: str | None) -> None:
 async def _require_enforced() -> None:
     """503 `rollout_incomplete` until every live process runs a build that enforces an
     issuer's required claims: an older one would accept a token they refuse."""
-    if not await machines.fleet_at(get_client(), org_issuers.ISSUER_CONDITIONS_MIGRATION):
-        raise OverloadedError(
-            machines.ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete"
-        )
+    await machines.require_fleet(get_client(), org_issuers.ISSUER_CONDITIONS_MIGRATION)
 
 
 def set_audit_subject(input: OrgIssuersSetInput, _response: Any) -> dict[str, Any]:
