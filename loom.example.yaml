@@ -3716,6 +3716,16 @@ settings:
   # [live]
   # knowledge_transcript_low_confidence: 0.6
 
+  # Days a mail reply and the message it answers may lie apart, in either order, and
+  # still share a thread; a reply further apart starts a thread of its own. A thread
+  # whose messages span more continues in a further document from the first message past
+  # it. [live]
+  # knowledge_mail_thread_window_days: 30
+
+  # Messages one mail thread document holds; a longer thread continues in a further
+  # document that names the one before it. [live]
+  # knowledge_mail_messages_per_thread_max: 1000
+
   # --- timeouts, budgets and caches ---
 
   # Seconds the repository-docs read for a brief may take. [live]
@@ -7027,9 +7037,8 @@ settings:
   # [restart]
   # pg_dedicated_max_sessions: 4
 
-  # Postgres sessions a process opens outside the pool for work with no statement
-  # timeout (an erasure's steps, an erasure's or redaction's removal from a pre-copy and
-  # its census count, the boot migration, a pre-copy pass's lock) at once; more wait.
+  # Postgres sessions a process opens outside the pool for work the pool's statement
+  # timeout would cut short (docs/operations/postgres.md lists them) at once; more wait.
   # [restart]
   # pg_dedicated_long_max_sessions: 1
 

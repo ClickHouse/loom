@@ -1148,6 +1148,8 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_INGEST_MAX_ATTEMPTS` | `int` | `5` |  | Attempts a job gets after a transient failure (a provider or store outage) before it fails for good. |
 | `LOOM_KNOWLEDGE_INGEST_MAX_CHUNKS` | `int` | `20000` | live | Most chunks one source may publish; a larger extraction fails with `too_large` rather than flood the embedder. |
 | `LOOM_KNOWLEDGE_TRANSCRIPT_LOW_CONFIDENCE` | `float` | `0.6` | live | Confidence (0 to 1) below which an uploaded transcript's words or turns are reported as low confidence beside the text; marks are made when the transcript is stored. |
+| `LOOM_KNOWLEDGE_MAIL_THREAD_WINDOW_DAYS` | `int` | `30` | live | Days a mail reply and the message it answers may lie apart, in either order, and still share a thread; a reply further apart starts a thread of its own. A thread whose messages span more continues in a further document from the first message past it. |
+| `LOOM_KNOWLEDGE_MAIL_MESSAGES_PER_THREAD_MAX` | `int` | `1000` | live | Messages one mail thread document holds; a longer thread continues in a further document that names the one before it. |
 
 ### Timeouts, budgets and caches
 
@@ -2288,7 +2290,7 @@ Opt-in tiering, applied as idempotent ALTER TABLE MODIFY TTL by server/storage/r
 | `LOOM_PG_STATEMENT_TIMEOUT_MS` | `int` | `5000` |  | Milliseconds a Postgres statement may run, and a background task may wait for a pooled connection or a dedicated session, before it fails. |
 | `LOOM_PG_ACQUIRE_WAIT_MS` | `int` | `250` | live | Milliseconds a request waits for a pooled Postgres connection or a dedicated session when every one is in use, before it answers 503 OVERLOADED. |
 | `LOOM_PG_DEDICATED_MAX_SESSIONS` | `int` | `4` |  | Postgres sessions a process opens outside the pool for request-bounded work (a document source write's lock, on a session kept idle up to 5 minutes; a regression suite write; the capacity read) and a CLI command's work at once; more wait. |
-| `LOOM_PG_DEDICATED_LONG_MAX_SESSIONS` | `int` | `1` |  | Postgres sessions a process opens outside the pool for work with no statement timeout (an erasure's steps, an erasure's or redaction's removal from a pre-copy and its census count, the boot migration, a pre-copy pass's lock) at once; more wait. |
+| `LOOM_PG_DEDICATED_LONG_MAX_SESSIONS` | `int` | `1` |  | Postgres sessions a process opens outside the pool for work the pool's statement timeout would cut short (docs/operations/postgres.md lists them) at once; more wait. |
 | `LOOM_WORKERS_CHILD_PG_POOL_MAX_SIZE` | `int` | `0` |  | pg_pool_max_size of the workers child this process starts (server/workers/child.py): 0 = this process's own, else at least 2. |
 | `LOOM_WORKERS_CHILD_PG_DEDICATED_MAX_SESSIONS` | `int` | `0` |  | pg_dedicated_max_sessions of the workers child this process starts; 0 = this process's own. |
 | `LOOM_WORKERS_CHILD_PG_DEDICATED_LONG_MAX_SESSIONS` | `int` | `0` |  | pg_dedicated_long_max_sessions of the workers child this process starts; 0 = this process's own. |

@@ -497,14 +497,16 @@ async def test_a_thread_asks_its_sync_only_when_the_sync_would_fetch_it_again(
         upstream_id=f"{CHANNEL}/{PARENT}",
         source_uri=slack_domain.thread_address(TEAM, CHANNEL, PARENT),
         stored_revision=source_sync.stamp_of(at),
-        stored_read_at=source_sync.stamp_of(at + timedelta(minutes=1)),
-        stored_reply_count=1,
-        stored_message_count=1,
+        stored={
+            "read_at": source_sync.stamp_of(at + timedelta(minutes=1)),
+            "reply_count": "1",
+            "message_count": "1",
+        },
     )
     got = await _verify(rewritten)
     assert isinstance(got, Fresh) and (got.state, got.changed) == ("present", False)
     assert asked == []
-    got = await _verify(replace(rewritten, stored_message_count=2))
+    got = await _verify(replace(rewritten, stored={**rewritten.stored, "message_count": "2"}))
     assert isinstance(got, Fresh) and (got.state, got.changed) == ("present", True)
     assert asked == [("chat", False)]
 
@@ -814,7 +816,10 @@ async def test_a_namespace_the_caller_may_not_read_says_nothing(
     registry["issues"] = _source()
     assert await _verify(_item(), team=False) == FreshUnavailable(reason="not_permitted")
     assert await _verify(_item(), org="other") == FreshUnavailable(reason="not_permitted")
-    assert await _verify(_item(), unreadable=True) == FreshUnavailable(reason="unavailable")
+    # A reach that cannot be read answers `unavailable` whatever its org, as a leg's does.
+    for org in ("acme", "other", ""):
+        got = await _verify(_item(), org=org, unreadable=True)
+        assert got == FreshUnavailable(reason="unavailable")
     assert upstream.calls == 0
 
 
