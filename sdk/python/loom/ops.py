@@ -20475,6 +20475,7 @@ class KnowledgeRestoreOutput(TypedDict, total=False):
             "optout",
             "erasure",
             "credential_revoked",
+            "source_removed",
         ]
     ]
     purged_at: NotRequired[Optional[str]]
@@ -21013,6 +21014,8 @@ class RuleInput(TypedDict, total=False):
     ]
     value: Required[dict[str, str]]
     note: NotRequired[str]
+    reason: NotRequired[Optional[Literal["privacy", "legal", "quality", "other"]]]
+    requester: NotRequired[str]
 
 
 class KnowledgeSourceAddBody(TypedDict, total=False):
@@ -21148,6 +21151,9 @@ class KnowledgeSourceExcludeInput(TypedDict, total=False):
     name: Required[str]
     add: NotRequired[list[str]]
     remove: NotRequired[list[str]]
+    mode: NotRequired[Literal["restorable", "privacy"]]
+    reason: NotRequired[Optional[Literal["privacy", "legal", "quality", "other"]]]
+    requester: NotRequired[str]
 
 
 class KnowledgeSourceExcludeBody(TypedDict, total=False):
@@ -21158,6 +21164,9 @@ class KnowledgeSourceExcludeBody(TypedDict, total=False):
     name: Required[str]
     add: NotRequired[list[str]]
     remove: NotRequired[list[str]]
+    mode: NotRequired[Literal["restorable", "privacy"]]
+    reason: NotRequired[Optional[Literal["privacy", "legal", "quality", "other"]]]
+    requester: NotRequired[str]
 
 
 class KnowledgeSourceExcludeOutput(TypedDict, total=False):
@@ -21719,6 +21728,8 @@ class KnowledgeSourceRemoveInput(TypedDict, total=False):
     name: Required[str]
     confirm: Required[str]
     delete_documents: NotRequired[bool]
+    reason: NotRequired[Optional[Literal["privacy", "legal", "quality", "other"]]]
+    requester: NotRequired[str]
 
 
 class KnowledgeSourceRemoveBody(TypedDict, total=False):
@@ -21729,6 +21740,8 @@ class KnowledgeSourceRemoveBody(TypedDict, total=False):
     name: Required[str]
     confirm: Required[str]
     delete_documents: NotRequired[bool]
+    reason: NotRequired[Optional[Literal["privacy", "legal", "quality", "other"]]]
+    requester: NotRequired[str]
 
 
 class KnowledgeSourceRemoveOutput(TypedDict, total=False):
@@ -21736,6 +21749,8 @@ class KnowledgeSourceRemoveOutput(TypedDict, total=False):
     documents_pending: NotRequired[int]
     documents_on_hold: NotRequired[int]
     copies: NotRequired[str]
+    documents_withheld: NotRequired[bool]
+    change_id: NotRequired[str]
 
 
 class KnowledgeSourceRotateInput(TypedDict, total=False):

@@ -82,6 +82,7 @@ from server.knowledge.domain.source_controls import (
     new_pass_id,
     purge_owed,
     retention_after_of,
+    swept_of,
     thread_after_of,
     unsettled_of,
 )
@@ -1076,10 +1077,6 @@ class RuleLeg:
     blocked: tuple[str, ...] = ()  # RULES_UNREADABLE when the re-read failed
 
 
-def _strings(raw: object) -> list[str]:
-    return [x for x in raw if isinstance(x, str)] if isinstance(raw, list) else []
-
-
 async def _rule_leg(
     src: KnowledgeSource,
     read: _Read,
@@ -1097,7 +1094,7 @@ async def _rule_leg(
     state = read.states.get(src.name)
     detail = state.detail if state is not None and state.source_id == src.source_id else {}
     first, _ = source_rules.decoded(src, rows)
-    swept = set(_strings(detail.get("swept_rules")))
+    swept = set(swept_of(detail))
     cursors = detail.get("sweep_cursor")
     cursors = cursors if isinstance(cursors, dict) else {}
     leg.swept_drop = sorted(r for r in swept if not first.active(r))

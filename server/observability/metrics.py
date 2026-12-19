@@ -1654,14 +1654,17 @@ def record_hidden_marked(reasons: Mapping[tuple[str, bool], int]) -> None:
 
 
 @public_only
-def record_governance_removals(*, kind: str, cause: str, removed: int, deferred: int) -> None:
+def record_governance_removals(
+    *, kind: str, cause: str, removed: int, deferred: int, reason: str = ""
+) -> None:
     """Add one privacy_remove answer of source governance, or its chat threads rewritten
     without their messages past retention. `kind`: the source kind (recording, gdrive,
-    notion, linear, slack); `cause`: retention, rule, store_deleted, or
-    retention_shortened for the rewrites. No org, namespace, source name or address.
-    Never raises."""
+    notion, linear, slack); `cause`: retention, rule, store_deleted, source_removed, or
+    retention_shortened for the rewrites; `reason`: why a person removed them (privacy,
+    legal, quality or other), '' for a removal no person asked. No org, namespace, source
+    name or address. Never raises."""
     try:
-        attributes = {"kind": kind, "cause": cause}
+        attributes = {"kind": kind, "cause": cause, "reason": reason}
         if _governance_removed is not None and removed > 0:
             _governance_removed.add(removed, attributes=attributes)
         if _governance_deferred is not None and deferred > 0:

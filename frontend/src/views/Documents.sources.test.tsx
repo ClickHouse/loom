@@ -520,9 +520,12 @@ describe("Library sources: a source's documents and exclusions", () => {
     api.listKnowledge.mockResolvedValue({ rows: [], next_cursor: null } as never);
     await user.click(within(confirm).getByRole("button", { name: "Exclude" }));
     await waitFor(() => expect(sources.excludeFromSource).toHaveBeenCalledTimes(1));
-    expect(sources.excludeFromSource).toHaveBeenCalledWith({ org: "acme", namespace: "team" }, "team-notes", {
-      add: [COPY.source_uri],
-    });
+    expect(sources.excludeFromSource).toHaveBeenCalledWith(
+      { org: "acme", namespace: "team" },
+      "team-notes",
+      { add: [COPY.source_uri] },
+      null,
+    );
     await waitFor(() => expect(api.listKnowledge.mock.calls.length).toBe(reads + 1));
     await waitFor(() => expect(listedRow()).toBeNull());
     // The details stay open and keep the focus: on the heading of the list the row moved to.

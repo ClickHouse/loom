@@ -13,7 +13,7 @@ import uuid
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Final, Protocol
+from typing import Any, Final, Literal, Protocol, get_args
 
 KINDS: Final = ("privacy", "restorable")
 STATES: Final = ("candidate", "deferred", "removed", "purged", "cancelled")
@@ -25,6 +25,7 @@ PRIVACY_CAUSES: Final = (
     "optout",
     "erasure",
     "credential_revoked",
+    "source_removed",
 )
 RESTORABLE_CAUSES: Final = ("source_retired", "store_retired", "copy_expired")
 # The change_id of a deferral the retirement queue owns: the queue deletes the copy once
@@ -45,6 +46,16 @@ NIL_DOC_ID: Final = "00000000-0000-0000-0000-000000000000"
 # The audit row that says no live copy of a source is left after a purge its credential's
 # revocation decided: the receipt of the purge.
 COPIES_PURGED: Final = "knowledge.source.copies_purged"
+# A source removed with its documents: every copy removed for good.
+SOURCE_REMOVED: Final = "source_removed"
+# Why a person removed documents: the closed set a removal for good, a rule and a
+# restorable exclusion record. A bounded set, so the removals metric can count by it.
+Reason = Literal["privacy", "legal", "quality", "other"]
+REASONS: tuple[Reason, ...] = get_args(Reason)
+# The migration that adds a removal's reason and requester; tests/unit/test_removal_request.py
+# ties it to the file. A rule with a requester, a change of cause `source_removed` and a
+# removal record of that cause are written only once every live process runs it.
+PRIVACY_REMOVAL_MIGRATION: Final = 289
 
 
 class HoldCheck(Protocol):

@@ -240,18 +240,30 @@ def _add_integrity_and_stats_parsers(sub: Any) -> None:
 
     p_rechunk = sub.add_parser(
         "rechunk",
-        help="Re-chunk and re-embed a namespace's knowledge documents from stored "
-        "content through the current chunker, so every document carries section "
-        "metadata, chunk context and document frequency. Idempotent; one embedding "
-        "per new chunk. Dry run by default (counts the documents and chunks); "
-        "--apply re-chunks.",
+        help="Cut a namespace's knowledge documents, or one source's, again from their "
+        "stored text under the current window settings and embedder. A document whose "
+        "windows are unchanged is left as it is; a changed one keeps the stored vector of "
+        "each unchanged window and embeds only the new ones. Prints the documents, windows "
+        "re-embedded and reused by content class, the cost and the duration. Files "
+        "knowledge.ingest stored are skipped and named, to ingest again. Holds at the daily "
+        "spend cap of the namespace, or of the mirror a mirrored source's documents live in "
+        "(exit 3). Dry run by default (an estimate); --apply re-chunks.",
     )
     p_rechunk.add_argument("--org", required=True, help="Org that owns the namespace")
     p_rechunk.add_argument(
         "--namespace", required=True, help="Namespace whose knowledge documents are re-chunked"
     )
-    p_rechunk.add_argument("--source-uri", default="", help="Only this document")
-    add_apply_flags(p_rechunk, writes="re-chunk and re-embed the documents")
+    which = p_rechunk.add_mutually_exclusive_group()
+    which.add_argument(
+        "--source",
+        default="",
+        help="Only this source's documents (in the namespace's mirror for a mirrored source)",
+    )
+    which.add_argument("--source-uri", default="", help="Only this document")
+    p_rechunk.add_argument(
+        "--json", action="store_true", help="Print the counts as one JSON object, and nothing else"
+    )
+    add_apply_flags(p_rechunk, writes="re-chunk the changed documents")
     p_rechunk.set_defaults(func=_cmd_rechunk)
 
     p_actions = sub.add_parser(

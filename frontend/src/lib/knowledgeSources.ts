@@ -8,6 +8,7 @@ import { PROVIDER_LABELS } from "./connections";
 import { NotAppliedError, notApplied } from "./notApplied";
 import { listTimeTitle, momentAhead, relativeTime, sentenceCase, utcDate } from "./format";
 import { parseChTime } from "./chTime";
+import { ApiError } from "./errors";
 import { wieldedRoles } from "./role";
 import type { AppState } from "./state";
 import type { CascadeCounts } from "../api/assistant";
@@ -648,6 +649,55 @@ export interface SourceCopies {
   copies_delete_at?: string;
 }
 
+/** Why documents leave a source and who asked: an email address or a principal
+ *  (`user:<id>`); "" for the signed-in person, whom the server records. */
+export interface RemovalAsk {
+  reason: RemovalReason;
+  requester: string;
+}
+
+/** The reasons a removal records, as the server takes them (`removals.REASONS`). */
+export const REMOVAL_REASONS = ["privacy", "legal", "quality", "other"] as const;
+export type RemovalReason = (typeof REMOVAL_REASONS)[number];
+
+/** The words of a removal's reason and requester, and of the refusal of a requester. */
+export const REMOVAL_WORDS = {
+  reason: "Reason",
+  reasons: { privacy: "Privacy", legal: "Legal", quality: "Quality", other: "Other" },
+  requester: "Requester",
+  requesterHelp: (me: string) =>
+    `Who asked: an email address or a user id (user:<id>). Leave it empty for ${me || "yourself"}.`,
+  requesterInvalid: "The requester must be an email address or a user id (user:<id>).",
+  forGood: "Remove its documents for good (cannot be restored)",
+  forGoodBody: "Every copy of its documents is deleted, at once or over the next sync passes, and cannot be restored.",
+} as const satisfies { reasons: Record<RemovalReason, string> } & Record<string, unknown>;
+
+/** Whether a call was refused for its requester, which is neither an email address nor a
+ *  principal. */
+export function isRequesterInvalid(e: unknown): boolean {
+  return e instanceof ApiError && e.detail.reason === "requester_invalid";
+}
+
+/** A retirement that removed the source's documents for good, by what the server answered:
+ *  a mirrored source's count is withheld; what the request's bound left, the worker removes. */
+export function removedForGoodMessage(name: string, out: KnowledgeSourceRemoveResult): string {
+  if (out.documents_withheld) return `Retired ${name}; its copies are being removed for good`;
+  const left = out.documents_pending;
+  if (left === 0) return `Retired ${name}; its documents are removed for good`;
+  return `Retired ${name}; ${left === 1 ? "1 document is" : `${left} documents are`} still being removed for good`;
+}
+
+/** A removal for good a server a release behind answered: it names `reason` and `requester`
+ *  in `ignored_args` and retires the documents restorably, which a removal for good of the
+ *  retired source takes once every server runs this release. */
+export function notRemovedForGoodMessage(name: string): string {
+  return (
+    `Retired ${name}, but the server that answered is a release behind: its documents are retired restorably, ` +
+    `not removed for good. Once the upgrade completes, remove them for good with ` +
+    `loom knowledge source remove --name ${name} --confirm ${name} --delete-documents.`
+  );
+}
+
 export interface KnowledgeSourceRemoveResult extends Pick<SourceCopies, "copies"> {
   name: string;
   /** Live documents the recorded delete request covers; 0 when they are kept. */
@@ -655,6 +705,13 @@ export interface KnowledgeSourceRemoveResult extends Pick<SourceCopies, "copies"
   /** Of the source's live documents, those a legal hold preserves: they stay until the
    *  hold is released. 0 without the delete request; absent from an older server. */
   documents_on_hold?: number;
+  /** A removal for good of a mirrored source's documents: no count is answered. */
+  documents_withheld?: boolean;
+  /** A removal for good: the change that records it. */
+  change_id?: string;
+  /** The request fields the server did not read: a server a release behind names `reason`
+   *  and `requester` and retires the documents restorably. */
+  ignored_args?: string[];
 }
 
 export interface KnowledgeSourceSyncNowResult extends Pick<SourceCopies, "copies"> {
@@ -1464,7 +1521,6 @@ export const PRIVACY_WORDS = {
   adminOnly: "Only a namespace admin can change these.",
   retentionAdminOnly: "Only a namespace admin can change retention.",
   linksAdminOnly: "Only a namespace admin can change recording links.",
-  fleet: "Not every Loom server runs this version yet. Try again in a minute.",
   applied: "This change has already been applied.",
   typeName: "Type the source's name to confirm.",
   holds: "Loom couldn't read this namespace's legal holds. Try again in a minute.",
@@ -2669,10 +2725,10 @@ export const TICK_ONCE_POSTED = "Tick this box once the notice is posted in each
 export const ATTESTATION_HELP =
   "Check first: Loom confirms each channel is public and has the app. Then post the notice in each channel and tick this box. Loom records your name and the time.";
 
-/** Mirrored counts are withheld; only namespace access can report a document count. */
+/** A retirement that keeps a namespace source's documents (`removedForGoodMessage` words
+ *  one that removes them). Mirrored counts are withheld. */
 export function retiredMessage(
   name: string,
-  deleteDocuments: boolean,
   pending: number,
   enabled: boolean,
   access: KnowledgeSource["access"],
@@ -2690,12 +2746,7 @@ export function retiredMessage(
       : `Retired ${name}; its mirrored copies are queued for retirement once sync is on for this deployment`;
   if (access !== "namespace")
     return `Retired ${name}; its stored access mode decides whether imported copies are retired`;
-  if (!deleteDocuments) return `Retired ${name}; its documents stay`;
-  if (pending === 0) return `Retired ${name}; it has no documents left to retire`;
-  const docs = pending === 1 ? "1 document is" : `${pending} documents are`;
-  return enabled
-    ? `Retired ${name}; its ${docs} retired over the next sync passes`
-    : `Retired ${name}; its ${docs} retired once sync is on for this deployment`;
+  return `Retired ${name}; its documents stay`;
 }
 
 /** "40 documents" / "1000+ documents". */
@@ -3020,6 +3071,9 @@ export interface KnowledgeSourceExcludeResult {
   excluded: number;
   /** The addresses of the copies this call retired. */
   retired: string[];
+  /** The request fields the server did not read: one a release behind names `reason` and
+   *  `requester`. */
+  ignored_args?: string[];
 }
 
 /** Whether a source keeps an exclusion list: one whose copies live in the namespace
@@ -3141,9 +3195,13 @@ export function letInLabel(title: string): string {
   return `${LET_BACK_IN}: ${title}`;
 }
 
-/** The toast after the server excluded a document. */
-export function excludedToast(title: string): string {
-  return `Excluded ${title}. It left search.`;
+/** The toast after the server excluded a document; `unrecorded`: by a server a release
+ *  behind, which records neither why nor who asked. */
+export function excludedToast(title: string, unrecorded = false): string {
+  const said = `Excluded ${title}. It left search.`;
+  return unrecorded
+    ? `${said} The server that answered is a release behind and did not record the reason or requester.`
+    : said;
 }
 
 /** The toast after the server let a document back in. */

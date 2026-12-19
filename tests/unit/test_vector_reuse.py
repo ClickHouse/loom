@@ -132,6 +132,29 @@ def test_identical_inputs_of_one_call_are_embedded_once(monkeypatch: pytest.Monk
     assert (got.reused, got.embedded) == (0, 2)
 
 
+def test_a_tally_sums_the_reused_and_embedded_inputs_of_the_calls_inside_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a call inside `tally()` is not counted, when one outside it is, or when
+    a tally reads another's counts."""
+    texts = _texts(4)
+    monkeypatch.setattr(chunks_repo, "vectors_by_input", _Lookups(_stored_of(texts[:3])))
+    embedder = TokenEmbedder()
+
+    async def calls() -> tuple[vector_reuse.Tally, vector_reuse.Tally]:
+        await embed_reusing(ORG, NS, embedder, texts, source_uris=[URI], path="rechunk")
+        with vector_reuse.tally() as first:
+            await embed_reusing(ORG, NS, embedder, texts, source_uris=[URI], path="rechunk")
+            await embed_reusing(ORG, NS, embedder, texts[:2], source_uris=[URI], path="rechunk")
+        with vector_reuse.tally() as second:
+            await embed_reusing(ORG, NS, embedder, [texts[3]], source_uris=[URI], path="rechunk")
+        return first, second
+
+    first, second = asyncio.run(calls())
+    assert (first.reused, first.embedded) == (5, 1)
+    assert (second.reused, second.embedded) == (0, 1)
+
+
 def test_the_writes_addresses_are_read_first_and_what_they_answer_is_not_probed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

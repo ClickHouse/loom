@@ -34,11 +34,18 @@ from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain.discussion import ItemMeta, TurnMap
 from server.knowledge.domain.legal_holds import HeldSet
+from server.knowledge.domain.removals import PRIVACY_REMOVAL_MIGRATION
 from server.knowledge.domain.slack import Person
-from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.domain.sources import (
+    MIRRORED_ACCESS,
+    KnowledgeSource,
+    mirror_uri,
+    source_id_tag,
+    stored_uri,
+)
 from server.memory.app import decision_lineage
 from server.workers import pass_context
-from tests.unit.source_governance_fake import NOW, ORG, GovWorld
+from tests.unit.source_governance_fake import NOW, ORG, Doc, GovWorld, sid
 
 ADMIN = "human:ana@acme.com"
 NAME = "board-calls"
@@ -69,9 +76,15 @@ def w(monkeypatch: pytest.MonkeyPatch) -> GovWorld:
     async def record_candidates(org: str, ns: str, uris: list[str], **kw: Any) -> None:
         world.candidates_of.append((kw["change_id"], kw["rule_id"], list(uris)))  # type: ignore[attr-defined]
 
-    async def addresses_in(org: str, ns: str, values: Any) -> dict[str, str | None]:
+    async def addresses_in(
+        org: str, ns: str, values: Any, *, src: KnowledgeSource | None = None
+    ) -> dict[str, str | None]:
         world._log("document addresses")
-        return {v: world.addresses.get(v, v if v in world.docs else None) for v in values}  # type: ignore[attr-defined]
+        out: dict[str, str | None] = {}
+        for v in values:
+            at = stored_uri(src, v) if src is not None else v  # a mirrored copy's
+            out[v] = world.addresses.get(v, at if at in world.docs else None)  # type: ignore[attr-defined]
+        return out
 
     async def zoom_token(credential: str) -> Any:
         return SimpleNamespace(scopes=set(world.scopes))  # type: ignore[attr-defined]
@@ -995,3 +1008,193 @@ def test_the_audit_subject_names_ids_kinds_and_counts_only(w: GovWorld) -> None:
         ["pc_1"],
     )
     assert subject["added"][0]["rule_id"] == "r_1"
+
+
+# ---- reason, requester and mirrored sources ----
+
+MIRROR = "acl-0123456789abcdef01234567"
+
+
+def _mirrored(w: GovWorld) -> tuple[KnowledgeSource, str]:
+    """A mirrored Drive source and one copy in its namespace's mirror."""
+    src = KnowledgeSource(
+        org=ORG,
+        namespace="legal",
+        name=NAME,
+        kind="gdrive",
+        source_id=sid(1),
+        access=MIRRORED_ACCESS,
+        mirror=MIRROR,
+    )
+    w.sources.append(src)
+    w.held.setdefault(MIRROR, HeldSet({}, {}))
+    uri = mirror_uri("https://drive/9", src.source_id)
+    w.docs[uri] = Doc(
+        uri, NAME, MIRROR, NOW, "other_document", tags=(source_id_tag(src.source_id),)
+    )
+    return src, uri
+
+
+def _document(address: str, **more: Any) -> dict[str, Any]:
+    return {"kind": "document", "value": {"address": address}, **more}
+
+
+def test_a_document_rule_on_a_mirrored_source_removes_its_copy_in_the_mirror(
+    w: GovWorld,
+) -> None:
+    _src, uri = _mirrored(w)
+    doc = _document("https://drive/9", reason="legal", requester="Ada@Example.com")
+    _confirm(add=[doc])
+    (removal,) = w.removals
+    assert (removal["uris"], removal["cause"]) == ([uri], "rule")
+    (row,) = [r for r in w.rules if r["kind"] == "document"]
+    assert (row["reason"], row["requester"]) == ("legal", "ada@example.com")
+    assert json.loads(row["value"]) == {"address": uri}  # stored whole, as it is matched
+    assert w.recorded[-1]["reason"] == "legal"
+
+
+def test_a_mirrored_rule_s_address_reaches_no_admin_through_the_answer(w: GovWorld) -> None:
+    """Fails when the answer lists a mirrored source's rule with its address: the address
+    carries the upstream's id, every admin reads the answer, and a dry run that removes a
+    guessed rule id would read the whole list back."""
+    _src, uri = _mirrored(w)
+    out = _confirm(add=[_document("https://drive/9")])
+    (rule,) = out.rules
+    assert (rule.kind, rule.value) == ("document", {})
+    # Another admin, who names no address: nothing in the answer carries it.
+    back = json.dumps(call(remove=[rule.rule_id], dry_run=True).model_dump(mode="json"))
+    assert "drive/9" not in back and uri not in back
+
+
+def test_a_mirrored_copy_s_title_reaches_no_admin_through_its_rule(w: GovWorld) -> None:
+    """Fails when a mirrored source's preview sample names the copy's title, or its rule
+    keeps the note the dashboard fills with that title: every namespace admin reads the
+    rules and previews, and the mirror shows the copy only to the readers its access
+    admits."""
+    _src, uri = _mirrored(w)
+    w.docs[uri].title = "Offer letter"
+    doc = _document("https://drive/9", note="Offer letter")
+    preview = call(add=[doc], dry_run=True)
+    assert [s.title for s in preview.previews[0].sample] == [""]
+    out = _confirm(add=[doc])
+    (row,) = [r for r in w.rules if r["kind"] == "document"]
+    assert row["note"] == "" and [r.note for r in out.rules] == [""]
+    assert "Offer letter" not in json.dumps(
+        [preview.model_dump(mode="json"), out.model_dump(mode="json")]
+    )
+
+
+def test_a_mirrored_document_rule_whose_removal_failed_removes_its_copy_when_sent_again(
+    w: GovWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a confirm that wrote its rule and then failed to remove the copy leaves
+    the copy served for good: no governance pass visits a mirror, and the same rule sent
+    again must remove it, while a rule that removed its copy is not removed again."""
+    _src, uri = _mirrored(w)
+    remove = document_removals.privacy_remove
+
+    async def unread(*_: Any, **__: Any) -> Any:
+        raise RuntimeError("the removal records could not be written")
+
+    monkeypatch.setattr(document_removals, "privacy_remove", unread)
+    with pytest.raises(RuntimeError):
+        _confirm(add=[_document("https://drive/9")])
+    (row,) = [r for r in w.rules if r["kind"] == "document"]
+    assert not w.docs[uri].deleted and w.removals == []
+    monkeypatch.setattr(document_removals, "privacy_remove", remove)
+    # Sent again, the rule is the stored one: its copy goes now, under the stored id.
+    preview = call(add=[_document("https://drive/9")], dry_run=True)
+    assert preview.previews[0].rule_id == row["rule_id"] and w.removals == []
+    out = call(add=[_document("https://drive/9")])
+    (removal,) = w.removals
+    assert (removal["uris"], removal["rule_id"], removal["cause"]) == (
+        [uri],
+        row["rule_id"],
+        "rule",
+    )
+    assert w.docs[uri].deleted and out.changed and out.would_delete.documents == 1
+    assert len([r for r in w.rules if r["kind"] == "document"]) == 1  # no second rule
+    # Swept now: sending it once more removes nothing again.
+    again = call(add=[_document("https://drive/9")])
+    assert len(w.removals) == 1 and not again.changed and again.would_delete is None
+
+
+def test_document_rules_of_two_reasons_email_the_admins_once_for_each(
+    w: GovWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _drive(w)
+    mailed: list[dict[str, Any]] = []
+
+    async def tell(org: str, namespace: str, **kw: Any) -> None:
+        mailed.append(kw)
+
+    monkeypatch.setattr(op.admin_mail, "tell_source_admins", tell)
+    _confirm(
+        add=[
+            _document("https://drive/0", reason="legal"),
+            _document("https://drive/1", reason="privacy"),
+            _document("https://drive/2", reason="legal"),
+        ]
+    )
+    assert sorted((m["reason"], m["documents"]) for m in mailed) == [
+        ("legal", 2),
+        ("privacy", 1),
+    ]
+
+
+def test_a_document_rule_records_privacy_and_the_caller_by_default(w: GovWorld) -> None:
+    _drive(w)
+    _confirm(add=[_document("https://drive/2")])
+    (row,) = [r for r in w.rules if r["kind"] == "document"]
+    assert (row["reason"], row["requester"]) == ("privacy", ADMIN)
+
+
+def test_a_confirm_that_changes_the_reason_or_requester_is_stale(w: GovWorld) -> None:
+    _drive(w)
+    digest = call(add=[_document("https://drive/2")], dry_run=True).would_delete.preview_sha256
+    for changed in ({"reason": "quality"}, {"requester": "user:bob"}):
+        with pytest.raises(PreconditionFailedError) as e:
+            call(add=[_document("https://drive/2", **changed)], confirm=NAME, preview_sha256=digest)
+        assert e.value.to_detail()["reason"] == "preview_stale"
+    assert w.removals == [] and w.rules == []
+
+
+@pytest.mark.parametrize(
+    ("rule", "reason"),
+    [
+        ({**_title("salary"), "reason": "legal"}, "field_not_for_kind"),
+        ({**_title("salary"), "requester": "ada@example.com"}, "field_not_for_kind"),
+        (_document("https://drive/2", requester="Ada Lovelace"), "requester_invalid"),
+    ],
+)
+def test_a_reason_or_requester_it_cannot_record_is_refused(
+    w: GovWorld, rule: dict[str, Any], reason: str
+) -> None:
+    _drive(w)
+    with pytest.raises(BadConfigError) as e:
+        call(add=[rule], dry_run=True)
+    assert (e.value.to_detail()["reason"], e.value.to_detail()["index"]) == (reason, 0)
+
+
+def test_a_mirrored_source_takes_document_rules_only(w: GovWorld) -> None:
+    _mirrored(w)
+    with pytest.raises(BadConfigError) as e:
+        call(add=[_title("salary")], dry_run=True)
+    assert e.value.to_detail()["reason"] == "rule_kind"
+
+
+def test_a_rule_with_a_requester_waits_for_the_fleet(
+    w: GovWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _drive(w)
+    asked: list[int] = []
+
+    async def fleet_at(client: Any, migration: int) -> bool:
+        asked.append(migration)
+        return migration != PRIVACY_REMOVAL_MIGRATION
+
+    monkeypatch.setattr(machines, "fleet_at", fleet_at)
+    with pytest.raises(OverloadedError) as e:
+        call(add=[_document("https://drive/2")], confirm=NAME, preview_sha256="0" * 64)
+    assert e.value.to_detail()["reason"] == "rollout_incomplete"
+    assert PRIVACY_REMOVAL_MIGRATION in asked and w.rules == [] and w.removals == []
