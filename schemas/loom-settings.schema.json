@@ -7277,7 +7277,7 @@
           "maximum": 120,
           "minimum": 1,
           "type": "number",
-          "description": "Seconds a process keeps an org's sign-in connection rows and token issuer rows, and the sets of orgs that have an enabled one, before it reads them again (Postgres authority only); a change made anywhere takes effect everywhere within it."
+          "description": "Seconds a process keeps an org's sign-in connection rows and token issuer rows, the sets of orgs that have an enabled one, and the set of orgs that hold a live SCIM token of their own, before it reads them again (Postgres authority only); a change made anywhere takes effect everywhere within it."
         },
         "org_owner_claim_ttl_hours": {
           "default": 72,
