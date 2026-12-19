@@ -14,10 +14,9 @@ may not be the ones read. When the indexed commit does not contain that commit y
 right after a pull, the lines are read at the indexed commit, where the checkout's line
 numbers may name other lines: standard error says so, and `--json` adds
 `at_commit_refused` to the answer. Outside a checkout, with `--namespace` and no
-`--repo`, or with a `--repo` that names another repository than the checkout's origin,
-`--repo` or `--namespace` (a code namespace, such as a release branch's) names the
-repository, the path is the file's path in it, and the lines are read at the indexed
-commit.
+`--repo`, or with a `--repo` the command does not read as the checkout, `--repo` or
+`--namespace` (a code namespace, such as a release branch's) names the repository, the
+path is the file's path in it, and the lines are read at the indexed commit.
 
 The answer names each pull request with the runs linked to it that you read in full:
 their goal, what they did and dropped, the decisions they recorded, their checks and the

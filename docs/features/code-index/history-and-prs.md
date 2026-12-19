@@ -1239,9 +1239,9 @@ commit in the checkout. When the indexed head does not contain that commit yet, 
 after a pull, the command reads the lines at the indexed head, where the checkout's line
 numbers may name other lines: it says so on standard error, and `--json` adds
 `at_commit_refused` (the commit and the refusal) to the answer. Any other refusal exits 2.
-Outside a checkout, with `--namespace` and no `--repo`, or with a `--repo` that names
-another repository than the checkout's origin, `--repo` or `--namespace` names the
-repository and the path is sent as given. A remote URL in `--repo` is sent as its host
+Outside a checkout, with `--namespace` and no `--repo`, or with a `--repo` the command
+does not read as the checkout, `--repo` or `--namespace` names the repository and the
+path is sent as given. A remote URL in `--repo` is sent as its host
 and path, the host/owner/name and any part of the path after it, and one that names no
 `host/owner/name` exits 2 unsent: its user info can be a credential. So does any value
 with an `@`, a `?` or a `#` that names no `host/owner/name`

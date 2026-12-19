@@ -24,6 +24,8 @@ WORDS = json.loads(
     (Path(__file__).resolve().parents[1] / "fixtures" / "code_words.json").read_text()
 )
 
+# An origin whose path has three parts, with user info no request may carry.
+NESTED_ORIGIN = "https://ci:made-up@git.example/acme/1234/api.git"
 FOUND = {
     "verdict": "found",
     "causes": [],
@@ -309,7 +311,7 @@ def test_a_checkout_of_a_nested_repository_is_sent_by_every_part_of_its_path(
     does for a `--repo` of the same URL; or when `--repo` given as the last two parts,
     the checkout's `owner/name`, is not read as the checkout."""
     work, pushed = checkout
-    git(work, "remote", "set-url", "origin", "https://ci:made-up@git.example/acme/1234/api.git")
+    git(work, "remote", "set-url", "origin", NESTED_ORIGIN)
     server = _wired(monkeypatch, tmp_path, _Server({**FOUND, "verdict": "no_readable_run"}))
     for argv in (["a.py:1-2"], ["a.py:1-2", "--repo", "1234/api"]):
         code, _, err = _why(capsys, *argv)
@@ -422,7 +424,7 @@ def test_a_repo_that_differs_from_a_nested_origin_in_a_part_reads_as_outside_it(
     and path are not the origin's, part for part and in the same number: such a value
     is sent as its own host and path, with the path as typed and no commit."""
     work, _ = checkout
-    git(work, "remote", "set-url", "origin", "https://ci:made-up@git.example/acme/1234/api.git")
+    git(work, "remote", "set-url", "origin", NESTED_ORIGIN)
     server = _wired(monkeypatch, tmp_path, _Server(FOUND))
     code, _, err = _why(capsys, "lib/x.py:10", "--repo", named)
     assert (code, err) == (0, "")

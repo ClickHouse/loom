@@ -11,9 +11,9 @@ SCOPE is a folder, a file or a symbol. `--kind` says which; without it a trailin
 or a folder of the checkout reads as a folder (`/` is the whole repository), an existing
 file or a name holding a `/` as a file, and any other name as a symbol. In a checkout the
 repository is the checkout's origin and a path is read from the current directory.
-Outside a checkout, with `--namespace` and no `--repo`, or with a `--repo` that names
-another repository than the checkout's origin, `--repo` or `--namespace` (a code
-namespace, such as a release branch's) names the repository and a path is sent as given.
+Outside a checkout, with `--namespace` and no `--repo`, or with a `--repo` the command
+does not read as the checkout, `--repo` or `--namespace` (a code namespace, such as a
+release branch's) names the repository and a path is sent as given.
 
 The list starts after your last catch-up here, else 30 days back; `--since` names a
 date, a date and time, a commit, or the token a long list prints for the rest. At your
