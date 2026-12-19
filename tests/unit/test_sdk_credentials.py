@@ -265,7 +265,7 @@ def test_a_sign_in_endpoint_that_does_not_parse_is_refused_as_one_on_another_ser
     at a sign-in or at the renewal of a session; when that text, or an error that rides
     it, holds a part of the endpoint; when a request goes to an endpoint or either
     refusal changes the stored entry; or when a sign-out under such metadata answers
-    other than `False`."""
+    other than `False` or keeps the session."""
     named = {**_META, "token_endpoint": "https://ci:made-up%40loom.example/oauth/token"}
     said = f"{_SERVER} signs in at <server-url>; use that as the server"
     discovery = "/.well-known/oauth-authorization-server"
@@ -287,6 +287,28 @@ def test_a_sign_in_endpoint_that_does_not_parse_is_refused_as_one_on_another_ser
     server.queued[discovery] = [httpx.Response(200, json=named)]
     assert credentials.logout() is False
     assert [path for path, _ in server.sent] == [discovery] * 3
+    assert "default" not in _stored()["profiles"]
+
+
+def test_a_sign_in_completes_over_a_session_whose_server_names_such_an_endpoint(server) -> None:
+    """Fails when a sign-in that replaces a session, whose server names a sign-in
+    endpoint the HTTP library does not parse, does not complete and store its own
+    session, or asks that server for more than its sign-in metadata."""
+    old = "https://old.example"
+    named = {name: url.replace(_SERVER, old) for name, url in _META.items()} | {
+        "token_endpoint": "https://ci:made-up%40old.example/oauth/token"
+    }
+    replaced = {"access_token": "a0", "refresh_token": "r0", "expires_in": 3600}
+    credentials._save("default", old, replaced, session="s0")
+    discovery = "/.well-known/oauth-authorization-server"
+    # In the order asked: the server signed in to, then the replaced session's.
+    server.queued[discovery] = [httpx.Response(200, json=_META), httpx.Response(200, json=named)]
+    info = credentials.login(_SERVER, open_browser=False, echo=lambda _: None)
+    assert info["subject"] == "alice"
+    entry = _stored()["profiles"]["default"]
+    assert (entry["server"], entry["access_token"]) == (_SERVER, "a1")
+    sent = zip(server.sent, server.hosts, strict=True)
+    assert [path for (path, _), host in sent if host == "old.example"] == [discovery]
 
 
 def test_the_code_line_is_flushed_for_a_piped_terminal(monkeypatch) -> None:
