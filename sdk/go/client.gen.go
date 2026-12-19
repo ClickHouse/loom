@@ -13997,7 +13997,7 @@ var operationPolicies = map[string]operationPolicy{
 	"knowledge.source.parse_links":           {idempotent: true, readOnly: true},
 	"knowledge.source.push_configure":        {idempotent: false, readOnly: false},
 	"knowledge.source.push_confirm":          {idempotent: false, readOnly: false},
-	"knowledge.source.push_status":           {idempotent: false, readOnly: false},
+	"knowledge.source.push_status":           {idempotent: true, readOnly: false},
 	"knowledge.source.remove":                {idempotent: false, readOnly: false},
 	"knowledge.source.rotate":                {idempotent: false, readOnly: false},
 	"knowledge.source.set_retention":         {idempotent: false, readOnly: false},

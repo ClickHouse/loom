@@ -34,7 +34,9 @@ OPERATIONS = [
         input_model=PushStatusInput,
         output_model=PushStatusOutput,
         handler=handle_status,
-        idempotent=False,
+        # It only reads the setup, so a resend is safe: its 5xx answers keep their
+        # `retryable` and SDKs retry it as any idempotent op.
+        idempotent=True,
         required_role=Role.ADMIN,
         # The answer names a pending challenge: the idempotency cache never keeps it.
         replays=False,

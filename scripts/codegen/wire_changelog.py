@@ -45,7 +45,9 @@ try:
 except ImportError:  # a revision from before the rosters left the transport
     from server.transport import mcp_config as _mc
 hidden = set(_mc._MCP_HIDDEN_OPS)
-core = set(_mc._MCP_CORE_OPS)
+# As the capability catalogue counts them: a synthetic tool's op (`search.query`, the
+# `loom_search` tool) is core.
+core = set(_mc._MCP_CORE_OPS) | set(getattr(_mc, "SYNTHETIC_TOOL_OPS", ()))
 code = set(_mc._MCP_CODE_CORE_OPS)
 def tier(n):
     if n in hidden: return "hidden"

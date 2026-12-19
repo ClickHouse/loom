@@ -37,10 +37,11 @@ def test_a_renamed_tool_is_a_change_the_release_notes_name() -> None:
     assert "- `knowledge.get`: mcp_tool loom_knowledge_get → loom_fetch" in md
 
 
-def test_the_probe_records_every_attribute_the_diff_compares() -> None:
-    """Fails when the probe leaves out an attribute `_COMPARED_ATTRS` names: the diff skips
-    an attribute missing on either side, so the release notes would never show it change.
-    `replays` is the value the capability catalogue serves, false for a read."""
+def test_the_probe_records_what_the_catalogue_serves() -> None:
+    """Fails when the probe leaves out an attribute `_COMPARED_ATTRS` names (the diff skips
+    an attribute missing on either side, so the release notes would never show it change)
+    or records another value than the capability catalogue serves for it: `replays` false
+    for a read, `mcp_tier` core for a synthetic tool's op."""
     from server.operations.capabilities import capability_snapshot
 
     out = io.StringIO()
@@ -48,9 +49,11 @@ def test_the_probe_records_every_attribute_the_diff_compares() -> None:
         exec(wire_changelog._PROBE, {})
     probed = json.loads(out.getvalue())["ops"]
     served = capability_snapshot()["ops"]
+    assert set(probed) == set(served)
     for name, spec in probed.items():
-        assert set(wire_changelog._COMPARED_ATTRS) <= set(spec), name
-        assert spec["replays"] == served[name]["replays"], name
+        for attr in wire_changelog._COMPARED_ATTRS:
+            assert spec[attr] == served[name][attr], (name, attr)
+    assert probed["search.query"]["mcp_tier"] == "core"
     assert probed["memory.set"]["replays"] is True
     assert probed["memory.get"]["replays"] is False
     assert probed["knowledge.source.worker_assign_preview"]["replays"] is False

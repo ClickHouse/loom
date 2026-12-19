@@ -978,7 +978,7 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ),
     (
         "knowledge.source.push_status",
-        false,
+        true,
         false,
         &["namespace", "org"],
         &[],

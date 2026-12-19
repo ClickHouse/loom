@@ -1654,7 +1654,7 @@ Activate the exact pending setup.
 
 Read push setup as a namespace admin.
 
-`POST /v1/knowledge.source.push_status` · MCP `loom_knowledge_source_push_status` · role `admin` · write, no replay · not listed under the MCP `all` toolset · experimental
+`POST /v1/knowledge.source.push_status` · MCP `loom_knowledge_source_push_status` · role `admin` · idempotent, no replay · not listed under the MCP `all` toolset · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |

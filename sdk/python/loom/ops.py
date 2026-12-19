@@ -4023,7 +4023,7 @@ OPS: dict[str, OpSpec] = {
         "KnowledgeSourcePushStatusInput",
         "KnowledgeSourcePushStatusBody",
         "PushStatusOutput",
-        False,
+        True,
         "admin",
         "experimental",
         1000,
