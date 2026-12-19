@@ -2529,7 +2529,9 @@ async def _record_rewrites(ch: RecordingCH, c: dict[str, Any]) -> None:
     key = (ORG, NS, SCHEMA_NAME, "k1")
     ids, names = [_UUID], ["outcome", "owner"]
     await store.stored(*key, ids, names, ch=ch)
-    change = store.Restamp('{"outcome": "x"}', "superseded", _DT, None)
+    change = store.Restamp(
+        record_json='{"outcome": "x"}', status="superseded", valid_to=_DT, tombstoned_at=None
+    )
     await store.restamp(*key, {_UUID: change}, {_UUID: 5}, version=6, now=_DT, whole=True, ch=ch)
     await store.delete_below(*key, ids, names, version=6, ch=ch)
 
@@ -2538,7 +2540,8 @@ async def _record_query_at(ch: RecordingCH, c: dict[str, Any]) -> None:
     """`memory.record.query` at a past record time and about a world time
     (`past_time_records.query_at`): the records statement, with a filter and a predicate
     of each value kind so every term renders over both the field rows and the record JSON,
-    then the erasure fence and the start of the record history."""
+    then the erasure fence and the start of the record history. In the `at_fenced` case
+    the fence holds a user, and the history start leaves that user's records out."""
     from server.core.past_time import Instants
     from server.memory.api.models_records import MemoryRecordQueryInput, RecordPredicate
     from server.memory.app import past_time_records
@@ -2557,7 +2560,13 @@ async def _record_query_at(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     record_ns = 1_700_000_000_000_000_000
     await past_time_records.query_at(query, Instants("record", record_ns))
-    await past_time_records.query_at(query, Instants("world", record_ns, _DT))
+    await past_time_records.query_at(query, Instants("world", record_ns, world=_DT))
+
+
+# An unfinished user erasure the ledger read answers: the fence of `query_at` holds the user.
+_USER_ERASURE_ROWS = rows_by_substring(
+    {"FROM loom.erasure_requests FINAL": [{"scope_type": "user_id", "scope_value": "alice"}]}
+)
 
 
 async def _decision_people(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -3749,6 +3758,15 @@ def cases() -> list[Case]:
     )
     out.append(Case("record_rewrites", "server.memory.store.record_rewrites", _record_rewrites, {}))
     out.append(Case("record_query.at", "server.memory.store.record_query", _record_query_at, {}))
+    out.append(
+        Case(
+            "record_query.at_fenced",
+            "server.memory.store.record_query",
+            _record_query_at,
+            {},
+            rows=_USER_ERASURE_ROWS,
+        )
+    )
     out.append(Case("decision_people", "server.memory.store.decision_people", _decision_people, {}))
     out.append(
         Case("decision_reviews", "server.memory.store.decision_reviews", _decision_reviews, {})
