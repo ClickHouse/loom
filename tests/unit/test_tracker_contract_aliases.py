@@ -391,13 +391,15 @@ def _source_on_clickhouse(
     rows: list[str],
     tables: tuple[str, ...] = ("github_issues", "github_prs"),
     ns: str | None = None,
+    audience: dict[str, list[str]] | None = None,
 ):
     """A tracker source whose `tables` are tables on clickhouse-local with the columns
     `described` names, holding `rows`; every read goes through the contract check and
-    `_rows`' rewrite. `ns` is the tracker namespace, the public one by default."""
+    `_rows`' rewrite. `ns` is the tracker namespace, the public one by default, and
+    `audience` what the restricted one declares."""
     from tests.unit.test_tracker_sources import ORG, PUB, _with_sources
 
-    _with_sources(monkeypatch)
+    _with_sources(monkeypatch, audience)
     monkeypatch.setattr(
         "server.tracker.store.source.base.settings.tracker_live_serve", True, raising=False
     )
@@ -572,6 +574,7 @@ async def test_the_incidents_read_runs_on_a_tracker_without_has_test(monkeypatch
         ],
         tables=("github_issues", "github_prs", "core_incidents"),
         ns=PRIV,
+        audience={"containers": ["i"]},
     )
 
     async def restricted(org: str, ns: str) -> bool:
@@ -619,6 +622,7 @@ async def test_the_context_reads_run_on_incident_and_case_views_with_only_their_
         ],
         tables=("github_issues", "github_prs", "core_incidents", "support_cases"),
         ns=PRIV,
+        audience={"containers": ["acme/incidents", "acme/cases"]},
     )
 
     async def restricted(org: str, ns: str) -> bool:

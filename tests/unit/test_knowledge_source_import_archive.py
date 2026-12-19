@@ -119,10 +119,7 @@ def w(monkeypatch: pytest.MonkeyPatch) -> World:
         world.order.append(f"lease {org}/{namespace}")
         yield
 
-    async def read_state(src: KnowledgeSource) -> dict[str, str]:
-        return {}
-
-    async def ask_turn(src: KnowledgeSource, state: dict[str, str], **_: Any) -> str:
+    async def ask_turn(src: KnowledgeSource, **_: Any) -> str:
         world.order.append("turn")
         return STARTS
 
@@ -135,7 +132,6 @@ def w(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(leases, "holding", holding)
     monkeypatch.setattr(sources, "_source_or_404", source_or_404)
     monkeypatch.setattr(sources, "sources_lease", sources_lease)
-    monkeypatch.setattr(sources, "_read_state", read_state)
     monkeypatch.setattr(sources, "ask_turn", ask_turn)
     monkeypatch.setattr(audit, "emit", emit)
     monkeypatch.setattr(archive_import, "writer_actor", lambda: ADMIN)
