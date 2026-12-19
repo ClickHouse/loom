@@ -1084,12 +1084,14 @@ def test_a_link_whose_target_climbs_out_of_another_link_names_that_link(
 @pytest.mark.skipif(sys.platform != "darwin", reason="Seatbelt is macOS's")
 def test_the_macos_start_check_imports_python_under_the_profile(tmp_path: Path) -> None:
     """The service starts where a confined child imports a module it has not loaded,
-    and refuses where the profile closes Python's own library."""
+    though the frozen `os` module's source cannot be read (a stdlib shipped without
+    sources has none), and refuses where the profile closes Python's own library."""
     import sysconfig
 
     from loom_extractor import __main__ as entry
 
     entry.refuse_unsandboxed(str(tmp_path))
+    entry.refuse_unsandboxed(os.path.realpath(os.__file__))
     stdlib = os.path.realpath(sysconfig.get_paths()["stdlib"])
     with pytest.raises(SystemExit, match="none could extract"):
         entry.refuse_unsandboxed(stdlib)

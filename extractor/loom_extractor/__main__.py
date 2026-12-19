@@ -86,6 +86,7 @@ _SANDBOXED = """import sys
 from loom_extractor.child import sandbox
 try:
     sandbox(sys.argv[1])
+    sys.modules.pop("colorsys", None)
     import colorsys
 except (OSError, ImportError) as e:
     sys.exit(str(e).splitlines()[0])
