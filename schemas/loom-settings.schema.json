@@ -8846,11 +8846,6 @@
           "type": "number",
           "description": "`max_execution_time` on the remote of a read that sends no budget, seconds; the receive timeout is the larger of this and the largest tracker read budget, plus 5 s."
         },
-        "tracker_org": {
-          "default": "",
-          "type": "string",
-          "description": "The loom org the tracker namespaces belong to; empty (default) = none, so no tracker namespace serves and self-service sources are refused until it is set."
-        },
         "tracker_patch_line_timeout_s": {
           "default": 3.0,
           "exclusiveMinimum": 0,
@@ -8923,7 +8918,7 @@
         "tracker_sources_json": {
           "default": "",
           "type": "string",
-          "description": "Every tracker source and the namespaces that read them: {\"sources\": {\"<name>\": {\"host\": \"x.clickhouse.cloud\", \"port\": 8443, \"secure\": true, \"database\": \"loom_tracker\"}}, \"namespaces\": {\"qa-<team>\": {\"source\": \"<name>\", \"repos\": [\"Org/repo\"], \"restricted\": false}}}. A restricted namespace adds \"audience\": {\"containers\": [\"Org/repo\"], \"values\": [\"<value>\"]}, the restricted rows it reads, and serves nothing without one. A namespace naming an unknown source does not serve (one error line, never a guess)."
+          "description": "Every tracker source and the namespaces that read them: {\"sources\": {\"<name>\": {\"host\": \"x.clickhouse.cloud\", \"port\": 8443, \"secure\": true, \"database\": \"loom_tracker\"}}, \"namespaces\": {\"qa-<team>\": {\"org\": \"<org>\", \"source\": \"<name>\", \"repos\": [\"Org/repo\"], \"restricted\": false}}}. Each namespace belongs to its \"org\", and a source serves the one org its namespaces name. A restricted namespace adds \"audience\": {\"containers\": [\"Org/repo\"], \"values\": [\"<value>\"]}, the restricted rows it reads, and serves nothing without one. A namespace naming no org or an unknown source, and a source named by namespaces of two orgs, do not serve (one error line, never a guess)."
         },
         "tracker_sources_refresh_seconds": {
           "default": 60.0,

@@ -3510,7 +3510,7 @@ requests. That design has to answer what this page found:
   tracker namespace) predicate on every read.
 - A source serves only with `github_issues`, `github_prs` and `edges` ([record
   contract](../features/tracker/record-contract.md)); the contract's `source_id` names a
-  repository; and tracker namespaces belong to `LOOM_TRACKER_ORG` alone.
+  repository; and each tracker namespace and source belongs to one org.
 - An issue of a private team, or read through a person's connected account, is private
   (`is_private = 1`). The contract derives an item's id from `source_id`, which changes
   when an issue moves to another team; the design changes the contract to take the

@@ -2393,18 +2393,17 @@ The tracker plane: records, duplicate checks, bisect.
 | `LOOM_TRACKER_CIRCUIT_FAILURE_THRESHOLD` | `int` | `3` |  | Consecutive failures of a tracker source's credential that open its breaker. |
 | `LOOM_TRACKER_CIRCUIT_COOLDOWN_S` | `float` | `120.0` |  | Seconds an open breaker stays open before one probe read (at least 1 s). |
 
-### Tracker org and code-namespace bindings
+### Tracker code-namespace bindings
 
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
-| `LOOM_TRACKER_ORG` | `str` | `''` |  | The loom org the tracker namespaces belong to; empty (default) = none, so no tracker namespace serves and self-service sources are refused until it is set. |
 | `LOOM_TRACKER_CODE_NAMESPACE_BINDINGS_JSON` | `str` | `''` |  | Which tracker namespace a code namespace reads its facts from: glob keys over the operator's repositories' namespaces → namespace, e.g. {"code-myrepo*": "tracker-myrepo"}; a code.repo.add_branch branch of one reads that repository's links. '' = no QA facts. |
 
 ### Tracker sources and the record contract
 
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
-| `LOOM_TRACKER_SOURCES_JSON` | `str` | `''` |  | Every tracker source and the namespaces that read them: {"sources": {"<name>": {"host": "x.clickhouse.cloud", "port": 8443, "secure": true, "database": "loom_tracker"}}, "namespaces": {"qa-<team>": {"source": "<name>", "repos": ["Org/repo"], "restricted": false}}}. A restricted namespace adds "audience": {"containers": ["Org/repo"], "values": ["<value>"]}, the restricted rows it reads, and serves nothing without one. A namespace naming an unknown source does not serve (one error line, never a guess). |
+| `LOOM_TRACKER_SOURCES_JSON` | `str` | `''` |  | Every tracker source and the namespaces that read them: {"sources": {"<name>": {"host": "x.clickhouse.cloud", "port": 8443, "secure": true, "database": "loom_tracker"}}, "namespaces": {"qa-<team>": {"org": "<org>", "source": "<name>", "repos": ["Org/repo"], "restricted": false}}}. Each namespace belongs to its "org", and a source serves the one org its namespaces name. A restricted namespace adds "audience": {"containers": ["Org/repo"], "values": ["<value>"]}, the restricted rows it reads, and serves nothing without one. A namespace naming no org or an unknown source, and a source named by namespaces of two orgs, do not serve (one error line, never a guess). |
 | `LOOM_TRACKER_SOURCE_CHECK_TIMEOUT_S` | `float` | `8.0` | live | Seconds tracker.source_check waits for a source's contract check. |
 | `LOOM_TRACKER_SOURCE_CONNECT_TIMEOUT_S` | `float` | `5.0` |  | Seconds Loom waits to connect to a tracker source's ClickHouse. Read when a source's client is built, which is kept per credential. |
 | `LOOM_TRACKER_RESTRICTED_REPOS_JSON` | `str` | `''` |  | The repositories whose numbers name a restricted namespace's escalations and core incidents, as `Org/repo`: {"escalation": "Org/escalations", "incident": "Org/incidents"}. `escalation_context` / `incident_context` read the record `Org/repo#<number>`; a kind with no repository here reads no record by number. A restricted namespace whose audience names the incident repository also reads the incident lifecycle table. |

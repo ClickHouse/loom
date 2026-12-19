@@ -432,6 +432,30 @@ declares the audience (`tracker.source.set_audience`) once every replica runs th
 release: an older replica that rewrites the source's row (a rotate or a mapping change)
 drops the audience, and the namespace then serves nothing until it is declared again.
 
+## Tracker bindings per org
+
+Each tracker namespace of `LOOM_TRACKER_SOURCES_JSON` names the org it belongs to
+(`"org"`), and `LOOM_TRACKER_ORG` is gone ([configuration](../features/tracker/record-contract.md#configuration)).
+A namespace entry without `org` serves nothing and is logged once. No migration is
+involved. Upgrade in this order:
+
+1. Before the upgrade, add `"org": "<the current LOOM_TRACKER_ORG>"` to every namespace
+   entry. An older replica ignores the key.
+2. Roll out the release. Until `LOOM_TRACKER_ORG` is removed, every replica of the new
+   release logs it as an unknown setting.
+3. Remove `LOOM_TRACKER_ORG`, and `tracker_org` from a settings file.
+4. Add namespace entries of other orgs only once no older replica runs: an older replica
+   serves every entry under its `LOOM_TRACKER_ORG` and registers its directory rows
+   there.
+5. When `loom doctor` reports a changed configuration fingerprint, because the former
+   tracker org was named by no other setting or entry, stage it with
+   `loom cell update --config`.
+
+During the rollout an older replica serves only its former tracker org's self-service
+sources; a call for another org's source that lands on it answers as for an unknown name.
+`loom tracker-*` and `loom tracker-feed` commands take `--org`, which defaults to the one
+org the tracker configuration names.
+
 ## The speaker erasure request
 
 `erasure.request` with `scope_type` `speaker` (the speaker erasure) changes in a later minor

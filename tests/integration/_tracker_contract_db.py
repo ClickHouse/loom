@@ -534,7 +534,6 @@ async def tracker_contract_db(ch_client: Any, monkeypatch: pytest.MonkeyPatch) -
         )
         ch_client.command(f"GRANT SELECT ON {database}.* TO {user}")
         target = ch_target()
-        monkeypatch.setattr(settings, "tracker_org", db.org)
         monkeypatch.setattr(settings, "tracker_live_serve", True)
         monkeypatch.setattr(settings, "tracker_self_service_enabled", True)
         monkeypatch.setattr(settings, "tracker_self_service_allow_private_hosts", True)
@@ -556,7 +555,8 @@ async def tracker_contract_db(ch_client: Any, monkeypatch: pytest.MonkeyPatch) -
                 {
                     "sources": {db.source: endpoint},
                     "namespaces": {
-                        ns: {"source": db.source, **spec} for ns, spec in db.namespaces().items()
+                        ns: {"org": db.org, "source": db.source, **spec}
+                        for ns, spec in db.namespaces().items()
                     },
                 }
             ),

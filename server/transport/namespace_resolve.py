@@ -73,9 +73,9 @@ def known_namespaces(org: str) -> dict[str, str]:
     for r in _listed():
         if not org or r.org == org:
             out[r.namespace] = r.repo
-    for ns, t in configured_namespaces().items():
+    for t in configured_namespaces():
         if not org or t.org == org:
-            out.setdefault(ns, (t.repos or [""])[0])
+            out.setdefault(t.namespace, (t.repos or [""])[0])
     return out
 
 
@@ -277,7 +277,8 @@ def suggestable(org: str, names: Callable[[str, str], bool]) -> list[str]:
             )
             if names(org, r.namespace) or not (restricted or may_be_closed(r.org, r.namespace)):
                 out.append(r.namespace)
-        for ns, t in configured_namespaces().items():
+        for t in configured_namespaces():
+            ns = t.namespace
             if org and t.org != org:
                 continue
             # `restricted` is the source's credential flag; the row's classification

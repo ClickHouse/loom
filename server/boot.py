@@ -432,18 +432,27 @@ async def start_postgres(ch: Any) -> None:
         await restore_backlog.drop_leftover(ch)
 
 
+def operator_orgs() -> set[str]:
+    """The orgs the operator's code and tracker entries name: a cell's configured orgs
+    count them (`server.core.cell.set_operator_orgs`), and `server.core` may import
+    neither plane."""
+    from server.code.domain.index import repos
+    from server.tracker.domain import sources
+
+    return repos.operator_orgs() | sources.operator_orgs()
+
+
 async def require_storage_authority(ch: Any) -> None:
     """The memory authority this replica is configured for, checked against the
     deployment's record (`server.core.pg_profile`), once `start_postgres` and the
     ClickHouse migrations have run. Raises to refuse the boot. Under Postgres, a
     replicated ClickHouse needs a cluster listing its replicas, which a confirm asks
     (`unconfirmed.require_listing`)."""
-    from server.code.domain.index import repos
     from server.core import cell, pg, pg_profile, unconfirmed
 
     # The heartbeat reports the fingerprint with or without LOOM_CELL, and prepare
-    # accepts it from then: it counts the code orgs in every server process.
-    cell.set_code_orgs(repos.operator_orgs)
+    # accepts it from then: it counts the operator's orgs in every server process.
+    cell.set_operator_orgs(operator_orgs)
     await pg_profile.require_authority(ch)
     if pg.enabled():
         # Both stores record it now: the store identity the cell's fingerprint carries,
@@ -1329,10 +1338,9 @@ async def calibrate_similarity_gates() -> None:
 async def start_cell_state() -> list[asyncio.Task[None]]:
     """The workers child of a cell's process reads its cell's rows before its workers
     start, then on a timer; a failed read leaves it gated."""
-    from server.code.domain.index import repos
     from server.core import cell, org_registry, pg_profile
 
-    cell.set_code_orgs(repos.operator_orgs)
+    cell.set_operator_orgs(operator_orgs)
     if not cell.deployment_id():
         cell.set_deployment_id(await pg_profile.deployment_id())
     org_registry.hold()  # its workers judge orgs as the parent does

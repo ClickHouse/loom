@@ -256,9 +256,12 @@ def _wire(
         ],
     )
     gate_lists(monkeypatch)
-    # With a source, org `o` is the tracker org: the sources are that org's.
-    monkeypatch.setattr(settings, "tracker_org", "o" if qa else "", raising=False)
-    monkeypatch.setattr(_sources, "endpoints", lambda: {"qa": object()} if qa else {})
+    # With a source, org `o` has one: the sources are that org's.
+    monkeypatch.setattr(
+        _sources,
+        "endpoints_for",
+        lambda org: {"qa": SimpleNamespace(key="qa")} if qa and org == "o" else {},
+    )
     monkeypatch.setattr("server.tracker.domain.sources.credential_configured", lambda *_a, **_k: qa)
     return ch
 

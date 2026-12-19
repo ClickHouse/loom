@@ -15,14 +15,43 @@ from server.cli._ch import dry_run_orgs, run_connected
 if TYPE_CHECKING:
     from server.tracker.api.models import DanglingEdges, TemplateReadiness
 
+
+def tracker_org_of(args: argparse.Namespace) -> str:
+    """The org a tracker command acts in: its `--org`, else the one org the tracker
+    configuration this process has read names (the operator's entries, and the registry's
+    rows once the command has read them). Exits 2 when it names several, or none."""
+    from server.tracker.domain import sources
+
+    if getattr(args, "org", None):
+        return str(args.org)
+    named = {org for org, _ in sources.namespace_entries()}
+    orgs = sorted(named | {ep.org for ep in sources.endpoints().values() if ep.org})
+    if len(orgs) == 1:
+        return orgs[0]
+    print(
+        "this deployment has tracker sources in several orgs; pass --org "
+        f"(one of: {', '.join(orgs)})"
+        if orgs
+        else "no tracker source is configured; pass --org",
+        file=sys.stderr,
+    )
+    raise SystemExit(2)
+
+
+_ORG_HELP = (
+    "the org of the tracker namespace (default: the one org the tracker configuration "
+    "names; required when it names several)"
+)
+
 # ----------------------------------------------------------------------
 # loom tracker-probe — first contact with the tracker source
 
 
 def _cmd_tracker_probe(args: argparse.Namespace) -> int:
     """Counts and the newest timestamp per upstream table per configured
-    credential, the breaker states and the configured namespaces — what the
-    live source will serve before it serves it. Read-only."""
+    credential, the breaker states and each org's configured namespaces and
+    repository routing — what the live source will serve before it serves it.
+    Read-only."""
     import asyncio
 
     async def _run() -> int:
@@ -33,11 +62,15 @@ def _cmd_tracker_probe(args: argparse.Namespace) -> int:
             out = await qa_intel.probe()
         finally:
             await qa_intel.close()
-        out["routing"] = repo_namespaces()
-        out["namespaces"] = {
-            ns: {"repos": list(c.repos), "restricted": c.restricted, "credential": c.credential}
-            for ns, c in configured_namespaces().items()
-        }
+        namespaces: dict[str, dict[str, Any]] = {}
+        for c in configured_namespaces():
+            namespaces.setdefault(c.org, {})[c.namespace] = {
+                "repos": list(c.repos),
+                "restricted": c.restricted,
+                "credential": c.credential,
+            }
+        out["routing"] = {org: repo_namespaces(org) for org in namespaces}
+        out["namespaces"] = namespaces
         print(json.dumps(out, indent=2, default=str))
         return 0 if out.get("configured") else 1
 
@@ -50,7 +83,7 @@ def register_tracker_probe(sub: Any) -> None:
         "tracker-probe",
         help="Read-only first contact with the tracker source: "
         "counts and newest timestamps per upstream table per credential, breaker states, "
-        "the configured tracker namespaces.",
+        "each org's configured tracker namespaces.",
     ).set_defaults(func=_cmd_tracker_probe)
 
 
@@ -64,8 +97,7 @@ def _cmd_tracker_dupcheck_fit(args: argparse.Namespace) -> int:
     fit (coefficients, curve, holdout) and store it — the weekly leg of the
     tracker_links pass, run now. `--dry-run` fits and prints without writing."""
 
-    if not args.org:
-        raise SystemExit("no tracker org: pass --org or set LOOM_TRACKER_ORG")
+    args.org = tracker_org_of(args)
 
     async def _run(ch: Any) -> tuple[int, dict[str, Any]]:
         from server.llm import customer
@@ -114,19 +146,13 @@ def _cmd_tracker_dupcheck_fit(args: argparse.Namespace) -> int:
 
 def register_tracker_dupcheck_fit(sub: Any) -> None:
     """`loom tracker-dupcheck-fit` on the operator CLI."""
-    from server.settings import settings
-
     p = sub.add_parser(
         "tracker-dupcheck-fit",
         help="Refit tracker.duplicate_check's calibrated confidence for one tracker namespace now: "
         "replays the duplicate gold at filing time, fits, stores the fit.",
     )
     p.add_argument("--namespace", required=True, help="the tracker namespace")
-    p.add_argument(
-        "--org",
-        default=settings.tracker_org,
-        help="the org of the tracker namespace (default: LOOM_TRACKER_ORG)",
-    )
+    p.add_argument("--org", default="", help=_ORG_HELP)
     p.add_argument(
         "--negatives",
         type=int,
@@ -150,8 +176,7 @@ def _cmd_tracker_embed_reset(args: argparse.Namespace) -> int:
     never revisit. Unchanged digests are skipped, so this costs one full
     read and only the embeddings that actually changed."""
 
-    if not args.org:
-        raise SystemExit("no tracker org: pass --org or set LOOM_TRACKER_ORG")
+    args.org = tracker_org_of(args)
 
     async def _run(ch: Any) -> int:
         from server.tracker.app.embed_index import KINDS, cursor_state
@@ -172,8 +197,6 @@ def _cmd_tracker_embed_reset(args: argparse.Namespace) -> int:
 
 def register_tracker_embed_reset(sub: Any) -> None:
     """`loom tracker-embed-reset` on the operator CLI."""
-    from server.settings import settings
-
     p = sub.add_parser(
         "tracker-embed-reset",
         help="Clear the tracker_embed pass cursors of one tracker namespace so the next "
@@ -181,11 +204,7 @@ def register_tracker_embed_reset(sub: Any) -> None:
         "Dry run by default (prints the cursors); --apply clears them.",
     )
     p.add_argument("--namespace", required=True, help="the tracker namespace")
-    p.add_argument(
-        "--org",
-        default=settings.tracker_org,
-        help="the org of the tracker namespace (default: LOOM_TRACKER_ORG)",
-    )
+    p.add_argument("--org", default="", help=_ORG_HELP)
     p.add_argument("--kind", default="", help="issue or pr (default: both)")
     add_apply_flags(p, writes="clear the cursors")
     p.set_defaults(func=_cmd_tracker_embed_reset)
@@ -281,9 +300,10 @@ def _cmd_tracker_contract_check(args: argparse.Namespace) -> int:
     optional tables, feature columns and what a sample of their rows holds,
     which templates the source provides, what item ids follow, the edges of a
     sample whose end matches no item row, and whether each restricted namespace
-    declares an audience. Exit 0 when every checked source meets it and every
-    restricted namespace has one, whatever templates it does not provide.
-    Read-only."""
+    declares an audience. `--source` and `--namespace` name one of an org's
+    (`tracker_org_of`); without them every org's sources are checked. Exit 0 when every
+    checked source meets it and every restricted namespace has one, whatever
+    templates it does not provide. Read-only."""
     import asyncio
     import time
 
@@ -300,16 +320,25 @@ def _cmd_tracker_contract_check(args: argparse.Namespace) -> int:
         from server.tracker.store.source import qa_intel
 
         eps = sources.endpoints()
-        names = [args.source] if getattr(args, "source", "") else sorted(eps)
-        if getattr(args, "namespace", ""):
-            entry = sources.namespace_entries().get(args.namespace)
+        names = sorted(eps)
+        only, org = getattr(args, "namespace", ""), ""
+        if only:
+            org = tracker_org_of(args)
+            entry = sources.namespace_entries_for(org).get(only)
             if entry is None:
                 print(
-                    f"namespace {args.namespace!r} is not a configured tracker namespace",
+                    f"namespace {only!r} is not a tracker namespace of org {org!r}",
                     file=sys.stderr,
                 )
                 return 1
             names = [entry.source]
+        elif getattr(args, "source", ""):
+            org = tracker_org_of(args)
+            key = sources.key_for(org, args.source)
+            if key is None:
+                print(f"{args.source!r} is not a tracker source of org {org!r}", file=sys.stderr)
+                return 1
+            names = [key]
         reports: dict[str, Any] = {}
         rc = 0
         try:
@@ -331,11 +360,10 @@ def _cmd_tracker_contract_check(args: argparse.Namespace) -> int:
                     )
                     rc = 1
                     continue
-                only = getattr(args, "namespace", "")
                 entries = [
                     e
                     for e in sources.namespace_entries().values()
-                    if not only or e.namespace == only
+                    if not only or (e.org, e.namespace) == (org, only)
                 ]
                 deadline = time.monotonic() + float(settings.tracker_source_check_timeout_s)
                 # The operator reads every namespace's unmatched containers, and the
@@ -389,7 +417,8 @@ def register_tracker_contract_check(sub: Any) -> None:
         "follow and the dangling edges of a sample. Exit 0 when every checked source meets "
         "it and every restricted namespace declares an audience.",
     )
-    p.add_argument("--source", default="", help="check one source by name")
+    p.add_argument("--source", default="", help="check one source of the org by name")
     p.add_argument("--namespace", default="", help="check the source of one tracker namespace")
+    p.add_argument("--org", default="", help=_ORG_HELP)
     p.add_argument("--json", action="store_true", help="machine-readable report")
     p.set_defaults(func=_cmd_tracker_contract_check)

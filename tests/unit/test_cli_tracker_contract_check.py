@@ -87,6 +87,7 @@ def _source_with_two_private_namespaces(monkeypatch: pytest.MonkeyPatch) -> None
 
     entries = {
         "tracker-w": NamespaceEntry(
+            org="acme",
             namespace="tracker-w",
             source="src",
             repos=("acme/widgets",),
@@ -94,15 +95,25 @@ def _source_with_two_private_namespaces(monkeypatch: pytest.MonkeyPatch) -> None
             audience=Audience(containers=["acme/widgets", "acme/gone"], values=["widgets"]),
         ),
         "tracker-n": NamespaceEntry(
-            namespace="tracker-n", source="src", repos=("acme/billing",), restricted=True
+            org="acme",
+            namespace="tracker-n",
+            source="src",
+            repos=("acme/billing",),
+            restricted=True,
         ),
         "tracker-p": NamespaceEntry(
-            namespace="tracker-p", source="src", repos=("acme/widgets",), restricted=False
+            org="acme",
+            namespace="tracker-p",
+            source="src",
+            repos=("acme/widgets",),
+            restricted=False,
         ),
     }
-    monkeypatch.setattr(sources, "endpoints", lambda: {"src": SimpleNamespace(database="db")})
+    endpoint = SimpleNamespace(database="db", org="acme")
+    monkeypatch.setattr(sources, "endpoints", lambda: {"src": endpoint})
     monkeypatch.setattr(sources, "credential_configured", lambda name: True)
     monkeypatch.setattr(sources, "namespace_entries", lambda: entries)
+    monkeypatch.setattr(sources, "namespace_entries_for", lambda org: entries)
     monkeypatch.setattr(qa_intel, "close", _close)
     monkeypatch.setattr(contract, "check", _check)
     monkeypatch.setattr(source_health, "containers_present", _present)
@@ -150,7 +161,7 @@ def test_the_json_report_lists_the_audiences_beside_the_contract(
     )
     assert w["tables"]["support_cases"] == "containers+values"
     # one namespace: only its line
-    args = argparse.Namespace(source="", namespace="tracker-w", json=True)
+    args = argparse.Namespace(source="", namespace="tracker-w", org="acme", json=True)
     assert tracker._cmd_tracker_contract_check(args) == 0
     assert [a["namespace"] for a in json.loads(capsys.readouterr().out)["src"]["audiences"]] == [
         "tracker-w"

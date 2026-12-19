@@ -95,34 +95,35 @@ def test_the_registry_keeps_a_valid_audience_and_drops_a_malformed_one(caplog) -
 
 def test_the_sources_json_keeps_a_valid_audience_and_ignores_a_standard_ones(caplog) -> None:
     qs.reset_warnings_for_tests()
-    known = {"qa"}
     with caplog.at_level(logging.WARNING):
         ok = qs._entry_from_json(
+            ORG,
             "tracker-a",
+            "qa",
             {
                 "source": "qa",
                 "repos": ["acme/a"],
                 "restricted": True,
                 "audience": {"values": ["v"]},
             },
-            known,
         )
         bad = qs._entry_from_json(
+            ORG,
             "tracker-b",
+            "qa",
             {
                 "source": "qa",
                 "repos": ["acme/b"],
                 "restricted": True,
                 "audience": {"containers": ["acme/zz-hidden#1"]},
             },
-            known,
         )
         std = qs._entry_from_json(
-            "tracker-c", {"source": "qa", "repos": ["acme/c"], "audience": {"values": ["v"]}}, known
+            ORG, "tracker-c", "qa", {"repos": ["acme/c"], "audience": {"values": ["v"]}}
         )
-    assert ok is not None and ok.audience == Audience(values=["v"])
-    assert bad is not None and bad.audience is None and bad.restricted
-    assert std is not None and std.audience is None
+    assert ok.audience == Audience(values=["v"])
+    assert bad.audience is None and bad.restricted
+    assert std.audience is None
     said = " ".join(r.getMessage() for r in caplog.records)
     assert "tracker-b: audience is not valid (containers: " in said
     assert "entry 0 is not a container" in said
@@ -135,8 +136,8 @@ def test_a_map_written_before_audiences_serves_nothing_and_keeps_its_types() -> 
     old = {"tracker-x": {"repos": ["acme/x"], "restricted": True, "join_policy": ""}}
     (spec,) = rs._namespaces_of(json.dumps(old), org=ORG, name=SOURCE).values()
     assert spec == old["tracker-x"]
-    entry = qs._entry_from_json("tracker-x", {"source": "qa", **spec}, {"qa"})
-    assert entry is not None and entry.restricted and entry.audience is None
+    entry = qs._entry_from_json(ORG, "tracker-x", "qa", spec)
+    assert entry.restricted and entry.audience is None
 
 
 # ---------------------------------------------------------------- set_audience
@@ -217,7 +218,7 @@ async def test_an_admin_view_leaves_no_failed_read_noted(_cfg, monkeypatch) -> N
 
     monkeypatch.setattr(h, "_admits", _unreadable)
     fail_closed.reset()
-    entry = qs.NamespaceEntry(namespace=PRIVATE, source=SOURCE, repos=(), restricted=True)
+    entry = qs.NamespaceEntry(org=ORG, namespace=PRIVATE, source=SOURCE, repos=(), restricted=True)
     assert await h._administered(ORG, [entry]) == set()
     assert not fail_closed.unreadable()
 
@@ -249,13 +250,13 @@ async def test_a_write_stores_the_audience_and_leaves_every_other_namespace_as_i
     spec = after[PRIVATE]
     assert isinstance(spec["repos"], list) and spec["restricted"] is True
     assert isinstance(spec["join_policy"], str)
-    assert qs.namespace_entries()[PRIVATE].audience == Audience(
+    assert qs.namespace_entries()[(ORG, PRIVATE)].audience == Audience(
         containers=["acme/a"], values=["billing"]
     )
     # null removes it: the namespace then serves nothing
     out = await _set(PRIVATE, None)
     assert "audience" not in _stored(ch)[PRIVATE] and not out.check.ok
-    assert qs.namespace_entries()[PRIVATE].audience is None
+    assert qs.namespace_entries()[(ORG, PRIVATE)].audience is None
 
 
 async def test_a_write_keeps_what_was_written_during_its_check(_cfg, present, monkeypatch) -> None:
@@ -371,39 +372,43 @@ async def test_an_add_answers_the_check_of_each_private_namespace_it_names(_cfg,
     assert present == [["acme/a", "acme/gone"]]
 
 
-def test_a_tracker_namespace_is_built_from_its_own_entry_only(monkeypatch) -> None:
+def test_tracker_namespaces_are_parsed_once_per_configuration(monkeypatch) -> None:
+    """Every tracker request builds its namespace: the configuration is parsed once, and
+    again only when it changes."""
     from server.tracker.domain import namespaces
 
-    monkeypatch.setattr(qs.settings, "tracker_org", ORG)
-    monkeypatch.setattr(
-        qs.settings,
-        "tracker_sources_json",
-        json.dumps(
-            {
-                "sources": {"qa": {"host": "db.example.com", "database": "loom"}},
-                "namespaces": {
-                    **{
-                        f"tracker-{i}": {"source": "qa", "repos": [f"acme/r{i}"]} for i in range(20)
-                    },
-                    # strips to a name already given: the later entry wins in both reads
-                    " tracker-7": {"source": "qa", "repos": ["acme/later"]},
-                },
-            }
-        ),
-    )
+    def _configured(later: str) -> str:
+        entries = {
+            f"tracker-{i}": {"org": ORG, "source": "qa", "repos": [f"acme/r{i}"]} for i in range(20)
+        }
+        # strips to a name already given: the later entry wins
+        entries[" tracker-7"] = {"org": ORG, "source": "qa", "repos": [later]}
+        sources = {"qa": {"host": "db.example.com", "database": "loom"}}
+        return json.dumps({"sources": sources, "namespaces": entries})
+
+    monkeypatch.setattr(qs.settings, "tracker_sources_json", _configured("acme/later"))
+    qs.reset_warnings_for_tests()
     parsed: list[str] = []
     parse = qs._entry_from_json
 
-    def _counted(ns: str, raw: Any, known: set[str]) -> Any:
+    def _counted(org: str, ns: str, source: str, raw: Any) -> Any:
         parsed.append(ns)
-        return parse(ns, raw, known)
+        return parse(org, ns, source, raw)
 
     monkeypatch.setattr(qs, "_entry_from_json", _counted)
     built = namespaces.tracker_namespace(ORG, "tracker-7")
-    assert parsed == ["tracker-7", "tracker-7"]
     assert built is not None and built.repos == ("acme/later",)
-    assert built == namespaces.configured_namespaces()["tracker-7"]
+    assert len(parsed) == 20
+    for _ in range(3):
+        assert namespaces.tracker_namespace(ORG, "tracker-7") == built
     assert namespaces.tracker_namespace(ORG, "tracker-missing") is None
+    assert namespaces.tracker_namespace("another-org", "tracker-7") is None
+    assert built == namespaces.org_namespaces(ORG)["tracker-7"]
+    assert len(parsed) == 20
+    monkeypatch.setattr(qs.settings, "tracker_sources_json", _configured("acme/changed"))
+    changed = namespaces.tracker_namespace(ORG, "tracker-7")
+    assert changed is not None and changed.repos == ("acme/changed",)
+    assert len(parsed) == 40
 
 
 def test_a_remembered_duplicate_check_is_not_replayed_once_an_audience_it_read_changes(
@@ -447,7 +452,7 @@ async def test_unmatched_containers_are_named_to_an_admin_and_counted_for_anyone
     assert admin.tables["support_cases"] == "containers+values"
     assert admin.tables[INSTANCES] == "values"
     entry = qs.NamespaceEntry(
-        namespace=PRIVATE, source=SOURCE, repos=(), restricted=True, audience=aud
+        org=ORG, namespace=PRIVATE, source=SOURCE, repos=(), restricted=True, audience=aud
     )
     (viewer,) = await h.audience_checks(
         SOURCE, "db", report, [entry], admin=set(), deadline=_deadline()
@@ -461,6 +466,7 @@ async def test_the_namespaces_of_a_source_are_checked_with_one_read_of_their_con
     report = rc.diff(SOURCE, "db", _full_schema())
     entries = [
         qs.NamespaceEntry(
+            org=ORG,
             namespace=f"tracker-{c}",
             source=SOURCE,
             repos=(),

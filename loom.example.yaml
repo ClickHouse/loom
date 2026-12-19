@@ -7377,11 +7377,7 @@ settings:
   # Seconds an open breaker stays open before one probe read (at least 1 s). [restart]
   # tracker_circuit_cooldown_s: 120.0
 
-  # --- tracker org and code-namespace bindings ---
-
-  # The loom org the tracker namespaces belong to; empty (default) = none, so no tracker
-  # namespace serves and self-service sources are refused until it is set. [restart]
-  # tracker_org: ""
+  # --- tracker code-namespace bindings ---
 
   # Which tracker namespace a code namespace reads its facts from: glob keys over the
   # operator's repositories' namespaces → namespace, e.g. {"code-myrepo*":
@@ -7393,11 +7389,13 @@ settings:
 
   # Every tracker source and the namespaces that read them: {"sources": {"<name>":
   # {"host": "x.clickhouse.cloud", "port": 8443, "secure": true, "database":
-  # "loom_tracker"}}, "namespaces": {"qa-<team>": {"source": "<name>", "repos":
-  # ["Org/repo"], "restricted": false}}}. A restricted namespace adds "audience":
-  # {"containers": ["Org/repo"], "values": ["<value>"]}, the restricted rows it reads,
-  # and serves nothing without one. A namespace naming an unknown source does not serve
-  # (one error line, never a guess). [restart]
+  # "loom_tracker"}}, "namespaces": {"qa-<team>": {"org": "<org>", "source": "<name>",
+  # "repos": ["Org/repo"], "restricted": false}}}. Each namespace belongs to its "org",
+  # and a source serves the one org its namespaces name. A restricted namespace adds
+  # "audience": {"containers": ["Org/repo"], "values": ["<value>"]}, the restricted rows
+  # it reads, and serves nothing without one. A namespace naming no org or an unknown
+  # source, and a source named by namespaces of two orgs, do not serve (one error line,
+  # never a guess). [restart]
   # tracker_sources_json: ""
 
   # Seconds tracker.source_check waits for a source's contract check. [live]

@@ -500,10 +500,6 @@ Raised in `server/knowledge/app/assigned_sources.py`, `server/knowledge/app/sour
 
 Raised in `server/tracker/app/sources.py`.
 
-#### `BAD_ORG`
-
-Raised in `server/tracker/app/sources.py`.
-
 #### `BAD_PATTERN`
 
 Raised in `server/memory/app/context_offload.py`.

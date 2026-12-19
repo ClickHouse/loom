@@ -65752,6 +65752,7 @@
         "help",
         "source",
         "namespace",
+        "org",
         "json"
        ]
       }
@@ -65786,7 +65787,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "check one source by name",
+       "help": "check one source of the org by name",
        "metavar": null
       },
       {
@@ -65802,6 +65803,21 @@
        "type": null,
        "required": false,
        "help": "check the source of one tracker namespace",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--org"
+       ],
+       "dest": "org",
+       "action": "_StoreAction",
+       "default": "",
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "the org of the tracker namespace (default: the one org the tracker configuration names; required when it names several)",
        "metavar": null
       },
       {
@@ -65896,7 +65912,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "the org of the tracker namespace (default: LOOM_TRACKER_ORG)",
+       "help": "the org of the tracker namespace (default: the one org the tracker configuration names; required when it names several)",
        "metavar": null
       },
       {
@@ -66031,7 +66047,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "the org of the tracker namespace (default: LOOM_TRACKER_ORG)",
+       "help": "the org of the tracker namespace (default: the one org the tracker configuration names; required when it names several)",
        "metavar": null
       },
       {
@@ -66193,13 +66209,13 @@
            ],
            "dest": "org",
            "action": "_StoreAction",
-           "default": null,
+           "default": "",
            "const": null,
            "choices": null,
            "nargs": null,
            "type": null,
-           "required": true,
-           "help": "Loom organization of the tracker record; must match LOOM_TRACKER_ORG",
+           "required": false,
+           "help": "Loom organization of the tracker record; the source is this org's (default: the one org the tracker configuration names)",
            "metavar": null
           },
           {
@@ -66361,13 +66377,13 @@
            ],
            "dest": "org",
            "action": "_StoreAction",
-           "default": null,
+           "default": "",
            "const": null,
            "choices": null,
            "nargs": null,
            "type": null,
-           "required": true,
-           "help": "Loom organization of the tracker record; must match LOOM_TRACKER_ORG",
+           "required": false,
+           "help": "Loom organization of the tracker record; the source is this org's (default: the one org the tracker configuration names)",
            "metavar": null
           },
           {
@@ -66603,13 +66619,13 @@
            ],
            "dest": "org",
            "action": "_StoreAction",
-           "default": null,
+           "default": "",
            "const": null,
            "choices": null,
            "nargs": null,
            "type": null,
-           "required": true,
-           "help": "Loom organization of the tracker record; must match LOOM_TRACKER_ORG",
+           "required": false,
+           "help": "Loom organization of the tracker record; the source is this org's (default: the one org the tracker configuration names)",
            "metavar": null
           },
           {
@@ -66774,13 +66790,13 @@
            ],
            "dest": "org",
            "action": "_StoreAction",
-           "default": null,
+           "default": "",
            "const": null,
            "choices": null,
            "nargs": null,
            "type": null,
-           "required": true,
-           "help": "Loom organization of the tracker record; must match LOOM_TRACKER_ORG",
+           "required": false,
+           "help": "Loom organization of the tracker record; the source is this org's (default: the one org the tracker configuration names)",
            "metavar": null
           },
           {
@@ -66919,13 +66935,13 @@
            ],
            "dest": "org",
            "action": "_StoreAction",
-           "default": null,
+           "default": "",
            "const": null,
            "choices": null,
            "nargs": null,
            "type": null,
-           "required": true,
-           "help": "Loom organization of the tracker record; must match LOOM_TRACKER_ORG",
+           "required": false,
+           "help": "Loom organization of the tracker record; the source is this org's (default: the one org the tracker configuration names)",
            "metavar": null
           },
           {
@@ -70310,7 +70326,7 @@
     },
     {
      "dest": "tracker-probe",
-     "help": "Read-only first contact with the tracker source: counts and newest timestamps per upstream table per credential, breaker states, the configured tracker namespaces.",
+     "help": "Read-only first contact with the tracker source: counts and newest timestamps per upstream table per credential, breaker states, each org's configured tracker namespaces.",
      "metavar": "tracker-probe"
     },
     {

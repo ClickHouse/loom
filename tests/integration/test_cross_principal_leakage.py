@@ -1917,8 +1917,8 @@ def test_a_viewer_writes_no_tracker_source(control_plane_url, seed, tokens) -> N
     """The tracker source writes are not authorized on a namespace, so the token's own
     role decides. Tenant B's viewer and a principal of another org get the gate's 403
     for each of them. A writer of the org passes the gate and is answered by the
-    handler, which refuses a deployment that takes no registrations, an org that is not
-    the tracker org, or a source nobody registered, none of them as a missing role."""
+    handler, which refuses a deployment that takes no registrations, a host it cannot
+    reach, or a source nobody registered in the org, none of them as a missing role."""
     source = {"org": seed.org, "name": "no-such-source"}
     writes = {
         "tracker.source.add": {
