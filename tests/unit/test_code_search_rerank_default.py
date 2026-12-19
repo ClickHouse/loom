@@ -11,6 +11,7 @@ from unittest.mock import patch
 from server.code.app import search as cs
 from server.code.app.search import rerank as cs_rerank
 from server.llm.client import LLMResult
+from server.memory.app import rerank as memory_rerank
 from server.settings import settings
 
 _UNIT = dict(
@@ -80,13 +81,14 @@ def _run(query: str, default: str, kinds: str = "responsibility", **kw: Any):
 
 
 def test_the_reranker_gets_the_org_the_search_addresses() -> None:
-    """The org code.search is called for reaches the reranker, through the ranking and the
-    rerank stage: builtin:local takes its turn at the process's one inference under it."""
+    """The org code.search is called for reaches the rerank service, through the ranking, the
+    rerank stage and its call: builtin:local takes its turn at the process's one inference
+    under it."""
     orgs: list[str] = []
 
-    async def fake_rerank(endpoint, query, units, *, org, top=50, excerpt_chars=300):
+    async def fake_rerank(*, candidates, org, **_kw):
         orgs.append(org)
-        return units, True
+        return list(reversed(candidates))
 
     with (
         patch.multiple(
@@ -96,7 +98,7 @@ def test_the_reranker_gets_the_org_the_search_addresses() -> None:
             code_search_concept_expand_model="",
             code_search_rerank_default="",
         ),
-        patch.object(cs_rerank, "_rerank_units", fake_rerank),
+        patch.object(memory_rerank, "rerank", fake_rerank),
     ):
         asyncio.run(
             cs.search(

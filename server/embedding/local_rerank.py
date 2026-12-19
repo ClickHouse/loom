@@ -132,11 +132,11 @@ class _Turns:
     The seat goes to another org than the one whose inference runs (`holder`) when one asks:
     a search of another org takes it from a search of the holder's org (a search.query
     section waiting for its other section's inference included), which keeps its order
-    (`Busy`) at once. So no org holds the slot and the seat while another org's search wants
-    a turn, and that search's turn comes after the running inference. A seat held by another
-    org than the holder's is kept, so with three orgs asking at once the third can still find
-    no turn, and a search the last rate says could not run once the running inference ends
-    takes none (`admit`). The org is the one the search addresses, which its caller passes.
+    (`Busy`) at once. So no org holds the slot and the seat while another org's search that
+    could still run after the running inference wants a turn (`admit`), and that search's
+    turn comes after the running inference. A seat held by another org than the holder's is
+    kept, so with three orgs asking at once the third can still find no turn. The org is the
+    one the search addresses, which its caller passes.
 
     `rate` holds each alias's seconds per character in its last inference here, each pair
     counting PAIR_CHARS beside its text, and `ends` when the running inference should end at
@@ -168,11 +168,14 @@ class _Turns:
         and that one's wait ends as Busy; when the slot is free but the caller's cut is due;
         when `deadline` or the caller's cut less CUT_RESERVE_S (`cut_deadline`, read again
         every _RECHECK_S) passes during the wait; or when a search that finds the slot taken
-        has less time left, before its wait or after it, than `alias`'s last finished
-        inference here took for as much text. Before the wait the time left counts from when
-        the running inference should end (`ends`), and the rate is that of the inference
-        before it, whose own is not known until it ends, so a search the running inference's
-        rate would have let start can still be refused."""
+        could not start in time. Before the wait that is a search with no time left to wait,
+        with `deadline` before the running inference should end (`ends`), or for another org
+        than the holder's with its wait's end before then, as another org's inference does
+        not move the caller's cut (`BudgetDeadline`); or with less time left after `ends`
+        than `alias`'s last finished inference here took for as much text. That rate is the
+        one before the running inference's, which is not known until it ends, so a search the
+        running inference's rate would have let start can still be refused. After the wait
+        it is a search with less time left than that rate takes."""
         loop = asyncio.get_running_loop()
 
         def wait_left() -> float:
@@ -189,13 +192,17 @@ class _Turns:
             await self.slot.acquire()  # free: returns without suspending
             self._hold(alias, chars, org)
             return
-        # The time left never rises (`BudgetDeadline`), so a search with none left to wait
-        # gets none by waiting, and takes no seat from another search. Nor does one with less
-        # left after the running inference should end than `alias`'s last finished inference
-        # here took for as much text: it would wait only to be refused, keeping other
-        # searches out meanwhile, a seated one of the holder's org included. The running
-        # inference may end sooner or at a lower rate, but not on that chance.
-        if wait_left() <= 0 or self._too_slow(alias, deadline, chars, self.ends):
+        # Before the seat: a search that could only wait to be refused would keep other
+        # searches from the wait meanwhile, a seated one of the holder's org included. The
+        # holder's org is judged on `deadline` alone, since the running inference may be its
+        # request's other section, whose wait moves the cut out.
+        left = wait_left()
+        until = deadline if org == self.holder else loop.time() + left
+        if (
+            left <= 0
+            or (self.ends is not None and until < self.ends)
+            or self._too_slow(alias, deadline, chars, self.ends)
+        ):
             raise Busy(alias)
         if (seated := self.seat) is not None:
             # From a release until the waiter it woke runs, the slot is that waiter's.

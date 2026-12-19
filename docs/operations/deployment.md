@@ -1012,12 +1012,14 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
   finds both taken, whose rerank timeout passes while it waits, or whose `search.query`
   section deadline comes within 500 ms meanwhile, keeps its fused order and names `busy`
   in `degraded`, which counts no provider failure. So does one that finds the slot taken,
-  before its wait or after it, with less time left than the alias's last finished inference
-  took for as much text: it starts none, which would end past its deadline and hold the
-  slot from the next search. Before its wait the time left counts from when the running
-  inference should end at that rate, which is the one before it, so a search that would fit
-  were the running inference faster can still keep its order; waiting on that chance, it
-  would keep other searches from the wait. The wait goes to
+  before its wait or after it, with less time left than the alias's last finished
+  inference took for as much text: it starts none, which would end past its deadline and
+  hold the slot from the next search. Before its wait the time left counts from when the
+  running inference should end at its alias's last rate, so a search that would fit were
+  the running inference faster can still keep its order; waiting on that chance, it would
+  keep other searches from the wait. A search of another org than the running inference's
+  keeps its order before its wait too when that inference should end later than 500 ms
+  before its `search.query` section deadline, which it does not move. The wait goes to
   another org than the running inference's when one asks: a search of another org takes
   it from a waiting search of the inference's org (a `search.query` section waiting for
   its other section's inference included), and the search it displaced keeps its fused

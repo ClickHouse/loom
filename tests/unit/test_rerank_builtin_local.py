@@ -1123,6 +1123,64 @@ async def test_a_search_that_could_not_run_after_the_running_inference_takes_no_
 
 
 @pytest.mark.asyncio
+async def test_a_search_of_another_org_whose_cut_comes_before_the_running_inference_ends_takes_no_seat(
+    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another org's inference does not move a search's cut, so a search of another org than
+    the holder's is judged on its wait's end too: org a's inference should take 6 s, and org
+    b's search, with 30 s of rerank deadline but 1 s of cut, would be refused at its cut
+    before that inference ends. It keeps its order as busy at once and takes no seat, and
+    a's waiter keeps the seat and runs."""
+    await _loaded()
+    monkeypatch.setattr(local_rerank, "_RECHECK_S", 30.0)
+    alias = catalog.DEFAULT_LOCAL_RERANK_MODEL
+    reranker = local_rerank.reranker(alias)
+    turns = local_rerank._turns()
+    pair = len("q") + len("x 1") + local_rerank.PAIR_CHARS
+    turns.rate[alias] = 1.0 / pair  # a pair takes 1 s
+    stub_model.hold = threading.Event()
+    try:
+        held = asyncio.create_task(reranker.scores("q", [f"h {i}" for i in range(6)], 30, org="a"))
+        await _until(lambda: len(stub_model.calls) == 1)
+        waiting = asyncio.create_task(reranker.scores("q", ["s 1"], 8, org="a"))
+        await _until(lambda: turns.seat is not None)
+        seat = turns.seat
+        with cut_deadline.cut_by(lambda: 1.0), pytest.raises(local_rerank.Busy):
+            await asyncio.wait_for(reranker.scores("q", ["o 1"], 30, org="b"), 0.1)
+        assert turns.seat is seat and seat is not None and not seat.displaced
+    finally:
+        stub_model.hold.set()
+    assert await held == [float(i) for i in range(6)]
+    assert await waiting == [1.0]
+
+
+@pytest.mark.asyncio
+async def test_a_search_whose_deadline_comes_before_the_running_inference_ends_takes_no_seat(
+    stub_model: type[_StubCrossEncoder],
+) -> None:
+    """A search whose deadline comes before the running inference should end keeps its order
+    as busy at once and takes no seat, with no rate for its alias here too, as when the
+    running inference is another alias's."""
+    await _loaded()
+    alias = catalog.DEFAULT_LOCAL_RERANK_MODEL
+    reranker = local_rerank.reranker(alias)
+    turns = local_rerank._turns()
+    pair = len("q") + len("x 1") + local_rerank.PAIR_CHARS
+    turns.rate[alias] = 1.0 / pair  # a pair takes 1 s
+    stub_model.hold = threading.Event()
+    try:
+        held = asyncio.create_task(reranker.scores("q", [f"h {i}" for i in range(6)], 30, org="a"))
+        await _until(lambda: len(stub_model.calls) == 1)
+        del turns.rate[alias]  # the running inference should end in 6 s, at a rate now gone
+        with pytest.raises(local_rerank.Busy):
+            await asyncio.wait_for(reranker.scores("q", ["s 1"], 2, org="a"), 0.1)
+        assert turns.seat is None
+    finally:
+        stub_model.hold.set()
+    assert await held == [float(i) for i in range(6)]
+
+
+@pytest.mark.asyncio
 async def test_a_search_is_judged_on_arrival_by_the_last_finished_inference_not_the_running_one(
     stub_model: type[_StubCrossEncoder],
 ) -> None:
