@@ -51,8 +51,11 @@ class _Postgres:
         if sql == pg_generations._KIND_OF:
             kind, orgs = args
             self.log.append(("generation", kind))
-            held = [(org, self.generations.get((org, kind))) for org in orgs]
-            return [{"org": org, "generation": g} for org, g in held if g is not None]
+            return [
+                {"org": o, "generation": self.generations[(o, kind)]}
+                for o in orgs
+                if (o, kind) in self.generations
+            ]
         assert sql == pg_overrides._ROWS
         self.log.append("rows")
         return [dict(r) for r in self.rows.values()]

@@ -4,11 +4,10 @@ announced on `loom_generation` once it commits; why it waits for the commit:
 docs/architecture/storage-layout.md#cache-generations.
 
 A notice is `kind:generation:org[:namespace]`, the namespace last so a reserved name that
-holds ':' still parses. `kind_rows` reads a kind's rows on the pool: every process reads the
-deployment's `config` and `providers` kinds, on org '', that way with `current`, since their
-bumps send no notice, and the `blacklist` kind is read that way by a write that captured the
-policy and by a process with no fresh listener, such as the workers child or the CLI (why:
-the same page).
+holds ':' still parses. `kind_rows` and `current` read generations on the pool, for a reader
+that does not wait for a notice: the poll-only `config` and `providers` kinds (no notice is
+sent), and `blacklist` where `server/memory/app/blacklist_guard.py` says (why: the same
+page).
 """
 
 from __future__ import annotations
