@@ -528,6 +528,10 @@ class _Change(NamedTuple):
     options: dict[str, Any]
     # The source's sync-state detail as the change read it.
     detail: dict[str, Any]
+    # The source's controls, read once for the floors a wider window moves and the notice
+    # a check answers; None when unreadable, and left unread when the update neither
+    # widens the window nor may answer the notice.
+    controls: Controls | None
     # The backfill window before the update, and whether the new one moves a channel's
     # read floor down: the write then asks for a full pass.
     held_backfill: int
@@ -604,6 +608,8 @@ async def _change(
     days = held_days if input.backfill_days is None else input.backfill_days
     # Each channel keeps its read_from: a new window moves its floor by the difference.
     config["backfill_days"] = days
+    checks = input.members_notified is not True and bool(added or again)
+    controls = await _controls(src) if days > held_days or checks else None
     change = _Change(
         new=new,
         again=again,
@@ -616,8 +622,9 @@ async def _change(
         probe=KnowledgeSourceProbe(),
         options=options,
         detail=detail,
+        controls=controls,
         held_backfill=held_days,
-        deepens=await _deepens(src, held_days, days),
+        deepens=_deepens(kept, held_days, days, controls),
     )
     if not new and not again:
         return change
@@ -630,16 +637,16 @@ async def _change(
     return change._replace(adds=True, found=found, probe=probe)
 
 
-async def _deepens(src: KnowledgeSource, held: int, days: int) -> bool:
-    """Whether a window of `days` moves a channel's read floor below where `held` put it:
-    a wider one does, unless a retention no longer than `held` makes its cut-off every
-    floor before and after. Unreadable controls count as no retention."""
+def _deepens(items: list[dict[str, Any]], held: int, days: int, controls: Controls | None) -> bool:
+    """Whether a window of `days` moves the read floor (`channel_floor`) of one of `items`
+    below where `held` put it: a wider one does, unless the retention's cut-off holds
+    each floor under both windows. Unreadable controls count as no retention."""
     if days <= held:
         return False
-    controls = await _controls(src)
-    retention = controls.retention_days if controls is not None else 0
-    before = slack_domain.read_floor_days(held, retention)
-    return slack_domain.read_floor_days(days, retention) > before
+    cutoff = controls.cutoff(utc_now()) if controls is not None else None
+    floor = slack_domain.channel_floor
+    starts = (str(i.get("read_from") or "") for i in items)
+    return any(floor(start, days, cutoff) != floor(start, held, cutoff) for start in starts)
 
 
 async def _require_attested_update(
@@ -656,7 +663,7 @@ async def _require_attested_update(
     mining = domain.mines(src) if input.mine_decisions is None else input.mine_decisions
     notice = _source_notice(
         await _title(src.org, src.namespace),
-        await _controls(src),
+        change.controls,
         backfill_days=change.backfill,
         mining=mining,
     )

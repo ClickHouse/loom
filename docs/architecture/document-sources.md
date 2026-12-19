@@ -3038,10 +3038,15 @@ walk saw, the probe goes before the `conversations.replies` call or the day's li
 which would learn nothing (`_settled_unasked`). A stored channel-day whose first message
 is older than every message the turn's listings returned is not written again on the
 messages listed, nor removed when its listing shows its parents, unless the probe finds
-older history (`_kept_beyond`): on the day where Slack's history ends, its earlier
-messages are past that history, not deleted. A removal on what Slack returned (a thread
-read empty, a channel-day whose first message Slack still returns) and a stopped
-channel's removals are not guarded. A completed walk records on the channel's entry the
+older history (`_day_held`): on the day where Slack's history ends, its earlier messages
+are past that history, not deleted. It is written again (or removed, when only its
+parents are listed) when a stored message at or after the oldest message Slack returned
+is not shown, read from the stored turn map: Slack deleted it, or the opt-out reaction or
+a rule drops it, and the next day the whole day may be past Slack's history, where that
+change could never be seen. The rewrite holds only what Slack shows, so the earlier
+messages go with it, as they do when the turn map cannot be read. A removal on what
+Slack returned (a thread read empty, a channel-day whose first message Slack still
+returns) and a stopped channel's removals are not guarded. A completed walk records on the channel's entry the
 oldest message it listed (`oldest_seen`) and how many stored copies below it Slack no
 longer returns (`beyond_api_window`; below the highest top the walk listed from,
 `walk_top`, when it listed nothing, since leg 1 lists the days above); list and inspect

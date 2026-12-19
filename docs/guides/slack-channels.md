@@ -252,7 +252,11 @@ message older than the copy, once per channel and turn for every older copy. Whe
 returns none, the copy stays until an exclusion rule, retention, a privacy removal (the
 channel turned private, shared or deleted) or a re-import removes it, and the reply
 re-reads skip it. A channel-day whose first messages Slack no longer returns is kept as
-stored in the same way, not written again with only its later messages.
+stored in the same way, not written again with only its later messages. The exception
+is a message at or after the oldest one Slack still shows that was deleted in Slack,
+carries the opt-out reaction or is dropped by a rule: the day is then written again with
+only what Slack still shows, so that message leaves, and the earlier messages leave with
+it.
 
 So under Slack message retention every copy older than Slack's cut-off stays in Loom,
 though Slack deleted it, and a deleted thread older than every message Slack still

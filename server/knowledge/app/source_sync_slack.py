@@ -39,8 +39,9 @@ spacing of the turns. A document is removed as `store_deleted` only on two Slack
 answers. Slack's history may end above a stored copy (the workspace's plan or retention
 settings): what Slack stopped returning counts as deleted only while Slack still returns
 an older message of the channel (`_absence_is_evidence`), so a copy older than every
-message Slack returns is kept, and a channel-day is never written again without such
-messages (`beyond_api_window`, counted by each completed walk); a re-read round skips
+message Slack returns is kept (`beyond_api_window`, counted by each completed walk), and
+a channel-day is written again without such messages only to leave out a later one
+Slack shows deleted or the reaction or a rule drops (`_day_held`); a re-read round skips
 the threads a completed walk found below that history. A channel that turned private,
 was shared or was deleted still has every copy removed. A channel-day whose every
 message became a thread parent is retired, not removed. A rewrite that lost content
@@ -1726,8 +1727,8 @@ async def _day_item(
 ) -> bool:
     """A day's unthreaded messages as its channel-day document, less each message the
     opt-out reaction or a rule drops; a stored copy whose first message is older than all
-    Slack returned is written again only on Slack's word that older history exists
-    (`_kept_beyond`). False when the turn must stop listing."""
+    Slack returned is written again only to leave out a later message, or on Slack's word
+    that older history exists (`_day_held`). False when the turn must stop listing."""
     uri = slack_domain.day_address(t.auth.team_id, cid, d)
     fid = f"{cid}/day/{d.isoformat()}"
     if uri in t.deferred or fid in t.handled:
@@ -1746,7 +1747,7 @@ async def _day_item(
     key = slack_domain.listing_sha256(f["name"], kept)
     if prior is not None and prior["listing_sha256"] == key:
         return True  # the same messages: no name lookup, no render
-    if prior is not None and await _kept_beyond(t, cid, uri, _day_first_ts(prior, d)):
+    if prior is not None and await _day_held(t, cid, uri, _day_first_ts(prior, d), kept, parents):
         return True  # its older messages may be past Slack's history: written on none
     if prior is not None and await _waits(t, uri, d, kept, prior, defer_from, parents):
         t.result.skipped += 1
@@ -2006,32 +2007,67 @@ async def _absence_is_evidence(t: _Turn, cid: str, first_ts: str) -> bool | None
     return False
 
 
-async def _kept_beyond(t: _Turn, cid: str, uri: str, first_ts: str) -> bool:
-    """Whether a stored copy Slack did not wholly return stays as stored, since it may
-    hold messages older than every message Slack returns of the channel: its first
-    message (`first_ts`) is older than all this turn's listings returned, and Slack
-    returns no older message (the copy is counted beyond Slack's history) or the probe
-    failed (nothing is decided this turn). Of a copy that starts at or after a message
-    Slack returned, what Slack no longer returns is gone."""
+async def _beyond_history(t: _Turn, cid: str, first_ts: str) -> bool | None:
+    """Whether a stored copy whose first message is `first_ts` may hold messages older
+    than every message Slack returns of the channel: False when it starts at or after a
+    message Slack returned this turn, or Slack returns an older one; True when Slack
+    returns none older; None when the probe failed (nothing is decided this turn)."""
     some = _window(t, cid).some_below
     if some and slack_domain.ts_key(first_ts) >= slack_domain.ts_key(some):
         return False
-    match await _absence_is_evidence(t, cid, first_ts):
-        case True:
-            return False
-        case False:
-            t.beyond.add(uri)
-    return True
+    known = await _absence_is_evidence(t, cid, first_ts)
+    return None if known is None else not known
 
 
 async def _remove_absent(t: _Turn, cid: str, uri: str, first_ts: str) -> bool:
-    """Hand a copy Slack stopped returning to removal, unless it stays beyond Slack's
-    history (`_kept_beyond`), until an exclusion, retention, a privacy removal or a
+    """Hand a copy Slack stopped returning to removal, unless it may hold messages older
+    than every message Slack returns (`_beyond_history`; counted beyond Slack's history)
+    or the probe failed: it stays until an exclusion, retention, a privacy removal or a
     re-import takes it. Whether it was handed on."""
-    if await _kept_beyond(t, cid, uri, first_ts):
+    match await _beyond_history(t, cid, first_ts):
+        case False:
+            t.remove(uri, cause="store_deleted")
+            return True
+        case True:
+            t.beyond.add(uri)
+    return False
+
+
+async def _day_held(
+    t: _Turn,
+    cid: str,
+    uri: str,
+    first_ts: str,
+    kept: list[dict[str, Any]],
+    parents: set[str],
+) -> bool:
+    """Whether a stored channel-day Slack returned in part stays as stored, its listing
+    `kept` and its thread `parents` aside: it may hold messages older than every message
+    Slack returns (`_beyond_history`; counted beyond Slack's history, or the probe
+    failed), and Slack still shows each stored message from the oldest message it
+    returned on, kept or as a thread's first message. A stored message gone above that
+    point was deleted in Slack or dropped by the reaction or a rule, so the day is written
+    again on what Slack shows, its earlier messages with it; so it is when the stored
+    day's turn map cannot be read, since a drop must not wait on it."""
+    beyond = await _beyond_history(t, cid, first_ts)
+    if beyond is False:
         return False
-    t.remove(uri, cause="store_deleted")
+    got = await _stored_ts(t, uri)
+    if got is None or _gone_above(t, cid, got[0], {str(m["ts"]) for m in kept} | parents):
+        return False
+    if beyond:
+        t.beyond.add(uri)
     return True
+
+
+def _gone_above(t: _Turn, cid: str, stored: frozenset[str], shown: set[str]) -> bool:
+    """Whether a stored message at or after the oldest message Slack returned of the
+    channel this turn is not in `shown`, the messages Slack shows of the stored day."""
+    oldest = _window(t, cid).some_below
+    if not oldest:
+        return False
+    k = slack_domain.ts_key(oldest)
+    return any(ts not in shown and slack_domain.ts_key(ts) >= k for ts in stored)
 
 
 async def _settled_unasked(t: _Turn, cid: str, uri: str, first_ts: str, last_ts: str) -> bool:
@@ -2106,8 +2142,9 @@ def _parents_in_span(messages: list[dict[str, Any]], copy: dict[str, str]) -> se
 async def _missing_day(t: _Turn, cid: str, d: date, copy: dict[str, str]) -> str:
     """A stored channel-day the listing did not show: written again on what is left,
     retired when every stored message became a thread parent, else removed when a stored
-    message is gone, unless it may hold messages older than every message Slack returns
-    (`_kept_beyond`). One below Slack's history is kept with no listing of its own."""
+    message is gone, unless every gone one is older than all Slack returns and Slack
+    returns no older message (`_remove_absent`). One below Slack's history is kept with
+    no listing of its own."""
     uri = copy["source_uri"]
     first_ts = _day_first_ts(copy, d)
     last_ts = copy.get("last_message_ts") or first_ts
@@ -2135,6 +2172,9 @@ async def _missing_day(t: _Turn, cid: str, d: date, copy: dict[str, str]) -> str
         stored, doc_id = got
         if stored <= parents:
             await _retire_moved(t, uri, doc_id)
+            return ""
+        if _gone_above(t, cid, stored, parents):
+            t.remove(uri, cause="store_deleted")  # deleted after a message Slack shows
             return ""
     await _remove_absent(t, cid, uri, first_ts)
     return "channel" if cid in t.unreadable else ""

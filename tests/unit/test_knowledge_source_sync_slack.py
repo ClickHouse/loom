@@ -44,7 +44,7 @@ from server.knowledge.store import document_purge
 from server.knowledge.store.document_purge import PurgeResult
 from server.settings import settings
 from tests.unit.clock_fake import ManualClock
-from tests.unit.slack_fake import TEAM, TOKEN, refused
+from tests.unit.slack_fake import SCOPES, TEAM, TOKEN, refused
 from tests.unit.test_knowledge_source_slack import (
     DESIGN,
     LEADERSHIP,
@@ -856,14 +856,20 @@ def test_a_day_below_the_oldest_message_seen_is_answered_by_the_probe_alone(
     assert _stored_entry(world)["beyond_api_window"] == "3"
 
 
-def _boundary_day(world: _World, docs: _Docs) -> tuple[datetime, str]:
-    """A stored channel-day 100 days back holding a message at 09:00 and one at 15:00
-    UTC, of which Slack lists only the 15:00 one: its start, and its address."""
+def _boundary_day(
+    world: _World, src: KnowledgeSource, monkeypatch: pytest.MonkeyPatch
+) -> tuple[datetime, str, list[dict[str, Any]]]:
+    """A channel-day 100 days back with a message at 09:00, 14:00 and 15:00 UTC, written
+    by a walk; then Slack's history starts at midday and the next walk is due. Its start,
+    its address and its messages."""
     start = slack_domain.day_start((T0 - timedelta(days=100)).date())
-    uri = _put_day(docs, DESIGN, start.date())
-    docs.rows[uri]["last_message_ts"] = _ts(start + timedelta(hours=15))
-    world.slack.messages[DESIGN] = [_msg(start + timedelta(hours=15), "afternoon")]
-    return start, uri
+    messages = [_msg(start + timedelta(hours=h), f"said at {h}") for h in (9, 14, 15)]
+    world.slack.messages[DESIGN] = list(messages)
+    _turn(world, src, monkeypatch)
+    world.slack.history_floor[DESIGN] = _ts(start + timedelta(hours=12))
+    world.advance(settings.knowledge_source_sync_full_interval_seconds)
+    world.slack.requests.clear()
+    return start, _day_uri(DESIGN, start), messages
 
 
 def test_the_day_where_slack_s_history_ends_keeps_its_earlier_messages(
@@ -873,12 +879,40 @@ def test_the_day_where_slack_s_history_ends_keeps_its_earlier_messages(
     returns, so its messages before the end of Slack's history (midday here) are dropped
     and purged an hour later, or leaves that day uncounted."""
     src = _added(world, backfill_days=3650)
-    start, uri = _boundary_day(world, docs)
-    world.slack.history_floor[DESIGN] = _ts(start + timedelta(hours=12))
+    _, uri, _ = _boundary_day(world, src, monkeypatch)
+    written = len(docs.items)
     result = _turn(world, src, monkeypatch)
-    assert uri not in docs.written() and docs.removals == [] and uri in docs.rows
+    assert len(docs.items) == written and docs.removals == [] and uri in docs.rows
     assert result.kind_state["slack_purge_below"] == {}
     assert _stored_entry(world)["beyond_api_window"] == "1" and len(_probes(world)) == 1
+
+
+@pytest.mark.parametrize("change", ["optout", "deleted", "deleted_beside_a_thread"])
+def test_the_day_where_slack_s_history_ends_leaves_out_a_later_message(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    """Fails when a stored channel-day where Slack's history ends stays as stored though a
+    message Slack still shows the day around carries the opt-out reaction or was deleted:
+    the next day the whole day is past Slack's history, so that message would stay."""
+    src = _added(world, backfill_days=3650)
+    world.slack.scopes = f"{SCOPES},reactions:read"
+    world.set_controls(src, optout_reaction="no_entry_sign")
+    start, uri, (_, shown, later) = _boundary_day(world, src, monkeypatch)
+    written = len(docs.items)
+    if change == "optout":
+        later["reactions"] = [{"name": "no_entry_sign", "users": [BEN], "count": 1}]
+    else:
+        world.slack.messages[DESIGN].remove(later)
+    if change == "deleted_beside_a_thread":
+        _reply_to(world, DESIGN, shown, start + timedelta(hours=16))
+        _turn(world, src, monkeypatch)
+        assert docs.removals == [("store_deleted", [uri])]
+        return
+    result = _turn(world, src, monkeypatch)
+    assert [item.meta.address for _, item, _ in docs.items[written:]] == [uri]
+    text = docs.items[-1][1].text
+    assert "said at 14" in text and "said at 15" not in text
+    assert uri in result.kind_state["slack_purge_below"] and docs.removals == []
 
 
 def test_a_day_that_lost_its_first_message_above_older_history_is_written_again(
@@ -887,10 +921,13 @@ def test_a_day_that_lost_its_first_message_above_older_history_is_written_again(
     """Fails when a stored channel-day whose first message was deleted, with older
     history listed below it, is kept as stored, or costs a probe."""
     src = _added(world, backfill_days=3650)
-    start, uri = _boundary_day(world, docs)
+    start, uri, (first, *_) = _boundary_day(world, src, monkeypatch)
+    world.slack.history_floor.clear()
+    world.slack.messages[DESIGN].remove(first)
     world.slack.messages[DESIGN].append(_msg(start - timedelta(hours=1), "the day before"))
+    written = len(docs.items)
     result = _turn(world, src, monkeypatch)
-    assert uri in docs.written() and uri in result.kind_state["slack_purge_below"]
+    assert uri in docs.written()[written:] and uri in result.kind_state["slack_purge_below"]
     assert _stored_entry(world)["beyond_api_window"] == "0" and _probes(world) == []
 
 

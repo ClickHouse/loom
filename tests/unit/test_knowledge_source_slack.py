@@ -1110,12 +1110,23 @@ def test_a_channel_shows_what_its_last_completed_walk_saw(world: _World) -> None
     assert (channel.oldest_seen, channel.beyond_api_window) == ("", 0)
 
 
-def test_a_wider_window_needs_the_attestation_and_asks_for_a_full_pass(world: _World) -> None:
+def test_a_wider_window_needs_the_attestation_and_asks_for_a_full_pass(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
     src = _added(world)
     before = (dict(src.config), _detail(world))
+    reads: list[str] = []
+    controls_of = slack_sources.source_controls.controls_of
+
+    async def _counted(source: KnowledgeSource) -> Controls:
+        reads.append(source.name)
+        return await controls_of(source)
+
+    monkeypatch.setattr(slack_sources.source_controls, "controls_of", _counted)
     detail = _refusal(app.handle_knowledge_source_update(_update(backfill_days=3650)))
     assert (detail["code"], detail["reason"]) == ("BAD_CONFIG", "members_not_notified")
     assert detail["notice"] == _notice(3650)
+    assert len(reads) == 1  # read once for the floors and the notice
     # Every kept channel reads further back: its members are told too.
     assert detail["channels"] == [{"id": DESIGN, "name": "design", "status": "ok"}]
     assert (_stored(world).config, _detail(world)) == before
@@ -1156,6 +1167,23 @@ def test_a_wider_window_under_a_shorter_retention_is_attested_and_reads_nothing_
     )
     assert (out.backfill_days, out.read_floor_days) == (60, 7)
     assert _detail(world)["slack_config"]["backfill_days"] == 60
+    assert _asked(world) == asked
+
+
+def test_a_wider_window_asks_no_pass_where_the_retention_holds_every_floor(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a wider window asks for a full pass though each channel was added long
+    enough ago that the retention's cut-off is its floor under both windows: a walk that
+    reads nothing more."""
+    src = _added(world)
+    world.set_controls(src, retention_days=60)
+    asked = _asked(world)
+    monkeypatch.setattr(slack_sources, "utc_now", lambda: T0 + timedelta(days=100))
+    body = _update(backfill_days=90, members_notified=True)
+    out = asyncio.run(app.handle_knowledge_source_update(body))
+    assert (out.backfill_days, out.read_floor_days) == (90, 60)
+    assert out.channels[0].read_floor == (T0 + timedelta(days=40)).date().isoformat()
     assert _asked(world) == asked
 
 

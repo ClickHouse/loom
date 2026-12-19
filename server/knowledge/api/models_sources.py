@@ -1103,8 +1103,9 @@ class KnowledgeSourceEntry(BaseModel):
     # (`knowledge.source.exclude`); 0 for a list that cannot be read, and for a mirrored
     # source, whose list is not shown.
     excluded: int = 0
-    # Slack only, to a caller shown the items: each channel with its name, status and
-    # when reading started; [] otherwise.
+    # Slack only, to a caller shown the items: each channel with its name, status, when
+    # reading started, its read floor, the oldest day Slack returned and the copies kept
+    # that Slack no longer returns; [] otherwise.
     channels: list[KnowledgeSourceChannel] = Field(default_factory=list)
     # Slack only, to a caller shown the items: how many days before each channel was added
     # its threads are also read; None otherwise.
@@ -1462,7 +1463,7 @@ class KnowledgeSourceAddOutput(BaseModel):
     kind_options: KnowledgeSourceKindOptions | None = Field(default=None, description=_KIND_OPTIONS)
     author_tag_types: list[str] | None = Field(default=None, description=_AUTHOR_TAG_TYPES)
     # Slack only: each channel with its name and status; a real add also says when
-    # reading started. [] for other kinds.
+    # reading started and its read floor. [] for other kinds.
     channels: list[KnowledgeSourceChannel] = Field(default_factory=list)
     # Slack only: how many days before each channel is added its threads are also read;
     # None for other kinds.
@@ -1657,8 +1658,9 @@ class KnowledgeSourceUpdateOutput(BaseModel):
         description="With `copies` `expiring`: when the paused source's copies are deleted "
         "unless it is resumed and verified first, ISO UTC; '' otherwise.",
     )
-    # Slack only: each channel as now stored, with its name, status and when reading
-    # started; [] for other kinds.
+    # Slack only: each channel as now stored, with its name, status, when reading
+    # started, its read floor, the oldest day Slack returned and the copies kept that
+    # Slack no longer returns; [] for other kinds.
     channels: list[KnowledgeSourceChannel] = Field(default_factory=list)
     # Slack only: how many days before each channel was added its threads are read, as in
     # force after the call; None for other kinds.
@@ -1904,8 +1906,9 @@ class KnowledgeSourceInspectOutput(BaseModel):
     # source, whose list is withheld. Its entries name copies only the readers each copy's
     # access admits may know of.
     exclusions: list[KnowledgeSourceExclusion] = Field(default_factory=list)
-    # Slack only, to a caller shown the items: each channel with its name, status and
-    # when reading started; [] otherwise.
+    # Slack only, to a caller shown the items: each channel with its name, status, when
+    # reading started, its read floor, the oldest day Slack returned and the copies kept
+    # that Slack no longer returns; [] otherwise.
     channels: list[KnowledgeSourceChannel] = Field(default_factory=list)
     # Slack only, to a caller shown the items: how many days before each channel was added
     # its threads are also read; None otherwise.
