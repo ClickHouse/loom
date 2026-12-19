@@ -61,8 +61,10 @@ TITLE_SEPARATOR = " · "
 # entry was made for (another one makes it stale), the name and status the last check
 # read, when a turn last saw the channel turn private or shared, where leg 1 lists from
 # (`since`, a Slack ts), the exclusive top of the pending walk (`before`), when that walk
-# and the last completed one started, and whether a stopped channel's documents are all
-# handed to removal (`removal` "done").
+# and the last completed one started, whether a stopped channel's documents are all
+# handed to removal (`removal` "done"), the ts of the oldest message Slack returned to the
+# last completed walk (`oldest_seen`) and to the pending walk so far (`walk_oldest`), and
+# how many stored copies below `oldest_seen` that walk kept (`beyond_api_window`, decimal).
 ENTRY_DEFAULTS = {
     "read_from": "",
     "name": "",
@@ -73,6 +75,9 @@ ENTRY_DEFAULTS = {
     "walk_started_at": "",
     "walked_at": "",
     "removal": "",
+    "oldest_seen": "",
+    "walk_oldest": "",
+    "beyond_api_window": "",
 }
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 _MAX_LABEL = 80  # not a setting: a speaker label fits one line
@@ -181,6 +186,26 @@ def read_floor(read_from: str, backfill_days: int) -> datetime | None:
     return start.astimezone(UTC) - timedelta(days=backfill_days)
 
 
+def read_floor_days(backfill_days: int, retention_days: int) -> int:
+    """How many days before today a channel added today is read back: the backfill
+    window, or the source's retention when that is shorter (0: none)."""
+    return min(backfill_days, retention_days) if retention_days > 0 else backfill_days
+
+
+def channel_floor(
+    read_from: str, backfill_days: int, retention_days: int, now: datetime
+) -> date | None:
+    """The UTC day a channel's reading reaches back to: `backfill_days` before its
+    `read_from`, never before the retention's cut-off. None for a `read_from` that is no
+    ISO time with an offset."""
+    floor = read_floor(read_from, backfill_days)
+    if floor is None:
+        return None
+    if retention_days > 0:
+        floor = max(floor, now - timedelta(days=retention_days))
+    return utc_day(floor)
+
+
 def channel_status(*, private: bool, external: bool, archived: bool, member: bool) -> str:
     """A channel's status from what Slack answered, the first that holds."""
     if private:
@@ -259,18 +284,21 @@ def notice_text(
     mining: bool = True,
 ) -> str:
     """The notice the person adding a channel posts in it before saying its members were
-    told: what Loom reads and from when, who can search it, whether a language model
-    reads it, how long it is kept, and how to have a thread excluded."""
+    told: what Loom reads and from when (the read floor: the window, or the retention
+    when shorter), who can search it, whether a language model reads it, how long it is
+    kept, and how to have a thread excluded. A number has no thousands separator: a
+    notice members were shown hashes as it did."""
     who = (
         f"so that people and agents with access to {namespace_title} in Loom can search "
         "and cite them."
     )
-    if backfill_days == 0:
+    days = read_floor_days(backfill_days, retention_days)
+    if days == 0:
         sentences = [
             f"Loom now reads the public messages of this channel posted from now on, {who}"
         ]
     else:
-        window = "the day" if backfill_days == 1 else f"the {backfill_days} days"
+        window = "the day" if days == 1 else f"the {days} days"
         sentences = [
             "Loom now reads the public messages of this channel, including threads started "
             f"in {window} before today, {who}"
@@ -1306,6 +1334,7 @@ __all__ = [
     "SlackAddress",
     "SlackLink",
     "channel_entry",
+    "channel_floor",
     "channel_prefix",
     "channel_status",
     "day_address",
@@ -1332,6 +1361,7 @@ __all__ = [
     "quiet_enough",
     "reaction_names",
     "read_floor",
+    "read_floor_days",
     "readable",
     "recheck_meta",
     "render",

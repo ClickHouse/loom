@@ -558,6 +558,16 @@ class KnowledgeSourceChannel(BaseModel):
     # When reading started (add or read_again), ISO UTC; threads whose first message is up
     # to backfill_days earlier are read too. '' in a probe's answer.
     read_from: str = ""
+    # The UTC day (YYYY-MM-DD) reading reaches back to: backfill_days before read_from,
+    # never before the source retention's cut-off. '' in a probe's answer.
+    read_floor: str = ""
+    # The UTC day (YYYY-MM-DD) of the oldest message Slack returned for the channel in its
+    # last completed walk; '' before one, and when that walk returned no message.
+    oldest_seen: str = ""
+    # Stored copies older than oldest_seen that Slack no longer returns and Loom keeps, as
+    # the last completed walk counted them: Slack's history stops showing old messages,
+    # which is no evidence that they were deleted.
+    beyond_api_window: int = 0
 
 
 _PARTICIPANTS = Literal["", "available", "unavailable"]
@@ -1099,6 +1109,10 @@ class KnowledgeSourceEntry(BaseModel):
     # Slack only, to a caller shown the items: how many days before each channel was added
     # its threads are also read; None otherwise.
     backfill_days: int | None = None
+    # Slack only, to a caller shown the items: how many days before a channel's read_from
+    # its threads are read, the backfill window or the source retention when shorter;
+    # None otherwise.
+    read_floor_days: int | None = None
     # Slack only, to a caller shown the items: the notice to post in each channel, as it
     # reads for the source now; '' otherwise, and when it could not be built.
     notice: str = ""
@@ -1391,9 +1405,10 @@ class KnowledgeSourceAddInput(BaseModel):
         ge=0,
         le=MAX_BACKFILL_DAYS,
         description="slack only: how many days before each channel is added its threads are "
-        "also read, 0-365; default 30; fixed once the source is added, and used for channels "
-        "added later. A thread is read when its first message is inside the window; one "
-        "started earlier is never read, even when people reply to it later.",
+        "also read, 0-3,650; default 30; used for channels added later, and changed with "
+        "knowledge.source.update. Above 365 it waits until every Loom process knows the "
+        "bound (503 until then). A thread is read when its first message is inside the "
+        "window; one started earlier is never read, even when people reply to it later.",
     )
     retention: SourceRetentionInput | None = Field(
         None,
@@ -1463,26 +1478,25 @@ class KnowledgeSourceAddOutput(BaseModel):
 
 
 class KnowledgeSourceUpdateInput(BaseModel):
-    """Add items to a registered document source or remove them, change a gdrive
-    source's file kinds, turn a shared source's decision mining on or off
-    (`mine_decisions`), a recording source's recording links (`recording_links`,
-    turned on with `confirm`), or a Slack source's opt-out reaction (`optout_reaction`,
-    set with `confirm`). A namespace admin may for a shared source, and its owner, with
-    writer, for a connected one. The added items are probed with the source's credential
-    or its owner's connection (every one, or the 20 given last) before anything is
-    stored, and a changed `include` probes the file items the source keeps; a probe that
-    fails stores nothing. Removing every item is refused: remove the source instead. A
-    crawl update requires org and namespace administration and reapproves its exact
-    selectors, items and credential for a fresh generation; it probes the delegation,
-    not the items, which each sync pass checks as each selected person. `paused` alone
-    pauses or resumes a worker source, the only other change this operation makes to one: a
-    source worker's registration for its owner, with writer, or a namespace admin, and a
-    source assigned to a worker subject for the subject that assigned it
-    (SOURCE_MANAGED_BY_REGISTRANT for anyone else), whose resume also needs admin. The card
-    fields (`description`, `tags`, `item_descriptions`, `item_tags`, `authority`) set the
-    source's card, of any kind, for a namespace admin, sent with no other change; a text
-    that instructs agents or links to another origin, or a tag Loom sets itself, is
-    refused and nothing is written."""
+    """Add items to a registered document source or remove them, change a gdrive source's file
+    kinds, turn a shared source's decision mining on or off (`mine_decisions`), a recording
+    source's recording links (`recording_links`, turned on with `confirm`), or a Slack
+    source's opt-out reaction (`optout_reaction`, set with `confirm`) and backfill window
+    (`backfill_days`). A namespace admin may for a shared source, and its owner, with
+    writer, for a connected one. The added items are probed with the source's credential or
+    its owner's connection (every one, or the 20 given last) before anything is stored, and
+    a changed `include` probes the file items the source keeps; a probe that fails stores
+    nothing. Removing every item is refused: remove the source instead. A crawl update
+    requires org and namespace administration and reapproves its exact selectors, items and
+    credential for a fresh generation; it probes the delegation, not the items, which each
+    sync pass checks as each selected person. `paused` alone pauses or resumes a worker
+    source, the only other change this operation makes to one: a source worker's
+    registration for its owner, with writer, or a namespace admin, and a source assigned to
+    a worker subject for the subject that assigned it (SOURCE_MANAGED_BY_REGISTRANT for
+    anyone else), whose resume also needs admin. The card fields (`description`, `tags`,
+    `item_descriptions`, `item_tags`, `authority`) set the source's card, of any kind, for a
+    namespace admin, sent with no other change; a text that instructs agents or links to
+    another origin, or a tag Loom sets itself, is refused and nothing is written."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")
@@ -1559,9 +1573,20 @@ class KnowledgeSourceUpdateInput(BaseModel):
     members_notified: bool | None = Field(
         None,
         description="slack only: true says the caller posted the notice in each channel "
-        "added or read again; required with add_items, add_links or read_again on a slack "
+        "added or read again, or in every channel when backfill_days widens the window; "
+        "required with add_items, add_links, read_again or a wider backfill_days on a slack "
         "source (without it the call checks the channels and answers the notice, writing "
         "nothing), recorded in the audit log, and refused on MCP: a person gives it.",
+    )
+    backfill_days: int | None = Field(
+        None,
+        ge=0,
+        le=MAX_BACKFILL_DAYS,
+        description="slack only: a new backfill window, 0-3,650 days; default unchanged. A "
+        "wider one changes the notice, so it needs members_notified, and its older threads "
+        "are read over the next sync passes; a narrower one reads no older thread again and "
+        "removes none. Above 365 it waits until every Loom process knows the bound (503 "
+        "until then).",
     )
     read_again: list[str] = Field(
         default_factory=list,
@@ -1635,6 +1660,13 @@ class KnowledgeSourceUpdateOutput(BaseModel):
     # Slack only: each channel as now stored, with its name, status and when reading
     # started; [] for other kinds.
     channels: list[KnowledgeSourceChannel] = Field(default_factory=list)
+    # Slack only: how many days before each channel was added its threads are read, as in
+    # force after the call; None for other kinds.
+    backfill_days: int | None = None
+    # Slack only: how many days before a channel's read_from its threads are read after
+    # the call, the backfill window or the source retention when shorter; None for other
+    # kinds.
+    read_floor_days: int | None = None
     # Slack only: the notice to post in each channel as it reads after the update, so a
     # client can tell when it changed; '' for other kinds, and when it could not be built.
     notice: str = ""
@@ -1878,6 +1910,10 @@ class KnowledgeSourceInspectOutput(BaseModel):
     # Slack only, to a caller shown the items: how many days before each channel was added
     # its threads are also read; None otherwise.
     backfill_days: int | None = None
+    # Slack only, to a caller shown the items: how many days before a channel's read_from
+    # its threads are read, the backfill window or the source retention when shorter;
+    # None otherwise.
+    read_floor_days: int | None = None
     # Slack only, to a caller shown the items: the notice to post in each channel, as it
     # reads for the source now; '' otherwise, and when it could not be built.
     notice: str = ""

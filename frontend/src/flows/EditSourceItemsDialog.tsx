@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
+import { NumberField } from "@clickhouse/click-ui/NumberField";
 import { Switch } from "@clickhouse/click-ui/Switch";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import {
@@ -18,12 +19,15 @@ import {
   actorScope,
   authorTagsBody,
   authorTagsChoice,
+  BACKFILL_PROBLEM,
+  backfillDaysValid,
   CHANNEL_SHORT,
   commentsChoice,
   channelLabel,
   channelName,
   detailsHidden,
   hasMiningSwitch,
+  MAX_BACKFILL_DAYS,
   MINE_DECISIONS_HELP,
   MINE_DECISIONS_LABEL,
   okChannelNames,
@@ -61,7 +65,8 @@ function refused(e: unknown): boolean {
   return e instanceof ApiError && e.status >= 400 && e.status < 500 && e.status !== 408 && e.status !== 409;
 }
 
-/** A slack update's check answered with the notice: the channels it adds are readable. */
+/** A slack update's check answered with the notice: the channels it adds are readable, or
+ *  it widens the backfill window. */
 function noticeAsked(e: unknown): e is ApiError {
   return e instanceof ApiError && e.code === "BAD_CONFIG" && e.detail.reason === "members_not_notified";
 }
@@ -129,6 +134,15 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
   const [storedComments, setStoredComments] = useState(commentsChoice(source));
   const [comments, setComments] = useState(storedComments);
   const commentsChanged = comments !== storedComments;
+  // A slack source's backfill window as the server holds it, and as the form has it; null:
+  // the source answered none.
+  const [storedDays, setStoredDays] = useState(slack ? (source.backfill_days ?? null) : null);
+  const [daysText, setDaysText] = useState(storedDays === null ? "" : String(storedDays));
+  const daysValid = backfillDaysValid(daysText);
+  const days = daysValid ? Number(daysText.trim()) : null;
+  const daysChanged = storedDays !== null && days !== null && days !== storedDays;
+  // A wider window reads further back in every channel: its notice changes.
+  const widens = daysChanged && days > storedDays;
   // Both options travel in one `kind_options`, each only when changed.
   const options = {
     ...(tagsChanged && tags !== null ? authorTagsBody(tags).kind_options : {}),
@@ -137,6 +151,7 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
   const switched = {
     ...(miningChanged && mining !== null ? { mine_decisions: mining } : {}),
     ...(Object.keys(options).length ? { kind_options: options } : {}),
+    ...(daysChanged ? { backfill_days: days } : {}),
   };
   const [review, setReview] = useState<{ stamp: string; links: KnowledgeSourceParsedLink[]; valid: boolean } | null>(
     null,
@@ -155,18 +170,20 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
   // A slack source's notice the mining switch rewrote, to post again; Done closes.
   const [changedNotice, setChangedNotice] = useState("");
   const links = sourceLinks(linksText);
-  const stamp = JSON.stringify([links, removed, mining, tags, comments]);
+  const stamp = JSON.stringify([links, removed, mining, tags, comments, days]);
   const rows = slack ? channels.length : items.length;
   const selected = items.filter((_, index) => !slack && removed.includes(index));
   const selectedChannels = channels.filter((_, index) => slack && removed.includes(index));
   const removals = slack ? selectedChannels.length : selected.length;
-  const changed = links.length > 0 || removals > 0 || miningChanged || tagsChanged || commentsChanged;
-  // A slack source's added channels need the check's notice and the person's statement;
-  // a removal or a switch alone needs neither.
-  const noticed = slack && links.length > 0 && asked?.stamp === stamp;
+  const changed =
+    links.length > 0 || removals > 0 || miningChanged || tagsChanged || commentsChanged || daysChanged;
+  // A slack source's added channels and a wider window need the check's notice and the
+  // person's statement; a removal, a narrower window or a switch alone needs neither.
+  const needsNotice = slack && (links.length > 0 || widens);
+  const noticed = needsNotice && asked?.stamp === stamp;
   const attested = noticed && ticked === stamp;
   const reviewed = slack
-    ? !needsReload && changed && (links.length === 0 || (review?.stamp === stamp && review.valid && attested))
+    ? !needsReload && changed && (!needsNotice || (review?.stamp === stamp && review.valid && attested))
     : !needsReload && review?.stamp === stamp && review.valid;
   // The server decides the source's total, counting a link to an item it holds once; its
   // refusal of a total over the cap keeps the review.
@@ -174,6 +191,7 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
   // The server refuses removing every item: a source with none is retired instead.
   if (rows > 0 && removals === rows && links.length === 0)
     problems.push("A source keeps at least one item: retire the source to remove them all.");
+  if (storedDays !== null && !daysValid) problems.push(BACKFILL_PROBLEM);
 
   const run = async (save: boolean) => {
     if (!current() || !allowed || needsReload || running.current || !changed || problems.length || (save && !reviewed))
@@ -196,7 +214,7 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
         setReview(matches ? { stamp, links: parsed, valid: failures.length === 0 } : null);
         if (failures.length) {
           setError(failures.join(" "));
-        } else if (slack && matches && links.length) {
+        } else if (matches && needsNotice) {
           await checkChannels(controller.signal);
         }
       } else {
@@ -208,7 +226,7 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
             ? { remove_items: selectedChannels.map((c) => ({ type: "channel", id: c.id })) }
             : {}),
           ...switched,
-          ...(slack && links.length ? { members_notified: true } : {}),
+          ...(needsNotice ? { members_notified: true } : {}),
         };
         const sent = Object.keys(body);
         const out = await updateKnowledgeSource({ org, namespace }, source.name, body);
@@ -232,6 +250,7 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
               setStoredTags(tags);
               setStoredComments(comments);
             }
+            if (!missed.includes("backfill_days")) setStoredDays(out.backfill_days ?? storedDays);
             setReview(null);
           }
           setUnapplied(unappliedLine(missed, stored));
@@ -268,14 +287,16 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
     }
   };
 
-  /** The update's check of the channels a slack source adds: an update naming channels to
-   *  add without the statement writes nothing, and answers the notice once every channel is
-   *  readable. The switch goes with the links, so the notice says whether a language model
-   *  reads the channels after the save; removals are left out, as the notice does not
-   *  depend on them. */
+  /** The update's check of the channels a slack source adds or of a wider window: an update
+   *  naming channels to add or widening the window without the statement writes nothing,
+   *  and answers the notice once every added channel is readable, with the channels to post
+   *  it in. The switches and the window go with the links, so the notice says whether a
+   *  language model reads the channels after the save and how far back; removals are left
+   *  out, as the notice does not depend on them. */
   const checkChannels = async (signal: AbortSignal) => {
     try {
-      await updateKnowledgeSource({ org, namespace }, source.name, { add_links: links, ...switched }, { signal });
+      const added = links.length ? { add_links: links } : {};
+      await updateKnowledgeSource({ org, namespace }, source.name, { ...added, ...switched }, { signal });
     } catch (e) {
       if (!current()) return;
       if (!noticeAsked(e)) throw e;
@@ -320,6 +341,9 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
       const freshComments = commentsChoice(fresh);
       setStoredComments(freshComments);
       setComments(freshComments);
+      const freshDays = slack ? (fresh.backfill_days ?? null) : null;
+      setStoredDays(freshDays);
+      setDaysText(freshDays === null ? "" : String(freshDays));
       setReview(null);
       setNeedsReload(false);
       // The reload button goes with its note; focus moves to the field that comes next.
@@ -356,8 +380,8 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
       description={
         slack
           ? mining === null
-            ? "Add channel links or remove selected channels from this source."
-            : "Add channel links, remove selected channels, or turn decision mining on or off for this source."
+            ? "Add channel links, remove selected channels, or change how far back this source reads."
+            : "Add channel links, remove selected channels, change how far back this source reads, or turn decision mining on or off."
           : mining === null
             ? "Add content links or remove selected items from this source."
             : "Add content links, remove selected items, or turn decision mining on or off for this source."
@@ -370,7 +394,7 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
             htmlType="button"
             loading={busy === "preview"}
             disabled={
-              busy !== null || needsReload || !allowed || !changed || problems.length > 0 || (slack && !links.length)
+              busy !== null || needsReload || !allowed || !changed || problems.length > 0 || (slack && !needsNotice)
             }
             onClick={() => void run(false)}
           >
@@ -461,6 +485,28 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
             autoFocus
           />
         </div>
+        {storedDays !== null && (
+          <div>
+            <div className="flex flex-wrap items-center gap-2 text-sm">
+              <span>Read threads started up to</span>
+              <div className="w-24">
+                <NumberField
+                  value={daysText}
+                  onChange={(v: string) => setDaysText(v)}
+                  min={0}
+                  max={MAX_BACKFILL_DAYS}
+                  aria-label="Days of earlier threads to read, 0 to 3,650"
+                  aria-describedby="source-backfill-help"
+                />
+              </div>
+              <span>days before each channel was added</span>
+            </div>
+            <p id="source-backfill-help" className="mt-1 text-xs text-text-muted">
+              A wider window needs the notice posted again and is read over the next passes; a narrower one removes
+              nothing already read.
+            </p>
+          </div>
+        )}
         {mining !== null && (
           <div>
             <Switch
@@ -490,6 +536,7 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
                 removals > 0 &&
                   `${removals} ${slack ? (removals === 1 ? "channel" : "channels") : removals === 1 ? "item" : "items"} to remove`,
                 miningChanged && `decision mining turned ${mining ? "on" : "off"}`,
+                daysChanged && `threads read back ${days} ${days === 1 ? "day" : "days"}`,
                 tagsChanged && `author tags turned ${tags}`,
                 commentsChanged && `comments turned ${comments ? "on" : "off"}`,
               ]
@@ -504,7 +551,7 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
         <SlackAttestation
           notice={asked.notice}
           names={asked.names}
-          days={source.backfill_days ?? 0}
+          days={days ?? storedDays ?? 0}
           checked={attested}
           onChange={(v) => setTicked(v ? stamp : null)}
           disabled={busy !== null}

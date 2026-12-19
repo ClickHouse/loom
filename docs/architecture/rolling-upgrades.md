@@ -10690,7 +10690,6 @@ in ClickHouse as before.
      options, and the sources take their kinds' defaults.
      `tests/unit/test_knowledge_source_kind_options.py` checks the gate; the mixed-version
      gate does not.
-
 519. **Single sign-on links in Postgres** (`loom.sso_links`, Postgres migration
      `120_sso_links.sql`): under the Postgres authority N reads and writes every single
      sign-on link in Postgres, each link and unlink in the transaction that moves the org's
@@ -10868,6 +10867,29 @@ in ClickHouse as before.
      and their columns, which N-1 ignores. `tests/unit/test_retirement_records.py` and
      `tests/unit/test_document_removals_sql.py` check N's side; the mixed-version gate
      does not check this rule.
+
+528. **A Slack source's backfill window above 365 days**
+     (`294_slack_backfill_bound_gate.sql`, no statement; `SLACK_BACKFILL_MIGRATION`). N
+     bounds `backfill_days` at 3,650 and takes it on `knowledge.source.update` too. N-1
+     bounds it at 365 and reads a stored window above that as unknown: it reads nothing
+     before each channel's `read_from` and logs a warning, and a row it rewrites would
+     carry that 0. So N stores a window above 365, on add or update, only once
+     `machines.fleet_at` says every live process runs the gate migration: until then the
+     call answers 503 `OVERLOADED` (`reason: "rollout_incomplete"`, `retry_after_s` 30)
+     and writes nothing (`source_gates.gate_of` with the config the call would write). A
+     window of 365 or less is not gated by it. An N-1 replica answers an update's
+     `backfill_days` in `ignored_args`, so a client says it was not applied. The answer
+     fields (`read_floor_days`, and each channel's `read_floor`, `oldest_seen` and
+     `beyond_api_window`) are additive, and the channel entry keys N writes
+     (`oldest_seen`, `walk_oldest`, `beyond_api_window`) and the state key
+     `slack_beyond_kept` are kept by N-1's state writes, which keep keys they do not know.
+     A walk N-1 starts and N finishes may carry an older `walk_oldest`, which only lowers
+     `oldest_seen` and so skips fewer threads. Rolled back to N-1, a source with a window
+     above 365 reads from each channel's `read_from`, and N-1's absence removals have no
+     history-window guard, so a copy older than what Slack still returns is removed at its
+     channel's next walk or reply round; set every window to 365 or less before a
+     rollback, and expect those copies to go. `tests/unit/test_knowledge_source_slack.py`
+     checks the gate; the mixed-version gate does not.
 
 ## What checks them
 
