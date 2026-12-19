@@ -1475,8 +1475,8 @@ is left, which is the label the exposure rows carry. A marked call files no expo
 so the leaf's statement also reads whether the trace holds a marked call in the window
 under either label, the one the call's exposure rows carry or the ledger row's, and in a
 handler's ask under the ledger row's and, for a leaf keyed by user or session, that label
-without the white space around it; where it does the leaf is unknown, and
-an enforcing rule refuses the call, a read included
+without the white space around it (`-` when nothing is left); where it does the leaf is
+unknown, and an enforcing rule refuses the call, a read included
 ([the mirror](document-sources.md#the-mirror)). See
 [tokens and grants](../guides/tokens-and-grants.md).
 
