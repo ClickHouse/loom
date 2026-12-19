@@ -378,6 +378,46 @@ def test_no_one_is_asked_without_a_terminal_a_new_directory_ollama_or_with_an_ll
     assert (data / lite.SETTINGS_FILE).read_text() == before
 
 
+class _Tty:
+    def isatty(self) -> bool:
+        return True
+
+    def fileno(self) -> int:
+        return 0
+
+
+@pytest.mark.parametrize(
+    ("case", "asks"),
+    [
+        ("foreground", True),
+        ("background job", False),
+        ("no controlling terminal", False),
+        ("windows", True),
+        ("piped", False),
+    ],
+)
+def test_only_a_foreground_process_on_a_terminal_is_asked(
+    monkeypatch: pytest.MonkeyPatch, case: str, asks: bool
+) -> None:
+    """A read from a background job (`clickhouse-loom-lite &`) would stop it until `fg`."""
+
+    def foreground_group(fd: int) -> int:
+        assert fd == 0 and case != "windows"
+        if case == "no controlling terminal":
+            raise OSError(25, "Inappropriate ioctl for device")
+        return 200 if case == "background job" else 100
+
+    stdin = _Tty()
+    if case == "piped":
+        monkeypatch.setattr(stdin, "isatty", lambda: False)
+    monkeypatch.setattr(lite.sys, "stdin", stdin)
+    monkeypatch.setattr(lite.sys, "stdout", _Tty())
+    monkeypatch.setattr(lite, "_WINDOWS", case == "windows")
+    monkeypatch.setattr(lite.os, "tcgetpgrp", foreground_group, raising=False)
+    monkeypatch.setattr(lite.os, "getpgrp", lambda: 100, raising=False)
+    assert lite._on_terminal() is asks
+
+
 @pytest.mark.parametrize("named", ["other.env", ""])
 def test_a_settings_file_lite_does_not_own_is_never_written(
     monkeypatch: pytest.MonkeyPatch,

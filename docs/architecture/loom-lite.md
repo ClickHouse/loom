@@ -127,15 +127,16 @@ can stop both when it receives Ctrl-C.
   a new directory (no `metadata/`, which every start leaves), on a terminal, with no LLM
   chosen, while Ollama answers `http://localhost:11434/api/version`. A decline, or the
   end of input, writes nothing; the user service and `loom.lite.start` have no terminal
-  and are never asked. The edit sets each preset key's first line in place, drops a later
-  line for it, appends the missing keys, and keeps every other line and its line ending;
-  a symlinked `loom.env` is written where it points, owner-only. On Windows the data
-  directory and the directory the file is written in must both pass the privacy check,
-  since a rewritten file takes the access list of its directory. Lite edits only the
-  directory's own file: with `LOOM_ENV_FILE` naming another, or empty, a write the flag
-  or the variable asks for refuses and prints the lines. Running before the lock lets a
-  start beside a running Lite, such as the user service, write the file; it then says to
-  restart that Lite.
+  and are never asked, and on Unix neither is a start outside the terminal's foreground
+  process group, which a read would stop. The edit sets each preset key's first line in
+  place, drops a later line for it, appends the missing keys, and keeps every other line
+  and its line ending; a symlinked `loom.env` is written where it points, owner-only.
+  On Windows the data directory and the directory the file is written in must both pass
+  the privacy check, since a rewritten file takes the access list of its directory. Lite
+  edits only the directory's own file: with `LOOM_ENV_FILE` naming another, or empty, a
+  write the flag or the variable asks for refuses and prints the lines. Running before
+  the lock lets a start beside a running Lite, such as the user service, write the file;
+  it then says to restart that Lite.
 - A Loom serving the directory is the server `lite.json` names, when the process that
   answers `/v1/health` at its URL is that server (the body's `instance` is
   `hostname:pid`); it is reported, and nothing starts. A file that names any other

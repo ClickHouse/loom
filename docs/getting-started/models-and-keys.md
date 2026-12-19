@@ -528,7 +528,8 @@ environment or in `loom.env`). Once written, the preset is that choice, so a sta
 passes them again keeps your edits to its lines and the model you pulled. With neither,
 the first start of a new data directory run from a terminal asks when Ollama answers on
 `localhost:11434` and no LLM is chosen. A "no" writes nothing, and a start without a
-terminal, such as the user service or the SDK's, never asks.
+terminal, such as the user service or the SDK's, never asks; nor does a start run in the
+background of a shell (`&`).
 
 Lite's server runs on the machine, so its preset sets
 `LOOM_LOCAL_LLM_BASE_URL=http://localhost:11434/v1` and adds no

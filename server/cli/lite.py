@@ -494,7 +494,17 @@ def _prepare_data(data: Path) -> None:
 
 
 def _on_terminal() -> bool:
-    return sys.stdin.isatty() and sys.stdout.isatty()
+    """Whether a person at a terminal can answer: stdin and stdout are one, and on POSIX
+    this process is in its foreground group, since a read from a background job
+    (`clickhouse-loom-lite &`) stops it until `fg`."""
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        return False
+    if _WINDOWS:
+        return True
+    try:
+        return os.tcgetpgrp(sys.stdin.fileno()) == os.getpgrp()
+    except OSError:  # no controlling terminal: nobody to answer
+        return False
 
 
 def _llm_chosen(settings: Any, env_file: str | None) -> bool:
