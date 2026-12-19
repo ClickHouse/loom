@@ -411,6 +411,38 @@ MOVED: dict[str, dict[str, str]] = {
         "server/erasure/store/census.py:<module>": "classification",
         "server/erasure/store/org_scope.py:<module>": "classification",
     },
+    "sql_access": {
+        "server/insights/store/sql_access.py:grants": (
+            "pg:server.insights.store.pg_sql_access.grants"
+        ),
+        "server/insights/store/sql_access.py:covering": (
+            "pg:server.insights.store.pg_sql_access.covering"
+        ),
+        # `rescope`'s ClickHouse-only read and write: under Postgres both are
+        # `pg_sql_access.rescope`'s transaction.
+        "server/insights/store/sql_access.py:held": "ch_only",
+        "server/insights/store/sql_access.py:write_rows": "ch_only",
+        "server/insights/store/sql_access.py:copy_step": "copy",
+        # The copy's refusal while the SQL surface still reads the ClickHouse table.
+        "server/insights/store/sql_access.py:_require_moved": "copy",
+        # STATE_TABLES' leg, left out under Postgres (`ledger_reads.pg_answered_tables`).
+        "server/identity/store/namespace_census.py:<module>": (
+            "pg:server.erasure.store.steps_pg.pg_holds_namespace"
+        ),
+        "server/erasure/store/census.py:<module>": "classification",
+        "server/erasure/store/org_scope.py:<module>": "classification",
+    },
+    "instances": {
+        "server/core/instances.py:<module>": "ch_only",
+        "server/core/instances.py:beat": "pg:server.core.pg_instances.upsert",
+        # `read_live`'s KeeperMap read: under Postgres it reads `pg_instances.live`.
+        "server/core/instances.py:_read_live_keeper": "ch_only",
+        "server/core/instances.py:read_below": "pg:server.core.pg_instances.below",
+        "server/core/instances.py:_prune": "pg:server.core.pg_instances.prune",
+        "server/core/instances.py:copy_step": "copy",
+        "server/erasure/store/census.py:<module>": "classification",
+        "server/erasure/store/org_scope.py:<module>": "classification",
+    },
 }
 
 

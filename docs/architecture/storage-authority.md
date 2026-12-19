@@ -1217,20 +1217,35 @@ again on peers read anew, whatever the gap:
 - a gap that changed one of the verdict's peers never clears: for `memory.bulk_set`, any
   row one of its entries' checks read.
 
-A cleared gap commits at the new generation. A gap that does not clear on the local
-vectors sends the write back to its verdict outside the transaction: `memory.set`
-measures the gap rows that could be its peers on ClickHouse's copy, adds the ones within
-reach to its peer rows (`pg_admission.absorb`) and reaches its verdict again on them,
-without reading its peers anew; `memory.bulk_set` starts over at once when the gap
-changed one of its verdicts' peers, else measures the rows that could be an entry's peer
-the same way and starts over if one is within that entry's reach or holds no live vector
-of the embedder's model to measure (deleted since, or not embedded yet under it). Before
-measuring, a write waits for every gap revision of the measured keys to be published: a
-revision that copies its key's content (an unpin, a status change) reuses the search
-document of the one before it. Other keys' revisions are not waited for, so another
-writer's unpublished write to another key does not hold the wait, which ends with 503
-`PROJECTION_BEHIND` at the write's admission deadline (`LOOM_PG_ADMISSION_DEADLINE_MS`
-from its first verdict, or from a batch's first commit).
+A cleared gap commits at the new generation. A gap that does not clear on the local vectors
+sends the write back to its verdict outside the transaction: `memory.set` measures the gap
+rows that could be its peers on their stored vectors, adds the ones within reach to its peer
+rows (`pg_admission.absorb`) and reaches its verdict again on them, without reading its
+peers anew; `memory.bulk_set` starts over at once when the gap changed one of its verdicts'
+peers, else measures the rows that could be an entry's peer the same way and starts over if
+one is within that entry's reach or holds no live vector of the embedder's model to measure
+(deleted since, or not embedded yet under it).
+
+A key is measured by the search document its newest gap revision serves: its own, or for a
+revision that copies its key's content (an unpin, a status change) the one before it. While
+that document is unpublished, its vectors are read from the stage its commit wrote
+(`loom.memory_vector_stage`, in BFloat16 as ClickHouse stores them, so the distance is the
+one ClickHouse's copy gives), with no wait: one statement for the measured keys, where a
+copy is served by the newest earlier stage row of its memory with its content hash
+(`pg_memory.staged_vectors`). A key with no stage row to read waits until ClickHouse holds
+every search document its gap revisions owe, then is measured on ClickHouse's copy. The
+delivery that publishes a document deletes its stage row, so a key whose document is
+published finds nothing to wait for and is read at once; a key whose stage a crash emptied,
+or whose stage row is a stub, waits for its documents. Nothing else is waited for: not a
+copy's memory row, as the measure reads none, and not a retirement of older vectors, which
+tombstones only the versions below its own, never a newer document's vectors. A key whose
+newest revision is a delete or serves no document is not looked up on the stage: it is read
+from ClickHouse once its other gap revisions' documents are there. Only a batch measures
+such a key, for an earlier revision of it, and that answer can at most start the batch over,
+never add a peer. Other keys' revisions are not waited for, so another writer's unpublished
+write to another key does not hold the wait, which ends with 503 `PROJECTION_BEHIND` at the
+write's admission deadline (`LOOM_PG_ADMISSION_DEADLINE_MS` from its first verdict, or from
+a batch's first commit).
 
 Writes that are each other's peers therefore commit one at a time, each seeing the
 ones before it. A namespace whose admissions cannot keep up answers 503

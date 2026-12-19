@@ -718,6 +718,17 @@ _PASSWORD_FIX = (
 )
 
 
+def profile_missing(code: int | None, text: str, profile: str) -> bool:
+    """Whether ClickHouse's error says the operator's profile `profile` does not exist.
+    ClickHouse quotes the name; the quotes keep it apart from Loom's own profiles and from a
+    word of the message."""
+    return (
+        code == PROFILE_MISSING
+        and bool(profile)
+        and (f"`{profile}`" in text or f"'{profile}'" in text)
+    )
+
+
 def error_cause(code: int, name: str | None, text: str, *, profile: str = "") -> tuple[str, str]:
     """(cause, fix) for a ClickHouse error: its code, its error name and, for a
     known cause, what it means. Never the message `text`, which can quote a
@@ -728,9 +739,7 @@ def error_cause(code: int, name: str | None, text: str, *, profile: str = "") ->
         return f"{shown}: the password does not meet the server's password policy", _PASSWORD_FIX
     if code == ACCESS_DENIED:
         return f"{shown}: a privilege the statement needs is missing", ""
-    # ClickHouse quotes the name; the quotes keep it apart from Loom's caps profile and
-    # from a word of the message.
-    if code == PROFILE_MISSING and profile and (f"`{profile}`" in text or f"'{profile}'" in text):
+    if profile_missing(code, text, profile):
         return (
             f"{shown}: the settings profile named by LOOM_CH_PROFILE_ANALYST does not exist "
             "in ClickHouse",
