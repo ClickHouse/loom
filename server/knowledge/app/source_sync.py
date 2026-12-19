@@ -283,9 +283,11 @@ _FORMAT_OF_MIME = {
     GDRIVE_MIME_TYPES["csv"]: "csv",
     GDRIVE_MIME_TYPES["html"]: "html",
 }
-# Native files exported to a format the extractor reads: a spreadsheet as XLSX, which
-# holds every tab (a CSV export holds the first tab only).
-_EXPORTED = {GDRIVE_MIME_TYPES["sheets"]: "xlsx"}
+# Native files exported to a format the extractor reads, with the media type the export
+# is sent as: a spreadsheet as XLSX, which holds every tab (a CSV export holds the first
+# tab only). The media type picks the extractor route, so the check and the extraction
+# of a format resolve to the same service.
+_EXPORTED = {GDRIVE_MIME_TYPES["sheets"]: ("xlsx", GDRIVE_MIME_TYPES["xlsx"])}
 # Namespaces whose model calls are held, each until its hold ends: the extraction leg
 # leaves their documents pending.
 _HELD: Held[tuple[str, str]] = Held()
@@ -2185,8 +2187,8 @@ async def _fetch_and_write(
             turn.fail("credential_invalid", client_error(e))
             return "stop"
         if e.refused:
-            # The store refuses this one file (an export over its limit, a download
-            # turned off, an API not enabled): the others go on.
+            # The store refuses this one file (a download turned off, an API not
+            # enabled): the others go on.
             return give_up(f, turn, f"http_{e.status}")
         # A 5xx, a timeout, an answer that is not JSON: this file may fetch next time.
         reason = f"http_{e.status}" if e.status else "unreachable"
@@ -2391,17 +2393,17 @@ class _Fetched:
 
 async def _servable(f: dict[str, Any], run: Pass) -> bool:
     """Whether the file can be turned into text here: a native document or deck, or
-    an uploaded file whose format an extractor service declares. ExtractorUnavailable
+    an upload or export whose format an extractor service declares. ExtractorUnavailable
     when the service its format is routed to could not be read: down is not the
     same as not serving the format."""
     mime = str(f.get("mimeType") or "")
     if mime in (GDRIVE_MIME_TYPES["docs"], GDRIVE_MIME_TYPES["slides"]):
         return True
-    fmt = _FORMAT_OF_MIME.get(mime) or _EXPORTED.get(mime)
+    fmt, media_type = _EXPORTED.get(mime) or (_FORMAT_OF_MIME.get(mime), mime)
     if fmt is None:
         return False
     if fmt not in run.formats:
-        url = extractors.endpoint_for(fmt, mime)
+        url = extractors.endpoint_for(fmt, media_type)
         if not url:
             run.formats[fmt] = False
         else:
@@ -2451,7 +2453,7 @@ async def _converted(token: Credential, f: dict[str, Any]) -> _Fetched:
     if exported := _EXPORTED.get(mime):
         cap = min(max_bytes, gdrive.SHEETS_EXPORT_MAX_BYTES)
         data = await gdrive.export_xlsx(token, file_id, max_bytes=cap)
-        return await _extracted(f, data, exported, GDRIVE_MIME_TYPES["xlsx"], original=b"")
+        return await _extracted(f, data, *exported, original=b"")
     data = await gdrive.download(token, file_id, max_bytes=max_bytes)
     return await _extracted(f, data, _FORMAT_OF_MIME[mime], mime, original=data)
 

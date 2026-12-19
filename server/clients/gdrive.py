@@ -482,6 +482,7 @@ async def comments(
     once `limit` are in. Pages are paced; a failure on any page raises."""
     params = {"fields": COMMENT_FIELDS, "pageSize": str(_COMMENTS_PAGE)}
     found: list[dict[str, Any]] = []
+    unread = False  # a page left unread once `limit` are in
     while True:
         data = await bearer_get(
             get_client(),
@@ -492,12 +493,15 @@ async def comments(
         )
         found.extend(_live(c) for c in data.get("comments") or [] if _shown(c))
         page_token = data.get("nextPageToken")
-        paged = isinstance(page_token, str) and bool(page_token)
-        if not paged or len(found) >= limit:
-            found.sort(key=lambda c: str(c.get("createdTime") or ""))
-            return found[:limit], len(found) > limit or paged
-        params = {**params, "pageToken": str(page_token)}
+        if not isinstance(page_token, str) or not page_token:
+            break
+        if len(found) >= limit:
+            unread = True
+            break
+        params = {**params, "pageToken": page_token}
         await asyncio.sleep(pace_s)
+    found.sort(key=lambda c: str(c.get("createdTime") or ""))
+    return found[:limit], unread or len(found) > limit
 
 
 def _shown(comment: Any) -> bool:

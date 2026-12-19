@@ -785,9 +785,10 @@ class KnowledgeSourceSync(BaseModel):
     too_large: int = Field(
         default=0,
         description="How many of the source's files are given up for their size: past "
-        "LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_FILE_BYTES, or a Drive spreadsheet whose export "
-        "passes 10 MiB or the store's own export limit. Each is tried again as any file "
-        "given up is: when it changes, or on a full sync request. 0 when none is.",
+        "LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_FILE_BYTES, a Drive spreadsheet whose export passes "
+        "10 MiB, or a Drive document or spreadsheet whose export the store refuses for size. "
+        "Each is tried again as any file given up is: when it changes, or on a full sync "
+        "request. 0 when none is.",
     )
     comments_cut: int = Field(
         default=0,

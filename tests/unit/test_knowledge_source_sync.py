@@ -41,7 +41,7 @@ from server.knowledge.app import (
     writes,
 )
 from server.knowledge.app import sources as source_ops
-from server.knowledge.domain import access_list, convert
+from server.knowledge.domain import access_list, convert, section_split
 from server.knowledge.domain.extract.artifact import Artifact, Block, Coverage
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable, held_set_of
 from server.knowledge.domain.sources import (
@@ -5173,6 +5173,7 @@ def test_a_blocked_source_shows_blocked_over_its_last_turn() -> None:
 
 SHEETS = "application/vnd.google-apps.spreadsheet"
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+_EXTRACTOR = "http://extractor.example"
 _EXTRACTOR_TOKEN = "t" * 24
 # The extractor client as imported, before a fixture replaces it.
 _REAL_EXTRACTION = {n: getattr(extractors, n) for n in ("endpoint_for", "capabilities", "extract")}
@@ -5197,7 +5198,7 @@ def reference_extractor(world: _World, monkeypatch: pytest.MonkeyPatch) -> _Worl
         monkeypatch.setattr(extractors, name, real)
     app = service.create_app(service.Config(token=_EXTRACTOR_TOKEN))
     monkeypatch.setattr(extractors, "transport", httpx.ASGITransport(app=app))
-    monkeypatch.setattr(settings, "document_extractor_url", "http://extractor.example")
+    monkeypatch.setattr(settings, "document_extractor_url", _EXTRACTOR)
     monkeypatch.setattr(settings, "document_extractor_token", _EXTRACTOR_TOKEN)
     monkeypatch.setattr(extractors, "_declared", {})
     monkeypatch.setattr(extractors, "_unreadable", {})
@@ -5275,6 +5276,26 @@ def test_the_export_is_capped_at_the_store_s_limit_below_the_sync_bound(
     assert caps == [gdrive.SHEETS_EXPORT_MAX_BYTES] == [10 * 1024 * 1024]
 
 
+def test_a_spreadsheet_and_an_uploaded_workbook_take_the_workbook_type_s_route(
+    reference_extractor: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the spreadsheet's check asks the route of its native type while its export
+    is extracted as a workbook: with no default service the check finds none, and the
+    pass's answer for the format then counts the uploaded workbook `no_extractor` too."""
+    world = reference_extractor
+    monkeypatch.setattr(settings, "document_extractor_url", "")
+    monkeypatch.setattr(settings, "document_extractors_json", json.dumps({XLSX: _EXTRACTOR}))
+    world.sources = [_source(config={"folder_ids": [FOLDER], "include": ["sheets", "xlsx"]})]
+    world.files = [_file("sheet1", SHEETS, REV1), _file("book1", XLSX, REV1, name="b.xlsx")]
+    world.file_answers.update(
+        sheet1=httpx.Response(200, content=_quarters()),
+        book1=httpx.Response(200, content=_quarters()),
+    )
+    asyncio.run(source_sync.run_sync())
+    assert sorted(inp.metadata["ingested_from"] for inp, _ in world.upserts) == ["book1", "sheet1"]
+    assert _detail(world)["unconverted_reasons"] == {}
+
+
 def test_uploaded_markdown_text_csv_and_html_files_are_each_extracted(
     reference_extractor: _World,
 ) -> None:
@@ -5341,6 +5362,7 @@ def test_comments_end_the_copy_with_names_times_and_indented_replies(world: _Wor
     world.comments["doc1"] = [
         _comment("Ann Lee", "2026-01-01T09:00:00.000Z", "Why the planner?\n# not a heading", reply),
         _comment("Dee Ray", "2026-01-03T09:00:00.000Z", "Old", gone, deleted=True),
+        _comment("Eve Moss", "2026-01-04T09:00:00.000Z", "Agree.\nSummary\n---\n<h2>x</h2>"),
     ]
     asyncio.run(source_sync.run_sync())
     [(inp, _)] = world.upserts
@@ -5349,7 +5371,14 @@ def test_comments_end_the_copy_with_names_times_and_indented_replies(world: _Wor
         "- **Ann Lee** (2026-01-01T09:00:00.000Z): Why the planner?\n"
         "  \\# not a heading\n"
         "  - **Bo Chen** (2026-01-02T09:00:00.000Z): Agreed.\n"
+        "- **Eve Moss** (2026-01-04T09:00:00.000Z): Agree.\n"
+        "  Summary\n"
+        "  \\---\n"
+        "  \\<h2>x</h2>\n"
     )
+    # No comment line opens a section: a setext underline and an HTML heading are escaped.
+    sections = section_split.detect_sections(inp.content)
+    assert [s.path for s in sections] == [("Design",), ("Comments",)]
     [read] = _comment_reads(world)
     assert read.url.params["fields"] == gdrive.COMMENT_FIELDS
     assert "emailAddress" not in str(read.url)

@@ -1482,14 +1482,16 @@ def test_the_kind_help_names_every_kind() -> None:
     assert "gdrive, linear, notion, recording or slack" in " ".join(text.split())
 
 
-@pytest.mark.parametrize("command", ["add", "update"])
-def test_the_include_help_names_every_drive_file_kind(command: str) -> None:
+@pytest.mark.parametrize(
+    ("command", "then"),
+    [("add", "default docs, slides, pdf, pptx"), ("update", "replacing the stored file kinds")],
+)
+def test_the_include_help_names_every_drive_file_kind(command: str, then: str) -> None:
     parser = argparse.ArgumentParser()
     cli.register_knowledge_source_cli(parser.add_subparsers())
     source = parser._subparsers._group_actions[0].choices["source"]  # type: ignore[union-attr]
     text = " ".join(source._subparsers._group_actions[0].choices[command].format_help().split())  # type: ignore[union-attr]
-    assert "(docs, slides, pdf, pptx, docx, sheets, xlsx, md, txt, csv, html)" in text
-    assert "replacing the stored file kinds" in text
+    assert f"(docs, slides, pdf, pptx, docx, sheets, xlsx, md, txt, csv, html), {then};" in text
 
 
 def _pending(confirmed_by: str | None = "human:ana@acme.com", **over: Any) -> dict[str, Any]:

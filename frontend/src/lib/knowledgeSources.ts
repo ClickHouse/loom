@@ -2662,7 +2662,7 @@ export const SOURCE_FIELD_LABELS: Readonly<Record<string, string>> = {
   mine_decisions: MINE_DECISIONS_LABEL,
   backfill_days: "the days of earlier threads to read",
   include: "the file kinds to pull",
-  kind_options: "the author tags and comments choices",
+  kind_options: "the source's options",
 };
 
 /** An add's words: it sends the mining switch only to turn mining off. */
@@ -2678,7 +2678,7 @@ export const SOURCE_ADD_LABELS: Readonly<Record<string, string>> = {
 export const SOURCE_FIELD_THEN: Readonly<Partial<Record<string, string>>> = {
   recording_links: "Turn recording links on once every replica runs this build.",
   retention: "Open Privacy and retention… after the upgrade.",
-  kind_options: "Set the author tags and comments in Edit items after the upgrade.",
+  kind_options: "Set the source's options in Edit items after the upgrade.",
 };
 
 /** The keys every add carries, which any server reads: where the source goes, its name and

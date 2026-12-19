@@ -28,6 +28,9 @@ DESCRIPTION_CHARS = 300  # not a setting: a description is a line, not a summary
 COMMENT_CHARS_MAX = 4000  # not a setting: a bound on one comment, the same for every source
 
 _NUMBER = re.compile(r"[-+]?\d+(?:[.,]\d+)*%?")
+# A comment line a section split reads as a heading, from its first character: an ATX
+# `#`, an HTML `<hN>`, or a setext underline that would make the line above it a title.
+_HEADING_LIKE = re.compile(r"#|<h[1-6]|=+$|-+$", re.IGNORECASE)
 _TITLE_TYPES = {"TITLE", "CENTERED_TITLE"}
 _PICTURE_KINDS = ("image", "sheetsChart", "video")
 
@@ -601,9 +604,10 @@ def _comment_lines(comment: Mapping[str, Any], pad: str) -> list[str]:
 
 
 def _unheaded(line: str) -> str:
-    """`line` with a leading `#` escaped, so it reads as text, not a heading."""
+    """`line` escaped when it would read as a heading or an underline (`_HEADING_LIKE`),
+    so it reads as text."""
     bare = line.lstrip()
-    return line[: len(line) - len(bare)] + "\\" + bare if bare.startswith("#") else line
+    return line[: len(line) - len(bare)] + "\\" + bare if _HEADING_LIKE.match(bare) else line
 
 
 def description_of(markdown: str) -> str:

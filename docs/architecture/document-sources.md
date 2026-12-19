@@ -3340,11 +3340,13 @@ no Markdown export, so `source_sync` asks the store for its `.xlsx` export
 sync's own file bound when lower) and sends the bytes to the extractor as a workbook. The
 extractor makes each worksheet a level-1 heading in tab order, so each tab is a section
 and the chunker keeps tabs apart. The export is not kept as the original: the store can
-make it again. An export the store refuses as too large (`exportSizeLimitExceeded`) or
-one past the cap is given up on at once as `too_large`, the reason a file over the sync's
-file bound already had, and the sync state counts the files given up for size
-(`sync.too_large`). An uploaded `.xlsx`, Markdown (typed `text/markdown` only), text, CSV
-or HTML file is downloaded and extracted as a PDF is, its bytes kept as the original.
+make it again. An export the store refuses as too large (`exportSizeLimitExceeded`, a
+document's Markdown export included) or one past the cap is given up on at once as
+`too_large`, the reason a file over the sync's file bound already had, and the sync state
+counts the files given up for size (`sync.too_large`). An uploaded `.xlsx`, Markdown
+(typed `text/markdown` only), text, CSV or HTML file is downloaded and extracted as a PDF
+is, its bytes kept as the original. The export is sent to the extractor with the `.xlsx`
+media type, so a spreadsheet and an uploaded workbook take the same extractor route.
 
 The `gdrive` option `include_comments` (default off) ends each copy with a `# Comments`
 section (`convert.comments_section`), a sibling of the file's own top-level sections. The
