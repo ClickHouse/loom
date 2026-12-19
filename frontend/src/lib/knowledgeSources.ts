@@ -434,6 +434,8 @@ export const MINE_DECISIONS_HELP =
 export interface KnowledgeSourceKindOptions {
   /** Whether the source's documents are to be tagged `author:<name>`: the stored choice. */
   author_tags?: boolean | null;
+  /** gdrive: whether each file's copy ends with its comments; absent from an older server. */
+  include_comments?: boolean | null;
 }
 
 /** The author-tag choice on the add form and the item editor: `default` sends nothing and
@@ -464,6 +466,17 @@ export function authorTagsBody(choice: AuthorTagsChoice): { kind_options?: { aut
   return choice === "default" ? {} : { kind_options: { author_tags: choice === "on" } };
 }
 
+export const COMMENTS_LABEL = "Comments";
+export const COMMENTS_HELP =
+  "Each file's copy ends with its comments and their replies, at most 500. A file takes the change at its next write.";
+
+/** A shared Drive source's comments choice as stored; null: no checkbox, for another kind,
+ *  a source that takes no options, or a server that does not answer the choice. */
+export function commentsChoice(s: Pick<KnowledgeSource, "kind" | "kind_options">): boolean | null {
+  const stored = s.kind === "gdrive" ? s.kind_options?.include_comments : undefined;
+  return typeof stored === "boolean" ? stored : null;
+}
+
 /** Whether a source has a mining switch: a shared source its namespace reads, on a server
  *  that states the value. A mirrored or assigned source is never mined. */
 export function hasMiningSwitch(s: Pick<KnowledgeSource, "credential_mode" | "access" | "mine_decisions">): boolean {
@@ -490,6 +503,51 @@ export interface KnowledgeSourceDocument {
    *  none yet (or a document that is no meeting or chat) and for a reader not shown the
    *  source's details. Absent from an older server. */
   time_precision?: string;
+}
+
+/** How a source's documents were retired and removed over a window of days, as
+ *  knowledge.source.inspect answers it to an admin of the namespace. */
+export interface SourceRetirements {
+  days: number;
+  /** Per mechanism and cause: the documents removed, purged or waiting on a legal hold, and
+   *  when the newest was recorded. The mechanism is "" for records that name none. */
+  counts: { mechanism: string; cause: string; count: number; last_at: string }[];
+  /** The newest retirement a listing decided in the window. */
+  last_listing?: {
+    at: string;
+    pass_id: string;
+    listing_count: number;
+    listing_digest: string;
+    /** "" for a source that runs under no reader profile. */
+    profile_digest: string;
+    retired: number;
+  } | null;
+}
+
+/** The words for each way a retirement is decided; an unknown one reads as itself. */
+export const MECHANISM_WORDS: Record<string, string> = {
+  listing: "Absent from a complete listing",
+  lookup: "Its own lookup answered gone",
+  feed: "Reported gone by the worker",
+  scope_change: "Left what the source reads",
+  retention: "Retention passed",
+  rule: "Matched an exclusion rule",
+  privacy_exclusion: "On the exclusion list",
+  opt_out: "Opted out",
+  source_removed: "The source was removed",
+  revocation: "Access revoked or expired",
+  erasure: "Erased",
+  "": "Not recorded",
+};
+
+/** How a retirement was decided, in words. */
+export function mechanismWords(mechanism: string): string {
+  return MECHANISM_WORDS[mechanism] ?? mechanism;
+}
+
+/** The first characters of a digest, as the Retirements panel shows it; "none" for none. */
+export function digestPrefix(digest: string): string {
+  return digest ? digest.slice(0, 8) : "none";
 }
 
 /** knowledge.source.inspect: the source and the documents it wrote. */
@@ -529,6 +587,10 @@ export interface KnowledgeSourceDetail extends KnowledgeSource {
    *  with none, for a mirrored source and for a reader not shown its details; absent from an
    *  older server. */
   time_precision_counts?: Record<string, number>;
+  /** How its documents were retired and removed over the days it names, answered to an
+   *  admin of the namespace (for a mirrored source, a platform admin alone); absent for
+   *  anyone else and from an older server. */
+  retirements?: SourceRetirements | null;
 }
 
 export interface KnowledgeSourceList {
@@ -1048,26 +1110,26 @@ const CUT_LINE: Record<string, string> = {
   time: "Stopped at the per-pass time limit",
   rate_limited: "Stopped by the source's rate limit",
   reader_bound: "Stopped at the reader's own limit before the end of the listing",
+  absence_check: "Ran out of time before it checked which documents the listing no longer names",
 };
 
 /** What stopped the last turn short and when it goes on; "" when nothing did. A later
- *  server may send a word this dashboard does not know, which is shown as it is. Only a
- *  rate limit has a time to wait for, the end of its back-off: the upstream budget's
- *  pause (`paused_until`), or an assigned source's next turn (`next_due_at`). A source cut
- *  any other way is due at once, and the server then answers the time of the list call as
- *  its `next_due_at`. So an assigned source goes on at its worker's next turn, and every
- *  other source at the next sync pass. */
+ *  server may send a word this dashboard does not know, which is shown as it is. A rate
+ *  limit waits the end of its back-off: the upstream budget's pause (`paused_until`), or
+ *  an assigned source's next turn (`next_due_at`). A cut absence check waits the source's
+ *  interval (`next_due_at`), and that turn lists the source again from its start. A
+ *  source cut any other way is due at once, and the server then answers the time of the
+ *  list call as its `next_due_at`. So an assigned source goes on at its worker's next
+ *  turn, and every other source at the next sync pass. */
 export function cutLine(sync: KnowledgeSourceSync, credentialMode?: string): string {
   const word = sync.cut_reason;
   if (!word) return "";
   const what = CUT_LINE[word] ?? `Stopped early (${word})`;
+  const nextRun = credentialMode === "worker" ? "its worker's next turn" : "the next sync pass";
+  if (word === "absence_check")
+    return `${what}; lists the source again at ${listTimeTitle(sync.next_due_at) || nextRun}.`;
   const next = word === "rate_limited" ? listTimeTitle(sync.paused_until || sync.next_due_at) : "";
-  const then = next
-    ? `continues at ${next}`
-    : credentialMode === "worker"
-      ? "continues at its worker's next turn"
-      : "continues at the next sync pass";
-  return `${what}; ${then}.`;
+  return `${what}; continues at ${next || nextRun}.`;
 }
 
 /** Why a source is `blocked`: for an assigned source the reason its worker subject
@@ -1969,10 +2031,17 @@ export const INCLUDE_OPTIONS = [
   { value: "pdf", label: "PDF files" },
   { value: "pptx", label: ".pptx decks" },
   { value: "docx", label: ".docx documents" },
+  { value: "sheets", label: "Spreadsheets" },
+  { value: "xlsx", label: ".xlsx workbooks" },
+  { value: "md", label: "Markdown files" },
+  { value: "txt", label: "Text files" },
+  { value: "csv", label: "CSV files" },
+  { value: "html", label: "HTML files" },
 ] as const;
 
 /** The kinds a folder takes unless its form says otherwise: the server's default
- *  `include` (GDRIVE_DEFAULT_INCLUDE), which leaves .docx out. */
+ *  `include` (GDRIVE_DEFAULT_INCLUDE), which leaves .docx, the spreadsheets and the text
+ *  files out. */
 export const DEFAULT_INCLUDE = ["docs", "slides", "pdf", "pptx"] as const;
 
 /** Each kind's id fields live side by side, so switching the kind keeps them; only the
@@ -2011,6 +2080,8 @@ export interface SourceForm {
   repo: string;
   /** Shared credential only: whether its documents are to be tagged `author:<name>`. */
   authorTags: AuthorTagsChoice;
+  /** Shared gdrive only: whether each file's copy ends with its comments. Off for a new source. */
+  comments: boolean;
   /** recording: whether citations carry each meeting's Zoom share link; on for a new source. */
   recordingLinks: boolean;
   /** Shared credential on a kind that takes retention (`RETENTION_KINDS`): Delete
@@ -2051,6 +2122,7 @@ export function emptySourceForm(): SourceForm {
     mineDecisions: true,
     repo: "",
     authorTags: "default",
+    comments: false,
     recordingLinks: true,
     retentionOn: false,
     retentionDays: "30",
@@ -2347,6 +2419,16 @@ export function sourceLinks(text: string): string[] {
   return [...new Set(text.split(/\s+/).filter(Boolean))];
 }
 
+/** A shared add's `kind_options`: the author tags chosen and, on gdrive, the comments ticked;
+ *  none when both take the kind's default. */
+function addKindOptions(f: SourceForm): { kind_options?: KnowledgeSourceKindOptions } {
+  const options: KnowledgeSourceKindOptions = {
+    ...authorTagsBody(f.authorTags).kind_options,
+    ...(f.kind === "gdrive" && f.comments ? { include_comments: true } : {}),
+  };
+  return Object.keys(options).length ? { kind_options: options } : {};
+}
+
 export function sourceAddBody(org: string, namespace: string, f: SourceForm, dryRun: boolean) {
   const retention = addRetention(f);
   // A slack source: its channels as items, the bare token, the window and the person's
@@ -2381,7 +2463,7 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
           credential: f.credential.trim(),
           ...(f.mineDecisions ? {} : { mine_decisions: false }),
           ...(f.repo ? { repo: f.repo } : {}),
-          ...authorTagsBody(f.authorTags),
+          ...addKindOptions(f),
           ...(retention ? { retention } : {}),
         }),
     ...(f.kind === "recording" ? { recording_links: f.recordingLinks } : {}),
@@ -2392,7 +2474,7 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
 /** A fingerprint of everything the check read: Add stays off until the form it would
  *  send is the one that passed. */
 export function sourceFormFingerprint(f: SourceForm): string {
-  // Neither the statement, the links switch nor the author tags are what was checked:
+  // Neither the statement, the links switch nor the source's options are what was checked:
   // changing them keeps the check.
   const {
     members_notified: _,
@@ -2629,7 +2711,7 @@ export const SOURCE_FIELD_LABELS: Readonly<Record<string, string>> = {
   mine_decisions: MINE_DECISIONS_LABEL,
   backfill_days: "the days of earlier threads to read",
   include: "the file kinds to pull",
-  kind_options: "the author tags",
+  kind_options: "the source's options",
 };
 
 /** An add's words: it sends the mining switch only to turn mining off. */
@@ -2645,7 +2727,7 @@ export const SOURCE_ADD_LABELS: Readonly<Record<string, string>> = {
 export const SOURCE_FIELD_THEN: Readonly<Partial<Record<string, string>>> = {
   recording_links: "Turn recording links on once every replica runs this build.",
   retention: "Open Privacy and retention… after the upgrade.",
-  kind_options: "Set the author tags in Edit items after the upgrade.",
+  kind_options: "Set the source's options in Edit items after the upgrade.",
 };
 
 /** The keys every add carries, which any server reads: where the source goes, its name and

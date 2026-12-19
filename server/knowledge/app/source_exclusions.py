@@ -52,9 +52,6 @@ from server.knowledge.store import source_exclusions as store
 from server.knowledge.store import source_retirements as queue
 from server.knowledge.store import sources as source_store
 
-# Why the audit row of a retirement this op, or a claim, made for the list says it
-# happened.
-EXCLUDED = "excluded"
 # Where a person removes a document for good instead: the refusal of `mode: privacy`, on
 # every transport, so a privacy request never becomes a restorable exclusion.
 PRIVACY_MODE_USES_RULES = (
@@ -87,7 +84,7 @@ def _retirement(src: KnowledgeSource) -> queue.Retirement:
     source's mirror (`mirrors.homed` names it)."""
     home, _tag = domain.home(src)
     return queue.Retirement(
-        src.org, src.namespace, src.name, src.source_id, src.kind, home, reason=EXCLUDED
+        src.org, src.namespace, src.name, src.source_id, src.kind, home, reason=queue.EXCLUDED
     )
 
 
@@ -99,11 +96,12 @@ async def retire_held(src: KnowledgeSource, listed: tuple[Exclusion, ...]) -> in
     prefix = assigned_prefix(src.source_id)
     uris = [entry.source_uri for entry in listed if entry.source_uri.startswith(prefix)]
     item = _retirement(src)
+    decided = source_retirements.decided_of(item, src)
     retired = 0
     for page in itertools.batched(uris, source_retirements.ASSIGNED_PAGE):
         live = await source_retirements.copies_at(item, list(page))
         if live:
-            await source_retirements.retire_listed(item, live)
+            await source_retirements.retire_listed(item, live, decided=decided)
             retired += len(live)
     return retired
 
@@ -231,7 +229,9 @@ async def handle_knowledge_source_exclude(
             )
         retired = list(copies)
         if item is not None:  # one bulk delete: at most MAX_ADDRESSES copies
-            await source_retirements.retire_listed(item, retired)
+            await source_retirements.retire_listed(
+                item, retired, decided=source_retirements.decided_of(item, src)
+            )
     # A mirrored source's list size is withheld, as list and inspect withhold it.
     shown = source_ops._shown_exclusions(src, after)
     return KnowledgeSourceExcludeOutput(name=src.name, excluded=len(shown), retired=retired)
@@ -258,7 +258,6 @@ def exclude_audit_subject(input: KnowledgeSourceExcludeInput, response: Any) -> 
 
 
 __all__ = [
-    "EXCLUDED",
     "exclude_audit_subject",
     "handle_knowledge_source_exclude",
     "held",

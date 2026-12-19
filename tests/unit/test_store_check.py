@@ -23,6 +23,7 @@ from server.knowledge.app import document_removals
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app import store_check as app
 from server.knowledge.domain import store_check as check
+from server.knowledge.domain.removals import Decided
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.domain.store_check import (
     FOLLOW_FLOOR,
@@ -268,6 +269,8 @@ class World:
 
         async def record_candidates(org: str, ns: str, uris: Any, **kw: Any) -> int:
             assert kw["cause"] == "store_deleted" and kw["deletes_at"] is None
+            # The store answered each transcript missing when asked: its lookup decided.
+            assert kw["decided"] == Decided("lookup")
             w.candidates.append((kw["change_id"], list(uris)))
             return len(uris)
 

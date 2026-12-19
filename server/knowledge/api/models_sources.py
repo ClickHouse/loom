@@ -284,7 +284,7 @@ _STORE_CHECK = (
     "against; absent for everyone else and for another kind."
 )
 # The fields a source read answers only to a namespace admin, dropped when None.
-_ADMIN_FIELDS = (*HOLD_FIELDS, "store_check")
+_ADMIN_FIELDS = (*HOLD_FIELDS, "store_check", "retirements")
 _RETENTION_UNREADABLE = (
     "True when Loom could not read the source's stored retention: retention_days and "
     "retention_scope then show the defaults, not the stored values, and the source stays "
@@ -782,6 +782,26 @@ class KnowledgeSourceSync(BaseModel):
     # over_budget (the model gateway refused the embedding call for the namespace's
     # identity).
     unconverted_reasons: dict[str, int] = Field(default_factory=dict)
+    too_large: int = Field(
+        default=0,
+        description="How many of the source's files are given up for their size: past "
+        "LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_FILE_BYTES, a Drive spreadsheet whose export passes "
+        "10 MiB, or a Drive document or spreadsheet whose export the store refuses for size. "
+        "Each is tried again as any file given up is: when it changes, or on a full sync "
+        "request. 0 when none is.",
+    )
+    comments_cut: int = Field(
+        default=0,
+        description="Drive only, with `kind_options.include_comments`: the files the last "
+        "sync pass wrote with only their first 500 comments, the section's last line "
+        "saying more are not shown. 0 otherwise.",
+    )
+    comments_unread: int = Field(
+        default=0,
+        description="Drive only, with `kind_options.include_comments`: the files the last "
+        "sync pass wrote without their comments, because the store refused or failed to "
+        "list them; each gets them at its next change. 0 otherwise.",
+    )
     # Files not written because a live document at their address is another writer's
     # or another source's.
     skipped: int = 0
@@ -811,9 +831,11 @@ class KnowledgeSourceSync(BaseModel):
         default="",
         description="Which bound cut the last sync pass short: documents (the worker "
         "pass's document limit), time (the worker pass's time limit), rate_limited (the "
-        "source limited the requests) or reader_bound (the reader stopped before the end of "
-        "its listing); empty when the sync pass ran to its end, for one written by a build "
-        "without the field, and for a source whose copies are in a mirror.",
+        "source limited the requests), reader_bound (the reader stopped before the end of "
+        "its listing) or absence_check (an assigned source's worker ran out of time while it "
+        "checked which copies a full listing no longer names); empty when the sync pass ran "
+        "to its end, for one written by a build without the field, and for a source whose "
+        "copies are in a mirror.",
     )
     # Documents whose stored revision is not yet mined for decisions, as of the last pass.
     pending_extract: int = 0
@@ -968,6 +990,13 @@ class KnowledgeSourceKindOptions(ClosedModel):
         "choice stored and answered that no sync writes a tag from; null keeps the stored value "
         "on update.",
     )
+    include_comments: bool | None = Field(
+        default=None,
+        description="gdrive only: whether each file's copy ends with a Comments section, "
+        "each comment's author name, time and text with its replies, at most 500 comments; "
+        "a file takes a change at its next write. Default false; null keeps the stored "
+        "value on update.",
+    )
 
 
 _KIND_OPTIONS = (
@@ -984,8 +1013,9 @@ _AUTHOR_TAG_TYPES = (
 class KnowledgeSourceEntry(BaseModel):
     # The source's name, unique in the namespace.
     name: str
-    # The source's kind (`gdrive`: a shared folder of docs, slides, PDFs, .pptx decks
-    # and .docx documents; `linear`: a project tracker's project documents; `notion`: a
+    # The source's kind (`gdrive`: a shared folder of docs, slides, spreadsheets, PDFs,
+    # .pptx decks, .docx documents, .xlsx workbooks and Markdown, text, CSV and HTML
+    # files; `linear`: a project tracker's project documents; `notion`: a
     # page store's pages and databases; `recording`: the transcripts of a meeting
     # store's recordings; `mcp`: a source worker's registration, or a source assigned to a
     # worker subject, which this build lists, inspects, pauses, resumes, refreshes and
@@ -1297,14 +1327,16 @@ class KnowledgeSourceAddInput(BaseModel):
         None,
         description="What the source reads in the form that names ids per kind, instead of "
         "items or links; gdrive: {folder_ids: [1-20 folder ids], include: [docs, slides, pdf, "
-        "pptx, docx] (default all but docx)}; linear: {project_ids: [1-20 project ids, "
+        "pptx, docx, sheets, xlsx, md, txt, csv, html] (default docs, slides, pdf, pptx)}; "
+        "linear: {project_ids: [1-20 project ids, "
         "UUIDs]}; notion: {page_ids: [...], database_ids: [...]} (1-20 ids in all); "
         "recording (config only): {provider: zoom, ids: [1-20 meeting ids]}.",
     )
     include: list[str] | None = Field(
         None,
         description="gdrive with items or links: the file kinds read, of docs, slides, pdf, "
-        "pptx, docx (default all but docx).",
+        "pptx, docx, sheets (every tab of a native spreadsheet), xlsx, md, txt, csv, html "
+        "(default docs, slides, pdf, pptx).",
         fail_fast=True,
     )
     credential_mode: Literal["shared", "connected", "crawl"] = Field(
@@ -1495,8 +1527,8 @@ class KnowledgeSourceUpdateInput(BaseModel):
     )
     include: list[str] | None = Field(
         None,
-        description="gdrive only: the new file kinds read, of docs, slides, pdf, pptx, docx; "
-        "default unchanged.",
+        description="gdrive only: the file kinds read, of docs, slides, pdf, pptx, docx, "
+        "sheets, xlsx, md, txt, csv, html, replacing the stored ones; default unchanged.",
         fail_fast=True,
     )
     mine_decisions: bool | None = Field(
@@ -1703,6 +1735,46 @@ class KnowledgeSourceExclusion(BaseModel):
     title: str = ""
 
 
+class RetirementCount(BaseModel):
+    # How the documents' removal was decided: listing (absent from a complete listing),
+    # lookup (the item's own answer), feed (a worker's or feed's report), scope_change,
+    # retention, rule, privacy_exclusion, opt_out, source_removed, revocation or erasure;
+    # '' for records written before removals named one.
+    mechanism: str
+    # Why the documents went, as their removal records name it.
+    cause: str
+    # The documents removed, purged or waiting on a legal hold with this mechanism and cause.
+    count: int
+    # When the newest of them was recorded, ISO UTC.
+    last_at: str
+
+
+class ListingDecision(BaseModel):
+    # When the listing decided, ISO UTC.
+    at: str
+    # The sync pass that read the listing.
+    pass_id: str
+    # How many items the listing held.
+    listing_count: int
+    # The sha256 over the listing's distinct item ids, sorted, each followed by a newline.
+    listing_digest: str
+    # The reader profile digest the source ran under; '' for a source with none.
+    profile_digest: str
+    # The documents it retired.
+    retired: int
+
+
+class SourceRetirements(BaseModel):
+    """How a source's documents were retired and removed over a window of days."""
+
+    # The days counted, back from now.
+    days: int
+    # The retirements and removals by mechanism and cause.
+    counts: list[RetirementCount] = Field(default_factory=list)
+    # The newest retirement a listing decided in the window; None when there was none.
+    last_listing: ListingDecision | None = None
+
+
 class SourceDecisions(BaseModel):
     """Decisions mined from a source's live documents, by what a removal would do."""
 
@@ -1817,6 +1889,10 @@ class KnowledgeSourceInspectOutput(BaseModel):
     hold_ids: list[str] | None = None
     documents_on_hold: int | None = None
     deferred_deletions: dict[str, int] | None = None
+    # The source's retirements and removals over the last 30 days, by mechanism and cause,
+    # and its newest listing decision, for its namespace's admins; absent for other
+    # callers, and for a mirrored source unless the caller is a platform admin.
+    retirements: SourceRetirements | None = None
     # Source retention (docs/architecture/source-governance.md); a source whose copies live
     # elsewhere takes none and answers the defaults.
     retention_days: int = Field(

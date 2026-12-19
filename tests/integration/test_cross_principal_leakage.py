@@ -7567,6 +7567,11 @@ def test_a_sources_retention_change_is_shown_to_its_namespaces_readers_only(
         assert entry.get("deferred_deletions") is None
         assert entry.get("store_check") is None and entry["follow_store"] is False
         assert confirmer not in json.dumps(entry)
+    # How the source's documents were retired: its admins' inspect alone answers it.
+    shown = _post(control_plane_url, admin, "knowledge.source.inspect", named).json()
+    assert (shown["retirements"]["days"], shown["retirements"]["counts"]) == (30, [])
+    unshown = _post(control_plane_url, reader, "knowledge.source.inspect", named).json()
+    assert "retirements" not in unshown, unshown
 
     secrets = (nonce, name, source_id)
     principals = {

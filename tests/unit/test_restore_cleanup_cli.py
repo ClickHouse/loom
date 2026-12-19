@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from server.cli import app, restore
+from server.cli._ch import ClickHouseUnreachable
 from server.knowledge.domain.restore import RestoreRefused
 
 
@@ -80,3 +81,19 @@ def test_the_command_names_a_refusal_and_only_the_type_of_another_error(
     assert (str(error) in err) is shown
     # Any other error shows its type only: its message can quote a stored value.
     assert "secret-marker" not in err and (shown or "ValueError" in err)
+
+
+def test_a_clickhouse_it_cannot_reach_still_says_to_keep_the_deployment_stopped(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A refused connect is an exit, not an Exception: the command still names the
+    address it tried and that the restored authority is still there."""
+
+    def unreachable(run: Any, *, org_free: Any) -> int:
+        raise ClickHouseUnreachable("  ✗ could not connect to ClickHouse at ch:8123 (refused)")
+
+    monkeypatch.setattr(restore, "run_connected", unreachable)
+    assert app.main(["restore-cleanup", "--apply"]) == 1
+    err = capsys.readouterr().err
+    assert "restore cleanup failed: could not connect to ClickHouse at ch:8123" in err
+    assert "keep the deployment stopped" in err

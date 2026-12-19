@@ -378,12 +378,9 @@ def warn_body_pools(memory: float | None = None) -> bool:
     what a handler builds from a body is not counted. True when it warned."""
     from server.core import admission, web_workers
 
-    if memory is None:
-        memory = web_workers.memory_limit()
-    if settings.storage == "chdb":
-        share = memory / 2
-    else:
-        share = memory / max(1, settings.web_workers)
+    share = web_workers.process_share(
+        memory, chdb=settings.storage == "chdb", workers=settings.web_workers
+    )
     pools = admission.limit(admission.BODY_BYTES) + admission.limit(admission.UPLOAD_BYTES)
     if pools <= share / 2:
         return False
@@ -822,6 +819,20 @@ def _copy_model_calls(ch: Any, unfinished: Unfinished) -> Step:
     return model_calls.copy_step(ch, org_deletions.retired_orgs)
 
 
+# The namespaces' memory types into their Postgres table (`server.core.pg_namespace_types`);
+# the ClickHouse table stays as it was.
+COPY_TYPES = "table_copied:namespace_types"
+
+
+def _copy_types(ch: Any, unfinished: Unfinished) -> Step:
+    """None is left out: no erasure saga reaches the table, which holds no memory content.
+    The orgs deleting or deleted are, their names never used again."""
+    from server.erasure.store import org_deletions
+    from server.memory.app import namespace_types
+
+    return namespace_types.copy_step(ch, org_deletions.retired_orgs)
+
+
 # The one-time steps of the first boot under the Postgres authority, in the order a boot runs
 # them: each step's name and the function that makes its `mode_steps.Step` from the ClickHouse
 # client and the scopes it leaves out, or its `mode_steps.Split` for a step every booting
@@ -891,6 +902,7 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
     COPY_OVERRIDES: _copy_overrides,
     COPY_PROVIDERS: _copy_providers,
     COPY_MODEL_CALLS: _copy_model_calls,
+    COPY_TYPES: _copy_types,
     # Each source name's, push setup's, mirror's and exclusion list's newest row and each
     # pending retirement; the ClickHouse rows stay.
     "heads_copied:knowledge_sources": _knowledge_sources,

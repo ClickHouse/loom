@@ -257,6 +257,13 @@ ClickHouse's copy of rows Postgres still serves, so the boot refuses
 `retention_days` leaves `chunks` too, so a document that stays keeps the chunks search
 finds it by; `LOOM_RETENTION_CHUNKS_DAYS` still applies.
 
+Under the Postgres authority a memory type's settings are in Postgres. A `memory.set` that
+takes its expiry from its type, as the table's first row says, reads the type there whatever
+the type, since only that read tells whether the namespace declares a `retention_days` for
+it. When the read fails, the write answers 503 and stores nothing: a row written without the
+type's expiry could outlive it. The reads made only for the dedup threshold or the conflict
+policy fall back to the namespace's, and the write goes on.
+
 #### Source retention
 
 A source's retention is a third layer below namespace and org retention, set per source
@@ -1343,9 +1350,14 @@ leaves one `knowledge.document.removed` audit row, and its purge a
 `knowledge.document.purged` row. A removal a legal hold defers leaves
 `knowledge.document.deferred` instead. Each names the document by the sha256 of its
 address (`address_sha256`), with the cause and the pass id, and the first and last add
-the item type, the item time (a meeting's start) and the source's name. No row holds a
-title, an address or an upstream id, so the trail outlives the document without keeping
-what was removed.
+the item type, the item time (a meeting's start) and the source's name. Each also names
+how the removal was decided (`mechanism`: `retention`, `lookup` for a deletion at the
+store, `rule`, `scope_change`, `opt_out`, `erasure`, `revocation`) and the reader profile
+digest when the source has one. A source's retirement of a document its store no longer
+lists adds the same to its `knowledge.delete` row: `listing` with the listing's item count
+and digest (`listing_count`, `listing_digest`), or `lookup`, `feed`, `scope_change`,
+`privacy_exclusion`, `source_removed` or `revocation`. No row holds a title, an address or
+an upstream id, so the trail outlives the document without keeping what was removed.
 
 `audit.list` with `document` answers the rows about one document: a namespace admin names
 the namespace and gives the document's address, or a Google Drive or Slack link to it.

@@ -37,7 +37,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from server.cli._apply import add_apply_flags
-from server.cli._ch import OrgFree, reads, run_connected, writes
+from server.cli._ch import ClickHouseUnreachable, OrgFree, reads, run_connected, writes
 
 if TYPE_CHECKING:
     from server.erasure.app.replay import Restored
@@ -129,18 +129,21 @@ def _cmd_restore_cleanup(args: argparse.Namespace) -> int:
             )
         return 0
 
+    step = "check" if args.dry_run else "cleanup"
     try:
         return run_connected(_go, org_free=_restore_cleanup_org_free(args))
+    except ClickHouseUnreachable as e:
+        # An exit, which `except Exception` would not catch: the line names the address.
+        reason = str(e).strip().removeprefix("✗ ")
     except Exception as e:  # noqa: BLE001 — maintenance errors must not print credentials or stored metadata
         from server.knowledge.app.connected_restore import failure_text
 
-        step = "check" if args.dry_run else "cleanup"
-        print(
-            f"connected-account or crawl restore {step} failed: {failure_text(e)}; "
-            "keep the deployment stopped",
-            file=sys.stderr,
-        )
-        return 1
+        reason = failure_text(e)
+    print(
+        f"connected-account or crawl restore {step} failed: {reason}; keep the deployment stopped",
+        file=sys.stderr,
+    )
+    return 1
 
 
 def _restore_cleanup_org_free(args: argparse.Namespace) -> OrgFree:

@@ -3,10 +3,11 @@ scopes its entry points open (docs/architecture/upstream-budgets.md).
 
 A sync turn, a scheduled check or a push renewal opens `sync_scope`: it draws in the
 `sync` class, at `LOOM_UPSTREAM_BUDGET_SYNC_WEIGHT` whatever its principal names, and
-waits out a refusal of at most `SYNC_MAX_WAIT_S`. An op and a live read open
-`live_scope`: it draws in the `live` class as the caller and waits out each refusal of
-at most `LIVE_WAIT_S`; the read's deadline, where it has one, bounds the total wait, and
-an op's probe bounds its own draws by its time bound (`source_probes`).
+waits out a refusal of at most `SYNC_MAX_WAIT_S`. An op opens `live_scope`: it draws in
+the `live` class as the caller and waits out each refusal of at most
+`upstream_draw.LIVE_WAIT_S`; the op's deadline, where it has one, bounds the total wait,
+and its probe bounds its own draws by its time bound (`source_probes`). A live search
+leg draws on the same budget (`key_parts`) in the scope the live broker opens.
 `knowledge.source.add` draws before the source exists, on `adding_scope`. Each source
 draws from its own budgets, and the sources of one account connection from the
 connection's: two sources holding copies of one credential have a budget each. No
@@ -26,7 +27,6 @@ from server.clients import upstream_draw
 from server.knowledge.domain.sources import KnowledgeSource
 
 SYNC_MAX_WAIT_S = 10.0  # not a setting: a sync turn waits out a refusal this long at most
-LIVE_WAIT_S = 5.0  # not a setting: a live call waits out a refusal this long at most
 # Who a live call draws as when no token names its caller: a deployment that runs without
 # authentication serves one caller.
 ANONYMOUS = "anonymous"
@@ -64,8 +64,8 @@ def live_scope(
     src: KnowledgeSource, *, deadline: float | None = None, principal: str | None = None
 ) -> Iterator[upstream_draw.DrawScope]:
     """The scope of a caller's read of `src`, drawn as `principal` (the caller's subject
-    by default). It waits out each refusal for `LIVE_WAIT_S` at most; `deadline`
-    (time.monotonic()), when one is given, bounds the total wait."""
+    by default). It waits out each refusal for `upstream_draw.LIVE_WAIT_S` at most;
+    `deadline` (time.monotonic()), when one is given, bounds the total wait."""
     credential, upstream = key_parts(src)
     with _live(src.org, credential, upstream, deadline=deadline, principal=principal) as s:
         yield s
@@ -102,6 +102,6 @@ def _live(
         upstream=upstream,
         principal=principal or acting_subject() or ANONYMOUS,
         deadline=deadline,
-        max_wait_s=LIVE_WAIT_S,
+        max_wait_s=upstream_draw.LIVE_WAIT_S,
     ) as s:
         yield s

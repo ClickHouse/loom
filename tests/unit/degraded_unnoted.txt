@@ -372,6 +372,7 @@ server/memory/app/conflict_resolver.py::_after_retire::1                        
 server/memory/app/conflict_resolver.py::_release_event_pairs::2                        logged_only_nonanswer
 server/memory/app/conflict_resolver.py::judge::timeout::1                              logged_only_nonanswer  # the conflict resolver worker: the first answer stands, the rest stays owed
 server/memory/app/conflicts.py::_policy_before_gate::1                                 settings
+server/memory/app/conflicts.py::_prefetched_type::1                                    settings
 server/memory/app/conflicts.py::_substitution_verdict::1                               settings
 server/memory/app/conflicts.py::apply_refines::1                                       write
 server/memory/app/conflicts.py::apply_refines::2                                       write
@@ -665,6 +666,7 @@ server/tracker/app/sources.py::_publish::1                                      
 server/tracker/app/sources.py::_published::1                                           cache_fallback  # a failed read of the published view reads the source live
 server/tracker/app/sources.py::_published::2                                           cache_fallback  # an unparsable published view reads the source live
 server/tracker/app/sources.py::_report_within::1                                       noted_by_caller  # returns None; sources._containers_found notes the containers unchecked
+server/tracker/app/sources.py::dangling_edges::1                                       answer  # dangling_edges.note says the sample is unchecked and names the error's kind
 server/tracker/app/sources.py::handle_tracker_source_remove::1                         write  # the source is retired either way; namespaces_retired lists what was
 server/tracker/app/test_signal.py::_baseline::1                                        full_answer_fallback  # the live statement reads the window's baseline
 server/tracker/app/test_signal.py::_rollup_leg::1                                      full_answer_fallback  # the live read takes the whole window

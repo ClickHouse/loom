@@ -159,21 +159,30 @@ def _prefixes() -> list[str]:
     return [sys.prefix, sys.base_prefix]
 
 
+def _module_paths(pythonpath: str) -> list[str]:
+    found = [*site.getsitepackages(), *pythonpath.split(os.pathsep)]
+    found += [sysconfig.get_path(name) for name in ("stdlib", "platstdlib", "purelib", "platlib")]
+    return [p for p in found if p]
+
+
 def module_roots(pythonpath: str) -> set[str]:
     """The directories a child imports modules from: the standard library,
     site-packages and the child's `pythonpath` (where the service found this package).
     Not every `sys.path` entry: an editable install puts its checkout there, `.env`
     included."""
-    found = [*site.getsitepackages(), *pythonpath.split(os.pathsep)]
-    found += [sysconfig.get_path(name) for name in ("stdlib", "platstdlib", "purelib", "platlib")]
-    return {r for r in (os.path.realpath(p) for p in found if p) if os.path.isdir(r)}
+    return {r for r in map(os.path.realpath, _module_paths(pythonpath)) if os.path.isdir(r)}
+
+
+def _named_paths(pythonpath: str) -> list[str]:
+    """The `module_roots` and the interpreter's and the environment's prefixes, as
+    Python names them: through any symbolic link."""
+    return [*_module_paths(pythonpath), *_prefixes()]
 
 
 def import_roots(pythonpath: str) -> set[str]:
     """The directories Python loads a child from: `module_roots` and the
     interpreter's and the environment's prefixes."""
-    prefixes = {os.path.realpath(p) for p in _prefixes()}
-    return module_roots(pythonpath) | {p for p in prefixes if os.path.isdir(p)}
+    return {r for r in map(os.path.realpath, _named_paths(pythonpath)) if os.path.isdir(r)}
 
 
 def home_dir() -> str:
@@ -211,8 +220,8 @@ def read_roots(private: str = "") -> list[str]:
 # `(target others)` refuses nothing, and the sysctl's deny holds only beside a
 # process-info deny, so both are refused outright and allowed for the child itself.
 # It reads only the system's files (`MACOS_READS`) and the directories Python loads
-# it from (`read_roots`); its working directory, /, and the symbolic links /etc,
-# /var and /tmp resolve.
+# it from (`read_roots`); its working directory, /, the symbolic links /etc, /var
+# and /tmp, and those on the way to a root (`root_links`) resolve.
 _SEATBELT = """(version 1)
 (allow default)
 (deny network*)
@@ -228,7 +237,7 @@ _SEATBELT = """(version 1)
 (deny sysctl-read (sysctl-name-prefix "kern.procargs"))
 (deny file-read*)
 (allow file-read* {reads})
-(allow file-read-metadata (literal "/") (literal "/etc") (literal "/var") (literal "/tmp"))
+(allow file-read-metadata (literal "/") (literal "/etc") (literal "/var") (literal "/tmp"){links})
 """
 # What a confined macOS child may read beside `read_roots`: the system's libraries,
 # frameworks and shared data, its configuration and time zones, a few devices, and
@@ -259,12 +268,35 @@ def _quoted(path: str) -> str:
     return '"' + path.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
+def root_links(roots: list[str]) -> list[str]:
+    """The symbolic links on the way to `roots` as Python names them, and on the way to
+    each link's target, each at the path the kernel reads it from. Seatbelt follows a
+    link only when the link's metadata may be read, and uv names an interpreter through
+    a link to the installed version."""
+    links: set[str] = set()
+    named = _named_paths(os.environ.get("PYTHONPATH", ""))
+    pending = [p for p in named if os.path.realpath(p) in roots]
+    while pending:
+        parts = os.path.abspath(pending.pop()).split(os.sep)
+        for end in range(2, len(parts) + 1):
+            step = os.sep.join(parts[:end])
+            if os.path.islink(step):
+                parent = os.path.realpath(os.path.dirname(step))
+                link = os.path.join(parent, os.path.basename(step))
+                if link not in links:  # a link seen before is walked once, a loop ends
+                    links.add(link)
+                    pending.append(os.path.join(parent, os.readlink(step)))
+    return sorted(links)
+
+
 def seatbelt_profile(private: str = "") -> str:
     """The Seatbelt profile `sandbox` applies; the private directory's deny comes
     last, so a root that holds it does not open it."""
-    reads = [f"(subpath {_quoted(r)})" for r in (*MACOS_READS, *read_roots(private))]
+    roots = read_roots(private)
+    reads = [f"(subpath {_quoted(r)})" for r in (*MACOS_READS, *roots)]
     reads += [f"(literal {_quoted(d)})" for d in DEVICES]
-    profile = _SEATBELT.format(reads=" ".join(reads))
+    links = "".join(f" (literal {_quoted(link)})" for link in root_links(roots))
+    profile = _SEATBELT.format(reads=" ".join(reads), links=links)
     if private:
         profile += f"(deny file-read* (subpath {_quoted(os.path.realpath(private))}))\n"
     return profile

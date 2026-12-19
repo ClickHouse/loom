@@ -348,6 +348,25 @@ MOVED: dict[str, dict[str, str]] = {
             "pg:server.erasure.store.steps_pg.pg_holds_namespace"
         ),
     },
+    "namespace_types": {
+        "server/memory/app/namespace_types.py:_type_row": "pg:server.core.pg_namespace_types.row",
+        "server/memory/app/namespace_types.py:_type_rows": (
+            "pg:server.core.pg_namespace_types.listed"
+        ),
+        "server/memory/app/namespace_types.py:copy_step": "copy",
+        # The types commit in the head's transaction (`_write_registered`).
+        "server/identity/app/namespace.py:handle_namespace_register": (
+            "pg:server.core.pg_namespace_types.put"
+        ),
+        "server/identity/app/namespace_snapshot.py:_restore_types": (
+            "pg:server.core.pg_namespace_types.write"
+        ),
+        "server/cli/instance_export.py:_identity_sections": (
+            "pg:server.core.pg_namespace_types.in_orgs"
+        ),
+        "server/erasure/store/census.py:<module>": "classification",
+        "server/erasure/store/org_scope.py:<module>": "classification",
+    },
 }
 
 

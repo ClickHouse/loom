@@ -39,6 +39,7 @@ from server.knowledge.store import (
     source_retirements,
 )
 from server.knowledge.store import sources as source_store
+from server.live.store import sources as live_sources
 from server.memory.store import MemoryRow, history
 
 OFF = {"use_query_condition_cache": 0}
@@ -294,6 +295,8 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "acme", "docs", "source:notes", ch=c
     ),  # type: ignore[arg-type]
     "keyed revision replay": lambda c: history.revision_by_client_op(_HEAD, "key-1", since=0, ch=c),  # type: ignore[arg-type]
+    "live source head": lambda c: live_sources.head("acme", "team", "events", ch=c),  # type: ignore[arg-type]
+    "live source count": lambda c: live_sources.count_namespace("acme", "team", ch=c),  # type: ignore[arg-type]
 }
 
 

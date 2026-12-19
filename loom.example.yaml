@@ -4107,6 +4107,23 @@ settings:
   # deadline). [live]
   # live_leg_min_ms: 200
 
+  # Most live sources one namespace may hold; another add is refused. [live]
+  # live_sources_max_per_namespace: 50
+
+  # Comma-separated hostnames or IP literals, no port, that a live source may reach on a
+  # loopback or private address (never a link-local or instance-metadata address).
+  # [restart]
+  # live_private_hosts: ""
+
+  # Seconds a live result may be served from a process's cache at most; an operation's
+  # cache time, the registration's permission lag and a request's max_age_s only shorten
+  # it. 0 caches nothing. [live]
+  # live_cache_ttl_max_s: 300.0
+
+  # Live results one process keeps cached at most; the least recently used leaves first.
+  # [live]
+  # live_cache_max_entries: 10000
+
   # ===== The MCP transport: tool listing, lean results, session runs =====
 
   # loom_search drops knowledge hits below this cosine similarity (the conversation
@@ -6545,6 +6562,13 @@ settings:
   # `estimated_cost_usd` and the Usage page. Unset: the figure leaves it out. [live]
   # cost_unit_price_cpu_s: null
 
+  # Member rows of an org's identity-provider groups, a deleted group's included, past
+  # which cost.summary grouped by idp_group answers 422 SCOPE_TOO_LARGE under the
+  # Postgres authority; 0 = off. The read sends them all with its statement, about 45
+  # bytes of text a row, and a request's peak in the process is about 100 bytes a row:
+  # about 190 MiB at the default. [live]
+  # cost_group_members_ceiling_rows: 2000000
+
   # Seconds a namespace's caps and spend, read in one statement, answer this process's
   # cost checks before they are read again; also the longest a failed read backs off
   # before the next. 0 reads on every check. [live]
@@ -7721,9 +7745,10 @@ settings:
   # Seconds the tracker source contract check may take when a listing reports it. [live]
   # tracker_contract_check_budget_s: 3.0
 
-  # Rows of each feature table a contract check samples to tell real data from empty or
-  # all-zero values; the first rows read, in no order, within half the check's budget.
-  # [live]
+  # Rows of a table a source check samples, the first read in no order: each feature
+  # table, to tell real data from empty or all-zero values within half the contract
+  # check's budget, and `edges`, where tracker.source.check counts the edges whose end
+  # matches no item row. [live]
   # tracker_feature_sample_rows: 1000
 
   # Seconds a namespace's stored duplicate-check fit is cached. [live]

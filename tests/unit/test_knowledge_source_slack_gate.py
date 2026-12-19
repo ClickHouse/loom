@@ -120,6 +120,7 @@ def test_with_retention_a_stored_thread_started_before_the_cut_off_is_read_alone
         ("optout", [_thread_uri(DESIGN, opted)]),
         ("store_deleted", [_thread_uri(DESIGN, gone)]),
     ]
+    assert sorted(docs.decided) == [("optout", "opt_out"), ("store_deleted", "lookup")]
 
 
 def test_with_retention_a_stored_thread_is_written_without_its_messages_past_it(
@@ -521,6 +522,7 @@ def test_a_channel_day_drops_a_rule_s_messages_once_the_rule_is_an_hour_old(
     world.advance(900)
     _turn(world, src, monkeypatch)
     assert docs.removals == [("rule", [_day_uri(DESIGN, day)])]
+    assert docs.decided == [("rule", "rule")]
 
 
 def test_a_new_message_a_rule_drops_is_left_out_at_once(

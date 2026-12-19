@@ -264,6 +264,7 @@ function TrackerRow({
                 templates={check.result.view_templates}
                 audiences={check.result.audiences}
                 readiness={check.result.readiness}
+                ids={check.result}
               />
             </Suspense>
           )}

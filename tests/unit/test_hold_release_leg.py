@@ -33,7 +33,7 @@ from server.knowledge.app import (
     slack_release,
 )
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable, held_params
-from server.knowledge.domain.removals import TRANSITIONS, Removal
+from server.knowledge.domain.removals import TRANSITIONS, Decided, Removal, listing_digest
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource, source_tag
 from server.knowledge.workers import source_governance
 from server.workers import pass_context
@@ -350,6 +350,26 @@ def test_the_sync_workers_unchanged_write_is_retired(leg: Leg) -> None:
     assert row["actor"] == SYNC_WORKER_ACTOR and row["subject"]["documents"] == 1
     assert row["subject"]["reason"] == "legal_hold_released"
     assert row["subject"]["address_sha256s"] == [_hash("u1")]
+    # The record named no mechanism: the row names its cause's, as its rewrite does.
+    assert row["subject"]["mechanism"] == "lookup"
+
+
+def test_the_release_names_how_each_retirement_it_carries_out_was_decided(leg: Leg) -> None:
+    """Fails when the release's `knowledge.delete` row drops how its records say the
+    retirement was decided, or one row covers retirements decided apart."""
+    listing = Decided("listing", 3, listing_digest(["f1", "f2", "f3"]), "ab" * 32)
+    leg.add(
+        replace(record("u1"), **listing.columns()),
+        replace(record("u2"), **listing.columns()),
+        replace(record("u3"), **Decided("feed").columns()),
+    )
+    for u in ("u1", "u2", "u3"):
+        leg.head(u)
+    run_ns(leg)
+    subjects = {row["subject"]["mechanism"]: row["subject"] for row in leg.audits}
+    assert {m: s["documents"] for m, s in subjects.items()} == {"listing": 2, "feed": 1}
+    assert {k: subjects["listing"][k] for k in listing.subject()} == listing.subject()
+    assert "listing_digest" not in subjects["feed"]
 
 
 @pytest.mark.parametrize(
@@ -498,6 +518,8 @@ def test_a_privacy_removal_with_a_live_head_goes_through_privacy_remove(
     ]
     assert all(c["held"] is leg.holds[(ORG, NS)] for c in leg.privacy)
     assert all("removal_id" not in c for c in leg.privacy) and result.released == 3
+    # Records that named no mechanism are removed as their cause decides.
+    assert {c["decided"] for c in leg.privacy} == {Decided("opt_out")}
 
 
 def test_a_privacy_removal_of_a_deleted_head_is_written_removed(

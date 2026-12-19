@@ -16,6 +16,7 @@ from server.settings import settings
 from server.tracker.domain import catalogue as cat
 from server.tracker.domain import contract as rc
 from server.tracker.domain.columns import COLUMNS_READ, INSTANCES
+from server.tracker.domain.current import CURRENT
 from server.tracker.domain.scope import settings_held
 from server.tracker.store.source import TrackerSource, base, contract_reports
 from tests.unit import _tracker_statements as h
@@ -97,11 +98,19 @@ def _pairs(sql: str) -> set[str]:
 
 
 def _minimum(pair: str) -> bool:
-    """A column every source of the table holds, or the `audience` column the scope clause
-    reads, which decides which rows a namespace sees and is no template's input."""
+    """A column every source of the table holds, or one that filters rows or binds ids and
+    is no template's input: the `audience` column the scope clause reads, which decides
+    which rows a namespace sees, the `upstream_id` an item read binds a row's ids by
+    (`stable_ids`), and a current rule's tier column, without which every environment
+    counts, so it never makes a template not provided."""
     table, _, col = pair.partition(".")
+    rule = CURRENT.get(table)
+    tier = rule.tier.column if rule and rule.tier else None
     return (
-        col == "audience" or col in rc.REQUIRED.get(table, {}) or col in rc.OPTIONAL.get(table, {})
+        col in ("audience", tier)
+        or col in rc.REQUIRED.get(table, {})
+        or col in rc.OPTIONAL.get(table, {})
+        or col in rc.FEATURES["stable_ids"].get(table, {})
     )
 
 
@@ -152,21 +161,30 @@ def test_no_shown_column_is_also_an_input_elsewhere() -> None:
 async def test_views_census_every_column_read_is_declared_and_every_declared_one_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """With no report every part is read: each column a statement reads is a minimum
-    column or declared, and each declared column is read by some statement. The source
-    holds an `audience` column, so the audience reaches the instance table too."""
+    """Run with no report, where every part is read, and with one holding every column,
+    where the tier filter of a current rule applies too: each column a statement reads is
+    a minimum column or declared, and each declared column is read by some statement. The
+    source holds an `audience` column, so the audience reaches the instance table too.
+    The projection is left out so the statements name the contract's tables."""
 
     async def _audience_column(self: Any, table: str) -> bool:
         return True
 
     monkeypatch.setattr(base.SourceBase, "_audience_column", _audience_column)
+    monkeypatch.setattr(rc.ContractReport, "rewrite", lambda self, sql, database: sql)
+    full = rc.diff(h.SOURCE, h.DATABASE, _every_column())
+    assert full.tier_applies(INSTANCES)
     for name, t in cat.TEMPLATES.items():
         read: set[str] = set()
-        for ns in _namespaces_of(t):
-            statements, sec = await _run(monkeypatch, name, ns)
-            assert sec.status in ("served", "empty"), (name, ns, sec.status, sec.lacking)
-            for c in statements:
-                read |= _pairs(c.sql)
+        for report in (None, full):
+            for ns in _namespaces_of(t):
+                contract_reports.reset_for_tests()
+                if report is not None:
+                    contract_reports.mark_for_tests(h.SOURCE, report)
+                statements, sec = await _run(monkeypatch, name, ns)
+                assert sec.status in ("served", "empty"), (name, ns, sec.status, sec.lacking)
+                for c in statements:
+                    read |= _pairs(c.sql)
         undeclared = {p for p in read if not _minimum(p) and p not in t.inputs()}
         assert not undeclared, (name, sorted(undeclared))
         declared = {n for n in t.inputs() if "." in n and not n.startswith(rc.SETTING_INPUT)}
@@ -209,17 +227,27 @@ _LIVE = {
 }
 
 
-def _without(need: str) -> rc.Described:
-    """A source with every column the statements read, except `need`."""
+def _every_column() -> rc.Described:
+    """A source with every column the statements read."""
     described = _full_schema()
     for table in rc.REQUIRED:
         for col, family in COLUMNS_READ[table].items():
             described[table].setdefault(col, _LIVE[family])
+    return described
+
+
+def _without(need: str) -> rc.Described:
+    """A source with every column the statements read, except `need` and every column an
+    alias of it reads, which would serve it."""
+    described = _every_column()
     table, _, col = need.partition(".")
-    if col:
-        del described[table][col]
-    else:
+    if not col:
         del described[table]
+        return described
+    del described[table][col]
+    for alias in rc.ALIASES.get(table, {}).get(col, ()):
+        for live in alias.needs:
+            described[table].pop(live, None)
     return described
 
 

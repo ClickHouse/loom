@@ -16,6 +16,7 @@ from server.core.errors import ValidationError
 from server.operations.base import Role
 from server.settings import settings
 from server.tracker.api.models import (
+    DanglingEdges,
     TrackerContractInput,
     TrackerSourceCheckInput,
 )
@@ -234,7 +235,11 @@ async def test_the_source_check_reports_readiness(monkeypatch: pytest.MonkeyPatc
     async def _check(name: str, database: str) -> rc.ContractReport:
         return report
 
+    async def _no_sample(*args: Any, **kwargs: Any) -> DanglingEdges:
+        return DanglingEdges()  # the dangling-edge sample reads the source itself
+
     monkeypatch.setattr(ct, "check", _check)
+    monkeypatch.setattr(tracker_sources, "dangling_edges", _no_sample)
     out = await tracker_sources.handle_tracker_source_check(
         TrackerSourceCheckInput(org=h.ORG, name=h.SOURCE)
     )
