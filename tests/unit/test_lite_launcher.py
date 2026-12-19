@@ -91,7 +91,7 @@ def _lite(
     monkeypatch.setattr(lite.subprocess, "Popen", popen)
     monkeypatch.setattr(lite, "_running", running)
     monkeypatch.setattr(lite, "_readiness", readiness)
-    monkeypatch.setattr(lite, "_fetch_model", lambda settings, env: True)
+    monkeypatch.setattr(lite, "_fetch_model", lambda settings, env, service_stop: True)
     monkeypatch.setattr(lite.time, "sleep", lambda s: None)
     monkeypatch.setattr(
         lite, "print_connect", lambda **kw: shown.append((data / "lite.json").read_text())
@@ -557,7 +557,7 @@ def test_a_ctrl_c_during_the_model_fetch_exits_cleanly_and_frees_the_directory(
     data = tmp_path / "lite"
     real_settings = lite._settings
 
-    def fetch(settings: Any, env: dict[str, str]) -> bool:
+    def fetch(settings: Any, env: dict[str, str], service_stop: Path | None) -> bool:
         raise KeyboardInterrupt
 
     def settings_then_fetch(args: argparse.Namespace) -> Any:

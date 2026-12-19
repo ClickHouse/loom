@@ -3705,7 +3705,7 @@
  ],
  "loom lite": [
   "usage: loom lite [-h] [--port PORT] [--path PATH] [--open] [--restore-cleanup] [--apply] {service} ...",
-  "positional arguments: {service} service Run Lite at login with launchd or systemd for this user.",
+  "positional arguments: {service} service Run Lite at login for this user on Windows, macOS or Linux.",
   "options: -h, --help show this help message and exit --port PORT Loopback port to serve on (default: 7777) --path PATH Data directory (default: LOOM_CHDB_PATH, ~/.loom/lite) --open Open the dashboard in a browser once it is up --restore-cleanup With Lite stopped, after restoring its data directory from a backup: apply this release's migrations, then run `loom restore-cleanup` on it under Lite's settings and key. The cleanup is a dry run unless --apply, and the migrations apply either way; serves nothing --apply With --restore-cleanup: apply the cleanup"
  ],
  "loom lite service": [

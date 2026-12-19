@@ -1,4 +1,4 @@
-"""Run the ordinary Lite supervisor under the user's launchd or systemd."""
+"""Run the ordinary Lite supervisor at login for the current user."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Protocol
 from xml.parsers.expat import ExpatError
 
 from server.cli import lite
@@ -31,6 +32,8 @@ class ServiceError(Exception):
 
 def _executable() -> list[str]:
     # Keep the invoking environment even when the login PATH has no pipx or uv.
+    if sys.platform == "win32":
+        return [sys.executable, "-m", "server.cli", "lite"]
     entry = Path(sys.argv[0])
     if entry.name in {"clickhouse-loom-lite", "loom"}:
         path = Path(shutil.which(sys.argv[0]) or entry).absolute()
@@ -70,6 +73,7 @@ class _State:
     loaded: bool
     pid: int = 0
     failed: bool = False
+    created: str = ""  # Windows checks the process creation time before a forced stop.
 
 
 def _control(*command: str) -> str:
@@ -147,8 +151,11 @@ class _LaunchAgent:
         self.stop(state)
         self.path.unlink()
 
-    def logs(self, config: _Config) -> list[str]:
-        return ["tail", "-n", "50", str(config.log)]
+    def logs(self, config: _Config, follow: bool) -> int:
+        command = ["tail", "-n", "50", str(config.log)]
+        if follow:
+            command.insert(1, "-f")
+        return subprocess.run(command, check=False).returncode
 
 
 class _Systemd:
@@ -197,13 +204,34 @@ class _Systemd:
         self.path.unlink()
         _control("systemctl", "--user", "daemon-reload")
 
-    def logs(self, config: _Config) -> list[str]:
-        return ["journalctl", "--user", "-u", _UNIT, "-n", "50", "--no-pager"]
+    def logs(self, config: _Config, follow: bool) -> int:
+        command = ["journalctl", "--user", "-u", _UNIT, "-n", "50", "--no-pager"]
+        if follow:
+            command.insert(1, "-f")
+        return subprocess.run(command, check=False).returncode
 
 
-def _manager() -> _LaunchAgent | _Systemd:
+class _Manager(Protocol):
+    path: Path
+
+    def definition(self, config: _Config) -> str: ...
+    def arguments(self, text: str) -> list[str]: ...
+    def state(self) -> _State: ...
+    def start(self, state: _State, action: str) -> None: ...
+    def stop(self, state: _State) -> None: ...
+    def uninstall(self, state: _State) -> None: ...
+    def logs(self, config: _Config, follow: bool) -> int: ...
+
+
+def _manager() -> _Manager:
+    if sys.platform == "win32":
+        from server.cli._lite_windows import WindowsService
+
+        return WindowsService()
     if sys.platform not in {"linux", "darwin"}:
-        raise ServiceError(f"User services need macOS or Linux with systemd --user. {_MANUAL}")
+        raise ServiceError(
+            f"User services need Windows, macOS or Linux with systemd --user. {_MANUAL}"
+        )
     if os.geteuid() == 0:
         raise ServiceError("Run the service as your own user, without root or sudo")
     if sys.platform == "darwin":
@@ -213,7 +241,7 @@ def _manager() -> _LaunchAgent | _Systemd:
     return _Systemd()
 
 
-def _installed(manager: _LaunchAgent | _Systemd) -> _Config | None:
+def _installed(manager: _Manager, *, interpreter: Path | None = None) -> _Config | None:
     try:
         if manager.path.is_symlink():
             raise ServiceError(f"Refusing to manage a symlink at {manager.path}")
@@ -221,6 +249,10 @@ def _installed(manager: _LaunchAgent | _Systemd) -> _Config | None:
         argv = manager.arguments(text)
         match argv:
             case [exe, *prefix, "--path", data, "--port", port] if Path(data).is_absolute():
+                # A delayed Windows sign-in must not run a replacement environment's
+                # store. Compare directories without resolving virtual environment links.
+                if interpreter is not None and Path(exe).parent != interpreter.parent:
+                    return None
                 if (
                     (Path(exe).name == "clickhouse-loom-lite" and not prefix)
                     or (Path(exe).name == "loom" and prefix == ["lite"])
@@ -245,7 +277,9 @@ def _check_start(config: _Config, running: _Config | None) -> None:
         os.close(lock)
     if not running or running.port != config.port:
         with socket.socket() as probe:
-            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            # On Windows SO_REUSEADDR can take over another listener's port.
+            if not lite._WINDOWS:
+                probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             try:
                 probe.bind(("127.0.0.1", config.port))
                 probe.listen()
@@ -255,24 +289,23 @@ def _check_start(config: _Config, running: _Config | None) -> None:
                 ) from exc
 
 
-def _wait_ready(manager: _LaunchAgent | _Systemd, config: _Config) -> None:
+def _wait_ready(manager: _Manager, config: _Config) -> None:
     deadline = time.monotonic() + lite._OTHER_START_S
-    logs = str(config.log) if isinstance(manager, _LaunchAgent) else "journalctl --user -u " + _UNIT
+    logs = "journalctl --user -u " + _UNIT if isinstance(manager, _Systemd) else str(config.log)
     print(f"Waiting for Loom Lite at {config.url}. Logs: {logs}", flush=True)
     while time.monotonic() < deadline:
         state = manager.state()
         if config.health(state.pid) is not None and lite._readiness(config.url)[0]:
             print(f"Loom Lite is ready at {config.url}")
             return
-        if not state.loaded or state.failed:
+        # Windows start has already waited for the PID or the process to exit.
+        if not state.loaded or state.failed or (sys.platform == "win32" and not state.pid):
             break
         time.sleep(lite._HEALTH_POLL_S)
     raise ServiceError(f"Loom Lite did not become ready. Check {logs}")
 
 
-def _start(
-    manager: _LaunchAgent | _Systemd, args: argparse.Namespace, installed: _Config | None
-) -> None:
+def _start(manager: _Manager, args: argparse.Namespace, installed: _Config | None) -> _Config:
     state = manager.state()
     config = installed
     if args.subcommand == "install":
@@ -282,28 +315,38 @@ def _start(
         if any(ord(c) < 32 for arg in config.command() for c in arg):
             raise ServiceError("Use paths without control characters")
     assert config is not None
+    if sys.platform == "win32" and config.data.is_relative_to(manager.path.parent.resolve()):
+        raise ServiceError("Use a data directory outside the service control directory")
     _check_start(config, installed if state.pid else None)
     if isinstance(manager, _LaunchAgent):
         config.log.parent.mkdir(mode=0o700, exist_ok=True)
     if args.subcommand == "install":
         text = manager.definition(config)
-        if not installed or manager.path.read_text(encoding="utf-8") != text:
+        if sys.platform == "win32":
+            from server.cli._lite_windows import WindowsService
+
+            assert isinstance(manager, WindowsService)
+            state = manager.install(state, text)
+        elif not installed or manager.path.read_text(encoding="utf-8") != text:
             if installed and state.loaded:
                 manager.stop(state)
                 state = _State(False)
             write_private(manager.path, text)
     manager.start(state, args.subcommand)
-    _wait_ready(manager, config)
+    return config
 
 
-def _manage(manager: _LaunchAgent | _Systemd, args: argparse.Namespace) -> int:
+def _manage(manager: _Manager, args: argparse.Namespace) -> int | _Config:
     action = args.subcommand
     installed = _installed(manager)
     if action == "install":
-        _start(manager, args, installed)
+        return _start(manager, args, installed)
     elif installed is None:
         if action not in {"status", "uninstall"}:
             raise ServiceError("Run loom lite service install first")
+        if action == "uninstall" and sys.platform == "win32":
+            # The Startup link can outlive a missing service definition.
+            manager.uninstall(manager.state())
         print("Loom Lite service is not installed")
     elif action == "status":
         state = manager.state()
@@ -312,10 +355,7 @@ def _manage(manager: _LaunchAgent | _Systemd, args: argparse.Namespace) -> int:
         print(f"URL: {installed.url}\nData: {installed.data}")
         print(f"Health: {installed.health(state.pid) or 'unavailable'}")
     elif action == "logs":
-        command = manager.logs(installed)
-        if args.follow:
-            command.insert(1, "-f")
-        return subprocess.run(command, check=False).returncode
+        return manager.logs(installed, args.follow)
     elif action == "uninstall":
         manager.uninstall(manager.state())
         print(f"Removed the Loom Lite service. Data kept in {installed.data}")
@@ -323,16 +363,30 @@ def _manage(manager: _LaunchAgent | _Systemd, args: argparse.Namespace) -> int:
         manager.stop(manager.state())
         print("Stopped Loom Lite")
     else:
-        _start(manager, args, installed)
+        return _start(manager, args, installed)
     return 0
 
 
 def run(args: argparse.Namespace) -> int:
+    lite._configure_output()
     if args.open or args.apply or args.restore_cleanup:
         print("Run service without --open, --apply or --restore-cleanup", file=sys.stderr)
         return 2
     try:
-        return _manage(_manager(), args)
+        manager = _manager()
+        if sys.platform == "win32" and args.subcommand not in {"status", "logs"}:
+            from server.cli._lite_windows import WindowsService
+
+            assert isinstance(manager, WindowsService)
+            with manager.changing():
+                result = _manage(manager, args)
+        else:
+            result = _manage(manager, args)
+        if isinstance(result, _Config):
+            # Release the command lock before waiting so stop can interrupt startup.
+            _wait_ready(manager, result)
+            return 0
+        return result
     except (OSError, ServiceError) as exc:
         print(f"loom lite service: {exc}", file=sys.stderr)
         return 1

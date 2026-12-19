@@ -34,7 +34,7 @@ groups:
           job: __JOB__
         annotations:
           summary: "{{ $value | humanizePercentage }} of live legs stop at their {{ $labels.reason }} bound"
-          description: "Live legs end cut_off for this reason: the deadline, or a bound the engine holds one leg's answer to (bytes, rows, hits or series). The runbook names the bound behind each reason."
+          description: "Live legs end cut_off for this reason: the deadline, or a bound the engine holds one leg's answer to (bytes, hits or series). The runbook names the bound behind each reason."
           runbook_url: __RUNBOOK_URL__#loomliveceilinghits
       # Breakers are per process; a registration that stays down opens again after each
       # cooldown.

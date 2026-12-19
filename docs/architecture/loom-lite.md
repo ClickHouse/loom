@@ -168,8 +168,8 @@ The settings refuse what would open the directory from a second process:
 ## User service
 
 For a solo coding agent, use `clickhouse-loom-lite service install` to keep Lite
-available across terminal sessions. It runs the same supervisor at login on macOS
-and Linux with a systemd user manager. `loom lite service` accepts the same commands.
+available across terminal sessions. It runs the same supervisor at login on Windows,
+macOS and Linux with a systemd user manager. `loom lite service` accepts the same commands.
 `npx @clickhouse/loom-lite service install` records the installed Python
 command. To upgrade the service, run `npx @clickhouse/loom-lite@latest service install`
 with the same path and port. All three entry points run in the foreground when
@@ -183,6 +183,18 @@ running supervisor in place. A changed definition replaces it. Settings and keys
 belong in the directory's `loom.env`. Install copies no shell variables into the
 definition.
 
+- On Windows, `server/cli/_lite_windows.py` puts `ClickHouse Loom Lite.lnk`
+  in the current user's Startup folder. The shortcut runs the installed
+  environment's `pythonw.exe` with the same module that install and start use.
+  The service reads its command from `~/.loom/service/windows.json` and writes
+  to `logs/lite.log` under the data directory. A separate lock in
+  `~/.loom/service` identifies the sign-in supervisor while it runs. A command
+  lock serializes changes to the shortcut and configuration. It is released
+  before the readiness check so stop can interrupt startup.
+  Stop writes a request there so a foreground process ignores it. It also
+  records the current sign-in so a queued shortcut cannot undo the stop.
+  An explicit start or the next sign-in clears that record. Start or restart
+  the service manually if the supervisor exits before sign-out.
 - On macOS, launchd loads `~/Library/LaunchAgents/com.clickhouse.loom-lite.plist`
   in the user's graphical login session. It keeps the supervisor running and sends
   both output streams to `logs/lite.log` under the data directory. The children stay
@@ -197,7 +209,11 @@ Install, start and restart wait for the supervisor PID from the service manager
 to match `lite.json`, the server PID to match `/v1/health` and `/v1/health/ready`
 to return 200. `service status` shows the manager state and server health.
 `service logs` prints recent output and `--follow` keeps it open.
-Both managers allow 35 seconds for the supervisor's 30-second shutdown.
+All three managers allow 35 seconds for the supervisor's 30-second shutdown.
+On Windows, if the supervisor hangs, the command checks its process creation time
+before ending it. The server and extractor drain when their pipes close.
+The server holds its own lock in the service directory until it exits. The
+command waits up to 30 more seconds for that lock. A retry checks it again.
 `service stop` leaves the login entry in place. `service uninstall` removes it and
 keeps the data directory, including `loom.env` and `loom.key`.
 
