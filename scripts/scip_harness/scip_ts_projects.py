@@ -1696,7 +1696,8 @@ def main(argv: list[str] | None = None) -> int:
         "--base",
         help="the window's base commit: with --umbrella, a change to a config that was an "
         "umbrella config there keeps the full set too (`hubs_at`); with --workspace-paths, "
-        "the manifests are compared with their text there (`exports_moved`)",
+        "each changed manifest's name and export targets are compared with theirs there "
+        "(`exports_moved`)",
     )
     filt.add_argument(
         "--workspace-paths",

@@ -122,12 +122,11 @@ def test_a_part_of_the_same_tier_under_another_name_lands(repo: _Repo) -> None:
 
 
 def test_two_first_uploads_of_one_batch_id_keep_the_tier_of_the_first(repo: _Repo) -> None:
-    """Two first uploads of one batch ID, of two tiers, both find no record. The first
-    reserves the batch's tier with its record before it stores its part, under a claim on
-    the ID, so the second, sent while the first is paused after its part, reads that
-    record and is refused before any write. Unreserved, its part would replace the
-    first's under the record the first writes after it, and the apply would read it as
-    the first's tier."""
+    """Two first uploads of one batch ID, of two tiers. The first reserves the batch's tier
+    with its record before it stores its part, so the second, sent while the first is
+    paused after its part, reads that record and is refused before any write. Unreserved,
+    its part would replace the first's under the record the first writes after it, and the
+    apply would read it as the first's tier. The claim the two meet at is the next test's."""
     stored, resume = asyncio.Event(), asyncio.Event()
     insert = repo.insert_scip_part
 
