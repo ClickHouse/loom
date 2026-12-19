@@ -21424,6 +21424,7 @@ type SourceCardSummary struct {
 	ItemTags         Optional[map[string][]string] `json:"item_tags,omitempty"`
 	CardLint         Optional[[]CardLintFinding]   `json:"card_lint,omitempty"`
 	Authority        *string                       `json:"authority,omitempty"`
+	TagsPending      Optional[bool]                `json:"tags_pending,omitempty"`
 }
 
 // SourceCoverage is a model used by Loom operations.

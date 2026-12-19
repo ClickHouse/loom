@@ -16,8 +16,8 @@ text), all of them or those of the documents a call names, `put` writes one docu
 as the source's copy at the source's own address (`assigned_uri`), and a commit's
 `observations` retire the copies of documents the upstream no longer serves
 (`domain.source_worker_observations`). A copy is the sync's document: its actor is
-`SYNC_WORKER_ACTOR`, set here from the proved turn, and its metadata names the calling
-subject.
+`SYNC_WORKER_ACTOR`, set here from the proved turn, its metadata names the calling
+subject, and it carries its card's tags beside the worker's own (`card_tags.stamp`).
 
 The source's exclusion list (`source_exclusions`) is read by two of them. `put` answers
 `unchanged` for a listed document and stores nothing: a worker that does not know the
@@ -94,6 +94,7 @@ from server.knowledge.api.models_source_worker import (
     KnowledgeSourceWorkerTurn,
 )
 from server.knowledge.app import (
+    catalog_tags,
     copy_freshness,
     coverage_sources,
     document_effects,
@@ -106,7 +107,7 @@ from server.knowledge.app import (
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.document_effects import WriteContext
 from server.knowledge.app.mcp_worker_read import MAX_LIVE_TEXT_BYTES
-from server.knowledge.domain import convert
+from server.knowledge.domain import card_tags, convert
 from server.knowledge.domain import source_exclusions as exclusions
 from server.knowledge.domain import source_worker_held as holds
 from server.knowledge.domain import source_worker_observations as observations
@@ -1095,6 +1096,10 @@ async def handle_knowledge_source_worker_put(
     }
     if modified_at:
         metadata[DATE_KEY] = modified_at
+    # The card's tags: the worker's own put tags stay, whatever the card holds.
+    tags, metadata = card_tags.stamp(
+        await catalog_tags.wanted_for(src), tags, uri=uri, metadata=metadata
+    )
     with sequential_reads():  # a replica behind a person's write would say free
         held = await store.document_at(src.org, src.namespace, uri)
         if held is not None and held["actor"] != SYNC_WORKER_ACTOR:

@@ -100,9 +100,9 @@ resolves from it, so its anchors are stored refused (`resolvable = 0`,
 A default the namespace's administrator set resolves for a write without a principal as
 well (`anchoring.worker_reads`), since the administrator chose it for every document
 there. A document source's `repo` setting tags its copies `repo:<id>`; a changed setting
-retags the live copies over the next sync turns (`source_retag`), their text untouched,
-and a retag left unfinished is taken up by the next turn whatever the setting says by
-then.
+retags the live copies over the next governance passes, their text untouched, through
+the catalogue leg that brings every copy to its card's tags
+([card tags](source-governance.md#card-tags)).
 
 ### Automatic anchors and where they are turned off
 

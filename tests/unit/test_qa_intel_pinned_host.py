@@ -39,7 +39,9 @@ class _Client:
 @pytest.fixture
 def wired(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     qi.reset_for_tests()
-    monkeypatch.setattr(settings, "tracker_sources_json", tracker_sources_json(), raising=False)
+    monkeypatch.setattr(
+        settings, "tracker_sources_json", tracker_sources_json(org="acme"), raising=False
+    )
     monkeypatch.setattr(
         settings, "tracker_credentials_json", tracker_credentials_json(), raising=False
     )

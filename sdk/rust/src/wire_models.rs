@@ -21690,6 +21690,8 @@ pub struct SourceCardSummary {
     pub card_lint: Option<Vec<CardLintFinding>>,
     #[serde(default = "default_source_card_summary_authority")]
     pub authority: SourceCardSummaryAuthority,
+    #[serde(default = "default_source_card_summary_tags_pending")]
+    pub tags_pending: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -108782,6 +108784,9 @@ fn default_source_card_summary_card_lint() -> Option<Vec<CardLintFinding>> {
 }
 fn default_source_card_summary_authority() -> SourceCardSummaryAuthority {
     serde_json::from_str("\"unrated\"").expect("schema default")
+}
+fn default_source_card_summary_tags_pending() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_code_repo_set_documents_output_card() -> Option<SourceCardSummary> {
     serde_json::from_str("null").expect("schema default")

@@ -371,7 +371,6 @@ def _patched_app(
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(settings, "code_org", ORG)
     monkeypatch.setattr(settings, "code_namespace", NAMESPACE)
-    monkeypatch.setattr(settings, "tracker_org", ORG)
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
     monkeypatch.setattr(http_mod, "ALL_OPERATIONS", ops)
     monkeypatch.setattr(bearer_mod, "authenticate_token", AsyncMock(side_effect=_verify))

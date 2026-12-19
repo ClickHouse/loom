@@ -3399,7 +3399,9 @@ An update that sends only `kind_options` is a switch, written under the sources 
 the row as it is then. The first option, `author_tags`, records whether the source's
 documents are to be tagged `author:<name>`: `true` every document item type, `false`
 none, unset the kind's default (`kinds.author_types`). Loom stores and answers the
-choice, and no sync writes an `author:` tag.
+choice, and a copy of a covered item type carries `author:<name>` from its stamped
+`source_author`, among the tags its card gives it
+([card tags](source-governance.md#card-tags)).
 
 **Drive spreadsheets, text files and comments.** A `gdrive` source's `include` and a
 filter's `kinds` also take `sheets`, `xlsx`, `md`, `txt`, `csv` and `html`
@@ -3510,7 +3512,7 @@ requests. That design has to answer what this page found:
   tracker namespace) predicate on every read.
 - A source serves only with `github_issues`, `github_prs` and `edges` ([record
   contract](../features/tracker/record-contract.md)); the contract's `source_id` names a
-  repository; and tracker namespaces belong to `LOOM_TRACKER_ORG` alone.
+  repository; and each tracker namespace and source belongs to one org.
 - An issue of a private team, or read through a person's connected account, is private
   (`is_private = 1`). The contract derives an item's id from `source_id`, which changes
   when an issue moves to another team; the design changes the contract to take the

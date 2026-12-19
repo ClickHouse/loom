@@ -141,6 +141,32 @@ SourceKey = tuple[str, str, str, str]  # (org, namespace, name, source id)
 # ======================================================================================
 
 
+class PassReads:
+    """The deployment-wide reads a governance pass shares between its sources leg and its
+    catalogue leg (`catalog_leg`), each made once: the active sources, and whether each
+    namespace a leg asks about is inactive. A failed read is not kept."""
+
+    __slots__ = ("_inactive", "_sources")
+
+    def __init__(self) -> None:
+        self._sources: list[KnowledgeSource] | None = None
+        self._inactive: dict[tuple[str, str], bool] = {}
+
+    async def active_sources(self) -> list[KnowledgeSource]:
+        if self._sources is None:
+            self._sources = await store.all_active_sources()
+        return self._sources
+
+    async def inactive_namespaces(self, pairs: Collection[tuple[str, str]]) -> set[tuple[str, str]]:
+        """The inactive (org, namespace) pairs among `pairs`, reading only those no leg of
+        the pass asked about before."""
+        new = sorted(set(pairs) - self._inactive.keys())
+        if new:
+            found = await store.inactive_namespaces(new)
+            self._inactive.update((p, p in found) for p in new)
+        return {p for p in pairs if self._inactive[p]}
+
+
 @dataclass(slots=True)
 class GovernResult:
     removed: int = 0
@@ -186,13 +212,14 @@ class Tally:
         return any(self.counts().values())
 
 
-async def run_once(*, stop_at: float) -> Tally:
-    """One pass of the per-source legs: six deployment-wide statements, then the
-    namespaces of the sources they give work, most urgent first."""
+async def run_once(*, stop_at: float, reads: PassReads) -> Tally:
+    """One pass of the per-source legs: six deployment-wide statements, two of them the
+    pass's shared `reads`, then the namespaces of the sources they give work, most urgent
+    first."""
     budget = PassBudget(time.monotonic(), stop_at)
     tally = Tally()
     now = utc_now()
-    found = [s for s in await store.all_active_sources() if domain.served(s)]
+    found = [s for s in await reads.active_sources() if domain.served(s)]
     last = await gov_store.pass_order()
     # A source with an active rule is rechecked as one whose controls can delete: a rule's
     # sweep and its stale copies are found by the visit.
@@ -201,7 +228,7 @@ async def run_once(*, stop_at: float) -> Tally:
     live = {(s.org, s.namespace, s.name) for s in found}
     orphans = sorted(k for k, row in last.items() if row.unsettled and k not in live)
     pairs = sorted({(s.org, s.namespace) for s in found} | {(o, n) for o, n, _ in orphans})
-    inactive = await store.inactive_namespaces(pairs)
+    inactive = await reads.inactive_namespaces(pairs)
     picked = [
         (s, why)
         for s in found

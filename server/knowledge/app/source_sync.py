@@ -137,12 +137,7 @@ from server.clients import gdrive, upstream_draw
 from server.clients._checked_access import CheckedAccess, Credential
 from server.code.app.index import repo_registry
 from server.code.app.index.pass_budget import PassBudget, rotate_to
-from server.code.domain.index.remote import repo_tag
-from server.code.domain.index.repos import (
-    configured_repos,
-    repo_members,
-    require_registry_read,
-)
+from server.code.domain.index.repos import require_registry_read
 from server.core import leases, org_quota, org_registry, source_context, upstream_budget
 from server.core.ch import query_tag, sequential_reads
 from server.core.errors import (
@@ -157,6 +152,8 @@ from server.core.hashing import sha256_text
 from server.core.pg_lease import PublicationPending
 from server.knowledge.api.models_knowledge import KnowledgeDeleteInput, KnowledgeUpsertInput
 from server.knowledge.app import (
+    catalog_leg,
+    catalog_tags,
     discussion_writes,
     document_removals,
     extractors,
@@ -165,7 +162,6 @@ from server.knowledge.app import (
     private_sync,
     source_draw,
     source_gate,
-    source_retag,
     suite_checks,
     suppression,
     writes,
@@ -175,6 +171,7 @@ from server.knowledge.app import sources as source_ops
 from server.knowledge.app.in_flight import InFlight
 from server.knowledge.domain import (
     access_list,
+    card_tags,
     convert,
     hidden_text,
     kinds,
@@ -421,9 +418,6 @@ class TurnResult:
     addresses_touched: set[str] = field(default_factory=set)
     # New files held back past the room.
     held: int = 0
-    # The repository tag every document of the source carries once the turn's retag
-    # finished, else `source_retag.UNFINISHED`; None when the turn ran none.
-    repo_applied: str | None = None
     # New files held back because the org holds its documents limit.
     quota_held: int = 0
     # Under the Postgres authority, the org's documents room as this turn read it once
@@ -1102,6 +1096,11 @@ async def _sync_turn(
                         return None
                 _budget_ending(src, turn, draws)
                 await _end_turn(src, state, gate, turn, wait_s=lease_wait_s)
+                if _mirrored(src) and turn.mirror:
+                    # A mirror's copies are retagged in its private scope, never by the
+                    # governance pass, under bounds of their own from the turn's end.
+                    mirrored = dataclasses.replace(src, mirror=turn.mirror)
+                    await catalog_leg.in_turn(mirrored, pass_end=_pass_end(run))
                 outcome.error_code = turn.status if _turn_failed(src, turn) else ""
     except leases.LeaseBusy:
         log.info("knowledge_source_sync: %s is being synced by another copy", _cursor_of(src))
@@ -1202,11 +1201,10 @@ async def _end_turn(
     *,
     wait_s: float,
 ) -> None:
-    """What a turn records once it ran: what its gate learned, its documents' repository
-    tag and its sync state. Its read of every copy is dropped then, since only the turn
-    reads it and a pass keeps the turn's result through the next turn."""
+    """What a turn records once it ran: what its gate learned and its sync state. Its read
+    of every copy is dropped then, since only the turn reads it and a pass keeps the
+    turn's result through the next turn."""
     await _close_gate(gate, turn)
-    await _retag(src, state, turn)
     await _write_state(src, state, turn, wait_s=wait_s)
     turn.copies = None
 
@@ -2580,42 +2578,6 @@ async def publication_guard(src: KnowledgeSource) -> AsyncIterator[None]:
         yield
 
 
-def source_repo_tag(src: KnowledgeSource) -> str:
-    """The `repo:<id>` tag the source's documents carry: its trunk's, else its `repo`
-    setting's; '' none."""
-    return _repo_tag(src) or (f"repo:{src.repo}" if src.repo else "")
-
-
-async def _retag(src: KnowledgeSource, state: dict[str, str], turn: TurnResult) -> None:
-    """Bring a served source's documents to its repository tag (`source_retag`); what is
-    left waits for the next turn, which reads its candidates whatever the setting says by
-    then. A source never retagged was tagged by its trunk alone."""
-    if not served(src):
-        return
-    wanted = source_repo_tag(src)
-    applied = json_object(state.get("detail", "")).get("repo_applied")
-    turn.repo_applied = source_retag.UNFINISHED
-    try:
-        if await source_retag.retag_repository(
-            src, wanted, _repo_tag(src) if applied is None else str(applied)
-        ):
-            turn.repo_applied = wanted
-    except Exception as e:  # noqa: BLE001 — the retag waits for the next turn; the turn's record stands
-        log.warning("knowledge_source_sync: %s retag failed: %s", _cursor_of(src), e)
-
-
-def _repo_tag(src: KnowledgeSource) -> str:
-    """`repo:<id>` for a source on a repository's trunk code namespace, else ""."""
-    entries = configured_repos()  # one snapshot for both lookups
-    cfg = next((c for c in entries if (c.org, c.namespace) == (src.org, src.namespace)), None)
-    if cfg is None:
-        return ""
-    members = repo_members(cfg.org, cfg.repo, entries)
-    if members[0].namespace != src.namespace:
-        return ""
-    return repo_tag(cfg.git_remote or cfg.repo)
-
-
 async def write_document(
     src: KnowledgeSource,
     f: dict[str, Any],
@@ -2635,13 +2597,14 @@ async def write_document(
 ) -> bool:
     """Write one item (`f`: its `id`, `name`, `modifiedTime`, with an original its
     `mimeType`, and what the upstream says of it: `createdTime`, `author` and
-    `item_type`, each stamped when known (`source_fields.stamped`)) at `uri` in the
-    source's home (`domain.home`) with
+    `item_type`, each stamped when known (`source_fields.stamped`); a chat item's
+    `channel_name`) at `uri` in the source's home (`domain.home`) with
     `knowledge.upsert`, as the sync worker: tagged `source-kind:design_doc`,
-    `source:<name>`, in a mirror `source-id:<id>` and, on a repository's trunk code
-    namespace, its `repo:<id>`, class `imported`, with the source's kind and name, the
-    item's id and revision and the conversion in its metadata, and the permission
-    list its turn read (`unread` outside a mirror). The item's link at the store
+    `source:<name>`, in a mirror `source-id:<id>`, and the managed tags of its card and
+    facets (`card_tags.stamp`: a served source's `repo:<id>` among them), class
+    `imported`, with the source's kind and name, the item's id and revision and the
+    conversion in its metadata, and the permission list its turn read (`unread` outside a
+    mirror). The item's link at the store
     (`webViewLink`) and its change time (`modifiedTime`) are the document's source link
     and source date when a write would store them (`source_fields`); an item whose link
     or revision is not one is written without. False, writing nothing, when another
@@ -2666,11 +2629,7 @@ async def write_document(
         permissions = access_list.AccessList(owner=src.owner_subject)
     tags = ["source-kind:design_doc", source_tag(src.name)]
     if not served(src):
-        tags.append(tag)  # its `source-id:<id>`, and no repository tag
-    elif repo := source_repo_tag(src):
-        tags.insert(1, repo)
-    # The author goes into the metadata only: no sync write adds an `author:` tag,
-    # whatever the source's `author_tags` option holds.
+        tags.append(tag)  # its `source-id:<id>`
     metadata: dict[str, Any] = {
         "source_kind": src.kind,
         "source_name": src.name,
@@ -2688,6 +2647,14 @@ async def write_document(
         item_meta or source_gate.meta_of(src, f, uri)
     )
     metadata |= recorded_fields(seen)
+    # The author tag, like every managed tag, is computed from the stamped metadata.
+    tags, metadata = card_tags.stamp(
+        await catalog_tags.wanted_for(src),
+        tags,
+        uri=uri,
+        metadata=metadata,
+        channel_name=str(f.get("channel_name") or ""),
+    )
     with sequential_reads():  # a replica behind the person's write would say free
         free = await _may_write(src, uri)
     if not free or await source_gate.recheck(src, f, uri, seen, fetched=True):
@@ -2886,8 +2853,6 @@ async def _write_state(
         # last turn alone (`sync_of`), and a turn that ran to its end writes it empty.
         detail["cut_reason"] = turn.cut_reason
         detail["cut_at"] = now
-        if turn.repo_applied is not None:
-            detail["repo_applied"] = turn.repo_applied
         stamp = current.get("state_value", "")
         if turn.changed or turn.removed:
             detail.pop("request_idle_at", None)

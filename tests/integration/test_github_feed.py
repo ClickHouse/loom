@@ -286,7 +286,6 @@ async def test_a_sync_run_is_reported_on_the_sources_list_row(feed_record, monke
         await f.deployment.execute(
             f"GRANT SELECT ON `{f.database}`.`{view}` TO `{f.params['reader']}`"
         )
-    monkeypatch.setattr(settings, "tracker_org", f.org)
     monkeypatch.setattr(settings, "tracker_live_serve", True)
     monkeypatch.setattr(settings, "tracker_self_service_allow_private_hosts", True)
     monkeypatch.setattr(
@@ -302,7 +301,9 @@ async def test_a_sync_run_is_reported_on_the_sources_list_row(feed_record, monke
                         "database": f.database,
                     }
                 },
-                "namespaces": {namespace: {"source": name, "repos": ["widgets/repo"]}},
+                "namespaces": {
+                    namespace: {"org": f.org, "source": name, "repos": ["widgets/repo"]}
+                },
             }
         ),
     )
@@ -394,9 +395,7 @@ async def test_cli_initializes_the_owned_record_using_explicit_writer(feed_recor
         f.params["writer"],
         "--writer-password-env",
         f.password_env,
-        env=dict(
-            os.environ, LOOM_TRACKER_ORG=f.org, LOOM_TRACKER_SELF_SERVICE_ALLOW_PRIVATE_HOSTS="true"
-        ),
+        env=dict(os.environ, LOOM_TRACKER_SELF_SERVICE_ALLOW_PRIVATE_HOSTS="true"),
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )

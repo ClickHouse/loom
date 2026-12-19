@@ -1680,6 +1680,18 @@ names.
   description's findings in `card_lint`. `inspect` adds the item maps and their findings
   for a namespace admin only. When the cards cannot be read, `card` is null and
   `degraded` names `cards_unread`.
+- Every copy of the source carries the card's tags, and a copy of a tagged item its item
+  tags, beside the tags Loom writes itself, so `knowledge.search` and `knowledge.list`
+  filter on them (`tags`). A card edit reaches the copies already stored within the next
+  governance passes, and a mirrored source's copies at its next sync turns, with no text
+  written and nothing embedded again; a repository set's card reaches its documents the
+  same way as a source's. A tag a worker gave a copy itself stays when the card drops
+  it. Until the edit has reached every copy, `card.tags_pending` is true in `list` and
+  `inspect` for a source shown to every reader of its namespace (null for a mirrored
+  source, and with `degraded` naming `tags_pending_unread` when its state could not be
+  read), and `loom knowledge source list` prints `tags pending` for it. An edit that
+  changes no tag, such as a new description, also sets it until a governance pass has
+  checked the copies again.
 - Removing a source blanks its card, and erasing a namespace deletes its cards.
 
 ```bash
@@ -1713,6 +1725,12 @@ on a source's copies itself, so an admin never sets them: `source:`, `source-kin
 `source-id:`, `repo:`, `repository:`, `label:`, `state:`, `channel:`, `path:`, `author:`,
 `created:`, and any prefix that starts with `prop-` (a page property's facet). Tags are
 kept distinct, in the order given.
+
+Of these, a native source's copies carry `created:<YYYY-MM>`, the month its item was
+created; `author:<name>` on the item types its `author_tags` option covers; on a Slack
+copy, `channel:<name>`, the channel's name lower-cased with spaces and commas left out,
+which a rename changes on every copy; and on a source shown to every reader of its
+namespace, its `repo:<id>` when it has one.
 
 #### The card lint
 
@@ -2633,7 +2651,9 @@ records whether the source's documents are to be tagged `author:<name>` from the
 `source_author`: `true` covers
 every document item type of the source, `false` none, and unset the kind's default,
 which covers none for every kind. Loom stores the choice and answers it on `inspect` and
-`list`; no sync writes an `author:` tag. Only a source added with a shared credential,
+`list`, and the source's copies of the item types it covers carry `author:<name>`; a
+changed choice retags the copies already stored within the next governance passes, or a
+mirrored source's at its next sync turns. Only a source added with a shared credential,
 of a native kind and not filled by a worker, takes `kind_options`; any other source, a
 key its kind does not take, or a value of the wrong type is refused with `BAD_CONFIG`
 and reason `kind_options`. On `update`, an option sent `null` or not sent keeps what is
@@ -4405,7 +4425,8 @@ The first of these that applies gives the document's repositories:
 
 A document source's `repo` setting (`knowledge.source.add` and `update`, shared sources
 only) tags each of its documents `repo:<id>`; a changed setting retags the live documents
-over the next sync turns, their text untouched.
+over the next governance passes, their text untouched. A mirrored source takes no `repo`
+tag.
 
 A document scoped to more than eight repositories keeps the first eight. Anchors are
 resolved on the code index of the scope's repositories the writer reads, and taken at

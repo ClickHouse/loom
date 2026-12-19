@@ -82,7 +82,7 @@ mapping is `server/tracker/domain/mapping.py`, and the columns read per table ar
    `tracker.source.inspect` refuse any other entry with `BAD_REPO` and name its position in
    the list as sent, counted from 0 (`namespaces.0.repos.2`, or `repos.2` for `inspect`),
    without quoting it; the dashboard's mapping editor sends only the entries the rule
-   accepts. Self-service registration needs `LOOM_TRACKER_ORG` and is on by default
+   accepts. Self-service registration is on by default in every org
    (`LOOM_TRACKER_SELF_SERVICE_ENABLED`, at most `LOOM_TRACKER_SELF_SERVICE_MAX_SOURCES` per
    org, default 10; `LOOM_TRACKER_SELF_SERVICE_ALLOW_PRIVATE_HOSTS=true` for a local
    development ClickHouse). The password is stored encrypted and never returned, and a
@@ -135,15 +135,14 @@ mapping is `server/tracker/domain/mapping.py`, and the columns read per table ar
 The operator's form of the same entry:
 
 ```bash
-LOOM_TRACKER_ORG=acme
 LOOM_TRACKER_SOURCES_JSON='{
   "sources": {
     "widgets": {"host": "abc.clickhouse.cloud", "port": 8443, "secure": true, "database": "loom_tracker"}
   },
   "namespaces": {
-    "tracker-widgets":         {"source": "widgets", "repos": ["acme/widgets"]},
-    "tracker-widgets-private": {"source": "widgets", "repos": ["acme/widgets-private"], "restricted": true,
-                                "audience": {"containers": ["acme/widgets-private"]}}
+    "tracker-widgets":         {"org": "acme", "source": "widgets", "repos": ["acme/widgets"]},
+    "tracker-widgets-private": {"org": "acme", "source": "widgets", "repos": ["acme/widgets-private"],
+                                "restricted": true, "audience": {"containers": ["acme/widgets-private"]}}
   }
 }'
 LOOM_TRACKER_CREDENTIALS_JSON='{"widgets": {"user": "loom_ro", "password": "…"}}'
@@ -154,8 +153,15 @@ Credentials sit in their own variable, apart from the map, so the map can be sho
 diffed without the secret. A binding value is one tracker namespace or an ordered list,
 primary first; keys are globs over the code namespace names of the operator's
 repositories (a self-service repository is linked by its maintainer). A maintainer's
-`code.repo.set_source` links replace the map for that repository. Tracker namespaces
-belong to `LOOM_TRACKER_ORG`; with it empty no tracker namespace serves.
+`code.repo.set_source` links replace the map for that repository.
+
+Each namespace entry names the Loom `org` it belongs to, and a call reads only the
+namespaces and sources of its own org. A source serves the one org its namespace entries
+name. An entry without `org` serves nothing, and so does a source whose entries name two
+orgs; each is logged once. A source name holds no `/`. Within an org, an operator source
+wins by name over a self-service source of the same name, and an operator entry wins
+over a self-service entry for the same namespace. Two orgs may each have a source of one
+name: they are separate sources, with their own client, breaker and contract report.
 
 ### Source entry options
 
@@ -677,11 +683,15 @@ same statements, tests and privacy predicates run for every source.
 ## Checking a source
 
 ```bash
-loom tracker-contract-check                           # every configured source
+loom tracker-contract-check                           # every source, every org's
 loom tracker-contract-check --source widgets          # one source
 loom tracker-contract-check --namespace tracker-widgets
 loom tracker-contract-check --json
 ```
+
+The command reads the self-service sources from the deployment's ClickHouse and checks
+them with the operator's. `--source` and `--namespace` name one of an org's: the org
+`--org` names, by default the one org the sources name.
 
 The server runs the same check on the first tracker read of each process: it reads the
 schema through the source's own credential (`system.columns`, or `DESCRIBE` per table when
@@ -725,8 +735,8 @@ ends `latest per instance_id in 7 days, retired left out, environments productio
 `tracker.source.check` returns the same text under its report's `current`.
 
 `--json` adds `readiness`. `tracker.source.check` returns it as a list, and
-`tracker.contract` with `source` returns the same list for a caller in the tracker org
-(`LOOM_TRACKER_ORG`) who can view one of that source's namespaces, from the cached report or a check within
+`tracker.contract` with `source` returns the same list for a caller who can view one of
+the namespaces of the source its org knows by that name, from the cached report or a check within
 `LOOM_TRACKER_CONTRACT_CHECK_BUDGET_S`; any other caller gets the answer an unknown name
 gets, `NOT_A_SOURCE`. A source that does not answer reports every template `unchecked`.
 
