@@ -412,8 +412,8 @@ def shown(detail: dict[str, Any], *, version: int, interval: int, now: datetime)
     (`gap_seconds`) and when its next turn is due ('' while a person must act), when its
     copies were last retired for their age, when a full listing last completed, the
     retirement the share guard holds with the copies it was measured against (both 0
-    when none is held), and the turn's counts and the copies it retired as the sync
-    block names them."""
+    when none is held), the turn's counts and the copies it retired as the sync block
+    names them, and the counts its reader last reported."""
     state = turn_state(detail)
     counts = state.counts
     refused = {
@@ -442,6 +442,27 @@ def shown(detail: dict[str, Any], *, version: int, interval: int, now: datetime)
         "removed": state.retired,
         "unconverted": sum(refused.values()),
         "unconverted_reasons": refused,
+        "reader_stats": reader_stats(detail),
+    }
+
+
+def reader_options(detail: dict[str, Any]) -> dict[str, Any] | None:
+    """The reader profile's options as the source's worker last reported them; None
+    before a turn reported them."""
+    options = detail.get("reader_options")
+    return options if isinstance(options, dict) else None
+
+
+def reader_stats(detail: dict[str, Any]) -> dict[str, int]:
+    """The counts the source's reader reported with the last turn that sent them; one
+    that is no whole number of 0 or more is left out, never shown as 0."""
+    counts = detail.get("reader_stats")
+    if not isinstance(counts, dict):
+        return {}
+    return {
+        name: count
+        for name, count in counts.items()
+        if isinstance(name, str) and type(count) is int and count >= 0
     }
 
 
@@ -474,6 +495,8 @@ __all__ = [
     "needs_person",
     "outcome",
     "own_request",
+    "reader_options",
+    "reader_stats",
     "shown",
     "silent",
     "source_freshness",

@@ -253,7 +253,7 @@ async def _join(
         return standing, None
 
     if gated:
-        pending_admins = await _list_namespace_admins(ch, input.org, input.namespace)
+        pending_admins = await list_namespace_admins(ch, input.org, input.namespace)
         if restricted and not pending_admins:
             # A request no namespace admin can decide waits on the org's admins, but no org
             # authority reaches a restricted namespace: refused, not filed to wait unseen.
@@ -352,7 +352,7 @@ async def _join(
         status="active",
         requested_role=asked,
         pending_admins=(
-            await _list_namespace_admins(ch, input.org, input.namespace) if asked else []
+            await list_namespace_admins(ch, input.org, input.namespace) if asked else []
         ),
         joined_at=now,
     ), None
@@ -381,7 +381,7 @@ async def _standing(
             status="active",
             requested_role=asked,
             pending_admins=(
-                await _list_namespace_admins(ch, input.org, input.namespace) if asked else []
+                await list_namespace_admins(ch, input.org, input.namespace) if asked else []
             ),
             joined_at=now,
         )
@@ -392,7 +392,7 @@ async def _standing(
             role=held_role or input.role,
             status="pending",
             requested_role=input.role,
-            pending_admins=await _list_namespace_admins(ch, input.org, input.namespace),
+            pending_admins=await list_namespace_admins(ch, input.org, input.namespace),
             joined_at=now,
         )
     return None
@@ -421,7 +421,7 @@ async def _inherited_role(input: NamespaceJoinInput, subject: str) -> GrantRole 
     return cast(GrantRole, role.name.lower()) if role is not None else None
 
 
-async def _list_namespace_admins(ch: Any, org: str, namespace: str) -> list[str]:
+async def list_namespace_admins(ch: Any, org: str, namespace: str) -> list[str]:
     """Return the subjects who can approve a pending grant on this
     (org, namespace). Used to tell the requester who they're waiting
     on. Excludes pending rows — only active admins can approve."""
@@ -958,7 +958,7 @@ async def handle_namespace_list_mine(
         needs_admins = {r["namespace"] for r in grant_rows if r.get("pending_role")}
         admins_by_ns: dict[str, list[str]] = {}
         for ns in needs_admins:
-            admins_by_ns[ns] = await _list_namespace_admins(ch, input.org, ns)
+            admins_by_ns[ns] = await list_namespace_admins(ch, input.org, ns)
 
         out_rows: list[_MineEntry] = [
             _MineEntry(

@@ -20475,6 +20475,7 @@ class KnowledgeRestoreOutput(TypedDict, total=False):
             "optout",
             "erasure",
             "credential_revoked",
+            "source_removed",
         ]
     ]
     purged_at: NotRequired[Optional[str]]
@@ -21013,6 +21014,8 @@ class RuleInput(TypedDict, total=False):
     ]
     value: Required[dict[str, str]]
     note: NotRequired[str]
+    reason: NotRequired[Optional[Literal["privacy", "legal", "quality", "other"]]]
+    requester: NotRequired[str]
 
 
 class KnowledgeSourceAddBody(TypedDict, total=False):
@@ -21148,6 +21151,9 @@ class KnowledgeSourceExcludeInput(TypedDict, total=False):
     name: Required[str]
     add: NotRequired[list[str]]
     remove: NotRequired[list[str]]
+    mode: NotRequired[Literal["restorable", "privacy"]]
+    reason: NotRequired[Optional[Literal["privacy", "legal", "quality", "other"]]]
+    requester: NotRequired[str]
 
 
 class KnowledgeSourceExcludeBody(TypedDict, total=False):
@@ -21158,6 +21164,9 @@ class KnowledgeSourceExcludeBody(TypedDict, total=False):
     name: Required[str]
     add: NotRequired[list[str]]
     remove: NotRequired[list[str]]
+    mode: NotRequired[Literal["restorable", "privacy"]]
+    reason: NotRequired[Optional[Literal["privacy", "legal", "quality", "other"]]]
+    requester: NotRequired[str]
 
 
 class KnowledgeSourceExcludeOutput(TypedDict, total=False):
@@ -21282,6 +21291,7 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     permission_evidence: NotRequired[str]
     worker_subject: NotRequired[str]
     reader: NotRequired[str]
+    reader_options: NotRequired[Optional[dict[str, Any]]]
     managed_by: NotRequired[str]
     max_documents: NotRequired[int]
     uri_prefix: NotRequired[str]
@@ -21342,6 +21352,7 @@ class KnowledgeSourceSync(TypedDict, total=False):
     outside_bound: NotRequired[str]
     next_due_at: NotRequired[str]
     paused_until: NotRequired[str]
+    reader_stats: NotRequired[dict[str, int]]
     slack_changes_reflected_at: NotRequired[str]
     slack_reply_edits_reflected_at: NotRequired[str]
     slack_old_reply_edits_reflected_at: NotRequired[str]
@@ -21521,6 +21532,7 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     access_rule: NotRequired[Optional["KnowledgeSourceAccessRule"]]
     worker_subject: NotRequired[str]
     reader: NotRequired[str]
+    reader_options: NotRequired[Optional[dict[str, Any]]]
     managed_by: NotRequired[str]
     max_documents: NotRequired[int]
     uri_prefix: NotRequired[str]
@@ -21716,6 +21728,8 @@ class KnowledgeSourceRemoveInput(TypedDict, total=False):
     name: Required[str]
     confirm: Required[str]
     delete_documents: NotRequired[bool]
+    reason: NotRequired[Optional[Literal["privacy", "legal", "quality", "other"]]]
+    requester: NotRequired[str]
 
 
 class KnowledgeSourceRemoveBody(TypedDict, total=False):
@@ -21726,6 +21740,8 @@ class KnowledgeSourceRemoveBody(TypedDict, total=False):
     name: Required[str]
     confirm: Required[str]
     delete_documents: NotRequired[bool]
+    reason: NotRequired[Optional[Literal["privacy", "legal", "quality", "other"]]]
+    requester: NotRequired[str]
 
 
 class KnowledgeSourceRemoveOutput(TypedDict, total=False):
@@ -21733,6 +21749,8 @@ class KnowledgeSourceRemoveOutput(TypedDict, total=False):
     documents_pending: NotRequired[int]
     documents_on_hold: NotRequired[int]
     copies: NotRequired[str]
+    documents_withheld: NotRequired[bool]
+    change_id: NotRequired[str]
 
 
 class KnowledgeSourceRotateInput(TypedDict, total=False):
@@ -22081,6 +22099,11 @@ class KnowledgeSourceWorkerCommitInput(TypedDict, total=False):
     listing: NotRequired[Literal["complete", "partial"]]
     error: NotRequired[str]
     observations: NotRequired[list["KnowledgeSourceWorkerObservation"]]
+    absence_cut: NotRequired[bool]
+    reader_options: NotRequired[
+        Optional[dict[str, Union[bool, int, str, dict[str, Union[bool, int, str]], None]]]
+    ]
+    reader_stats: NotRequired[Optional[dict[str, int]]]
 
 
 class KnowledgeSourceWorkerCounts(TypedDict, total=False):
@@ -22117,6 +22140,11 @@ class KnowledgeSourceWorkerCommitBody(TypedDict, total=False):
     listing: NotRequired[Literal["complete", "partial"]]
     error: NotRequired[str]
     observations: NotRequired[list["KnowledgeSourceWorkerObservation"]]
+    absence_cut: NotRequired[bool]
+    reader_options: NotRequired[
+        Optional[dict[str, Union[bool, int, str, dict[str, Union[bool, int, str]], None]]]
+    ]
+    reader_stats: NotRequired[Optional[dict[str, int]]]
 
 
 class KnowledgeSourceWorkerCommitOutput(TypedDict, total=False):

@@ -134,7 +134,13 @@ def test_the_lite_workflow_waits_on_the_engine_and_runs_for_all_the_wheel_ships(
     cells = next(s["run"] for s in jobs["engine"]["steps"] if s.get("id") == "cells")
     assert '"windows-latest"' in cells
     selector = cells.split("lite='", 1)[1].split("'", 1)[0]
-    for path in ("server/cli/_lite_child.py", "server/core/file_lock.py"):
+    for path in (
+        "server/cli/_lite_child.py",
+        "server/cli/lite_service.py",
+        "server/cli/_lite_windows.py",
+        "server/cli/serve.py",
+        "server/core/file_lock.py",
+    ):
         assert re.search(selector, path), path
     assert jobs["smoke"]["defaults"]["run"]["shell"] == "bash"
     (smoke,) = [s for s in jobs["smoke"]["steps"] if "lite_smoke.py" in s.get("run", "")]

@@ -270,7 +270,7 @@ def test_install_refusals(
         if reason == "root":
             monkeypatch.setattr(os, "geteuid", lambda: 0)
         if reason == "unsupported":
-            monkeypatch.setattr(sys, "platform", "win32")
+            monkeypatch.setattr(sys, "platform", "freebsd")
         if reason == "no-systemd":
             monkeypatch.setattr(service.shutil, "which", lambda _: None)
 

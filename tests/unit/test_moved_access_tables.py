@@ -338,7 +338,7 @@ GRANT_SITES = {
     "server/identity/app/namespace.py::_my_standing": "ch_only: the head under Postgres",
     "server/identity/app/namespace.py::_clickhouse_browse": "ch_only: the head under Postgres",
     "server/identity/app/namespace.py::_pg_browse": "pg: the head",
-    "server/identity/app/namespace_membership.py::_list_namespace_admins": "ch_only: the head under Postgres",
+    "server/identity/app/namespace_membership.py::list_namespace_admins": "ch_only: the head under Postgres",
     "server/identity/app/namespace_membership.py::_membership_rows": "ch_only: the head under Postgres",
     "server/identity/app/namespace_membership.py::_pg_membership_rows": "pg: the head",
     "server/identity/app/namespace_snapshot.py::handle_namespace_snapshot": "ch_only: the head under Postgres",

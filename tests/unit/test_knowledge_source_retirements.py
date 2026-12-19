@@ -8,6 +8,7 @@ import dataclasses
 import hashlib
 import json
 import logging
+import time
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -18,11 +19,18 @@ import pytest
 
 from server.core.errors import ValidationError
 from server.knowledge.api.models_sources import KnowledgeSourceRemoveInput
-from server.knowledge.app import source_push, sources
+from server.knowledge.app import source_push, source_sync, sources
 from server.knowledge.app import source_retirements as cleanup
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain.assigned_source import assigned_prefix
-from server.knowledge.domain.sources import MIRRORED_ACCESS, WorkerSourceHistory, turn_lease_name
+from server.knowledge.domain.legal_holds import HeldSet
+from server.knowledge.domain.source_controls import Change, removal_change
+from server.knowledge.domain.sources import (
+    MIRRORED_ACCESS,
+    KnowledgeSource,
+    WorkerSourceHistory,
+    turn_lease_name,
+)
 from server.knowledge.store import documents
 from server.knowledge.store import source_retirements as queue
 from server.knowledge.store import sources as store
@@ -40,16 +48,16 @@ def _entry(src: Any) -> queue.Retirement:
     return queue.Retirement(src.org, src.namespace, src.name, src.source_id, src.kind, "mirror")
 
 
-@pytest.mark.parametrize("delete_documents", [False, True])
 def test_mirrored_remove_always_queues_without_counting(
-    fake: Any, monkeypatch: pytest.MonkeyPatch, delete_documents: bool
+    fake: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # Without delete_documents; with it, tests/unit/test_source_remove_privacy.py.
     asyncio.run(sources.handle_knowledge_source_add(_add()))
     key = (ORG, NS, "design-decks")
     fake.rows[key] = dataclasses.replace(fake.rows[key], access=MIRRORED_ACCESS)
     queued = []
 
-    async def enqueue(src: Any) -> queue.Retirement:
+    async def enqueue(src: Any, **_: Any) -> queue.Retirement:
         assert fake.rows[key].active  # durable request precedes inactivation
         queued.append(src.source_id)
         return _entry(src)
@@ -68,7 +76,6 @@ def test_mirrored_remove_always_queues_without_counting(
                 namespace=NS,
                 name="design-decks",
                 confirm="design-decks",
-                delete_documents=delete_documents,
             )
         )
         return out, current_budget_shape()
@@ -89,7 +96,7 @@ def test_namespace_retirement_queues_mirrors_before_inactivation(
     fake.rows[key] = dataclasses.replace(fake.rows[key], access=MIRRORED_ACCESS)
     queued = []
 
-    async def enqueue(src: Any) -> queue.Retirement:
+    async def enqueue(src: Any, **_: Any) -> queue.Retirement:
         assert fake.rows[key].active
         queued.append(src.source_id)
         return _entry(src)
@@ -122,7 +129,7 @@ def _record_queue(fake: Any, monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """`_queue_removal` as a recorder that sees the row still active and queues it."""
     queued: list[str] = []
 
-    async def enqueue(src: Any) -> queue.Retirement:
+    async def enqueue(src: Any, **_: Any) -> queue.Retirement:
         assert fake.rows[(src.org, src.namespace, src.name)].active
         queued.append(src.source_id)
         return _entry(src)
@@ -325,6 +332,8 @@ def work(monkeypatch: pytest.MonkeyPatch) -> Any:
         calls=[],
         owed_hook=None,
         audits=[],
+        # The change a removal for good wrote, by source id; none: a restorable removal.
+        removals={},
     )
 
     def row(item: queue.Retirement) -> dict[str, Any]:
@@ -444,7 +453,11 @@ def work(monkeypatch: pytest.MonkeyPatch) -> Any:
     async def no_assigned_source(after: tuple[str, str, str]) -> list[Any]:
         return []
 
+    async def removal_change_of(src: Any) -> Any:
+        return world.removals.get(src.source_id)
+
     monkeypatch.setattr(cleanup.store, "assigned_sources_page", no_assigned_source)
+    monkeypatch.setattr(cleanup, "removal_change_of", removal_change_of)
     monkeypatch.setattr(queue, "page", page)
     monkeypatch.setattr(queue, "pending", pending)
     monkeypatch.setattr(queue, "write", write)
@@ -1049,7 +1062,7 @@ def test_failed_enqueue_keeps_source_active(fake: Any, monkeypatch: pytest.Monke
     fake.rows[key] = dataclasses.replace(fake.rows[key], access=MIRRORED_ACCESS)
     before = fake.rows[key]
 
-    async def failed(src: Any) -> queue.Retirement:
+    async def failed(src: Any, **_: Any) -> queue.Retirement:
         raise RuntimeError("queue unavailable")
 
     monkeypatch.setattr(sources, "_queue_removal", failed)
@@ -1378,7 +1391,8 @@ def test_a_source_parked_past_the_bound_is_retired_and_imports_again(
     assert library.copies(src.source_id) == []
     assert list(parked.entries) == [src.source_id]
     expired_at = world.now.replace(microsecond=0).isoformat()
-    shown = sources._assigned_sync(world.rows["notes"], world.states["notes"], world.now)
+    detail = sources._state_detail(world.states["notes"])
+    shown = sources._assigned_sync(world.rows["notes"], detail, world.now)
     assert (shown.copies_expired_at, shown.status) == (expired_at, "ok")
     world.tick(_clear_bound() + 1)
     _pass()
@@ -1538,7 +1552,9 @@ def test_a_paused_source_is_not_counted_silent(world: Any, library: Any, parked:
         _pass_in(ctx)
     assert ctx.public_counts == {"expired_silent": 0, "expired_waiting": 0, "silent_over_day": 1}
     shown = {
-        name: sources._assigned_sync(world.rows[name], world.states[name], world.now).silent
+        name: sources._assigned_sync(
+            world.rows[name], sources._state_detail(world.states[name]), world.now
+        ).silent
         for name in ("aa", "bbb")
     }
     assert shown == {"aa": False, "bbb": True}
@@ -1603,3 +1619,285 @@ def test_a_source_at_its_cap_keeps_its_copies_past_the_age_bound(
     # The sentinel: beside it, a source nobody checked for the same nine days expired.
     assert library.copies(idle.source_id) == []
     assert world.detail("idle-notes")["copies_expired_at"]
+
+
+# -- a removal for good -------------------------------------------------------------------
+
+
+def _removal_change(
+    item: queue.Retirement, *, reason: str = "privacy", now: datetime | None = None
+) -> Change:
+    """The change a removal wrote, by default the one that queued `item`: at its time."""
+    stamped = datetime.fromisoformat(item.queued_at) if item.queued_at else datetime.now(UTC)
+    return removal_change(
+        item.source_id,
+        "pc_9",
+        documents=1,
+        reason=reason,
+        requester="ada@example.com",
+        confirmed_by="human:ana@example.com",
+        now=now or stamped,
+    )
+
+
+def _queued(seconds_ago: float = 1) -> queue.Retirement:
+    """An entry a removal queued `seconds_ago`, as this build stamps every entry."""
+    return dataclasses.replace(_item(), queued_at=_ago(seconds_ago))
+
+
+def test_an_entry_of_a_removal_for_good_removes_its_copies_for_privacy(
+    work: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Fails when the copies of a source removed with its documents are retired
+    # restorably, or the entry is cleared while a copy is left.
+    item = _queued()
+    _put(work, item, "address#id")
+    work.current[(item.org, item.namespace, item.name)] = dataclasses.replace(
+        item.source(), active=False, pending_delete=True
+    )
+    work.removals[item.source_id] = _removal_change(item)
+    calls: list[tuple[str, str, bool]] = []
+
+    async def for_good(src: Any, change: Any, *, assigned: bool, run: Any) -> Any:
+        calls.append((src.mirror, change.change_id, assigned))
+        work.docs[(item.org, item.home, "source-id:" + item.source_id)].clear()
+        return cleanup.ForGood(done=True, removed=1)
+
+    monkeypatch.setattr(cleanup, "remove_for_good", for_good)
+    asyncio.run(cleanup.run_once())
+    assert calls == [(item.home, "pc_9", False)] and work.retired == []
+    assert work.cleared == [item.source_id] and work.failures == []
+
+
+def test_an_unread_removal_retires_nothing_and_keeps_the_entry(
+    work: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Fails when a removal whose change cannot be read falls back to a restorable
+    # retirement: the request may have been for good.
+    item = _queued()
+    _put(work, item, "address#id")
+
+    async def unread(src: Any) -> Any:
+        raise RuntimeError("the changes table did not answer")
+
+    monkeypatch.setattr(cleanup, "removal_change_of", unread)
+    asyncio.run(cleanup.run_once())
+    assert work.retired == [] and work.cleared == [] and work.failures
+
+
+@pytest.mark.parametrize("queued_at", ["stale", "same_second", "none"])
+def test_a_change_the_entry_s_removal_did_not_write_keeps_its_copies_restorable(
+    work: Any, monkeypatch: pytest.MonkeyPatch, queued_at: str
+) -> None:
+    # Fails when a change left by an earlier request for good that failed before it
+    # retired the source turns a later removal that keeps the copies restorable into a
+    # removal for good: one minutes older than the entry, or one of the same second as
+    # an entry stamped to the second (a namespace's retirement queues those). Or when an
+    # entry a build before the change queued (no time) reads one.
+    second = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
+    item = {
+        "stale": _queued(1),
+        "same_second": dataclasses.replace(_item(), queued_at=second.isoformat()),
+        "none": _item(),
+    }[queued_at]
+    _put(work, item, "address#id")
+    work.current[(item.org, item.namespace, item.name)] = dataclasses.replace(
+        item.source(), active=False, pending_delete=True
+    )
+    earlier = (
+        second + timedelta(milliseconds=300)
+        if queued_at == "same_second"
+        else datetime.now(UTC) - timedelta(minutes=5)
+    )
+    work.removals[item.source_id] = _removal_change(item, now=earlier)
+
+    async def for_good(*_: Any, **__: Any) -> Any:
+        raise AssertionError("removed for good")
+
+    monkeypatch.setattr(cleanup, "remove_for_good", for_good)
+    asyncio.run(cleanup.run_once())
+    assert [uri for _, uri in work.retired] == ["address#id"]
+    assert work.cleared == [item.source_id] and work.failures == []
+
+
+def test_a_removal_for_good_pages_the_copies_and_leaves_the_held_ones_to_the_release(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Fails when a copy deferred under the change is removed again, a page is skipped, a
+    # page past the pass's time budget or document bound is read, or a removal is counted
+    # without its reason or against no bound.
+    src = KnowledgeSource(
+        org="acme",
+        namespace="team",
+        name="decks",
+        kind="gdrive",
+        source_id=str(UUID(int=1)),
+        access=MIRRORED_ACCESS,
+        mirror="acl-" + "a" * 24,
+    )
+    change = _removal_change(_item(), reason="legal")
+    copies = [f"https://x/{n:04}#{src.source_id}" for n in range(1500)]
+    removed: list[list[str]] = []
+    counted: list[dict[str, Any]] = []
+    pages: list[tuple[str, str, str]] = []
+
+    async def held_set(org: str, namespace: str) -> HeldSet:
+        assert namespace == src.mirror
+        return HeldSet({}, {copies[3]: (5,)})
+
+    async def deferred(org: str, namespace: str, **kw: Any) -> list[Any]:
+        assert (kw["state"], kw["cause"], kw["change_id"]) == ("deferred", "source_removed", "pc_9")
+        return [SimpleNamespace(source_uri=copies[0], address_sha256="0", removal_id="x")]
+
+    async def addresses(org: str, namespace: str, tag: str, *, after: str, page: int) -> list[str]:
+        pages.append((namespace, tag, after))
+        return [u for u in copies if u > after][:page]
+
+    async def privacy_remove(org: str, namespace: str, uris: list[str], **kw: Any) -> Any:
+        assert (kw["cause"], kw["change_id"], namespace) == ("source_removed", "pc_9", src.mirror)
+        removed.append(list(uris))
+        held = [u for u in uris if kw["held"].covers([], u)]
+        return SimpleNamespace(removed=[u for u in uris if u not in held], deferred=held)
+
+    async def none_deleted(*_: Any, **__: Any) -> list[tuple[str, str]]:
+        return []
+
+    monkeypatch.setattr(cleanup.legal_holds, "held_set", held_set)
+    monkeypatch.setattr(cleanup.document_removals, "removals_where", deferred)
+    monkeypatch.setattr(cleanup.gov_store, "stored_addresses", addresses)
+    monkeypatch.setattr(cleanup.store, "deleted_copies", none_deleted)
+    monkeypatch.setattr(cleanup.document_removals, "privacy_remove", privacy_remove)
+    monkeypatch.setattr(
+        cleanup.metrics, "record_governance_removals", lambda **kw: counted.append(kw)
+    )
+    # A request: pages of the removal call's bound until the copies end.
+    out = asyncio.run(cleanup.remove_for_good(src, change))
+    assert (out.done, out.removed, out.held) == (True, 1498, 2)
+    assert [len(p) for p in removed] == [999, 500] and copies[0] not in removed[0]
+    assert pages[0] == (src.mirror, "source-id:" + src.source_id, "")
+    assert {c["reason"] for c in counted} == {"legal"} and sum(
+        c["removed"] for c in counted
+    ) == 1498
+
+    def pass_of(left: int, seconds: float = 600.0) -> source_sync.Pass:
+        now = time.monotonic()
+        return source_sync.Pass(budget=source_sync.PassBudget(now, now + seconds), left=left)
+
+    # A worker pass: no page reads past what the pass may still remove, each removed copy
+    # lowers its bound, and the leg stops once the bound is reached.
+    removed.clear()
+    run = pass_of(700)
+    out = asyncio.run(cleanup.remove_for_good(src, change, run=run))
+    assert (out.done, out.removed, run.left) == (False, 700, 0)
+    assert [len(p) for p in removed] == [699, 2]  # 700 read: one deferred before, one held
+    # A pass whose time is spent reads no page.
+    pages.clear()
+    out = asyncio.run(cleanup.remove_for_good(src, change, run=pass_of(5000, seconds=0)))
+    assert not out.done and pages == []
+
+
+def test_a_removal_for_good_records_the_copies_an_earlier_removal_left_restorable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a copy an earlier plain removal, an exclusion or the sync deleted
+    restorably stays restorable after its source is removed for good, or one a privacy
+    record already covers is recorded again."""
+    item = _item(home="team")
+    src = item.source()
+    change = _removal_change(item)
+    prefix = assigned_prefix(src.source_id)
+    old, purged, held = (f"{prefix}{n}" for n in ("old", "purged", "held"))
+    removed: list[list[str]] = []
+    asked: list[dict[str, Any]] = []
+
+    async def no_holds(org: str, namespace: str) -> HeldSet:
+        return HeldSet({}, {})
+
+    async def deferred(org: str, namespace: str, **kw: Any) -> list[Any]:
+        return [SimpleNamespace(source_uri=held, address_sha256="0", removal_id="x")]
+
+    async def no_live(*_: Any) -> list[str]:
+        return []
+
+    async def deleted(org: str, namespace: str, **kw: Any) -> list[tuple[str, str]]:
+        asked.append(kw)
+        return [(old, "d-old"), (purged, "d-purged"), (held, "d-held")][: kw["limit"]]
+
+    async def records(org: str, namespace: str, uris: list[str]) -> dict[str, list[Any]]:
+        return {purged: [SimpleNamespace(kind="privacy", state="removed", doc_id="d-purged")]}
+
+    async def privacy_remove(org: str, namespace: str, uris: list[str], **kw: Any) -> Any:
+        assert (kw["cause"], kw["change_id"], namespace) == (
+            "source_removed",
+            "pc_9",
+            src.namespace,
+        )
+        removed.append(list(uris))
+        return SimpleNamespace(removed=list(uris), deferred=[])
+
+    monkeypatch.setattr(cleanup.legal_holds, "held_set", no_holds)
+    monkeypatch.setattr(cleanup.document_removals, "removals_where", deferred)
+    monkeypatch.setattr(cleanup.store, "assigned_copies", no_live)
+    monkeypatch.setattr(cleanup.store, "deleted_copies", deleted)
+    monkeypatch.setattr(cleanup.document_removals, "removed_records_of", records)
+    monkeypatch.setattr(cleanup.document_removals, "privacy_remove", privacy_remove)
+    monkeypatch.setattr(cleanup.metrics, "record_governance_removals", lambda **kw: None)
+    out = asyncio.run(cleanup.remove_for_good(src, change, assigned=True))
+    assert (out.done, out.removed, out.held) == (True, 1, 0)
+    assert removed == [[old]]  # the purged one is covered, the held one waits on its hold
+    [kw] = asked
+    assert (kw["prefix"], kw["tag"]) == (prefix, "")
+    assert datetime.now(UTC) - kw["since"] > cleanup.RESTORE_WINDOW - timedelta(minutes=1)
+
+
+@pytest.mark.parametrize("registered", [timedelta(hours=1), timedelta(days=400)])
+def test_a_removal_for_good_records_no_copy_an_earlier_source_of_its_name_deleted(
+    monkeypatch: pytest.MonkeyPatch, registered: timedelta
+) -> None:
+    """Fails when a namespace source added again under a reused name records the copies
+    an earlier source of the name, removed inside the restore window, deleted restorably:
+    both carry the name's tag, and nobody asked to purge the earlier source's."""
+    now = datetime.now(UTC)
+    src = KnowledgeSource(
+        org="acme",
+        namespace="team",
+        name="decks",
+        kind="gdrive",
+        source_id=str(UUID(int=2)),
+        created_at=now - registered,
+    )
+    asked: list[dict[str, Any]] = []
+
+    async def no_holds(org: str, namespace: str) -> HeldSet:
+        return HeldSet({}, {})
+
+    async def nothing(*_: Any, **__: Any) -> list[Any]:
+        return []
+
+    async def deleted(org: str, namespace: str, **kw: Any) -> list[tuple[str, str]]:
+        asked.append(kw)
+        return []
+
+    async def no_records(*_: Any) -> dict[str, list[Any]]:
+        return {}
+
+    monkeypatch.setattr(cleanup.legal_holds, "held_set", no_holds)
+    monkeypatch.setattr(cleanup.document_removals, "removals_where", nothing)
+    monkeypatch.setattr(cleanup.gov_store, "stored_addresses", nothing)
+    monkeypatch.setattr(cleanup.store, "deleted_copies", deleted)
+    monkeypatch.setattr(cleanup.document_removals, "removed_records_of", no_records)
+    assert asyncio.run(cleanup.remove_for_good(src, _removal_change(_item()))).done
+    [kw] = asked
+    assert (kw["tag"], kw["prefix"]) == ("source:decks", "")
+    if registered < cleanup.RESTORE_WINDOW:
+        assert kw["since"] == src.created_at  # the earlier source's deletions come before
+    else:
+        assert abs(kw["since"] - (now - cleanup.RESTORE_WINDOW)) < timedelta(minutes=1)
+
+
+def test_a_released_deferral_of_a_removed_source_is_removed() -> None:
+    from server.knowledge.app import hold_release
+
+    record = SimpleNamespace(removal_id="r1")
+    evaluator = hold_release._EVALUATORS[("*", "source_removed")]
+    assert asyncio.run(evaluator(None, [record])) == {"r1": "remove"}

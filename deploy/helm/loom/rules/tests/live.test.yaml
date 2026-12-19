@@ -70,7 +70,7 @@ tests:
               reason: bytes
             exp_annotations:
               summary: 33.33% of live legs stop at their bytes bound
-              description: "Live legs end cut_off for this reason: the deadline, or a bound the engine holds one leg's answer to (bytes, rows, hits or series). The runbook names the bound behind each reason."
+              description: "Live legs end cut_off for this reason: the deadline, or a bound the engine holds one leg's answer to (bytes, hits or series). The runbook names the bound behind each reason."
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomliveceilinghits
   - name: one leg in twenty at the byte bound fires nothing
     interval: 1m

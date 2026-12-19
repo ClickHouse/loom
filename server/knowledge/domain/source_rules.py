@@ -84,6 +84,10 @@ class Rule:
     note: str
     created_by: str
     created_at: datetime
+    # A `document` rule's: why it removed the document for good (REASONS) and who asked,
+    # an email address or a principal; '' on other kinds.
+    reason: str = ""
+    requester: str = ""
 
     def label(self) -> str:
         """The rule in words, as the dashboard and the CLI list it."""
@@ -349,6 +353,8 @@ def decode_rule(row: Mapping[str, Any], *, source_kind: str) -> Rule:
         note=note,
         created_by=str(row.get("created_by") or ""),
         created_at=utc_instant(created_at),
+        reason=str(row.get("reason") or ""),
+        requester=str(row.get("requester") or ""),
     )
 
 
