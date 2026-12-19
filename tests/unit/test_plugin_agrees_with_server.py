@@ -6,6 +6,8 @@ the server would refuse or store empty; its `loom-memory` skill tells an agent
 how to read a `memory.set` receipt, how to write a document over the revision it
 read, and how to report a fact that is not its to change; its `loom-memory` and
 `loom-mentor` skills say who settles a conflict and through which call; its
+`loom-mentor` skill names the arguments of `decision.record` and, with the hook
+reference, where the server counts a session's hints; its
 prompt-recall hook keeps the server's label legend by the label words it knows;
 its README repeats the docs' paragraph on undecided memories; and each text that
 promises the namespace health block or the Stop hook's line says which sessions
@@ -49,6 +51,7 @@ from server.knowledge.domain.write_outcome import Outcome
 from server.memory.api.models_bulk import _Message
 from server.memory.api.models_context import ContextPackInput
 from server.memory.api.models_crud import MemoryGetOutput, MemorySetOutput
+from server.memory.api.models_decision import DecisionRecordInput
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import Settings
@@ -110,6 +113,15 @@ HOOK_TEXT_ROWS = FIXTURES / "hook_text_rows.json"
 # The controls a hook's text keeps: the tab, the line feed, and the carriage return
 # where a line feed follows it.
 _KEPT_CONTROLS = "\t\n\r"
+# The mentor skill's row for a decision, and what its brackets may hold beside the
+# arguments of `decision.record` and their separators.
+DECISION_ROW = "| make a decision that a future session should be able to check |"
+DECISION_WORDS = "for the options not chosen"
+# The page with the row of the setting that caps a session's hints, the row's words for
+# where the server counts them, and the default cap with the word a text writes it as.
+CONFIGURATION = ROOT / "docs" / "reference" / "configuration.md"
+HINT_COUNT_WORDS = "in each namespace the session calls"
+HINT_CAP, HINT_CAP_WORD = 6, "six"
 # Where the paragraph on why a memory no longer appears at session start opens and
 # closes: the same text on the extraction page and in the plugin README.
 WHY_UNDECIDED_START = "A memory a coding session stored"
@@ -189,9 +201,9 @@ def test_the_plugin_msg_id_bound_is_the_servers() -> None:
 
 
 def _plugin_constant(module: str, name: str) -> int:
-    """The number the plugin's `lib/<module>` exports as `name`."""
+    """The number the plugin's `lib/<module>` defines as `name`, exported or not."""
     source = (PLUGIN / "lib" / module).read_text(encoding="utf-8")
-    constant = re.search(rf"export const {name} = (\d+);", source)
+    constant = re.search(rf"(?:export )?const {name} = (\d+);", source)
     assert constant, f"lib/{module} no longer defines {name}"
     return int(constant.group(1))
 
@@ -663,6 +675,55 @@ def test_every_text_that_promises_the_health_block_says_which_sessions_get_it() 
         if HEALTH_BLOCK in path.read_text(encoding="utf-8")
     }
     assert named - tabled == set()
+
+
+def test_the_decision_row_names_what_the_op_takes() -> None:
+    """Fails when the brackets after `decision.record` in the mentor skill's row for a
+    decision name an argument the op does not take, leave out one it requires beside
+    the identity fields, or hold a word outside backticks other than the row's own
+    "for the options not chosen": the op refuses a call built from such a row."""
+    mentor = (MENTOR_SKILL / "reference.md").read_text(encoding="utf-8")
+    row = next((line for line in mentor.splitlines() if line.startswith(DECISION_ROW)), "")
+    assert row, "the mentor skill no longer has the row for a decision"
+    brackets = re.search(r"`decision\.record` \(([^)]*)\)", row)
+    assert brackets, "the row no longer lists the arguments of `decision.record`"
+    named = re.findall(r"`([^`]+)`", brackets.group(1))
+
+    fields = DecisionRecordInput.model_fields
+    unknown = [name for name in named if name not in fields]
+    assert not unknown, f"`decision.record` takes no {unknown}"
+    required = {name for name, field in fields.items() if field.is_required()}
+    missing = sorted(required - {"org", "namespace", "agent"} - set(named))
+    assert not missing, f"the row does not name {missing}"
+    rest = re.sub(r"`[^`]+`", "", brackets.group(1)).replace(DECISION_WORDS, "")
+    assert rest.strip(" ,;") == "", f"the brackets hold more than the arguments: {rest!r}"
+
+
+def test_the_hint_limit_texts_say_where_the_server_counts() -> None:
+    """Fails when the hint hook's own cap is not the default of the server's
+    `mentor_max_hints_per_session`, or when the mentor skill's row for a tool result or
+    the hook reference's `loom-mentor-hint` entry gives that cap without the words the
+    setting's row has for where the server counts it: the server counts in each
+    namespace a session calls, so a session of two namespaces is sent more hints than
+    a cap "per session" promises."""
+    assert Settings.model_fields["mentor_max_hints_per_session"].default == HINT_CAP
+    assert _plugin_constant("mentor-hint.mjs", "MAX_PER_SESSION") == HINT_CAP
+    setting = [p for p in _paragraphs(CONFIGURATION) if "`LOOM_MENTOR_MAX_HINTS_PER_SESSION`" in p]
+    assert len(setting) == 1 and HINT_COUNT_WORDS in setting[0]
+
+    texts = {
+        "the mentor reference": (MENTOR_SKILL / "reference.md", "| a successful tool result |"),
+        "the hook reference": (PLUGIN / "hooks" / "HOOKS.md", "- **loom-mentor-hint.**"),
+    }
+    unsaid = []
+    for where, (path, start) in texts.items():
+        entry = [p for p in _paragraphs(path) if p.startswith(start)]
+        assert len(entry) == 1, f"{where} no longer has one text that starts {start!r}"
+        # The hook reference also gives the hook's own cap, in another sentence.
+        counted = [s for s in entry[0].split(". ") if HINT_COUNT_WORDS in s]
+        if not counted or HINT_CAP_WORD not in counted[0]:
+            unsaid.append(where)
+    assert unsaid == [], f"{unsaid} do not say where the server counts"
 
 
 def test_every_legend_part_names_a_label_prompt_recall_keeps_it_for() -> None:
