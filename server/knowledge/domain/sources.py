@@ -336,6 +336,17 @@ def mirror_uri_suffix(source_id: str) -> str:
     return f"#{source_id}"
 
 
+def same_address_copies(source_uris: Iterable[str], registrations: Iterable[str]) -> list[str]:
+    """The copies (`mirror_uri`) the sources `registrations` keep of the items stored at
+    `source_uris`, each a mirrored copy's `source_uri`, other than `source_uris`
+    themselves: sorted, without repeats. The item address is the text before the last
+    `#`, so an address that holds a `#` keeps it; a URI without one adds none."""
+    own = set(source_uris)
+    ids = set(registrations)
+    addresses = {address for uri in own if (address := uri.rpartition("#")[0])}
+    return sorted({mirror_uri(address, sid) for address in addresses for sid in ids} - own)
+
+
 def home(src: KnowledgeSource) -> tuple[str, str]:
     """Where the source's documents live and the tag that marks them its own: the
     namespace and `source:<name>`, or for a mirrored source its mirror and
@@ -1001,6 +1012,11 @@ CUT_REASONS = (CUT_DOCUMENTS, CUT_TIME, CUT_RATE_LIMITED, CUT_READER_BOUND, CUT_
 # A turn's status when the upstream budget store did not answer: nothing more was sent,
 # no item is charged a pass for it, and the next pass tries again.
 BUDGET_UNAVAILABLE = "upstream_budget_unavailable"
+# The statuses of a last turn that did not fail, in both modes: `provider_removed` ends
+# only a meet recording source's turn, which the sync does not count as failed, and
+# `upstream_budget_unavailable` a turn that sent nothing while the budget store did not
+# answer, which the next pass tries again.
+PASSED_STATUSES = ("", "ok", "provider_removed", BUDGET_UNAVAILABLE)
 
 # The files of one source whose write a required regression suite holds are recorded
 # in its sync state up to this many; past it a held file is counted and not recorded.
@@ -1068,7 +1084,11 @@ def sync_of(detail: str) -> dict[str, Any]:
     regression suite holds are listed by address, at most `CHECKS_HELD_SHOWN`, each
     with the hash results are recorded under; `checks_held_total` counts every one, the
     ones past the record's bound included."""
-    state = json_object(detail)
+    return sync_of_state(json_object(detail))
+
+
+def sync_of_state(state: dict[str, Any]) -> dict[str, Any]:
+    """`sync_of` of a stored sync state already decoded."""
     shown = {k: v for k, t in SYNC_FIELDS.items() if isinstance(v := state.get(k), t)}
     cut_at = state.get("cut_at")
     of_last_turn = isinstance(cut_at, str) and cut_at == state.get("last_synced_at")
@@ -1230,6 +1250,7 @@ __all__ = [
     "MAX_WALK_FOLDERS",
     "MIRRORED_ACCESS",
     "NAMESPACE_ACCESS",
+    "PASSED_STATUSES",
     "POLICY_COLLECTION_WIDE",
     "POLICY_CURRENT_TEAM_ACCESS",
     "POLICY_NOT_STATED",
@@ -1288,6 +1309,7 @@ __all__ = [
     "prompt_not_before",
     "revoked_clock_cleared",
     "revoked_purge_at",
+    "same_address_copies",
     "served",
     "shown",
     "source_id_tag",
@@ -1298,6 +1320,7 @@ __all__ = [
     "stored_config",
     "stored_uri",
     "sync_of",
+    "sync_of_state",
     "sync_shown",
     "takes_later_matches",
     "turn_mapped",

@@ -1197,14 +1197,29 @@ def _record(_worker: str) -> Iterator[SimpleNamespace]:
 
 
 def _sources_leg(
-    monkeypatch: pytest.MonkeyPatch, tally: Any, seen: list[float] | None = None
+    monkeypatch: pytest.MonkeyPatch,
+    tally: Any,
+    seen: list[float] | None = None,
+    catalog: Any = None,
+    shared: list[Any] | None = None,
 ) -> None:
-    async def run_once(*, stop_at: float) -> Any:
-        if seen is not None:
-            seen.append(stop_at)
-        return tally
+    """The sources leg answers `tally`, and the catalogue leg `catalog` (an empty
+    tally by default); each records its stop time in `seen` and its pass reads in
+    `shared`."""
 
-    monkeypatch.setattr(source_governance.source_governance, "run_once", run_once)
+    def leg(answer: Any) -> Any:
+        async def run_once(*, stop_at: float, reads: Any) -> Any:
+            if seen is not None:
+                seen.append(stop_at)
+            if shared is not None:
+                shared.append(reads)
+            return answer
+
+        return run_once
+
+    monkeypatch.setattr(source_governance.source_governance, "run_once", leg(tally))
+    catalog = catalog if catalog is not None else source_governance.catalog_leg.Tally()
+    monkeypatch.setattr(source_governance.catalog_leg, "run_once", leg(catalog))
 
 
 def test_the_worker_marks_a_behind_pass_despite_failures(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1214,7 +1229,10 @@ def test_the_worker_marks_a_behind_pass_despite_failures(monkeypatch: pytest.Mon
         seen.append(stop_at)
         return hold_release.LegResult(released=1000, behind=True)
 
-    _sources_leg(monkeypatch, source_governance.source_governance.Tally(removed=3), seen)
+    catalog = source_governance.catalog_leg.Tally(rewritten=7, pending=2)
+    sources = source_governance.source_governance.Tally(removed=3)
+    reads: list[Any] = []
+    _sources_leg(monkeypatch, sources, seen, catalog, reads)
     monkeypatch.setattr(source_governance.hold_release, "run_pass", leg_pass)
     monkeypatch.setattr(source_governance, "record_pass", _record)
     monkeypatch.setattr(source_governance.time, "monotonic", lambda: 100.0)
@@ -1223,8 +1241,13 @@ def test_the_worker_marks_a_behind_pass_despite_failures(monkeypatch: pytest.Mon
         counts = asyncio.run(source_governance.run_pass())
     finally:
         pass_context.clear()
-    assert seen == [100.0 + 600.0 * 0.5, 100.0 + 600.0 * 0.8]  # the sources leg first
+    # The sources leg first, the catalogue leg last, both over one pass's reads.
+    assert seen == [100.0 + 600.0 * 0.5, 100.0 + 600.0 * 0.8, 100.0 + 600.0 * 0.95]
+    sources_reads, catalog_reads = reads
+    assert isinstance(sources_reads, source_governance.source_governance.PassReads)
+    assert catalog_reads is sources_reads
     assert counts["released"] == 1000 and counts["removed"] == 3
+    assert counts["tags_rewritten"] == 7
     assert ctx.behind and ctx.behind_despite_failures and not ctx.idle
     assert ctx.public_counts == {
         "removed": 3,
@@ -1237,6 +1260,8 @@ def test_the_worker_marks_a_behind_pass_despite_failures(monkeypatch: pytest.Mon
         "cancelled": 0,
         "held_unreadable": 0,
         "erasures_finished": 0,
+        "tags_rewritten": 7,
+        "tags_pending": 2,
     }
     spec = worker_spec(source_governance.WORKER)
     assert next_interval_seconds(spec, ctx, partial=True) == 30
@@ -1260,12 +1285,13 @@ def test_the_sources_leg_alone_marks_a_pass_behind(monkeypatch: pytest.MonkeyPat
 def test_a_failed_sources_leg_is_noted_and_the_release_leg_runs(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def run_once(*, stop_at: float) -> Any:
+    async def run_once(*, stop_at: float, reads: Any) -> Any:
         raise OverloadedError("the active sources read failed")
 
     async def leg_pass(*, stop_at: float) -> hold_release.LegResult:
         return hold_release.LegResult(released=2)
 
+    _sources_leg(monkeypatch, None)
     monkeypatch.setattr(source_governance.source_governance, "run_once", run_once)
     monkeypatch.setattr(source_governance.hold_release, "run_pass", leg_pass)
     monkeypatch.setattr(source_governance, "record_pass", _record)
@@ -1276,6 +1302,47 @@ def test_a_failed_sources_leg_is_noted_and_the_release_leg_runs(
         pass_context.clear()
     assert counts["released"] == 2 and counts["removed"] == 0
     assert ctx.count == 1 and ctx.failures[0][:2] == ("source governance", "OverloadedError")
+
+
+def test_a_failed_catalogue_leg_is_noted_and_the_other_legs_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a failed deployment-wide read of the catalogue leg fails the pass or
+    takes the other legs' counts with it."""
+
+    async def catalog_once(*, stop_at: float, reads: Any) -> Any:
+        raise OverloadedError("the active sources read failed")
+
+    async def leg_pass(*, stop_at: float) -> hold_release.LegResult:
+        return hold_release.LegResult(released=2)
+
+    _sources_leg(monkeypatch, source_governance.source_governance.Tally(removed=1))
+    monkeypatch.setattr(source_governance.catalog_leg, "run_once", catalog_once)
+    monkeypatch.setattr(source_governance.hold_release, "run_pass", leg_pass)
+    monkeypatch.setattr(source_governance, "record_pass", _record)
+    ctx = pass_context.begin(source_governance.WORKER)
+    try:
+        counts = asyncio.run(source_governance.run_pass())
+    finally:
+        pass_context.clear()
+    assert counts["released"] == 2 and counts["removed"] == 1 and counts["tags_pending"] == 0
+    assert ctx.count == 1 and ctx.failures[0][:2] == ("catalog retag", "OverloadedError")
+
+
+def test_the_catalogue_leg_alone_marks_a_pass_behind(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def leg_pass(*, stop_at: float) -> hold_release.LegResult:
+        return hold_release.LegResult()
+
+    catalog = source_governance.catalog_leg.Tally(behind=True)
+    _sources_leg(monkeypatch, source_governance.source_governance.Tally(), catalog=catalog)
+    monkeypatch.setattr(source_governance.hold_release, "run_pass", leg_pass)
+    monkeypatch.setattr(source_governance, "record_pass", _record)
+    ctx = pass_context.begin(source_governance.WORKER)
+    try:
+        asyncio.run(source_governance.run_pass())
+    finally:
+        pass_context.clear()
+    assert ctx.behind and not ctx.idle
 
 
 def test_a_pass_that_did_nothing_is_idle(monkeypatch: pytest.MonkeyPatch) -> None:

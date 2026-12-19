@@ -8,7 +8,7 @@ the turn blocks and governance waits, never taking it for no rule.
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -25,8 +25,11 @@ from server.knowledge.domain.removals import PRIVACY_REMOVAL_MIGRATION
 from server.knowledge.domain.source_controls import Item, utc_instant
 from server.knowledge.domain.source_profile import is_profile_kind
 from server.knowledge.domain.source_rules import (
+    FIELD_KINDS,
     MATCHED_CHARS,
     NOTE_CHARS,
+    PART_KINDS,
+    RULE_KINDS_MIGRATION,
     SAMPLE,
     SOURCE_RULES_MIGRATION,
     Matched,
@@ -37,6 +40,7 @@ from server.knowledge.domain.source_rules import (
     decode_rule,
     default_stored_item_meta,
     rule_number,
+    stored_meta,
 )
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import discussion_turns
@@ -55,7 +59,8 @@ PART_CONTENT_HEAD = 65_536  # not a setting: characters read for a part type's r
 # How a stored document of a kind becomes the ItemMeta its rules are matched against,
 # called as fn(uri=, title=, metadata=, content=, turn_map=): `content` its first
 # CONTENT_HEAD characters, `turn_map` its map at the live revision with turns (None when
-# that revision has none). A kind with no entry uses default_stored_item_meta.
+# that revision has none). A kind with no entry uses default_stored_item_meta. Either way
+# the meta then takes what the copy's write recorded for the field rules (`stored_meta`).
 StoredItemMeta = Callable[..., ItemMeta]
 STORED_ITEM_META: dict[str, StoredItemMeta] = {"slack": slack_domain.stored_item_meta}
 
@@ -83,10 +88,14 @@ STORED_PART_METAS: dict[str, StoredPartMetas] = {
 # ======================================================================================
 
 
-async def require_rules_fleet() -> None:
+async def require_rules_fleet(rules: Iterable[Rule] = ()) -> None:
     """A rule write is refused until every live replica runs the rules migration: a build
-    before it would fetch an item a rule refuses."""
-    await machines.require_fleet(ch.get_client(), SOURCE_RULES_MIGRATION)
+    before it would fetch an item a rule refuses. A write of a field rule (author, label,
+    container, path prefix, length) waits for the later migration that reads those kinds:
+    a build before it reads such a rule as unreadable and blocks the source."""
+    field_rule = any(r.kind in FIELD_KINDS for r in rules)
+    migration = RULE_KINDS_MIGRATION if field_rule else SOURCE_RULES_MIGRATION
+    await machines.require_fleet(ch.get_client(), migration)
 
 
 async def require_privacy_fleet() -> None:
@@ -382,7 +391,7 @@ async def stored_matches(
         *domain.home(src),
         after=cursor,
         page=page,
-        **_content_read(src),
+        **_content_read(src, ruleset),
     ):
         await _judge_page(src, ruleset, items, out)
         cursor = items[-1].uri
@@ -411,24 +420,44 @@ async def copies_matched(
             src.org,
             *domain.home(src),
             wanted[start : start + HOOK_PAGE],
-            **_content_read(src),
+            **_content_read(src, ruleset),
         )
         await _judge_page(src, ruleset, list(copies.values()), out)
     return out.all_uris()
+
+
+def rewritten_meta(
+    src: KnowledgeSource,
+    *,
+    uri: str,
+    title: str,
+    metadata: Mapping[str, Any],
+    text: str,
+    turn_map: TurnMap,
+) -> ItemMeta:
+    """The copy a rewrite stores past the gate (governance's retention cut of a chat
+    thread) as a sweep judges it once stored (`_judge_page`): its kind's STORED_ITEM_META
+    builder over the head of its text, with what its write recorded and its length."""
+    meta = STORED_ITEM_META[src.kind](
+        uri=uri, title=title, metadata=metadata, content=text[:CONTENT_HEAD], turn_map=turn_map
+    )
+    return stored_meta(meta, metadata, chars=len(text))
 
 
 def _hooked(src: KnowledgeSource) -> bool:
     return src.kind in STORED_ITEM_META or src.kind in STORED_PART_METAS
 
 
-def _content_read(src: KnowledgeSource) -> dict[str, Any]:
-    """What a copies read takes of each copy's content for the kind's builders."""
+def _content_read(src: KnowledgeSource, ruleset: RuleSet) -> dict[str, Any]:
+    """What a copies read takes of each copy's content: its head for the kind's builders,
+    and its length only for a length rule (the read scans the whole text)."""
     builder = STORED_ITEM_META.get(src.kind)
     parts = STORED_PART_METAS.get(src.kind)
     return {
         "content_head": CONTENT_HEAD if builder is not None else 0,
         "part_types": sorted(parts.item_types) if parts is not None else (),
         "part_head": PART_CONTENT_HEAD if parts is not None else 0,
+        "with_chars": any(r.kind == "min_length" for r in ruleset.rules),
     }
 
 
@@ -459,7 +488,7 @@ async def _judge_page(
             "content": item.content,
             "turn_map": maps.get((src.namespace, item.uri, item.revision)),
         }
-        meta = (
+        meta = stored_meta(
             builder(**hook)
             if builder is not None
             else default_stored_item_meta(
@@ -467,7 +496,9 @@ async def _judge_page(
                 title=item.title,
                 metadata=item.metadata,
                 header=headers.get(item.uri),
-            )
+            ),
+            item.metadata,
+            chars=item.chars,
         )
         if parts is not None and item_type_of(item.metadata) in parts.item_types:
             _judge_parts(ruleset, item, meta, parts.build(**hook), out)
@@ -477,10 +508,16 @@ async def _judge_page(
 
 def _judge(ruleset: RuleSet, item: StoredItem, meta: ItemMeta, out: StoredMatches) -> None:
     for rule in ruleset.rules:
-        if (matched := ruleset.match(rule, meta)) is not None:
-            out._matched(rule.rule_id, item, _sample(item, matched, meta))
-        elif why := ruleset.why_unchecked(rule, meta):
-            out._not_checked(rule.rule_id, why)
+        _judge_one(ruleset, rule, item, meta, out)
+
+
+def _judge_one(
+    ruleset: RuleSet, rule: Rule, item: StoredItem, meta: ItemMeta, out: StoredMatches
+) -> None:
+    if (matched := ruleset.match(rule, meta)) is not None:
+        out._matched(rule.rule_id, item, _sample(item, matched, meta))
+    elif why := ruleset.why_unchecked(rule, meta):
+        out._not_checked(rule.rule_id, why)
 
 
 def _judge_parts(
@@ -490,15 +527,17 @@ def _judge_parts(
     parts: Sequence[ItemMeta],
     out: StoredMatches,
 ) -> None:
-    """An item that stands for several: a `document` rule on the item's own meta; every
-    other rule on each part. No part decides nothing: unchecked, never "all match"."""
+    """An item that stands for several: a rule of PART_KINDS on each part, every other
+    rule on the item's own meta, as the gate judges a channel-day. No part decides
+    nothing: unchecked, never "all match"."""
     for rule in ruleset.rules:
-        if rule.kind == "document":
-            if (matched := ruleset.match(rule, meta)) is not None:
-                out._matched(rule.rule_id, item, _sample(item, matched, meta))
+        if rule.kind not in PART_KINDS:
+            _judge_one(ruleset, rule, item, meta, out)
             continue
         if not parts:
-            out._not_checked(rule.rule_id, "no_participant_data")
+            out._not_checked(
+                rule.rule_id, "no_author" if rule.kind == "author" else "no_participant_data"
+            )
             continue
         hits = [(p, m) for p in parts if (m := ruleset.match(rule, p)) is not None]
         if hits:
@@ -574,6 +613,7 @@ __all__ = [
     "require_privacy_fleet",
     "require_rules_fleet",
     "retitle_document_notes",
+    "rewritten_meta",
     "rule_counts",
     "rule_outs",
     "rules_of",

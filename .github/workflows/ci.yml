@@ -1729,6 +1729,7 @@ jobs:
           tests/integration/test_revocations_oauth_state_pg.py
           tests/integration/test_scim_users_pg.py
           tests/integration/test_sso_links_pg.py
+          tests/integration/test_person_indexes_pg.py
           tests/integration/test_upstream_budget_stores.py
           tests/integration/test_revocation_deltas_pg.py
           tests/integration/test_upstream_draw_fleet.py
@@ -1768,6 +1769,7 @@ jobs:
           tests/integration/test_legal_holds.py
           tests/integration/test_legal_hold_deferral.py
           tests/integration/test_legal_hold_mirror_and_repository.py
+          tests/integration/test_vector_reuse_live_ch.py::test_mirror_copies_share_vectors
           tests/integration/test_check_document.py
           tests/integration/test_erasure_legal_holds.py
           tests/integration/test_speaker_erasure.py
@@ -1932,6 +1934,7 @@ jobs:
           tests/integration/test_provider_configuration_head_pg.py
           tests/integration/test_org_model_calls_pg.py
           tests/integration/test_namespace_types_pg.py
+          tests/integration/test_org_retention_pg.py
           tests/integration/test_registry_reads_pg.py
           tests/integration/test_code_repos_head_pg.py
           tests/integration/test_code_repos_changes_pg.py

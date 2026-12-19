@@ -1663,13 +1663,14 @@ async def _require_governance_fleet(
     controls: tuple[controls_domain.Controls, str] | None, rules: Sequence[Rule]
 ) -> None:
     """An add that sets controls waits for every live replica to read source controls,
-    and one that sets rules for every live replica to read exclusion rules."""
+    and one that sets rules for every live replica to read exclusion rules, and their
+    field kinds when it sets one."""
     from server.knowledge.app import source_controls, source_rules  # they import this module
 
     if controls is not None:
         await source_controls.require_controls_fleet()
     if rules:
-        await source_rules.require_rules_fleet()
+        await source_rules.require_rules_fleet(rules)
 
 
 async def _insert_add_rules(src: KnowledgeSource, rules: Sequence[Rule]) -> None:
@@ -2085,8 +2086,8 @@ async def _update(
         )
     repo = await _source_repo(input.org, input.repo) if input.repo is not None else None
     if repo not in (None, src.repo):
-        # The sync retags the source's documents: an agent may not close marks on
-        # protected ones that way.
+        # The catalogue leg (a mirrored source's sync turn) retags the source's documents:
+        # an agent may not close marks on protected ones that way.
         await document_rules.judge_scope_change(
             input.org,
             act="source_repo",
@@ -2276,7 +2277,8 @@ async def _commit_update(
             await start_soon(updated, state)
         elif _switches(updated) != _switches(fresh):
             # Only a switch changes: every other column is carried forward, and nothing is
-            # listed again; the sync turns retag the documents of a changed repository.
+            # listed again; the catalogue leg (a mirrored source's sync turn) retags the
+            # documents of a changed repository or author choice.
             await store.insert_source(updated)
     return updated, change
 

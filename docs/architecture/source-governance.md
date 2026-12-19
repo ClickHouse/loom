@@ -8,9 +8,10 @@ retention are deleted for good with the decisions mined only from them, and the 
 never fetches them again.
 
 A namespace admin also adds exclusion rules: a typed rule (a title, an attendee, a
-meeting series, one occurrence, one document) keeps matching items out before they are
-fetched and deletes the stored items it matches for good. A person removes one document
-for good with a `document` rule, or a whole source with its documents
+meeting series, one occurrence, one document, an author, a label, a container, a path, a
+length) keeps matching items out before they are fetched, or a length rule before they
+are written, and deletes the stored items it matches for good. A person removes one
+document for good with a `document` rule, or a whole source with its documents
 ([removing a source for good](#removing-a-source-for-good)); each records why and who
 asked.
 
@@ -112,14 +113,30 @@ which delete its copy in the namespace's mirror. A mirrored source takes no othe
 (`rule_kind`): the governance pass serves namespace sources only. Each source kind takes these kinds, once its turn feeds
 every listed item to the gate:
 
-| Kind             | Value                                                                | Match key                         | Sources                                  |
-| ---------------- | -------------------------------------------------------------------- | --------------------------------- | ---------------------------------------- |
-| `title_contains` | `text`, 3 to 64 characters                                           | `t:` and the normalized text      | recording, gdrive, notion, linear, slack |
-| `participant`    | one of `email`, `slack_user_id`, `speaker_name`                      | the turn map's speaker key        | recording, gdrive, slack                 |
-| `meeting`        | `meeting_id`, 9 to 12 digits                                         | `m:<id>`                          | recording                                |
-| `occurrence`     | `meeting_id`, `date` and `timezone`                                  | `o:<id>:<from>:<to>`, the UTC day | recording                                |
-| `thread`         | `permalink`, or `channel_id` and `thread_ts`                         | `c:<channel>:<ts>`                | slack                                    |
-| `document`       | `address`: a stored address, or a Drive or Slack link resolved to it | `a:<address>`                     | recording, gdrive, notion, linear, slack |
+| Kind             | Value                                                                                                | Match key                             | Sources                                  |
+| ---------------- | ---------------------------------------------------------------------------------------------------- | ------------------------------------- | ---------------------------------------- |
+| `title_contains` | `text`, 3 to 64 characters                                                                           | `t:` and the normalized text          | recording, gdrive, notion, linear, slack |
+| `participant`    | one of `email`, `slack_user_id`, `speaker_name`                                                      | the turn map's speaker key            | recording, gdrive, slack                 |
+| `meeting`        | `meeting_id`, 9 to 12 digits                                                                         | `m:<id>`                              | recording                                |
+| `occurrence`     | `meeting_id`, `date` and `timezone`                                                                  | `o:<id>:<from>:<to>`, the UTC day     | recording                                |
+| `thread`         | `permalink`, or `channel_id` and `thread_ts`                                                         | `c:<channel>:<ts>`                    | slack                                    |
+| `document`       | `address`: a stored address, or a Drive or Slack link resolved to it                                 | `a:<address>`                         | recording, gdrive, notion, linear, slack |
+| `author`         | `author_id`, an upstream account id of at most 256 characters with no space; or `non_human` `"true"` | `u:` and the lower-cased id; `u:*bot` | slack                                    |
+| `label`          | `label`, 1 to 100 characters                                                                         | `l:` and the normalized label         | a kind whose spec declares it            |
+| `container`      | `container_id`, at most 256 characters, case kept                                                    | `k:<id>`                              | slack                                    |
+| `path_prefix`    | `path`, at most 1,024 characters, stored with one leading `/` and no trailing one                    | `p:<path>`                            | a kind whose spec declares it            |
+| `min_length`     | `chars`, 1 to 1,000,000, stored without leading zeros                                                | `n:<chars>`                           | recording, gdrive, notion, linear, slack |
+
+The last five are field rules: each compares one field an item carries, where its kind
+first carries it ([where a kind checks a field
+rule](document-sources.md#where-a-kind-checks-a-field-rule)). An `author` rule matches
+the account that started a thread or wrote an item, compared without regard to case, and
+`non_human` any bot, app, integration or webhook; a `participant` rule matches any thread
+the person wrote in. A `container` rule compares a chat item's channel id. A
+`path_prefix` rule matches the path and everything below it, `/` every path. A
+`min_length` rule matches an item whose text is shorter than `chars` characters, and is
+decided once the text is read, before the write. An item that does not say the field is
+never matched and stays.
 
 A participant key is the turn map's own `speaker_keys` value, built by the same
 normalizer, so a rule and a stored transcript agree on who attended. A recording's title
@@ -171,16 +188,30 @@ purpose: a privacy removal says whether it found the document, since one that ac
 an address holding no copy would leave a mistyped request's document in place while the
 person who sent it reads it as removed.
 
-From the moment a rule is saved the sync never fetches what it matches:
+From the moment a rule is saved the sync never fetches what it matches, and never writes
+what a length rule matches:
 
 - each listed item is checked before its fetch, and again after `describe` and after an
   export is parsed when only those say who attended or what the topic is; an item a rule
   excludes is recorded in the sync state's `kept_out` under the rule id (at most 500 per
   rule), which is what `returns_now` counts;
+- a rule decided at write (a length) is checked before each write, on what the fetch
+  read, after that write's read of the rules version: an item it matches is recorded in
+  `kept_out` the same way and not written. A recording or Drive item is also remembered
+  at its item time, so the next listing skips it with no fetch while that time is
+  unchanged; an item of another kind is fetched again when a listing names it again: a
+  full listing, or an incremental one once it changed;
 - a turn notes the rules version when it opens and reads it again before each fetch and
   each write, so a rule saved during a turn applies to the rest of that turn;
-- an excluded item whose stored copy is at another revision is noted for governance
-  (`rule_stale`), which removes that copy.
+- an item the listing excludes whose stored copy is at another revision, and an item a
+  write refuses whatever its copy's revision, is noted for governance (`rule_stale`),
+  which removes that copy: a page edited below a length rule does not keep serving its
+  older text. A refused write notes a copy at the same revision too, since what the
+  fetch read can differ from it there: a chat thread's revision, its newest reply's
+  time, does not move on an edit or a deleted reply. A later write at the address takes
+  the note away, so governance never removes a copy the rules let through; a chat read
+  that finds a noted copy current (an item edited back) writes it again rather than
+  skip it, so that write's check keeps or drops the note.
 
 The governance pass's rule leg deletes the stored matches of each rule whose change has
 applied, decided on the document's head, through the document funnel. A held match is
@@ -306,11 +337,12 @@ removal through the document funnel.
 ## The governance pass
 
 The `knowledge_source_governance` worker (every 15 minutes, a pass of at most 10 minutes)
-runs the sources leg first, then the release leg (what released legal holds let go). A
-failed sources leg is noted on the pass and the release leg still runs. Five
-deployment-wide reads (the active sources, the governance rows, the controls that can
-delete, the sources with an active exclusion rule, the due changes) decide which sources
-a pass takes, and why:
+runs the sources leg first, then the release leg (what released legal holds let go), then
+the catalogue leg ([card tags](#card-tags)). A failed sources leg is noted on the pass and
+the release leg still runs; a failed catalogue leg is noted and the other legs' counts
+stand. Five deployment-wide reads (the active sources, the governance rows, the controls
+that can delete, the sources with an active exclusion rule, the due changes) decide which
+sources a pass takes, and why:
 
 - work, every pass: a source with no governance row or one written for another source id,
   a due pending change, `unsettled` ids, removals the last visit left, or `blocked`
@@ -347,6 +379,12 @@ For each source, under its turn lease:
    addresses (`document_purge.MAX_ADDRESSES`) to a call; after a call that fails, the
    rest wait for the next visit. A head that moved since the read waits for the next
    sweep; a head whose map keeps no message is removed through `privacy_remove`. Each
+   rewrite is stored without the sync gate, so it is judged as a sweep judges a stored
+   copy: one that a rule whose sweep already passed the thread (swept, or its cursor
+   past it) matches, such as a cut shorter than a length rule, is noted in the sync
+   state's `rule_stale` for step 3 to remove. The notes are written right after their
+   page's writes, so a later page that fails leaves them noted. A rule whose sweep is
+   still to reach the thread judges the cut copy once that sweep gets there. Each
    rewrite's purge is recorded in `purge_owed` before the page's writes and leaves once
    the purge ran, so a visit that ends between the two (an error, a stopped worker)
    leaves it to the next. A purge that fails stays owed, and so does a write whose
@@ -371,9 +409,8 @@ For each source, under its turn lease:
    its head still matches at the revision scanned, in batches, under the rule's id; the
    rules version is read before each batch, so a rule removed meanwhile stops. A scan
    that reaches the end marks the rule swept and drops its cursor, and the mark and
-   cursor of a rule no longer active are dropped. Then each copy a turn noted at another
-   revision under a swept rule (`rule_stale`) is removed, and its entry leaves the sync
-   state.
+   cursor of a rule no longer active are dropped. Then each copy a turn or step 2 noted
+   under a swept rule (`rule_stale`) is removed, and its entry leaves the sync state.
 4. On a recording source that follows the store, remove what Zoom deleted: the
    candidates of an applied `store_check` change and those of its follow sweeps
    ([follow-the-store](#follow-the-store)). With the switch off the leg removes nothing:
@@ -393,7 +430,8 @@ For each source, under its turn lease:
 
 A source the pass cannot finish (its budget ran out) is first in the next pass. The
 pass's public counts are `removed`, `deferred`, `shortened`, `candidates_cancelled`,
-`sources` and `blocked`; the counters `loom.knowledge.governance.removed` and `.deferred`
+`sources` and `blocked`, with the catalogue leg's `tags_rewritten` and `tags_pending`;
+the counters `loom.knowledge.governance.removed` and `.deferred`
 carry the source kind, the cause and, for a removal a person asked for (a `document`
 rule's or a source's removal for good), its reason ([telemetry](../features/observability/telemetry.md)).
 
@@ -422,6 +460,83 @@ the rule deferrals whose rule is still active on their live source. A deferral w
 rule was removed is not counted, though the release removes it if another rule matches
 the copy then; that takes reading the copies, more than a count reads. The dashboard
 and the CLI warn with both before a hold is placed.
+
+### Card tags
+
+Every copy of a source, and every document of a repository's document set, carries its
+card's tags (`server/knowledge/domain/card_tags.py`): the admin's tags, the item tags of
+its item (a Slack copy's `channel:<id>`), and the facet tags Loom computes for a native
+kind: `channel:<name>` on a Slack copy, `created:<YYYY-MM>` from its item's creation time,
+`author:<name>` on the item types the source's `author_tags` covers, and a served source's
+`repo:<id>`. A write stamps them, and lists the admin and item tags it added in the
+copy's metadata (`source_catalog_tags`); a worker source's put keeps the worker's own tags
+beside them. A facet tag is never listed, since its prefix finds it, so the list holds no
+person's name: an erasure that takes an author and their `author:` tag off a copy, under
+any build, leaves their name in no metadata value. A tag the writer gave the copy itself
+is never listed either, even when the card holds it too.
+
+A card edit, a channel rename or a changed `repo` or `author_tags` reaches the copies
+already stored through the catalogue leg (`server/knowledge/app/catalog_leg.py`). It takes
+each card owner whose copies are in its namespace: an active source shown to every reader
+of the namespace, and a repository set with a card, of an org that takes work. The active
+sources and the inactive namespaces are read once per pass for the sources leg and this
+one. It reads the cards and the states of every owner across orgs, one statement each for
+as many keys as a parameter carries, and a chat source's channel names in one read of the
+sync states per org, eight reads at a time. An owner is due when the digest of its wanted
+tags or its card's version differs from the one it last applied, when its last scan did
+not finish, or when its last full check is older than
+`knowledge_source_sync_full_interval_seconds`; unfinished owners go first, then the
+oldest check, four at a time, each under its lease (a source's sync turn lease), and none
+starts past 95% of the pass's deadline. A visit reads its
+source's registration, its card, its channel names and its state again under the lease,
+with sequential consistency, since an edit, a sync turn or another replica's visit may
+have moved them after the pass's first read; a source removed or replaced since is left.
+
+A write path reads a card through a cache of `runtime_overrides_refresh_seconds`, so
+another process may stamp a copy from the card as it was for that long after an edit.
+The first scan after a card edit therefore waits until that long has passed since the
+card's write, leaving the owner pending for the next pass. An edit that changes no tag is
+scanned for as well: one undone within that window leaves the digest as it was, and a
+copy stamped from the version between would otherwise keep its tags until the full
+check. A source's writers hold its sync turn lease, which its visit takes, so a scan that
+starts later sees every copy a cached card stamped. The code index writes a repository
+set's documents under no lease the visit takes, and a write that stamped from a cached
+card may store its copy after the scan passed its address; a repository set's first full
+scan after a card edit therefore leaves the owner pending for one more.
+
+A scan pages the owner's copies by address, 2,000 at a time, and rewrites up to 200 that
+differ under one claim hold, one read of their heads, one suite admission, one copy of
+their chunks to the new versions with the new tags, and one insert of their rows. A copy's
+text never changes and nothing is embedded again, so the `tags` filter of a search follows
+the card at once. A copy keeps every other column of its head, its permission list
+among them. A rewrite takes off a tag the last stamp listed and any tag under the
+owner's facet prefixes, so a worker's own tags and a kind's own tags stay, those it shares
+with the card among them. When another write holds one copy of a batch, the batch is
+tried again in halves, down to single copies, and a copy that another write holds, or
+that a required suite holds, waits for the next pass. When a rewrite's publication falls
+to the delivery worker, the anchor reconcile it asks for brings the rewrite's anchors and
+marks, as for any write a request did not publish. The leg's state of each owner is one
+`loom.code_index_state` row (`catalog_tags:<source id>`, or
+`catalog_tags:repo:<repository>`) with the digest, the card's version, when the last scan
+ended, where an unfinished one stopped and whether one more scan is owed.
+
+A mirrored source's copies are brought to its card at the end of its sync turn, under the
+turn's lease and inside its private scope, since nothing of a mirror leaves it: the
+governance pass, whose counts are public, never reaches one. That retag has bounds of its
+own, set when the turn ends: it starts no page or batch 5 seconds later, nor within 5
+seconds of the sync pass's deadline, writes 5 batches of 200 copies at most, and reads at
+most as many pages of 2,000 as check the current copies of a mirror of
+`knowledge_source_max_documents` within `knowledge_source_sync_full_interval_seconds` when
+the source takes a turn each sync pass (passes at most the sync interval plus a pass's
+deadline apart: 5 pages at the defaults). The rest waits for the source's next turn, so a
+large mirror holds the other mirrored sources' turns back by about 5 seconds. Rewrites are
+bounded more tightly than the check: 1,000 copies a turn, about 57,000 a day at the
+defaults, so a card edit that changes every copy of a larger mirror reaches them all over
+more than one full listing interval, and a source that misses turns takes longer.
+`knowledge.source.list` and `.inspect` answer `card.tags_pending` for a source shown to
+every reader of its namespace, true while its copies may not all carry the card's tags;
+the gauge `loom.source.tags_pending` counts the owners the last pass left so
+([telemetry](../features/observability/telemetry.md)).
 
 ### Audit rows and pass ids
 
@@ -729,9 +844,11 @@ answered. The governance worker runs on the leader only. The rule is
 and every rule write waits for it the same way (rule 367). A build that reads every
 row of the rules table as an exclusion rule takes a [profile row](#profile-rows) for one
 it cannot decode and blocks the source, so no profile row may be written while such a
-build serves. A replica without
-follow-the-store keeps the switch as stored but neither checks Zoom nor removes what Zoom
-deleted (rule 401).
+build serves. For the same reason a rule of the kinds `author`, `label`, `container`,
+`path_prefix` or `min_length` is written, by `set_rules` or by an add, only once every
+live replica runs migration 295 (rule 530); a dry run, and a call that adds only the
+earlier kinds, are answered. A replica without follow-the-store keeps the switch as
+stored but neither checks Zoom nor removes what Zoom deleted (rule 401).
 
 The thread cut needs no gate (rule 483). Its two keys of the governance row,
 `thread_after` and `purge_owed`, hold no change id, and a build a release behind keeps

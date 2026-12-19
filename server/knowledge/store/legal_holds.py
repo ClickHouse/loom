@@ -188,9 +188,12 @@ async def last_number(org: str, namespace: str, *, ch: _CHClient | None = None) 
 
 
 async def write(hold_row: dict[str, Any], *, ch: _CHClient | None = None) -> None:
-    """One whole version row, and under the Postgres authority its record after it: the
-    record never holds a change ClickHouse did not take."""
-    await _ch(ch).insert(TABLE, [hold_row])
+    """One whole version row, journalled (`governance_journal.governed_write`), and under
+    the Postgres authority its record after it: the record never holds a change ClickHouse
+    did not take."""
+    await governance_journal.governed_write(
+        TABLE, [hold_row], lambda: _ch(ch).insert(TABLE, [hold_row])
+    )
     await record([hold_row])
 
 
@@ -245,9 +248,11 @@ async def write_back(
     hold_rows: Sequence[Mapping[str, Any]], *, ch: _CHClient | None = None
 ) -> None:
     """Recorded rows inserted as recorded, version included: the readers' FINAL serves
-    each over the older versions ClickHouse holds, which stay as a change leaves them."""
+    each over the older versions ClickHouse holds, which stay as a change leaves them.
+    The write changes no value its own write did not journal, so it journals nothing."""
     if hold_rows:
-        await _ch(ch).insert(TABLE, [dict(r) for r in hold_rows])
+        with governance_journal.ungoverned("recorded holds are written as recorded"):
+            await _ch(ch).insert(TABLE, [dict(r) for r in hold_rows])
 
 
 async def marked_candidates(

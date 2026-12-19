@@ -378,7 +378,8 @@ async def _claimed(
     """The move under the claims, of `doc` over `there`, both as read before them; with
     `copying` false, `there` is an earlier move's whole copy and only the delete is left.
     A meeting or chat whose text or title the target's speaker suppression would change
-    is refused `suppressed` (a copy cannot re-chunk), its entry named in `suppressed`."""
+    is refused `suppressed` (a copy cannot re-chunk), its entry named in `suppressed`, and
+    so is a document a keep-out entry of the target holds (`_kept_out`)."""
     # not served: a move copies rows; it serves no text
     org, src, uri = doc.org, doc.namespace, doc.source_uri
     # Written since they were read: the originals or the copy found may be others.
@@ -408,7 +409,13 @@ async def _claimed(
         await legal_holds.assert_tags_kept(org, dst, {uri: (now_there, doc.tags)}, verb="move_over")
     earlier = None if copying else now_there  # an earlier move's whole copy
     moved_map = await _moved_map(doc, dst, earlier)
-    kept_out = await _target_suppression(doc, dst, moved_map) if copying else None
+    suppress = await _target_suppressor(doc, dst) if copying else None
+    if copying and (entry_id := await _kept_out(doc, dst, suppress)):
+        suppressed[uri] = entry_id
+        return "suppressed"
+    kept_out = None
+    if suppress is not None:
+        kept_out = await _target_suppression(doc, dst, suppress, moved_map)
     if kept_out is not None:
         result, _hold_ids = kept_out
         if (result.item.text, result.item.title) != (doc.content, doc.title):
@@ -458,6 +465,7 @@ async def _claimed(
             kept_out[0],
             hold_ids=kept_out[1],
             source_name="",
+            source_id="",
             actor=writer_actor(),
         )
     # Any other failure of the delete may follow its tombstone: the document is left in
@@ -465,22 +473,48 @@ async def _claimed(
     return ""
 
 
-async def _target_suppression(
-    doc: DocumentRow, dst: str, moved_map: TurnMap | None
-) -> tuple[suppression.SuppressionResult, tuple[int, ...]] | None:
-    """What the target namespace's speaker suppression does to a meeting or chat moved
-    into it, with the holds there that keep its turns; None for another document or one
-    no entry names. An unreadable entry list or hold list raises `_BUSY`."""
-    metadata = json_object(doc.metadata)
-    kind = discussion_kind(metadata)
-    if not kind:
+async def _target_suppressor(doc: DocumentRow, dst: str) -> suppression.Suppressor | None:
+    """The suppressor of `dst` for a meeting or chat moved into it, None for another
+    document. An unreadable entry list raises `_BUSY`."""
+    if not discussion_kind(json_object(doc.metadata)):
         return None
     try:
-        suppress = await suppression.suppressor(doc.org, dst)
-        if not suppress.entries:
-            return None
+        return await suppression.suppressor(doc.org, dst)
+    except suppression.SuppressionUnreadable as e:
+        raise _SuppressionUnread from e
+
+
+async def _kept_out(doc: DocumentRow, dst: str, suppress: suppression.Suppressor | None) -> str:
+    """The id of the keep-out entry of `dst` that holds `doc`'s version (a person erasure
+    there erased the document at its address whole, and its title or text writes one of
+    the person's forms), '' for none: tested with `suppress`, the target's suppressor a
+    meeting or chat read, else with one read of the entries that erased the address. An
+    unreadable entry list raises `_BUSY`."""
+    uri = doc.source_uri
+    try:
+        entry = await (
+            suppress.kept_out_by(uri, doc.title, doc.content)
+            if suppress is not None
+            else suppression.kept_out_by_store(doc.org, dst, uri, doc.title, doc.content)
+        )
+    except suppression.SuppressionUnreadable as e:
+        raise _SuppressionUnread from e
+    return entry.entry_id if entry is not None else ""
+
+
+async def _target_suppression(
+    doc: DocumentRow, dst: str, suppress: suppression.Suppressor, moved_map: TurnMap | None
+) -> tuple[suppression.SuppressionResult, tuple[int, ...]] | None:
+    """What `suppress`, the target namespace's speaker suppression, does to a meeting or
+    chat moved into it, with the holds there that keep its turns; None for one no entry
+    names. An unreadable hold list raises `_BUSY`."""
+    metadata = json_object(doc.metadata)
+    kind = discussion_kind(metadata)
+    if not kind or not suppress.entries:
+        return None
+    try:
         held = await legal_holds.held_set(doc.org, dst)
-    except (suppression.SuppressionUnreadable, HoldsUnreadable) as e:
+    except HoldsUnreadable as e:
         raise _SuppressionUnread from e
     item_time = item_time_of(metadata)
     turn_map = moved_map or section_map(
@@ -773,7 +807,11 @@ async def _forget_tables(doc: DocumentRow) -> None:
     """The tables of `doc`, deleted where it was: a failure is logged, as the document is
     deleted and the move made; a later delete of the source settles them."""
     try:
-        await datasets_repo.forget_published(doc.org, doc.namespace, {doc.source_uri: doc.version})
+        # Recorded by the source's removal, which wrote its record before the tombstone.
+        with governance_journal.journalled_by("knowledge.move.source"):
+            await datasets_repo.forget_published(
+                doc.org, doc.namespace, {doc.source_uri: doc.version}
+            )
     except Exception as e:  # the move is made: its tables' cleanup must not fail it
         log.warning(
             "knowledge.move: the tables of a moved %s stay where it was", doc.source_uri, exc_info=e

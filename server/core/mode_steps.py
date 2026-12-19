@@ -1,11 +1,11 @@
 """The one-time steps of a deployment's first boot under the Postgres authority. A step
 carries the rows still owed of a table a full-stop release moved from ClickHouse to
 Postgres: it copies them a page at a time and then empties the ClickHouse table, leaves its
-rows frozen or leaves it as the head's mirror (`server.core.pg_registry`), or carries them
-its own way in one page call. A step that copies by pages leaves out the rows of each
-erasure saga not completed, unless it orders itself against erasure another way or says why
-it copies them, and its clear spares them while that saga's ClickHouse step for the table
-still runs under the Postgres authority, unless the rows expire on their own.
+rows frozen (`org_copy_step`) or leaves it as the head's mirror (`server.core.pg_registry`),
+or carries them its own way in one page call. A step that copies by pages leaves out the
+rows of each erasure saga not completed, unless it orders itself against erasure another way
+or says why it copies them, and its clear spares them while that saga's ClickHouse step for
+the table still runs under the Postgres authority, unless the rows expire on their own.
 `loom.mode_step_passes` records each step (`boot.carry_moved_queues` runs them). `run_once`
 runs a step in one process; `run_split` runs one too large for that in chunks every booting
 process takes. Why a step is sound and what holds the erasure sagas back while one runs:
@@ -20,9 +20,10 @@ from collections.abc import Awaitable, Callable, Sequence
 from datetime import datetime
 from typing import Any, NamedTuple
 
-from server.core import pg
+from server.core import boot_copies, governance_journal, pg
 from server.core.ch import sequential_reads
 from server.core.datetimes import as_aware_utc
+from server.core.logging_config import log_value
 
 log = logging.getLogger("loom.mode_steps")
 
@@ -97,7 +98,13 @@ _PASSED = (
 
 async def run_once(name: str, step: Step) -> int:
     """Run the step `name` from its recorded cursor, under a session advisory lock on its
-    name, unless it has passed; the rows it inserted."""
+    name, unless it has passed; the rows it inserted. A step copies rows between stores and
+    changes no value, so its governance rows write no journal record."""
+    with governance_journal.ungoverned("a one-time step copies rows between stores"):
+        return await _run_once(name, step)
+
+
+async def _run_once(name: str, step: Step) -> int:
     copied = 0
     async with pg.migration_session() as conn:
         # Held until the session ends: a process booting beside this one waits here and
@@ -134,9 +141,10 @@ class StepOpen(RuntimeError):
 
     def __init__(self, step: str) -> None:
         self.step = step
+        # `loom migrate` (without --target) runs every one-time step; a server start would
+        # too, but a restore keeps every server stopped, so the text names the command alone.
         super().__init__(
-            f"the first Postgres-mode boot has not passed its one-time step {step}: start a "
-            "server of this build or run `loom migrate`, then try again"
+            f"the upgrade's one-time step {step} has not passed: run `loom migrate`, then try again"
         )
 
 
@@ -149,7 +157,12 @@ async def require_passed(step: str) -> None:
 
 async def run_split(step: str, split: Split) -> int:
     """Run `step` in chunks, with every process booting beside this one, unless it has
-    passed; the rows this process inserted."""
+    passed; the rows this process inserted. Unjournalled, as `run_once`."""
+    with governance_journal.ungoverned("a one-time step copies rows between stores"):
+        return await _run_split(step, split)
+
+
+async def _run_split(step: str, split: Split) -> int:
     copied = 0
     async with pg.migration_session() as conn:
         await conn.execute(_LOCK, step)
@@ -246,3 +259,45 @@ async def open_steps(steps: Sequence[str]) -> list[str]:
         return list(steps)
     passed = {r["step"] for r in rows}
     return [s for s in steps if s not in passed]
+
+
+def org_copy_step(
+    ch: Any,
+    table: str,
+    key: Sequence[str],
+    columns: Sequence[str],
+    copy_rows: Callable[[Any, list[dict[str, Any]]], Awaitable[int]],
+    retired: Callable[[list[str]], Awaitable[list[str]]],
+    *,
+    partition: Sequence[str] = (),
+) -> Step:
+    """The step that copies the ClickHouse `table` of org rows into the Postgres table of
+    the same name a page at a time in the order of `key`, which leads with org, the table
+    partitioned by `partition` or not at all (`boot_copies.walk`): `copy_rows(conn, rows)`
+    inserts a page's `columns`, leaving a row already copied as it is. It skips the orgs
+    deleting or deleted (`retired`), whose names are never used again, and an org whose
+    name Postgres cannot store. No erasure saga reaches such a table, which holds no memory
+    content, so no saga's scope is left out. The ClickHouse table stays as it was."""
+
+    async def page(after: str | None) -> Page:
+        found, last = await boot_copies.walk(ch, table, key, columns, after, partition=partition)
+        if not found:
+            return Page(None, last)
+        orgs = []
+        for org in sorted({str(r["org"]) for r in found}):
+            if pg.unstorable(org):
+                log.warning(
+                    "the copy of %s skips org %s: Postgres cannot store its name",
+                    table,
+                    log_value(org),
+                )
+            else:
+                orgs.append(org)
+        kept = set(orgs) - set(await retired(orgs))
+
+        async def insert(conn: Any) -> int:
+            return await copy_rows(conn, [r for r in found if str(r["org"]) in kept])
+
+        return Page(insert, last)
+
+    return Step(page)

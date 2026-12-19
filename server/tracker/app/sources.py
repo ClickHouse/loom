@@ -2,11 +2,15 @@
 CLI.
 
 `tracker.source.list` is org-level (no namespace to gate on): any signed-in
-principal of the tracker org (LOOM_TRACKER_ORG) sees every configured source, its contract verdict,
+principal of an org sees every tracker source the org has, its contract verdict,
 its breaker, and the tracker namespaces reading it — each with the directory
 row's effective join rule and the caller's own standing there, so a card can
 offer Join / Request / Open without another call. Secrets are never on the
 wire: a source is named by host and database, never by user or password.
+
+A source is named on the wire by the name its org knows it by, and keyed inside by
+its deployment-unique key (`sources.key_for`). Another org's source answers as an
+unknown name does, so an answer never confirms that a name exists elsewhere.
 """
 
 from __future__ import annotations
@@ -93,12 +97,20 @@ def _require_same_org(org: str) -> None:
         raise AuthInsufficientError(f"principal cannot act in org {org!r}")
 
 
-def _serves_trackers(org: str) -> bool:
-    """Tracker sources and their namespaces belong to the one tracker org
-    (LOOM_TRACKER_ORG, unset = none): another org has no source to see or check."""
-    from server.settings import settings
+def _key(org: str, name: str) -> str:
+    """The key of the source `org` knows as `name`; an unknown name, and another org's
+    source of the name, are refused alike."""
+    from server.tracker.domain import sources
 
-    return bool(settings.tracker_org) and str(org) == str(settings.tracker_org)
+    key = sources.key_for(org, name)
+    if key is None:
+        raise ValidationError(f"{name!r} is not a registered tracker source", code="NOT_A_SOURCE")
+    return key
+
+
+def _contract_shown(report: record_contract.ContractReport, name: str) -> dict[str, Any]:
+    """A report as an answer shows it: under the source's name, never its key."""
+    return {**report.to_dict(), "source": name}
 
 
 # The directory columns a tracker namespace's listing reads.
@@ -345,11 +357,12 @@ async def _forget_feed(org: str, name: str) -> None:
 
 
 async def _contract_view(
-    name: str, database: str, configured: bool, org: str = ""
+    key: str, name: str, database: str, configured: bool, org: str = ""
 ) -> dict[str, Any]:
-    """The cached contract verdict, else one bounded check; never raises."""
+    """The cached contract verdict of the source keyed `key`, which `org` knows as
+    `name`, else one bounded check; never raises."""
 
-    rep = contract_reports.cached(name)
+    rep = contract_reports.cached(key)
     if rep is None and configured and org:
         # A verdict another process reached within the minute — the check itself costs ~120 ms
         # of handler time, which a cold listing would otherwise pay on most dashboard calls.
@@ -360,13 +373,13 @@ async def _contract_view(
     if rep is None and configured and contract.enforced():
         try:
             rep = await asyncio.wait_for(
-                contract.check_shared(name, database),
+                contract.check_shared(key, database),
                 timeout=settings.tracker_contract_check_budget_s,
             )
             checked_here = rep is not None
         except Exception as e:  # noqa: BLE001 — the card says "unchecked", not a 500
             degradations.partial("tracker", "contract_unchecked", e)
-            logger.info("tracker.source.list: contract check of %r did not answer: %s", name, e)
+            logger.info("tracker.source.list: contract check of %r did not answer: %s", key, e)
             rep = None
     if rep is None:
         return {
@@ -421,7 +434,7 @@ def _iso(monotonic_at: float) -> str:
     return datetime.fromtimestamp(wall, UTC).replace(microsecond=0).isoformat()
 
 
-def _breaker_view(name: str, configured: bool) -> dict[str, Any]:
+def _breaker_view(key: str, configured: bool) -> dict[str, Any]:
     """The source's breaker; a source without a credential has nothing to
     break yet and says so."""
     from server.tracker.store.source import qa_intel
@@ -429,7 +442,7 @@ def _breaker_view(name: str, configured: bool) -> dict[str, Any]:
     if not configured:
         return {"state": "unconfigured", "consecutive_failures": 0}
     try:
-        return dict(qa_intel.circuit_status(name))
+        return dict(qa_intel.circuit_status(key))
     except Exception:  # noqa: BLE001 — no slot yet: nothing has failed
         return {"state": "CLOSED", "consecutive_failures": 0}
 
@@ -542,49 +555,53 @@ async def handle_tracker_source_list(input: TrackerSourceListInput) -> TrackerSo
     from server.tracker.domain import sources
 
     _require_same_org(input.org)
-    if not _serves_trackers(input.org):
-        return TrackerSourceListOutput(
-            sources=[], self_service=bool(settings.tracker_self_service_enabled)
-        )
     # The TTL refresh runs on every listing, so a tracker added on another process shows up
     # here without waiting for this process's next tracker read; `fresh` (the page right after
     # its own add) forces a consistent re-read
     await registry_sources.refresh_db_sources(force=bool(input.fresh))
     subject = acting_subject()
-    eps = sources.endpoints()
-    entries = sources.namespace_entries()
+    by_key = {ep.key: ep for ep in sources.endpoints_for(input.org).values()}
+    entries = sources.namespace_entries_for(input.org)
     names = sorted(entries)
-    source_names = sorted(set(eps) | {e.source for e in entries.values()})
+    # A namespace may name a source with no endpoint yet: it is listed by its key's name
+    shown = {e.source: sources.key_name(e.source) for e in entries.values()} | {
+        k: ep.name for k, ep in by_key.items()
+    }
+    if not shown:
+        return TrackerSourceListOutput(
+            sources=[], self_service=bool(settings.tracker_self_service_enabled)
+        )
+    keys = sorted(shown, key=lambda k: (shown[k], k))
     rows, grants, creator_grants, feeds = await asyncio.gather(
         _directory_rows(input.org, names),
         _caller_grants(input.org, subject, names),
         _creator_grants(input.org),
-        _feed_views(input.org, source_names),
+        _feed_views(input.org, sorted(set(shown.values()))),
     )
     out: list[dict[str, Any]] = []
-    for name in source_names:
-        ep = eps.get(name)
-        configured = ep is not None and sources.credential_configured(name)
+    for key in keys:
+        name, ep = shown[key], by_key.get(key)
+        configured = ep is not None and sources.credential_configured(key)
         ns_views = [
             _namespace_view(input.org, e, rows.get(ns), grants.get(ns), creator_grants)
             for ns, e in sorted(entries.items())
-            if e.source == name
+            if e.source == key
         ]
         fresh_ns = next((v["namespace"] for v in ns_views if v["classification"] == "standard"), "")
         contract_view, freshness = await asyncio.gather(
-            _contract_view(name, ep.database if ep else "", configured, org=input.org),
+            _contract_view(key, name, ep.database if ep else "", configured, org=input.org),
             _freshness(input.org, fresh_ns) if (configured and fresh_ns) else _none(),
         )
         out.append(
             {
                 "name": name,
-                "origin": sources.source_origin(name),
+                "origin": sources.source_origin(key),
                 "host": ep.host if ep else "",
                 "port": ep.port if ep else 0,
                 "database": ep.database if ep else "",
                 "configured": configured,
                 "contract": contract_view,
-                "breaker": _breaker_view(name, configured),
+                "breaker": _breaker_view(key, configured),
                 "freshness": freshness,
                 "namespaces": ns_views,
                 # How the tracker is read — its own tables through a
@@ -738,7 +755,7 @@ async def _namespace_taken(org: str, namespace: str) -> bool:
     from server.identity.app.registration import namespace_claimable
     from server.tracker.domain import sources
 
-    if namespace in sources.namespace_entries():
+    if sources.namespace_entry(org, namespace) is not None:
         return True
     return not await namespace_claimable(org, namespace, kinds=("tracker", "qa"))
 
@@ -751,7 +768,7 @@ async def _probe_or_refuse(
     database: str,
     user: str,
     password: str,
-    name: str,
+    key: str,
     refuse_contract: bool = True,
     mapping: Any | None = None,
 ) -> Any:
@@ -784,10 +801,10 @@ async def _probe_or_refuse(
     if not probe.grants.read_only:
         raise ValidationError(probe.grants.refusal(user), code="CREDENTIAL_NOT_READONLY")
     if mapping is not None:
-        mapped = _mapped_report_or_refuse(name, database, user, mapping, probe, refuse_contract)
+        mapped = _mapped_report_or_refuse(key, database, user, mapping, probe, refuse_contract)
         feature_sample.advertise(mapped, probe.feature_samples)
         return probe, mapped
-    report = probe.report(name, database)
+    report = probe.report(key, database)
     feature_sample.advertise(report, probe.feature_samples)
     if not report.ok and refuse_contract:
         raise ValidationError(
@@ -817,12 +834,12 @@ async def _probe_or_refuse(
 
 
 def _mapped_report_or_refuse(
-    name: str, database: str, user: str, mapping: Any, probe: Any, refuse_contract: bool
+    key: str, database: str, user: str, mapping: Any, probe: Any, refuse_contract: bool
 ) -> Any:
     """The mapping checked over the tables it names, and one
     row read through each mapped projection with the credential."""
 
-    report = probe.report(name, database, mapping)
+    report = probe.report(key, database, mapping)
     if not report.ok and refuse_contract:
         raise ValidationError(
             f"the mapping does not fit {database}: {report.summary()}", code="MAPPING_FAILED"
@@ -877,24 +894,14 @@ async def _admissible(
     input: Any,
 ) -> tuple[str, list[dict[str, Any]], dict[str, dict[str, Any] | None]]:
     """The checks of `tracker.source.add` that read only loom: self-service,
-    org, name, namespaces, no clash, the quota. Returns (name, specs, the soft-deleted
-    rows taken back)."""
+    org, name, namespaces, no clash within the org, the quota. Returns (name, specs, the
+    soft-deleted rows taken back)."""
     from server.settings import settings
     from server.tracker.app import registry_sources
     from server.tracker.domain import sources
 
     _require_self_service()
     _require_same_org(input.org)
-    if not settings.tracker_org:
-        raise ValidationError(
-            "this deployment serves no tracker org (LOOM_TRACKER_ORG is unset)",
-            code="BAD_ORG",
-        )
-    if str(input.org) != str(settings.tracker_org):
-        raise ValidationError(
-            f"this deployment serves tracker sources for org {settings.tracker_org!r}",
-            code="BAD_ORG",
-        )
     name = str(input.name).strip().lower()
     if not SOURCE_NAME_RE.fullmatch(name):
         raise ValidationError(
@@ -903,7 +910,10 @@ async def _admissible(
         )
     specs = _namespace_specs(input)
     await registry_sources.refresh_db_sources(force=True)
-    if name in sources.endpoints() or registry_sources.find(input.org, name) is not None:
+    if (
+        sources.key_for(input.org, name) is not None
+        or registry_sources.find(input.org, name) is not None
+    ):
         raise ValidationError(
             f"a tracker source named {name!r} already exists", code="SOURCE_EXISTS"
         )
@@ -943,6 +953,7 @@ async def handle_tracker_source_add(input: TrackerSourceAddInput) -> TrackerSour
     from server.tracker.domain import sources
 
     name, specs, taken_back = await _admissible(input)
+    key = sources.registry_key(input.org, name)
     host = sources.host_of(str(input.host))
     dry_run = bool(input.dry_run)
     mp = _parsed_mapping(input.mapping)
@@ -953,7 +964,7 @@ async def handle_tracker_source_add(input: TrackerSourceAddInput) -> TrackerSour
         database=str(input.database),
         user=str(input.user),
         password=str(input.password),
-        name=name,
+        key=key,
         refuse_contract=not dry_run,
         mapping=mp,
     )
@@ -966,13 +977,15 @@ async def handle_tracker_source_add(input: TrackerSourceAddInput) -> TrackerSour
             host=host,
             database=str(input.database),
             namespaces=_planned_namespaces(specs, taken_back),
-            contract=report.to_dict(),
+            contract=_contract_shown(report, name),
             roles=list(probe.grants.roles),
             my_role="admin" if subject else "",
             dry_run=True,
             written=False,
             view_templates=record_contract.view_templates(report) if mp is None else {},
-            audiences=await _add_audiences(name, str(input.database), report, specs, stored=False),
+            audiences=await _add_audiences(
+                input.org, key, str(input.database), report, specs, stored=False
+            ),
         )
     src = sources.DbSource(
         org=input.org,
@@ -1023,7 +1036,7 @@ async def handle_tracker_source_add(input: TrackerSourceAddInput) -> TrackerSour
                 await put_back(taken_back.values())
             raise
         await registry_sources.refresh_db_sources(force=True)
-        contract_reports.remember(name, report)
+        contract_reports.remember(key, report)
         fresh = [spec for spec in specs if taken_back[spec["namespace"]] is None]
         await _register_namespaces(input.org, fresh, taken_back)
     return TrackerSourceAddOutput(
@@ -1031,22 +1044,31 @@ async def handle_tracker_source_add(input: TrackerSourceAddInput) -> TrackerSour
         host=host,
         database=str(input.database),
         namespaces=_planned_namespaces(specs, taken_back),
-        contract=report.to_dict(),
+        contract=_contract_shown(report, name),
         roles=list(probe.grants.roles),
         my_role="admin" if subject else "",
-        audiences=await _add_audiences(name, str(input.database), report, specs, stored=True),
+        audiences=await _add_audiences(
+            input.org, key, str(input.database), report, specs, stored=True
+        ),
     )
 
 
 async def _add_audiences(
-    name: str, database: str, report: Any, specs: list[dict[str, Any]], *, stored: bool
+    org: str,
+    key: str,
+    database: str,
+    report: Any,
+    specs: list[dict[str, Any]],
+    *,
+    stored: bool,
 ) -> list[AudienceCheck]:
     """The audience check of each restricted namespace an add names, whose caller becomes
     the admin of them all; the declared containers are read only from a `stored` source."""
     entries = [
         NamespaceEntry(
+            org=org,
             namespace=s["namespace"],
-            source=name,
+            source=key,
             repos=tuple(s["repos"]),
             restricted=bool(s["restricted"]),
             audience=Audience.model_validate(s["audience"]) if s["audience"] is not None else None,
@@ -1055,7 +1077,7 @@ async def _add_audiences(
     ]
     deadline = time.monotonic() + float(settings.tracker_source_check_timeout_s)
     return await audience_checks(
-        name,
+        key,
         database,
         report,
         entries,
@@ -1095,7 +1117,7 @@ async def handle_tracker_source_inspect(
     # Before a source name is resolved or a host connected to: a refused entry reaches neither.
     repos = _repos(input.repos, "repos")
     if str(input.name or "").strip():
-        src = await _authority(input.org, str(input.name).strip().lower(), "one")
+        _, src = await _authority(input.org, str(input.name).strip().lower(), "one")
         host, port, secure, database = src.host, src.port, src.secure, src.database
         user, password = src.user, src.password
     else:
@@ -1145,7 +1167,7 @@ async def handle_tracker_source_set_mapping(
 
     _require_self_service()
     name = str(input.name).strip().lower()
-    src = await _authority(input.org, name, "every")
+    key, src = await _authority(input.org, name, "every")
     mp = _parsed_mapping(input.mapping)
     dry_run = bool(input.dry_run)
     _probe, report = await _probe_or_refuse(
@@ -1155,7 +1177,7 @@ async def handle_tracker_source_set_mapping(
         database=src.database,
         user=src.user,
         password=src.password,
-        name=name,
+        key=key,
         refuse_contract=not dry_run,
         mapping=mp,
     )
@@ -1164,9 +1186,9 @@ async def handle_tracker_source_set_mapping(
             dataclasses.replace(src, mapping_json=mp.to_json() if mp is not None else "")
         )
         await registry_sources.refresh_db_sources(force=True)
-        contract_reports.remember(name, report)
+        contract_reports.remember(key, report)
     return TrackerSourceSetMappingOutput(
-        name=name, contract=report.to_dict(), dry_run=dry_run, written=not dry_run
+        name=name, contract=_contract_shown(report, name), dry_run=dry_run, written=not dry_run
     )
 
 
@@ -1186,15 +1208,15 @@ async def handle_tracker_source_set_audience(
 
     _require_self_service()
     name = str(input.name).strip().lower()
-    src = await _authority(input.org, name, "one")
+    key, src = await _authority(input.org, name, "one")
     ns = str(input.namespace).strip()
     _restricted_spec(src, name, ns)
     auth = current_auth()
     if auth is not None:
         await _require_admin(auth, input.org, ns)
     deadline = time.monotonic() + float(settings.tracker_source_check_timeout_s)
-    report = await _report_within(name, src.database, deadline)
-    check = await audience_check(name, src.database, report, ns, input.audience, deadline=deadline)
+    report = await _report_within(key, src.database, deadline)
+    check = await audience_check(key, src.database, report, ns, input.audience, deadline=deadline)
     if not input.dry_run:
         # The check can take seconds: a write another admin made meanwhile (another
         # namespace's audience, a rotation) is in the row read now, and is kept.
@@ -1229,21 +1251,21 @@ def _remaining(deadline: float) -> float:
     return max(0.05, deadline - time.monotonic())
 
 
-async def _report_within(name: str, database: str, deadline: float) -> Any:
+async def _report_within(key: str, database: str, deadline: float) -> Any:
     """The source's contract report: the cached one, else a check under `deadline`;
     None when the source does not answer in time."""
-    cached = contract_reports.cached(name)
+    cached = contract_reports.cached(key)
     if cached is not None:
         return cached
     try:
-        return await asyncio.wait_for(contract.check_shared(name, database), _remaining(deadline))
+        return await asyncio.wait_for(contract.check_shared(key, database), _remaining(deadline))
     except Exception as e:  # noqa: BLE001 — the audience check reports what it could not read
-        logger.warning("tracker audience check %s: no contract report: %s", name, type(e).__name__)
+        logger.warning("tracker audience check %s: no contract report: %s", key, type(e).__name__)
         return None
 
 
 async def audience_check(
-    name: str,
+    key: str,
     database: str,
     report: Any,
     namespace: str,
@@ -1251,17 +1273,17 @@ async def audience_check(
     *,
     deadline: float,
 ) -> AudienceCheck:
-    """Whether a restricted namespace of source `name` serves under `audience`, and what
-    each restricted table the source provides is admitted by, for an admin of the
+    """Whether a restricted namespace of the source keyed `key` serves under `audience`,
+    and what each restricted table the source provides is admitted by, for an admin of the
     namespace. It fails only without an audience; declared containers no row carries are
     named. A read that fails or runs past `deadline` leaves a note."""
     containers = audience.containers if audience is not None else []
-    present = await _containers_found(name, database, report, containers, deadline=deadline)
+    present = await _containers_found(key, database, report, containers, deadline=deadline)
     return _audience_verdict(report, namespace, audience, admin=True, present=present)
 
 
 async def audience_checks(
-    name: str,
+    key: str,
     database: str,
     report: Any,
     entries: Iterable[NamespaceEntry],
@@ -1270,16 +1292,16 @@ async def audience_checks(
     deadline: float,
     stored: bool = True,
 ) -> list[AudienceCheck]:
-    """`audience_check` for every restricted namespace of `entries` that reads source
-    `name`, with one read of the containers they declare; `admin` names those whose
+    """`audience_check` for every restricted namespace of `entries` that reads the source
+    keyed `key`, with one read of the containers they declare; `admin` names those whose
     unmatched containers are listed. A source not `stored` yet (an add's dry run) has no
     credential to read the containers with: they are left unchecked."""
     restricted = sorted(
-        (e for e in entries if e.source == name and e.restricted), key=lambda e: e.namespace
+        (e for e in entries if e.source == key and e.restricted), key=lambda e: e.namespace
     )
     containers = sorted({c for e in restricted if e.audience for c in e.audience.containers})
     present = await _containers_found(
-        name, database, report, containers, deadline=deadline, stored=stored
+        key, database, report, containers, deadline=deadline, stored=stored
     )
     return [
         _audience_verdict(
@@ -1290,7 +1312,7 @@ async def audience_checks(
 
 
 async def _containers_found(
-    name: str,
+    key: str,
     database: str,
     report: Any,
     containers: list[str],
@@ -1309,7 +1331,7 @@ async def _containers_found(
     try:
         present = await asyncio.wait_for(
             source_health.containers_present(
-                name, database, report, containers, max_execution_s=_remaining(deadline)
+                key, database, report, containers, max_execution_s=_remaining(deadline)
             ),
             _remaining(deadline),
         )
@@ -1398,18 +1420,19 @@ def _decides(need: Need, admitted: list[bool]) -> bool:
     return any(admitted) if need == "one" else all(admitted)
 
 
-async def _authority(org: str, name: str, need: Need) -> Any:
-    """The registry row, once the caller administers what `need` names of its
-    namespaces (`_admits`). A source the operator's JSON owns is retired by
-    editing the deployment, not from the page."""
+async def _authority(org: str, name: str, need: Need) -> tuple[str, DbSource]:
+    """The source's key and registry row, once the caller administers what `need` names
+    of its namespaces (`_admits`). A source the operator's JSON owns is retired by
+    editing the deployment, not from the page; another org's source of the name is
+    refused as an unknown one is."""
     from server.auth.fail_closed import note_answered_unverified, reset, unreadable
     from server.tracker.app import registry_sources
     from server.tracker.domain import sources
 
     _require_same_org(org)
     await registry_sources.refresh_db_sources(force=True)
-    origin = sources.source_origin(name)
-    if origin == "config":
+    key = _key(org, name)
+    if sources.source_origin(key) == "config":
         raise ValidationError(
             f"{name!r} comes from the deployment's configuration; change it there and swap",
             code="SOURCE_FROM_CONFIG",
@@ -1417,7 +1440,7 @@ async def _authority(org: str, name: str, need: Need) -> Any:
     src = _registered(org, name)
     auth = current_auth()
     if auth is None:
-        return src  # auth off: dev mode
+        return key, src  # auth off: dev mode
     subject, _ = current_caller()
     # Names no namespace: the caller may not see them all.
     refusal = f"principal {subject!r} does not administer tracker source {name!r}"
@@ -1442,7 +1465,7 @@ async def _authority(org: str, name: str, need: Need) -> Any:
         ]
         noted = _decides(need, wielded)
         raise AuthInsufficientError(authz.unwielded_note(refusal, noted, auth))
-    return src
+    return key, src
 
 
 def _registered(org: str, name: str) -> DbSource:
@@ -1559,19 +1582,21 @@ async def handle_tracker_contract(input: TrackerContractInput) -> TrackerContrac
 
 async def _viewable_report(org: str, name: str) -> record_contract.ContractReport | None:
     """`name`'s contract report, cached or checked now within the check's budget, for a
-    caller in the tracker org who may view one of its namespaces; None when the source
-    does not answer. Any other caller gets the answer an unknown name gets, which
-    confirms no source: the namespaces are the tracker org's, so a namespace of the same
-    name in another org grants nothing."""
+    caller who may view one of the namespaces of the source `org` knows by that name;
+    None when the source does not answer. Any other caller gets the answer an unknown
+    name gets, which confirms no source: another org's source and namespaces of the same
+    name grant nothing."""
     from server.tracker.app import registry_sources
     from server.tracker.domain import sources
 
     unknown = ValidationError(f"{name!r} is not a configured tracker source", code="NOT_A_SOURCE")
-    if not _serves_trackers(org):
-        raise unknown
     await registry_sources.refresh_db_sources()
-    namespaces = sorted(ns for ns, e in sources.namespace_entries().items() if e.source == name)
-    ep = sources.endpoint(name)
+    key = sources.key_for(org, name)
+    if key is None:
+        raise unknown
+    entries = sources.namespace_entries_for(org)
+    namespaces = sorted(ns for ns, e in entries.items() if e.source == key)
+    ep = sources.endpoint(key)
     viewable = False
     for ns in namespaces:
         if await authz.row_in_scope(org, ns, Role.VIEWER):
@@ -1579,12 +1604,12 @@ async def _viewable_report(org: str, name: str) -> record_contract.ContractRepor
             break
     if ep is None or not viewable:
         raise unknown
-    rep = contract_reports.cached(name)
-    if rep is not None or not sources.credential_configured(name):
+    rep = contract_reports.cached(key)
+    if rep is not None or not sources.credential_configured(key):
         return rep
     try:
         return await asyncio.wait_for(
-            contract.check_shared(name, ep.database),
+            contract.check_shared(key, ep.database),
             timeout=settings.tracker_contract_check_budget_s,
         )
     except Exception as e:  # noqa: BLE001 — readiness answers unchecked, not a 500
@@ -1606,15 +1631,15 @@ def id_basis(
 
 
 async def dangling_edges(
-    name: str, database: str, report: record_contract.ContractReport, *, deadline: float
+    key: str, database: str, report: record_contract.ContractReport, *, deadline: float
 ) -> DanglingEdges:
-    """The dangling edges of a bounded sample of source `name`'s edges, added to
-    `loom.tracker.edges_dropped` once per check. A read that fails or runs past
+    """The dangling edges of a bounded sample of the edges of the source keyed `key`,
+    added to `loom.tracker.edges_dropped` once per check. A read that fails or runs past
     `deadline` leaves a note."""
     try:
         sample = await asyncio.wait_for(
             source_health.dangling_edge_sample(
-                name,
+                key,
                 database,
                 report,
                 int(settings.tracker_feature_sample_rows),
@@ -1640,47 +1665,44 @@ async def handle_tracker_source_check(input: TrackerSourceCheckInput) -> Tracker
     from server.tracker.domain import sources
 
     _require_same_org(input.org)
-    if not _serves_trackers(input.org):
-        raise ValidationError(
-            "this deployment serves no tracker sources for this org", code="BAD_ORG"
-        )
     await registry_sources.refresh_db_sources()
     name = str(input.name).strip().lower()
-    ep = sources.endpoint(name)
-    if ep is None or not sources.credential_configured(name):
+    key = sources.key_for(input.org, name)
+    ep = sources.endpoint(key) if key is not None else None
+    if key is None or ep is None or not sources.credential_configured(key):
         raise ValidationError(
             f"{name!r} is not a configured tracker source (endpoint or credential missing)",
             code="NOT_A_SOURCE",
         )
     # One deadline for the contract read and every audience check after it
     deadline = time.monotonic() + float(settings.tracker_source_check_timeout_s)
-    entries = [e for e in sources.namespace_entries().values() if e.source == name]
+    entries = [e for e in sources.namespace_entries_for(input.org).values() if e.source == key]
     admin = await _administered(input.org, entries)
     try:
         rep = await asyncio.wait_for(
-            contract.check_shared(name, ep.database), timeout=_remaining(deadline)
+            contract.check_shared(key, ep.database), timeout=_remaining(deadline)
         )
     except Exception as e:  # noqa: BLE001 — the source did not answer
         # A viewer reads the summary: the error's kind; the driver's text is logged.
-        logger.warning("tracker.source.check %s: unreachable: %s: %s", name, type(e).__name__, e)
+        logger.warning("tracker.source.check %s: unreachable: %s: %s", key, type(e).__name__, e)
         return TrackerSourceCheckOutput(
             name=name,
             database=ep.database,
             reachable=False,
             contract={"ok": None, "summary": f"unreachable: {caller_text(e)}"[:300]},
             audiences=await audience_checks(
-                name, ep.database, None, entries, admin=admin, deadline=deadline
+                key, ep.database, None, entries, admin=admin, deadline=deadline
             ),
             readiness=template_readiness(None),
         )
     basis, note = id_basis(rep)
-    checks = audience_checks(name, ep.database, rep, entries, admin=admin, deadline=deadline)
+    checks = audience_checks(key, ep.database, rep, entries, admin=admin, deadline=deadline)
     # the dangling counts describe the source's data: an admin of one of its namespaces
     # reads them, sampled beside the audience checks under the same deadline
     dangling: DanglingEdges | None = None
     if current_auth() is None or admin:
         audiences, dangling = await asyncio.gather(
-            checks, dangling_edges(name, ep.database, rep, deadline=deadline)
+            checks, dangling_edges(key, ep.database, rep, deadline=deadline)
         )
     else:
         audiences = await checks
@@ -1688,7 +1710,7 @@ async def handle_tracker_source_check(input: TrackerSourceCheckInput) -> Tracker
         name=name,
         database=ep.database,
         reachable=True,
-        contract=rep.to_dict(),
+        contract=_contract_shown(rep, name),
         view_templates=record_contract.view_templates(rep),
         audiences=audiences,
         readiness=template_readiness(rep),
@@ -1708,7 +1730,7 @@ async def handle_tracker_source_rotate(
 
     _require_self_service()
     name = str(input.name).strip().lower()
-    src = await _authority(input.org, name, "every")
+    key, src = await _authority(input.org, name, "every")
     _probe, report = await _probe_or_refuse(
         host=src.host,
         port=src.port,
@@ -1716,7 +1738,7 @@ async def handle_tracker_source_rotate(
         database=src.database,
         user=str(input.user),
         password=str(input.password),
-        name=name,
+        key=key,
         # a mapped source is checked through its own mapping, as add did
         mapping=_parsed_mapping(src.mapping_json, stored=True) if src.mapping_json else None,
     )
@@ -1725,11 +1747,11 @@ async def handle_tracker_source_rotate(
     rotated = dataclasses.replace(src, user=str(input.user), password=str(input.password))
     await registry_sources.insert_source(rotated)
     await registry_sources.refresh_db_sources(force=True)
-    await qa_intel.forget(name)
-    contract_reports.remember(name, report)
+    await qa_intel.forget(key)
+    contract_reports.remember(key, report)
     return TrackerSourceRotateOutput(
         name=name,
-        contract=report.to_dict(),
+        contract=_contract_shown(report, name),
         rotated_at=datetime.now(UTC).replace(microsecond=0).isoformat(),
     )
 
@@ -1764,10 +1786,10 @@ async def handle_tracker_source_remove(
         )
     # Retiring deletes every namespace of the source without `namespace.delete`'s
     # own ADMIN gate, so the caller must administer all of them.
-    src = await _authority(input.org, name, "every")
+    key, src = await _authority(input.org, name, "every")
     deactivated = await registry_sources.deactivate_source(input.org, name)
     await registry_sources.refresh_db_sources(force=True)
-    await qa_intel.forget(name)
+    await qa_intel.forget(key)
     await _forget_feed(input.org, name)
     retired: list[str] = []
     held: list[str] = []

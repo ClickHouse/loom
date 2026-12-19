@@ -53,7 +53,6 @@ def _principal(subject: str, org: str = "o", ns: tuple[str, ...] = ("n",)) -> Au
 def plane(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "code_org", "acme")
     monkeypatch.setattr(settings, "code_namespace", "code-acme")
-    monkeypatch.setattr(settings, "tracker_org", "")
 
 
 def test_an_empty_org_or_namespace_is_absent_and_takes_the_plane(plane: None) -> None:

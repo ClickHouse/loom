@@ -600,7 +600,8 @@ async def _hold_waits(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _speaker_suppressions(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The Words kept out list: a page of a namespace's active entries, with Find by
     email and after a cursor, what each entry kept out (its `speaker.suppressed` audit
-    rows), and the requesters of the page's erasures."""
+    rows), and the requesters of the page's erasures; and the bounded reads every write
+    of the namespace applies."""
     from server.erasure.store import ledger
     from server.erasure.store import speaker_suppressions as store
 
@@ -610,6 +611,9 @@ async def _speaker_suppressions(ch: RecordingCH, c: dict[str, Any]) -> None:
             await store.page(ORG, "n", limit=51, after=cursor, email_hash=email_hash, ch=ch)
     await store.dropped_counts(ORG, "n", ["sx_41a2c9e0b7d1", "sx_0b7d141a2c9e"], ch=ch)
     await ledger.speaker_requesters(ORG, [_ID], ch=ch)
+    await store.active_entries(ORG, "n", limit=10_001, ch=ch)
+    await store.entries_erased_whole_at(ORG, "n", "0" * 64, limit=10_001, ch=ch)
+    await store.entry_ids(ORG, "n", limit=10_001, ch=ch)
 
 
 def _wait_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:

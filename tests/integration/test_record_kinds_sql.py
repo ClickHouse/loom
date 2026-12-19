@@ -7,8 +7,9 @@ kind version's state with a second statement, only for a key with a requirement,
 hypothesis or experiment version or a decision version carrying `memory.set_aside`'s
 trace mark (a set-aside or a restore wrote it), and never for a caller that turns the
 states off; `changed_upstreams` lists a refuted or set-aside key whose state began after
-its time or before its declaration, in a namespace whose gate read (`holds_state_rows`)
-found kind rows, which reads no granule of a namespace without them.
+its time or before its declaration, and a key whose such state ended after its time, in a
+namespace whose gate read (`holds_state_rows`) found kind rows, which reads no granule of a
+namespace without them.
 
 Skips without LOOM_CH_HOST; the cases seeded through the record ops skip without
 LOOM_BASE_URL too.
@@ -16,6 +17,7 @@ LOOM_BASE_URL too.
 
 from __future__ import annotations
 
+import asyncio
 import os
 import uuid
 from collections.abc import AsyncIterator
@@ -306,6 +308,37 @@ async def test_a_set_aside_decision_written_again_is_still_listed(ns: KindsNames
             )
             == []
         )
+
+
+async def test_a_returned_hypothesis_is_listed_once_its_run_ended(ns: KindsNamespace) -> None:
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store.upstream_reads import changed_upstreams
+
+    agent = ns.agent
+    await record_hypothesis(agent, memory_key=HYP, name="ledger latency", claim="Locks help.")
+    tried = "Ran the ledger writes with row locks."
+    await record_experiment(
+        agent, name="latency run", tried=tried, tests=[{"key": HYP, "outcome": "refutes"}]
+    )
+    # A time a second after the refutation and a second before the return.
+    await asyncio.sleep(1.1)
+    between = datetime.now(UTC)
+    await asyncio.sleep(1.1)
+    await record_experiment(
+        agent, name="latency rerun", tried=tried, tests=[{"key": HYP, "outcome": "supports"}]
+    )
+
+    async def listed(since: datetime, *, states: bool = True) -> list[tuple[str, datetime]]:
+        return await changed_upstreams(
+            ns.org, ns.namespace, {HYP: since}, scope=WHOLE_NAMESPACE, limit=10, states=states
+        )
+
+    # The head holds no state; the run that ended after `between` lists the key, at its end.
+    [(key, ended)] = await listed(between)
+    assert key == HYP and between < ended < datetime.now(UTC)
+    # A run that ended before the key's time lists nothing, nor does the claim leg alone.
+    assert await listed(datetime.now(UTC) + timedelta(seconds=5)) == []
+    assert await listed(between, states=False) == []
 
 
 async def _insert(

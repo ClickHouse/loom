@@ -25,7 +25,8 @@ GRANT SELECT ON system.columns TO feed_reader;
 Supply the writer password as `LOOM_TRACKER_FEED_WRITER_PASSWORD` through the scheduler's
 secret facility. Run the CLI with the same Loom deployment configuration used by the
 serving process, including its ClickHouse connection and secret root.
-Set `LOOM_TRACKER_ORG` to the organization being initialized. The CLI verifies direct
+`--org` names the organization the record belongs to; a deployment whose tracker sources
+are all in one organization may leave it out. The CLI verifies direct
 writer grants before use and refuses roles, grant options and authority outside this
 database, apart from those three system metadata tables.
 
@@ -47,8 +48,9 @@ GRANT SELECT ON team_feed.documents TO feed_reader;
 
 [Register the tracker source](record-contract.md#adding-a-tracker-source) in views mode
 using `feed_reader`. Include each repository in the source's namespace allowlist and
-use restricted namespaces for private records. Set the deployment's `LOOM_TRACKER_ORG`
-to the same organization. Source registration keeps its existing host, credential and
+use restricted namespaces for private records. Register it in the same organization:
+`configure`, `sync`, `documents` and `ignore` take a source of that organization by its
+name. Source registration keeps its existing host, credential and
 contract checks. HTTP and private addresses require the development private-host
 setting; production connections use HTTPS.
 

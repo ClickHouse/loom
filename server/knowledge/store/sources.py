@@ -44,7 +44,15 @@ from typing import Any, Literal, NamedTuple
 
 from clickhouse_connect.driver.external import ExternalData
 
-from server.core import ch_params, leases, pg, pg_cursors, pg_grants, pg_registry
+from server.core import (
+    ch_params,
+    governance_journal,
+    leases,
+    pg,
+    pg_cursors,
+    pg_grants,
+    pg_registry,
+)
 from server.core.ch import decision_reads, own_write_reads, sequential_reads
 from server.core.datetimes import as_aware_utc, naive_utc_now_seconds, to_naive_utc
 from server.core.grant_sql import LIVE_GRANT
@@ -77,10 +85,10 @@ from server.knowledge.domain.source_crawl import Options
 from server.knowledge.domain.source_exclusions import STATE_KEY_PREFIX as EXCLUSIONS_PREFIX
 from server.knowledge.domain.source_links import MAX_SLACK_TEAMS
 from server.knowledge.domain.sources import (
-    BUDGET_UNAVAILABLE,
     DOCUMENT_MAPS,
     MIRRORED_ACCESS,
     NAMESPACE_ACCESS,
+    PASSED_STATUSES,
     STATE_KEY_PREFIX,
     SYNC_STATE_CONSUMER,
     SYNC_STATE_COPY,
@@ -132,6 +140,13 @@ _HISTORY_COLUMNS = (
     "updated_at"
 )
 _COLUMNS = f"{_HISTORY_COLUMNS}, version"
+# What a read's coverage judges and lists a source by (`coverage_state.source_state`):
+# its address, kind and access, whether it is assigned to a worker, and an assigned
+# one's config, which holds its pause. No secret, item or option is read.
+_COVERAGE_COLUMNS = (
+    "org, namespace, name, source_id, kind, source_kind, access, credential_mode, "
+    "worker_subject, if(credential_mode = 'worker', config_json, '') AS config_json"
+)
 
 
 async def crawl_approval_page(
@@ -186,6 +201,19 @@ async def reseal_crawl_approval(
     after: str,
     *,
     ch: _CHClient,
+) -> None:
+    """The approval sealed again under the current key: the same approval, so no field
+    changes its effect."""
+    await governance_journal.governed_write(
+        TABLE,
+        (),
+        lambda: _reseal_crawl_approval(org, namespace, source_id, before, after, ch=ch),
+        fields=("approval_enc",),
+    )
+
+
+async def _reseal_crawl_approval(
+    org: str, namespace: str, source_id: str, before: str, after: str, *, ch: _CHClient
 ) -> None:
     if pg.enabled():
         await pg_sources.reseal_crawl_approval(org, namespace, source_id, before, after)
@@ -257,7 +285,13 @@ async def crawl_orgs(*, maximum: int, ch: _CHClient) -> list[str]:
 
 async def invalidate_crawl_approvals(org: str, *, ch: _CHClient) -> None:
     """A restore never reactivates historical delegated source authority: every raw
-    crawl version of the org loses its approval and generation."""
+    crawl version of the org loses its approval and generation. Unjournalled: an offline
+    restore's narrowing of the rows it restored, whose retirements it journalled."""
+    with governance_journal.ungoverned("an offline restore withdraws restored approvals"):
+        await _invalidate_crawl_approvals(org, ch=ch)
+
+
+async def _invalidate_crawl_approvals(org: str, *, ch: _CHClient) -> None:
     if pg.enabled():
         await pg_sources.invalidate_crawl_approvals(org)
         return
@@ -435,6 +469,30 @@ async def active_sources_in(
         "ORDER BY namespace, name",
         params={"org": org, "names": namespaces},
     )
+    return [_source(r) for r in rows]
+
+
+async def coverage_sources_in(
+    org: str, namespaces: list[str], *, limit: int, ch: _CHClient | None = None
+) -> list[KnowledgeSource]:
+    """The active sources of `namespaces`, by namespace and name, `limit` at most, with
+    only what a read's coverage judges and lists them by (`_COVERAGE_COLUMNS`): their
+    secrets, items and options are left empty. One statement for the names one
+    parameter carries (`ch_params`), and one more for each further such list."""
+    if pg.enabled():
+        found = await pg_sources.coverage_rows(org, namespaces, limit=limit)
+        return [_source(r) for r in found]
+    client = ch or _default_client()
+    rows: list[dict[str, Any]] = []
+    for names in ch_params.chunks(namespaces):
+        rows += await client.query_all(
+            f"SELECT {_COVERAGE_COLUMNS} FROM {TABLE} FINAL "
+            "WHERE org = {org:String} AND namespace IN {names:Array(String)} AND active "
+            "ORDER BY namespace, name LIMIT {limit:UInt32}",
+            params={"org": org, "names": names, "limit": limit - len(rows)},
+        )
+        if len(rows) >= limit:
+            break
     return [_source(r) for r in rows]
 
 
@@ -810,7 +868,9 @@ async def insert_retired(src: KnowledgeSource, queued: Retirement) -> None:
     row = _row(src, _raw_columns(src))
     async with pg.transaction() as conn:
         await pg_source_retirements.put(queued, conn=conn)
-        await pg_sources.upsert(row, conn=conn)
+        await governance_journal.governed_write(
+            TABLE, [row], lambda: pg_sources.upsert(row, conn=conn), pg_conn=conn
+        )
 
 
 async def insert_worker_registration(src: KnowledgeSource, *, ch: _CHClient | None = None) -> None:
@@ -1122,10 +1182,14 @@ async def release_turn(lease_name: str, holder: str, *, ch: _CHClient | None = N
 
 async def _insert(src: KnowledgeSource, raw: dict[str, str], *, ch: _CHClient | None) -> None:
     row = _row(src, raw)
-    if pg.enabled():
-        await pg_sources.upsert(row)
-        return
-    await (ch or _default_client()).insert(TABLE, [row])
+
+    async def write() -> None:
+        if pg.enabled():
+            await pg_sources.upsert(row)
+            return
+        await (ch or _default_client()).insert(TABLE, [row])
+
+    await governance_journal.governed_write(TABLE, [row], write)
 
 
 def _row(src: KnowledgeSource, raw: dict[str, str]) -> dict[str, Any]:
@@ -1528,13 +1592,6 @@ async def sources_with_gap_above(
     ]
 
 
-# The statuses of a last turn that did not fail, in both modes: `provider_removed` ends
-# only a meet recording source's turn, which the sync does not count as failed, and
-# `upstream_budget_unavailable` a turn that sent nothing while the budget store did not
-# answer, which the next pass tries again.
-_PASSED_STATUSES = ("", "ok", "provider_removed", BUDGET_UNAVAILABLE)
-
-
 # The org's sources shown to every reader of their namespace (`domain.served`) whose last
 # turn failed, newest failure first, each row with how many there are. The state of a
 # removed source stays, so the registry's active row is joined in; a mirror's own state rows
@@ -1591,7 +1648,7 @@ async def failing_sources(
             "org": org,
             "prefix": STATE_KEY_PREFIX,
             "start": len(STATE_KEY_PREFIX) + 1,
-            "passed": list(_PASSED_STATUSES),
+            "passed": list(PASSED_STATUSES),
             "limit": sample,
         },
     )
@@ -1618,7 +1675,7 @@ async def _pg_failing_sources(
         org,
         SYNC_STATE_CONSUMER,
         readable=scope_params if scope else None,
-        passed=_PASSED_STATUSES,
+        passed=PASSED_STATUSES,
         limit=sample,
     )
 
@@ -1676,8 +1733,11 @@ async def read_backfill_state(
 async def write_backfill_state(
     org: str, namespace: str, key: str, detail: dict[str, Any], *, ch: _CHClient | None = None
 ) -> None:
-    """A new full version of a source's turn backfill state; its one writer holds the
-    source's turn lease."""
+    """A new full version of a keyed state row: a source's turn backfill state, whose one
+    writer holds the source's turn lease, or a card owner's catalogue state
+    (`catalog_tags:<source id>` or `catalog_tags:repo:<repository>`, through
+    `catalog.write_owner_state`), whose one writer holds the owner's lease
+    (`catalog_tags.Owner.lease`)."""
     await (ch or _default_client()).insert(
         STATE_TABLE,
         [
@@ -1895,7 +1955,7 @@ _LISTED = "source_uri IN (SELECT source_uri FROM listed)"
 # A read in key order stops near its LIMIT only in blocks of one granule of
 # loom.documents (index_granularity 64) and without buffering: by default each part's
 # first block runs to max_block_size rows, and buffering reads further ahead.
-_IN_ORDER = {"max_block_size": 64, "read_in_order_use_buffering": 0}
+IN_ORDER = {"max_block_size": 64, "read_in_order_use_buffering": 0}
 
 
 def _revision_params(org: str, namespace: str, tag: str, pictures: bool) -> dict[str, Any]:
@@ -1919,7 +1979,7 @@ async def page_addresses(
         f"SELECT DISTINCT source_uri FROM loom.documents {_TAGGED_COPIES} "
         "AND source_uri > {after:String} ORDER BY source_uri LIMIT {page:UInt32}",
         params={**_revision_params(org, namespace, tag, False), "after": after, "page": page},
-        settings=_IN_ORDER,
+        settings=IN_ORDER,
     )
     return [str(r["source_uri"]) for r in rows]
 

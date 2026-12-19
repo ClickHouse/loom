@@ -320,7 +320,7 @@ async def handle_blacklist_remove(
             return BlacklistRemoveOutput(removed=False)
         _require_scope_authority(scope, "remove", row_org=row_org)
     await gate_row("blacklist.remove")
-    await blacklist_repo.tombstone_pattern(input.pattern_id, now)
+    await blacklist_repo.tombstone_pattern(existing, now)
     invalidate_cache(row_org)
     await _bump_version(updated_by=f"remove:{input.removed_by or 'unknown'}", org=row_org)
     return BlacklistRemoveOutput(removed=True, removed_at=now)

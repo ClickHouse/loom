@@ -134,14 +134,14 @@ class RecordingGate:
 
 
 def configure(monkeypatch: pytest.MonkeyPatch, namespaces: Mapping[str, Mapping[str, Any]]) -> None:
-    """One source read by `namespaces` (name → its `namespaces` entry, `source` implied)."""
+    """One source read by `namespaces` (name → its `namespaces` entry, `org` and `source`
+    implied)."""
     import json
 
-    entries = {ns: {"source": SOURCE, **spec} for ns, spec in namespaces.items()}
+    entries = {ns: {"org": ORG, "source": SOURCE, **spec} for ns, spec in namespaces.items()}
     sources = {
         SOURCE: {"host": "db.example.com", "port": 8443, "secure": True, "database": DATABASE}
     }
-    monkeypatch.setattr(settings, "tracker_org", ORG)
     monkeypatch.setattr(
         settings, "tracker_sources_json", json.dumps({"sources": sources, "namespaces": entries})
     )
@@ -156,7 +156,7 @@ def configure(monkeypatch: pytest.MonkeyPatch, namespaces: Mapping[str, Mapping[
     )
     qi.reset_for_tests()
     src.reset_cache_for_tests()
-    tracker_sources.reset_warnings_for_tests()
+    tracker_sources.reset_for_tests()
 
 
 Call = tuple[tuple[Any, ...], dict[str, Any]]

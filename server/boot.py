@@ -432,18 +432,27 @@ async def start_postgres(ch: Any) -> None:
         await restore_backlog.drop_leftover(ch)
 
 
+def operator_orgs() -> set[str]:
+    """The orgs the operator's code and tracker entries name: a cell's configured orgs
+    count them (`server.core.cell.set_operator_orgs`), and `server.core` may import
+    neither plane."""
+    from server.code.domain.index import repos
+    from server.tracker.domain import sources
+
+    return repos.operator_orgs() | sources.operator_orgs()
+
+
 async def require_storage_authority(ch: Any) -> None:
     """The memory authority this replica is configured for, checked against the
     deployment's record (`server.core.pg_profile`), once `start_postgres` and the
     ClickHouse migrations have run. Raises to refuse the boot. Under Postgres, a
     replicated ClickHouse needs a cluster listing its replicas, which a confirm asks
     (`unconfirmed.require_listing`)."""
-    from server.code.domain.index import repos
     from server.core import cell, pg, pg_profile, unconfirmed
 
     # The heartbeat reports the fingerprint with or without LOOM_CELL, and prepare
-    # accepts it from then: it counts the code orgs in every server process.
-    cell.set_code_orgs(repos.operator_orgs)
+    # accepts it from then: it counts the operator's orgs in every server process.
+    cell.set_operator_orgs(operator_orgs)
     await pg_profile.require_authority(ch)
     if pg.enabled():
         # Both stores record it now: the store identity the cell's fingerprint carries,
@@ -801,31 +810,61 @@ def _copy_providers(ch: Any, unfinished: Unfinished) -> Step:
     return provider_configuration.copy_step(ch)
 
 
-# The orgs' model-call switches into their Postgres table (`server.core.pg_model_calls`).
+# The org tables copied into their Postgres tables, each leaving its ClickHouse table as
+# it was (`mode_steps.org_copy_step`): the model-call switches
+# (`server.core.pg_model_calls`), the namespaces' memory types
+# (`server.core.pg_namespace_types`) and the default retentions
+# (`server.core.pg_org_retention`).
 COPY_MODEL_CALLS = "table_copied:org_model_calls"
+COPY_TYPES = "table_copied:namespace_types"
+COPY_ORG_RETENTION = "table_copied:org_retention"
+
+
+def _org_copy(
+    ch: Any,
+    table: str,
+    key: tuple[str, ...],
+    columns: tuple[str, ...],
+    copy_rows: Callable[[Any, list[dict[str, Any]]], Awaitable[int]],
+    partition: tuple[str, ...] = (),
+) -> Step:
+    """None is left out: no erasure saga reaches an org table copied this way
+    (`mode_steps.org_copy_step` says which orgs it skips)."""
+    from server.core import mode_steps
+    from server.erasure.store import org_deletions
+
+    return mode_steps.org_copy_step(
+        ch, table, key, columns, copy_rows, org_deletions.retired_orgs, partition=partition
+    )
 
 
 def _copy_model_calls(ch: Any, unfinished: Unfinished) -> Step:
-    """None is left out: no erasure saga reaches the table (`model_calls.copy_step` says
-    which orgs the copy skips)."""
-    from server.erasure.store import org_deletions
-    from server.identity.store import model_calls
+    from server.core import pg_model_calls
 
-    return model_calls.copy_step(ch, org_deletions.retired_orgs)
-
-
-# The namespaces' memory types into their Postgres table (`server.core.pg_namespace_types`);
-# the ClickHouse table stays as it was.
-COPY_TYPES = "table_copied:namespace_types"
+    return _org_copy(
+        ch, "loom.org_model_calls", ("org",), pg_model_calls.COLUMNS, pg_model_calls.copy_rows
+    )
 
 
 def _copy_types(ch: Any, unfinished: Unfinished) -> Step:
-    """None is left out: no erasure saga reaches the table, which holds no memory content.
-    The orgs deleting or deleted are, their names never used again."""
-    from server.erasure.store import org_deletions
-    from server.memory.app import namespace_types
+    from server.core import pg_namespace_types
 
-    return namespace_types.copy_step(ch, org_deletions.retired_orgs)
+    return _org_copy(
+        ch,
+        "loom.namespace_types",
+        ("org", "namespace", "memory_type"),
+        pg_namespace_types.COLUMNS,
+        pg_namespace_types.copy_rows,
+        partition=("org",),
+    )
+
+
+def _copy_org_retention(ch: Any, unfinished: Unfinished) -> Step:
+    from server.core import pg_org_retention
+
+    return _org_copy(
+        ch, "loom.org_retention", ("org",), pg_org_retention.COLUMNS, pg_org_retention.copy_rows
+    )
 
 
 # The one-time steps of the first boot under the Postgres authority, in the order a boot runs
@@ -900,6 +939,7 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
     COPY_PROVIDERS: _copy_providers,
     COPY_MODEL_CALLS: _copy_model_calls,
     COPY_TYPES: _copy_types,
+    COPY_ORG_RETENTION: _copy_org_retention,
     # Each source name's, push setup's, mirror's and exclusion list's newest row and each
     # pending retirement; the ClickHouse rows stay.
     "heads_copied:knowledge_sources": _knowledge_sources,
@@ -1342,10 +1382,9 @@ async def calibrate_similarity_gates() -> None:
 async def start_cell_state() -> list[asyncio.Task[None]]:
     """The workers child of a cell's process reads its cell's rows before its workers
     start, then on a timer; a failed read leaves it gated."""
-    from server.code.domain.index import repos
     from server.core import cell, org_registry, pg_profile
 
-    cell.set_code_orgs(repos.operator_orgs)
+    cell.set_operator_orgs(operator_orgs)
     if not cell.deployment_id():
         cell.set_deployment_id(await pg_profile.deployment_id())
     org_registry.hold()  # its workers judge orgs as the parent does

@@ -38,8 +38,11 @@ SLACK_ITEM_TYPES = frozenset({"slack_thread", "slack_channel_day"})
 # Who wrote a turn: a person, a bot (an integration, app or webhook account) or an agent.
 AuthorKind = Literal["person", "bot", "agent"]
 AUTHOR_KINDS: tuple[AuthorKind, ...] = get_args(AuthorKind)
-# The prefixes of a speaker key, equal to the kinds a person hash takes.
-SpeakerKeyKind = Literal["email", "slack_id", "name"]
+# The prefixes of a speaker key, each a kind a person hash takes.
+SpeakerKeyKind = Literal["email", "slack_id", "name", "uid"]
+# The source kinds whose map builders set `Participant.store_kind`: a participant's store
+# id under one of them is an upstream author id, keyed `uid:<kind>:<id>`.
+UID_KINDS: tuple[str, ...] = ("slack",)
 MAX_HIT_TURNS = 20  # not a setting: wire contract, the cited turns one hit may list
 TURNS_PAGE = 200  # not a setting: wire contract, the turns one knowledge.get page lists
 TURNS_CURSOR_CHARS = 512  # not a setting: wire bound of knowledge.get's turns_cursor
@@ -57,6 +60,17 @@ class Participant:
     store_id: str  # the store's user id (a Zoom user, a Slack member); '' when none
     # A bot, app, integration or webhook account, never a person; not a speaker key.
     non_human: bool = False
+    # The source kind `store_id` is an upstream author id of (one of UID_KINDS); '' when
+    # the map's builder keeps none.
+    store_kind: str = ""
+
+    @property
+    def upstream_id(self) -> str:
+        """`<store_kind>:<store_id>` when the store id is an upstream author id (its kind
+        one of UID_KINDS), else ''."""
+        if self.store_id and self.store_kind in UID_KINDS:
+            return f"{self.store_kind}:{self.store_id}"
+        return ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,12 +120,16 @@ class TurnMap:
         return self.kind == "chat" and self.item_type in SLACK_ITEM_TYPES
 
     def speaker_keys(self) -> tuple[str, ...]:
-        """The distinct keys of every participant (name, email and, in a Slack item, the
-        store id as a Slack id; another store's user id is never keyed) and of every
-        turn's label, sorted, an empty one dropped."""
+        """The distinct keys of every participant (name, email, in a Slack item the store
+        id as a Slack id, and its `upstream_id`) and of every turn's label, sorted, an
+        empty one dropped."""
         keys = {speaker_key("name", t.speaker) for t in self.turns}
         for p in self.participants:
-            keys |= {speaker_key("name", p.name), speaker_key("email", p.email)}
+            keys |= {
+                speaker_key("name", p.name),
+                speaker_key("email", p.email),
+                speaker_key("uid", p.upstream_id),
+            }
             if self.slack_keyed():
                 keys.add(speaker_key("slack_id", p.store_id))
         keys.discard("")
@@ -133,11 +151,23 @@ class TurnMap:
         """The participants' distinct emails, sorted."""
         return tuple(sorted({p.email for p in self.participants if p.email}))
 
+    def author_of(self, turn: Turn) -> tuple[str | None, bool | None]:
+        """Who wrote `turn`, as an author rule reads it: their store id, and whether no
+        person wrote it (a bot, app, integration, webhook or agent); None for what the map
+        does not say (no store id, a turn written before its author kind was kept)."""
+        ref = turn.speaker_ref
+        who = self.participants[ref] if 0 <= ref < len(self.participants) else None
+        bot: bool | None = turn.author_kind != "person" if turn.author_kind else None
+        if who is not None and who.non_human:
+            bot = True
+        return (who.store_id or None) if who is not None else None, bot
+
 
 @dataclass(frozen=True, slots=True)
 class ItemMeta:
-    """What a store's listing and per-item read say of one meeting or chat item before
-    its text is fetched; the source rules judge an item by it."""
+    """What a store's listing and per-item read say of one item before its text is
+    fetched, and after the fetch what its text adds; the source rules judge an item by
+    it."""
 
     item_id: str
     address: str
@@ -161,6 +191,16 @@ class ItemMeta:
     # True when only item-level rules and retention judge the item as a whole: a chat's
     # channel-day, whose participant and title rules apply per message. Never stored.
     item_rules_only: bool = False
+    # What the field rules read; None where the item does not say. The upstream account
+    # id of who started or wrote it, never stored in a document's metadata.
+    author_id: str | None = None
+    author_non_human: bool | None = None  # a bot, app, integration or webhook wrote it
+    labels: tuple[str, ...] | None = None  # () when known to carry none
+    # The channel, project, space, folder or repository id; a chat item's is its channel_id.
+    container: str | None = None
+    path: str | None = None  # from the container's root
+    chars: int | None = None  # the length of the item's text, once it was read
+    fetched: bool = False  # the text was read: a fetched item, or a stored copy
 
 
 @dataclass(frozen=True, slots=True)
@@ -237,12 +277,17 @@ def normalize_name(value: str) -> str:
 
 
 def speaker_key(kind: SpeakerKeyKind, value: str) -> str:
-    """`<kind>:<value>`, the value lower-cased (a name through `normalize_name`); '' when
-    the value is empty."""
+    """`<kind>:<value>`, the value lower-cased (a name through `normalize_name`), an
+    upstream id's `<source kind>:<id>` with the source kind lower-cased and the id as
+    stored; '' when the value, or either part of an upstream id, is empty."""
     if kind == "name":
         v = normalize_name(value)
     elif kind in ("email", "slack_id"):
         v = value.strip().lower()
+    elif kind == "uid":
+        source, _, ident = value.partition(":")
+        source, ident = source.strip().lower(), ident.strip()
+        v = f"{source}:{ident}" if source and ident else ""
     else:
         raise ValueError(f"unknown speaker key kind {kind!r}")
     return f"{kind}:{v}" if v else ""
@@ -395,6 +440,7 @@ __all__ = [
     "TIME_PRECISIONS",
     "TURNS_CURSOR_CHARS",
     "TURNS_PAGE",
+    "UID_KINDS",
     "AuthorKind",
     "CitedSpan",
     "DiscussionItem",

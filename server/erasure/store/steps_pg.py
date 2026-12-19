@@ -3233,6 +3233,11 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "conflict policy, no memory content; copied once from the ClickHouse table at the "
         "first boot."
     ),
+    "loom.org_retention": (
+        "an org's default retention in days, when it last changed, was lowered or "
+        "lengthened, and who set it, no memory content; copied once from the ClickHouse "
+        "table at the first boot."
+    ),
     "loom.suite_sends": (
         "a random token and a deadline per row; no content, and no build writes it."
     ),

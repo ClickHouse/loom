@@ -15,13 +15,15 @@ from typing import Any
 import pytest
 
 from server.core.errors import OverloadedError
+from server.knowledge.app import source_gate, source_rules
 from server.knowledge.app import source_governance as gov
-from server.knowledge.app import source_rules
 from server.knowledge.app import sources as source_ops
+from server.knowledge.domain.discussion import ItemMeta
 from server.knowledge.domain.legal_holds import HeldSet
 from server.knowledge.domain.removals import Decided, Removal
 from server.knowledge.domain.source_controls import (
     HOLDS_UNREADABLE,
+    Controls,
     StateDelta,
     apply_state_delta,
     epoch_after,
@@ -43,7 +45,7 @@ def _pass(w: GovWorld, *, seconds: float = 300.0) -> tuple[gov.Tally, pass_conte
     """One pass of the per-source legs inside a supervised pass's context."""
     ctx = pass_context.begin(gov.WORKER)
     try:
-        tally = asyncio.run(gov.run_once(stop_at=time.monotonic() + seconds))
+        tally = asyncio.run(gov.run_once(stop_at=time.monotonic() + seconds, reads=gov.PassReads()))
     finally:
         pass_context.clear()
     return tally, ctx
@@ -520,7 +522,7 @@ def test_run_once_leaves_the_release_legs_cursor_alone(
     w.docs_of(src, 2, days_old=40)
     ctx = pass_context.begin(gov.WORKER, resume_cursor="r" * 2000)
     try:
-        tally = asyncio.run(gov.run_once(stop_at=time.monotonic() + 300))
+        tally = asyncio.run(gov.run_once(stop_at=time.monotonic() + 300, reads=gov.PassReads()))
     finally:
         pass_context.clear()
     assert tally.removed == 2 and ctx.failures == []
@@ -922,6 +924,34 @@ def test_a_stale_copy_a_turn_recorded_is_removed_and_its_entry_dropped(w: GovWor
     }
     _pass(w)
     assert w.removed() == ["https://drive/1"]  # the head that is gone is dropped, not removed
+    assert w.sync[(ORG, NS, src.name)]["rule_stale"] == {}
+
+
+def test_a_copy_a_later_turn_wrote_at_a_noted_address_is_kept(w: GovWorld) -> None:
+    """Fails when governance removes a copy a turn wrote at an address an earlier turn
+    noted for the rule (a write it refused): the rule let the new copy through, so the
+    write takes the note away. A note no write followed is still acted on."""
+    src = _drive_docs(w, "Roadmap", "Plan")
+    rule_id = w.rule(src, "title_contains", {"text": "salary"})
+    w.row(src, swept_rules=[rule_id])
+    rules = source_rules.decoded(src, w.rules)[0]
+
+    def turn(stale_before: dict[str, str]) -> source_gate.Gate:
+        controls = Controls(src.source_id, 0, "all")
+        return source_gate.Gate(
+            src, controls, HeldSet({}, {}), NOW, {}, {}, rules=rules, stale_before=stale_before
+        )
+
+    refused = turn({})
+    for n in (0, 1):  # each write refused, and the live copy noted
+        uri = f"https://drive/{n}"
+        meta = ItemMeta(item_id=f"d{n}", address=uri, item_type="", item_time=None, title="")
+        refused.kept(rule_id, meta, prior={"source_uri": uri})
+    written = turn(refused.kind_state(whole=False)["rule_stale"])
+    written.wrote("https://drive/0")  # a later write the rule let through
+    w.sync[(ORG, NS, src.name)] = written.kind_state(whole=False)
+    _pass(w)
+    assert w.removed() == ["https://drive/1"] and w.live(src) == ["https://drive/0"]
     assert w.sync[(ORG, NS, src.name)]["rule_stale"] == {}
 
 

@@ -34,6 +34,9 @@ class LiveReach:
     headless: bool
     # The caller's token could not be read: every `admits` answers None.
     unreadable: bool = False
+    # Whom a mirrored item's current access list is checked for (`reader_subject`); ""
+    # is a caller who reads no mirrored item.
+    reader: str = ""
     # One read per (namespace, role), shared by the legs that ask while it runs.
     _reads: dict[tuple[str, Role], asyncio.Task[bool | None]] = field(
         default_factory=dict, repr=False

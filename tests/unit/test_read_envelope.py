@@ -39,7 +39,9 @@ from server.core.read_envelope import (
     coverage_trim,
     coverage_withhold,
     finish_coverage,
+    present_coverage,
     principal_set_digest,
+    selected_legs,
     summary_sentence,
 )
 
@@ -477,3 +479,48 @@ def test_the_digest_is_stable_and_binds_every_part() -> None:
     changed.append(principal_set_digest(**DIGEST, reach=[("shop", "writer"), ("wiki", "writer")]))
     changed.append(principal_set_digest(**DIGEST, reach=reach[:1]))
     assert base not in changed and len(set(changed)) == len(changed)
+
+
+def test_a_present_read_with_only_trims_is_complete() -> None:
+    """A request option that trims items leaves the block complete; the summary says
+    what was trimmed."""
+    cov = present_coverage(
+        [_leg("memory"), _leg("knowledge")],
+        trimmed={"below_floor": 2},
+        empty=False,
+        view="full",
+    )
+    assert cov.complete and cov.trimmed == {"below_floor": 2}
+    assert ABSENCE_SENTENCE not in cov.summary
+
+
+def test_a_withheld_copy_makes_the_read_incomplete() -> None:
+    cov = present_coverage(
+        [_leg("knowledge")], withheld={"unverified_copy": 3}, empty=False, view="full"
+    )
+    assert not cov.complete and cov.withheld == {"unverified_copy": 3}
+    assert cov.summary.endswith(ABSENCE_SENTENCE)
+
+
+def test_a_source_not_current_makes_the_read_incomplete() -> None:
+    behind = SourceCoverage(name="wiki", kind="web", state="behind")
+    cov = present_coverage([_leg("knowledge")], sources=[behind], empty=False, view="full")
+    assert not cov.complete and cov.sources == [behind]
+
+
+def test_an_empty_present_read_ends_with_the_absence_sentence() -> None:
+    cov = present_coverage([_leg("knowledge")], empty=True, view="summary")
+    assert cov.complete and cov.summary.endswith(ABSENCE_SENTENCE)
+
+
+def test_a_present_read_keeps_its_legs_in_order_and_drops_empty_counts() -> None:
+    cov = present_coverage(
+        [_leg("memory"), _leg("knowledge", "skipped", "no_query")],
+        withheld={"audience": 0},
+        trimmed={"below_floor": 0},
+        empty=False,
+        view="full",
+    )
+    assert [leg.leg for leg in cov.legs] == ["memory", "knowledge"]
+    assert cov.withheld == {} and cov.trimmed == {} and cov.complete
+    assert [leg.leg for leg in selected_legs(cov.legs)] == ["memory"]

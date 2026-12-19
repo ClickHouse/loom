@@ -1327,7 +1327,7 @@ async def _complete_day(listing: _Range, d: date, messages: list[dict[str, Any]]
 # ---- threads ----------------------------------------------------------------------------
 
 
-def _edited_after(message: Mapping[str, Any], prior: dict[str, str] | None) -> bool:
+def _edited_after(message: Mapping[str, Any], prior: Mapping[str, str] | None) -> bool:
     """Whether a message was edited after the stored copy was read."""
     edited = message.get("edited")
     raw = str(edited.get("ts") or "") if isinstance(edited, Mapping) else ""
@@ -1346,6 +1346,24 @@ def _count(value: Any) -> int:
         return int(value or 0)
     except (TypeError, ValueError):
         return 0
+
+
+def thread_behind(
+    parent: Mapping[str, Any], prior: Mapping[str, str]
+) -> Literal["", "grew", "changed"]:
+    """How the stored copy `prior` (its `reply_count`, `message_count` and `read_at`) trails
+    the thread its live `parent` heads: `changed` when the parent was edited after the copy
+    was read, became a tombstone the copy still holds, or the thread lost replies; `grew`
+    when it only gained replies; '' when neither. A turn fetches the thread again on
+    either (`_thread`), and a fresh read reads either as changed."""
+    replies = _count(parent.get("reply_count"))
+    stored = _count(prior["reply_count"])
+    tomb = parent.get("subtype") == "tombstone" and _count(prior["message_count"]) > replies
+    if _edited_after(parent, prior) or tomb:
+        return "changed"
+    if replies > stored:
+        return "grew"
+    return "changed" if replies != stored else ""
 
 
 def _thread_item(t: _Turn, cid: str, ts: str, last: str) -> dict[str, Any]:
@@ -1384,20 +1402,17 @@ async def _thread(
             t.remove(uri, cause="optout")  # a person's request: at once, never coalesced
         t.result.skipped += 1
         return True
-    replies = _count(parent.get("reply_count"))
-    stored_replies = _count(prior["reply_count"]) if prior else 0
-    edited = _edited_after(parent, prior)
-    tomb = (
-        parent.get("subtype") == "tombstone"
-        and prior is not None
-        and _count(prior["message_count"]) > replies
-    )
-    grew = prior is not None and not (edited or tomb) and replies > stored_replies
-    if grew and defer_from is not None and at >= defer_from and _written_lately(t, prior or {}):
+    behind = thread_behind(parent, prior) if prior is not None else ""
+    if (
+        behind == "grew"
+        and defer_from is not None
+        and at >= defer_from
+        and _written_lately(t, prior or {})
+    ):
         t.result.skipped += 1  # it only grew, and was written within the hour
         t.waiting.add(f["id"])
         return True
-    refetch = prior is not None and (edited or tomb or replies != stored_replies)
+    refetch = bool(behind)
     # Only a thread `sync_item` fetches is worth a name lookup.
     fetching = not _skipped_unchanged(prior, f, uri, refetch=refetch)
     try:
@@ -1520,12 +1535,12 @@ async def _all_replies(t: _Turn, cid: str, ts: str) -> list[dict[str, Any]]:
             return found
 
 
-async def _confirm_gone(t: _Turn, cid: str, ts: str) -> Literal["absent", "tombstone"] | None:
+async def _thread_gone(token: str, cid: str, ts: str) -> Literal["absent", "tombstone"] | None:
     """The second answer a deletion needs: `absent` when the parent is not in its channel's
     history (or the channel is gone), `tombstone` when Slack shows it deleted; None when
-    Slack does not say so."""
+    Slack does not say so. A rate limit and a refused token raise."""
     try:
-        page = await slack.history(t.token, cid, oldest=ts, latest=ts, inclusive=True, limit=1)
+        page = await slack.history(token, cid, oldest=ts, latest=ts, inclusive=True, limit=1)
     except slack.ChannelNotFound:
         return "absent"
     except slack.VendorError as e:
@@ -1535,6 +1550,24 @@ async def _confirm_gone(t: _Turn, cid: str, ts: str) -> Literal["absent", "tombs
     if not same:
         return "absent"
     return "tombstone" if same[0].get("subtype") == "tombstone" else None
+
+
+async def thread_removed(token: str, cid: str, ts: str) -> bool:
+    """Whether a thread Slack answers as not found is removed on the evidence a turn
+    removes its copy on: Slack shows its parent deleted, or its channel's history lacks the
+    parent and returns an older message (`_remove_absent`). False for a thread that may be
+    below the oldest history Slack returns, and for a channel's error. A rate limit and a
+    refused token raise."""
+    gone = await _thread_gone(token, cid, ts)
+    if gone != "absent":
+        return gone == "tombstone"
+    try:
+        older = await _older_history(token, cid, ts)
+    except slack.VendorError as e:
+        _raise_unless_channel(e)
+        return False
+    k = slack_domain.ts_key(ts)
+    return any((-1, -1) < slack_domain.ts_key(str(m.get("ts") or "")) < k for m in older)
 
 
 async def _fetch_thread(
@@ -1557,7 +1590,7 @@ async def _fetch_thread(
     try:
         messages = await _all_replies(t, cid, ts)
     except slack.ThreadNotFound:
-        if prior is not None and (gone := await _confirm_gone(t, cid, ts)):
+        if prior is not None and (gone := await _thread_gone(t.token, cid, ts)):
             t.remove(uri, cause="store_deleted", shown=gone == "tombstone")
             return "unchanged"
         return "skipped"
@@ -1980,6 +2013,14 @@ def _history_below(t: _Turn, cid: str, first_ts: str) -> bool | None:
     return None
 
 
+async def _older_history(token: str, cid: str, ts: str) -> list[dict[str, Any]]:
+    """The probe for history below `ts`: the newest message of the channel older than it,
+    if Slack returns one. A Slack error raises."""
+    # `latest` is exclusive.
+    page = await slack.history(token, cid, oldest=_EARLIEST_TS, latest=ts, limit=1)
+    return page.messages
+
+
 async def _absence_is_evidence(t: _Turn, cid: str, first_ts: str) -> bool | None:
     """Whether Slack returns any message of the channel older than `first_ts`: True (a
     copy missing above that history is gone), False (the copy is below the oldest history
@@ -1991,15 +2032,14 @@ async def _absence_is_evidence(t: _Turn, cid: str, first_ts: str) -> bool | None
     if w.failed:
         return None
     try:
-        # `latest` is exclusive: the newest message older than the copy, if Slack has one.
-        page = await slack.history(t.token, cid, oldest=_EARLIEST_TS, latest=first_ts, limit=1)
+        older = await _older_history(t.token, cid, first_ts)
     except slack.VendorError as e:
         _raise_unless_channel(e)
         if _channel_error(e):
             _channel_failed(t, cid, e)
         w.failed = True
         return None
-    for m in page.messages:
+    for m in older:
         w.returned(str(m.get("ts") or ""))
     if _history_below(t, cid, first_ts):
         return True
@@ -2271,13 +2311,15 @@ async def _write(
     one that leaves out the stored version's messages before the retention `cutoff` owes
     it in the governance row before it writes (`_owe_purge`). `reactions` (the first
     message's, never stored) feed the write's own rule check. An unchanged text and reply
-    count write nothing unless they carry a new `listing_sha256` to store."""
+    count write nothing unless they carry a new `listing_sha256` to store, or the copy is
+    noted for governance (`Gate.noted`): the write's check then decides the note."""
     h = _hash(f, rendered)
     if (
         prior
         and prior["text_sha256"] == h
         and prior["reply_count"] == str(reply_count)
         and listing_sha256 in ("", prior["listing_sha256"])
+        and not t.gate.noted(uri)
     ):
         return "unchanged"
     await sync.require_current(t.src)
@@ -2306,7 +2348,12 @@ async def _write(
             await _owe_purge(t, uri)
         written = await discussion_writes.write_item(
             t.src,
-            {**f, "createdTime": created.isoformat(), "author": rendered.author},
+            {
+                **f,
+                "createdTime": created.isoformat(),
+                "author": rendered.author,
+                "channel_name": t.name(a.channel_id),
+            },
             item,
             ingested_format="slack",
             description=f"{kind} in #{t.name(a.channel_id)}",
@@ -2665,7 +2712,7 @@ async def _recheck_thread(t: _Turn, d: dict[str, str]) -> str:
     try:
         messages = await _all_replies(t, cid, ts)
     except slack.ThreadNotFound:
-        gone = await _confirm_gone(t, cid, ts)
+        gone = await _thread_gone(t.token, cid, ts)
         if gone == "tombstone":
             t.remove(uri, cause="store_deleted", shown=True)
             return "removed"
@@ -2695,7 +2742,12 @@ async def _recheck_thread(t: _Turn, d: dict[str, str]) -> str:
         t.remove(uri, cause="optout")
         return "removed"
     replies = _reply_count(messages)
-    unchanged = d["text_sha256"] == _hash(f, rendered) and d["reply_count"] == str(replies)
+    # A copy noted for governance is written again: the write's check decides the note.
+    unchanged = (
+        d["text_sha256"] == _hash(f, rendered)
+        and d["reply_count"] == str(replies)
+        and not t.gate.noted(uri)
+    )
     if kept := _kept_on_reread(t, f, uri, rendered, d, reactions, final=not unchanged):
         return kept
     if unchanged:
@@ -2881,5 +2933,7 @@ __all__ = [
     "SLACK_TURN_SHARE",
     "ParticipantsUnreadable",
     "lane_of",
+    "thread_behind",
+    "thread_removed",
     "turn",
 ]

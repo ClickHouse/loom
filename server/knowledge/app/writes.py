@@ -704,13 +704,14 @@ async def _embedded(
     org: str,
     namespace: str,
     source_uris: Sequence[str],
+    copies_of: Sequence[str],
     path: ReusePath,
     reuse: bool = True,
 ) -> _Embedded:
     """A document's chunks and their vectors, in one upstream call for the windows whose
     stored vector is not reused (`vector_reuse.embed_reusing`, which reads `source_uris`
-    first). Each window fits the embedder's limit by its own count, so none is cut; one
-    past it is refused (422)."""
+    and, in a mirror, the other sources' copies of `copies_of` first). Each window fits
+    the embedder's limit by its own count, so none is cut; one past it is refused (422)."""
     with traced("embed.chunks", model=embedder.model_name, chunk_count=len(chunks)):
         got = await vector_reuse.embed_reusing(
             org,
@@ -718,6 +719,7 @@ async def _embedded(
             embedder,
             embedding_texts(chunks),
             source_uris=source_uris,
+            copies_of=copies_of,
             path=path,
             reuse=reuse,
         )
@@ -940,12 +942,15 @@ async def prepare_text(
             uploader=stamp["user_id"],  # the writer's, even when the document keeps its author
         )
     # Only a live document's address holds chunks to reuse; a new one would cost a read.
+    # In a mirror, the other sources' copies of the item are read whether or not this
+    # address holds a live document.
     text = await _embedded(
         embedder,
         chunks,
         org=body.org,
         namespace=body.namespace,
         source_uris=[body.source_uri] if _live_id(prior) else [],
+        copies_of=[body.source_uri],
         path=embed_path,
         reuse=reuse_vectors,
     )
@@ -2194,6 +2199,46 @@ async def _store_edit(
         raise
 
 
+async def store_edits(
+    lives: Sequence[DocumentRow], rows: Sequence[DocumentInsertRow], admission: DocumentAdmission
+) -> None:
+    """One namespace's tag rewrites of sync and repository copies, each row over its head
+    in `lives` (the same order), under the sources' claims: every revision's chunks copied
+    to its row's version with the row's tags first, in one statement, then the rows in one
+    insert that retires the older chunk versions. No text is embedded. No head is an
+    ingested document, whose edit carries its datasets (`_carry_and_edit`): the caller
+    leaves one out. The copies of a write that did not land go again."""
+    if not rows:
+        return
+    org, ns = lives[0].org, lives[0].namespace
+    moves = [
+        knowledge_repo.RevisionMove(
+            live.source_uri, live.revision, live.version, int(row["version"]), list(row["tags"])
+        )
+        for live, row in zip(lives, rows, strict=True)
+    ]
+    try:
+        if not await chunk_writes.copy_revisions(org, ns, moves):
+            raise BackendUnavailableError(
+                "the retagged chunks did not all land", operation="knowledge.catalog.retag"
+            )
+        await documents_repo.insert_many(
+            list(rows),
+            admission=admission,
+            over={live.source_uri: live.version for live in lives},
+            retire_older={live.source_uri for live in lives},
+            chunked=True,
+        )
+    except BaseException as e:
+        if not published_anyway(e):
+            own = [(m.source_uri, m.to_version) for m in moves]
+            # Shielded: a cancelled pass's cleanup still runs.
+            await asyncio.shield(
+                _drop_own_chunks(org, ns, own, e, naive_utc_now_ms(), get_embedder().model_name)
+            )
+        raise
+
+
 async def _confirm_plan(
     input: KnowledgeUpdateMetadataInput, live: DocumentRow
 ) -> marks_confirm.ConfirmPlan:
@@ -2969,7 +3014,8 @@ async def _embed_entries(
     batch, then every entry's windows embedded in one call before any version is stamped,
     a window whose stored vector is reused left out (`vector_reuse.embed_reusing`). Only
     the addresses that hold a live document are read for stored vectors: a new address
-    holds none, and reading it would still cost a granule. An entry that sends its head's
+    holds none, and reading it would still cost a granule. In a mirror, the copies the
+    other sources keep of every entry's item are read too. An entry that sends its head's
     text keeps its hidden passages apart (`_marks`) and its windows snap to the head's
     turns (`carried`, by source_uri), and it is windowed by the original it carries
     (`_bulk_version`)."""
@@ -2997,6 +3043,7 @@ async def _embed_entries(
             embedder,
             [text for chunks in cut for text in embedding_texts(chunks)],
             source_uris=held,
+            copies_of=[e.source_uri for e in entries],
             path="bulk_add",
         )
     vectors = iter(got.vectors)

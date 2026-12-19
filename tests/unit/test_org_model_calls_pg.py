@@ -17,7 +17,7 @@ from typing import Any
 import pytest
 
 from server import boot
-from server.core import pg, pg_model_calls
+from server.core import boot_copies, mode_steps, pg, pg_model_calls
 from server.core.errors import ValidationError
 from server.erasure.domain.scopes import Unfinished
 from server.identity.api.models_model_calls import OrgModelCallsInput, OrgSetModelCallsInput
@@ -25,6 +25,7 @@ from server.identity.app import model_calls
 from server.identity.store import model_calls as repo
 from server.llm import customer
 from server.memory.app import extraction_queue as q
+from tests.unit.org_copy_fake import Walk, run_pages
 from tests.unit.switch_state import switch_unread
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -214,17 +215,9 @@ async def test_the_drop_pass_with_no_org_off_long_enough_drops_nothing(
 # -- the upgrade's copy -----------------------------------------------------------------------
 
 
-class _ClickHouse:
-    """The ClickHouse table, answering the copy's page read in org order."""
-
-    def __init__(self, rows: list[dict[str, Any]]) -> None:
-        self.rows = sorted(rows, key=lambda r: r["org"])
-        self.reads: list[dict[str, Any]] = []
-
-    async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        assert "FROM loom.org_model_calls FINAL WHERE org > {after:String} ORDER BY org" in sql
-        self.reads.append(params)
-        return [r for r in self.rows if r["org"] > params["after"]][: params["n"]]
+_KEY = ("org",)
+# The step's ClickHouse client, which it hands to walk.
+_CH = object()
 
 
 def _ch_row(org: str, enabled: int = 0, reason: str = "") -> dict[str, Any]:
@@ -239,46 +232,34 @@ def _ch_row(org: str, enabled: int = 0, reason: str = "") -> dict[str, Any]:
     }
 
 
-async def _run(step: Any, db: _Postgres) -> int:
-    """The pages of a step as `mode_steps.run_once` runs them, each in a transaction that
-    stores its cursor in a jsonb column."""
-    after, copied = None, 0
-    while True:
-        read = await step.page(after)
-        async with db.transaction() as conn:
-            if read.insert is not None:
-                copied += await read.insert(conn)
-        if read.last is None:
-            return copied
-        assert not pg.unstorable(read.last)  # jsonb refuses a NUL
-        after = read.last
-
-
 async def test_the_copy_leaves_out_the_orgs_deleting_or_deleted(
     db: _Postgres, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(repo, "_COPY_PAGE", 2)
-    ch = _ClickHouse(
+    walk = Walk(
         [
             _ch_row("acme", reason="AI off\x00"),
             _ch_row("beta", enabled=1),
             _ch_row("gone"),  # deleted
             _ch_row("leaving"),  # deleting
             _ch_row("zeta"),
-        ]
+        ],
+        _KEY,
     )
+    monkeypatch.setattr(boot_copies, "walk", walk)
     db.org_states = {"acme": "active", "gone": "deleted", "leaving": "deleting"}
     # A row an earlier pass copied, which the copy leaves as it is.
     db.rows["zeta"] = {**_ch_row("zeta"), "enabled": True}
-    copied = await _run(boot.MODE_STEPS[boot.COPY_MODEL_CALLS](ch, Unfinished()), db)
+    copied = await run_pages(boot.MODE_STEPS[boot.COPY_MODEL_CALLS](_CH, Unfinished()), db)
     assert copied == 2
     assert sorted(db.rows) == ["acme", "beta", "zeta"]
     acme = db.rows["acme"]
     assert acme["enabled"] is False and acme["reason"] == "AI off\ufffd"
     assert acme["updated_at"] == datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
     assert db.rows["beta"]["enabled"] is True and db.rows["zeta"]["enabled"] is True
+    # The table, not partitioned, walked in org order.
+    assert walk.calls == {(_CH, "loom.org_model_calls", _KEY, pg_model_calls.COLUMNS, ())}
     # A cursor past each full page, and the retired orgs asked of each page's orgs.
-    assert [r["after"] for r in ch.reads] == ["", "beta", "leaving"]
+    assert walk.reads == [None, ["beta"], ["leaving"]]
     retired = [entry for entry in db.log if isinstance(entry, tuple) and entry[0] == "retired"]
     assert retired == [
         ("retired", ["acme", "beta"]),
@@ -290,25 +271,25 @@ async def test_the_copy_leaves_out_the_orgs_deleting_or_deleted(
 async def test_the_copy_skips_an_org_postgres_cannot_store_and_pages_past_it(
     db: _Postgres, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    monkeypatch.setattr(repo, "_COPY_PAGE", 2)
     # A ClickHouse-authority switch whose org holds a NUL, last of the first full page.
-    ch = _ClickHouse([_ch_row("acme"), _ch_row("b\x00d"), _ch_row("zeta")])
-    with caplog.at_level(logging.WARNING, logger=repo.__name__):
-        copied = await _run(boot.MODE_STEPS[boot.COPY_MODEL_CALLS](ch, Unfinished()), db)
+    walk = Walk([_ch_row("acme"), _ch_row("b\x00d"), _ch_row("zeta")], _KEY)
+    monkeypatch.setattr(boot_copies, "walk", walk)
+    with caplog.at_level(logging.WARNING, logger=mode_steps.log.name):
+        copied = await run_pages(boot.MODE_STEPS[boot.COPY_MODEL_CALLS](_CH, Unfinished()), db)
     assert copied == 2 and sorted(db.rows) == ["acme", "zeta"]
-    assert [r["after"] for r in ch.reads] == ["", "b\x00d"]
+    assert walk.reads == [None, ["b\x00d"]]
     retired = [entry for entry in db.log if isinstance(entry, tuple) and entry[0] == "retired"]
     assert retired == [("retired", ["acme"]), ("retired", ["zeta"])]
     assert "skips org b\\x00d: Postgres cannot store its name" in caplog.text
 
 
-async def test_a_copy_of_nothing_inserts_nothing(db: _Postgres) -> None:
-    assert await _run(repo.copy_step(_ClickHouse([]), _no_org_retired), db) == 0
+async def test_a_copy_of_nothing_inserts_nothing(
+    db: _Postgres, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(boot_copies, "walk", Walk([], _KEY))
+    step = boot.MODE_STEPS[boot.COPY_MODEL_CALLS](_CH, Unfinished())
+    assert await run_pages(step, db) == 0
     assert db.rows == {}
-
-
-async def _no_org_retired(orgs: list[str]) -> list[str]:
-    return []
 
 
 # -- ClickHouse-only --------------------------------------------------------------------------

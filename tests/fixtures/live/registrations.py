@@ -5,8 +5,10 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
+from server.core.datetimes import naive_utc_now_ms
 from server.live.app.reach import LiveReach
 from server.live.domain.model import (
     CredentialMode,
@@ -18,6 +20,9 @@ from server.live.domain.model import (
     Runner,
 )
 from server.operations.base import Role
+
+# Stands for the time a registration is built: its last check passed just now.
+_NOW = datetime.min
 
 
 def registration(
@@ -33,7 +38,10 @@ def registration(
     permission_lag_s: float = 60.0,
     generation: int = 1,
     active_spec: str = "spec-1",
+    check_ok_at: datetime | None = _NOW,
 ) -> Registration:
+    """A registration; its last passing check is now unless `check_ok_at` says when (None:
+    none passed)."""
     return Registration(
         org=org,
         namespace=namespace,
@@ -49,6 +57,7 @@ def registration(
         ),
         active_spec=active_spec,
         state=state,  # type: ignore[arg-type]
+        check_ok_at=naive_utc_now_ms() if check_ok_at is _NOW else check_ok_at,
     )
 
 
@@ -113,6 +122,7 @@ def reach(
     headless: bool = False,
     unreadable: bool = False,
     default: bool | None = True,
+    reader: str = "",
     **verdicts: bool | None,
 ) -> ScriptedReach:
     return ScriptedReach(
@@ -121,6 +131,7 @@ def reach(
         principal=f"p-{subject}",
         headless=headless,
         unreadable=unreadable,
+        reader=reader,
         verdicts=dict(verdicts),
         default=default,
     )

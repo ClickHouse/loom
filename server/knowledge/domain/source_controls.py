@@ -544,6 +544,14 @@ def swept_of(detail: Mapping[str, Any]) -> list[str]:
     return _strings(detail.get("swept_rules"))
 
 
+def sweep_cursors_of(detail: Mapping[str, Any]) -> dict[str, str]:
+    """Where each rule's sweep goes on (`sweep_cursor`): rule id -> the address after
+    which it scans. An entry that does not read is left out, and the row's next cursor
+    write drops it."""
+    raw = detail.get("sweep_cursor")
+    return {r: c for r, c in raw.items() if isinstance(c, str)} if isinstance(raw, dict) else {}
+
+
 def purge_owed(detail: Mapping[str, Any]) -> dict[str, int]:
     """The purges thread rewrites still owe (`purge_owed`): address -> the revision below
     which its versions go. An entry that does not read is left out, and the row's next
@@ -583,9 +591,7 @@ def apply_state_delta(
         swept = [r for r in _strings(out.get("swept_rules")) if r not in delta.swept_drop]
         out["swept_rules"] = list(dict.fromkeys([*swept, *delta.swept_add]))
     if delta.cursor_set or delta.cursor_drop:
-        kept = out.get("sweep_cursor")
-        cursor: dict[str, Any] = kept if isinstance(kept, dict) else {}
-        cursor = {k: v for k, v in cursor.items() if k not in delta.cursor_drop}
+        cursor = {k: v for k, v in sweep_cursors_of(out).items() if k not in delta.cursor_drop}
         out["sweep_cursor"] = {**cursor, **delta.cursor_set}
     if delta.rule_removed_add:
         removed = out.get("rule_removed")

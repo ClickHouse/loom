@@ -229,27 +229,27 @@ def test_an_org_wide_op_runs_in_the_installs_org(seen: Seen) -> None:
     assert seen == [("AuditListInput", "dev", None, None)]
 
 
-def test_a_code_or_tracker_op_keeps_its_plane_org(seen: Seen) -> None:
-    """Their org defaults to the plane's in the gate, not to the install's."""
+def test_a_code_op_keeps_its_plane_org_and_a_tracker_op_takes_the_installs(seen: Seen) -> None:
+    """A code op's org defaults to the plane's in the gate, not to the install's. A tracker
+    op acts in the install's org, as other ops do, and never gets its memory namespace."""
     from server.transport.gates import with_single_user_identity
 
-    for name in ("tracker.item", "code.search"):
-        args = {"number": 1, "query": "q"}
-        filled = asyncio.run(with_single_user_identity(OPERATIONS_BY_NAME[name], args, None))
-        assert filled == args
+    args = {"number": 1, "query": "q"}
+    code = asyncio.run(with_single_user_identity(OPERATIONS_BY_NAME["code.search"], args, None))
+    assert code == args
+    item = OPERATIONS_BY_NAME["tracker.item"]
+    assert asyncio.run(with_single_user_identity(item, args, None)) == {**args, "org": "dev"}
 
 
-@pytest.mark.parametrize("tracker_org", ["", "acme"])
 @pytest.mark.parametrize("body", [{"numbers": [1]}, {"namespace": "tracker-x", "numbers": [1]}])
 def test_a_tracker_call_reaches_its_handler_over_mcp_as_over_http(
-    seen: Seen, monkeypatch: pytest.MonkeyPatch, tracker_org: str, body: dict[str, Any]
+    seen: Seen, monkeypatch: pytest.MonkeyPatch, body: dict[str, Any]
 ) -> None:
-    """A tracker call with no token keeps the plane's identity on both transports: MCP
-    fills in neither the install's org nor its memory namespace, so the handler gets the
-    same input, and a call naming no namespace fails validation naming it on both."""
+    """A tracker call with no token acts in the install's org on both transports, and
+    neither fills in its memory namespace, so the handler gets the same input, and a call
+    naming no namespace fails validation naming it on both."""
     from server.transport import mcp_call
 
-    monkeypatch.setattr(settings, "tracker_org", tracker_org)
     monkeypatch.setattr(settings, "code_org", "")
     op = OPERATIONS_BY_NAME["tracker.item"]
     monkeypatch.setitem(
@@ -261,7 +261,9 @@ def test_a_tracker_call_reaches_its_handler_over_mcp_as_over_http(
     params = {"name": op.mcp_tool_name, "arguments": dict(body)}
     mcp = asyncio.run(mcp_call._call_tool(1, params, auth=None))
     assert seen == over_http
-    if not over_http:
+    if over_http:
+        assert over_http == [("TrackerItemInput", "dev", "tracker-x", None)]
+    else:
         assert _missing(http) == {"namespace"}
         refused = mcp["result"]["structuredContent"]
         assert refused["code"] == "VALIDATION_FAILED"
@@ -269,14 +271,11 @@ def test_a_tracker_call_reaches_its_handler_over_mcp_as_over_http(
 
 
 @pytest.mark.parametrize("op_name", ["tracker.contract", "tracker.source.list"])
-@pytest.mark.parametrize(("tracker_org", "org"), [("acme", "acme"), ("", "dev")])
-def test_a_tracker_op_whose_org_is_required_runs_where_the_tracker_lives(
-    seen: Seen, monkeypatch: pytest.MonkeyPatch, op_name: str, tracker_org: str, org: str
+def test_a_tracker_op_whose_org_is_required_runs_in_the_installs_org(
+    seen: Seen, monkeypatch: pytest.MonkeyPatch, op_name: str
 ) -> None:
     """A call with no token to a tracker op whose org is required that leaves the org out
-    runs in the tracker org, as one naming "-" does. With no tracker org, an HTTP call has
-    none to take and names it; MCP hides `org` from the tool, so its call gets the org the
-    tracker's sources live in, where its other ops act: the install's."""
+    runs in the install's org over HTTP and over MCP, which hides `org` from the tool."""
     from server.transport import mcp_call
 
     ran: list[str] = []
@@ -285,7 +284,6 @@ def test_a_tracker_op_whose_org_is_required_runs_where_the_tracker_lives(
         ran.append(inp.org)
         raise RuntimeError("recorded; the handler's answer is not under test")
 
-    monkeypatch.setattr(settings, "tracker_org", tracker_org)
     monkeypatch.setattr(settings, "code_org", "")
     op = OPERATIONS_BY_NAME[op_name]
     monkeypatch.setitem(
@@ -295,12 +293,10 @@ def test_a_tracker_op_whose_org_is_required_runs_where_the_tracker_lives(
 
     ops = [dataclasses.replace(o, handler=_org_of) if o is op else o for o in ALL_OPERATIONS]
     monkeypatch.setattr(http_mod, "ALL_OPERATIONS", ops)
-    http = _post(op.name, {})
-    if not tracker_org:
-        assert _missing(http) == {"org"}
+    _post(op.name, {})
     params = {"name": op.mcp_tool_name, "arguments": {}}
     asyncio.run(mcp_call._call_tool(1, params, auth=None))
-    assert ran == ([org] if tracker_org else []) + [org]
+    assert ran == ["dev", "dev"]
 
 
 @pytest.mark.parametrize("key", ["Org", "organization"])

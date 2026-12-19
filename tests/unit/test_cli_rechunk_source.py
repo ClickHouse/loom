@@ -191,6 +191,7 @@ class _World:
             self.embedder,
             writes.embedding_texts(plan),
             source_uris=[body.source_uri],
+            copies_of=[body.source_uri],
             path=kw["embed_path"],
         )
         if (error := self.raises.get(body.source_uri)) is not None:

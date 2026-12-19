@@ -921,11 +921,12 @@ does.
 
 ## LoomLiveLegFailing
 
-More than a quarter of one engine kind's live legs over 15 minutes, with at least 20 legs,
-end `unavailable: upstream_error`: the upstream the registrations of that kind read
-answers with errors, or cannot be reached. The live metrics count only legs run outside
-private work; a connected source's search runs under it and leaves only audit rows that
-name the source, with no outcome
+More than a quarter of one kind's live legs over 15 minutes, with at least 20 legs, end
+`unavailable: upstream_error`: the upstream of that kind answers with errors, or cannot be
+reached. A leg's `kind` is its registration's engine, or for a fresh read's `verify` leg
+its source's kind ([fresh reads](../architecture/live-broker.md#fresh-reads)). The live
+metrics count only legs run outside private work; a connected source's search runs under
+it and leaves only audit rows that name the source, with no outcome
 ([live broker](../architecture/live-broker.md#private-work)).
 
 First step: list the failing legs with `audit.list` for `event_type` `live.leg`; each row
@@ -960,17 +961,33 @@ a build that accepts the new value.
 
 ## LoomLiveBreakerOpen
 
-Live breakers of one engine kind opened at least 3 times in 15 minutes, counted outside
-private work only, as the leg metrics are. Each process keeps its own breaker per
-registration: it opens after `live_breaker_failures` failures in a row, refuses that
-registration's legs (`unavailable: breaker_open`) for `live_breaker_cooldown_s`, then
-lets one probe through. A registration that stays down opens again after each cooldown,
-in each process.
+Live breakers of one kind opened at least 3 times in 15 minutes, counted outside private
+work only and under the kind the leg metrics name, a fresh read's source kind included.
+Each process keeps its own breaker per registration: it opens after
+`live_breaker_failures` failures in a row, refuses that registration's legs
+(`unavailable: breaker_open`) for `live_breaker_cooldown_s`, then lets one probe through.
+A registration that stays down opens again after each cooldown, in each process.
 
 First step: list the `live.breaker` audit rows (`audit.list` with `event_type`
 `live.breaker`); each names the registration and its `from` and `to` states. Then read
 that registration's `live.leg` rows, as for
 [LoomLiveLegFailing](#loomlivelegfailing).
+
+## LoomRemoteRegistrationUnsafe
+
+At least one live source has not served for 10 minutes: its last checklist run refused it,
+or no run passed within `live_registration_check_max_age_s`. Its calls read
+`unavailable: registration_refused`. The `live_registration_check` worker sets the gauge
+on the workers-lease holder each pass, and a process that loses the lease sets it to 0.
+
+First step: run `live.source.list` in each namespace that registers live sources; a
+source reads `serving` `refused` or `stale`, and a namespace admin sees its `checks`, each
+failing item with its fix. The `live.source.notice` audit rows name the sources the
+worker's runs turned refused. Fix the item on the target, then run `live.source.check` for
+the source, which answers the new verdict. A source that stays `stale` while its runs
+never finish within 40 seconds has a slow target or too many objects; the
+`loom.live.check_failures` counter reads `reason="timeout"` for it. Remove a source that
+should not serve any more with `live.source.remove`.
 
 ## Related
 

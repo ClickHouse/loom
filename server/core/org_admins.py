@@ -19,12 +19,12 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import hmac
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
 
-from server.core import leases, pg
+from server.core import governance_journal, leases, pg
 from server.core.ch import get_client, sequential_reads
 from server.core.datetimes import as_aware_utc
 from server.core.errors import OverloadedError, PreconditionFailedError
@@ -54,6 +54,7 @@ _LIVE = (
 # The org's live admin rows. A removal that keeps one reads them FOR UPDATE, so two
 # removals that would each leave the other the last one run one after the other.
 _ADMINS = "SELECT subject FROM loom.org_admins WHERE org = $1 AND revoked_at IS NULL"
+TABLE = "loom.org_admins"
 # Every column of ClickHouse's loom.org_admins: each write inserts the whole row.
 CH_COLUMNS = ("org", "subject", "granted_at", "revoked_at", "version")
 _CH_ADMIN = (
@@ -163,6 +164,11 @@ async def claimable(org: str) -> Claimable | None:
 async def grant(org: str, subject: str) -> None:
     """Make `subject` an org admin of `org`, again if it was revoked. With no router,
     LeaseRefused when the org's lease was not taken: nothing was written."""
+    granted = {"org": org, "subject": subject, "revoked_at": None}
+    await governance_journal.governed_write(TABLE, [granted], lambda: _grant(org, subject))
+
+
+async def _grant(org: str, subject: str) -> None:
     if not local():
         await pg.execute(_GRANT, org, subject)
         return
@@ -176,17 +182,16 @@ async def revoke(org: str, subject: str, *, keep_one: bool = False) -> datetime 
     """Revoke `subject`'s org admin row of `org`. When it was revoked (now, or by an earlier
     call), or None when the subject never held one. `keep_one`: refuse (`last_admin`) when
     its live row is the org's last one. With no router, LeaseRefused when the org's lease
-    was not taken."""
+    was not taken. Journalled once the refusal no longer applies, so a refused revocation
+    leaves no record."""
     if not local() and not keep_one:
-        revoked_at: datetime | None = await pg.fetchval(_REVOKE, org, subject)
-        return revoked_at
+        return await _revoked(org, subject, pg.fetchval)
     if not local():
         async with pg.transaction() as conn:
             live = {str(r["subject"]) for r in await conn.fetch(f"{_ADMINS} FOR UPDATE", org)}
             if live == {subject}:
                 raise last_admin(org, subject)
-            revoked_at = await conn.fetchval(_REVOKE, org, subject)
-            return revoked_at
+            return await _revoked(org, subject, conn.fetchval, conn)
     async with _admin_lease(org):
         row = await _admin_row(org, subject)
         if row is None:
@@ -197,9 +202,32 @@ async def revoke(org: str, subject: str, *, keep_one: bool = False) -> datetime 
         if keep_one and await _ch_admins(org) == {subject}:
             raise last_admin(org, subject)
         now = datetime.now(UTC)
-        revoked = now.replace(tzinfo=None)
-        await _insert_admin(org, subject, row["granted_at"], revoked, _next_version(row))
+        stored = {"org": org, "subject": subject, **row}
+        revoked = {**stored, "revoked_at": now.replace(tzinfo=None), "version": _next_version(row)}
+        await governance_journal.governed_write(
+            TABLE,
+            [revoked],
+            lambda: _insert_admin(
+                org, subject, row["granted_at"], revoked["revoked_at"], revoked["version"]
+            ),
+            stored=[stored],
+        )
         return now
+
+
+async def _revoked(
+    org: str, subject: str, fetchval: Callable[..., Awaitable[Any]], conn: Any = None
+) -> datetime | None:
+    """The Postgres revocation of the subject's row, through the governance journal (in
+    `conn`'s transaction when given)."""
+    revoked_at: datetime | None = await governance_journal.governed_write(
+        TABLE,
+        [{"org": org, "subject": subject}],
+        lambda: fetchval(_REVOKE, org, subject),
+        sets={"revoked_at": datetime.now(UTC).replace(tzinfo=None)},
+        pg_conn=conn,
+    )
+    return revoked_at
 
 
 @asynccontextmanager

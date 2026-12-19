@@ -18,9 +18,9 @@ monotonic deadline and the caller's reach:
    reads the registration's namespace, and the operation's audience when it names one
    (`not_found` otherwise); the reach could be read (`unavailable: reach_unverified`
    otherwise); a caller with no person behind it reaches no connected or on-behalf-of
-   registration (`skipped: identity`); the registration passed its checks
-   (`unavailable: registration_refused` otherwise). A registration of another org reads
-   `not_found`.
+   registration (`skipped: identity`); the registration serves
+   (`unavailable: registration_refused` otherwise, [below](#checks-and-their-age)). A
+   registration of another org reads `not_found`.
 2. **Start together.** The admitted legs are started in one event-loop turn, so their
    starts differ by less than 50 ms.
 3. **Read the cache.** A leg whose operation has a cache time answers from this
@@ -216,6 +216,10 @@ and its parameters, or of the statement), `params_digest`, `state`, `reason`, `r
 rows of one run go in one fail-open insert per namespace, answered once ClickHouse queued
 them, and awaited through a shield so a late cancel never drops one.
 
+A [fresh read](#fresh-reads)'s `verify` leg also names the one item it read, as
+`locators`: the copy's address, whether or not the upstream answered. A search leg's hits
+are named by its receipts instead.
+
 A leg run under [private work](#private-work) leaves the same row with only the fields
 that name its registration and operation (`source_id`, `source_name`, `engine`,
 `credential_mode`, `operation_id`, `digest`) and `private: true`.
@@ -260,6 +264,73 @@ which say the same, leave no row. What the row keeps is what readers already see
 actor and time a marked request's own event row shows, and the source, which
 `knowledge.source.list` lists to every reader of its namespace.
 
+## Fresh reads
+
+A fresh read re-reads one cited copy upstream, through its source's own credential, and
+answers the item's current state (`server/live/app/fresh.py`). `fresh.item_of` names the
+copy a document row is (`server.core.fresh.FreshItem`): the row must be one a source's
+sync wrote, under the source's tag, or for a mirrored copy under its registration's
+`source-id:` tag and address. `fresh.verify` reads it in one `verify` leg and answers
+`Fresh`, or `FreshUnavailable` with the reason none was read.
+
+Each kind registers one reader (`server/knowledge/app/read_item.py`):
+
+| Kind     | Re-reads                                                                                                                                                                                                                                                                                                                                                              | `gone` on                                                                                                                     |
+| -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `slack`  | a thread's parent in one request: its newest reply's time, as the sync stamps the revision; it reads changed on the sync's own refetch test against the copy's reply count, message count and read time (`thread_behind`): a parent edited since the copy was read, a deleted parent the copy still holds, or a reply count that changed; a channel-day has no reader | not found, and missing from the channel's history while Slack returns an older message of the channel, or shown deleted there |
+| `linear` | a document's state, last update and link in one request; its text as for `notion`, while it is in one of the source's projects; in another project it is `moved`                                                                                                                                                                                                      | trashed, archived or not found                                                                                                |
+| `notion` | a page's last edit, title and link; its blocks only when the text is asked for and the revision differs from the copy's                                                                                                                                                                                                                                               | in the trash or not found                                                                                                     |
+| `gdrive` | a file's last change, name and link, a native document's text as above, and for a mirrored source the file's current permissions                                                                                                                                                                                                                                      | trashed or not found                                                                                                          |
+
+A not-found the kind's evidence does not confirm reads `unknown`, which answers
+`unavailable`, never `gone`: the evidence is the one the kind's sync removes a copy on,
+so a slack thread that may be below the oldest history Slack returns, whose copy the sync
+keeps, reads `unknown` too. A reader maps only its client's typed errors and logs
+nothing. The live plane imports the readers inside its functions.
+
+- **Who may read.** The caller's role on the source's namespace is read first, so a
+  namespace the caller may not read says nothing of its sources (`not_permitted`). A
+  `shared` source reads under its own credential, as a `service` leg. A `connected`
+  source reads only for its owner, under the owner's own account, checked again around
+  the call; anyone else, or a caller with no person, reads `not_permitted`. Any other
+  credential mode, a kind with no reader, an address its reader does not bind, and a
+  mirrored copy of an earlier source of the same name read `no_binding`.
+- **Exclusion rules.** Before the leg runs, the source's active exclusion rules are read
+  and each is judged on the copy as stored (`read_item.excluded`, through
+  `source_rules.copies_matched`, in the mirror for a mirrored source): a field rule on
+  the copy's channel, its starter from its turn map or its text's length. A copy a rule
+  removes whole reads `excluded` and its upstream is not read. A fresh read is an
+  upstream read, so it applies the rules as the sync gate does, every active rule from
+  its save, a rule whose change is still pending included; governance's sweep waits for
+  that change to apply before it removes the copy, so while it is pending a fresh read
+  refuses a copy that search still serves. Rules that cannot be read answer
+  `unavailable`, as they block a sync turn. What the read returns is not judged again:
+  an item that changed upstream into a rule's match reads changed, so its source's sync
+  is asked to run, and that sync's gate keeps the item from being stored and notes the
+  copy for governance to remove.
+- **A mirrored copy.** A present item is shown only when its current access list, read
+  now, admits the caller (`source_access.current_access_admits`): by the caller's
+  verified identity, the list's owner and the source's group evidence within
+  `knowledge_source_acl_stale_seconds`, as a mirror read admits a copy. A caller with no
+  verified identity passes only a list open to anyone. A connected source's list also
+  admits its owner, whose own account read it, even when the store withholds the share
+  list; any other withheld list, and evidence that cannot be read, admit nobody.
+  Otherwise the answer is `no_access` with every other field empty. A mirrored or
+  connected item is read as [private work](#private-work), in a request that carries the
+  privacy flag.
+- **Budget and failures.** The leg draws on the budget its source's sync turns draw on
+  (`source_draw.key_parts`), so a sync's pause holds the read too: an upstream 429 or a
+  budget that refuses reads `rate_limited` with `retry_after_s`. An upstream failure runs
+  once more and then counts against the breaker. A credential that does not open, or that
+  the upstream refuses, reads `unavailable` and frees the breaker, since it is the
+  source's alone. A read is never answered from the cache.
+- **The copy.** A fresh read never writes the copy: the leg's audit row and the sync
+  request below are its only writes. An item that is gone, moved or changed asks its
+  source's sync to run after the reply, under the namespace's sources lease and while the
+  source is active under the same id, at most once a source every `FRESH_SYNC_SPACING_S`
+  (60 s) in a process. The request stamps no delivery time, and retiring the copy stays
+  with the sync's own evidence.
+
 ## Registrations
 
 A registered upstream is one row per version in `loom.live_sources`, keyed by
@@ -294,6 +365,18 @@ and stores nothing when a check fails:
    it. The driver's exception type and ClickHouse's code pick one of three fixed
    sentences; the driver's text, which can name the login and the address, is never
    logged or answered.
+4. **Read only** (items 4 to 10, `server/live/app/checklist.py`), on the login's
+   connection: `readonly` and `allow_ddl`, the pinned limits, the grants, the
+   quota, the settings every statement sends, and a read of each object. A setting is
+   judged by the server, never by the client library: each trial carries a value Loom
+   computes in its text (`SELECT 1 SETTINGS readonly = 0`, a limit raised tenfold,
+   `'break'`), and counts as refused only for the codes 164 (`READONLY`) and 452
+   (`SETTING_CONSTRAINT_VIOLATION`); the settings item reads `system.settings.readonly`
+   and runs one statement sending them all. `system.processes` must be unreadable or
+   filtered by a row policy, which the plan of a count over it shows: a count of other
+   users' rows is 0 whenever nobody else runs a statement. The objects are read at most
+   `limits.max_in_flight` at once, and their description is stored in `objects_json`,
+   bounded at 2 MiB, with a row count only for an attested object.
 
 Every statement on a target is read raw (`server/live/store/remote_clickhouse.py`) and
 parsed on the event loop: the driver's own query path parses in the loop's default
@@ -309,6 +392,31 @@ never ran there, and the registration reads `pending` until its spec is approved
 new target. `live.source.add`, `.rotate` and `.remove` are kept off MCP: the first two
 carry a credential, and a person removes a source.
 
+### Checks and their age
+
+The `live_registration_check` worker passes every 60 s and runs the checklist again, every
+item before the golden one, on the registrations whose `checked_at` is
+`live_registration_recheck_s` old, the longest unchecked first (`sources.recheck`;
+`live.source.check` runs it for one registration at once). The golden item keeps what
+approval found. A run is bounded at 40 s as a whole, starts only while the pass has 60 s
+left before its 240 s deadline, and holds a per-registration claim
+(`live.check/<org>/<namespace>/<name>`) sized from that bound, so a slow target ends its
+own run, never the pass. The write reads the head again under the namespace's claim and
+drops the verdict when the credential, the target or the objects changed meanwhile. A
+failing run writes `refused` and keeps `check_ok_at` and `objects_json` from the last
+passing one; a run cut at its bound writes only `checked_at`, which moves the registration
+behind the others due. A worker run that turns a registration refused writes a
+`live.source.notice` audit row, and each worker run that reads it refused, when its
+namespace names a reminder inbox, sends a `live.source.refused` inbox event, stored once
+per registration and UTC day, so a notice a failed read or delivery lost goes out on a
+later run.
+
+`registrations.serving_state` is the one rule for whether a registration serves, read by
+the broker's classify step and by `live.source.list` (`serving`, `check_expires_at`): a
+pending or refused registration reads its check state; a ready one serves until
+`check_ok_at` plus `live_registration_check_max_age_s`, and reads `stale` past it or with
+no passing check. Native sources have no checklist and are not aged.
+
 ## Metrics
 
 `loom.live.legs` {`kind`, `state`, `reason`}, `loom.live.leg_duration` (s) {`kind`,
@@ -317,9 +425,17 @@ carry a credential, and a person removes a source.
 refusal reason, empty for none and `other` for anything else, so every attribute is a
 closed set ([telemetry](../features/observability/telemetry.md#live-legs)). The alerts
 `LoomLiveLegFailing`, `LoomLiveCeilingHits` and `LoomLiveBreakerOpen` read them
-([alerts](../operations/alerts.md#loomlivelegfailing)). They count only the legs run
-outside [private work](#private-work), so a connected source's search is in none of them,
-and its `live.leg` rows hold no outcome.
+([alerts](../operations/alerts.md#loomlivelegfailing)). `kind` is the registration's
+engine, but a `verify` leg's is its source's kind, in the leg metrics and its breaker's
+transitions alike. `loom.live.verifies` {`kind`, `outcome`} counts
+[fresh reads](#fresh-reads): `outcome` is the item's state or the reason none was read.
+They count only the legs and reads outside [private work](#private-work), so a connected
+source's search is in none of them, and its `live.leg` rows hold no outcome. The check
+pass counts `loom.live.check_failures` {`reason`} and `loom.live.owner_notices` {`kind`},
+and sets the gauge `loom.live.registrations_unsafe` on the workers-lease holder, which
+`LoomRemoteRegistrationUnsafe` reads
+([alerts](../operations/alerts.md#loomremoteregistrationunsafe)); a process that loses the
+lease sets it to 0, since a gauge keeps exporting its last value.
 
 ## Rolling upgrades
 
@@ -337,4 +453,9 @@ this build, since an older replica refuses the value. A `search.query` request's
 The cache, the shared calls and the per-registration limit live in each process and
 start empty, so builds side by side share none of them; the upstream budget is the
 deployment's, and every build that draws on it shares it. A leg's `retry_after_s` is
-optional; a build that does not know it leaves it out.
+optional; a build that does not know it leaves it out. The check pass and the age rule run
+on this build only, and an earlier build serves no ClickHouse leg; a `live.source.refused`
+inbox event is written only once every live replica can erase task events, and an earlier
+reader shows it by its type. A fresh read adds no table or column: a kind a build registers
+no reader for reads `no_binding` there, its audit row's `locators` is one more subject
+field, and its sync request is the one a delivery writes, less the delivery time.

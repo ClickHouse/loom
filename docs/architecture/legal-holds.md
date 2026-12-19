@@ -324,7 +324,7 @@ holds before rolling back below it. The rules are in [rolling upgrades](rolling-
 ## A restore
 
 Under the Postgres authority every hold write also records its row in Postgres
-`loom.legal_holds` (`122_legal_holds.sql`, `server/knowledge/store/pg_legal_holds.py`): one
+`loom.legal_holds` (`124_legal_holds.sql`, `server/knowledge/store/pg_legal_holds.py`): one
 row per `(org, namespace, hold_no)` with the columns of the hold's newest ClickHouse row.
 A place, an update, a release, the erasure's mark and the erasure's scrub each insert the
 ClickHouse row and then upsert the record, which keeps the row with the higher version,
@@ -361,7 +361,9 @@ before it runs any erasure again, in one direction:
   restore point is active with its targets, one released after it is released, and one
   changed after it has its newer targets. The older versions the restore brought back stay
   as any change leaves them; those of a hold released scrubbed are deleted by the release
-  leg's next pass, or by the replay of its namespace's erasure.
+  leg's next pass, or by the replay of its namespace's erasure. The insert writes no
+  governance record, since the hold write that made each row wrote its own
+  ([governance journal](governance-journal.md#the-guard)).
 - After a Postgres restore it records each hold's newest ClickHouse row the record lacks
   or holds at an older version.
 

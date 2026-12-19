@@ -40,7 +40,7 @@ class MentorHint(BaseModel):
     # The counts the rule fired on — checkable, never a value. For a hint about one key or
     # one key prefix, also the name `mentor.brief` read from the request ledger for this
     # brief, given only while a live row of the namespace holds the key, or a numbered key
-    # under the prefix; for `tracker_unused`, also the names of the tracker org's sources.
+    # under the prefix; for `tracker_unused`, also the names of the org's tracker sources.
     evidence: dict[str, Any] = Field(default_factory=dict)
     # The plane of the first of the hint's ops that has one (a `planes` name), null when none
     # does.
