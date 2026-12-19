@@ -2129,6 +2129,7 @@ class _CopyConn:
         self.events = events
         self.open = False
         self.sql: list[str] = []  # each statement whole
+        self.delete_scopes: list[frozenset[str]] = []  # the path's tables at each delete
 
     def transaction(self) -> Any:
         from contextlib import asynccontextmanager
@@ -2145,6 +2146,8 @@ class _CopyConn:
         assert self.open
         self.sql.append(sql)
         self.events.append(("pg", sql.split(" WHERE")[0], args))
+        if sql.startswith("DELETE"):
+            self.delete_scopes.append(governance_journal.scope_tables())
         return "OK"
 
     async def fetch(self, sql: str, *args: Any) -> list[Any]:
@@ -2240,6 +2243,10 @@ async def test_a_copy_locks_then_checks_mutations_before_it_touches_the_scope(
         "loom.knowledge_datasets",
         "loom.authority_mover_scopes",
     ]
+    # The scope's deletes run on the `authority.move` path, whose tables are those deleted;
+    # the mover rows hold no content.
+    rule = governance_journal.REMOVAL_PATHS["authority.move"]
+    assert conns[-1].delete_scopes == [rule.tables] * 4 + [frozenset()]
     # Only the partitions this pass read again: a skipped partition keeps the scope's
     # verified row, so the next pass skips it too.
     deleted = next(q for q in conns[-1].sql if q.startswith("DELETE FROM loom.authority_mover"))

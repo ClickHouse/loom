@@ -143,10 +143,12 @@ The test fails until the function's `DELETE_SITES` entry maps it to a path whose
 hold every table it deletes from, and fails for a path that no `removal`,
 `not_journalled` or `journalled_by` call names.
 
-The scan does not follow a loop over a tuple of tables built at import: the authority
-migration's deletes loop over `authority_copy.SCOPE_TABLES`, and
-`tests/unit/test_authority_copy.py` and `tests/unit/test_authority_mover.py` hold the tables
-of their paths, `authority.copy_forget` and `authority.move`, to it.
+The scan does not follow a loop over a tuple of tables built at import, as the authority
+migration's deletes are, so `tests/unit/test_authority_mover.py` and
+`tests/unit/test_authority_copy.py` check the path each of them runs on: a scope's copy
+deletes on the mover's path, `authority.move`, and a namespace's removal from the pre-copy
+on `authority.copy_forget`, both naming exactly `authority_copy.SCOPE_TABLES`, and an org's
+removal from it runs on `org.delete`, whose tables are every content table.
 
 ## No journal store
 

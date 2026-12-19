@@ -501,19 +501,22 @@ async def forget_org(copy: Marker, org: str, left_s: Callable[[], float]) -> Non
     if pg.unstorable(org):
         return
     limit = settings.org_delete_batch_rows
-    for table in (*ORG_TABLES, *SCOPE_TABLES, _MOVER_SCOPES):
-        marked = [FORGOTTEN] if table == _MOVER_SCOPES else []
-        n, after = limit, None
-        while n == limit:  # fewer rows than a batch: none of them left
-            # No session once the time ran out, nor a wait for one past it.
-            wait_s = _ms_left(org, left_s) / 1000
-            # A session a transaction: the long place is free between them for an erasure's,
-            # a redaction's or a privacy purge's removal from the copy.
-            async with _session(wait_s) as conn, _locked(conn, copy, org, left_s):
-                row = await conn.fetchrow(
-                    _batch_sql(table, after is not None), org, limit, *marked, *(after or [])
-                )
-            n, after = int(row["n"]), row["last"]
+    # On the org deletion's path, which the delete scan cannot match to this loop either: a
+    # test holds each batch to it.
+    with governance_journal.journalled_by("org.delete"):
+        for table in (*ORG_TABLES, *SCOPE_TABLES, _MOVER_SCOPES):
+            marked = [FORGOTTEN] if table == _MOVER_SCOPES else []
+            n, after = limit, None
+            while n == limit:  # fewer rows than a batch: none of them left
+                # No session once the time ran out, nor a wait for one past it.
+                wait_s = _ms_left(org, left_s) / 1000
+                # A session a transaction: the long place is free between them for an
+                # erasure's, a redaction's or a privacy purge's removal from the copy.
+                async with _session(wait_s) as conn, _locked(conn, copy, org, left_s):
+                    row = await conn.fetchrow(
+                        _batch_sql(table, after is not None), org, limit, *marked, *(after or [])
+                    )
+                n, after = int(row["n"]), row["last"]
 
 
 async def org_residue(copy: Marker, org: str, left_s: Callable[[], float]) -> dict[str, int]:

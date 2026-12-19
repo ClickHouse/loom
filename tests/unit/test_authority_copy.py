@@ -62,7 +62,8 @@ class _Conn:
         self.lock_s, self.batch_s = lock_s, batch_s
         self.place_waits: list[float | None] = []  # each session's bound on its place
         self.commit_cancelled = False  # the COMMIT raises a cancel and rolls back
-        # The content tables each delete ran inside a journal path for.
+        # The content tables each delete, or batch of an org's removal, ran inside a journal
+        # path for.
         self.delete_scopes: list[frozenset[str]] = []
 
     def _sent(self, sql: str, args: tuple[Any, ...]) -> None:
@@ -103,6 +104,7 @@ class _Conn:
     async def fetchrow(self, sql: str, *args: Any) -> dict[str, Any] | None:
         self._sent(sql, args)
         if sql.startswith("WITH batch AS"):  # a batch of an org's removal
+            self.delete_scopes.append(governance_journal.scope_tables())
             table = sql.split(" FROM loom.")[1].split()[0]
             n = min(self.rows.get(table, 0), args[1])
             if n:
@@ -450,6 +452,8 @@ async def test_an_orgs_removal_deletes_all_its_rows_and_refusals_a_batch_at_a_ti
     await authority_copy.forget_org(COPY, "o", lambda: 1.0)
     assert all(n == 0 for n in conn.rows.values())
     transactions = conn.transactions()
+    # Each batch runs on the org deletion's path, whose tables are every content table.
+    assert conn.delete_scopes == [frozenset({governance_journal.ALL})] * len(transactions)
     # A long place a transaction, free between them for an erasure's, a redaction's or a
     # privacy purge's removal, which would otherwise wait for the org's whole share of the
     # pass.
