@@ -306,8 +306,7 @@ async def read_cell_rows(ids: list[str], conn: Any = None) -> dict[str, dict[str
 
 async def read_live(ch: Any, *, all_deployments: bool = False) -> list[dict[str, Any]]:
     """Newest live beat per process. Ordinary reads cache this process's kind; security
-    checks can include every process sharing the database. No setting of the user's profile
-    cuts the list short (`WHOLE_SQL`)."""
+    checks can include every process sharing the database."""
     global _live, _live_seq, _live_cached_seq
     _live_seq += 1
     seq = _live_seq
@@ -326,6 +325,7 @@ async def read_live(ch: Any, *, all_deployments: bool = False) -> list[dict[str,
 
 
 async def _read_live_keeper(ch: Any, all_deployments: bool) -> list[dict[str, Any]]:
+    """No setting of the user's profile cuts the list short (`WHOLE_SQL`)."""
     rows = await ch.query_all(
         f"""
         SELECT instance_id,
