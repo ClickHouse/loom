@@ -309,9 +309,9 @@ def test_activation_triggers_are_one_list_on_both_tiers():
         "Do NOT call for general knowledge",
     ):
         assert must in coding_s["description"], must
-    # The same schema less the date window and the section options, which the coding
-    # listing does not list.
-    unlisted = ("since", "until", "sections", "coverage")
+    # The same schema less the date window, the section options and the live deadline,
+    # which the coding listing does not list.
+    unlisted = ("since", "until", "sections", "coverage", "live_deadline_ms")
     core_schema = core_s["inputSchema"]
     assert set(unlisted) <= core_schema["properties"].keys()
     assert coding_s["inputSchema"] == {

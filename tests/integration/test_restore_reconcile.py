@@ -1238,6 +1238,12 @@ async def test_held_knowledge_deliveries_count_their_attempts_from_none(
             got = await read()
             assert got["attempts"] == 0
             assert got["last_error"] == pg_lease.HELD_BY_RECONCILE and got["parked"]
+            # A text document: re-chunked, not ingested again.
+            assert [
+                (h["source_uri"], h["uploaded"], h["original_filename"])
+                for h in await pg_documents.held_sources()
+                if (h["org"], h["namespace"]) == (o.org, o.ns)
+            ] == [("kb://parked", False, "")]
     finally:
         await pg_documents.release_held()
 
