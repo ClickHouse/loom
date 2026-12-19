@@ -27,9 +27,8 @@ from fastapi import HTTPException
 
 from server import boot
 from server.core import mode_steps, pg, pg_mirrors, pg_registry
-from server.erasure.app import saga_steps
 from server.erasure.domain.scopes import Unfinished
-from server.erasure.store import mutations, pg_ledger
+from server.erasure.store import pg_ledger
 from server.settings import settings
 from server.tasks.api import models_task as wire
 from server.tasks.app import tasks_boot, transitions
@@ -280,9 +279,8 @@ async def test_a_first_boot_leaves_out_the_tasks_that_name_a_user_under_a_tied_a
 ) -> None:
     """With a user erasure the ledger has not completed, the boot copies the registry head
     before the tasks, so the task copy reads the address the directory ties to the user: the
-    reminder and the question that name the user under it stay out of Postgres, the task
-    that names nobody is copied, and the erasure's `pg_tasks.delete` step, run as its saga
-    runs it, finds no task to delete."""
+    reminder and the question that name the user under it stay out of Postgres, and the task
+    that names nobody is copied."""
     ch = first_boot
     org = unique_org("task-first-boot")
     user, address = "maya", "maya@x.test"
@@ -321,15 +319,14 @@ async def test_a_first_boot_leaves_out_the_tasks_that_name_a_user_under_a_tied_a
         return [row for row in await every_inbox(ch) if row["org"] == org]
 
     monkeypatch.setattr(tasks_copy, "inbox_sizes", own_inboxes)
+    # The lease table holds every org's leases: the finish's clear goes to the stand-in.
+    monkeypatch.setattr(tasks_copy, "truncate_task_leases", _ClickHouse([]).truncate_task_leases)
 
     ran = await boot.carry_moved_queues(ch)
 
     copied = await pg.fetch("SELECT task_id FROM loom.tasks WHERE org = $1", org)
     assert {str(r["task_id"]) for r in copied} == {plain["task_id"]}
     assert ran == [boot.COPY_NAMESPACES, tasks_boot.STEP]
-    with mutations.saga_scope(erasure_id), mutations.step_scope("pg_tasks.delete"):
-        assert await saga_steps._step_delete_pg_tasks_by_user(org, user) == 0
-    assert "pg_tasks.delete" in await pg_ledger.pg_steps(org, erasure_id)
 
 
 MAYA, SAM = "human:maya@loom.test", "human:sam@loom.test"

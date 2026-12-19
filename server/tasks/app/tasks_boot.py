@@ -114,7 +114,7 @@ def mode_step(ch: Any, unfinished: Unfinished) -> mode_steps.Split:
         if (org, inbox) not in keepers:
             keepers[org, inbox] = await tasks_copy.duplicate_keys(ch, org, inbox)
         if org not in erased:
-            # An empty registry head ties no spelling to a user.
+            # The directory reads the registry head.
             await mode_steps.require_passed(REGISTRY_COPIED)
             erased[org] = await names_the_users(org, [u for o, u in unfinished.users if o == org])
         rows = await tasks_copy.page(

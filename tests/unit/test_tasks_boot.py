@@ -153,6 +153,8 @@ class _Postgres:
         self.passed = {tasks_boot.REGISTRY_COPIED}
         # The accounts ClickHouse's registry holds, which the head holds once copied.
         self.accounts: list[dict[str, str]] = []
+        # The directory's reads of the registry head.
+        self.directory_reads = 0
 
     async def fetch(self, sql: str, steps: list[str]) -> list[dict[str, str]]:
         assert sql == mode_steps._PASSED
@@ -161,6 +163,7 @@ class _Postgres:
     async def fetch_rows(self, sql: str, org: str, subject: str) -> list[dict[str, str]]:
         """The directory's read of the registry head (`aliases._rows_in_postgres`)."""
         assert "FROM loom.namespaces" in sql
+        self.directory_reads += 1
         if tasks_boot.REGISTRY_COPIED not in self.passed:
             return []
         return [
@@ -517,13 +520,15 @@ async def test_a_users_spellings_are_read_from_the_copied_registry_head(
 async def test_a_page_copies_nothing_until_the_registry_copy_has_passed(
     db: _Postgres, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """An empty head ties no spelling to a user, so a page raises before it reads a task."""
+    """The directory reads the registry head, so a page raises before it reads the directory
+    or a page of tasks."""
     db.passed.clear()
     db.accounts = [_ACCOUNT]
     ch = _ClickHouse([*_naming_maya(), _task()])
     _source(monkeypatch, ch)
     with pytest.raises(mode_steps.StepOpen, match=tasks_boot.REGISTRY_COPIED):
         await _boot(unfinished([_ERASURE]))
+    assert db.directory_reads == 0
     assert db.tasks == {} and "page" not in ch.reads
     assert db.records[STEP]["passed_at"] is None and ch.truncates == 0
     # Once the registry copy has passed, the boot goes on and leaves the user's tasks out.
