@@ -1316,6 +1316,7 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 | `glossary` | `bool` | `False` | Experimental: also return, after the hits, passages that hold another name of a governed definition the query names (docs/features/knowledge.md). |
 | `glossary_namespaces` | `list[str]` | *(computed)* | With `glossary`: the namespaces whose definitions are compared (at most 8, `@me` the caller's personal collection), each one the caller may read, else the call is refused (403). |
 | `live_sources` | `list[LiveSourceRef]` | *(computed)* | Live connected sources to search now, in this order (at most 3, each `{namespace, name}`); the answer's `live` section reports one outcome for each. |
+| `coverage` | `Literal['summary', 'full']` | `'summary'` | How much the coverage block lists: `summary` keeps it within 1,000 characters, `full` lists every source and namespace; default `summary`. |
 | `include_hidden` | `bool` | `False` | Hidden text Also return text the original file hid (white text, hidden runs, invisible PDF text), each hit saying why. |
 
 | Output field | Type | Meaning |
@@ -1331,7 +1332,7 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 | `tie_shortlisted_legs` | `list[str]` | The legs (`lexical`, `keys`) whose chunks of one score at the end of the page outnumbered the rows the ranking read, so the vector read's short list chose which of them the page holds; empty when there is none. |
 | `next_cursor` | `str \| None` | With `order: "recent"`: the `cursor` that reads the next page, or null when no document follows this page. |
 | `live` | `KnowledgeLiveResults \| None` | What the request's `live_sources` returned and one outcome per source; absent when the request named none. |
-| `coverage` | `Coverage \| None` | What an answer covers and may leave out; only on an answer to a request that sent `known_as_of`, or one whose keyword ranking read a sample (`lexical_capped`). |
+| `coverage` | `Coverage \| None` | What the answer covers and may leave out: the documents leg, the sources of the namespaces read and how current each is, the copies left out for their state, and one sentence. |
 | `code_note` | `str` | What the served hits' code states compare and, when a repository document's section is marked, that a branch fix clears at the merge; '' when no hit names code. |
 | `glossary` | `GlossaryResult \| None` | What the request's `glossary` did; absent when the request did not send it. |
 
@@ -1357,8 +1358,8 @@ Register a document source on a namespace, read with a shared credential, the ca
 | `mine_decisions` | `bool` | `True` | Shared credential only: whether the sync worker mines the source's documents for decisions; false writes the documents and mines none. |
 | `repo` | `str` | `''` | Shared credential only: the repository the source's documents describe (a repository id, `owner/name` or a remote URL you read); each document is tagged with it, so the names it writes as code become anchors there. |
 | `kind_options` | `KnowledgeSourceKindOptions \| None` | `None` | Shared credential and a native kind only: the kind's options (BAD_CONFIG with reason `kind_options` for another source, a key the kind does not take, or a value its option refuses); default each kind's. |
-| `members_notified` | `bool` | `False` | slack only: true says the person adding the source posted the notice (the dry run's `notice`) in each channel; required for a slack source unless dry_run, recorded in the audit log with the caller and time. |
-| `backfill_days` | `int \| None` | `None` | slack only: how many days before each channel is added its threads are also read, 0-365; default 30; fixed once the source is added, and used for channels added later. |
+| `members_notified` | `bool` | `False` | slack only: true says the person adding the source posted the notice (the dry run's `notice`) in each channel; required for a slack source with a channel item unless dry_run (a follow item reads nothing before each channel's notice is… |
+| `backfill_days` | `int \| None` | `None` | slack only: how many days before each channel is added its threads are also read, 0-3,650; default 30; used for channels added later, and changed with knowledge.source.update. |
 | `retention` | `SourceRetentionInput \| None` | `None` | Shared credential only: retention in force before the source's first sync pass; default none. |
 | `rules` | `list[RuleInput] \| None` | `None` | Shared credential only: exclusion rules in force before the source's first sync pass, at most 20; a document rule is refused (a new source holds no document yet); default none. |
 | `recording_links` | `bool` | `False` | Recording source only: whether citations of its transcripts carry the meeting's Zoom share link with no passcode; default false. |
@@ -1384,7 +1385,7 @@ Register a document source on a namespace, read with a shared credential, the ca
 | `repo` | `str` | The repository id the source's documents are tagged `repo:<id>` with; '' none. |
 | `kind_options` | `KnowledgeSourceKindOptions \| None` | A shared source of a native kind's options, each as stored, null where the kind's default applies; None for a source that takes none (connected, crawl, a worker source) and for a caller not shown the items. |
 | `author_tag_types` | `list[str] \| None` | The document item types (metadata `source_item_type`, '' for a kind's plain documents) the stored `author_tags` choice covers; None when `kind_options` is. |
-| `channels` | `list[KnowledgeSourceChannel]` | Slack only: each channel with its name and status; a real add also says when reading started. [] for other kinds. |
+| `channels` | `list[KnowledgeSourceChannel]` | Slack only: each channel with its name and status; a real add also says when reading started and its read floor. [] for other kinds. |
 | `backfill_days` | `int \| None` | Slack only: how many days before each channel is added its threads are also read; None for other kinds. |
 | `notice` | `str` | slack only: the notice to post in each channel before members_notified is sent: what Loom reads, who can see it, how long it is kept and how to exclude a thread. '' for other kinds, and when it could not be built. |
 | `recording_links` | `bool` | Recording source only: whether citations of its transcripts carry the meeting's Zoom share link with no passcode; false for other kinds. |
@@ -1508,9 +1509,11 @@ One document source: its items, sync state, documents and who reads its copies.
 | `worker` | `KnowledgeSourceWorker \| None` | A source worker's registration: how it reads and what it runs on; None for every other source. |
 | `assignment` | `KnowledgeSourceAssignment \| None` | The assignment of a source assigned to a worker subject, as the subject that assigned it wrote it; None for any other caller and every other source. |
 | `exclusions` | `list[KnowledgeSourceExclusion]` | The documents the source's exclusion list keeps out of it, in the order they were excluded, at most 1,000; [] for a list that cannot be read, and for a mirrored source, whose list is withheld. |
-| `channels` | `list[KnowledgeSourceChannel]` | Slack only, to a caller shown the items: each channel with its name, status and when reading started; [] otherwise. |
+| `channels` | `list[KnowledgeSourceChannel]` | Slack only, to a caller shown the items: each channel with its name, status, when reading started, its read floor, the oldest day Slack returned and the copies kept that Slack no longer returns, then each followed one; [] otherwise. |
 | `backfill_days` | `int \| None` | Slack only, to a caller shown the items: how many days before each channel was added its threads are also read; None otherwise. |
+| `read_floor_days` | `int \| None` | Slack only, to a caller shown the items: the backfill window in days, or the source retention when shorter, which counts back from today, not from a channel's read_from; each channel's read_floor is the day it reads back to. |
 | `notice` | `str` | Slack only, to a caller shown the items: the notice to post in each channel, as it reads for the source now; '' otherwise, and when it could not be built. |
+| `follow` | `KnowledgeSourceFollow \| None` | Slack only, to a caller shown the items: the follow item's patterns and its last resolution; null without a follow item. |
 | `on_hold` | `bool \| None` | Legal holds, answered to a namespace admin only: whether a hold names the source (its documents can't be deleted or moved), the holds that name it ("H-7"), how many of its documents any hold preserves (by the source or by address), and per… |
 | `hold_ids` | `list[str] \| None` |  |
 | `documents_on_hold` | `int \| None` |  |
@@ -1654,7 +1657,7 @@ Activate the exact pending setup.
 
 Read push setup as a namespace admin.
 
-`POST /v1/knowledge.source.push_status` · MCP `loom_knowledge_source_push_status` · role `admin` · write, no replay · not listed under the MCP `all` toolset · experimental
+`POST /v1/knowledge.source.push_status` · MCP `loom_knowledge_source_push_status` · role `admin` · idempotent, no replay · not listed under the MCP `all` toolset · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -1829,8 +1832,11 @@ Add items to a registered document source or remove them, change a gdrive source
 | `paused` | `bool \| None` | `None` | Worker source only: true pauses it and false resumes it; default unchanged. |
 | `repo` | `str \| None` | `None` | Shared source only: the repository its documents describe, as add takes it; '' clears it and None keeps it. |
 | `kind_options` | `KnowledgeSourceKindOptions \| None` | `None` | Shared source of a native kind only: the options to set, each null or absent kept as stored (BAD_CONFIG with reason `kind_options` for another source, a key the kind does not take, or a value its option refuses); default unchanged. |
-| `members_notified` | `bool \| None` | `None` | slack only: true says the caller posted the notice in each channel added or read again; required with add_items, add_links or read_again on a slack source (without it the call checks the channels and answers the notice, writing nothing)… |
+| `members_notified` | `bool \| None` | `None` | slack only: true says the caller posted the notice in each channel added, read again or confirmed, or in every channel when backfill_days widens the window; required with channels in add_items or add_links, read_again, confirm_channels or… |
+| `backfill_days` | `int \| None` | `None` | slack only: a new backfill window, 0-3,650 days, default unchanged; a wider one needs members_notified. |
 | `read_again` | `list[str]` | *(computed)* | slack only: channel ids the source holds to check and read again from now, each with its backfill_days before; after a channel turned private, was shared, deleted, archived or the app was removed. |
+| `confirm_channels` | `list[str]` | *(computed)* | slack only: ids of the follow item's channels waiting for their notice (follow pending_notice) to start reading, after a person posted the source's notice in each; needs members_notified true and no other change in the call; a channel that… |
+| `expected_notice_sha256` | `str` | `''` | With confirm_channels: the SHA-256 hex of the notice the person posted; a different current notice refuses the call (notice_changed) with the new text. '' checks nothing. |
 | `optout_reaction` | `str \| None` | `None` | slack only: an emoji name; a thread whose first message carries it from anyone is not read, and removed with its decisions if stored; an unthreaded message that carries it is left out of its day. |
 | `recording_links` | `bool \| None` | `None` | Recording source only: whether citations of its transcripts carry the recording's Zoom share link with no passcode; default unchanged. |
 | `confirm` | `str` | `''` | The source's name, to confirm a change that exposes or lets content back in (turning recording links on), or to set a Slack source's `optout_reaction`. |
@@ -1849,6 +1855,7 @@ Add items to a registered document source or remove them, change a gdrive source
 | `config` | `dict[str, Any]` | The config in the form that names ids per kind, or {} when an item has no place in it. |
 | `added` | `list[dict[str, Any]]` | The items this call added. |
 | `removed` | `list[dict[str, Any]]` | The items this call removed, as the source held them. |
+| `confirmed` | `list[str]` | Slack only: the channels confirm_channels started reading; [] otherwise. |
 | `repo` | `str` | The repository id the source's documents are tagged `repo:<id>` with; '' none. |
 | `kind_options` | `KnowledgeSourceKindOptions \| None` | A shared source of a native kind's options, each as stored, null where the kind's default applies; None for a source that takes none (connected, crawl, a worker source) and for a caller not shown the items. |
 | `author_tag_types` | `list[str] \| None` | The document item types (metadata `source_item_type`, '' for a kind's plain documents) the stored `author_tags` choice covers; None when `kind_options` is. |
@@ -1856,7 +1863,9 @@ Add items to a registered document source or remove them, change a gdrive source
 | `copies` | `str` | What the call does to a worker source's stored copies: `kept`, `retiring`, `expiring` or `none`; '' for any other source. |
 | `copies_withheld_at` | `str` | With `copies` `expiring`: when the paused source's copies stop being served unless it is resumed and verified first, ISO UTC; '' otherwise. |
 | `copies_delete_at` | `str` | With `copies` `expiring`: when the paused source's copies are deleted unless it is resumed and verified first, ISO UTC; '' otherwise. |
-| `channels` | `list[KnowledgeSourceChannel]` | Slack only: each channel as now stored, with its name, status and when reading started; [] for other kinds. |
+| `channels` | `list[KnowledgeSourceChannel]` | Slack only: each channel as now stored, with its name, status, when reading started, its read floor, the oldest day Slack returned and the copies kept that Slack no longer returns; [] for other kinds. |
+| `backfill_days` | `int \| None` | Slack only: how many days before each channel was added its threads are read, as in force after the call; None for other kinds. |
+| `read_floor_days` | `int \| None` | Slack only: the backfill window in days after the call, or the source retention when shorter, which counts back from today, not from a channel's read_from; each channel's read_floor is the day it reads back to. |
 | `notice` | `str` | Slack only: the notice to post in each channel as it reads after the update, so a client can tell when it changed; '' for other kinds, and when it could not be built. |
 | `optout_reaction` | `str \| None` | Slack only: the opt-out reaction this call stored, '' when it cleared one; null when the call left the reaction as it was, and for other kinds. |
 | `recording_links` | `bool` | Recording source only: whether citations of its transcripts carry the meeting's Zoom share link with no passcode, as in force after the call; false for other kinds. |
@@ -2036,7 +2045,7 @@ Assign a document source to a worker subject, or change that assignment: the sub
 
 Preview an assignment of a document source to a worker subject and write nothing.
 
-`POST /v1/knowledge.source.worker_assign_preview` · MCP `loom_knowledge_source_worker_assign_preview` · role `admin` · write, no replay · not listed under the MCP `all` toolset · experimental
+`POST /v1/knowledge.source.worker_assign_preview` · MCP `loom_knowledge_source_worker_assign_preview` · role `admin` · idempotent, no replay · not listed under the MCP `all` toolset · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |

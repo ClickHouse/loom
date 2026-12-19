@@ -413,7 +413,7 @@ def test_list_and_inspect_return_config_and_sync_never_the_credential(
     assigned_only = {"reason", "verified_at", "copies_expired_at", "silent", "next_due_at"}
     assigned_only |= {"copies_withheld_at", "copies_delete_at", "copies_withheld"}
     assigned_only |= {"verified_gap_seconds", "outside_bound"}
-    assigned_only |= {"last_full_at", "absent_held", "copies"}
+    assigned_only |= {"last_full_at", "absent_held", "copies", "reader_stats"}
     # Derived from the setting when shown, never stored; empty with no revoked token.
     derived = {"revoked_purge_at"}
     shown = set(domain.SYNC_FIELDS) | assigned_only | derived
@@ -3869,6 +3869,28 @@ def test_an_add_with_rules_writes_them_before_the_source_row(
     governed.admin = False
     listed, inspected = _listed_and_inspected()
     assert inspected.rule_counts == {"title_contains": 1} and inspected.rules is None
+
+
+def test_an_add_with_a_field_rule_waits_for_every_build_that_reads_its_kind(
+    fake: _Store, governed: _Governed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an add writes a length rule while a live build would read it as
+    unreadable and block the source."""
+    from server.auth import machines
+    from server.knowledge.domain.source_rules import RULE_KINDS_MIGRATION
+
+    async def fleet_at(client: Any, migration: int) -> bool:
+        return migration != RULE_KINDS_MIGRATION
+
+    monkeypatch.setattr(machines, "fleet_at", fleet_at)
+    rules = [{"kind": "min_length", "value": {"chars": "200"}}]
+    with pytest.raises(OverloadedError) as e:
+        asyncio.run(app.handle_knowledge_source_add(_add(rules=rules)))
+    assert e.value.to_detail()["reason"] == "rollout_incomplete"
+    assert fake.rows == {} and governed.rules == {}
+    title = [{"kind": "title_contains", "value": {"text": "[privileged]"}}]
+    asyncio.run(app.handle_knowledge_source_add(_add(rules=title)))
+    assert [r["kind"] for r in governed.rules.values()] == ["title_contains"]
 
 
 @pytest.mark.parametrize(

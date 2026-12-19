@@ -1,12 +1,14 @@
 """The digests a live leg is named by, so audit rows, receipts and logs carry no value.
 
 An operation call is named by its operation id and parameters, an ad hoc statement by
-its text with whitespace collapsed.
+its text with whitespace collapsed, and the caller a statement runs for by a keyed tag of
+its principal set.
 """
 
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 from collections.abc import Mapping
 from typing import Any
@@ -33,3 +35,12 @@ def params_digest(params: Mapping[str, Any]) -> str:
 def statement_digest(text: str) -> str:
     """The digest of a statement, its whitespace collapsed."""
     return _sha256(" ".join(text.split()))
+
+
+def principal_tag(principal: str, *, secret: str) -> str:
+    """The tag a statement on another ClickHouse carries for the principal set it runs for
+    (its quota key): 16 hex of an HMAC under a key derived from `secret`, so the target
+    can count callers apart and learns nothing of who they are. Every caller passes
+    `settings.jwt_secret`."""
+    key = hmac.new(secret.encode(), b"live-principal", hashlib.sha256).digest()
+    return hmac.new(key, principal.encode(), hashlib.sha256).hexdigest()[:16]

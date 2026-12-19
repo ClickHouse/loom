@@ -1917,8 +1917,8 @@ def test_a_viewer_writes_no_tracker_source(control_plane_url, seed, tokens) -> N
     """The tracker source writes are not authorized on a namespace, so the token's own
     role decides. Tenant B's viewer and a principal of another org get the gate's 403
     for each of them. A writer of the org passes the gate and is answered by the
-    handler, which refuses a deployment that takes no registrations, an org that is not
-    the tracker org, or a source nobody registered, none of them as a missing role."""
+    handler, which refuses a deployment that takes no registrations, a host it cannot
+    reach, or a source nobody registered in the org, none of them as a missing role."""
     source = {"org": seed.org, "name": "no-such-source"}
     writes = {
         "tracker.source.add": {
@@ -1942,6 +1942,34 @@ def test_a_viewer_writes_no_tracker_source(control_plane_url, seed, tokens) -> N
         r = _post(control_plane_url, tokens["b_writer"], op, body)
         assert r.status_code not in (200, 403), f"{op}: {r.text[:200]}"
         assert r.json()["detail"]["code"] != "AUTH_INSUFFICIENT", f"{op}: {r.text[:200]}"
+
+
+def test_a_tracker_read_of_another_orgs_namespace_answers_as_a_missing_one(
+    control_plane_url, seed, tokens
+) -> None:
+    """A principal of another org reads tenant A's namespace with each tracker read, naming
+    tenant A's org and naming none (its own org then): every answer is the one a namespace
+    nobody configured gets, so none confirms the namespace. Two orgs that each hold a
+    tracker binding are checked in tests/integration/test_tracker_two_orgs.py."""
+    reads = {
+        "tracker.item": {"numbers": [1]},
+        "tracker.links": {"issue_number": 1},
+        "tracker.answer": {"anchors": {"numbers": [1]}},
+    }
+    nobody = f"tracker-nobody-{uuid.uuid4().hex[:8]}"
+
+    def shown(op: str, body: dict[str, Any], namespace: str) -> tuple[int, Any]:
+        r = _post(control_plane_url, tokens["other_org"], op, {**body, "namespace": namespace})
+        assert r.status_code in _OK_STATUSES, f"{op}: {r.status_code} {r.text[:200]}"
+        answer = json.loads(r.text.replace(namespace, "NS"))
+        # the time each section took is the one field two equal answers may differ in
+        for section in answer.get("sections", []) if isinstance(answer, dict) else []:
+            section.pop("ms", None)
+        return r.status_code, answer
+
+    for op, body in reads.items():
+        for named in ({"org": seed.org}, {}):
+            assert shown(op, {**named, **body}, seed.ns_a) == shown(op, {**named, **body}, nobody)
 
 
 def test_a_dash_org_is_the_tokens_own_org(control_plane_url, seed, tokens) -> None:
@@ -10946,6 +10974,154 @@ async def test_a_mirrored_copy_is_read_at_no_past_time(control_plane_url, mint_t
     nothing_then(outsider, "never admitted")
 
 
+def _verified_address(ch_client: Any, org: str, email: str) -> None:
+    """Seed `email` as a member's verified address: the one an access list's addresses
+    and a group's members are matched on."""
+    from tests.integration._resources import seed_namespaces
+
+    seed_namespaces(
+        ch_client,
+        [
+            {
+                "org": org,
+                "namespace": f"home-{uuid.uuid4().hex[:6]}",
+                "owner_email": email,
+                "contact_email": email,
+                "active": 1,
+            }
+        ],
+    )
+
+
+def _harbour_search(
+    base: str, mint_test_token: Any, org: str, subject: str, *namespaces: str
+) -> tuple[str, dict[str, Any]]:
+    """A person `subject`, viewer of `namespaces`, searches the first of them and every
+    one it reads for the harbour minutes, answered with no result: the text and the
+    full coverage."""
+    token = mint_test_token(
+        org=org,
+        namespaces=list(namespaces),
+        roles=["viewer"],
+        subject=subject,
+        is_service_account=False,
+        session_id=str(uuid.uuid4()),
+    )
+    body = {
+        "org": org,
+        "namespace": namespaces[0],
+        "query": "minutes of the harbour board",
+        "namespace_scope": "all_mine",
+        "coverage": "full",
+    }
+    r = _post(base, str(token), "knowledge.search", body)
+    assert r.status_code == 200, r.text[:300]
+    assert r.json()["results"] == [], r.text[:300]
+    return r.text, dict(r.json()["coverage"])
+
+
+async def test_a_copy_held_back_for_a_stale_group_read_is_counted_for_its_reader_alone(
+    control_plane_url, mint_test_token, ch_client
+) -> None:
+    """Two namespaces each hold a mirrored copy readable through one group, whose members
+    were read past `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`. Fails when the member is
+    served a copy, is not told of the one held back in the namespace it reads
+    (`withheld.acl_stale`), or learns anything of the namespace its token does not
+    name (its source, its copy, its text or a second count); when a caller the access
+    list leaves out gets a count; or when a reader of both namespaces is not told of
+    both copies, the control that the hidden copy would be counted."""
+    from server.core.ch import get_client
+    from server.knowledge.domain.access_list import AccessList
+    from tests.integration import _mirrored_copy
+    from tests.integration._consolidation import process_stores
+
+    org = unique_org("leak-acl-stale")
+    ns, vault = f"team-{uuid.uuid4().hex[:6]}", f"vault-{uuid.uuid4().hex[:6]}"
+    seen, hidden_text = _canary(), _canary()
+    ledger = f"ledger-{uuid.uuid4().hex[:6]}"
+    member, group = "lee@example.com", "staff@example.com"
+    read_at = (datetime.now(UTC) - timedelta(days=2)).replace(microsecond=0, tzinfo=None)
+    async with process_stores(control_plane_url):
+        copy = await _mirrored_copy.install(
+            org, ns, f"{seen} minutes of the harbour board", AccessList(groups=(group,))
+        )
+        hidden = await _mirrored_copy.install(
+            org,
+            vault,
+            f"{hidden_text} minutes of the harbour board",
+            AccessList(groups=(group,)),
+            name=ledger,
+        )
+        await get_client().insert(
+            "loom.knowledge_group_members",
+            [
+                {
+                    "org": org,
+                    "namespace": c.mirror,
+                    "source_id": c.source,
+                    "group": group,
+                    "name": "documents",
+                    "members": [member],
+                    "read_at": read_at,
+                    "deleted": False,
+                    "version": 1,
+                }
+                for c in (copy, hidden)
+            ],
+        )
+    _verified_address(ch_client, org, member)
+
+    def search(subject: str, *namespaces: str) -> tuple[str, dict[str, Any]]:
+        return _harbour_search(control_plane_url, mint_test_token, org, subject, *namespaces)
+
+    text, coverage = search(member, ns)
+    assert coverage["withheld"] == {"acl_stale": 1} and coverage["complete"] is False
+    for trace in (vault, ledger, hidden.mirror, hidden.source, hidden_text, seen):
+        assert trace not in text, trace
+    _text, outsider = search("outsider@example.com", ns)
+    assert outsider["withheld"] == {}
+    _text, both = search(member, ns, vault)
+    assert both["withheld"] == {"acl_stale": 2}
+
+
+async def test_a_copy_under_a_stale_listing_is_counted_for_its_reader_alone(
+    control_plane_url, mint_test_token, ch_client
+) -> None:
+    """A mirrored copy whose access list names its reader, under a source whose last
+    listing started past `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`. Fails when the
+    reader is served the copy, is not told of it (`withheld.acl_stale`), reads the
+    answer as complete or does not find the source listed; or when a caller the list
+    leaves out gets a count or reads the copy's text. That caller is told the source and
+    its state, as every viewer is: its mirror was searched for them."""
+    from server.knowledge.domain.access_list import AccessList
+    from server.knowledge.store import mirrors
+    from tests.integration import _mirrored_copy
+    from tests.integration._consolidation import process_stores
+
+    org = unique_org("leak-listing-stale")
+    ns, seen = f"team-{uuid.uuid4().hex[:6]}", _canary()
+    member = "lee@example.com"
+    listed_at = (datetime.now(UTC) - timedelta(days=2)).replace(microsecond=0)
+    async with process_stores(control_plane_url):
+        copy = await _mirrored_copy.install(
+            org, ns, f"{seen} minutes of the harbour board", AccessList(emails=(member,))
+        )
+        # The source's last complete listing, written again as one that started too long ago.
+        await mirrors.record_listing(org, copy.mirror, copy.source, "mirrored", listed_at)
+    _verified_address(ch_client, org, member)
+
+    def search(subject: str) -> tuple[str, dict[str, Any]]:
+        return _harbour_search(control_plane_url, mint_test_token, org, subject, ns)
+
+    text, coverage = search(member)
+    assert coverage["withheld"] == {"acl_stale": 1} and coverage["complete"] is False
+    assert "mirrored" in [source["name"] for source in coverage["sources"]], text[:300]
+    assert seen not in text
+    outsider_text, outsider = search("outsider@example.com")
+    assert outsider["withheld"] == {} and seen not in outsider_text
+    assert "mirrored" in [source["name"] for source in outsider["sources"]], outsider_text[:300]
+
+
 def _no_instant(answer: dict[str, Any]) -> dict[str, Any]:
     """`answer` without the instant its coverage names: two calls differ in it alone."""
     coverage = answer.get("coverage")
@@ -14126,6 +14302,49 @@ def test_knowledge_source_import_archive_out_of_reach_answers_as_missing(
     assert viewed.status_code == 200 and viewed.json()["archive_imports"] == [], viewed.text[:300]
     kept = _post(control_plane_url, admin_a, "knowledge.source.inspect", at_a)
     assert kept.json()["archive_imports"][0]["state"] == "previewing", kept.text[:300]
+
+
+def test_a_channel_confirmation_out_of_reach_answers_as_missing_or_needs_the_admin(
+    control_plane_url, mint_test_token
+) -> None:
+    """`confirm_channels` names a Slack source by name. Fails when a principal of namespace
+    B, naming A's source from its own namespace, is answered anything but what a name no
+    source holds gets; when its call on A's namespace is answered by whether the source
+    exists; or when a writer below admin of A's own namespace is not refused before
+    anything is read."""
+    from tests.integration._archive import seed_chat_source
+
+    org, tag = unique_org("confirm-leak"), uuid.uuid4().hex[:6]
+    ns_a, ns_b, name = f"chat-a-{tag}", f"chat-b-{tag}", f"slack-{tag}"
+    _in_process.run(lambda: seed_chat_source(org, ns_a, name))
+
+    def token(role: str, ns: str) -> str:
+        return mint_test_token(org=org, namespaces=[ns], roles=[role], subject=f"{role}-{ns}")
+
+    def confirm(who: str, namespace: str, source: str) -> httpx.Response:
+        body = {"org": org, "namespace": namespace, "name": source}
+        body |= {"confirm_channels": ["C0123ABCD"], "members_notified": True}
+        return _post(control_plane_url, who, "knowledge.source.update", body)
+
+    random = f"slack-{uuid.uuid4().hex[:6]}"
+    for who in (token("admin", ns_b), token("writer", ns_b)):
+        theirs, absent = confirm(who, ns_b, name), confirm(who, ns_b, random)
+        assert theirs.status_code == absent.status_code == 404, theirs.text[:300]
+        assert theirs.json()["detail"]["code"] == "SOURCE_NOT_FOUND", theirs.text[:300]
+        assert theirs.text.replace(name, "<n>") == absent.text.replace(random, "<n>")
+        # On A's namespace the gate refuses before any source is read.
+        held, missing = confirm(who, ns_a, name), confirm(who, ns_a, random)
+        assert held.status_code == missing.status_code == 403, held.text[:300]
+        assert held.text.replace(name, "<n>") == missing.text.replace(random, "<n>")
+
+    refused = confirm(token("writer", ns_a), ns_a, name)
+    assert refused.status_code == 403, refused.text[:300]
+    assert "a namespace administrator is required" in refused.text, refused.text[:300]
+    # Nothing was confirmed: the source holds the channel item it was seeded with.
+    at_a = {"org": org, "namespace": ns_a, "name": name}
+    seen = _post(control_plane_url, token("admin", ns_a), "knowledge.source.inspect", at_a)
+    assert seen.status_code == 200, seen.text[:300]
+    assert [i.get("id") for i in seen.json()["items"]] == ["C0123ABCD"]
 
 
 def test_a_keyed_write_replays_only_to_the_caller_that_sent_it(

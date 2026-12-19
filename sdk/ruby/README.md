@@ -264,15 +264,17 @@ out["degraded"]
 
 The retry and idempotency rules of the TypeScript and Python SDKs:
 
-- An op the server deduplicates (idempotent and not read-only, such as `memory.set`) gets
-  an `Idempotency-Key`, and every resend of the call repeats it, with the same
-  `X-Request-Id`.
+- An idempotent op that is not read-only (such as `memory.set`) gets an `Idempotency-Key`,
+  and every resend of the call repeats it, with the same `X-Request-Id`. The server
+  answers such a resend with the first answer, except for an op of kind
+  `idempotent, no replay` in the operations reference (`OpSpec#deduplicated?` is false),
+  which runs again.
 - A connection that failed before the request went out is resent.
 - `408` and `5xx` answers are resent for an op the registry marks idempotent; any other op
   only on a `408` or a refusal the server made before running it (`AUTH_UNAVAILABLE`). An
   error the server classes `configuration`, and the codes the SDKs never resend, are not.
-- A timeout or an answer cut off after sending is resent only for an op the server
-  deduplicates (`retry_timeouts: :idempotent`; `:never` and `:always` change that).
+- A timeout or an answer cut off after sending is resent only for an idempotent op that is
+  not read-only (`retry_timeouts: :idempotent`; `:never` and `:always` change that).
 - The server's `Retry-After` (seconds or an HTTP-date) or `detail.retry_after_s` replaces
   the backoff when it is at most `max_retry_after` (60) seconds.
 - A `429` is pacing, not a retry: the call waits out `Retry-After` for at most

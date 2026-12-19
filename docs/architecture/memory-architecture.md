@@ -2240,15 +2240,20 @@ each index and content hash of its text, whether or not the excerpt rule chunks 
 another value's chunks of the key stay. A key's chunk rows are shared by every user, agent
 and session holding the key, and a value that repeats one of those passages at the same
 index shares its row. After the retire, the delete reads the key's newest value under its
-own identity and every other row of the key in the namespace that search serves (live, not
-expired, inside its validity, of a served status, and not `sensitivity: high`). It puts
-back the shared chunks any of them cuts, then reads them again to retire those chunks once
-more if a delete or a write landed in between. A `memory.delete` whose insert lands after
-that read can still answer `tombstoned` alongside it, as two racing `memory.delete` calls
-can. Between the tombstone and a write back, the key reads as deleted, and a
-`memory.delete` in that window answers `found=false`. A delete of a decision row, by
-either op, also tombstones the key's decision record unless the record's writer still has
-a live decision row under the key.
+own identity and every other row of the key that search serves (live, not expired, inside
+its validity, of a served status, and not `sensitivity: high`) and the delete may read: the
+whole namespace for a token that reads it, or the user or session a bounded token reads. The
+delete puts back the shared chunks any of those rows cuts, then reads them again to retire
+those chunks once more if a delete or a write landed in between. A `memory.delete` whose
+insert lands after that read can still answer `tombstoned` alongside it, as two racing
+`memory.delete` calls can. When the `delete_version_check` worker runs the check, these
+reads count only the rows of the user the delete named: the bound of the token that deleted
+is not kept, and no token is held to one session, as a request names the session it reads. A
+check whose run was not marked done thus retires again a passage the request put back for
+another user's row. Between the tombstone and a write back, the key reads as deleted, and a
+`memory.delete` in that window answers `found=false`. A delete of a decision row, by either
+op, also tombstones the key's decision record unless the record's writer still has a live
+decision row under the key.
 
 Before its tombstone the delete records the check it owes in `loom.delete_version_checks`,
 and marks it done once the check has run; if its insert fails, the call answers the same
@@ -3338,10 +3343,14 @@ rows it was shown ([standing](#standing-of-a-retiring-row)). A pin, a lock, and 
 of another person or session still stay live, and the suggestion stays pending; the pass
 suggests no older decision the new decision's writer may not retire, nor one whose key
 holds another live decision inside the writer's read scope
-(`decision_supersede.shared_keys`, the same read as the accept's). An older decision
-already behind the new one still binds the suggestion: an accept that failed after the
-retirement is sent again, `supersede_keys` answers the key as superseded and closes its
-record, and the edge is written.
+(`decision_supersede.shared_keys`, the same read as the accept's). Nor does it suggest an
+older decision under any key but a decision key (`link_suggestions.validate` drops it as
+`not_decision_key`), since `supersede_keys` never reads such a key
+(`decision_supersede.named_keys`). A decision a capture wrote, or a memory adopted as a
+decision, keeps its own key: it may replace a decision and is never suggested replaced.
+An older decision already behind the new one still binds the suggestion: an accept that
+failed after the retirement is sent again, `supersede_keys` answers the key as
+superseded and closes its record, and the edge is written.
 
 The flow has three tables ([storage layout](storage-layout.md)):
 

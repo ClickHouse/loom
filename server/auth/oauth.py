@@ -1683,7 +1683,7 @@ async def _dashboard_signed_in(
     from_connection = bool(org_connections.Via.from_pending(pending).connection_id)
     roles, issued_at = await roles_at_issue(subject, org, roles, from_connection=from_connection)
     try:
-        revoked = await subjects_revoked([subject], issued_at=issued_at)
+        revoked = await subjects_revoked([subject], issued_at=issued_at, org=org)
     except Exception as e:  # noqa: BLE001 — unchecked, nobody is signed in: the user retries
         log.warning("dashboard sign-in: revocations not read: %s", e)
         return sign_in_unavailable(restart_url(pending))
@@ -1785,7 +1785,7 @@ async def issue_tokens(
         read_must_answer=True,
         from_connection=from_connection,
     )
-    if await subjects_revoked([grant["subject"]], issued_at=since):
+    if await subjects_revoked([grant["subject"]], issued_at=since, org=grant["org"]):
         raise _invalid_grant("this account's tokens are revoked")
     access = mint_token(
         subject=grant["subject"],
@@ -1942,14 +1942,17 @@ async def _write_session_revocation(
 async def _revoke_current_upstream(end: FamilyEnd | None) -> None:
     """Revoke the IdP token of the refresh token the key named when this call
     ended it. Without the deployment's IdP, only a session of an org connection holds
-    one, and only where connections serve."""
+    one, and only where the connection of the grant's org serves."""
     if end is None or end.current_token_id is None:
         return
-    if settings.oauth_login_provider != "oidc" and org_connections.serve_refusal():
+    own_idp = settings.oauth_login_provider == "oidc"
+    if not own_idp and org_connections.deployment_refusal():
         return
     try:
         current = await store.refresh_grant(end.current_token_id)
-        if current is not None:
+        if current is not None and (
+            own_idp or not await org_connections.serve_refusal(current["org"])
+        ):
             await _revoke_upstream(current)
     except Exception:  # the session has ended either way
         log.exception("oauth: could not revoke the identity provider token of an ended session")
@@ -2520,7 +2523,8 @@ async def _machine_tokens(
 
     trust = machines.subject(m["name"])
     subject = agents.subject(m["name"], agent) if agent else trust
-    if await subjects_revoked([trust, subject], issued_at=since):
+    # A bot is no person an org's own SCIM token provisions.
+    if await subjects_revoked([trust, subject], issued_at=since, org=""):
         raise OAuthError("invalid_client", 401, description="this bot is revoked")
     admin = bool(m.get("platform_admin", False)) and not agent  # never an agent's
     if admin:

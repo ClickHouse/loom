@@ -591,14 +591,16 @@ async def _deferred_under(org: str, namespace: str, change_id: str) -> set[str]:
 
 # The restorable cause of the records a retirement for the reason writes, and how it was
 # decided: the source's removal, its connection's revoked or expired access, the worker's
-# report, or the source's exclusion list. An excluded copy reads `store_retired`, as one
-# the store reported gone does: only the exclusion list as read now says `excluded`.
+# report, the source's exclusion list, or a person erasure's keep-out. An excluded or
+# kept-out copy reads `store_retired`, as one the store reported gone does: only the
+# exclusion list as read now says `excluded`.
 RECORDED: Mapping[str, tuple[str, Mechanism]] = {
     queue.REMOVED: ("source_retired", "source_removed"),
     queue.EXPIRED: ("copy_expired", "revocation"),
     queue.REVOKED: ("copy_expired", "revocation"),
     queue.REPORTED: ("store_retired", "feed"),
     queue.EXCLUDED: ("store_retired", "privacy_exclusion"),
+    queue.KEPT_OUT: ("store_retired", "erasure"),
 }
 
 
@@ -610,13 +612,14 @@ def decided_of(item: queue.Retirement, src: KnowledgeSource | None) -> Decided:
 
 # The change id of the deferral a legal hold makes of a copy the reason retires. The
 # queue's own (RETIREMENT_QUEUE) are cancelled by the release leg, since the queue deletes
-# the copy once nothing holds it; a reported copy has no queue entry, so the leg retires
-# it. EXCLUDED writes none: every claim retires an excluded copy again.
+# the copy once nothing holds it; a reported or kept-out copy has no queue entry, so the
+# leg retires it. EXCLUDED writes none: every claim retires an excluded copy again.
 _DEFERRAL: Mapping[str, str] = {
     queue.REMOVED: RETIREMENT_QUEUE,
     queue.EXPIRED: RETIREMENT_QUEUE,
     queue.REVOKED: RETIREMENT_QUEUE,
     queue.REPORTED: "",
+    queue.KEPT_OUT: "",
 }
 
 

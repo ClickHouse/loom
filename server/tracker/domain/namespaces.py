@@ -14,10 +14,11 @@ whether it is `restricted`, which decides the credential it reads with:
   reaches, and serves nothing until it declares one; the restricted class is
   refused on a standard namespace before any read (`scope.py`).
 
-A namespace in neither the sources JSON nor the self-service registry
-(merged by `server/tracker/domain/sources.py`) is unknown to the tracker plane
-and every read answers empty. A namespace's `source` names the credential it
-reads with and the database its statements name.
+A tracker namespace belongs to one org: `(org, namespace)` keys it, and a request
+reads only its own org's bindings. A namespace in neither the sources JSON nor the
+self-service registry (merged by `server/tracker/domain/sources.py`) is unknown to the
+tracker plane and every read answers empty. A namespace's `source` is the key of the
+source it reads: its credential and the database its statements name.
 """
 
 from __future__ import annotations
@@ -25,7 +26,6 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 
-from server.settings import settings
 from server.tracker.domain import sources as _sources
 from server.tracker.domain.scope import scope_digest
 
@@ -40,7 +40,7 @@ class TrackerNamespace:
     namespace: str
     repos: tuple[str, ...] = field(default_factory=tuple)
     restricted: bool = False
-    source: str = CREDENTIAL  # The source (and credential) it reads
+    source: str = CREDENTIAL  # The key of the source (and credential) it reads
     # A restricted namespace's declared audience; one without it serves nothing
     audience_declared: bool = False
     aud_containers: tuple[str, ...] = ()
@@ -59,24 +59,19 @@ class TrackerNamespace:
         return ep.database if ep is not None else ""  # No default database
 
 
-def repo_namespaces() -> dict[str, str]:
-    """The allowlist repository → namespace over every source. Invalid JSON
+def repo_namespaces(org: str) -> dict[str, str]:
+    """One org's allowlist repository → namespace over every source. Invalid JSON
     = no entries from that setting (loud once, never a guess)."""
     out: dict[str, str] = {}
-    for entry in _sources.namespace_entries().values():
+    for entry in _sources.namespace_entries_for(org).values():
         for repo in entry.repos:
             out[repo] = entry.namespace
     return out
 
 
-def restricted_namespaces() -> frozenset[str]:
-    """The namespaces the source map flags `restricted`."""
-    return frozenset(ns for ns, e in _sources.namespace_entries().items() if e.restricted)
-
-
-def _namespace_of(org: str, e: _sources.NamespaceEntry) -> TrackerNamespace:
+def _namespace_of(e: _sources.NamespaceEntry) -> TrackerNamespace:
     return TrackerNamespace(
-        org=org,
+        org=e.org,
         namespace=e.namespace,
         repos=e.repos,
         restricted=e.restricted,
@@ -88,20 +83,25 @@ def _namespace_of(org: str, e: _sources.NamespaceEntry) -> TrackerNamespace:
     )
 
 
-def configured_namespaces() -> dict[str, TrackerNamespace]:
-    """Namespace → its source, repositories, classification and audience, from the
-    merged sources map (the self-service registry under the sources JSON)."""
-    org = settings.tracker_org
-    return {ns: _namespace_of(org, e) for ns, e in _sources.namespace_entries().items()}
+def configured_namespaces() -> list[TrackerNamespace]:
+    """Every org's tracker namespaces, sorted by (org, namespace), from the merged sources
+    map: for workers and the boot registration, which act in each one's own org. A request
+    reads its org's alone (`org_namespaces`, `tracker_namespace`)."""
+    entries = _sources.namespace_entries()
+    return [_namespace_of(entries[k]) for k in sorted(entries)]
+
+
+def org_namespaces(org: str) -> dict[str, TrackerNamespace]:
+    """One org's tracker namespaces: namespace → its source, repositories,
+    classification and audience."""
+    return {ns: _namespace_of(e) for ns, e in _sources.namespace_entries_for(org).items()}
 
 
 def tracker_namespace(org: str, namespace: str) -> TrackerNamespace | None:
-    """The configured tracker namespace, or None when (org, namespace) is not one. Only
-    its own entry is parsed: every tracker request builds one."""
-    if org != settings.tracker_org:
-        return None
-    entry = _sources.namespace_entry(namespace)
-    return _namespace_of(org, entry) if entry is not None else None
+    """The configured tracker namespace, or None when (org, namespace) is not one: another
+    org's namespace of the same name is not this org's."""
+    entry = _sources.namespace_entry(org, namespace)
+    return _namespace_of(entry) if entry is not None else None
 
 
 def split_source_id(source_id: str) -> tuple[str, int]:
@@ -121,9 +121,9 @@ __all__ = [
     "CREDENTIAL",
     "TrackerNamespace",
     "configured_namespaces",
-    "tracker_namespace",
+    "org_namespaces",
     "ref_of",
     "repo_namespaces",
-    "restricted_namespaces",
     "split_source_id",
+    "tracker_namespace",
 ]

@@ -4,9 +4,10 @@ service in front of Loom pushes for its org, which grants name as `group:<id>`.
 The credential is a token of an org admin of exactly one org: the group lands
 in that org and nowhere else. A member is one of the service's end users,
 `{"value": "<user id>"}`, held as the principal `user:<id>`; a nested group is
-refused. The deployment's own SCIM token (`LOOM_SCIM_TOKEN`)
-names no org: it reads an empty list, as an identity provider's connection test
-expects, and writes nothing.
+refused. The deployment's own SCIM token (`LOOM_SCIM_TOKEN`), and an org's own SCIM token
+on its host (`server.auth.org_scim_tokens`), which provisions users alone, push no group:
+each reads an empty list, as an identity provider's connection test expects, and writes
+nothing.
 
 `loom.principal_groups` holds one whole row per group, so every change rewrites
 it and moves the org's grant watermark: a member removed is refused everywhere
@@ -27,7 +28,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import JSONResponse
 
-from server.auth import authz, scim
+from server.auth import authz, org_scim_tokens, scim
 from server.auth.bearer import bearer_token
 from server.auth.gateway import is_end_user
 from server.auth.grant_claims import group_change
@@ -44,7 +45,7 @@ from server.auth.scim_routes import (
     patch_operations,
     read_body,
 )
-from server.core import grant_cache, pg, pg_groups
+from server.core import governance_journal, grant_cache, pg, pg_groups
 from server.core.ch import get_client, own_write_reads, set_query_tag
 from server.core.principals import USER, is_principal_id
 from server.observability import audit
@@ -96,6 +97,11 @@ async def _caller(request: Request) -> _Caller:
     except TokenError as e:
         record_auth_refusal(e, transport="scim")
         raise ScimError(401, message) from None
+    if token.startswith(org_scim_tokens.PREFIX):
+        if await org_scim_tokens.org_of(token) is None:
+            record_auth_refusal(TokenError(reason="invalid"), transport="scim")
+            raise ScimError(401, message)
+        return _Caller(org="", actor="scim")
     try:
         auth: AuthInfo = await authenticate_token(token)
     except AuthUnavailable as e:  # the revocation list or keyring is not loaded yet
@@ -178,16 +184,30 @@ async def _write(row: dict[str, Any], *, event: str, actor: str) -> None:
     row Postgres cannot store is refused before anything is written or audited."""
     if pg.enabled():
         pg_groups.check_group(row)
+
+    async def write() -> None:
+        if pg.enabled():
+            await pg_groups.write_group(row)
+            return
+        await get_client().insert(
+            "loom.principal_groups",
+            [row],
+            settings={"async_insert": 0, "wait_for_async_insert": 1},
+        )
+
     try:
         async with grant_cache.clickhouse_announced(row["org"], kind=grant_cache.GROUPS):
-            if pg.enabled():
-                await pg_groups.write_group(row)
-            else:
-                await get_client().insert(
-                    "loom.principal_groups",
-                    [row],
-                    settings={"async_insert": 0, "wait_for_async_insert": 1},
-                )
+            await governance_journal.governed_write(
+                "loom.principal_groups",
+                [row],
+                write,
+                # Postgres holds the members apart from the group's row.
+                stored=(
+                    (lambda: governance_journal.one_row(fetch_group(row["org"], row["group_id"])))
+                    if pg.enabled()
+                    else None
+                ),
+            )
     finally:
         await audit.emit(
             event,

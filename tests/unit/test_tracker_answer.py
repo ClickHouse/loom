@@ -153,12 +153,14 @@ def test_a_number_takes_the_kind_of_the_nearest_whole_word() -> None:
 def _cfg(monkeypatch):
     qi.reset_for_tests()
     src.reset_cache_for_tests()
-    monkeypatch.setattr(settings, "tracker_org", ORG, raising=False)
     monkeypatch.setattr(
         settings,
         "tracker_sources_json",
         tracker_sources_json(
-            f'{{"{REPO}": "{PUB}", "{PREPO}": "{PRIV}"}}', restricted=PRIV, audience=AUDIENCE
+            f'{{"{REPO}": "{PUB}", "{PREPO}": "{PRIV}"}}',
+            restricted=PRIV,
+            audience=AUDIENCE,
+            org=ORG,
         ),
         raising=False,
     )
@@ -424,6 +426,7 @@ class _Src:
             "component_risk_latest": {
                 "MergeTree": {
                     "component": "MergeTree",
+                    "snapshot_date": "2026-09-15",
                     "total_bugs": 40,
                     "open_bugs": 3,
                     "gap_ratio": 0.2,

@@ -32,12 +32,14 @@ from server.core.errors import OverloadedError, ValidationError
 from server.core.hashing import sha256_text
 from server.core.secrets_at_rest import seal
 from server.knowledge.app import (
+    catalog_tags,
     extractors,
     legal_holds,
     source_gate,
     source_gdrive_items,
     source_sync,
     source_sync_slack,
+    suppression,
     writes,
 )
 from server.knowledge.app import sources as source_ops
@@ -300,7 +302,12 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         return []
 
     monkeypatch.setattr(repo_registry, "refresh_db_repos", _registry)
-    monkeypatch.setattr(source_sync, "_repo_tag", lambda src: "repo:abc")
+    monkeypatch.setattr(catalog_tags, "trunk_repo_tag", lambda src: "repo:abc")
+
+    async def _no_cards(keys: Any) -> dict[Any, Any]:
+        return {}
+
+    monkeypatch.setattr(catalog_tags.catalog_store, "read_card_tags", _no_cards)
 
     @contextlib.asynccontextmanager
     async def _holding(name: str, **kw: Any) -> AsyncIterator[bool]:
@@ -566,7 +573,7 @@ def test_a_first_turn_lists_everything_and_writes_each_kind(world: _World) -> No
     deck, actor = by_uri["https://docs.example.com/presentation/d/deck1/edit"]
     assert actor == SYNC_WORKER_ACTOR
     assert deck.content.startswith("# Slide 1: Why a planner pass")
-    assert deck.tags == ["source-kind:design_doc", "repo:abc", "source:decks"]
+    assert deck.tags == ["source-kind:design_doc", "source:decks", "repo:abc"]
     assert deck.source_class == "imported"
     assert deck.metadata["source_revision"] == "2026-01-02T00:00:00.000Z"
     assert deck.original_bytes_b64 is None
@@ -592,9 +599,9 @@ def test_a_written_file_carries_its_creation_time_and_first_owner(world: _World)
     first = by_uri["https://docs.example.com/document/d/doc1/edit"]
     assert first.metadata["source_created_at"] == "2025-12-30T09:15:00+00:00"
     assert first.metadata["source_author"] == "Ann Lee"
-    # A plain file has no item type, and the write itself adds no author tag.
+    # A plain file has no item type, which the source's `author_tags` covers.
     assert "source_item_type" not in first.metadata
-    assert not [t for t in first.tags if t.startswith("author:")]
+    assert [t for t in first.tags if t.startswith("author:")] == ["author:Ann Lee"]
     # An owner named by an email address, and a file listed without a creation time.
     second = by_uri["https://docs.example.com/document/d/doc2/edit"]
     assert "source_author" not in second.metadata
@@ -1317,7 +1324,7 @@ def test_a_busy_sources_lease_ends_the_turn_before_it_starts(
     # The second source's turn ran and recorded itself; the first listed and wrote
     # nothing, and its request waits for the next pass.
     assert _detail(world, "bbb")["status"] == "ok" and len(_listings(world)) == 1
-    assert [inp.tags[-1] for inp, _ in world.upserts] == ["source:bbb"]
+    assert [_source_tag(inp.tags) for inp, _ in world.upserts] == ["source:bbb"]
     assert world.states["aaa"] == {"state_value": "", "detail": asked}
     assert (result.synced, result.failed) == (1, 1)
     assert result.errors == [f"{ORG}/{NS}/aaa: OverloadedError"]
@@ -1644,6 +1651,10 @@ def test_a_changed_address_retires_the_old_one_at_the_next_full_listing(world: _
     assert result.removed == 1
 
 
+def _source_tag(tags: list[str]) -> str:
+    return next(t for t in tags if t.startswith("source:"))
+
+
 def test_two_sources_sharing_a_folder_do_not_take_each_other_s_documents(
     world: _World,
 ) -> None:
@@ -1651,7 +1662,7 @@ def test_two_sources_sharing_a_folder_do_not_take_each_other_s_documents(
     world.files = [_file("doc1", DOCS, "2026-01-01T00:00:00.000Z")]
     asyncio.run(source_sync.run_sync())
     asyncio.run(source_sync.run_sync(full=True))
-    assert world.docs[_uri("doc1")]["tags"][-1] == "source:aaa"
+    assert _source_tag(world.docs[_uri("doc1")]["tags"]) == "source:aaa"
     assert len(world.upserts) == 1
     assert _detail(world, "bbb")["skipped"] == 1
     assert world.audits == []
@@ -1670,7 +1681,7 @@ def test_a_second_source_with_only_docx_adds_a_folder_s_docx_files_and_nothing_e
     ]
     asyncio.run(source_sync.run_sync())
     asyncio.run(source_sync.run_sync(full=True))
-    tags = {uri: d["tags"][-1] for uri, d in world.docs.items()}
+    tags = {uri: _source_tag(d["tags"]) for uri, d in world.docs.items()}
     assert tags == {_uri("doc1"): "source:aaa", _uri("docx1", "file"): "source:bbb"}
     assert len(world.upserts) == 2
     assert world.audits == []
@@ -3242,10 +3253,10 @@ def test_only_a_trunk_source_tags_its_documents_with_the_repository(
         )
 
     entries = [entry("code-acme-app", "main"), entry("code-acme-app-dev", "dev")]
-    monkeypatch.setattr(source_sync, "configured_repos", lambda: entries)
-    assert source_sync._repo_tag(_source(namespace="code-acme-app")).startswith("repo:")
-    assert source_sync._repo_tag(_source(namespace="code-acme-app-dev")) == ""
-    assert source_sync._repo_tag(_source(namespace="team-notes")) == ""
+    monkeypatch.setattr(catalog_tags, "configured_repos", lambda: entries)
+    assert catalog_tags.trunk_repo_tag(_source(namespace="code-acme-app")).startswith("repo:")
+    assert catalog_tags.trunk_repo_tag(_source(namespace="code-acme-app-dev")) == ""
+    assert catalog_tags.trunk_repo_tag(_source(namespace="team-notes")) == ""
 
 
 # ---- items -------------------------------------------------------------------
@@ -4141,7 +4152,7 @@ def test_a_turn_whose_budget_store_is_down_sends_nothing(
     assert world.requests == [] and world.upserts == []
     detail = _detail(world)
     assert (detail["status"], detail["paused_until"]) == (BUDGET_UNAVAILABLE, "")
-    assert detail["status"] in source_store._PASSED_STATUSES  # the failing-sources read skips it
+    assert detail["status"] in source_store.PASSED_STATUSES  # the failing-sources read skips it
 
 
 # ---- files a required regression suite holds ------------------------------------
@@ -4621,15 +4632,24 @@ def _ruled_gate(
     return gate, judged
 
 
-def _new_item_turn(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, Any]:
+def _new_item_turn(
+    monkeypatch: pytest.MonkeyPatch, heads: dict[str, Any] | None = None
+) -> tuple[Any, Any]:
+    """A pass with room for five items, every address free; `heads` the live heads a
+    refused write reads (`source_gate._live_copy`), none by default."""
+
     async def free(src: KnowledgeSource, uri: str) -> bool:
         return True
 
     async def not_full(org: str, turn: Any) -> bool:
         return False
 
+    async def head_facts(org: str, ns: str, keys: Any) -> dict[str, Any]:
+        return {k: (heads or {})[k] for k in keys if k in (heads or {})}
+
     monkeypatch.setattr(source_sync, "_may_write", free)
     monkeypatch.setattr(source_sync, "_org_full", not_full)
+    monkeypatch.setattr(source_gate.document_state, "head_facts", head_facts)
     start = time.monotonic()
     turn = source_sync.TurnResult()
     turn.room = 5
@@ -4712,7 +4732,8 @@ def test_write_document_refuses_an_item_a_rule_saved_during_its_fetch_matches(
                 src, f, "https://z/u1", "text", ingested_format="vtt", item_meta=described
             )
         )
-    assert wrote is False and judged == [described]
+    # The described meta, with what the fetch read: its text's length.
+    assert wrote is False and judged == [dataclasses.replace(described, chars=4, fetched=True)]
 
 
 def test_write_document_without_item_meta_judges_the_listing_meta(
@@ -4726,7 +4747,195 @@ def test_write_document_without_item_meta_judges_the_listing_meta(
         wrote = asyncio.run(
             source_sync.write_document(src, f, "https://n/p1", "text", ingested_format="md")
         )
-    assert wrote is False and judged == [source_gate.meta_of(src, f, "https://n/p1")]
+    listed = source_gate.meta_of(src, f, "https://n/p1")
+    assert wrote is False and judged == [dataclasses.replace(listed, chars=4, fetched=True)]
+
+
+def test_write_document_decides_what_its_fetch_reads_and_records_the_rule_fields(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a write shorter than a length rule, or one whose kind's tags name a
+    label a rule names, is written, when a kept write leaves out the container, labels
+    and path its stored copy is judged by, or when the check waits for a rules version
+    move."""
+    from server.knowledge.domain import source_rules as rules_domain
+    from server.knowledge.domain.discussion import ItemMeta
+    from server.knowledge.domain.source_controls import Controls
+
+    stages = {"min_length": "fetch", "label": "fetch"}
+    monkeypatch.setattr(rules_domain, "STAGE", {**rules_domain.STAGE, "notion": stages})
+    src = KnowledgeSource(ORG, NS, "docs", "notion", "id-docs")
+    rules = []
+    for rule_id, kind, value in (
+        ("r_1", "min_length", {"chars": "10"}),
+        ("r_2", "label", {"label": "security"}),
+    ):
+        k, v, keys = rules_domain.parse_rule("notion", kind, value, "")
+        rules.append(
+            rules_domain.Rule(rule_id, k, v, keys, "", "", datetime(2026, 12, 1, tzinfo=UTC))
+        )
+
+    async def rules_version(s: KnowledgeSource) -> int:
+        return 1
+
+    monkeypatch.setattr(source_gate.source_rules, "rules_version", rules_version)
+    _new_item_turn(monkeypatch)
+    gate = source_gate.Gate(
+        src,
+        Controls(src.source_id, 0, "all"),
+        HeldSet({}, {}),
+        datetime.now(UTC),
+        {},
+        {},
+        rules=rules_domain.RuleSet(tuple(rules), kind="notion"),
+        rules_version=1,
+        suppressor=suppression.Suppressor.of(src.org, ()),
+    )
+
+    def f(n: int) -> dict[str, str]:
+        return {"id": f"p{n}", "name": "Plan", "modifiedTime": "2026-12-01T00:00:00.000Z"}
+
+    page = ItemMeta(
+        item_id="p3",
+        address="https://n/p3",
+        item_type="other_document",
+        item_time=None,
+        title="Plan",
+        container="space-1",
+        path="/eng/plan",
+    )
+    with source_gate.bound(gate):
+        short = source_sync.write_document(src, f(1), "https://n/p1", "tiny", ingested_format="md")
+        labelled = source_sync.write_document(
+            src,
+            f(2),
+            "https://n/p2",
+            "long enough text",
+            ingested_format="md",
+            kind_tags=("label:Security",),
+        )
+        kept = source_sync.write_document(
+            src,
+            f(3),
+            "https://n/p3",
+            "long enough text",
+            ingested_format="md",
+            item_meta=page,
+            kind_tags=("label:public",),
+        )
+        assert asyncio.run(short) is False and asyncio.run(labelled) is False
+        assert asyncio.run(kept) is True
+    assert {r: list(ids) for r, ids in gate.kept_now.items()} == {"r_1": ["p1"], "r_2": ["p2"]}
+    assert list(world.docs) == ["https://n/p3"]
+    md = world.docs["https://n/p3"]["metadata"]
+    assert (md["source_container"], md["source_labels"], md["source_path"]) == (
+        "space-1",
+        ["public"],
+        "/eng/plan",
+    )
+
+
+def test_a_write_a_length_rule_refuses_notes_its_older_copy_for_governance(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a page edited below a length rule keeps serving its older, longer copy:
+    no write replaces it, so the refused write notes it for governance (`rule_stale`), as
+    a listing's exclusion does, at the same revision too (a page read soon after an edit
+    can share its stamp with a later one). Another source's copy is not noted."""
+    from server.knowledge.app.document_state import HeadFacts
+    from server.knowledge.domain import source_rules as rules_domain
+    from server.knowledge.domain.source_controls import Controls
+
+    src = KnowledgeSource(ORG, NS, "docs", "notion", "id-docs")
+    kind, value, keys = rules_domain.parse_rule("notion", "min_length", {"chars": "10"}, "")
+    rule = rules_domain.Rule("r_1", kind, value, keys, "", "", datetime(2026, 12, 1, tzinfo=UTC))
+
+    async def rules_version(s: KnowledgeSource) -> int:
+        return 1
+
+    def head(revision: str, tag: str = source_tag("docs")) -> HeadFacts:
+        return HeadFacts(1, False, None, "-", "d", 1, {"source_revision": revision}, (tag,))
+
+    revision = "2026-12-01T00:00:00.000Z"
+    heads = {
+        "https://n/p1": head("2026-11-01T00:00:00.000Z"),
+        "https://n/p2": head(revision),
+        "https://n/p3": head("2026-11-01T00:00:00.000Z", source_tag("other")),
+    }
+    monkeypatch.setattr(source_gate.source_rules, "rules_version", rules_version)
+    _new_item_turn(monkeypatch, heads)
+    gate = source_gate.Gate(
+        src,
+        Controls(src.source_id, 0, "all"),
+        HeldSet({}, {}),
+        datetime.now(UTC),
+        {},
+        {},
+        rules=rules_domain.RuleSet((rule,), kind="notion"),
+        rules_version=1,
+    )
+    with source_gate.bound(gate):
+        for n in (1, 2, 3):
+            f = {"id": f"p{n}", "name": "Plan", "modifiedTime": revision}
+            write = source_sync.write_document(
+                src, f, f"https://n/p{n}", "tiny", ingested_format="md"
+            )
+            assert asyncio.run(write) is False
+    assert gate.rule_stale == {"https://n/p1": "r_1", "https://n/p2": "r_1"}
+    assert sorted(gate.kept_now["r_1"]) == ["p1", "p2", "p3"]
+    assert gate.known_new == []  # only a recording or Drive turn reads kept items
+
+
+def test_a_later_turn_s_write_at_a_noted_address_takes_the_note_away(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a page a length rule refused keeps its governance note once a later
+    turn wrote it long enough: governance would remove that copy, which no rule keeps
+    out."""
+    from server.knowledge.app.document_state import HeadFacts
+    from server.knowledge.domain import source_rules as rules_domain
+    from server.knowledge.domain.source_controls import Controls
+
+    src = KnowledgeSource(ORG, NS, "docs", "notion", "id-docs")
+    kind, value, keys = rules_domain.parse_rule("notion", "min_length", {"chars": "10"}, "")
+    rule = rules_domain.Rule("r_1", kind, value, keys, "", "", datetime(2026, 12, 1, tzinfo=UTC))
+
+    async def rules_version(s: KnowledgeSource) -> int:
+        return 1
+
+    head = HeadFacts(1, False, None, "-", "d", 1, {"source_revision": "r1"}, (source_tag("docs"),))
+    monkeypatch.setattr(source_gate.source_rules, "rules_version", rules_version)
+    _new_item_turn(monkeypatch, {"https://n/p1": head})
+
+    def turn(stale_before: dict[str, str]) -> source_gate.Gate:
+        return source_gate.Gate(
+            src,
+            Controls(src.source_id, 0, "all"),
+            HeldSet({}, {}),
+            datetime.now(UTC),
+            {},
+            {},
+            rules=rules_domain.RuleSet((rule,), kind="notion"),
+            rules_version=1,
+            stale_before=stale_before,
+            suppressor=suppression.Suppressor.of(src.org, ()),
+        )
+
+    def write(gate: source_gate.Gate, text: str, revision: str) -> bool:
+        f = {"id": "p1", "name": "Plan", "modifiedTime": revision}
+        with source_gate.bound(gate):
+            return asyncio.run(
+                source_sync.write_document(src, f, "https://n/p1", text, ingested_format="md")
+            )
+
+    first = turn({})
+    assert write(first, "tiny", "r2") is False
+    noted = first.kind_state(whole=False)["rule_stale"]
+    assert noted == {"https://n/p1": "r_1"}
+    second = turn(noted)
+    assert write(second, "long enough text", "r3") is True
+    assert second.kind_state(whole=False)["rule_stale"] == {}
+    assert list(world.docs) == ["https://n/p1"]
 
 
 def test_grant_retries_moves_only_spent_entries_it_accepts() -> None:
@@ -5031,9 +5240,6 @@ def test_sixteen_lanes_of_one_namespace_start_and_write_their_states_within_the_
     monkeypatch.setattr(source_sync, "SLACK_LANE_LEASE_WAIT_S", wait_s)
     monkeypatch.setattr(source_sync_slack, "lane_of", lambda s: s.name)
 
-    async def _no_retag(src: Any, state: Any, turn: Any) -> None:
-        return None
-
     async def _turn(src: KnowledgeSource, state: Any, run: Any) -> source_sync.TurnResult:
         await lease.started.wait()  # every lane reached its start
         lease.now = 112.5  # every turn's budget ends at the pass's start window
@@ -5041,7 +5247,6 @@ def test_sixteen_lanes_of_one_namespace_start_and_write_their_states_within_the_
         turn.kind_state["slack_purge_whole"] = {f"slack://T1/C1/day/{src.name}": ["d", "t"]}
         return turn
 
-    monkeypatch.setattr(source_sync, "_retag", _no_retag)
     monkeypatch.setattr(source_sync_slack, "turn", _turn)
     start = time.monotonic()
     run = source_sync.Pass(budget=PassBudget(start, start + 60.0), left=40)

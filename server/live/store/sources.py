@@ -136,6 +136,33 @@ async def ready_after(
     )
 
 
+async def due_for_check(
+    recheck_s: int, *, refused: Sequence[str], limit: int, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """The registrations whose last check ran `recheck_s` or more ago, the longest
+    unchecked first, of every org but those `refused`."""
+    return await (ch or _default_client()).query_all(
+        f"SELECT org, namespace, source_name, source_id, engine FROM {TABLE} FINAL "
+        "WHERE deleted = 0 AND org NOT IN {refused:Array(String)} "
+        "AND checked_at < now64(3) - toIntervalSecond({recheck:UInt32}) "
+        "ORDER BY checked_at LIMIT {lim:UInt32}",
+        params={"refused": list(refused), "recheck": recheck_s, "lim": limit},
+    )
+
+
+async def unsafe_counts(max_age_s: int, *, ch: _CHClient | None = None) -> tuple[int, int]:
+    """How many registrations their last check refused, and how many ready ones no check
+    passed within `max_age_s`: (refused, stale)."""
+    row = await (ch or _default_client()).query_one(
+        "SELECT countIf(check_state = 'refused') AS refused, "
+        "countIf(check_state = 'ready' "
+        "AND check_ok_at < now64(3) - toIntervalSecond({max_age:UInt32})) AS stale "
+        f"FROM {TABLE} FINAL WHERE deleted = 0",
+        params={"max_age": max_age_s},
+    )
+    return (int(row["refused"]), int(row["stale"])) if row else (0, 0)
+
+
 async def approved_hosts(*, ch: _CHClient | None = None) -> dict[str, frozenset[str]]:
     """Per org, the hosts of its registrations whose approved spec passed its golden
     check on the target they name now: a re-add to another target drops that check, so its

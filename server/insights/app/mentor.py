@@ -406,13 +406,12 @@ class _Read:
         self.facts["shape_episodic_blobs"] = r["episodic_blobs"]
 
     def in_process_facts(self) -> None:
-        # The tracker org's sources.
+        # The org's tracker sources.
         try:
             from server.tracker.domain import sources
 
-            # The sources belong to `tracker_org`; an empty setting matches no org.
-            eps = sources.endpoints() if self.org == str(settings.tracker_org) else {}
-            names = [n for n in sorted(eps) if sources.credential_configured(n)]
+            eps = sources.endpoints_for(self.org)
+            names = [n for n in sorted(eps) if sources.credential_configured(eps[n].key)]
             self.facts["tracker_sources"] = names
         except Exception as exc:  # noqa: BLE001 — optional fact source: named in skipped
             self.skipped.append(f"tracker_sources: {type(exc).__name__}")

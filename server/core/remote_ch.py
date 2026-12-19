@@ -50,6 +50,9 @@ async def connect(
         compress=True,
         client_name=client_name,
         settings=settings_,
+        # No session: a session runs one statement at a time (373), and the live checklist
+        # reads its objects at once on one client.
+        autogenerate_session_id=False,
     )
 
 

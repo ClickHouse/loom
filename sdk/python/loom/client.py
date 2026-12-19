@@ -2676,6 +2676,14 @@ class LiveOps:
             "_ops.LiveSourceRow", await self._agent.call("live.source.add", body, **options)
         )
 
+    async def source_check(
+        self, body: _ops.LiveSourceCheckBody | None = None, /, **options: Any
+    ) -> _ops.LiveSourceRow:
+        """`live.source.check`."""
+        return cast(
+            "_ops.LiveSourceRow", await self._agent.call("live.source.check", body, **options)
+        )
+
     async def source_list(
         self, body: _ops.LiveSourceListBody | None = None, /, **options: Any
     ) -> _ops.LiveSourceListOutput:
@@ -4106,6 +4114,22 @@ class OrgOps:
         """`org.retention`."""
         return cast(
             "_ops.OrgRetentionOutput", await self._agent.call("org.retention", body, **options)
+        )
+
+    async def scim_issue(
+        self, body: _ops.OrgScimIssueBody | None = None, /, **options: Any
+    ) -> _ops.OrgScimIssueOutput:
+        """`org.scim.issue`."""
+        return cast(
+            "_ops.OrgScimIssueOutput", await self._agent.call("org.scim.issue", body, **options)
+        )
+
+    async def scim_revoke(
+        self, body: _ops.OrgScimRevokeBody | None = None, /, **options: Any
+    ) -> _ops.OrgScimRevokeOutput:
+        """`org.scim.revoke`."""
+        return cast(
+            "_ops.OrgScimRevokeOutput", await self._agent.call("org.scim.revoke", body, **options)
         )
 
     async def set_model_calls(

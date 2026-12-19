@@ -6,11 +6,12 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 import uuid
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
@@ -22,6 +23,7 @@ from clickhouse_connect.driver.exceptions import DatabaseError, OperationalError
 
 from server.auth import authz, fail_closed, machines
 from server.core import lease_writes, leases, request_work
+from server.core.datetimes import naive_utc_now_ms
 from server.core.errors import (
     ErasureRunningError,
     LoomServerError,
@@ -38,12 +40,16 @@ from server.live.api.models_sources import (
     LiveSourceRotateInput,
     LiveSourceRow,
 )
-from server.live.app import checklist, engines, registrations
+from server.live.app import broker, checklist, engines, registrations
 from server.live.app import sources as handlers
 from server.live.domain import checks
 from server.live.domain.model import LegFailure, Limits, SourceRow
 from server.live.store import remote_clickhouse, sources
 from server.settings import settings
+from tests.fixtures.live.engine import Hang, ScriptedEngine
+from tests.fixtures.live.registrations import leg, operation, reach
+from tests.fixtures.live.remote import FakeTarget
+from tests.unit.clock_fake import ManualClock
 
 ROOT = Path(__file__).resolve().parents[2]
 PURPOSE = remote_clickhouse.CREDENTIAL_PURPOSE
@@ -67,6 +73,8 @@ class Store:
     held: set[str] = field(default_factory=set)
     # Run once, after the next head read answers: another write moving the head.
     race: Callable[[], Any] | None = None
+    # The target's answers to the checklist's statements after the login.
+    target: FakeTarget = field(default_factory=FakeTarget)
 
     def newest(self, org: str, ns: str, name: str) -> dict[str, Any] | None:
         mine = [
@@ -80,6 +88,9 @@ class Store:
         )
         out = [self.newest(org, ns, n) for n in names]
         return [r for r in out if r is not None and not r["deleted"]]
+
+    def namespaces(self) -> list[tuple[str, str]]:
+        return sorted({(r["org"], r["namespace"]) for r in self.rows})
 
     def seed(self, **changes: Any) -> dict[str, Any]:
         """A stored registration, as an add writes one, with `changes`."""
@@ -131,6 +142,19 @@ class Store:
 
 
 _T = datetime(2026, 1, 2, 3, 4, 5)
+# The items a passing add runs: every one before the golden check.
+_READ_ONLY_ITEMS: tuple[checks.CheckCode, ...] = (
+    "host",
+    "tls",
+    "login",
+    "readonly",
+    "ddl",
+    "limits",
+    "grants",
+    "quota",
+    "sent_settings",
+    "objects",
+)
 _GOLDEN = json.dumps(
     checks.items_of(
         [
@@ -177,6 +201,21 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[Store]:
             :limit
         ]
 
+    async def due_for_check(
+        recheck_s: int, *, refused: Any, limit: int, ch: Any = None
+    ) -> list[dict[str, Any]]:
+        cutoff = naive_utc_now_ms() - timedelta(seconds=recheck_s)
+        heads = [h for org, ns in s.namespaces() for h in s.heads(org, ns)]
+        due = sorted((h for h in heads if h["checked_at"] < cutoff), key=lambda h: h["checked_at"])
+        return due[:limit]
+
+    async def unsafe_counts(max_age_s: int, *, ch: Any = None) -> tuple[int, int]:
+        cutoff = naive_utc_now_ms() - timedelta(seconds=max_age_s)
+        heads = [h for org, ns in s.namespaces() for h in s.heads(org, ns)]
+        refused = sum(h["check_state"] == "refused" for h in heads)
+        stale = sum(h["check_state"] == "ready" and h["check_ok_at"] < cutoff for h in heads)
+        return refused, stale
+
     async def fleet_at(ch: Any, migration: int) -> bool:
         return s.fleet
 
@@ -217,9 +256,6 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[Store]:
             raise s.login_error
         yield object()
 
-    async def query(client: Any, sql: str, *args: Any, **kwargs: Any) -> list[dict[str, Any]]:
-        return [{"v": "25.8.1"}]
-
     async def row_reach(org: str, ns: str, role: Any = None) -> bool | None:
         return True
 
@@ -231,6 +267,8 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[Store]:
         "count_namespace": count_namespace,
         "count_operations": count_operations,
         "list_namespace": list_namespace,
+        "due_for_check": due_for_check,
+        "unsafe_counts": unsafe_counts,
     }.items():
         monkeypatch.setattr(sources, name, fake)
     monkeypatch.setattr(machines, "fleet_at", fleet_at)
@@ -240,7 +278,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[Store]:
     monkeypatch.setattr(gaps, "erasure_since", erasure_since)
     monkeypatch.setattr(registrations, "vet", vet)
     monkeypatch.setattr(remote_clickhouse, "connection", connection)
-    monkeypatch.setattr(remote_clickhouse, "query", query)
+    monkeypatch.setattr(remote_clickhouse, "query", s.target.query)
     monkeypatch.setattr(authz, "row_reach", row_reach)
     yield s
 
@@ -329,7 +367,21 @@ async def test_first_add_stores_every_field(store: Store) -> None:
         "generation": 0,
         "replica_hosts": ["db2.example.com"],
         "objects": ["db.events"],
-        "objects_json": "[]",
+        "objects_json": json.dumps(
+            [
+                {
+                    "object": "db.events",
+                    "engine": "MergeTree",
+                    "comment": "",
+                    "sorting_key": "id",
+                    "primary_key": "id",
+                    "partition_key": "",
+                    "total_rows": None,
+                    "columns": [{"name": "id", "type": "UInt64", "comment": "", "key": "primary"}],
+                    "columns_capped": False,
+                }
+            ]
+        ),
         "attested_objects": [],
         "value_columns": [],
         "ad_hoc_sql": 0,
@@ -354,14 +406,7 @@ async def test_first_add_stores_every_field(store: Store) -> None:
         "pending_spec": "",
         "check_state": "pending",
         "check_items": json.dumps(
-            checks.items_of(
-                [
-                    checks.result("host", True),
-                    checks.result("tls", True),
-                    checks.result("login", True),
-                ],
-                login="reader",
-            )
+            checks.items_of([checks.result(c, True) for c in _READ_ONLY_ITEMS], login="reader")
         ),
         "server_version": "25.8.1",
         "agent": "-",
@@ -373,7 +418,8 @@ async def test_first_add_stores_every_field(store: Store) -> None:
     uuid.UUID(row["source_id"])
     assert row["created_at"] == row["updated_at"] == row["checked_at"] == row["check_ok_at"]
     assert out.check_state == "pending" and out.host == "db.example.com"
-    assert [c.item for c in out.checks or []] == [1, 2, 3]
+    assert [c.item for c in out.checks or []] == list(range(1, 11))
+    # The login and the read-only items share one connection, to the vetted address.
     assert store.connects == [
         {
             "host": "db.example.com",
@@ -426,6 +472,21 @@ async def test_another_login_error_reads_the_fixed_sentence(store: Store) -> Non
     assert isinstance(e, ValidationError) and e.message == checks.LOGIN_FAILED
     assert e.__cause__ is None and e.__suppress_context__
     assert store.rows == []
+
+
+async def test_a_target_lost_after_the_login_fails_its_items_in_fixed_words(
+    store: Store, caplog: pytest.LogCaptureFixture
+) -> None:
+    lost = OperationalError("connection to reader@10.0.0.1 reset")
+    lost.__cause__ = aiohttp.ClientConnectionError("reset")
+    store.target.lost = lost
+    with caplog.at_level(logging.INFO):
+        e = await _refusal(handlers.handle_add(_first()))
+    assert e.extra["reason"] == "checklist" and store.rows == []
+    failing = [c["code"] for c in e.extra["checks"] if not c["ok"]]
+    assert failing == list(_READ_ONLY_ITEMS[3:])
+    assert len(store.connects) == 1
+    assert "10.0.0.1" not in e.message and "10.0.0.1" not in caplog.text
 
 
 async def test_plain_http_only_to_loopback(store: Store) -> None:
@@ -809,8 +870,10 @@ async def test_admin_row_carries_edit_fields(store: Store, monkeypatch: pytest.M
         "credential_mode",
         "generation",
         "check_state",
+        "serving",
         "checked_at",
         "check_ok_at",
+        "check_expires_at",
         "objects",
         "cluster_reads",
         "active_spec",
@@ -884,15 +947,46 @@ async def test_readd_keeps_golden_item(store: Store) -> None:
     out = await handlers.handle_add(_add(limits={"max_series": 4}))
     assert out.check_state == "ready"
     assert [c["code"] for c in json.loads(store.rows[-1]["check_items"])] == [
-        "host",
-        "tls",
-        "login",
+        *_READ_ONLY_ITEMS,
         "golden",
     ]
     await handlers.handle_remove(_remove(apply=True))
     out = await handlers.handle_add(_first())
     assert out.check_state == "pending"
     assert "golden" not in store.rows[-1]["check_items"]
+
+
+async def test_a_leg_takes_its_limits_from_the_stored_row(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The limits an add stores bound the legs of the registration its row rebuilds
+    (`SourceRow.registration`): its `max_in_flight` caps the legs one process runs at once,
+    and its `permission_lag_s` the age of a cached answer."""
+    store.seed(active_spec="d1", check_items=_GOLDEN, check_state="ready")
+    await handlers.handle_add(_add(limits={"max_in_flight": 1, "permission_lag_s": 5}))
+    reg = await registrations.head("acme", "team", "events")
+    assert reg is not None and reg.state == "ready"
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr(broker, "_cache_clock", clock.monotonic)
+    engine = ScriptedEngine()
+    recent = leg(reg, engine, leg_id="recent", op=operation(cache_ttl_s=60))
+    # Read at once, 4 s after the first read (within the stored lag), then 6 s after it.
+    served_from_cache: list[bool] = []
+    for at in (0, 4, 6):
+        clock.t = 1000.0 + at
+        [result] = await broker.run([recent], time.monotonic() + 2, reach())
+        served_from_cache.append(result.from_cache)
+    assert served_from_cache == [False, True, False]
+    assert engine.calls["recent"] == 2
+    hung = [leg(reg, engine, leg_id=f"search-{n}") for n in (1, 2)]
+    for one in hung:
+        engine.script(one.id, Hang())
+    results = await broker.run(hung, time.monotonic() + 0.5, reach())
+    assert [(r.state, r.reason) for r in results] == [
+        ("cut_off", "deadline"),
+        ("skipped", "budget"),
+    ]
+    assert engine.calls["search-2"] == 0
 
 
 @pytest.mark.parametrize(
@@ -1059,6 +1153,7 @@ def test_check_items_round_trip_through_the_row_model() -> None:
             "credential_mode": "service",
             "generation": 0,
             "check_state": "refused",
+            "serving": "refused",
             "checks": items,
         }
     )

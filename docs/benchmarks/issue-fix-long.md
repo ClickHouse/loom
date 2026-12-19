@@ -119,6 +119,9 @@ sign-flip p beside each verdict.
 | `bench/results/issue_fix_long_sessions.tsv`       | One row a counted session: arm, repetition, dollars, seconds, requests, grade                                                                                             |
 | `bench/results/issue_fix_long.txt`                | The result as the run's own reader printed it                                                                                                                             |
 | `bench/issue_fix_long/by_task.py`                 | Reads the rows and prints each task's dollars and seconds by arm, for [the task-by-task tables](results.md#long-tasks-task-by-task)                                       |
+| `bench/issue_fix_long/run.py`                     | Runs a session of either arm in a container and adds its row ([run it yourself](#run-it-yourself))                                                                        |
+| `bench/issue_fix_long/Dockerfile`                 | The sandbox image of `run.py`                                                                                                                                             |
+| `bench/issue_fix_long/manual.yaml`                | What a session of `run.py` is told about its checkout                                                                                                                     |
 | `bench/issue_fix_long/read.py`                    | Reads the rows and prints every figure and verdict                                                                                                                        |
 
 Read the rows:
@@ -129,6 +132,119 @@ python3 bench/issue_fix_long/read.py bench/results/issue_fix_long_sessions.tsv b
 
 The rows hold seconds to a tenth and the run's reader worked on hundredths, so a seconds
 figure from `read.py` can differ from `issue_fix_long.txt` in its last printed digit.
+
+## Run it yourself
+
+`bench/issue_fix_long/run.py` runs a session of either arm on any of the 23 tasks and adds a
+row in the format of the committed sessions file, so `by_task.py` reads its output once a
+repetition has a row in both arms. It needs Docker, Python 3.10 or later, a model key and
+this repository checked out, and for the Loom arm `make` and Docker Compose 2.34 or later;
+it imports nothing outside the standard library. A session spends model money: the dollars
+column of
+[the task-by-task tables](results.md#long-tasks-task-by-task) shows what the published
+sessions cost. The examples keep their files under `var/`, which git ignores: a key or a
+token under another path of the checkout can be committed by mistake.
+
+Without Loom:
+
+```sh
+python3 bench/issue_fix_long/run.py image
+python3 bench/issue_fix_long/run.py session --task psf__black-4231 --arm none --out var/runs --dry-run
+python3 bench/issue_fix_long/run.py session --task psf__black-4231 --arm none --out var/runs \
+    --api-key-file var/key.txt
+```
+
+- `image` builds the sandbox every session runs in: Python 3.12, the agent CLI 2.1.332, git
+  and a compiler.
+- `--dry-run` spends nothing and keeps nothing. It makes the container, checks the
+  repository out at the task's base commit as one commit, installs it with what its tests
+  import, and closes the code hosts to the container.
+- A session then gives the agent the bug report, as the code host serves it at that moment,
+  and one hour. Under `var/runs/<task>/<arm>-<repetition>/` it keeps the prompt, the
+  install's log, the agent's stream and the patch against the base commit, and it adds one
+  row to `var/runs/sessions.tsv`. A session whose stream does not end in the agent's
+  successful result with its bill (the hour ran out, the key was refused, a provider failed)
+  gets no row, and its folder stays: the same task, arm and repetition is never run over,
+  so remove the folder to run a failed one again.
+
+With Loom, the server holds each task's repository at its base commit:
+
+```sh
+make bootstrap
+python3 bench/issue_fix_long/run.py settings >> .env
+make dev
+curl --retry 30 --retry-all-errors --silent --output /dev/null localhost:7777/v1/health
+python3 bench/issue_fix_long/run.py index --task psf__black-4231
+python3 bench/issue_fix_long/run.py session --task psf__black-4231 --arm loom --out var/runs \
+    --api-key-file var/key.txt
+python3 bench/issue_fix_long/by_task.py var/runs/sessions.tsv
+```
+
+- `settings` prints the lines the stack's `.env` needs, and a later line of `.env` wins over
+  an earlier one: one org, one code namespace and one clone a task, auth on, the local
+  embedder, and the server settings of `bench/issue_fix_long/preregistration.txt` that
+  decide what a session is served (the caches and the code trace log off, and the workers
+  that fetch or re-index a repository off, so an index stays at its commit).
+  Append them before the stack's first start: the embedder's width is fixed when the
+  tables are made. A task has its own org because the server takes the first index of a
+  repository in an org as the repository's trunk and any other as a branch of it, and
+  several tasks share a repository.
+- The `curl` line waits for the server, which builds and migrates on its first start.
+- `index` works in the server's container (`--server`, `loom-server` for `make dev`). It
+  clones the task's repository, cuts the clone at the base commit so the server holds no
+  later commit, and indexes it with embeddings. It then restarts the server's container
+  and waits for the index's graph statistics (file ranks, the map between tests and
+  sources), which the server computes when its workers start and find an index without
+  them: run one `index` at a time, and no session beside it. Last it writes a token under
+  `var/issue-fix-long/tokens/` (`--tokens`) that names this task's code namespace and a
+  memory namespace of its own, and no other task's. An index that stops can be run again:
+  it goes on from the files it has.
+- `--arm loom` puts the container on the server container's Docker network and loads this
+  checkout's plugin (`--plugin-dir` names another) with `LOOM_CAPTURE_CONVERSATIONS=false`
+  and `LOOM_WORKING_MEMORY=off`, as the long-task benchmark ran it. A session whose stream
+  does not show the plugin loaded and its tools connected gets no row.
+
+### What differs from the published runs
+
+The runner is not the harness that produced the published numbers, and a run of it is a new
+measurement of the same comparison on the same tasks.
+
+- **No grade.** A row says `no` under `graded`. The patch is kept for whoever grades it;
+  the fix's own tests are in the pull request [the tasks](#the-tasks) links.
+- **Prompt cache.** The published runs started every session on a cold prompt cache. The
+  runner does not: a session's first request can read the agent's own system prompt from
+  the cache of an earlier session, in either arm.
+- **Dollars and the server's model.** A row holds the agent's model dollars as the agent
+  CLI reports them. The stack of `make dev` answers with its stand-in model and spends
+  nothing; the published server held the sessions' provider key and spent nothing. A
+  server with a model provider configured spends beside the row.
+- **Product version.** The stack and the plugin are this checkout's, not the commits the
+  pre-registrations pin.
+- **Server.** `settings` prints the pre-registered settings named above; every other
+  setting is the development stack's, where the published server ran with the
+  pre-registered ones and no other. The harness also emptied the server's stored answers
+  before every batch of sessions; the runner empties nothing, so a question a session asks
+  the server can be answered from an earlier session's.
+- **Memory.** A task's token saves to one memory namespace of its own, which starts empty
+  and which a second repetition finds as the first left it. The published runs gave each
+  repetition new namespaces, one a repository for the newer group, each starting with the
+  rows the plugin stored in a warm-up.
+- **Requests.** `answered_requests` counts the distinct model answers in the agent's
+  stream. The published column is the model requests of a session's result less the rows
+  the agent CLI writes itself.
+- **Bug report.** The report is fetched when the session runs, so an edit to it after the
+  published runs changes the prompt.
+- **Environment.** One Python for every task, where the harness chose one per commit; the
+  repositories' dependencies at the versions the package index serves on the day, with
+  a pin where a newer release breaks a repository's own tests; and the runner's own
+  wording of the session manual (`bench/issue_fix_long/manual.yaml`).
+- **Fairness.** The code hosts are closed in the container's hosts file, and the package
+  index stays open. The task's token can ask the server to index the repository again
+  (`code.refresh`), which would move the index past the base commit. A Loom session's
+  container is on the stack's network, where the stack's database answers with the
+  development login and holds every task's index. No audit reads the stream for a session
+  that used any of the three.
+- **Order.** One session at a time, with no warm-up session.
 
 ## Limits
 
@@ -145,7 +261,6 @@ figure from `read.py` can differ from `issue_fix_long.txt` in its last printed d
   memory namespace, so a session can be handed what a session on a later commit stored.
 - The harness that ran the sessions is not in this repository, and the sessions' transcripts
   are not published: they hold the repositories' code. The rows, the reader, the task list and
-  the pre-registration are what can be checked here. [The tasks](#the-tasks) gives what a
-  session starts from, so the same comparison can be run again on the same issues, but
-  nothing here runs it: the containers, the prompt's wording and the grader's test lists are
-  the harness's.
+  the pre-registration are what can be checked here. [Run it yourself](#run-it-yourself) runs
+  the same comparison on the same tasks with a runner of this repository, and lists where it
+  differs from that harness.

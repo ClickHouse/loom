@@ -128,7 +128,7 @@ async def grant(
         settings.ch_analysis_max_threads,
         settings.ch_analysis_max_concurrent,
     )
-    await store.run(surface.profile_sql(caps), ch=ch)
+    await store.run(surface.profile_sql(caps, settings.ch_profile_analyst), ch=ch)
     again = f"--rotate --views {surface.short_names(wanted)}"
     password: str | None = None
     if not kind:

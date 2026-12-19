@@ -279,6 +279,9 @@ fn an_upstream_change_kind_this_build_does_not_know_reads_unknown() {
     assert_eq!(parsed.change, UpstreamFlagChange::SetAside);
     let parsed: SettledNote = serde_json::from_value(with("refuted", settled.clone())).unwrap();
     assert_eq!(parsed.change, SettledNoteChange::Refuted);
+    // What a restore answers for a row set aside for its premise.
+    let parsed: SettledNote = serde_json::from_value(with("reinstated", settled.clone())).unwrap();
+    assert_eq!(parsed.change, SettledNoteChange::Reinstated);
     let unknown = "a_change_this_build_does_not_know";
     let parsed: UpstreamChange = serde_json::from_value(with(unknown, change.clone())).unwrap();
     assert_eq!(parsed.change, UpstreamChangeChange::Unknown);

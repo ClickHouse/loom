@@ -16,6 +16,9 @@ from collections.abc import Collection
 from typing import Any
 
 from server.cli.knowledge_source import (
+    _NO_NOTICE,
+    CONFIRM_CHANNELS,
+    _again,
     _call,
     _common,
     _governance_lines,
@@ -23,9 +26,14 @@ from server.cli.knowledge_source import (
     _one_line,
     _suite_held_lines,
 )
+from server.core.hashing import sha256_text
 
 # not a setting: the rows of a list the text form prints; `--json` prints every row.
 SHOWN_ROWS = 50
+SETTLE_UNREAD = (
+    "Not to be read? Remove the app from the channel (it leaves this list after two syncs, "
+    "nothing read), or add an exclude pattern."
+)
 # The most documents `knowledge.source.inspect` answers: `DOCUMENTS_LIMIT` of
 # `server.knowledge.store.sources`. A test holds the two equal: importing the store here
 # would load it at every start of `loom`.
@@ -37,6 +45,7 @@ DOCUMENTS_ANSWERED = 200
 # a precision, none for 0), the last two the decisions mined from its documents.
 INSPECT_BLOCKS = (
     "access_rule",
+    "follow",
     "sync",
     "effective_retention",
     "store_check",
@@ -51,7 +60,20 @@ INSPECT_BLOCKS = (
 # section with no cell prints each row whole.
 INSPECT_SECTIONS = (
     ("items", "", ()),
-    ("channels", "", ("id", "name", "status", "read_from")),
+    (
+        "channels",
+        "",
+        (
+            "id",
+            "name",
+            "status",
+            "read_from",
+            "read_floor",
+            "oldest_seen",
+            "beyond_api_window",
+            "follow",
+        ),
+    ),
     ("resources", "worker", ()),
     ("documents", "", ("source_uri", "title", "ingested_at", "time_precision", "item_time")),
     ("exclusions", "", ("source_uri", "title")),
@@ -205,6 +227,7 @@ def _cmd_inspect(args: argparse.Namespace) -> int:
             _held_lines(args, listed)
             + _suite_held_lines(args, listed)
             + _governance_lines(args, listed)
+            + _waiting_lines(args, out)
         )
 
     def show(out: dict[str, Any]) -> None:
@@ -221,6 +244,39 @@ def _cmd_inspect(args: argparse.Namespace) -> int:
     if args.json:
         return _call(args, "knowledge.source.inspect", body, notes=waiting)
     return _call(args, "knowledge.source.inspect", body, show=show)
+
+
+def _waiting_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:
+    """A Slack follow item's channels waiting for their notice, a line each for the first
+    CONFIRM_CHANNELS (one confirm run's ids) and how many more, then the command that
+    confirms those once the notice is posted in each, with the SHA-256 of the notice the
+    answer holds, and how to settle a channel without reading it. A source with more
+    waiting channels is confirmed over several runs, each printed by the next inspect."""
+    waiting = [
+        c
+        for c in out.get("channels") or ()
+        if isinstance(c, dict) and c.get("follow") == "pending_notice"
+    ]
+    if not waiting:
+        return []
+    shown = waiting[:CONFIRM_CHANNELS]
+    lines = [
+        f"#{_one_line(str(c.get('name') or ''))} ({_one_line(str(c.get('id') or ''))}) waits "
+        f"for its notice since {_one_line(str(c.get('pending_since') or ''))}"
+        for c in shown
+    ]
+    if len(waiting) > CONFIRM_CHANNELS:
+        lines.append(f"and {len(waiting) - CONFIRM_CHANNELS} more")
+    notice = str(out.get("notice") or "")
+    if notice:
+        ids = [word for c in shown for word in ("--confirm-channel", str(c.get("id") or ""))]
+        command = _again(
+            args, "update", ["--name", args.name], [*ids, "--notice-sha256", sha256_text(notice)]
+        )
+        lines.append(f"Post the notice in each, then run: {command}")
+    else:
+        lines.append(_NO_NOTICE)
+    return [*lines, SETTLE_UNREAD]
 
 
 def _deferred(out: dict[str, Any]) -> list[str]:

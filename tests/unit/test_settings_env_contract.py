@@ -121,6 +121,9 @@ _VALID = {
     "code_git_proxy_url": "https://proxy.example:8443",
     # Each host needs a reason.
     "model_endpoint_insecure_allowed": '{"emb.internal": "lab model server"}',
+    # ClickHouse identifiers.
+    "ch_profile_analyst": "analyst_work",
+    "ch_profile_live": "live_work",
 }
 
 

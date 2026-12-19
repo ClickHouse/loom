@@ -689,7 +689,7 @@ def test_a_store_is_not_a_mirror_where_a_mirror_s_own_work_is_decided() -> None:
 # mirror's copies as restricted, and the helpers themselves. Any other module that reads
 # a name's form reads both forms.
 _MIRROR_ONLY = {
-    "server/cli/ops.py",  # a rechunk of a mirror spends on its private ledger
+    "server/cli/ops.py",  # a mirror's rechunk is private: its spend, scope and status rows
     "server/core/naming.py",
     "server/core/schema/prechecks.py",  # migration 097's check
     "server/erasure/app/replay.py",  # the privacy mark of a mirror's saga
@@ -704,6 +704,7 @@ _MIRROR_ONLY = {
     "server/knowledge/store/legal_holds.py",  # a mirror's holds are its namespace's
     "server/knowledge/store/mirrors.py",  # the latch counts a mirror's documents
     "server/knowledge/store/source_retirements.py",
+    "server/live/app/fresh.py",  # a mirrored copy is re-read under its registration's id and access list
     "server/llm/endpoint_posture.py",  # a mirror's copies are restricted whatever the directory says
     "server/observability/events.py",  # `write_private_event`
 }

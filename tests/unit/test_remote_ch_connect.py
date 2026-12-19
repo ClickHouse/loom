@@ -1,6 +1,7 @@
 """The one client builder for another ClickHouse sends `readonly = 2` by default and none
-when asked, and fixes no transport setting on the client; a failure against such a
-ClickHouse is read from the driver's exception type and code, never its text."""
+when asked, opens no session, and fixes no transport setting on the client; a failure
+against such a ClickHouse is read from the driver's exception type and code, never its
+text."""
 
 from __future__ import annotations
 
@@ -46,6 +47,8 @@ async def test_the_default_sends_readonly_2(built: list[dict[str, Any]]) -> None
     assert built[0]["settings"] == {"readonly": 2, "max_execution_time": 5}
     assert built[0]["host"] == "203.0.113.10" and built[0]["server_host_name"] == "db.example.com"
     assert "transport_settings" not in built[0]
+    # Statements sent at once on one client never wait on a session's lock.
+    assert built[0]["autogenerate_session_id"] is False
 
 
 async def test_readonly_none_sends_none(built: list[dict[str, Any]]) -> None:

@@ -288,9 +288,10 @@ async def test_a_reconcile_runs_the_three_copies_and_sends_clickhouse_nothing(
 
 def test_the_boot_copies_both_heads_after_the_grants() -> None:
     from server import boot
+    from server.core import pg_grants
 
     names = list(boot.MODE_STEPS)
-    grants = names.index(boot.COPY_GRANTS)
+    grants = names.index(pg_grants.STEP)
     assert names[grants + 1 : grants + 3] == [boot.COPY_GROUPS, boot.COPY_COLLECTIONS]
 
 
@@ -612,7 +613,7 @@ async def test_a_collection_create_moves_the_collections_mark_once(
     async def head(rows: list[dict[str, Any]]) -> None:
         steps.append(("head", rows[0]["namespace"]))
 
-    async def registry(rows: list[dict[str, Any]]) -> None:
+    async def registry(rows: list[dict[str, Any]], *, grants: bool = False, **kw: Any) -> None:
         steps.append(("registry", rows[0]["namespace"]))
 
     async def nothing(*args: Any, **kw: Any) -> None:

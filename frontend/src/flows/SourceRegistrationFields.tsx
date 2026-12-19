@@ -17,6 +17,7 @@ import {
   INCLUDE_OPTIONS,
   keptWithoutRetention,
   KIND_OPTIONS,
+  MAX_BACKFILL_DAYS,
   MAX_GDRIVE_ITEMS,
   MINE_DECISIONS_HELP,
   MINE_DECISIONS_LABEL,
@@ -165,16 +166,16 @@ function SlackFields({ form, set }: { form: SourceForm; set: SetField }) {
               value={form.backfillDays}
               onChange={(v: string) => set("backfillDays", v)}
               min={0}
-              max={365}
-              aria-label="Days of earlier threads to read, 0 to 365"
+              max={MAX_BACKFILL_DAYS}
+              aria-label="Days of earlier threads to read, 0 to 3,650"
               aria-describedby="ksrc-backfill-help"
             />
           </div>
           <span>days</span>
         </div>
         <p id="ksrc-backfill-help" className="mt-1 text-xs text-text-muted">
-          Fixed once the source is added; it also applies to channels added later and to Read again. A thread started
-          earlier is never read, even if people reply to it later.
+          Also used for channels added later and for Read again; you can change it. A thread started earlier is never
+          read, even if people reply to it later.
         </p>
       </div>
       <div>

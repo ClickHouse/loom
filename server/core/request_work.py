@@ -297,9 +297,10 @@ def watch_provider_waits() -> Iterator[None]:
 @contextmanager
 def provider_wait() -> Iterator[None]:
     """Count the time inside as a wait on a model provider (an embedder, an LLM, a
-    reranker) or on a live upstream (a leg's call or its wait for a slot, the renewal of
-    its hits), also when the call raises, in the request's bag and in the bag watching
-    it (`watch_provider_waits`). Waits that overlap count once in each."""
+    reranker) or on a live upstream (a leg's call, its wait for a slot or for the call an
+    identical leg makes, the renewal of its hits), also when the call raises, in the
+    request's bag and in the bag watching it (`watch_provider_waits`). Waits that overlap
+    count once in each."""
     bags = [bag for bag in (_current.get(), _provider_watch.get()) if bag is not None]
     if len(bags) == 2 and bags[0] is bags[1]:
         bags.pop()
