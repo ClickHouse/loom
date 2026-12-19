@@ -771,28 +771,34 @@ async def test_a_deadline_passed_waiting_for_the_slot_is_busy_not_a_failure(
 async def test_a_waiter_left_less_time_than_the_last_inference_took_starts_none(
     stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The holder's inference takes 0.6 s; a search that waits for it with a 0.9 s budget
-    holds the slot with about 0.3 s left, so it keeps its order as busy and starts no
-    inference that would end past its deadline and hold the slot from the next search.
-    The budget is 1.5 times the holder's time, so the holder may end about 0.3 s late
-    before the wait itself runs out, and the waiter start about 0.3 s late before the
-    time left covers the estimate."""
+    """A search that waited, holding the slot with less time left than the estimate, keeps
+    its order as busy and starts no inference that would end past its deadline and hold
+    the slot from the next search. No clock races: the holder is held on its gate, the
+    estimate is set past any budget while the waiter waits, and the holder's inference
+    fails, so it records no rate of its own."""
     await _loaded()
     failures: list[str] = []
     monkeypatch.setattr(
         R.provider_health, "record_failure", lambda provider, err: failures.append(provider)
     )
-    stub_model.delay_s = 0.6
+    stub_model.hold = threading.Event()
     cands = _cands("a 1", "b 2")
-    holder = asyncio.create_task(_local(cands, timeout_s=5))
+    turns = local_rerank._turns()
+    holder = asyncio.create_task(_local(cands, timeout_s=5))  # its notes are its own
     await _until(lambda: len(stub_model.calls) == 1)
     degradations.begin()
-    assert await _local(cands, timeout_s=0.9) is cands
+    waiter = asyncio.create_task(_local(cands, timeout_s=5))
+    await _until(lambda: turns.waiting == 1)
+    turns.rate["minilm-l6"] = 1e6  # seconds per character: past any budget
+    stub_model.fail = RuntimeError("onnx failed")
+    stub_model.hold.set()
+    assert await waiter is cands
     assert degradations.current() == ["rerank:local: input_order_kept (busy)"]
-    assert failures == [] and len(stub_model.calls) == 1
-    assert not local_rerank._turns().slot.locked()  # given back at once
-    assert local_rerank._turns().rate["minilm-l6"] > 0  # the holder's inference, recorded
-    assert [c.content_excerpt for c in await holder] == ["b 2", "a 1"]
+    assert await holder is cands
+    assert failures == ["rerank:local"]  # the holder's failed inference, not the waiter
+    assert len(stub_model.calls) == 1
+    assert not turns.slot.locked()
+    assert turns.rate["minilm-l6"] == 1e6  # a failed inference records no rate
 
 
 @pytest.mark.asyncio
