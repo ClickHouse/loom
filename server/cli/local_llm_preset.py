@@ -43,7 +43,7 @@ CONTEXT = (
     "default window, which cuts them silently"
 )
 # Above the keys the preset appends to a file that holds none of them.
-HEADER = "# Loom's model jobs on the Ollama of this machine (loom lite --local-llm ollama)"
+HEADER = "# Loom's model jobs on the Ollama of this machine (Loom Lite's --local-llm ollama)"
 _PROBE_S = 3.0  # not a setting: how long a start waits for a model server to answer
 
 

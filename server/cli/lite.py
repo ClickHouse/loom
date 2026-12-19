@@ -591,7 +591,7 @@ def _local_llm(args: argparse.Namespace, settings: Any, data: Path) -> bool | No
         if choice and settings.llm_provider != "local":
             print(
                 "! LOOM_LOCAL_MODELS=ollama writes nothing: the environment or the settings "
-                "file chooses an LLM (`loom lite --local-llm ollama` writes the local-LLM "
+                "file chooses an LLM (the `--local-llm ollama` option writes the local-LLM "
                 "preset over it)"
             )
         return False
@@ -613,11 +613,14 @@ def _local_llm(args: argparse.Namespace, settings: Any, data: Path) -> bool | No
 
 
 def _restart_hint(changed: bool) -> None:
-    """A Lite that already holds the directory read its settings file when it started."""
+    """A Lite that already holds the directory read its settings file when it started.
+    The hint names the subcommand alone: Lite starts as `loom lite`, `clickhouse-loom-lite`
+    or `npx @clickhouse/loom-lite`, which runs a `clickhouse-loom-lite` off PATH, so no
+    command name this process sees is sure to run."""
     if changed:
         print(
-            f"{SETTINGS_FILE} changed: restart that Lite to read it "
-            "(`loom lite service restart` for the service)"
+            f"{SETTINGS_FILE} changed: restart that Lite to read it (the `service restart` "
+            "subcommand restarts the user service)"
         )
 
 

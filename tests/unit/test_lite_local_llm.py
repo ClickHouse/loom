@@ -162,6 +162,8 @@ def test_a_file_without_the_preset_gets_it_under_one_header() -> None:
     out, changed = local_llm_preset.updated("OPENAI_API_KEY=sk-mine\n", LITE_PRESET)
     lines = out.splitlines()
     assert lines[:2] == ["OPENAI_API_KEY=sk-mine", local_llm_preset.HEADER]
+    # It names the option, which every launcher of Lite takes, and no `loom` command.
+    assert "--local-llm ollama" in lines[1] and "loom lite" not in lines[1]
     assert lines[2:] == [f"{k}={v}" for k, v in LITE_PRESET.items()]
     assert changed == []
     assert local_llm_preset.updated("", LITE_PRESET)[0] == "\n".join(lines[1:]) + "\n"
@@ -315,7 +317,9 @@ def test_loom_local_models_writes_nothing_over_another_llm_and_says_so(
     assert (data / lite.SETTINGS_FILE).read_text() == before
     out = capsys.readouterr().out
     assert "! LOOM_LOCAL_MODELS=ollama writes nothing" in out
-    assert "`loom lite --local-llm ollama` writes the local-LLM preset over it" in out
+    # The option alone, which every launcher of Lite takes.
+    assert "the `--local-llm ollama` option writes the local-LLM preset over it" in out
+    assert "`loom" not in out
 
 
 @pytest.mark.parametrize(
@@ -427,7 +431,10 @@ def test_a_lite_holding_the_directory_gets_the_preset_and_a_restart_note(
     assert _settings_file(data) == LITE_PRESET
     out = capsys.readouterr().out
     assert "already running at http://127.0.0.1:7790" in out
-    assert "loom.env changed: restart that Lite to read it" in out
+    # The subcommand alone, which every launcher of Lite takes.
+    restart = "the `service restart` subcommand restarts the user service"
+    assert f"loom.env changed: restart that Lite to read it ({restart})" in out
+    assert "`loom" not in out
     # A directory that has served may hold a setup saved in Models & keys.
     assert local_llm_preset.SAVED_WINS.format(file="loom.env") in out.splitlines()
 
