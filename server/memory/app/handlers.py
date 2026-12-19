@@ -1580,14 +1580,14 @@ async def _restore_newer_chunks(
         shared = removed & await _served_chunks(existing, tombstone=tombstone)
         if not await _set_chunks.restore_set_chunks(identities=shared, ch=ch, **key_chunks):
             return
-    except Exception as e:  # noqa: BLE001 — the newer row stands; its chunks only aid search
+    except Exception as e:  # the newer row stands; its chunks only aid search
         if strict:
             raise
         log.warning("%s: shared chunks of %s not restored: %s", op, existing.memory_key, e)
         return
     try:
         stale = shared - await _served_chunks(existing, tombstone=tombstone)
-    except Exception as e:  # noqa: BLE001 — unread, the restored chunks retire again
+    except Exception as e:  # unread, the restored chunks retire again
         if strict:
             raise
         log.warning("%s: head of %s unread: %s", op, existing.memory_key, e)
@@ -1596,7 +1596,7 @@ async def _restore_newer_chunks(
         return
     try:
         await _set_chunks.tombstone_set_chunks(only=stale, strong=True, ch=ch, **key_chunks)
-    except Exception as e:  # noqa: BLE001 — the delete stands; the chunks only aid search
+    except Exception as e:  # the delete stands; the chunks only aid search
         if strict:
             raise
         log.warning("%s: restored chunks of %s not retired again: %s", op, existing.memory_key, e)
