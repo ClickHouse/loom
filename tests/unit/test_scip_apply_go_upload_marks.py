@@ -82,6 +82,8 @@ class _Uploads:
         self.uploaded: dict[str, datetime] = {}  # a batch's `created_at`, where a test sets one
         self.marks_at: dict[str, int] = {}  # the version of a path's newest mark row
         self.rows_at: dict[str, int] = {}  # the version of a file's newest compiler row
+        # the commits of the newest version of each compiler row of a file, by its path
+        self.row_commits: dict[str, set[str]] = {}
         self.gone: set[str] = set()  # the batches whose record expired
 
     @asynccontextmanager
@@ -225,6 +227,9 @@ class _Uploads:
             if k.startswith(prefix) and v.startswith("revision:")
         }
 
+    async def scip_row_commits(self, org: str, ns: str, paths: list[str]) -> dict[str, set[str]]:
+        return {p: self.row_commits[p] for p in paths if p in self.row_commits}
+
     async def scip_rowed_paths(self, org: str, ns: str, paths: list[str]) -> set[str]:
         self.rowed_reads.append((list(paths), self.fenced))
         return set(paths) & self.rows
@@ -339,6 +344,36 @@ async def test_a_go_batch_marks_the_unlisted_files_of_a_module_whose_go_mod_chan
     assert not (await _run(monkeypatch, repo)).errors
     if standing == "f" * 40:
         marked = marked - {"a/x.go"}
+    written = [("marks", {f"scip_stale:go:{p}": C for p in sorted(marked)})] if marked else []
+    assert repo.writes == [*written, ("scip_commit_go", C)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("manifest", "marked"),
+    [("a/go.mod", set()), ("go.work", {"a/sub/z.go"})],
+    ids=["module", "workspace"],
+)
+@pytest.mark.parametrize("ahead", [False, True], ids=["at-its-commit", "past-it"])
+async def test_a_go_batch_leaves_a_file_a_build_at_its_commit_wrote_past_a_manifest_change(
+    monkeypatch: pytest.MonkeyPatch, manifest: str, marked: set[str], ahead: bool
+) -> None:
+    """`a`'s batch of `C` applied `a/x.go` before the fast tier wrote `a/go.mod`, or the
+    workspace's `go.work`, again at `C`: the newest version of one of the file's compiler
+    rows holds `C` (`scip_row_commits`), so a build at `C` read the manifest as `C` holds
+    it, and `b`'s batch of `C` leaves the file, while `a/sub/z.go`, whose rows an older
+    build wrote, is marked for the workspace. A manifest row the fast tier wrote from a
+    later commit holds bytes `C` lacks (`uncovered_of`): no build at `C` read that change,
+    so the batch marks `a/x.go` too."""
+    if ahead:
+        _ties(monkeypatch)
+    repo = _Uploads([_module_b()], rows={"a/x.go", "a/sub/z.go", "b/y.go"}, written=["b/y.go"])
+    repo.manifests = [manifest]
+    repo.modules = ["a/go.mod", "a/sub/go.mod", "b/go.mod"]
+    repo.row_commits = {"a/x.go": {"e" * 40, C}, "a/sub/z.go": {"e" * 40}, "b/y.go": {"e" * 40}}
+    repo.revisions = {manifest: (LATER if ahead else C, "blob")}
+    assert not (await _run(monkeypatch, repo)).errors
+    marked = marked | {"a/x.go"} if ahead else marked
     written = [("marks", {f"scip_stale:go:{p}": C for p in sorted(marked)})] if marked else []
     assert repo.writes == [*written, ("scip_commit_go", C)]
 

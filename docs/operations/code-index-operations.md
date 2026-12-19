@@ -3013,7 +3013,12 @@ changed manifests are those whose row the fast tier wrote after the time the wat
 holds to, and those the window from the watermark's commit to the batch's changes, read
 in the entry's mirror where it holds both commits. A nested module whose own `go.mod`
 stayed is not marked, and a `revision:` mark such a file holds gives way to the batch's
-mark. A change neither read finds stays unmarked: one in a window no mirror here read (no
+mark. Nor is a file whose compiler rows a build at the batch's commit wrote, as another
+module's batch of that commit did: that build read the manifests the commit holds. A
+manifest row whose bytes the batch's commit lacks, as one a fast tier ahead of the batch
+wrote, read as the batch reads the rows of the files it lists, still marks it. A change
+neither read finds stays unmarked:
+one in a window no mirror here read (no
 entry mirrors the namespace, the mirror lacked a commit, or its read failed) whose row the
 fast tier wrote before the previous move, and a deleted `go.mod` or `go.work` outside a
 window the mirror read.
