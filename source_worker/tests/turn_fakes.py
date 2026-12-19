@@ -24,6 +24,8 @@ class Loom:
     def __init__(self, *, reader: str = "pages", digest: str = DIGEST, due: int = 1) -> None:
         self.reader, self.digest, self.due = reader, digest, due
         self.retry_after_s = 45
+        # How long a claimed turn lasts.
+        self.turn_ends_in_s = 600
         self.fails: dict[str, Exception] = {}
         # Every op that was sent, with its arguments.
         self.ops: list[tuple[str, dict[str, Any]]] = []
@@ -59,7 +61,12 @@ class Loom:
             "checkpoint": "",
             "remaining_documents": 100,
         }
-        return {"status": "claimed", "claim": "w1.1.claim", "turn_ends_in_s": 600, "source": source}
+        return {
+            "status": "claimed",
+            "claim": "w1.1.claim",
+            "turn_ends_in_s": self.turn_ends_in_s,
+            "source": source,
+        }
 
     async def stored(self, arguments: dict[str, Any]) -> dict[str, Any]:
         self._record("stored", arguments)

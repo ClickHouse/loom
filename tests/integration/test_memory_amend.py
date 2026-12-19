@@ -221,8 +221,8 @@ async def test_head_unchanged_at_present_time(client, me, ch_client) -> None:
             await asyncio.to_thread(_document, ch_client, me, "oncall"),
         )
 
-    # Under Postgres a write answers at its commit and the lanes publish the search
-    # document after it: compare once the head's and the amend's rows are in ClickHouse.
+    # Under Postgres memory.set answers at its commit, before the lanes publish its search
+    # document, and an amend past its lease before its rows: compare once both are in.
     await eventually(
         lambda: asyncio.to_thread(_document, ch_client, me, "oncall"),
         description="the head's search document",

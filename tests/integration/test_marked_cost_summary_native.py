@@ -43,8 +43,10 @@ class CostWorld:
             "loom.agent_cost_rollup_daily", f"{self.database}.agent_cost_rollup_daily"
         ).replace("loom.agent_events", f"{self.database}.agent_events")
 
-    async def query_all(self, sql: str, params: Any = None) -> Any:
-        return await self.client.query_all(self.sql(sql), params=params)
+    async def query_all(self, sql: str, params: Any = None, *, external_data: Any = None) -> Any:
+        return await self.client.query_all(
+            self.sql(sql), params=params, external_data=external_data
+        )
 
     async def query_one(self, sql: str, params: Any = None) -> Any:
         return await self.client.query_one(self.sql(sql), params=params)

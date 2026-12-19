@@ -418,7 +418,13 @@ async def test_a_tracker_name_taken_back_keeps_its_restriction(
     client = _stub_rows(monkeypatch, row)
     monkeypatch.setattr(sources, "_namespace_taken", AsyncMock(return_value=False))
     deleted = row
-    standard = {"namespace": "tracker-ops", "repos": [], "restricted": False, "join_policy": ""}
+    standard = {
+        "namespace": "tracker-ops",
+        "repos": [],
+        "restricted": False,
+        "join_policy": "",
+        "audience": None,
+    }
     if kept:
         with pytest.raises(ValidationError, match="restricted: true"):
             await sources._admit_namespace("acme", standard)

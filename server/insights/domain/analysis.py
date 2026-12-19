@@ -34,10 +34,11 @@ from server.core.sql_literal import sql_string
 # profile carries it, and a build writes the entities only when its version is
 # at least the stored one, so during a rolling upgrade build N-1 never puts
 # back its narrower grants over N's (`needs_rewrite`).
-ENTITY_VERSION = 10
+ENTITY_VERSION = 11
 
 # ClickHouse server error codes.
 BAD_ARGUMENTS = 36
+PROFILE_MISSING = 180  # THERE_IS_NO_PROFILE
 ACCESS_DENIED = 497
 
 ANALYST_USER = "loom_analyst"
@@ -478,6 +479,12 @@ def profile_settings() -> list[str]:
     ]
 
 
+def inherit_settings(name: str) -> list[str]:
+    """The operator's profile, first in a SETTINGS list so every later element wins: an
+    `ALTER SETTINGS PROFILE … SETTINGS` replaces the whole list, so each one starts with it."""
+    return [f"INHERIT {sql_string(name)}"] if name else []
+
+
 def caps_settings(caps: Caps) -> list[str]:
     """The caps profile: deployment settings, each a MAX no statement can raise."""
 
@@ -573,6 +580,7 @@ def entity_sql(
     roles: frozenset[str] = frozenset(),
     *,
     event_columns: str,
+    inherit: str = "",
 ) -> list[str]:
     """Every statement that writes the analyst user, in an order that never
     leaves a granted table without its policy (ClickHouse lets a user with no
@@ -587,11 +595,12 @@ def entity_sql(
     in clear, and before every grant, so a new pin is in force before the
     grant it guards. A private table keeps a policy that reads nothing. The
     stamp comes last, so a write cut short is written again by the next boot.
-    `db` is already quoted."""
+    The main profile inherits the operator's profile `inherit` ('' for none) first,
+    so Loom's pins and caps win over it. `db` is already quoted."""
     user = f"`{ANALYST_USER}`"
     identified = f"IDENTIFIED WITH sha256_password BY {sql_string(password)}"
     condition = policy_filter(names, key)
-    profile = profile_settings()
+    profile = [*inherit_settings(inherit), *profile_settings()]
 
     out = [
         f"CREATE SETTINGS PROFILE IF NOT EXISTS {user} SETTINGS " + ", ".join(profile),
@@ -676,6 +685,8 @@ def structure_digest(event_columns: str) -> str:
         policy_filter(SettingNames("SQL_"), b"\0" * 32),
         CANARY_TABLE,
         f"{CAPS_PROFILE}:TO {ANALYST_USER}",
+        # The operator's profile, when one is named, comes first in the main profile.
+        "inherit:first",
     ]
     parts += event_views_sql("`loom`", SettingNames("SQL_"), b"\0" * 32, event_columns)
     return hashlib.sha256("\n".join(parts).encode()).hexdigest()[:32]
@@ -707,13 +718,22 @@ _PASSWORD_FIX = (
 )
 
 
-def error_cause(code: int, name: str | None, text: str) -> tuple[str, str]:
+def error_cause(code: int, name: str | None, text: str, *, profile: str = "") -> tuple[str, str]:
     """(cause, fix) for a ClickHouse error: its code, its error name and, for a
     known cause, what it means. Never the message `text`, which can quote a
-    policy; '' is health's default fix."""
+    policy; '' is health's default fix. `profile` is the operator's profile the
+    main profile inherits, which a missing-profile error may name."""
     shown = f"Code {code} ({name})" if name else f"Code {code}"
     if code == BAD_ARGUMENTS and "Invalid password" in text:
         return f"{shown}: the password does not meet the server's password policy", _PASSWORD_FIX
     if code == ACCESS_DENIED:
         return f"{shown}: a privilege the statement needs is missing", ""
+    # ClickHouse quotes the name; the quotes keep it apart from Loom's caps profile and
+    # from a word of the message.
+    if code == PROFILE_MISSING and profile and (f"`{profile}`" in text or f"'{profile}'" in text):
+        return (
+            f"{shown}: the settings profile named by LOOM_CH_PROFILE_ANALYST does not exist "
+            "in ClickHouse",
+            "",
+        )
     return shown, ""

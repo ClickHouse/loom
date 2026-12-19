@@ -68,8 +68,12 @@ from server.insights.app.admin_models import (
     SettingWarning,
     TenantInflightSetInput,
     TenantInflightSetOutput,
+    TenantQuotaListInput,
+    TenantQuotaListOrg,
+    TenantQuotaListOutput,
     TenantQuotaSetInput,
     TenantQuotaSetOutput,
+    TenantQuotaStanding,
     TokenMintInput,
     TokenMintOutput,
     WorkersStatusOutput,
@@ -664,14 +668,18 @@ async def admin_budget_set(input: BudgetSetInput) -> BudgetSetOutput:
     installs for that consumer only; {consumer, op, clear: true} removes it.
     """
     from server.core import runtime_overrides as ro
+    from server.core.governance_fields import UNREAD
     from server.core.numbers import parse_budget_value
-    from server.observability.budgets import get_overrides, stored_ms
+    from server.observability.budgets import fallback_ms, get_overrides, stored_ms
 
     set_query_tag("admin.budget_set")
     overrides = get_overrides()
+    # The budget in force with no such override, which a governance record compares with.
+    fallback = fallback_ms(input.op, consumer=input.consumer or "")
+    default = UNREAD if fallback is None else fallback
     if input.consumer:
         if input.clear:
-            await ro.clear(ro.BUDGET_CONSUMER, (input.consumer, input.op or "*"))
+            await ro.clear(ro.BUDGET_CONSUMER, (input.consumer, input.op or "*"), default=default)
             overrides.clear_for_consumer(input.consumer, input.op)
             return BudgetSetOutput(ok=True, cleared=True, op=input.op, consumer=input.consumer)
         value: int | str | None = input.budget if input.budget is not None else input.budget_ms
@@ -692,7 +700,7 @@ async def admin_budget_set(input: BudgetSetInput) -> BudgetSetOutput:
                 },
             )
         # Stored first: a failed write changes no process.
-        await ro.put(ro.BUDGET_CONSUMER, (input.consumer, input.op or "*"), value)
+        await ro.put(ro.BUDGET_CONSUMER, (input.consumer, input.op or "*"), value, default=default)
         overrides.set_for_consumer(input.consumer, input.op, value)
         return BudgetSetOutput(
             ok=True,
@@ -702,7 +710,7 @@ async def admin_budget_set(input: BudgetSetInput) -> BudgetSetOutput:
             budget_ms=value if isinstance(value, int) else None,
         )
     if input.clear:
-        await ro.clear(ro.BUDGET_OP, (input.op,))
+        await ro.clear(ro.BUDGET_OP, (input.op,), default=default)
         overrides.clear(input.op)
         return BudgetSetOutput.model_validate({"ok": True, "cleared": True, "op": input.op})
     if input.budget_ms is None:
@@ -719,7 +727,7 @@ async def admin_budget_set(input: BudgetSetInput) -> BudgetSetOutput:
         raise HTTPException(
             status_code=422, detail={"code": "VALIDATION_FAILED", "message": str(e)}
         ) from e
-    await ro.put(ro.BUDGET_OP, (input.op,), input.budget_ms)
+    await ro.put(ro.BUDGET_OP, (input.op,), input.budget_ms, default=default)
     overrides.set(input.op, input.budget_ms)
     return BudgetSetOutput.model_validate(
         {"ok": True, "op": input.op, "budget_ms": input.budget_ms}
@@ -745,7 +753,7 @@ async def admin_ratelimit_set(
     that cannot be read answer 503. An org override is decided in the org its body names.
     """
     from server.core import runtime_overrides as ro
-    from server.core.ratelimit import Limit, get_limiter
+    from server.core.ratelimit import DEFAULT_LIMITS, DEFAULT_ORG_LIMITS, Limit, get_limiter
 
     set_query_tag("admin.ratelimit_set")
     ns = input.namespace or ""
@@ -768,9 +776,13 @@ async def admin_ratelimit_set(
             "refuses the subject this token acts for: set the limit of an org instead"
         )
     limiter = get_limiter()
+    # The op class's limit with no override, which a governance record compares with.
+    defaults = DEFAULT_LIMITS if ns else DEFAULT_ORG_LIMITS
+    fallback = defaults.get(input.op_class, defaults["default"])
+    default = {"capacity": fallback.capacity, "rate": fallback.rate}
     if input.clear:
         if ns:
-            await ro.clear(ro.RATELIMIT_NAMESPACE, (ns, input.op_class))
+            await ro.clear(ro.RATELIMIT_NAMESPACE, (ns, input.op_class), default=default)
             limiter.clear_namespace_limit(ns, input.op_class)
             return RatelimitSetOutput.model_validate(
                 {
@@ -781,7 +793,7 @@ async def admin_ratelimit_set(
                     "op_class": input.op_class,
                 }
             )
-        await ro.clear(ro.RATELIMIT_ORG, (org, input.op_class))
+        await ro.clear(ro.RATELIMIT_ORG, (org, input.op_class), default=default)
         limiter.clear_org_limit(org, input.op_class)
         return RatelimitSetOutput.model_validate(
             {
@@ -802,7 +814,7 @@ async def admin_ratelimit_set(
         )
     value = {"capacity": input.capacity, "rate": input.rate}
     if ns:
-        await ro.put(ro.RATELIMIT_NAMESPACE, (ns, input.op_class), value)
+        await ro.put(ro.RATELIMIT_NAMESPACE, (ns, input.op_class), value, default=default)
         limiter.set_namespace_limit(
             ns,
             input.op_class,
@@ -818,7 +830,7 @@ async def admin_ratelimit_set(
                 "rate": input.rate,
             }
         )
-    await ro.put(ro.RATELIMIT_ORG, (org, input.op_class), value)
+    await ro.put(ro.RATELIMIT_ORG, (org, input.op_class), value, default=default)
     limiter.set_org_limit(
         org,
         input.op_class,
@@ -866,15 +878,73 @@ async def admin_tenant_quota_set(
     # The stored row, not this process's view: another process may have changed it.
     stored = (await ro.load()).get(ro.TENANT_QUOTA, {}).get(key)
     previous = stored.get("limit") if isinstance(stored, dict) else None
+    default = {"limit": org_quota.default_limit(input.unit)}
     if input.limit is None:  # clear: true
-        await ro.clear(ro.TENANT_QUOTA, key)
+        await ro.clear(ro.TENANT_QUOTA, key, default=default)
         org_quota.clear_limit(*key)
     else:
-        await ro.put(ro.TENANT_QUOTA, key, {"limit": input.limit})
+        await ro.put(ro.TENANT_QUOTA, key, {"limit": input.limit}, default=default)
         org_quota.set_limit(*key, input.limit)
     return TenantQuotaSetOutput(
         ok=True, org=input.org, unit=input.unit, limit=input.limit, previous=previous
     )
+
+
+@admin_router.post("/v1/admin/tenant_quota.list")
+async def admin_tenant_quota_list(
+    input: TenantQuotaListInput, info: Annotated[Any, Depends(require_admin)] = None
+) -> TenantQuotaListOutput:
+    """Each named org's limits beside what it holds, of the orgs the caller may read
+    (docs/architecture/org-quotas.md).
+
+    An org that refuses the caller is left out, as if it were not named. The own limits are
+    read from the stored overrides, so a list that follows a set shows it whichever process
+    answers; when they cannot be read, this process's limits answer. A count that cannot be
+    read is answered as a null usage marked `usage_unread`: memories and documents when
+    Postgres does not answer, code_repos when the repository registry does not.
+    """
+    from server.code.app.index import repo_registry
+    from server.core import org_quota
+
+    set_query_tag("admin.tenant_quota_list")
+    readable = await admitted_orgs(info, input.orgs)
+    counted, registered, own = await asyncio.gather(
+        _unless_unread(org_quota.counted_usages(readable), "org usage counts"),
+        _unless_unread(repo_registry.active_counts(readable), "repository counts"),
+        _unless_unread(org_quota.stored_limits(), "stored org limits"),
+    )
+    unread = {
+        *(org_quota.COUNTED_UNITS if counted is None else ()),
+        *((org_quota.CODE_REPOS,) if registered is None else ()),
+    }
+    units: dict[str, list[TenantQuotaStanding]] = {org: [] for org in readable}
+    for s in org_quota.standings(readable, counted or {}, registered or {}, own):
+        units[s.org].append(
+            TenantQuotaStanding(
+                unit=s.unit,
+                own=s.own,
+                default=s.default,
+                limit=s.limit,
+                usage=s.usage,
+                usage_unread=s.unit in unread,
+                ratio=s.ratio,
+                enforced=s.enforced,
+            )
+        )
+    return TenantQuotaListOutput(
+        orgs=[TenantQuotaListOrg(org=org, units=u) for org, u in units.items()],
+        authority="postgres" if pg.enabled() else "clickhouse",
+        near_ratio=org_quota.NEAR_RATIO,
+    )
+
+
+async def _unless_unread[T](read: Awaitable[T], what: str) -> T | None:
+    """What `read` answers, or None when it fails."""
+    try:
+        return await read
+    except Exception as e:  # noqa: BLE001 — an unread count or stored limit must not fail the list
+        log.warning("admin: the %s were not read (%s)", what, type(e).__name__)
+        return None
 
 
 @admin_router.post("/v1/admin/tenant_inflight.set")
@@ -899,11 +969,17 @@ async def admin_tenant_inflight_set(
     # The stored row, not this process's view: another process may have changed it.
     stored = (await ro.load()).get(ro.TENANT_INFLIGHT, {}).get((input.org,))
     previous = stored.get("per_process") if isinstance(stored, dict) else None
+    default = {"per_process": tenant_slots.default_inflight_cap()}
     if input.per_process is None:  # clear: true
-        await ro.clear(ro.TENANT_INFLIGHT, (input.org,))
+        await ro.clear(ro.TENANT_INFLIGHT, (input.org,), default=default)
         tenant_slots.clear_inflight_cap(input.org)
     else:
-        await ro.put(ro.TENANT_INFLIGHT, (input.org,), {"per_process": input.per_process})
+        await ro.put(
+            ro.TENANT_INFLIGHT,
+            (input.org,),
+            {"per_process": input.per_process},
+            default=default,
+        )
         tenant_slots.set_inflight_cap(input.org, input.per_process)
     return TenantInflightSetOutput(
         ok=True,

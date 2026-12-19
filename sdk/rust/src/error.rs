@@ -92,7 +92,7 @@ impl ErrorKind {
             "WRONG_CELL" => Self::WrongCell,
             "IDEMPOTENT_IN_PROGRESS" => Self::IdempotentInProgress,
             "PRECONDITION_FAILED" => Self::PreconditionFailed,
-            // ClickHouse refused to store an override: no precondition.
+            // The store refused an override: no precondition.
             "OVERRIDE_NOT_STORED" => Self::Other,
             "BACKEND_UNAVAILABLE"
             | "OVERLOADED"

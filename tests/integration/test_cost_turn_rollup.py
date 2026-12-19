@@ -13,17 +13,15 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import AsyncIterator
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
-import httpx
 import pytest
 import pytest_asyncio
 
 from bench.agent_arms import McpDispatcher, McpSession
 from server.auth import context
 from server.auth.jwt import AuthInfo
-from server.core import ch as ch_module
 from server.core.ch import CHClient
 from server.core.ch_writes import async_insert_settings
 from server.insights.api.models_cost import CostSummaryInput
@@ -32,6 +30,7 @@ from server.insights.store.cost import READ_OPS
 from server.observability.events import AgentEvent
 from server.operations.base import Role
 from tests.fixtures.ledger_rows import insert_sql, n1_event_row
+from tests.integration._cost_calls import Writer, handler_store, window, writer
 from tests.integration._event_fixtures import insert_event_rows
 from tests.integration._eventually import eventually
 from tests.integration._resources import unique_org
@@ -40,49 +39,16 @@ ORG = unique_org("cost-turns")
 OTHER_ORG = unique_org("cost-turns-other")
 
 
-def _window() -> tuple[date, date]:
-    """Yesterday and today (UTC), so a row written just before midnight still reads."""
-    today = datetime.now(UTC).date()
-    return today - timedelta(days=1), today
-
-
-class _Caller:
-    """Posts ops to the server as a writer of `namespace`, declaring a prompt id when
-    asked."""
-
-    def __init__(self, client: httpx.AsyncClient, token: str, namespace: str) -> None:
-        self.client, self.token, self.namespace = client, token, namespace
-
-    async def __call__(self, op: str, body: dict[str, Any], prompt_id: str = "") -> Any:
-        headers = {"Authorization": f"Bearer {self.token}"}
-        if prompt_id:
-            headers["X-Loom-Prompt-Id"] = prompt_id
-        r = await self.client.post(
-            f"/v1/{op}",
-            json={"org": ORG, "namespace": self.namespace, "agent": "turns", **body},
-            headers=headers,
-        )
-        assert r.status_code == 200, r.text
-        return r.json()
-
-    async def by(self, dim: str) -> dict[str, Any]:
-        """The namespace's summary by `dim`, every agent's rows."""
-        start, end = _window()
-        body = {
-            "from_date": start.isoformat(),
-            "to_date": end.isoformat(),
-            "group_by": [dim],
-            "agent": None,
-        }
-        return await self("cost.summary", body)
+@pytest_asyncio.fixture
+async def caller(control_plane_url: str, mint_test_token: Any) -> AsyncIterator[Writer]:
+    async with writer(control_plane_url, mint_test_token, ORG) as w:
+        yield w
 
 
 @pytest_asyncio.fixture
-async def caller(control_plane_url: str, mint_test_token: Any) -> AsyncIterator[_Caller]:
-    ns = f"turns-{uuid.uuid4().hex[:8]}"
-    token = mint_test_token(org=ORG, namespaces=[ns], roles=["writer"], subject="turns")
-    async with httpx.AsyncClient(base_url=control_plane_url, timeout=30.0) as client:
-        yield _Caller(client, token, ns)
+async def store(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[CHClient]:
+    async with handler_store(monkeypatch) as ch:
+        yield ch
 
 
 def _ledger(ch_client: Any, prompt_id: str) -> list[dict[str, Any]]:
@@ -104,7 +70,7 @@ async def _landed(ch_client: Any, prompt_id: str, n: int) -> list[dict[str, Any]
     return await eventually(rows, max_wait=10.0, description=f"{n} ledger rows of {prompt_id}")
 
 
-async def _seeded(call: _Caller, query: str) -> None:
+async def _seeded(call: Writer, query: str) -> None:
     """Two memories, written and searchable."""
     for i, value in enumerate(("the export job runs nightly", "exports land in the bucket")):
         await call("memory.set", {"memory_key": f"facts/export-{i}", "value": value})
@@ -116,7 +82,7 @@ async def _seeded(call: _Caller, query: str) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_four_call_turn_with_one_empty_call(caller: _Caller, ch_client: Any) -> None:
+async def test_a_four_call_turn_with_one_empty_call(caller: Writer, ch_client: Any) -> None:
     query = "export job nightly"
     await _seeded(caller, query)
     turn = f"t-{uuid.uuid4().hex}"
@@ -145,14 +111,14 @@ async def test_a_four_call_turn_with_one_empty_call(caller: _Caller, ch_client: 
 
 @pytest.mark.asyncio
 async def test_three_prompts_read_as_three_turns_over_http_and_mcp(
-    caller: _Caller, ch_client: Any, control_plane_url: str
+    caller: Writer, ch_client: Any, control_plane_url: str
 ) -> None:
     await caller("memory.set", {"memory_key": "facts/export", "value": "the export job runs"})
     turns = [f"p{i}-{uuid.uuid4().hex[:12]}" for i in range(3)]
     for turn in turns:
         for _ in range(2):
             await caller("memory.get", {"memory_key": "facts/export"}, prompt_id=turn)
-    session = McpSession(caller.client, control_plane_url, caller.token, name="turns")
+    session = McpSession(caller.http, control_plane_url, caller.token, name="turns")
     await session.open()
     try:
         dispatcher = McpDispatcher(
@@ -176,7 +142,7 @@ async def test_three_prompts_read_as_three_turns_over_http_and_mcp(
 
 @pytest.mark.asyncio
 async def test_rows_an_older_build_wrote_read_as_the_undeclared_group(
-    caller: _Caller, ch_client: Any
+    caller: Writer, ch_client: Any
 ) -> None:
     now = datetime.now(UTC)
     rows = [
@@ -188,19 +154,6 @@ async def test_rows_an_older_build_wrote_read_as_the_undeclared_group(
     assert [(r["prompt_id"], r["ops"], r["first_evidence_ms"]) for r in answer["rows"]] == [
         ("", 2, None)
     ]
-
-
-@pytest_asyncio.fixture
-async def store(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[CHClient]:
-    client = CHClient()
-    await client.connect()
-    monkeypatch.setattr(handlers, "get_client", lambda: client)
-    # The org-wide scope reads the caller's grants through the shared client.
-    monkeypatch.setattr(ch_module, "get_client", lambda: client)
-    try:
-        yield client
-    finally:
-        await client.disconnect()
 
 
 def _event(namespace: str, prompt_id: str, **fields: Any) -> dict[str, Any]:
@@ -222,7 +175,7 @@ def _event(namespace: str, prompt_id: str, **fields: Any) -> dict[str, Any]:
 
 
 async def _turns(**kw: Any) -> dict[str, Any]:
-    start, end = _window()
+    start, end = window()
     out = await handlers.handle_cost_summary(
         CostSummaryInput(org=ORG, from_date=start, to_date=end, group_by=["prompt_id"], **kw)
     )

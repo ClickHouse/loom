@@ -173,7 +173,12 @@ async def run_search(args: argparse.Namespace, agent: Agent) -> int:
     if args.json:
         print(json.dumps(answer, indent=2, default=str))
         return EXIT_OK if hits else EXIT_NEGATIVE
-    after = _after_lines(answer, ranked=bool(hits), recent=body.get("order") == "recent")
+    after = _after_lines(
+        answer,
+        ranked=bool(hits),
+        recent=body.get("order") == "recent",
+        record_time="known_as_of" in body,
+    )
     lines = [text for hit in hits for text in hit_lines(hit, agent.namespace, args.explain)]
     for text in [*lines, *([""] if lines and after else []), *after]:
         print(line(text))
@@ -312,10 +317,13 @@ def _excerpt(hit: Mapping[str, Any]) -> list[str]:
     return shown
 
 
-def _after_lines(answer: Mapping[str, Any], *, ranked: bool, recent: bool) -> list[str]:
+def _after_lines(
+    answer: Mapping[str, Any], *, ranked: bool, recent: bool, record_time: bool
+) -> list[str]:
     """The lines after the hits: with `ranked` (the answer holds a hit) what ranked
-    them, then the namespaces the search did not read, what an answer for a record time
-    covers, and the cursor of the next page."""
+    them, then the namespaces the search did not read, the coverage's gaps and its
+    summary when the search asked for a `record_time` or the answer is not complete,
+    and the cursor of the next page."""
     lines = [rank_line(answer, recent=recent)] if ranked else []
     if skipped := [str(name) for name in answer.get("namespaces_skipped") or []]:
         more = len(skipped) - SKIPPED_NAMED
@@ -324,7 +332,9 @@ def _after_lines(answer: Mapping[str, Any], *, ranked: bool, recent: bool) -> li
             names += CLI_TEXT["cli.search.not_searched_more"].format(n=more)
         lines.append(CLI_TEXT["cli.search.not_searched"].format(names=names))
     if coverage := answer.get("coverage"):
-        lines += [*_gap_lines(coverage), str(coverage.get("summary") or "")]
+        lines += _gap_lines(coverage)
+        if record_time or coverage.get("complete") is False:
+            lines.append(str(coverage.get("summary") or ""))
     if cursor := answer.get("next_cursor"):
         lines.append(CLI_TEXT["cli.search.more"].format(cursor=cursor))
     return [text for text in lines if text]

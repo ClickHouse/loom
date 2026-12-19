@@ -544,6 +544,8 @@
   "tests/integration/test_vector_index_read.py": 3.29,
   "tests/integration/test_vector_index_writes.py": 5.65,
   "tests/integration/test_vector_retire_race.py": 129.42,
+  "tests/integration/test_vector_reuse_live_ch.py": 1361.51,
+  "tests/integration/test_vector_reuse_usage.py": 33.57,
   "tests/integration/test_vector_search_option.py": 42.83,
   "tests/integration/test_verify_audit_chain.py": 6.18,
   "tests/integration/test_whoami.py": 0.05,

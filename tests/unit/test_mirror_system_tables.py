@@ -32,7 +32,7 @@ SITES = {
     "server/cli/cell_scan.py::ch_scan_sql": "judge_clickhouse never scans a mirror",
     "server/cli/cell_writers.py::_view_reads_outside": "a message",
     "server/cli/doctor.py::_doctor_llm_provider_check": "a message",
-    "server/core/chdb.py::_command_with": "chDB, which runs without Postgres",
+    "server/core/chdb.py::_with_tables": "chDB, which runs without Postgres",
     "server/core/chdb.py::_fenced_insert": "chDB, which runs without Postgres",
     "server/core/rmt_carry.py::_processes_sql": "system.processes",
     "server/core/rmt_carry.py::_newest_versions": "a carried memory table",

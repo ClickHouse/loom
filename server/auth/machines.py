@@ -38,9 +38,9 @@ import jwt
 
 from server.auth import pg_machines
 from server.auth.keyring import MIN_RSA_BITS
-from server.core import mode_steps, pg, pg_registry, star_patterns
+from server.core import governance_journal, mode_steps, pg, pg_registry, star_patterns
 from server.core.ch import get_client, own_write_reads
-from server.core.errors import GrantBusyError
+from server.core.errors import GrantBusyError, OverloadedError
 from server.core.repo_base import _CHClient
 from server.core.versions import next_version
 
@@ -105,15 +105,31 @@ ROLLOUT_INCOMPLETE = "not every Loom server runs this version yet; try again in 
 
 
 async def fleet_at(ch: Any, migration: int) -> bool:
-    """Every live replica, in every deployment, runs `migration` or later."""
+    """Every live replica, in every deployment, runs `migration` or later. An unread
+    fleet answers False, so what it gates refuses."""
+    return await fleet_state(ch, migration) is True
+
+
+async def fleet_state(ch: Any, migration: int) -> bool | None:
+    """Whether every live replica, in every deployment, runs `migration` or later; None
+    when the heartbeats cannot be read or name no live replica. For a caller that must
+    tell a fleet that cannot be read from one that is behind: one that decides what to
+    retire."""
     from server.core import instances
 
     try:
         live = await instances.read_live(ch, all_deployments=True)
-        return bool(live) and all(int(row["schema_version"] or 0) >= migration for row in live)
-    except Exception as e:  # noqa: BLE001 — an unread fleet refuses what it gates
+        return all(int(row["schema_version"] or 0) >= migration for row in live) if live else None
+    except Exception as e:  # noqa: BLE001 — an unread fleet is an answer, never a failure
         log.warning("fleet check for migration %d failed: %s", migration, type(e).__name__)
-        return False
+        return None
+
+
+async def require_fleet(ch: Any, migration: int) -> None:
+    """Refuse a write, 503 `rollout_incomplete` with `ROLLOUT_INCOMPLETE`, until every
+    live replica runs `migration` (`fleet_at`); an unread fleet refuses."""
+    if not await fleet_at(ch, migration):
+        raise OverloadedError(ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete")
 
 
 class Refused(Exception):
@@ -283,8 +299,6 @@ async def listed() -> list[dict[str, Any]]:
 
 
 async def save(m: Machine, *, by: str, active: bool, ch: Any = None) -> None:
-    from server.auth.authz import forget_ended
-
     row = {
         **m,
         "platform_admin": int(m.get("platform_admin", False)),
@@ -292,23 +306,36 @@ async def save(m: Machine, *, by: str, active: bool, ch: Any = None) -> None:
         "updated_by": by,
         "updated_at": datetime.now(UTC),
     }
+    await governance_journal.governed_write(
+        TABLE,
+        [row],
+        lambda: _save(row, ch=ch),
+        # Postgres keys a name's row by its org too.
+        stored=lambda: governance_journal.one_row(_stored(m["name"], active_only=False, ch=ch)),
+    )
+
+
+async def _save(row: dict[str, Any], *, ch: Any) -> None:
+    from server.auth.authz import forget_ended
+
+    name = row["name"]
     if pg.enabled():
         # In place, the name's row in another org deleted with it.
-        forget_ended("bot", m["name"])
+        forget_ended("bot", name)
         try:
             await pg_machines.save(row)
         finally:  # a write that raised may have landed
-            forget_ended("bot", m["name"])
+            forget_ended("bot", name)
         return
     # Past the name's newest row, whichever replica's clock wrote it: under
     # FINAL a later change with a lower version would be lost.
     ch = ch or get_client()
-    version = await next_version(ch, TABLE, {"name": m["name"]})
-    forget_ended("bot", m["name"])
+    version = await next_version(ch, TABLE, {"name": name})
+    forget_ended("bot", name)
     try:
         await ch.insert(TABLE, [{**row, "version": version}])
     finally:  # a write that raised may have landed
-        forget_ended("bot", m["name"])
+        forget_ended("bot", name)
 
 
 async def verify_assertion(

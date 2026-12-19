@@ -354,7 +354,7 @@ async def test_an_evicted_tracker_namespace_is_registered_again_from_its_row(
     monkeypatch.setattr(qa_intel, "configured", lambda: True)
     monkeypatch.setattr(
         "server.tracker.domain.namespaces.configured_namespaces",
-        lambda: {"qa-p": SimpleNamespace(org="o", restricted=False)},
+        lambda: [SimpleNamespace(org="o", namespace="qa-p", restricted=False)],
     )
     monkeypatch.setattr(tracker_registry._DONE, "_maxsize", 2)
     directory = _Directory()

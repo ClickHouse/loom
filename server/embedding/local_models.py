@@ -1,13 +1,15 @@
-"""The files of each local embedding model, pinned to one Hugging Face revision of the
-export fastembed downloads for it and checked by sha256, so every install of a release
-embeds with the same weights.
+"""The files of each local embedding model and local reranker, pinned to one Hugging Face
+revision of the export fastembed downloads for it and checked by sha256, so every install
+of a release embeds and reranks with the same weights.
 
 `model_dir` returns a model's checked directory, fetching what is missing at the
-pinned revision; `tokenizer_dir` checks and fetches only its tokenizer files. The image
-fetches the default model at build time
-(`python -m server.embedding.local_models fetch bge-small`), so a server started
-with no network still has it; a file whose hash does not match is refused, never
-loaded, and a pinned input limit its tokenizer files do not state fails the build.
+pinned revision; `tokenizer_dir` checks and fetches only an embedder's tokenizer files.
+The image fetches the default embedding model and the default reranker at build time
+(`python -m server.embedding.local_models fetch bge-small` and `fetch-reranker
+minilm-l6`), so a server started with no network still has them; a file whose hash does
+not match is refused, never loaded, and a pinned input limit its tokenizer files do not
+state fails the build. Any other alias is fetched on first use, or ahead of it with
+`fetch <alias>` or `fetch-reranker <alias>` (a server with no network).
 """
 
 from __future__ import annotations
@@ -16,16 +18,18 @@ import hashlib
 import json
 import sys
 import tempfile
+import time
+import urllib.error
 import urllib.request
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from server.core import hosts
+from server.core import gcra, hosts
 from server.core.errors import EgressRefused
 from server.settings import settings
-from server.settings.catalog import LOCAL_EMBEDDING_MODELS, url_host
+from server.settings.catalog import LOCAL_EMBEDDING_MODELS, LOCAL_RERANK_MODELS, url_host
 
 
 @dataclass(frozen=True)
@@ -104,7 +108,88 @@ PINNED: dict[str, PinnedModel] = {
     ),
 }
 
+# Each alias of the rerank choice `builtin:local:<alias>` (`LOCAL_RERANK_MODELS`), pinned
+# as the embedders are; a new revision lands as a new alias.
+PINNED_RERANKERS: dict[str, PinnedModel] = {
+    "minilm-l6": PinnedModel(
+        revision="a09144355adeed5f58c8ed011d209bf8ee5a1fec",
+        files={
+            "onnx/model.onnx": "c623d0bcb99f4622beb413eaef00cfbe5db20df9f1dd982da4b4f26022881870",
+            "config.json": "d827779a72d27ae68cf878a6fc2e954542663fe21ca515d9f4783fc96be2d37e",
+            "special_tokens_map.json": (
+                "b6d346be366a7d1d48332dbc9fdf3bf8960b5d879522b7799ddba59e76237ee3"
+            ),
+            "tokenizer.json": "d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66",
+            "tokenizer_config.json": (
+                "0b29c7bfc889e53b36d9dd3e686dd4300f6525110eaa98c76a5dafceb2029f53"
+            ),
+        },
+        max_input_tokens=512,
+    ),
+    "minilm-l12": PinnedModel(
+        revision="42a4a787e30451cf9dbd09080c2a5b8dde332c1e",
+        files={
+            "onnx/model.onnx": "3a6d50ce60de831c8c68197df674eeb878d4ff34bb1aca5d1f3cb346c9075dba",
+            "config.json": "681b15ee0e4ec2cc2320b4e32e01266ebcbc8a84d55c9f0fac04cfefb7eece30",
+            "special_tokens_map.json": (
+                "b6d346be366a7d1d48332dbc9fdf3bf8960b5d879522b7799ddba59e76237ee3"
+            ),
+            "tokenizer.json": "d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66",
+            "tokenizer_config.json": (
+                "0b29c7bfc889e53b36d9dd3e686dd4300f6525110eaa98c76a5dafceb2029f53"
+            ),
+        },
+        max_input_tokens=512,
+    ),
+}
+
+
+def _embedder_listing() -> list[dict[str, Any]]:
+    from fastembed import TextEmbedding
+
+    listed: list[dict[str, Any]] = TextEmbedding.list_supported_models()
+    return listed
+
+
+def _reranker_listing() -> list[dict[str, Any]]:
+    from fastembed.rerank.cross_encoder import TextCrossEncoder
+
+    listed: list[dict[str, Any]] = TextCrossEncoder.list_supported_models()
+    return listed
+
+
+@dataclass(frozen=True)
+class Family:
+    """One kind of local model: its pins, fastembed's name for each alias, the fastembed
+    listing that describes them and where under LOOM_LOCAL_EMBEDDING_MODEL_DIR their
+    files live."""
+
+    label: str
+    pins: dict[str, PinnedModel]
+    names: Mapping[str, str]
+    listing: Callable[[], list[dict[str, Any]]]
+    subdir: str
+
+
+# Embedders keep the top of the directory, as the image lays it out (`/models/<alias>`).
+EMBEDDERS = Family(
+    "local",
+    PINNED,
+    {alias: model for alias, (model, _) in LOCAL_EMBEDDING_MODELS.items()},
+    _embedder_listing,
+    "",
+)
+RERANKERS = Family(
+    "builtin:local", PINNED_RERANKERS, LOCAL_RERANK_MODELS, _reranker_listing, "rerank"
+)
+FAMILIES = (EMBEDDERS, RERANKERS)
+
+
 _DOWNLOAD_TIMEOUT_S = 120  # not a setting: bounds one read of a stalled download
+# not a setting: the requests for one file a busy host may answer 429 or 503 (image builds
+# share addresses), and the longest pause before the next
+_FETCH_ATTEMPTS = 3
+_RETRY_PAUSE_MAX_S = 10.0
 
 
 class _EgressChecked(urllib.request.BaseHandler):
@@ -122,6 +207,24 @@ class _EgressChecked(urllib.request.BaseHandler):
 _OPENER = urllib.request.build_opener(_EgressChecked)
 
 
+def _open(url: str) -> Any:
+    """`url`'s response, asked for again after a 429 or 503, `_FETCH_ATTEMPTS` requests in
+    all: after its Retry-After (`gcra.parse_headers`), at most `_RETRY_PAUSE_MAX_S`, else 1 s
+    and then 2 s. Any other error is raised at once."""
+    attempt = 1
+    while True:
+        try:
+            return _OPENER.open(url, timeout=_DOWNLOAD_TIMEOUT_S)
+        except urllib.error.HTTPError as e:
+            if e.code not in (429, 503) or attempt >= _FETCH_ATTEMPTS:
+                raise
+            headers = dict(e.headers.items()) if e.headers is not None else {}
+            told = gcra.parse_headers(e.code, headers, now=time.time()).retry_after_s
+            e.close()
+        time.sleep(min(_RETRY_PAUSE_MAX_S, told if told is not None else 2.0 ** (attempt - 1)))
+        attempt += 1
+
+
 class ModelFileMismatch(RuntimeError):
     """A model file is not the pinned one, or is missing from the pins."""
 
@@ -134,87 +237,93 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _described(alias: str) -> dict[str, Any]:
+def _described(alias: str, family: Family = EMBEDDERS) -> dict[str, Any]:
     """fastembed's description of the alias's model: its source and its files."""
-    from fastembed import TextEmbedding
-
-    hf_id = LOCAL_EMBEDDING_MODELS[alias][0]
-    models: list[dict[str, Any]] = TextEmbedding.list_supported_models()
-    for described in models:
-        if described["model"] == hf_id:
+    model = family.names[alias]
+    for described in family.listing():
+        if described["model"] == model:
             return described
-    raise LookupError(f"fastembed does not list {hf_id} (local:{alias})")
+    raise LookupError(f"fastembed does not list {model} ({family.label}:{alias})")
 
 
-def _source(alias: str) -> str:
+def _source(alias: str, family: Family = EMBEDDERS) -> str:
     """The Hugging Face repository fastembed downloads the alias's model from."""
-    return str(_described(alias)["sources"]["hf"])
+    return str(_described(alias, family)["sources"]["hf"])
 
 
 def check_listing() -> None:
-    """Every alias's pins name the model files fastembed's description lists for it (its
-    ONNX file and the files beside it), so an upgrade that changes those fails the image
-    build. The tokenizer files are checked by `fetch` loading the model."""
-    for alias, model in PINNED.items():
-        described = _described(alias)
-        needed = {described["model_file"], *described["additional_files"]}
-        if not needed <= set(model.files):
-            raise ModelFileMismatch(f"local:{alias} pins no {sorted(needed - set(model.files))}")
+    """Every alias's pins, embedders' and rerankers', name the model files fastembed's
+    description lists for it (its ONNX file and the files beside it), so an upgrade that
+    changes those fails the image build. The tokenizer files are checked by `fetch`
+    loading the model."""
+    for family in FAMILIES:
+        for alias, model in family.pins.items():
+            described = _described(alias, family)
+            needed = {described["model_file"], *described["additional_files"]}
+            if not needed <= set(model.files):
+                missing = sorted(needed - set(model.files))
+                raise ModelFileMismatch(f"{family.label}:{alias} pins no {missing}")
 
 
-def _fetch(repo: str, model: PinnedModel, name: str, dest: Path) -> None:
-    """Download one file at the pinned revision; it lands only once its hash matches.
-    Its URL and each redirect's pass the outbound host check first (`_EgressChecked`)."""
+def _fetch(repo: str, model: PinnedModel, name: str, dest: Path, staging: Path | None) -> None:
+    """Download one file at the pinned revision; it lands only once its hash matches. A
+    name may hold a directory (`onnx/model.onnx`), made as needed. Its URL and each
+    redirect's pass the outbound host check first (`_EgressChecked`); a busy host's 429 or
+    503 is asked again (`_open`)."""
     url = f"https://huggingface.co/{repo}/resolve/{model.revision}/{name}"
     digest = hashlib.sha256()
+    dest.parent.mkdir(parents=True, exist_ok=True)
     # Named so a fetch killed mid-download leaves a file plainly not the model.
-    with tempfile.NamedTemporaryFile(
-        dir=dest.parent, prefix=f".{name}.", suffix=".partial", delete=False
-    ) as tmp:
-        partial = Path(tmp.name)
-        try:
-            with _OPENER.open(url, timeout=_DOWNLOAD_TIMEOUT_S) as resp:
-                for block in iter(lambda: resp.read(1 << 20), b""):
-                    digest.update(block)
-                    tmp.write(block)
-        except BaseException:
-            partial.unlink(missing_ok=True)
-            raise
-    if digest.hexdigest() != model.files[name]:
-        partial.unlink()
-        raise ModelFileMismatch(f"{url} is not the pinned file (sha256 differs)")
-    partial.chmod(0o644)  # a temp file is the owner's alone
-    partial.replace(dest)
+    tmp = tempfile.NamedTemporaryFile(
+        dir=staging or dest.parent, prefix=f".{dest.name}.", suffix=".partial", delete=False
+    )
+    partial = Path(tmp.name)
+    try:
+        with tmp, _open(url) as resp:
+            for block in iter(lambda: resp.read(1 << 20), b""):
+                digest.update(block)
+                tmp.write(block)
+        if digest.hexdigest() != model.files[name]:
+            raise ModelFileMismatch(f"{url} is not the pinned file (sha256 differs)")
+        partial.chmod(0o644)  # a temp file is the owner's alone
+        partial.replace(dest)
+    except BaseException:
+        # Windows needs the file closed before it can be removed.
+        partial.unlink(missing_ok=True)
+        raise
 
 
-def pinned_dir(alias: str) -> Path:
+def pinned_dir(alias: str, family: Family = EMBEDDERS) -> Path:
     """Where `alias`'s files are kept: its pinned revision's directory under
-    `local_embedding_model_dir`, checked or not."""
-    return Path(settings.local_embedding_model_dir).expanduser() / alias / PINNED[alias].revision
+    `local_embedding_model_dir` (in `family`'s subdirectory), checked or not."""
+    root = Path(settings.local_embedding_model_dir).expanduser() / family.subdir
+    return root / alias / family.pins[alias].revision
 
 
-def _checked(alias: str, names: Iterable[str]) -> Path:
+def _checked(
+    alias: str, names: Iterable[str], family: Family = EMBEDDERS, staging: Path | None = None
+) -> Path:
     """The directory of `alias`'s files with `names` checked, fetching any that are missing.
     Raises ModelFileMismatch for a file, on disk or fetched, that is not the pinned one."""
-    model = PINNED[alias]
-    where = pinned_dir(alias)
+    model = family.pins[alias]
+    where = pinned_dir(alias, family)
     where.mkdir(parents=True, exist_ok=True)
     for name in names:
         path = where / name
         if not path.exists():
-            _fetch(_source(alias), model, name, path)
+            _fetch(_source(alias, family), model, name, path, staging)
         elif _sha256(path) != model.files[name]:
             raise ModelFileMismatch(f"{path} is not the pinned file of {alias} (sha256 differs)")
     return where
 
 
-def model_dir(alias: str) -> Path:
+def model_dir(alias: str, family: Family = EMBEDDERS, *, staging: Path | None = None) -> Path:
     """The checked directory of every one of `alias`'s files."""
-    return _checked(alias, PINNED[alias].files)
+    return _checked(alias, family.pins[alias].files, family, staging)
 
 
 def tokenizer_dir(alias: str) -> Path:
-    """The checked directory of `alias`'s tokenizer files (`TOKENIZER_FILES`) alone."""
+    """The checked directory of embedder `alias`'s tokenizer files (`TOKENIZER_FILES`)."""
     return _checked(alias, TOKENIZER_FILES)
 
 
@@ -231,13 +340,13 @@ def stated_input_limit(where: Path) -> int:
     return min(int(n) for n in stated)
 
 
-def check_input_limit(alias: str, where: Path) -> None:
+def check_input_limit(alias: str, where: Path, family: Family = EMBEDDERS) -> None:
     """Raises ModelFileMismatch when `alias`'s pinned input limit is not what its files
     state."""
-    pinned, read = PINNED[alias].max_input_tokens, stated_input_limit(where)
+    pinned, read = family.pins[alias].max_input_tokens, stated_input_limit(where)
     if pinned != read:
         raise ModelFileMismatch(
-            f"local:{alias} pins max_input_tokens {pinned}; its files state {read}"
+            f"{family.label}:{alias} pins max_input_tokens {pinned}; its files state {read}"
         )
 
 
@@ -252,18 +361,49 @@ def _embeds(alias: str, where: Path) -> None:
         raise ModelFileMismatch(f"local:{alias} embeds {len(vector)} dimensions, not {dim}")
 
 
-def main(argv: list[str]) -> int:
-    """`fetch <alias>...`: check every alias's pins against fastembed, then fetch, check
-    and load each model named, check its pinned input limit against its files and embed one
-    sentence with it, as the image build does."""
-    if len(argv) < 2 or argv[0] != "fetch":
-        print("usage: python -m server.embedding.local_models fetch <alias>...", file=sys.stderr)
+def _reranks(alias: str, where: Path) -> None:
+    """Load the files in `where` and score two passages through the server's own calls,
+    as a server on this host's thread count would (the image build runs it on the build
+    host's, not a pod's); the one that answers the query must score first."""
+    # imported here: the reranker imports this module
+    from server.embedding import local_rerank
+    from server.embedding.local import onnx_threads
+
+    threads = onnx_threads()
+    model = local_rerank.load_model(alias, where, threads)
+    query = "Which file does the image carry?"
+    answer, other = "The image carries this model file.", "Rain is forecast for Tuesday."
+    batch = local_rerank.batch_for(threads)
+    scores = local_rerank.score(model, query, [other, answer], batch)
+    if len(scores) != 2 or not scores[1] > scores[0]:
+        raise ModelFileMismatch(f"builtin:local:{alias} does not rank the answer first: {scores}")
+
+
+_CHECKS: dict[str, tuple[Family, Callable[[str, Path], None]]] = {
+    "fetch": (EMBEDDERS, _embeds),
+    "fetch-reranker": (RERANKERS, _reranks),
+}
+
+
+def main(argv: list[str], *, staging: Path | None = None) -> int:
+    """`fetch <alias>...` (embedders) or `fetch-reranker <alias>...` (rerankers): check every
+    alias's pins against fastembed, then fetch, check and load each model named, check its
+    pinned input limit against its files and run it once, as the image build does."""
+    if len(argv) < 2 or argv[0] not in _CHECKS:
+        print(
+            "usage: python -m server.embedding.local_models fetch|fetch-reranker <alias>...",
+            file=sys.stderr,
+        )
         return 2
+    family, runs = _CHECKS[argv[0]]
     check_listing()
     for alias in argv[1:]:
-        where = model_dir(alias)
-        check_input_limit(alias, where)
-        _embeds(alias, where)
+        if alias not in family.pins:
+            print(f"unknown {family.label} alias {alias!r}: {sorted(family.pins)}", file=sys.stderr)
+            return 2
+        where = model_dir(alias, family, staging=staging)
+        check_input_limit(alias, where, family)
+        runs(alias, where)
         print(where)
     return 0
 

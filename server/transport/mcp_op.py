@@ -401,8 +401,16 @@ _INSTEAD: dict[str, str] = {
         "knowledge.source.inspect"
     ),
     "knowledge.source.set_rules": person_decision(
-        "in the dashboard, a source's Privacy and retention… → Exclusion rules",
-        "`loom sources rules` (the SDK CLI)",
+        "in the dashboard, a document's Exclude from its source… → Delete for good now on the "
+        "Documents page, or a source's Privacy and retention… → Exclusion rules",
+        "`loom sources rules add --name <source> --document <address> --reason privacy "
+        "--dry-run`, then the same command with `--confirm <source> --preview-sha256 <hash>` "
+        "(the SDK CLI)",
+    ),
+    "knowledge.source.import_archive": person_decision(
+        "over HTTP or an SDK, where a namespace admin previews a chat source's archive "
+        "import or cancels one",
+        "the CLI's `loom call` with this operation",
     ),
     "cost.summary": operator_read(
         "on the dashboard's Usage page", "the CLI's `loom call` with this operation"
@@ -433,9 +441,29 @@ _INSTEAD: dict[str, str] = {
         "page, or with `loom knowledge query-history add`, which reads the password from "
         "standard input or from the variable --password-env names"
     ),
+    # `loom call --data -` reads the body, credential included, from standard input, so
+    # the credential is never an argument.
+    "live.source.add": _credential_instead(
+        "a namespace admin registers the source through the API, an SDK or the CLI's "
+        "`loom call` with this operation and `--data -`, which reads the body from standard "
+        "input"
+    ),
+    "live.source.rotate": _credential_instead(
+        "a namespace admin replaces it through the API, an SDK or the CLI's `loom call` "
+        "with this operation and `--data -`, which reads the body from standard input"
+    ),
+    "live.source.remove": person_decision(
+        "over HTTP or an SDK, where a namespace admin removes a live source and its stored "
+        "credential",
+        "the CLI's `loom call` with this operation",
+    ),
     "tracker.source.add": _TRACKER_CREDENTIAL,
     "tracker.source.inspect": _TRACKER_CREDENTIAL,
     "tracker.source.rotate": _TRACKER_CREDENTIAL,
+    "tracker.source.set_audience": person_decision(
+        "the dashboard's Trackers list on the Repositories page (Edit audience)",
+        "the CLI's `loom call` with this operation",
+    ),
     # The dashboard sets no sign-in connection.
     "org.sso.set": _credential_instead(
         "an org admin sets the org's sign-in secret through the API or an SDK"
@@ -518,6 +546,22 @@ _PERSON_FIELD_INSTEAD = {
         "A person sets the opt-out reaction, in the dashboard (Privacy and retention… → "
         "Exclusion rules) or with `loom sources optout-reaction --reaction` (the "
         f"clickhouse-loom CLI, signed in with `loom login`). {_NO_WORKAROUND}"
+    ),
+    "mode": (
+        "A person removes a document for good, which cannot be restored: in the dashboard, "
+        "the document's Exclude from its source… → Delete for good now on the Documents "
+        "page, or with `loom sources rules add --name <source> --document <address> --reason "
+        "privacy --dry-run`, then the same command with `--confirm <source> --preview-sha256 "
+        "<hash>` (the SDK CLI). The same call without mode is served: it excludes the "
+        f"document restorably. {_NO_WORKAROUND}"
+    ),
+    "delete_documents": (
+        "A person removes a source's documents for good, which cannot be restored: in the "
+        "dashboard, the source's Retire under Sources on the Documents page with \"Remove "
+        'its documents for good", or with `loom knowledge source remove --name <source> '
+        "--confirm <source> --delete-documents --reason privacy` (the server CLI). The same "
+        "call without delete_documents is served: it retires the source and keeps a "
+        f"namespace source's documents. {_NO_WORKAROUND}"
     ),
 }
 

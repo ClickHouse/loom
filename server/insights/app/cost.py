@@ -12,14 +12,19 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
-from collections.abc import Coroutine, Mapping, Sequence
+import weakref
+from collections import defaultdict
+from collections.abc import AsyncIterator, Coroutine, Mapping, Sequence
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
+from server.core import pg
 from server.core.background import gather_or_cancel
 from server.core.ch import CHClient, get_client
 from server.core.naming import named
 from server.core.repo_base import _CHClient
+from server.core.slots import LoopSemaphores, loop_semaphore, org_shared_slot
 from server.insights.api.models_cost import (
     GROUP_BY_VALUES,
     TOP_OPS,
@@ -39,9 +44,12 @@ from server.insights.domain import usage_measures as measures_domain
 from server.insights.store import cost as cost_store
 from server.insights.store import usage_measures
 from server.observability.budget_shape import note_budget_shape
+from server.observability.budgets import request_time_left_s
 from server.settings import settings
 
 if TYPE_CHECKING:
+    from clickhouse_connect.driver.external import ExternalData
+
     from server.auth.context import OrgScopeFilter
 
 log = logging.getLogger(__name__)
@@ -62,6 +70,13 @@ _SCAN_DIMS = (
 )
 # Ordinary clock skew; a turn dated further ahead counts in turns_dated_ahead.
 _AHEAD_SLACK = timedelta(seconds=5)
+# The group read slots, one registry per value of cost_group_reads_max_concurrent, so a
+# changed value applies to the summaries that start after it.
+_GROUP_READS: defaultdict[int, LoopSemaphores] = defaultdict(weakref.WeakKeyDictionary)
+_GROUP_READS_BY_ORG: dict[str, int] = {}  # org -> slots held; a key is deleted at 0
+_GROUP_READS_ORG_BUSY = (
+    "too many cost.summary reads by idp_group at once for this organization; retry shortly"
+)
 
 
 def _is_platform_admin() -> bool:
@@ -224,6 +239,7 @@ async def _measures_and_names(
     scope_params: dict[str, Any],
     scope: OrgScopeFilter | None,
     include_marked: bool,
+    groups: ExternalData | None,
     ch: _CHClient,
 ) -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, str]]:
     """`raw_rows` with the measures `input` asks for and their estimated cost, the
@@ -235,8 +251,6 @@ async def _measures_and_names(
     named = _source_names(input, dims, raw_rows, scope)
     if not input.measures:
         return raw_rows, {}, await named
-    # In the request's own task: a sibling read's context ends with it.
-    note_budget_shape("measures")
     wanted = set(input.measures)
     computed = "compute" in wanted
     reads: tuple[Coroutine[Any, Any, Any], ...] = (
@@ -247,7 +261,13 @@ async def _measures_and_names(
         if "index_memory" in wanted
         else _not_read(),
         usage_measures.compute_rows(
-            where, params, dims=dims, of_rows=raw_rows, include_marked=include_marked, ch=ch
+            where,
+            params,
+            dims=dims,
+            of_rows=raw_rows,
+            include_marked=include_marked,
+            groups=groups,
+            ch=ch,
         )
         if computed
         else _not_read(),
@@ -334,6 +354,7 @@ async def _summary_reads(
     dims: Sequence[str],
     scan: bool,
     include_marked: bool,
+    groups: ExternalData | None,
     ch: CHClient,
 ) -> tuple[list[dict[str, Any]], dict[str, Any] | None, int, float]:
     """The summary's rows; grouped by identity-provider group, the ungrouped row its totals
@@ -350,6 +371,7 @@ async def _summary_reads(
         include_cache=input.include_cache,
         include_marked=include_marked,
         unpriced_marked=unpriced_marked,
+        groups=groups,
         ch=ch,
     )
     if "idp_group" in dims:
@@ -365,6 +387,7 @@ async def _summary_reads(
                 include_cache=input.include_cache,
                 include_marked=include_marked,
                 unpriced_marked=unpriced_marked,
+                groups=None,
                 ch=ch,
             ),
         )
@@ -374,6 +397,36 @@ async def _summary_reads(
     # The roll-up keeps no cache columns: their statement runs beside it.
     raw_rows, (hits, saved) = await asyncio.gather(summary, _cache_totals(input, where, params, ch))
     return raw_rows, None, hits, saved
+
+
+@asynccontextmanager
+async def _group_table(org: str, dims: Sequence[str]) -> AsyncIterator[ExternalData | None]:
+    """The membership table the summary's reads send (`cost_store.scan_table`), read and
+    kept in a group read slot until those reads are done, so the slots bound both the
+    pooled connections and the tables a process holds. ClickHouse-only takes no slot."""
+    if "idp_group" not in dims or not pg.enabled():
+        yield None
+        return
+    async with _group_read_slot(org):
+        yield await cost_store.scan_table(org, dims)
+
+
+def _group_read_slot(org: str) -> AbstractAsyncContextManager[None]:
+    """A slot of `cost_group_reads_max_concurrent`. An org may hold half of them (at least
+    one), 429 RATE_LIMITED past that; a summary that finds them all busy waits while its op
+    budget lasts, then answers 503 OVERLOADED."""
+    size = settings.cost_group_reads_max_concurrent
+    return org_shared_slot(
+        _GROUP_READS_BY_ORG,
+        org,
+        max(1, size // 2),
+        loop_semaphore(_GROUP_READS[size], size),
+        "cost.summary idp_group slot",
+        org_message=_GROUP_READS_ORG_BUSY,
+        org_reason="group_reads_org_busy",
+        busy_reason="group_reads_busy",
+        wait_s=request_time_left_s("cost.summary"),
+    )
 
 
 async def handle_cost_summary(input: CostSummaryInput) -> CostSummaryOutput:
@@ -426,28 +479,35 @@ async def handle_cost_summary(input: CostSummaryInput) -> CostSummaryOutput:
     if turn_dim is not None:
         return await _turn_summary(input, turn_dim, where, params, ch)
     include_marked = _marked_costs_allowed(input)
-    raw_rows, whole, cache_hits_total, cache_saved_total = await _summary_reads(
-        input,
-        where,
-        params,
-        dims=dim_cols,
-        scan=needs_events_scan,
-        include_marked=include_marked,
-        ch=ch,
-    )
-
-    raw_rows, measure_totals, names = await _measures_and_names(
-        input,
-        raw_rows,
-        dims=dim_cols,
-        where=where,
-        params=params,
-        scope_where=scope_where,
-        scope_params=scope_params,
-        scope=scope,
-        include_marked=include_marked,
-        ch=ch,
-    )
+    if input.measures:
+        # In the request's own task, since a sibling read's context ends with it, and before
+        # the group read slot's wait, which the shape's budget bounds.
+        note_budget_shape("measures")
+    # Read once for the request: the summary's scan and the compute read both send it.
+    async with _group_table(input.org, dim_cols) as groups:
+        raw_rows, whole, cache_hits_total, cache_saved_total = await _summary_reads(
+            input,
+            where,
+            params,
+            dims=dim_cols,
+            scan=needs_events_scan,
+            include_marked=include_marked,
+            groups=groups,
+            ch=ch,
+        )
+        raw_rows, measure_totals, names = await _measures_and_names(
+            input,
+            raw_rows,
+            dims=dim_cols,
+            where=where,
+            params=params,
+            scope_where=scope_where,
+            scope_params=scope_params,
+            scope=scope,
+            include_marked=include_marked,
+            groups=groups,
+            ch=ch,
+        )
 
     # By model, an op of two models counts in both rows' `ops`: the totals count each op
     # once, under its costliest model.
@@ -594,7 +654,7 @@ async def handle_cost_record_turns(input: CostRecordTurnsInput) -> CostRecordTur
     priced_n = 0
     total = 0.0
     now = datetime.now(UTC)
-    ahead = 0
+    ahead = reasoning_dropped = 0
     parsed = [_parse_turn_at(t.turn_at) for t in input.turns]
     # A turn sent without a time keeps the one it is recorded with, so a
     # replay lands in the same run.
@@ -630,6 +690,11 @@ async def handle_cost_record_turns(input: CostRecordTurnsInput) -> CostRecordTur
             # Kept as sent, so a replay lands in the same run; a client clock
             # running ahead is reported instead.
             ahead += 1
+        # Reasoning is a share of the output: a larger count is dropped, never the turn.
+        reasoning = t.reasoning_tokens
+        if reasoning > t.output_tokens:
+            reasoning = 0
+            reasoning_dropped += 1
         rows.append(
             [
                 input.org,
@@ -648,6 +713,8 @@ async def handle_cost_record_turns(input: CostRecordTurnsInput) -> CostRecordTur
                 round(cost if priced else 0.0, 6),
                 priced,
                 turn_at,  # aware UTC: the driver reads a naive one as local
+                t.prompt_id,
+                reasoning,
             ]
         )
     try:
@@ -660,6 +727,7 @@ async def handle_cost_record_turns(input: CostRecordTurnsInput) -> CostRecordTur
         unpriced_models=unpriced,
         cost_usd=round(total, 6),
         turns_dated_ahead=ahead,
+        reasoning_dropped=reasoning_dropped,
     )
 
 
@@ -704,12 +772,14 @@ async def handle_cost_agent_summary(input: CostAgentSummaryInput) -> CostAgentSu
             model=r.get("model") if "model" in dims else None,
             consumer=r.get("consumer") if "consumer" in dims else None,
             session_id=r.get("session_id") if "session_id" in dims else None,
+            prompt_id=r.get("turn_prompt") if "prompt_id" in dims else None,
             turns=int(r.get("turns") or 0),
             sessions=int(r.get("sessions") or 0),
             input_tokens=int(r.get("input_tokens") or 0),
             cache_read_tokens=int(r.get("cache_read_tokens") or 0),
             cache_write_tokens=int(r.get("cache_write_tokens") or 0),
             output_tokens=int(r.get("output_tokens") or 0),
+            reasoning_tokens=int(r.get("reasoning_tokens") or 0),
             cost_usd=round(float(r.get("cost_usd") or 0.0), 6),
             unpriced_turns=int(r.get("unpriced_turns") or 0),
         )

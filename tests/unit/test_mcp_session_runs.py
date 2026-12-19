@@ -1349,7 +1349,7 @@ def test_a_pinned_token_naming_another_user_has_a_caller_where_the_input_has_no_
     a user field, and the call has no caller there. Where the token's scope is not
     `own_session`, the gate serves the call on an op that takes the session's run, has
     no such field and may be called by a token narrowed below the namespace: on each of
-    these four the caller is the pin. `knowledge.search` is one: every listing that
+    these five the caller is the pin. `knowledge.search` is one: every listing that
     carries `loom_op` calls it by name, and the assistant toolset's sessions have no run."""
     from server.identity.domain.read_scope import honours_read_scope
 
@@ -1360,7 +1360,13 @@ def test_a_pinned_token_naming_another_user_has_a_caller_where_the_input_has_no_
         and "user_id" not in op.input_model.model_fields
         and honours_read_scope(name)
     }
-    assert reached == {"knowledge.get", "knowledge.search", "memory.get_by_id", "search.query"}
+    assert reached == {
+        "knowledge.get",
+        "knowledge.list",
+        "knowledge.search",
+        "memory.get_by_id",
+        "search.query",
+    }
     pinned = _token(read_scope="own_user", read_user_id="erin")
     for name in sorted(reached):
         caller = mcp_runs.Caller.of_call(pinned, OPERATIONS_BY_NAME[name], {"user_id": "dana"})

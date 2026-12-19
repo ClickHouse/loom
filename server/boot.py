@@ -371,6 +371,20 @@ def require_identity_settings() -> None:
     org_host.require_settings()
 
 
+def require_local_rerank_package() -> None:
+    """Refuse to start when a code or knowledge search default names `builtin:local` and
+    fastembed (the `local-embedder` extra) is missing: the reranker fails open, so every
+    such search would go without its rerank. The settings load leaves this to the server,
+    so a script that only reads the settings runs without the package. Settings only: run
+    before anything touches a store."""
+    from server.settings import local_rerank_refusal
+
+    served = settings.local_reranker_aliases()
+    for env, name in settings.rerank_defaults().items():
+        if refusal := local_rerank_refusal(name, served):
+            raise RuntimeError(f"refusing to start: {env}={name}: {refusal}")
+
+
 def warn_body_pools(memory: float | None = None) -> bool:
     """Warn, and still start, when the request-body pools could take more than half of
     this process's memory: the limit over the web workers on a server, half of it on chDB,
@@ -378,12 +392,9 @@ def warn_body_pools(memory: float | None = None) -> bool:
     what a handler builds from a body is not counted. True when it warned."""
     from server.core import admission, web_workers
 
-    if memory is None:
-        memory = web_workers.memory_limit()
-    if settings.storage == "chdb":
-        share = memory / 2
-    else:
-        share = memory / max(1, settings.web_workers)
+    share = web_workers.process_share(
+        memory, chdb=settings.storage == "chdb", workers=settings.web_workers
+    )
     pools = admission.limit(admission.BODY_BYTES) + admission.limit(admission.UPLOAD_BYTES)
     if pools <= share / 2:
         return False
@@ -435,18 +446,27 @@ async def start_postgres(ch: Any) -> None:
         await restore_backlog.drop_leftover(ch)
 
 
+def operator_orgs() -> set[str]:
+    """The orgs the operator's code and tracker entries name: a cell's configured orgs
+    count them (`server.core.cell.set_operator_orgs`), and `server.core` may import
+    neither plane."""
+    from server.code.domain.index import repos
+    from server.tracker.domain import sources
+
+    return repos.operator_orgs() | sources.operator_orgs()
+
+
 async def require_storage_authority(ch: Any) -> None:
     """The memory authority this replica is configured for, checked against the
     deployment's record (`server.core.pg_profile`), once `start_postgres` and the
     ClickHouse migrations have run. Raises to refuse the boot. Under Postgres, a
     replicated ClickHouse needs a cluster listing its replicas, which a confirm asks
     (`unconfirmed.require_listing`)."""
-    from server.code.domain.index import repos
     from server.core import cell, pg, pg_profile, unconfirmed
 
     # The heartbeat reports the fingerprint with or without LOOM_CELL, and prepare
-    # accepts it from then: it counts the code orgs in every server process.
-    cell.set_code_orgs(repos.operator_orgs)
+    # accepts it from then: it counts the operator's orgs in every server process.
+    cell.set_operator_orgs(operator_orgs)
     await pg_profile.require_authority(ch)
     if pg.enabled():
         # Both stores record it now: the store identity the cell's fingerprint carries,
@@ -610,6 +630,13 @@ def _copy_scim_users(ch: Any, unfinished: Unfinished) -> Step:
     return scim.copy_step(ch)
 
 
+def _copy_sso_links(ch: Any, unfinished: Unfinished) -> Step:
+    """None is left out: no erasure step reaches a link."""
+    from server.auth import sso_links
+
+    return sso_links.copy_step(ch)
+
+
 def _document_catalog(ch: Any, unfinished: Unfinished) -> Step:
     from server.knowledge.app import blobs_boot
 
@@ -670,11 +697,6 @@ def _copy_code_repos(ch: Any, unfinished: Unfinished) -> Step:
     from server.erasure.store import org_deletions
 
     return pg_code_repos.copy_step(ch, org_deletions.past_batches)
-
-
-# The grants' rows into their Postgres head (`server.core.pg_grants`), which leaves the
-# ClickHouse rows frozen.
-COPY_GRANTS = "head_copied:namespace_grants"
 
 
 def _copy_grants(ch: Any, unfinished: Unfinished) -> Step:
@@ -766,14 +788,97 @@ def _shared_unpartition(ch: Any, unfinished: Unfinished) -> Step:
     return shared_boot.unpartition_step(ch, unfinished)
 
 
+# The runtime overrides' rows into their Postgres table (`server.core.pg_overrides`); the
+# ClickHouse table stays as it was.
+COPY_OVERRIDES = "table_copied:runtime_overrides"
+
+
+def _copy_overrides(ch: Any, unfinished: Unfinished) -> Step:
+    """None is left out: the rows have no org, so no erasure reaches them."""
+    from server.core import runtime_overrides
+
+    return runtime_overrides.copy_step(ch)
+
+
+# The model provider configurations into their Postgres table
+# (`server.insights.store.pg_provider_configuration`); the ClickHouse table stays as it was.
+# A migration fence that admits the files runs it before them (`_admit`).
+COPY_PROVIDERS = "table_copied:provider_configuration"
+
+
+def _copy_providers(ch: Any, unfinished: Unfinished) -> Step:
+    """None is left out: the rows have no org, so no erasure reaches them."""
+    from server.insights.store import provider_configuration
+
+    return provider_configuration.copy_step(ch)
+
+
+# The org tables copied into their Postgres tables, each leaving its ClickHouse table as
+# it was (`mode_steps.org_copy_step`): the model-call switches
+# (`server.core.pg_model_calls`), the namespaces' memory types
+# (`server.core.pg_namespace_types`) and the default retentions
+# (`server.core.pg_org_retention`).
+COPY_MODEL_CALLS = "table_copied:org_model_calls"
+COPY_TYPES = "table_copied:namespace_types"
+COPY_ORG_RETENTION = "table_copied:org_retention"
+
+
+def _org_copy(
+    ch: Any,
+    table: str,
+    key: tuple[str, ...],
+    columns: tuple[str, ...],
+    copy_rows: Callable[[Any, list[dict[str, Any]]], Awaitable[int]],
+    partition: tuple[str, ...] = (),
+) -> Step:
+    """None is left out: no erasure saga reaches an org table copied this way
+    (`mode_steps.org_copy_step` says which orgs it skips)."""
+    from server.core import mode_steps
+    from server.erasure.store import org_deletions
+
+    return mode_steps.org_copy_step(
+        ch, table, key, columns, copy_rows, org_deletions.retired_orgs, partition=partition
+    )
+
+
+def _copy_model_calls(ch: Any, unfinished: Unfinished) -> Step:
+    from server.core import pg_model_calls
+
+    return _org_copy(
+        ch, "loom.org_model_calls", ("org",), pg_model_calls.COLUMNS, pg_model_calls.copy_rows
+    )
+
+
+def _copy_types(ch: Any, unfinished: Unfinished) -> Step:
+    from server.core import pg_namespace_types
+
+    return _org_copy(
+        ch,
+        "loom.namespace_types",
+        ("org", "namespace", "memory_type"),
+        pg_namespace_types.COLUMNS,
+        pg_namespace_types.copy_rows,
+        partition=("org",),
+    )
+
+
+def _copy_org_retention(ch: Any, unfinished: Unfinished) -> Step:
+    from server.core import pg_org_retention
+
+    return _org_copy(
+        ch, "loom.org_retention", ("org",), pg_org_retention.COLUMNS, pg_org_retention.copy_rows
+    )
+
+
 # The one-time steps of the first boot under the Postgres authority, in the order a boot runs
 # them: each step's name and the function that makes its `mode_steps.Step` from the ClickHouse
 # client and the scopes it leaves out, or its `mode_steps.Split` for a step every booting
-# process runs in chunks, importing its plane's module itself. The CLI refuses to run a saga
-# until each has passed (`server.cli._ch.check_mode_steps`). A step named
-# `table_copied:<table>` copies the ClickHouse table <table>, which no server statement but
-# org deletion's reads or writes once the step passed (the Postgres-mode integration runs
-# check it, tests/integration/_moved_tables.py).
+# process runs in chunks, importing its plane's module itself. A CLI command that must not run
+# before the copies refuses until each has passed (`server.cli._ch.check_mode_steps`). A step
+# named `table_copied:<table>` copies the ClickHouse table <table>, which no server statement
+# but org deletion's, and the erasure reclaim pass's `APPLY DELETED MASK`, which drops rows a
+# delete already masked (such as the step's own), reads or writes once the step passed (the
+# Postgres-mode integration runs check it, tests/integration/_moved_tables.py).
 MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
     "queue_carried:delete_version_checks": _carry_delete_version_checks,
     # The run-id claims Keeper holds, then the KeeperMap emptied.
@@ -814,6 +919,8 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
     "table_copied:oauth_state": _copy_oauth_state,
     # Every SCIM user, deactivated and deleted ones too.
     "table_copied:scim_users": _copy_scim_users,
+    # Every single sign-on link, unlinked ones too; the ClickHouse rows stay.
+    "table_copied:sso_links": _copy_sso_links,
     "heads_copied:document_catalog": _document_catalog,
     "heads_copied:document_uploaders": _document_uploaders,
     # The active and abandoned projection failures, then the ClickHouse rows deleted but for
@@ -826,9 +933,16 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
     # Every namespace's and embedding space's calibration; the ClickHouse tables are kept.
     "table_copied:namespace_calibration_result": _namespace_calibrations,
     "table_copied:embedder_calibration": _embedder_calibrations,
-    COPY_GRANTS: _copy_grants,
+    # The grants' rows into their Postgres head (`server.core.pg_grants`), which leaves the
+    # ClickHouse rows frozen; the key is `pg_grants.STEP`.
+    "head_copied:namespace_grants": _copy_grants,
     COPY_GROUPS: _copy_groups,
     COPY_COLLECTIONS: _copy_collections,
+    COPY_OVERRIDES: _copy_overrides,
+    COPY_PROVIDERS: _copy_providers,
+    COPY_MODEL_CALLS: _copy_model_calls,
+    COPY_TYPES: _copy_types,
+    COPY_ORG_RETENTION: _copy_org_retention,
     # Each source name's, push setup's, mirror's and exclusion list's newest row and each
     # pending retirement; the ClickHouse rows stay.
     "heads_copied:knowledge_sources": _knowledge_sources,
@@ -972,7 +1086,7 @@ async def _fenced_boot_migrations(
     # stops the whole server (uvicorn).
     # ponytail: a change saved between the two checks still refuses after enrolling.
     if await _provider_configuration_exists(ch):
-        await _admitted(ch, discard_failed=False)
+        await _admit(ch, discard_failed=False)
     await enroll_before_migrations(ch)
     async with migrations_fence(
         ch, wait_s=settings.boot_migrate_lease_wait_s, on_wait=_boot_waits_on
@@ -1030,21 +1144,33 @@ async def _provider_configuration_exists(ch: Any) -> bool:
     return bool(exists["n"] == 1)
 
 
-async def _admitted(ch: Any, *, discard_failed: bool) -> dict[str, Any] | None:
-    """Refuse while a model change is pending; with `discard_failed`, a change that
-    failed before publication is returned for the caller to discard instead."""
-    from server.core.ch import sequential_reads
+async def _admit(ch: Any, *, discard_failed: bool) -> dict[str, Any] | None:
+    """Refuse the files while a model change is pending; with `discard_failed`, return one
+    that failed before publication for the caller to discard. Under Postgres, until
+    `COPY_PROVIDERS` has passed, admit on the ClickHouse rows and copy them only once
+    admitted."""
+    from server.core import mode_steps, pg
+    from server.core.ch import query_tag, sequential_reads
+    from server.erasure.domain.scopes import Unfinished
     from server.insights.domain.provider_setup import pending_configuration
-    from server.insights.store.provider_configuration import configurations
+    from server.insights.store import provider_configuration
 
+    uncopied = pg.enabled() and bool(await mode_steps.open_steps([COPY_PROVIDERS]))
     # In order: a replica that has not seen the pending row would let the DDL through.
     with sequential_reads():
-        pending = pending_configuration(await configurations(ch=ch))
-    if pending is None:
-        return None
-    if discard_failed and _before_publication(pending):
-        return pending
-    raise RuntimeError(MIGRATIONS_REFUSED + (DISCARDABLE if _before_publication(pending) else ""))
+        if uncopied:
+            rows = await provider_configuration.clickhouse_configurations(ch)
+        else:
+            rows = await provider_configuration.configurations(ch=ch)
+    pending = pending_configuration(rows)
+    if pending is not None and not (discard_failed and _before_publication(pending)):
+        raise RuntimeError(
+            MIGRATIONS_REFUSED + (DISCARDABLE if _before_publication(pending) else "")
+        )
+    if uncopied:
+        with query_tag(f"boot.{COPY_PROVIDERS}"):
+            await mode_steps.run_once(COPY_PROVIDERS, _copy_providers(ch, Unfinished()))
+    return pending
 
 
 @asynccontextmanager
@@ -1069,7 +1195,7 @@ async def migrations_fence(
     from server.insights.store.provider_lock import configuration_lock
 
     async with configuration_lock(wait_s=wait_s, on_wait=on_wait) as lock:
-        yield Fenced(lock, await _admitted(ch, discard_failed=discard_failed))
+        yield Fenced(lock, await _admit(ch, discard_failed=discard_failed))
 
 
 # Boot tasks and loops nobody awaits. The loop holds only a weak reference to
@@ -1134,7 +1260,7 @@ def start_tracker_sources_refresher(ch: Any) -> asyncio.Task[None]:
     self-service tracker registry at boot and keeps it within
     `tracker_sources_refresh_seconds`. The read statements resolve their
     namespace from this snapshot before any read (`TrackerSource.repos`,
-    `_privacy`), so a process that never refreshed would answer "not a
+    `_item_scope`), so a process that never refreshed would answer "not a
     configured tracker namespace" for every tracker added from the page. One
     small read a minute."""
 
@@ -1257,10 +1383,9 @@ async def calibrate_similarity_gates() -> None:
 async def start_cell_state() -> list[asyncio.Task[None]]:
     """The workers child of a cell's process reads its cell's rows before its workers
     start, then on a timer; a failed read leaves it gated."""
-    from server.code.domain.index import repos
     from server.core import cell, org_registry, pg_profile
 
-    cell.set_code_orgs(repos.operator_orgs)
+    cell.set_operator_orgs(operator_orgs)
     if not cell.deployment_id():
         cell.set_deployment_id(await pg_profile.deployment_id())
     org_registry.hold()  # its workers judge orgs as the parent does
@@ -1582,7 +1707,10 @@ async def leave_deployment(ch: Any, *, budget_s: float) -> None:
 
 
 async def _disconnect(ch: Any) -> None:
+    from server.core.ch import disconnect_analyst_client
+
     await ch.disconnect()
+    await disconnect_analyst_client()
 
 
 def _clickhouse_floor_check(ch: Any) -> Callable[[], Awaitable[Any]]:

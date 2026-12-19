@@ -5,6 +5,7 @@ mirrored source."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from datetime import UTC, datetime
@@ -70,7 +71,8 @@ async def test_write_item_hands_the_item_and_its_map_to_write_document(
 ) -> None:
     assert await discussion_writes.write_item(SRC, F, _item(), ingested_format="transcript")
     (call,) = written
-    assert call["f"] == {**F, "name": "Weekly sync"}
+    stamps = {"createdTime": "", "author": "", "item_type": "meeting_transcript"}
+    assert call["f"] == {**F, "name": "Weekly sync", **stamps}
     assert call["f"]["modifiedTime"] == F["modifiedTime"]  # the revision key, byte for byte
     assert (call["uri"], call["content"]) == ("zoom://m/1", "Ana: hi")
     assert call["turn_map"] == _map()
@@ -80,6 +82,22 @@ async def test_write_item_hands_the_item_and_its_map_to_write_document(
     assert call["ingested_format"] == "transcript"
     # The write-time rule recheck judges what the item said of itself.
     assert call["item_meta"] == _item().meta
+    # The suppressor the item applied, so its content test reads no entries again.
+    assert call["suppressor"].org == "acme" and call["suppressor"].entries == ()
+
+
+async def test_a_meeting_is_created_at_its_start_unless_the_listing_says(
+    written: list[dict[str, Any]],
+) -> None:
+    starts = datetime(2026, 11, 3, 13, 0, tzinfo=UTC)
+    meta = ItemMeta("rec1", "zoom://m/1", "meeting_transcript", WHEN, "Weekly", starts_at=starts)
+    item = DiscussionItem(meta, "Weekly sync", "Ana: hi", _map(), {})
+    await discussion_writes.write_item(SRC, F, item, ingested_format="transcript")
+    listed = {**F, "createdTime": "2026-11-03T12:59:00Z"}
+    await discussion_writes.write_item(SRC, listed, item, ingested_format="transcript")
+    first, second = written
+    assert first["f"]["createdTime"] == starts.isoformat()
+    assert second["f"]["createdTime"] == "2026-11-03T12:59:00Z"
 
 
 async def test_write_item_without_an_item_time_keeps_the_listing_date(
@@ -277,6 +295,7 @@ class Suppressed:
 
         self.entry = sw.entry_of(sw.stored(sw.request()))
         self.stored: list[str] = []
+        self.authors: list[str] = []  # each write's `author`, after the suppression
         self.held_sets: list[str] = []
         self.hold_reads: list[str] = []
         self.hold_namespaces: list[str] = []
@@ -290,6 +309,7 @@ class Suppressed:
 
         async def write_document(src: Any, f: Any, uri: str, content: str, **kw: Any) -> bool:
             self.stored.append(content)
+            self.authors.append(str(f.get("author") or ""))
             return True
 
         async def held_set(org: str, ns: str) -> HeldSet:
@@ -364,25 +384,66 @@ async def test_an_ungated_write_drops_the_persons_turns_and_audits_them(
 
     s = Suppressed(monkeypatch)
     assert await discussion_writes.write_item(
-        SPEAKER_SRC, F, _ana_item(), ingested_format="transcript"
+        SPEAKER_SRC, {**F, "author": "Ana Ruiz"}, _ana_item(), ingested_format="transcript"
     )
     [text] = s.stored
     assert sw.SHIP not in text and sw.DEMO in text
+    # The person the suppression took out of the text leaves the author too.
+    assert s.authors == [""]
     [(namespace, [subject])] = s.audits
     assert namespace == "eng" and subject["entry_id"] == s.entry.entry_id
     assert subject["turns"] == 1
     assert s.held_sets == ["eng"] and s.hold_reads == [] and s.waits == []
 
 
-async def test_an_ungated_pass_reads_each_sources_suppressor_and_holds_once(
+async def test_an_ungated_turn_reads_each_sources_suppressor_and_holds_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     s = Suppressed(monkeypatch)
-    with discussion_writes.pass_reads({}, {}):
+    with discussion_writes.turn_reads():
         for _ in range(3):
             await discussion_writes.write_item(
                 SPEAKER_SRC, F, _ana_item(), ingested_format="transcript"
             )
+    assert s.entry_reads == 1 and s.held_sets == ["eng"] and len(s.stored) == 3
+    # The turn's reads end with it: the source's next turn reads the entries again.
+    with discussion_writes.turn_reads():
+        await discussion_writes.write_item(
+            SPEAKER_SRC, F, _ana_item(), ingested_format="transcript"
+        )
+    assert s.entry_reads == 2 and s.held_sets == ["eng", "eng"]
+
+
+async def test_writes_a_turn_runs_at_once_read_the_suppressor_and_holds_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the writes a turn runs at once (a worker copy turn's visits) each read
+    the keep-out list or the held set while the first read is still in flight."""
+    from server.erasure.app import speaker_entries
+    from server.knowledge.app import legal_holds
+
+    s = Suppressed(monkeypatch)
+    entries, held_set = speaker_entries.active_entries, legal_holds.held_set
+
+    async def slow_entries(org: str, ns: str) -> Any:
+        await asyncio.sleep(0)  # the other writes start while this read is in flight
+        return await entries(org, ns)
+
+    async def slow_held_set(org: str, ns: str) -> Any:
+        await asyncio.sleep(0)
+        return await held_set(org, ns)
+
+    monkeypatch.setattr(speaker_entries, "active_entries", slow_entries)
+    monkeypatch.setattr(legal_holds, "held_set", slow_held_set)
+    with discussion_writes.turn_reads():
+        await asyncio.gather(
+            *(
+                discussion_writes.write_item(
+                    SPEAKER_SRC, F, _ana_item(), ingested_format="transcript"
+                )
+                for _ in range(3)
+            )
+        )
     assert s.entry_reads == 1 and s.held_sets == ["eng"] and len(s.stored) == 3
 
 
@@ -411,9 +472,10 @@ async def test_a_held_write_stores_the_persons_turns_and_writes_a_wait_row(
     s = Suppressed(monkeypatch, holds=(4,))
     with source_gate.bound(_gate(SPEAKER_SRC, s.entry, {"other://doc": (9,)})):
         await discussion_writes.write_item(
-            SPEAKER_SRC, F, _ana_item(), ingested_format="transcript"
+            SPEAKER_SRC, {**F, "author": "Ana Ruiz"}, _ana_item(), ingested_format="transcript"
         )
     assert sw.SHIP in s.stored[0]  # a hold wins
+    assert s.authors == ["Ana Ruiz"]
     assert s.hold_reads == ["zoom://m/1"]
     [(namespace, wait)] = s.waits
     assert namespace == "eng" and wait["suppression_entry"] == s.entry.entry_id

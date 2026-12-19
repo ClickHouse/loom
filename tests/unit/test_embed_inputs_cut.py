@@ -147,10 +147,7 @@ _DIRECT_EMBED_MANY = {
     "server/code/app/index/ingest.py": "its inputs passed clip_for_embedding",
     "server/code/app/index/round_models.py": "its inputs passed clip_for_embedding",
     "server/code/workers/embed_recovery.py": "its inputs passed clip_for_embedding",
-    "server/knowledge/app/ingest_run.py": (
-        "document windows, which fit the embedder's limit by its own count; one past it is refused"
-    ),
-    "server/knowledge/app/writes.py": (
+    "server/knowledge/app/vector_reuse.py": (
         "document windows, which fit the embedder's limit by its own count; one past it is refused"
     ),
     "server/memory/workers/embedding.py": (

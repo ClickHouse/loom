@@ -1167,15 +1167,14 @@ async def test_a_held_build_records_each_new_figure_of_its_graphs(
 
 async def test_a_row_the_release_before_failed_for_the_cache_is_read_as_held(ch: _CH) -> None:
     """A build of the release before this one wrote `failed` with `cache_too_small`,
-    the cache's size and the sum of every graph of the deployment, keeping the observed
-    figure's keys a build of this release wrote for the same parts. It is held, with
-    the model of its own parts and not that sum: each pass takes the checks again, and
-    once there is room the build goes on and the old figures leave the row."""
+    the cache's size and the sum of every graph of the deployment. It is held, with the
+    model of its own parts and not that sum: each pass takes the checks again, and once
+    there is room the build goes on and the old figures leave the row."""
     ch.add(1)
     ch.method(vi.HNSW)
     ch.settling()
     old = {**json.loads(ch.rows[SCOPE]["build_detail"]), "reason": vi.CACHE_TOO_SMALL}
-    old.update(graph_bytes=5000, cache_bytes=1000, loaded_by=budget.OBSERVED, observed_parts=[801])
+    old.update(graph_bytes=5000, cache_bytes=1000)
     ch.rows[SCOPE].update(build=vi.FAILED, build_detail=json.dumps(old))
     assert ch.state().held() and ch.state().loaded_bytes() is None
     ch.cache_bytes, ch.graph_bytes = 1000, {SCOPE: 801}
@@ -1183,7 +1182,7 @@ async def test_a_row_the_release_before_failed_for_the_cache_is_read_as_held(ch:
     await build.run_once()
     state = ch.state()
     assert (state.build, state.detail["limit"]) == (vi.HELD, BUDGET)
-    assert "cache_bytes" not in state.detail and "observed_parts" not in state.detail
+    assert "cache_bytes" not in state.detail
     assert state.loaded_bytes() == 801 and state.detail["loaded_by"] == budget.BLOCK_CAPACITY
 
     ch.cache_bytes = 2000

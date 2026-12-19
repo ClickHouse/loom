@@ -62,3 +62,12 @@ the suggestions the validator keeps (`expect.kept`, in order) and leaves out, co
 reply and expectation is written by hand from the relation table and the bounds in
 `server/memory/domain/link_suggestions.py`, with no generator and no model call. Add a case for a new rule; change an
 expectation only with the rule it pins.
+
+## Native source answers
+
+`native/<kind>/` holds upstream answers for the native source kinds' tests, synthetic and secret-free.
+`native/slack/messages.json`, read by `test_slack_render.py`, holds one chat message per shape a renderer must handle:
+a client message whose block repeats its text, a link preview, a bot's alert carried only by an attachment, a fallback
+that repeats the text, rich text lists, a quote and code, and a section beside preformatted code. Each message is
+written by hand in the store's message format with invented ids, names and links; add a message for a new shape rather
+than changing one a test pins.

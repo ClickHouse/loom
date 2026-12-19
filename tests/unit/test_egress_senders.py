@@ -189,7 +189,7 @@ def _download(dest: Any) -> None:
 
     body = hashlib.sha256(b"weights").hexdigest()
     model = local_models.PinnedModel("0" * 40, {"model.onnx": body}, max_input_tokens=512)
-    local_models._fetch("acme/model", model, "model.onnx", dest)
+    local_models._fetch("acme/model", model, "model.onnx", dest, staging=None)
 
 
 def test_the_model_download_checks_before_it_opens(

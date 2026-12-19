@@ -16,7 +16,7 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
-from server.core import pg
+from server.core import governance_journal, pg
 from server.core.repo_base import _CHClient, _default_client
 from server.memory.domain.curator import REWRITTEN_PREFIX
 from server.memory.domain.definitions import CURATOR_DRAFT_KIND, PRIVATE_CANDIDATE_KINDS
@@ -684,13 +684,14 @@ async def _scrub_clickhouse(org: str, namespace: str, candidate_id: str) -> None
 
 
 async def delete_candidate_through(org: str, namespace: str, cid: str, version: int) -> None:
-    if pg.enabled():
-        await pg_learnings.delete_candidate_through(org, namespace, cid, version)
-        return
-    await _default_client().execute(
-        "DELETE FROM loom.learnings_queue WHERE org = {org:String} "
-        "AND namespace = {ns:String} "
-        "AND candidate_id = {cid:UUID} AND version <= {v:UInt64} "
-        "SETTINGS lightweight_deletes_sync = 2",
-        params={"org": org, "ns": namespace, "cid": cid, "v": version},
-    )
+    with governance_journal.not_journalled("store.settled"):
+        if pg.enabled():
+            await pg_learnings.delete_candidate_through(org, namespace, cid, version)
+            return
+        await _default_client().execute(
+            "DELETE FROM loom.learnings_queue WHERE org = {org:String} "
+            "AND namespace = {ns:String} "
+            "AND candidate_id = {cid:UUID} AND version <= {v:UInt64} "
+            "SETTINGS lightweight_deletes_sync = 2",
+            params={"org": org, "ns": namespace, "cid": cid, "v": version},
+        )

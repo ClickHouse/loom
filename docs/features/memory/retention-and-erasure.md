@@ -257,6 +257,13 @@ ClickHouse's copy of rows Postgres still serves, so the boot refuses
 `retention_days` leaves `chunks` too, so a document that stays keeps the chunks search
 finds it by; `LOOM_RETENTION_CHUNKS_DAYS` still applies.
 
+Under the Postgres authority a memory type's settings are in Postgres. A `memory.set` that
+takes its expiry from its type, as the table's first row says, reads the type there whatever
+the type, since only that read tells whether the namespace declares a `retention_days` for
+it. When the read fails, the write answers 503 and stores nothing: a row written without the
+type's expiry could outlive it. The reads made only for the dedup threshold or the conflict
+policy fall back to the namespace's, and the write goes on.
+
 #### Source retention
 
 A source's retention is a third layer below namespace and org retention, set per source
@@ -265,8 +272,11 @@ stored the copy. It is no table TTL: the governance pass removes each document p
 as a privacy removal, the purge worker deletes it for good within 24 hours, and Recently
 deleted offers no restore. A change that deletes stored documents is previewed, confirmed
 with the source's name and waits one hour, during which a namespace admin cancels it. A
-document under a legal hold is deferred until the hold is released. Under the Postgres
-authority, where document TTLs are refused, it is how a source's documents are bounded
+preview reads at most 200,000 of the source's documents in scope past the cut-off; past
+that it answers `SCOPE_TOO_LARGE`, and a longer retention, shortened in steps, brings
+each change under it. A document under a legal hold is deferred until the hold is
+released. Under the Postgres authority, where document TTLs are refused, it is how a
+source's documents are bounded
 ([source governance](../../architecture/source-governance.md),
 [document sources](../knowledge.md#retention-of-a-source)). A recording source that
 follows the store also loses, the same way, the transcripts Zoom deleted
@@ -1263,20 +1273,35 @@ a namespace's entries, newest first, to its admins. An entry names the person by
 only ("a person (1 email, 1 name)"), never an identifier; its id, its erasure, the day it
 was written, the reference and the erasure's requester tell two apart. The requester is
 shown only to a caller who may read that erasure, and not once its record is past 90
-days. Each entry counts the turns it kept out and the documents they were in, each
-document once at its largest drop, from the namespace's `speaker.suppressed` audit rows;
-drops in a mirrored Drive source's copies are not counted. `person_email` lists only the
-entry of the person with that email, matched by the email's hash. A page holds up to 200
-entries, and `next_cursor` reads the next: the CLI's last line is the command for the next
-page, with its `--cursor`, and the dashboard has **Load more**.
+days. Each entry counts, from the namespace's `speaker.suppressed` audit rows, the turns
+it kept out and the documents they were in, each document once at its largest drop, and
+how many of the person's change-history rows it wrote without their text: each merged
+change or issue once, and each review comment, in a GitHub repository the namespace
+indexes. Drops in a mirrored Drive source's copies are not counted. An entry holds the
+identifiers its erasure's request names; a person erasure writes no upstream account,
+synced document or form into it, so its upstream-account and comment counts read 0.
+`person_email` lists only the entry of the person with that email, matched by the email's
+hash. A page holds up to 200 entries, and `next_cursor` reads the next: the CLI's last
+line is the command for the next page, with its `--cursor`, and the dashboard has
+**Load more**.
 
 Removing an entry (`erasure.suppressions_remove`, with `confirm` equal to the entry id)
 lets later syncs write that person's turns again: a meeting or thread that Zoom, Google
 Drive or Slack still has comes back with them when it is synced again, and so does a new
 upload. Documents already rewritten stay as they are: Loom keeps no copy of the turns it
 removed. A document on legal hold that waits for the erasure is still erased when the
-hold is released. A namespace keeps at most 10,000 entries; an erasure past that answers
-`suppressions_full`, and removing entries no longer needed makes room.
+hold is released. A namespace keeps at most `erasure_keep_out_max_entries` entries
+(10,000 by default, from 1,000 to 50,000); an erasure past that answers
+`suppressions_full`, naming the namespace and the setting, and removing entries no longer
+needed, or a platform admin raising the setting, makes room. A value above 10,000 is
+accepted once every live replica runs the release that reads it. Every sync of the
+namespace, of any source kind, reads every active entry, and so do the change history of
+a GitHub repository it indexes, a transcript upload and a meeting or chat moved into it:
+a value below a namespace's entries stops those writes until entries are removed or the
+value is raised. A source worker's put, a move and an upload of another document check
+only the entries that erased the document at their address, and the direct write ops
+(`knowledge.upsert`, `knowledge.add`, `knowledge.bulk_add`, `knowledge.update_metadata`)
+apply no keep-out.
 
 **Remove an entry.**
 
@@ -1308,9 +1333,14 @@ leaves one `knowledge.document.removed` audit row, and its purge a
 `knowledge.document.purged` row. A removal a legal hold defers leaves
 `knowledge.document.deferred` instead. Each names the document by the sha256 of its
 address (`address_sha256`), with the cause and the pass id, and the first and last add
-the item type, the item time (a meeting's start) and the source's name. No row holds a
-title, an address or an upstream id, so the trail outlives the document without keeping
-what was removed.
+the item type, the item time (a meeting's start) and the source's name. Each also names
+how the removal was decided (`mechanism`: `retention`, `lookup` for a deletion at the
+store, `rule`, `scope_change`, `opt_out`, `erasure`, `revocation`) and the reader profile
+digest when the source has one. A source's retirement of a document its store no longer
+lists adds the same to its `knowledge.delete` row: `listing` with the listing's item count
+and digest (`listing_count`, `listing_digest`), or `lookup`, `feed`, `scope_change`,
+`privacy_exclusion`, `source_removed` or `revocation`. No row holds a title, an address or
+an upstream id, so the trail outlives the document without keeping what was removed.
 
 `audit.list` with `document` answers the rows about one document: a namespace admin names
 the namespace and gives the document's address, or a Google Drive or Slack link to it.

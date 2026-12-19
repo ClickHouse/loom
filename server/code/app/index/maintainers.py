@@ -58,7 +58,7 @@ from contextlib import (
 from datetime import datetime
 from typing import Any
 
-from server.core import pg, pg_grants
+from server.core import governance_journal, pg, pg_grants
 from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now
 from server.core.errors import GrantBusyError
@@ -508,7 +508,6 @@ async def _write_subject(
     is never taken, and a copy so that a restriction, written under that claim,
     lands before its classification is read or after its write."""
     from server.auth.grant_claims import admins_change, grant_change
-    from server.core import grant_cache
 
     rows.sort(key=lambda r: r["namespace"])
     async with AsyncExitStack() as held:
@@ -525,20 +524,29 @@ async def _write_subject(
             write = await still_wanted(client, org, row, now, seen)
             if write is not None:
                 wanted.append(write)
-        if wanted and pg.enabled():
-            # At their own versions, as ClickHouse keeps them: a stray's revoke stays older
-            # than a grant made after the plan's read (`_revoke_row`).
-            await pg_grants.write_versioned(wanted)
-        elif wanted:
-            try:
-                await client.insert(
-                    "loom.namespace_grants",
-                    wanted,
-                    settings={"async_insert": 0, "wait_for_async_insert": 1},
-                )
-            finally:
-                await grant_cache.changed(org, [subject])
+        if wanted:
+            await governance_journal.governed_write(
+                "loom.namespace_grants", wanted, lambda: _write_grants(client, org, subject, wanted)
+            )
     return len(wanted)
+
+
+async def _write_grants(client: Any, org: str, subject: str, wanted: list[dict[str, Any]]) -> None:
+    from server.core import grant_cache
+
+    if pg.enabled():
+        # At their own versions, as ClickHouse keeps them: a stray's revoke stays older
+        # than a grant made after the plan's read (`_revoke_row`).
+        await pg_grants.write_versioned(wanted)
+        return
+    try:
+        await client.insert(
+            "loom.namespace_grants",
+            wanted,
+            settings={"async_insert": 0, "wait_for_async_insert": 1},
+        )
+    finally:
+        await grant_cache.changed(org, [subject])
 
 
 def _plan_mirrors(

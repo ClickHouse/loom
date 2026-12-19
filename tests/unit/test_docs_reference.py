@@ -167,9 +167,9 @@ def _ops_the_gate_reads_the_replay_cache_for(monkeypatch: pytest.MonkeyPatch) ->
 def test_the_kind_says_which_ops_answer_a_repeated_key_from_a_stored_answer(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """`idempotent` on an op that keeps no replay reads as "a repeated key gets the stored
-    answer" for a call the server runs again; the mark follows the declarations, and every
-    page that explains a repeated key names it."""
+    """`idempotent` or `write` on an op that keeps no replay reads as "a repeated key gets
+    the stored answer" for a call the server runs again; the mark follows the declarations,
+    and every page that explains a repeated key names it."""
     from server.operations import registry
 
     replaying = _ops_the_gate_reads_the_replay_cache_for(monkeypatch)
@@ -183,13 +183,15 @@ def test_the_kind_says_which_ops_answer_a_repeated_key_from_a_stored_answer(
         on_line = re.search(r" · role `[a-z_]+` · (.+?)(?: · |$)", lines[op.name])
         assert on_line and on_line.group(1) == kinds[op.name], lines[op.name]
 
-    said_to_replay = {name for name, kind in kinds.items() if kind == "idempotent"}
+    said_to_replay = {name for name, kind in kinds.items() if kind in ("idempotent", "write")}
     assert said_to_replay == replaying, sorted(said_to_replay ^ replaying)
 
-    no_replay = {name for name, kind in kinds.items() if kind == gen.NO_REPLAY_KIND}
-    declared = {op.name for op in registry.ALL_OPERATIONS if op.idempotent and not op.replays}
+    no_replay_kinds = (gen.NO_REPLAY_KIND, gen.WRITE_NO_REPLAY_KIND)
+    no_replay = {name for name, kind in kinds.items() if kind in no_replay_kinds}
+    declared = {op.name for op in registry.ALL_OPERATIONS if not op.replays}
     read_only = {op.name for op in registry.ALL_OPERATIONS if op.read_only}
-    assert no_replay, "the registry has idempotent ops that keep no replay"
+    for kind in no_replay_kinds:
+        assert kind in kinds.values(), f"the registry has ops of kind {kind!r}"
     assert no_replay == declared - read_only, sorted(no_replay ^ (declared - read_only))
     # A read-only op stores no answer whatever it declares, and the legend says so of `read`.
     assert all(kinds[name] == "read" for name in declared & read_only)
@@ -205,6 +207,8 @@ def test_the_kind_says_which_ops_answer_a_repeated_key_from_a_stored_answer(
     for name in ("http-api.md", "python-sdk.md", "typescript-sdk.md"):
         text = (gen.REFERENCE / name).read_text(encoding="utf-8")
         assert f"`{gen.NO_REPLAY_KIND}`" in text, f"docs/reference/{name}"
+    http_api = (gen.REFERENCE / "http-api.md").read_text(encoding="utf-8")
+    assert f"`{gen.WRITE_NO_REPLAY_KIND}`" in http_api, "docs/reference/http-api.md"
 
 
 def _mcp_serves_somewhere(op) -> bool:

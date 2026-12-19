@@ -12,7 +12,7 @@ Every op is served at `POST /v1/<op>` over HTTP and, unless its line says otherw
 
 Ask the Loom assistant one question about this namespace and get one cited answer: what it holds, how it is used, counts over its rows, and how to write it better.
 
-`POST /v1/assistant.ask` · MCP `loom_assistant_ask` · role `viewer` · write · not listed under the MCP `all` toolset · experimental
+`POST /v1/assistant.ask` · MCP `loom_assistant_ask` · role `viewer` · write, no replay · not listed under the MCP `all` toolset · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |

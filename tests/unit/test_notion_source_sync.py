@@ -24,6 +24,7 @@ from server.core.hashing import sha256_text
 from server.core.secrets_at_rest import seal
 from server.core.upstream_budget import BudgetKey
 from server.knowledge.app import (
+    catalog_tags,
     source_draw,
     source_probes,
     source_sync,
@@ -140,6 +141,12 @@ class _Store:
             if d["actor"] == SYNC_WORKER_ACTOR and tag in d["tags"]
         ]
 
+    async def every_copy(
+        self, org: str, ns: str, tag: str, *, pictures: bool = False
+    ) -> list[dict[str, str]]:
+        copies = await self.source_revisions(org, ns, tag, searchable_only=False)
+        return [{**d, "searchable": "1", "access_json": ""} for d in copies]
+
     def answer(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
         path = request.url.path.removeprefix("/v1")
@@ -200,6 +207,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _Store:
         "write_state",
         "get_source",
         "source_revisions",
+        "every_copy",
     ):
         monkeypatch.setattr(source_sync.store, name, getattr(w, name))
 
@@ -207,7 +215,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _Store:
         return []
 
     monkeypatch.setattr(repo_registry, "refresh_db_repos", _registry)
-    monkeypatch.setattr(source_sync, "_repo_tag", lambda src: "repo:abc")
+    monkeypatch.setattr(catalog_tags, "trunk_repo_tag", lambda src: "repo:abc")
 
     @contextlib.asynccontextmanager
     async def _held(name: str, **kw: Any) -> AsyncIterator[bool]:
@@ -307,7 +315,7 @@ def test_a_first_turn_writes_every_listed_page_and_database_page(world: _Store) 
     doc = world.docs[_uri(world, PAGE)]
     inp = doc["input"]
     assert doc["actor"] == SYNC_WORKER_ACTOR and inp.source_class == "imported"
-    assert inp.tags == ["source-kind:design_doc", "repo:abc", "source:wiki"]
+    assert inp.tags == ["source-kind:design_doc", "source:wiki", "repo:abc"]
     assert inp.title == "Design notes" and inp.content == "Text of 1111."
     assert doc["metadata"] == {
         "source_kind": "notion",
@@ -328,6 +336,21 @@ def test_a_first_turn_writes_every_listed_page_and_database_page(world: _Store) 
     assert "filter" not in json.loads(query.content)
     assert world.states["wiki"]["state_value"] == "2026-01-03T00:00:00.000Z"
     assert _detail(world)["status"] == "ok" and _detail(world)["documents_seen"] == 3
+
+
+def test_every_written_page_carries_its_creation_time_and_creator(world: _Store) -> None:
+    created = {"created_time": "2025-11-02T08:00:00.000Z"}
+    # A listed page names its creator by id alone: no author.
+    world.pages[PAGE] |= {**created, "created_by": {"object": "user", "id": "u1"}}
+    # A listing that names the creator has them stamped.
+    world.pages[ROW1] |= {**created, "created_by": {"object": "user", "id": "u2", "name": "Ann"}}
+    _run()
+    page = world.docs[_uri(world, PAGE)]["metadata"]
+    assert page["source_created_at"] == "2025-11-02T08:00:00+00:00"
+    assert "source_author" not in page
+    row = world.docs[_uri(world, ROW1)]["metadata"]
+    assert row["source_created_at"] == "2025-11-02T08:00:00+00:00"
+    assert row["source_author"] == "Ann"
 
 
 def test_a_page_source_at_its_bound_writes_no_new_page(
@@ -440,7 +463,7 @@ def test_a_renamed_page_moves_to_its_new_address(world: _Store) -> None:
 def test_a_page_past_its_request_bound_is_given_up_as_too_large(
     world: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(source_sync_notion, "_MAX_BLOCK_REQUESTS", 1)
+    monkeypatch.setattr(source_sync_notion, "MAX_BLOCK_REQUESTS", 1)
     world.blocks[PAGE] = [_para("Has children.", id=TOGGLE, has_children=True)]
     world.sources[0] = _source(config={"page_ids": [PAGE], "database_ids": []})
     _run()
@@ -928,7 +951,7 @@ def test_a_probe_of_twenty_databases_fits_its_time_bound_at_the_store_s_pace(
     # Each request after the first waits one documented spacing: 7.7 s in all, longer than
     # one live wait yet well inside the probe's own bound, which its draws are held to.
     assert budget_waits == pytest.approx([0.35] * 22)
-    assert source_draw.LIVE_WAIT_S < sum(budget_waits)
+    assert upstream_draw.LIVE_WAIT_S < sum(budget_waits)
     assert sum(budget_waits) < float(settings.knowledge_source_probe_timeout_s) / 2
 
 
@@ -1392,7 +1415,7 @@ def test_a_page_past_its_request_bound_keeps_the_children_it_held(
     world: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _with_children(world, CHILD)
-    monkeypatch.setattr(source_sync_notion, "_MAX_BLOCK_REQUESTS", 1)
+    monkeypatch.setattr(source_sync_notion, "MAX_BLOCK_REQUESTS", 1)
     world.pages[PAGE] = _page(PAGE, "2026-02-01T00:00:00.000Z", title="Design notes")
     world.blocks[PAGE] = [_para("Has children.", id=TOGGLE, has_children=True), _child_page(CHILD)]
     _run(full=True)

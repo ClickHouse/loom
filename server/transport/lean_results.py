@@ -413,6 +413,17 @@ def fit_worklist(answer: dict[str, Any], bound: int) -> dict[str, Any]:
     return out
 
 
+def fit_for_assistant(op_name: str, answer: Any) -> Any:
+    """`answer` as the connection returns it: on an assistant connection a
+    `namespace.worklist` answer cut to `assistant_max_tool_result_chars` (`fit_worklist`),
+    any other as given. A served answer and its idempotent replay both pass through it."""
+    if op_name != "namespace.worklist" or not assistant_call() or not isinstance(answer, dict):
+        return answer
+    from server.settings import settings
+
+    return fit_worklist(answer, settings.assistant_max_tool_result_chars)
+
+
 # What a duplicate check tells the model. About half of an untrimmed
 # `loom_tracker_duplicate_check` answer is the fit's statistics, the
 # thresholds, per-leg timings and top lists, per-namespace legs and each

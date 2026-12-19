@@ -100,12 +100,16 @@ _PASSING = frozenset({"fatal_error", "internal_error", "service_unavailable", "r
 class TokenRefused(CredentialRefused):
     """A token Loom does not accept. `reason`: not_a_bot_token, rotating_token,
     scopes_unknown, scope_missing, scope_refused, org_install or refused; `scope` names
-    the scope of scope_missing and scope_refused."""
+    the scope of scope_missing and scope_refused, and `code` Slack's error word of a
+    refused one ('' for every other reason)."""
 
-    def __init__(self, message: str, *, reason: str, scope: str = "", status: int = 0) -> None:
+    def __init__(
+        self, message: str, *, reason: str, scope: str = "", status: int = 0, code: str = ""
+    ) -> None:
         super().__init__(message, status=status)
         self.reason = reason
         self.scope = scope
+        self.code = code
 
 
 class MissingScope(CredentialRefused):
@@ -435,7 +439,7 @@ def _error(method: str, body: dict[str, Any]) -> VendorError:
     """The error a refused answer (`ok: false`) stands for, named by Slack's code."""
     error = str(body.get("error") or "")
     if error in _REFUSED_TOKEN:
-        return TokenRefused(f"{method}: {error}", reason="refused", status=200)
+        return TokenRefused(f"{method}: {error}", reason="refused", status=200, code=error)
     if error == "missing_scope":
         return MissingScope(f"{method}: missing_scope", needed=str(body.get("needed") or ""))
     if error == "channel_not_found":

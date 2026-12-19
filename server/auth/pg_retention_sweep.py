@@ -18,6 +18,7 @@ from __future__ import annotations
 import functools
 import logging
 
+from server.core import governance_journal
 from server.workers import pg_sweep
 
 log = logging.getLogger(__name__)
@@ -62,7 +63,8 @@ def sweeps() -> list[pg_sweep.Sweep]:
 
 
 async def run_pass() -> pg_sweep.SweepRun:
-    result = await pg_sweep.run_worker(WORKER, TABLES, sweeps())
+    with governance_journal.not_journalled("pg.retention_sweep"):
+        result = await pg_sweep.run_worker(WORKER, TABLES, sweeps())
     await _read_agent_trusts()
     return result
 

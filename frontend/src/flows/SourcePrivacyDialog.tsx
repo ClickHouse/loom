@@ -70,18 +70,12 @@ import { SourceRulesSection } from "./SourceRulesSection";
 import { StoreSection } from "./StoreSection";
 import { CancelButton, ErrorNote } from "./TaskDialogFrame";
 
-/** The `retry_after_s` of the server's controls fleet gate (`require_controls_fleet`). */
-const FLEET_WAIT_S = 30;
-
 /** A refused retention call in words, by its code and `detail.reason`; the server's own
  *  words for a refusal of the settings, and the usual sentence for anything else. */
 export function retentionErrorLine(e: unknown): string {
   if (e instanceof ApiError) {
     const reason = e.detail.reason;
     if (e.code === "AUTH_INSUFFICIENT") return PRIVACY_WORDS.retentionAdminOnly;
-    // The fleet gate asks for 30 s; a busy lease or ClickHouse pool asks for less and reads
-    // as Loom being busy.
-    if (e.code === "OVERLOADED" && e.detail.retry_after_s === FLEET_WAIT_S) return PRIVACY_WORDS.fleet;
     if (e.code === "PRECONDITION_FAILED" && reason === "preview_stale") return PRIVACY_WORDS.stale;
     if (e.code === "PRECONDITION_FAILED" && reason === "change_applied") return PRIVACY_WORDS.applied;
     if (e.code === "PRECONDITION_FAILED" && reason === "change_unreadable") return PRIVACY_WORDS.changeUnreadable;

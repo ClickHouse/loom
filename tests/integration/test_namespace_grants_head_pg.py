@@ -248,7 +248,7 @@ def _revoke_elsewhere(dsn: str, row: dict[str, Any], out: Any) -> None:
 
 
 async def _grants_statements(client: CHClient, since: datetime) -> list[str]:
-    await client.execute("SYSTEM FLUSH LOGS")
+    await client.execute("SYSTEM FLUSH LOGS query_log")
     rows = await client.query_all(
         "SELECT query FROM system.query_log WHERE event_time_microseconds >= {since:DateTime64(6)} "
         "AND type = 'QueryStart' AND positionCaseInsensitive(query, 'namespace_grants') > 0 "

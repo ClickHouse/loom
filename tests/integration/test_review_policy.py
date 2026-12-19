@@ -641,7 +641,7 @@ def pg_sent(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
 
 
 def _tagged(sent: list[tuple[str, str]], tag: str) -> list[str]:
-    """The statements of `sent` tagged `tag`, as `log_comment` names them."""
+    """The statements of `sent` tagged `tag`, or a tag that extends it (`"<tag> ..."`)."""
     return [query for t, query in sent if t == tag or t.startswith(f"{tag} ")]
 
 
@@ -740,16 +740,10 @@ async def _statements(
 ) -> tuple[dict[int | str, str], int]:
     """(shape -> one statement of it, for the statements over the namespace registry and
     the memory tables; how many of them read the review rule) this process sent tagged
-    `tag`: under the Postgres authority those it sent to Postgres (`pg_sent`), each text
-    a shape, as the writes read and commit there. A timed poll of another table (a
-    cache's watermark) falls under whichever write is running."""
-    if pg.enabled():
-        over = [
-            query
-            for query in _tagged(sent, tag)
-            if "loom.namespaces" in query or "loom.memory" in query
-        ]
-        return {query: query[:300] for query in over}, sum(RULE_READ_PG in q for q in over)
+    `tag`: those in ClickHouse's query_log and, under the Postgres authority, those it
+    sent to Postgres (`pg_sent`), each text a shape, as the writes read and commit there.
+    A timed poll of another table (a cache's watermark) falls under whichever write is
+    running."""
     rows = await ch.query_all(
         "SELECT normalized_query_hash AS shape, any(query) AS statement, "
         "countIf(position(query, 'toString(review_policy) AS review_policy') > 0) AS rule "
@@ -759,8 +753,13 @@ async def _statements(
         "GROUP BY shape",
         params={"tag": tag, "tag_sp": f"{tag} "},
     )
-    shapes = {int(r["shape"]): str(r["statement"])[:300] for r in rows}
-    return shapes, sum(int(r["rule"]) for r in rows)
+    shapes: dict[int | str, str] = {int(r["shape"]): str(r["statement"])[:300] for r in rows}
+    rule = sum(int(r["rule"]) for r in rows)
+    if pg.enabled():
+        over = [q for q in _tagged(sent, tag) if "loom.namespaces" in q or "loom.memory" in q]
+        shapes |= {q: q[:300] for q in over}
+        rule += sum(RULE_READ_PG in q for q in over)
+    return shapes, rule
 
 
 async def test_a_person_issues_the_statements_of_main_and_a_service_account_exactly_one_more(
@@ -790,8 +789,11 @@ async def test_a_person_issues_the_statements_of_main_and_a_service_account_exac
         await handle_memory_set(_write(space.org, f"measured/bot/{n}"))
     set_query_tag("")
     await connected.execute("SYSTEM FLUSH LOGS query_log")
-    people = [await _statements(connected, pg_sent, f"{tag}-person-{n}") for n in range(rounds)]
-    bots = [await _statements(connected, pg_sent, f"{tag}-bot-{n}") for n in range(rounds)]
+    # One moment for every write: a follow-up that lands while the reads below run would
+    # count for the writes read after it and not for those read before.
+    sent = list(pg_sent)
+    people = [await _statements(connected, sent, f"{tag}-person-{n}") for n in range(rounds)]
+    bots = [await _statements(connected, sent, f"{tag}-bot-{n}") for n in range(rounds)]
     assert [rule for _, rule in people] == [0] * rounds
     assert [rule for _, rule in bots] == [1] * rounds
     assert all(shapes for shapes, _ in people), "a person's write logged no statement"
@@ -1504,6 +1506,8 @@ async def test_a_persons_bulk_write_issues_the_statements_of_main(
     assert all(r.version for r in out.written)
     await connected.execute("SYSTEM FLUSH LOGS query_log")
     assert await _count(connected, tag, "loom.memory") > 0, "the batch logged no statement"
+    if pg.enabled():
+        assert _tagged(pg_sent, tag), "the batch sent Postgres no statement"
     assert await _rule_reads(connected, pg_sent, tag) == 0
     assert await _count(connected, tag, HELD_KEYS_READ) == 0
     for n in range(3):

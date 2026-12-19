@@ -13,6 +13,7 @@ from collections.abc import Sequence
 from datetime import datetime, timedelta
 from typing import Any
 
+from server.core import governance_journal
 from server.core.ch import own_write_reads
 from server.core.ch_params import chunks
 from server.core.ch_writes import encodable_row
@@ -154,10 +155,11 @@ async def page(after: str, limit: int, *, ch: _CHClient | None = None) -> list[d
 async def drop_transfers(transfer_ids: Sequence[str], *, ch: _CHClient | None = None) -> None:
     """Delete every version of each transfer: one carried into a job."""
     ch = ch or _default_client()
-    for some in chunks(sorted(transfer_ids)):
-        await ch.execute(
-            f"DELETE FROM {LEDGER} WHERE id IN {{ids:Array(String)}}", params={"ids": some}
-        )
+    with governance_journal.not_journalled("store.settled"):
+        for some in chunks(sorted(transfer_ids)):
+            await ch.execute(
+                f"DELETE FROM {LEDGER} WHERE id IN {{ids:Array(String)}}", params={"ids": some}
+            )
 
 
 async def open_transfers(
@@ -280,9 +282,10 @@ async def drop_parts(transfer_id: str, *, ch: _CHClient | None = None) -> None:
     """Delete a transfer's stored bundle. The rows naming its orgs stay, a day past its
     ledger row, unless an erasure of one of them deletes them."""
     ch = ch or _default_client()
-    await ch.execute(
-        f"DELETE FROM {PARTS} WHERE transfer_id = {{id:String}}", params={"id": transfer_id}
-    )
+    with governance_journal.not_journalled("store.settled"):
+        await ch.execute(
+            f"DELETE FROM {PARTS} WHERE transfer_id = {{id:String}}", params={"id": transfer_id}
+        )
 
 
 async def drop_older_versions(
@@ -292,10 +295,11 @@ async def drop_older_versions(
     deleted one: an older version holds the map and the result until a merge would
     collapse them."""
     ch = ch or _default_client()
-    await ch.execute(
-        f"DELETE FROM {LEDGER} WHERE id = {{id:String}} AND version < {{below:UInt64}}",
-        params={"id": transfer_id, "below": below},
-    )
+    with governance_journal.not_journalled("store.superseded"):
+        await ch.execute(
+            f"DELETE FROM {LEDGER} WHERE id = {{id:String}} AND version < {{below:UInt64}}",
+            params={"id": transfer_id, "below": below},
+        )
 
 
 def _erasure_label(row: dict[str, Any]) -> str:

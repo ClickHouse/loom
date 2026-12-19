@@ -70,6 +70,22 @@ class TokenEmbedder:
         return [unit_vector(text, self.dim) for text in texts]
 
 
+class PricedEmbedder(TokenEmbedder):
+    """Reports each call's tokens as a hosted embedder does, for a test that prices its
+    model in the price tables."""
+
+    async def embed_many(self, texts: list[str]) -> list[list[float]]:
+        from server.observability import cost_accumulator
+
+        vectors = await super().embed_many(texts)
+        cost_accumulator.report_embed(self.model_name, sum(map(self.count_tokens, texts)))
+        return vectors
+
+    def sent(self) -> list[str]:
+        """Every text the calls sent, in order."""
+        return [text for call in self.calls for text in call]
+
+
 def count_embed_inputs(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[dict[str, str]]]:
     """Records the attributes of each loom.embed.inputs_cut ("cut") and
     loom.embed.inputs_refused ("refused") increment."""

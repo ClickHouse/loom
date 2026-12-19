@@ -423,7 +423,14 @@ async def test_reseal_checks_the_postgres_root_record_and_filters_default(
     with pytest.raises(secrets_cli.NotTheRoot):
         await secrets_cli._check_previous(ch)
     entry = next(e for e in secrets_cli.PG_SEALED if e[0] == "loom.signing_keys")
-    assert entry == ("loom.signing_keys", ("kid",), "sealed_key", "signing_key", "kid <> 'default'")
+    assert entry == (
+        "loom.signing_keys",
+        ("kid",),
+        "sealed_key",
+        (),
+        "signing_key",
+        "kid <> 'default'",
+    )
 
 
 async def test_reseal_all_skips_the_clickhouse_signing_keys_under_postgres(

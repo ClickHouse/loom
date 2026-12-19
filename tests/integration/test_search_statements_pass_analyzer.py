@@ -443,7 +443,7 @@ class _RecordingCH:
         self.calls.append((sql, params or {}))
         return {"n": 0, "m": []}
 
-    async def query_all(self, sql, params=None):
+    async def query_all(self, sql, params=None, *, external_data=None):
         self.calls.append((sql, params or {}))
         return []
 

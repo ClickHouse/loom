@@ -353,7 +353,7 @@ ERROR_CODES: dict[str, type[LoomError]] = {
     "DRAFT_LIMIT": PreconditionFailed,
     "DRAFT_OUTDATED": PreconditionFailed,
     "WRONG_CELL": WrongCell,
-    # ClickHouse refused to store an override: no precondition, and not retried.
+    # The store refused an override: no precondition, and not retried.
     "OVERRIDE_NOT_STORED": LoomError,
 }
 

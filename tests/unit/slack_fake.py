@@ -11,7 +11,9 @@ with `response` instead.
 A channel's history is `messages[channel]` (top-level messages and thread parents, any
 order) and a thread's parent and replies `threads[(channel, ts)]`: history and replies
 answer them in Slack's order and page them `page_size_history` at a time, and a ts with
-neither is `thread_not_found`. `users[member]` answers users.info."""
+neither is `thread_not_found`. `history_floor[channel]` is the oldest ts Slack still
+returns of a channel: history leaves out older messages, and replies answers
+`thread_not_found` for an older parent. `users[member]` answers users.info."""
 
 from __future__ import annotations
 
@@ -47,6 +49,8 @@ class FakeSlack:
     users: dict[str, dict[str, Any]] = field(default_factory=dict)
     # conversations.history and conversations.replies: messages a page holds.
     page_size_history: int = 999
+    # Per channel, the oldest ts history and replies still return.
+    history_floor: dict[str, str] = field(default_factory=dict)
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> FakeSlack:
         client = httpx.AsyncClient(transport=httpx.MockTransport(self.answer))
@@ -110,18 +114,21 @@ class FakeSlack:
     def _history(self, params: httpx.QueryParams) -> httpx.Response:
         inclusive = params.get("inclusive") == "true"
         low, high = _key(params["oldest"]), _key(params.get("latest") or "9999999999.999999")
+        floor = _key(self.history_floor.get(params["channel"], "0"))
         held = [
             m
             for m in self.messages.get(params["channel"], [])
             if (low <= _key(m["ts"]) if inclusive else low < _key(m["ts"]))
             and (_key(m["ts"]) <= high if inclusive else _key(m["ts"]) < high)
+            and _key(m["ts"]) >= floor
         ]
         held.sort(key=lambda m: _key(m["ts"]), reverse=True)
         return self._paged(held, params)
 
     def _replies(self, params: httpx.QueryParams) -> httpx.Response:
         found = self.threads.get((params["channel"], params["ts"]))
-        if found is None:
+        floor = self.history_floor.get(params["channel"], "0")
+        if found is None or _key(params["ts"]) < _key(floor):
             return _refused("thread_not_found")
         return self._paged(sorted(found, key=lambda m: _key(m["ts"])), params)
 

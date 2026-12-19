@@ -702,6 +702,28 @@ First step: the process's `a task event became visible` warning, which names the
 inbox, task and seq of each such event, then the standby's replication lag
 (`pg_stat_replication`).
 
+## LoomQuotaNear
+
+At least one org has held 80% or more of its `memories` or `documents` limit for 15
+minutes (gauge `loom.quota.orgs_near`, by `unit`). The limits hold under the Postgres
+memory authority only, and the `org_usage_recount` worker counts the orgs near one every
+5 minutes; the gauge counts orgs and never names one. At its limit an org's new memories or
+documents answer 409 `QUOTA_EXCEEDED`, and at its documents limit its connected sources hold
+new files back, while revisions, deletes and erasures still go through
+([org quotas](../architecture/org-quotas.md)).
+
+First steps:
+
+1. Find the orgs: the Orgs page shows each org's limits beside its usage, with "near
+   limit" or "at limit" after the figure, or run
+   `loom call /v1/admin/tenant_quota.list orgs:='["<org>"]'`. A member of the org sees a
+   `quota` entry in `ops.incidents`, with the share it holds.
+2. Raise the org's limit (Set limit… on Orgs, or
+   `loom call /v1/admin/tenant_quota.set org=<org> unit=documents limit:=<n>`), or ask the
+   org to delete what it no longer needs.
+3. The alert resolves once no org is near a limit at the next count. A process whose
+   worker moved stops reporting its count an hour after its last pass.
+
 ## LoomSearchWaitDeadline
 
 Reads that found earlier writes not yet in ClickHouse waited past
@@ -896,6 +918,76 @@ First step: the `ok` request rows of the alert's window in `loom.agent_events`, 
 `operation` and `transport`: the route that wrote them is one that authorizes outside
 `gates.authorize` and must record its admission (`request_work`'s `admitted`) as the op gate
 does.
+
+## LoomLiveLegFailing
+
+More than a quarter of one kind's live legs over 15 minutes, with at least 20 legs, end
+`unavailable: upstream_error`: the upstream of that kind answers with errors, or cannot be
+reached. A leg's `kind` is its registration's engine, or for a fresh read's `verify` leg
+its source's kind ([fresh reads](../architecture/live-broker.md#fresh-reads)). The live
+metrics count only legs run outside private work; a connected source's search runs under
+it and leaves only audit rows that name the source, with no outcome
+([live broker](../architecture/live-broker.md#private-work)).
+
+First step: list the failing legs with `audit.list` for `event_type` `live.leg`; each row
+names the registration (`source_id`, `source_name`), its state and reason, and the request.
+The `live.breaker` rows of the same registrations show which breakers opened. A
+registration whose credential was revoked, or whose upstream moved, fails every leg until
+its owner fixes it; an upstream that is down recovers on its own, and the breakers keep
+each process to one probe per cooldown (`live_breaker_cooldown_s`) meanwhile.
+
+## LoomLiveCeilingHits
+
+More than a fifth of all live legs run outside private work over an hour end `cut_off`
+for one reason, with at least 20 of them. The alert's `reason` names the bound:
+
+- `deadline`: the legs ran out of time before their upstream answered: a slow upstream,
+  or a deadline set too short for it. A leg's deadline is the earlier of its
+  registration's `max_execution_s` and the request's live time: `search.query`'s
+  `live_deadline_ms`, else `knowledge_live_search_timeout_s`, and never more than
+  `knowledge_live_search_timeout_max_s`.
+- `bytes`, `hits` or `series`: the engine stopped the leg at its own bound on one
+  leg's answer and served what it read up to there. No setting moves that bound: narrower
+  calls stay under it.
+
+A search's hit budget (the smaller of the request's `top_k` and
+`knowledge_live_search_max_hits`) is shared out once the legs have ended, so the hits it
+leaves out raise no `cut_off` here.
+
+First step: list the `live.leg` audit rows with that reason. For `deadline`, compare their
+`elapsed_ms` with the deadline in force; for an engine's bound, their registrations and
+requests name the callers asking too broadly. Raise a limit only after every replica runs
+a build that accepts the new value.
+
+## LoomLiveBreakerOpen
+
+Live breakers of one kind opened at least 3 times in 15 minutes, counted outside private
+work only and under the kind the leg metrics name, a fresh read's source kind included.
+Each process keeps its own breaker per registration: it opens after
+`live_breaker_failures` failures in a row, refuses that registration's legs
+(`unavailable: breaker_open`) for `live_breaker_cooldown_s`, then lets one probe through.
+A registration that stays down opens again after each cooldown, in each process.
+
+First step: list the `live.breaker` audit rows (`audit.list` with `event_type`
+`live.breaker`); each names the registration and its `from` and `to` states. Then read
+that registration's `live.leg` rows, as for
+[LoomLiveLegFailing](#loomlivelegfailing).
+
+## LoomRemoteRegistrationUnsafe
+
+At least one live source has not served for 10 minutes: its last checklist run refused it,
+or no run passed within `live_registration_check_max_age_s`. Its calls read
+`unavailable: registration_refused`. The `live_registration_check` worker sets the gauge
+on the workers-lease holder each pass, and a process that loses the lease sets it to 0.
+
+First step: run `live.source.list` in each namespace that registers live sources; a
+source reads `serving` `refused` or `stale`, and a namespace admin sees its `checks`, each
+failing item with its fix. The `live.source.notice` audit rows name the sources the
+worker's runs turned refused. Fix the item on the target, then run `live.source.check` for
+the source, which answers the new verdict. A source that stays `stale` while its runs
+never finish within 40 seconds has a slow target or too many objects; the
+`loom.live.check_failures` counter reads `reason="timeout"` for it. Remove a source that
+should not serve any more with `live.source.remove`.
 
 ## Related
 

@@ -10,12 +10,15 @@ from collections.abc import Iterable, Sequence
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Final
 
-from server.core import write_deadline
-from server.core.errors import BackendUnavailableError
+from clickhouse_connect.driver.external import ExternalData
+
+from server.core import pg, pg_groups, write_deadline
+from server.core.errors import BackendUnavailableError, ScopeTooLargeError
 from server.core.event_source import ALL_EVENTS
 from server.core.naming import ANONYMOUS_IDS
 from server.core.repo_base import _CHClient, _default_client
 from server.observability.budget import SPEND_SINCE_SQL
+from server.settings import settings
 
 # The roll-up's grain, its state columns with each one's aggregate type, and the same
 # aggregation as the refreshable view's SELECT, for the live tail.
@@ -122,6 +125,13 @@ _ANONYMOUS = ", ".join(f"'{v}'" for v in ANONYMOUS_IDS)
 _TURN_KEY_SQL: Final[dict[str, str]] = {
     d: f"if({d} IN ({_ANONYMOUS}), '', {d})" for d in ("prompt_id", "run_id", "session_id")
 }
+# The turn ledger's computed dimensions: `day` is the turn's date, and `prompt_id` groups
+# under `turn_prompt` with the undeclared ids folded, an alias that does not shadow the column.
+_AGENT_DIM_SQL: Final = {
+    "day": "toDate(turn_at) AS day",
+    "prompt_id": f"{_TURN_KEY_SQL['prompt_id']} AS turn_prompt",
+}
+_AGENT_DIM_GROUP: Final = {"prompt_id": "turn_prompt"}
 
 # The scan's expression of each dimension other than `day` that is not its own column.
 _SCAN_DIM_SQL: Final = {
@@ -139,20 +149,55 @@ GROUP_JOIN: Final = """
         WHERE org = {org:String} AND NOT deleted
     ) AS g ON g.member = e.subject
 """
+# Under the Postgres authority: the head's memberships, which `scan_table` sends.
+HEAD_GROUP_JOIN: Final = """
+    LEFT JOIN (
+        SELECT member, concat('group:', group_id) AS idp_group FROM memberships
+    ) AS g ON g.member = e.subject
+"""
 
 
-def select_dims(dims: Iterable[str], *, ts: str = "ts") -> str:
+def select_dims(dims: Iterable[str]) -> str:
     """`dims` as a SELECT list, each under its own name: `day` read as the date of `ts`,
     a scan's `source` and `idp_group` as `_SCAN_DIM_SQL` reads them, any other its
     column."""
-    return ", ".join(
-        f"toDate({ts}) AS day" if d == "day" else _SCAN_DIM_SQL.get(d, d) for d in dims
-    )
+    return ", ".join("toDate(ts) AS day" if d == "day" else _SCAN_DIM_SQL.get(d, d) for d in dims)
 
 
 def scan_source(dims: Sequence[str]) -> str:
-    """Both ledger streams as `e`, with the group membership when `idp_group` is grouped."""
-    return f"{ALL_EVENTS} AS e" + (GROUP_JOIN if "idp_group" in dims else "")
+    """Both ledger streams as `e`, with the group membership when `idp_group` is grouped:
+    under the Postgres authority the head's, which the read sends (`scan_table`)."""
+    if "idp_group" not in dims:
+        return f"{ALL_EVENTS} AS e"
+    return f"{ALL_EVENTS} AS e" + (HEAD_GROUP_JOIN if pg.enabled() else GROUP_JOIN)
+
+
+async def scan_table(org: str, dims: Sequence[str]) -> ExternalData | None:
+    """The external table a read of `scan_source(dims)` sends beside the statement: under
+    the Postgres authority, grouped by `idp_group`, the org's memberships from the head as
+    `memberships`; None otherwise. A table goes in the request's body, which no form field
+    limit bounds and the query log does not keep. A request builds it once and passes it to
+    each of its reads (`summary_rows`, `usage_measures.compute_rows`). An org past
+    `cost_group_members_ceiling_rows` member rows (0: no ceiling) is refused on a count of
+    them, before their text is built, so a request's time and the text it holds stay
+    bounded."""
+    if "idp_group" not in dims or not pg.enabled():
+        return None
+    ceiling = settings.cost_group_members_ceiling_rows
+    text = await pg_groups.memberships(org, at_most=ceiling or None)
+    if text is None:
+        raise ScopeTooLargeError(
+            f"The org's identity-provider groups hold more than {ceiling:,} member rows, too "
+            "many to read for a summary grouped by idp_group. Group by other dimensions.",
+            field="group_by",
+            ceiling=ceiling,
+        )
+    return ExternalData(
+        file_name="memberships",
+        data=text.encode(),
+        fmt="JSONEachRow",
+        structure=["member String", "group_id String"],
+    )
 
 
 # The optional equality filters of a summary: (column, bound parameter).
@@ -181,6 +226,8 @@ TURN_USAGE_COLUMNS = (
     "cost_usd",
     "priced",
     "turn_at",
+    "prompt_id",
+    "reasoning_tokens",
 )
 
 
@@ -227,6 +274,7 @@ async def summary_rows(
     include_cache: bool,
     include_marked: bool,
     unpriced_marked: bool,
+    groups: ExternalData | None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The summary grouped by `dims`, at most 5000 rows by ops. `scan` reads
@@ -235,7 +283,8 @@ async def summary_rows(
     the window UNION ALL the same aggregation over the events it has not
     folded, merged (`_rollup_summary_rows`). Each row's `unpriced_ops` counts its
     ops that called a model with no price: on the roll-up, a marked op's only with
-    `unpriced_marked`; a scan counts every op it reads."""
+    `unpriced_marked`; a scan counts every op it reads. A scan sends `groups`, the request's
+    `scan_table`."""
     ch = ch or _default_client()
     if not scan:
         return await _rollup_summary_rows(
@@ -250,7 +299,7 @@ async def summary_rows(
         sql = _model_scan_sql(
             where, dims=dims, include_cache=include_cache, include_marked=include_marked
         )
-        return list(await ch.query_all(sql, params=params))
+        return list(await ch.query_all(sql, params=params, external_data=groups))
     group_by_sql = ", ".join(dims)
     # per-event rows: plain sum/count/quantiles; `day = toDate(ts)` keeps day grouping
     select_dims_scan = select_dims(dims)
@@ -277,7 +326,7 @@ async def summary_rows(
         ORDER BY ops DESC
         LIMIT {SUMMARY_LIMIT}
     """
-    return list(await ch.query_all(sql, params=params))
+    return list(await ch.query_all(sql, params=params, external_data=groups))
 
 
 async def turn_rows(
@@ -704,7 +753,8 @@ async def agent_summary_rows(
     consumer: str | None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """The turn ledger grouped by `dims` (FINAL), at most 5000 rows by cost."""
+    """The turn ledger grouped by `dims` (FINAL), at most 5000 rows by cost; grouped by
+    `prompt_id`, a row names its prompt as `turn_prompt`."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "from_d": from_date, "to_d": to_date}
     where = ""
@@ -720,8 +770,8 @@ async def agent_summary_rows(
     if consumer is not None:
         where += " AND consumer = {consumer:String}"
         params["consumer"] = consumer
-    dims_sql = select_dims(dims, ts="turn_at")
-    group_by = ", ".join(dims)
+    dims_sql = ", ".join(_AGENT_DIM_SQL.get(d, d) for d in dims)
+    group_by = ", ".join(_AGENT_DIM_GROUP.get(d, d) for d in dims)
     sql = f"""
         SELECT {dims_sql + (", " if dims_sql else "")}
                count()                                   AS turns,
@@ -731,6 +781,7 @@ async def agent_summary_rows(
                sum(toUInt64(cache_creation_5m_tokens) + toUInt64(cache_creation_1h_tokens))
                                                          AS cache_write_tokens,
                sum(toUInt64(output_tokens))              AS output_tokens,
+               sum(toUInt64(reasoning_tokens))           AS reasoning_tokens,
                sum(cost_usd)                             AS cost_usd,
                countIf(priced = false)                   AS unpriced_turns
         FROM loom.agent_turn_usage FINAL
