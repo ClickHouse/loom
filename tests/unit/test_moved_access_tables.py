@@ -480,8 +480,7 @@ SKIP_SITES = {
 }
 
 # A `ch_only` function that does not branch itself, and every function that calls it, each
-# with a mode branch of its own or, in `BRANCH_FROM`, of the function it calls for the
-# statement's arguments.
+# with a mode branch of its own or of the function `BRANCH_FROM` names for it.
 BRANCHED_BY: dict[str, tuple[str, ...]] = {
     "server/auth/aliases.py::_rows_in_clickhouse": ("server/auth/aliases.py::_rows",),
     "server/auth/context.py::_granted_namespaces": (
@@ -541,7 +540,9 @@ BRANCHED_BY: dict[str, tuple[str, ...]] = {
     ),
 }
 
-BRANCH_FROM = {
+# A caller listed in `BRANCHED_BY` whose mode branch lives in the function it calls for the
+# statement's arguments.
+BRANCH_FROM: dict[str, str] = {
     "server/identity/app/directory.py::in_use": (
         "server/erasure/app/ledger_reads.py::pg_answered_tables"
     ),
@@ -690,10 +691,11 @@ def _sites(table: str = TABLE) -> dict[str, ast.FunctionDef | ast.AsyncFunctionD
     return out
 
 
-def _source(site: str) -> str:
+def _branches(site: str) -> bool:
+    """Whether `site`'s function calls `pg.enabled()`; its docstring does not count."""
     path, name = site.split("::")
     (fn,) = [f for f in _functions(_modules()[path]) if f.name == name]
-    return ast.unparse(fn)
+    return bool(_calls(list(ast.walk(fn)), "pg", "enabled"))
 
 
 @functools.cache
@@ -848,9 +850,9 @@ def test_a_clickhouse_only_statement_runs_behind_a_mode_branch(sites: dict[str, 
             continue
         for caller in BRANCHED_BY.get(site, (site,)):
             branch = BRANCH_FROM.get(caller, caller)
-            assert "pg.enabled()" in _source(branch), site
+            assert _branches(branch), site
             if branch != caller:
-                assert branch.split("::")[1] in _source(caller), site
+                assert caller in _callers(branch), site
 
 
 def test_branched_by_lists_every_caller() -> None:
@@ -860,12 +862,12 @@ def test_branched_by_lists_every_caller() -> None:
         for site, entry in sites.items()
         if entry.startswith("ch_only:")
     }
-    assert sorted(BRANCHED_BY.keys() - ch_only) == [], "a BRANCHED_BY entry is no ch_only site"
+    assert sorted(BRANCHED_BY.keys() - ch_only) == [], "a BRANCHED_BY entry names no ch_only site"
     found = {site: sorted(_callers(site)) for site in BRANCHED_BY}
     listed = {site: sorted(callers) for site, callers in BRANCHED_BY.items()}
     assert found == listed, (
-        "a caller of a ch_only function that does not branch itself runs its statement under "
-        "Postgres unless it branches: list it in BRANCHED_BY, behind a mode branch"
+        "BRANCHED_BY must list exactly the callers of each function: an unlisted caller with "
+        "no mode branch would run its ClickHouse-only statement under Postgres"
     )
     callers = set().union(*BRANCHED_BY.values())
-    assert sorted(BRANCH_FROM.keys() - callers) == [], "a BRANCH_FROM entry is no listed caller"
+    assert sorted(BRANCH_FROM.keys() - callers) == [], "a BRANCH_FROM entry names no listed caller"
