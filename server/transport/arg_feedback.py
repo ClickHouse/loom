@@ -28,6 +28,7 @@ from pydantic import BaseModel, ValidationError
 from server.code.domain.index.remote import READ_REFERENCE, without_user_info
 from server.core.errors import ValidationError as LoomValidationError
 from server.core.hashing import valid_unicode
+from server.core.invisible_chars import strip_invisible
 from server.core.listed_names import names_fit, quoted_name
 from server.observability.audit import is_credential, is_vocabulary
 from server.operations.arguments import IDENTITY_KEYS, TRANSPORT_KEYS, known_fields
@@ -411,10 +412,10 @@ def _retry_example(
 
 
 def _one_line(text: str) -> str:
-    """`text` as it is when every character is printable, else as an answer repeats a
-    name (`quoted_name`): quoted with each control character escaped, or not shown. A
-    line break in it then makes no line of its own."""
-    return text if text.isprintable() else quoted_name(text)
+    """`text` as it is when every character prints and none renders as nothing, else as
+    an answer repeats a name (`quoted_name`): quoted with each such character escaped, or
+    not shown. A line break in it then makes no line of its own."""
+    return text if text.isprintable() and strip_invisible(text) == text else quoted_name(text)
 
 
 def _error_line(e: dict[str, Any]) -> str:
@@ -446,7 +447,8 @@ def feedback(
     if len(errors) + left_out > _MAX_ERRORS:
         lines.append(f"(+{len(errors) + left_out - _MAX_ERRORS} more errors)")
     for key, target in near.items():
-        lines.append(f"unknown {key!r}" + (f" — did you mean {target!r}?" if target else ""))
+        meant = f" — did you mean {target!r}?" if target else ""
+        lines.append(f"unknown {quoted_name(key)}{meant}")
     lines.append("required: " + (", ".join(req) or "none"))
     if opt:
         more = f" (+{len(opt) - _MAX_OPTIONAL})" if len(opt) > _MAX_OPTIONAL else ""

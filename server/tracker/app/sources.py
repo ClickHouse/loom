@@ -90,7 +90,7 @@ def _require_same_org(org: str) -> None:
 
     auth = current_auth()
     if auth is not None and not may_act_in_org(auth, org):
-        raise AuthInsufficientError(f"principal cannot act in org {org!r}")
+        raise AuthInsufficientError(f"principal cannot act in org {quoted_name(org)}")
 
 
 def _serves_trackers(org: str) -> bool:

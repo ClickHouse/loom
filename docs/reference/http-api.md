@@ -72,6 +72,15 @@ a plain URL rather than a JSON body. Neither is a registry op.
 
 See [Task inbox](../features/tasks-and-decisions.md) for the watch stream.
 
+`GET /v1/knowledge.download` and `POST /v1/knowledge.upload` answer
+`403 AUTH_INSUFFICIENT` for a `namespace` longer than 128 characters or an `org` longer
+than 2,048 UTF-8 bytes, with a message that gives the size sent and the bound.
+`POST /v1/assistant/chat/completions` answers the same 403 for a namespace in
+`X-Loom-Namespace` longer than 128 characters, with `detail.reason` `no_read` and the
+`outcome` and `next_step` every refusal of the route carries
+([errors](errors.md#the-error-envelope-over-http)). `GET /v1/task/watch` answers
+`422 VALIDATION_FAILED` for such an `org`, with `field` naming it and the same message.
+
 ### MCP, sign-in and OAuth
 
 | Method and path                                                                                                                 | Auth   | What it is                                                                                                                                                               |
@@ -97,7 +106,7 @@ change in any release.
 | ------------------------------------------------------------------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `GET /`, `/{page}`, `/me`, `/assets/*`, `/favicon.svg`                          | none   | The dashboard single-page app and its assets, served from `frontend/dist/` (503 when not built). `/me` is where a sign-in lands with its token in the URL fragment: it serves the page even when `LOOM_DASHBOARD_REDIRECT_URL` sends the others away. A path under `/v1`, `/mcp`, `/oauth`, `/.well-known` or any other route never answers with the page.    |
 | `GET /v1/me/service_accounts`, `POST /v1/me/service_accounts.create`, `.revoke` | bearer | The caller's tokens: list, mint (with every MCP client's setup, and `saves_to`: it takes one for a list token and answers where the token saves; a list names at most 500 namespaces) and revoke, for **Settings → Tokens**.                                                                                                                                  |
-| `POST /v1/me/set-default-namespace`                                             | bearer | Save the caller's default namespace, which a call that names none may use only where the token making the call reaches it by its claims and the caller's grants. `*` answers 422.                                                                                                                                                                             |
+| `POST /v1/me/set-default-namespace`                                             | bearer | Save the caller's default namespace, which a call that names none may use only where the token making the call reaches it by its claims and the caller's grants. `*` or a name longer than 128 characters answers 422.                                                                                                                                        |
 | `GET /v1/me/default-namespace`                                                  | bearer | Where a call from the token that names no namespace lands: `{"org", "namespace", "readable"}`, in the token's org, or for a `*` or org-less token the request host's org, else the sign-up org; the namespace MCP fills into such a call, never `*`; `namespace` is `""` when the token has none there, and `readable` then lists the namespaces it may name. |
 | `GET /v1/me/sharing-summary`                                                    | bearer | Memory sharing across the namespaces the caller can read, as one dashboard payload.                                                                                                                                                                                                                                                                           |
 
@@ -275,8 +284,11 @@ curl -sX POST "$LOOM/v1/memory.set" \
   key as a path (a key of 101 dot-separated parts is past the bound). A call with a
   deeper argument is refused before validation with 422 `VALIDATION_FAILED`, on every op,
   read or write, and for an argument the op has no field for too. The `message` and
-  `field` name the first such argument in sorted order, never its value; a name that
-  cannot be echoed is left out. Nothing is written and nothing runs. A write that builds
+  `field` name the first such argument in sorted order, never its value: the message
+  writes the name quoted and escaped, as
+  [a refusal writes a name](errors.md#the-error-envelope-over-http), `field` holds it as
+  sent, and a name the rule writes as `(name not shown)` is left out of both. Nothing is
+  written and nothing runs. A write that builds
   a memory value around its arguments, as `procedure.add` does around `metadata`, answers
   422 `VALIDATION_FAILED` when the value it would store nests deeper, and stores nothing.
 
@@ -297,6 +309,15 @@ flowchart LR
 MCP `tools/call` runs the same sequence, but for the single-user fill, which is HTTP's
 (MCP fills a call's identity from its own defaults). Consequences worth knowing:
 
+- A `namespace`, `from_namespace`, `to_namespace` or `target_namespace` longer
+  than 128 characters, or an `org` or `from_org` longer than 2,048 UTF-8 bytes, answers
+  `422 VALIDATION_FAILED` with `field` naming it, after the early rate charge and before
+  the call is authorized, with auth on and off. The message gives the size sent and the
+  bound, never the name. The bound counts length only, for a new name and for one in use:
+  a name past it gets this answer whatever its characters, and a name within it follows
+  [the rule for new names](../features/namespaces-and-sharing.md#limits), must still
+  encode as UTF-8 and is still subject to the reserved names. The value is measured as
+  sent, so padding counts.
 - A deployment that requires a token answers an anonymous request 401 whatever
   its body holds, and the anonymous check runs before the rate limiter, so an
   unauthenticated caller can never drain a tenant's bucket.
@@ -391,13 +412,18 @@ the key instead of dropping it silently (`server/transport/arg_check.py`):
   not apply) and, when one is a near miss for a real field, `did_you_mean`
   (`{"namepsace": "namespace"}`). A `422 VALIDATION_FAILED` carries the same two
   fields in `detail`, and its message names each guess: `memory.get` with `key`
-  is told `did you mean 'memory_key' for 'key'?`. The identity keys (`org`,
-  `namespace`, `agent`, `user_id`, `session_id`, `run_id`), `consumer`,
+  is told `did you mean 'memory_key' for 'key'?`. That clause writes the key
+  quoted and escaped, as
+  [a refusal writes a name](errors.md#the-error-envelope-over-http), or as
+  `(name not shown)`; the two fields hold the key as sent. The identity keys
+  (`org`, `namespace`, `agent`, `user_id`, `session_id`, `run_id`), `consumer`,
   `traffic_class`, `explain` and the idempotency keys are never reported.
 - An op that **changes state** (role `writer` or higher, or a viewer op that
   is audited or records state: any op the catalogue does not mark read-only)
   refuses a near-miss key with `422 UNKNOWN_ARGUMENT` and writes nothing: the
-  write it would have made is not the one asked for.
+  write it would have made is not the one asked for. Its message writes the key
+  as the `did you mean` clause above does, and `ignored_args` and `did_you_mean`
+  hold the key as sent.
 - A call is refused with `422 VALIDATION_FAILED` before it runs, on any op, when
   the keys the op has no field for cannot all be listed: one is empty or not
   valid UTF-8, or together they pass 2,048 bytes, each counted as the longer of

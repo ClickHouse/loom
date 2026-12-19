@@ -13,6 +13,8 @@ import time
 from collections.abc import Iterable, Iterator, Sequence
 from typing import TYPE_CHECKING, Any, Final, Literal, get_args
 
+from server.core.listed_names import quoted_name
+
 if TYPE_CHECKING:
     from fastapi import FastAPI
 
@@ -869,12 +871,12 @@ class WrongCellError(LoomServerError):
     def __init__(self, org: str, *, cell: str = "") -> None:
         if cell:
             message = (
-                f"org {org!r} is not held by this cell: it is placed in cell {cell!r}. "
+                f"org {quoted_name(org)} is not held by this cell: it is placed in cell {cell!r}. "
                 "Call that cell."
             )
         else:
             message = (
-                f"org {org!r} is not held by this cell. An org reaches a cell through a "
+                f"org {quoted_name(org)} is not held by this cell. An org reaches a cell through a "
                 "request with a token of that org."
             )
         super().__init__(message, org=org, cell=cell)
@@ -950,7 +952,7 @@ class OrgSuspendedError(LoomServerError):
 
     def __init__(self, org: str, state: str) -> None:
         super().__init__(
-            f"org {org!r} is {state}, not active: this cell refuses calls in it",
+            f"org {quoted_name(org)} is {state}, not active: this cell refuses calls in it",
             org=org,
             state=state,
         )
@@ -965,8 +967,8 @@ class OrgNotFoundError(LoomServerError):
 
     def __init__(self, org: str) -> None:
         super().__init__(
-            f"this cell's org registry, which is required here, has no row for org {org!r}: "
-            "a platform admin creates it with org.create",
+            "this cell's org registry, which is required here, has no row for org "
+            f"{quoted_name(org)}: a platform admin creates it with org.create",
             org=org,
         )
 
@@ -994,7 +996,7 @@ class OrgNameRetiredError(LoomServerError):
     status_code = 409
 
     def __init__(self, org: str) -> None:
-        super().__init__(f"org {org!r} was deleted, and its name is retired", org=org)
+        super().__init__(f"org {quoted_name(org)} was deleted, and its name is retired", org=org)
 
 
 class OrgNotSuspendedError(LoomServerError):

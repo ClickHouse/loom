@@ -43,7 +43,7 @@ from server.core.cell import ORG_FREE
 from server.core.grant_sql import GRANT_RANK_SQL, LIVE_GRANT
 from server.core.listed_names import quoted_name, quoted_scope
 from server.core.logging_config import log_value
-from server.core.naming import RESERVED_REFUSED, is_reserved_name
+from server.core.naming import RESERVED_REFUSED, is_reserved_name, sent_name_refusal
 from server.core.principals import USER, principal_id
 from server.core.ttl_cache import TtlCache
 
@@ -315,6 +315,10 @@ async def _check_provisioning(auth: AuthorizationClaims | None, org: str | None)
     if auth is None:
         return
     scope_org = auth.org if org is None else org
+    # Before the first read keyed by the org: an org name past the bound a call may send
+    # is refused as the claims check refuses it.
+    if reason := sent_name_refusal("org", scope_org):
+        raise PermissionError(reason)
     # Every gate runs this before a grant read: grants are keyed on (org, namespace,
     # subject) and a subject name is not unique across orgs (an org's admin mints any
     # subject), so one held in another org by the same name admits no other token.
@@ -542,7 +546,7 @@ async def _check_authorized_claims(
     """Raise PermissionError if `auth` lacks `required_role` or access to `(org,
     namespace)`. Consults `loom.namespace_grants` as a fallback when the JWT role alone
     is insufficient. With `auth is None` (LOOM_AUTH_REQUIRED=false) it refuses only a
-    mirror's or a code store's name.
+    mirror's or a code store's name and a name past the bound a call may send.
     `deployment_scoped`: the op reads the deployment's own facts and no namespace, so a
     scoped token is gated on its best per-namespace role instead of being refused as
     IDENTITY_INCOMPLETE. `row_scoped`: the op is addressed by an id and its handler
@@ -557,6 +561,13 @@ async def _check_authorized_claims(
     # workers reach one.
     if namespace is not None and is_reserved_name(namespace):
         raise PermissionError(RESERVED_REFUSED)
+    # Nor does a name past its bound (`sent_name_refusal`), for any caller: this is the one
+    # check a route outside the op registry and a handler that authorizes a namespace
+    # itself both reach, before tenancy, a grant or the restricted set is read by the name.
+    if org is not None and (reason := sent_name_refusal("org", org)):
+        raise PermissionError(reason)
+    if namespace is not None and (reason := sent_name_refusal("namespace", namespace)):
+        raise PermissionError(reason)
     if auth is None:
         return
 
@@ -827,7 +838,9 @@ def _check_scoped_without_target(
     # Both admissions gate on the token's best role anywhere; the org the op
     # reads must still be the token's own.
     if (row_scoped or deployment_scoped) and org is not None and auth.org not in ("*", org):
-        raise PermissionError(f"scoped token of org {auth.org!r} cannot act in org {org!r}")
+        raise PermissionError(
+            f"scoped token of org {quoted_name(auth.org)} cannot act in org {quoted_name(org)}"
+        )
     if deployment_scoped or row_scoped:
         best = auth.best_ns_role()
         if best is not None and best.value >= required_role.value:
@@ -881,13 +894,15 @@ async def _check_creator(
     account_org = org or auth.org
     await _check_provisioning(auth, account_org)
     if not await creator_account_active(account_org, auth.creator):
-        raise PermissionError(f"the account that created this token is not active in {account_org}")
+        raise PermissionError(
+            f"the account that created this token is not active in {quoted_name(account_org)}"
+        )
     if namespace is None and required_role.value >= Role.WRITER.value:
         best = await creator_best_grant(account_org, auth.creator)
         if best is None or best.value < required_role.value:
             raise PermissionError(
                 f"role {required_role.name} required; the account that created this token "
-                f"holds {best.name if best else 'no grant'} in {account_org}"
+                f"holds {best.name if best else 'no grant'} in {quoted_name(account_org)}"
             )
 
 
@@ -1871,9 +1886,9 @@ async def row_in_scope(
     """Second gate for ops addressed by an org-wide id (memory_id, …), asked
     once the handler has the row. True when the current principal may act on
     (org, namespace) at `required_role`, or with no auth context (but never on
-    a mirror); False on any refusal, so the caller hides the row
-    (`found=False`): a 403 would confirm the id exists. A refusal that could
-    not be verified marks the request the server's (`fail_closed`);
+    a mirror, nor under a name past its bound); False on any refusal, so the
+    caller hides the row (`found=False`): a 403 would confirm the id exists. A
+    refusal that could not be verified marks the request the server's (`fail_closed`);
     `hides_answer=False` when this refusal does not decide what the caller
     asked for. `files_row`: this check decides the namespace of the row the call
     acts on, and a true verdict files the call's ledger row there

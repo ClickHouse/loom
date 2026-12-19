@@ -535,7 +535,7 @@ def test_the_gate_admits_a_delegated_scoped_token_only_while_its_creator_is_acti
     op = _op(name)
     asyncio.run(check_authorized(_delegated(), op.required_role, org="dev", **scope_flags(op)))
     creator["active"] = False
-    with pytest.raises(PermissionError, match="is not active in dev$"):
+    with pytest.raises(PermissionError, match="is not active in 'dev'$"):
         asyncio.run(check_authorized(_delegated(), op.required_role, org="dev", **scope_flags(op)))
 
 

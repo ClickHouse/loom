@@ -35,7 +35,7 @@ from server.core.errors import (
 )
 from server.core.hashing import valid_unicode
 from server.core.listed_names import quoted_name
-from server.core.naming import RESERVED_REFUSED
+from server.core.naming import RESERVED_REFUSED, sent_name_refusal
 from server.core.principals import COLLECTION_PREFIX, personal_name
 from server.erasure.api.erasure import (
     ErasureExportInput,
@@ -718,6 +718,28 @@ async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutpu
     )
 
 
+async def _reads_unnamed(auth: AuthInfo | None, row_org: str, namespace: str) -> bool | None:
+    """Who reads the status of an erasure of a namespace no call may name, one past the
+    bound a call may send (`sent_name_refusal`), which the row check opens to nobody:
+    every caller with auth off, a platform admin, whose role alone requests that erasure,
+    and an org-wide admin of the saga's org from whom an org-wide read does not hide the
+    namespace (`auth_context.org_wide_read_shows`, the one name decided as a namespace
+    list's status and `erasure.request` decide each of theirs). One it hides from that
+    admin is an erasure `erasure.request` refuses. Where a grant or the restricted set
+    could not be read the refusal is the server's, as the list's is. None for a namespace
+    within the bound."""
+    if not sent_name_refusal("namespace", namespace):
+        return None
+    if auth is None or authz.is_platform_admin(auth):
+        return True
+    if not authz.org_wide_admin(auth, row_org):
+        return False
+    shown = await auth_context.org_wide_read_shows(authz.CachedGate(auth, row_org), namespace)
+    if shown is None:
+        note_answered_unverified()
+    return bool(shown)
+
+
 async def _authorize_status_read(row: RequestStatusRow) -> bool:
     """Whether the current principal may read this saga's status.
 
@@ -737,7 +759,9 @@ async def _authorize_status_read(row: RequestStatusRow) -> bool:
     namespace or a session saga goes through the same row check, which admits a call with no
     principal and notes the saga's namespace, so that namespace's history rules judge the
     read; any other saga is True, but one whose scope names mirrors and code stores only,
-    which only a platform admin's token reads.
+    which only a platform admin's token reads. A namespace or a session saga of a namespace
+    past the bound a call may send is read with auth off, by a platform admin, and by an
+    org-wide admin from whom an org-wide read does not hide the namespace (`_reads_unnamed`).
     """
     auth = auth_context.current_auth()
     scope_type = str(row["scope_type"])
@@ -747,20 +771,23 @@ async def _authorize_status_read(row: RequestStatusRow) -> bool:
     if scope_type in ("namespace", "session"):
         if scope_type == "namespace":
             namespace, role = str(row["scope_value"]), Role.VIEWER
-            # An org admin may erase a collection its grants do not open (a deleted
-            # one's documents go no other way), so it sees that erasure's status.
-            if (
-                auth is not None
-                and sharing.is_collection(namespace)
-                and authz.org_wide_admin(auth, row_org)
-            ):
-                return True
         else:
             namespace = parse_session_scope(str(row["scope_value"])).namespace
             # With no principal the row check admits at either role: the viewer's is asked.
             own = auth is None or str(row["requester"]) == session_owner()
             role = Role.VIEWER if own else Role.ADMIN
         try:
+            if (verdict := await _reads_unnamed(auth, row_org, namespace)) is not None:
+                return verdict
+            # An org admin may erase a collection its grants do not open (a deleted
+            # one's documents go no other way), so it sees that erasure's status.
+            if (
+                scope_type == "namespace"
+                and auth is not None
+                and sharing.is_collection(namespace)
+                and authz.org_wide_admin(auth, row_org)
+            ):
+                return True
             return await authz.row_in_scope(row_org, namespace, role, files_row=True)
         except (ClassificationUnavailable, *BACKEND_NOT_NOW):  # the registry, SCIM, a grant map
             # Refused as the server's, never a 503 or 504 that would tell the id exists.

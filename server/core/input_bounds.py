@@ -25,18 +25,22 @@ UNKNOWN_KEYS_NAMED = 20  # not a setting: as many as a refusal lists
 
 class ClosedModel(BaseModel):
     """An object that takes no unknown key. One that holds more keys than its fields
-    and `UNKNOWN_KEYS_NAMED` is refused with one `too_many_keys` error at its own path;
-    with that many keys or fewer, each unknown key is named."""
+    and `UNKNOWN_KEYS_NAMED` is refused with one `too_many_keys` error at its own path,
+    whose message reads `at most 1 key` for a model of one field and `at most N keys` for
+    any other; with that many keys or fewer, each unknown key is named."""
 
     model_config = ConfigDict(extra="forbid")
 
     @model_validator(mode="before")
     @classmethod
     def _refuse_too_many_keys(cls, value: Any) -> Any:
-        if isinstance(value, dict) and len(value) > len(cls.model_fields) + UNKNOWN_KEYS_NAMED:
+        fields = len(cls.model_fields)
+        if isinstance(value, dict) and len(value) > fields + UNKNOWN_KEYS_NAMED:
             raise PydanticCustomError(
                 "too_many_keys",
-                "Object should have at most {max_keys} keys, not {keys}",
-                {"max_keys": len(cls.model_fields), "keys": len(value)},
+                "Object should have at most {max_keys} key, not {keys}"
+                if fields == 1
+                else "Object should have at most {max_keys} keys, not {keys}",
+                {"max_keys": fields, "keys": len(value)},
             )
         return value

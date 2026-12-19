@@ -4,13 +4,14 @@ that set an org-wide control (`org.set_model_calls`, `extraction_policy.set`).""
 from __future__ import annotations
 
 from server.core.errors import AuthInsufficientError, ValidationError
+from server.core.listed_names import quoted_name
 
 
 def one_org(org: str) -> None:
     """Refuse a value that names no org: "", "-" (the identity tuple's none),
     "*" (a wildcard) or one with surrounding space."""
     if org.strip() in ("", "-", "*") or org != org.strip():
-        raise ValidationError(f"org must name one org, got {org!r}")
+        raise ValidationError(f"org must name one org, got {quoted_name(org)}")
 
 
 def caller() -> tuple[str, bool]:
@@ -42,6 +43,6 @@ def own_authority(org: str) -> None:
         return
     if auth is None or not (authz.is_platform_admin(auth) or authz.org_reach(auth, org)):
         raise AuthInsufficientError(
-            f"changing who administers org {org!r}, or how its people sign in, needs an org "
-            "admin of it signed in itself, or a platform admin"
+            f"changing who administers org {quoted_name(org)}, or how its people sign in, needs "
+            "an org admin of it signed in itself, or a platform admin"
         )

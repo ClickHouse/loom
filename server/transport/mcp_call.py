@@ -315,8 +315,8 @@ async def _address_away(arguments: dict[str, Any], auth: Any, request_id: str) -
         # The refusal names no other tool: each toolset names the reads that take a
         # namespace its own way, and this function is not passed the toolset.
         err = LoomValidationError(
-            f"loom_search reaches none of your namespaces in org {org!r}, so it has nothing "
-            "to search there",
+            f"loom_search reaches none of your namespaces in org {quoted_name(org)}, so it has "
+            "nothing to search there",
             operation=SEARCH_OP,
         )
         emit_token_refusal(SEARCH_OP, auth, error_code=err.code, request_id=request_id)
