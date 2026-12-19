@@ -10599,6 +10599,23 @@ in ClickHouse as before.
      fetch, without those lines. `tests/unit/test_discussion_turns_store.py` and
      `tests/unit/test_knowledge_source_sync_slack.py` check N's side; the mixed-version
      gate does not check this rule.
+512. **A sync turn ends with its kind's revalidation pass** (no migration): N ends each
+     turn of a kind with a registered revalidator with a pass that hands it the source's
+     oldest-checked copies, and keeps the pass's rotation in the source's sync state
+     under `revalidate`, with `LOOM_KNOWLEDGE_REVALIDATE_ITEMS_PER_PASS` and
+     `LOOM_KNOWLEDGE_REVALIDATE_AGE_DAYS` as live settings
+     ([revalidation](document-sources.md#revalidation)). While both builds serve:
+     - N-1 runs no pass and writes `revalidate` back as it read it, as it does every
+       detail key it does not know, so the rotation pauses on N-1's turns and resumes on
+       N's. N writes the entry over the one it read, so a key a later build adds stays.
+     - A pass and an N-1 turn of one source never overlap: both take the source's turn
+       lease.
+     - N-1 does not know the two settings; `loom settings` lists them on N alone.
+
+     The pass retires nothing and writes no alias, so a rollback leaves `revalidate`
+     unread and nothing else behind. `tests/unit/test_revalidation_core.py` (a state
+     without the key starts a rotation, and an unknown key in it stays) checks N's side;
+     the mixed-version gate does not check this rule.
 
 ## What checks them
 

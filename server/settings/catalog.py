@@ -3324,6 +3324,14 @@ class KnowledgeSettings(BaseModel):
     # of them until `knowledge.source.sync_now` with `accept_absent` accepts the loss. A source
     # of fewer than 20 copies is not held; 1 never holds.
     knowledge_source_absent_share_max: Annotated[float, LIVE] = Field(default=0.10, ge=0.0, le=1.0)
+    # Copies the revalidation pass at the end of a sync turn re-reads at most, oldest-checked
+    # first, for a kind whose listing cannot report removals, moves or child edits (one that
+    # registers a revalidator). 0 turns the pass off.
+    knowledge_revalidate_items_per_pass: Annotated[int, LIVE] = Field(
+        default=1000, ge=0, le=100_000
+    )
+    # Days after its last check or write before the revalidation pass re-reads a copy.
+    knowledge_revalidate_age_days: Annotated[int, LIVE] = Field(default=7, ge=1, le=90)
     # Seconds a source assigned to a worker subject keeps its copies after its last turn with no
     # error (`sync.verified_at`). Keep it above `knowledge_source_sync_full_interval_seconds` plus a
     # turn's bound and one sweep. Lowering it retires the copies of sources not verified within it.

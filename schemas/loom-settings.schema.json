@@ -4228,6 +4228,20 @@
           "type": "integer",
           "description": "Seconds a replaced chunk version of a document of class `imported` is kept before knowledge_retired_purge deletes it (a deleted one's, at least 90 days after the delete); 0 keeps every version, 1 to 3599 is refused. Other classes keep every version."
         },
+        "knowledge_revalidate_age_days": {
+          "default": 7,
+          "maximum": 90,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Days after its last check or write before the revalidation pass re-reads a copy."
+        },
+        "knowledge_revalidate_items_per_pass": {
+          "default": 1000,
+          "maximum": 100000,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Copies the revalidation pass at the end of a sync turn re-reads at most, oldest-checked first, for a kind whose listing cannot report removals, moves or child edits (one that registers a revalidator). 0 turns the pass off."
+        },
         "knowledge_search_fanout_kinds": {
           "default": "memory,collection,personal",
           "type": "string",

@@ -3993,6 +3993,15 @@ settings:
   # the loss. A source of fewer than 20 copies is not held; 1 never holds. [live]
   # knowledge_source_absent_share_max: 0.1
 
+  # Copies the revalidation pass at the end of a sync turn re-reads at most,
+  # oldest-checked first, for a kind whose listing cannot report removals, moves or
+  # child edits (one that registers a revalidator). 0 turns the pass off. [live]
+  # knowledge_revalidate_items_per_pass: 1000
+
+  # Days after its last check or write before the revalidation pass re-reads a copy.
+  # [live]
+  # knowledge_revalidate_age_days: 7
+
   # Seconds a source assigned to a worker subject keeps its copies after its last turn
   # with no error (`sync.verified_at`). Keep it above
   # `knowledge_source_sync_full_interval_seconds` plus a turn's bound and one sweep.

@@ -731,6 +731,8 @@
  "knowledge_repo_docs_timeout_s": 1.5,
  "knowledge_retired_purge_behind_interval_seconds": 300,
  "knowledge_retired_version_purge_seconds": 604800,
+ "knowledge_revalidate_age_days": 7,
+ "knowledge_revalidate_items_per_pass": 1000,
  "knowledge_search_fanout_kinds": "memory,collection,personal",
  "knowledge_search_max_namespaces": 10000,
  "knowledge_search_rerank_default": "",
