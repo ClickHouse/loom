@@ -279,7 +279,7 @@ def test_the_lookup_leaves_out_only_the_tables_it_names() -> None:
     read = set(namespace_tables())
     left_out = set(census_tables("namespace")) - read
     assert left_out == {
-        "loom.idempotency",  # counted org-wide: no namespace column
+        "loom.idempotency",  # counted org-wide: it names a namespace only for a replay
         "loom.instance_transfer_orgs",  # counted org-wide: no namespace column
         "loom.memory_code_link_queue",  # a week-long queue, not ordered by org
         "loom.llm_response_cache",  # a week-long cache, not ordered by org

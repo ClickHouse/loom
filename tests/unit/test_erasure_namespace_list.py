@@ -89,8 +89,9 @@ async def test_residue_census_counts_the_whole_list() -> None:
     ch = _CensusCH()
     out = await erasure_census.residue_census("o", "namespace", ["a", "b"], ch=ch)
     assert out and all(v == 0 for v in out.values())
-    # loom.idempotency and loom.instance_transfer_orgs have no namespace column and are
-    # counted org-wide.
+    # Neither table is scoped by a namespace, so both are counted org-wide: a stored
+    # answer names one only in what it records for its replay (`row_namespace`,
+    # `handler_checks`), and an instance transfer names none.
     org_wide = ("FROM loom.idempotency", "FROM loom.instance_transfer_orgs")
     scoped = [q for q, _ in ch.queries if not any(t in q for t in org_wide)]
     assert all("namespace IN {ns:Array(String)}" in q for q in scoped)

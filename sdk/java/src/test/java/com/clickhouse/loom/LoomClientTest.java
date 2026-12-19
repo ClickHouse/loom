@@ -380,7 +380,7 @@ class LoomClientTest {
     String dead = url();
     server.stop(0);
     LoomClient c =
-        LoomClient.builder().baseUrl(dead).org("dev").namespace("local").agent("a")
+        LoomClient.builder().baseUrl(dead).token("").org("dev").namespace("local").agent("a")
             .timeout(Duration.ofSeconds(2)).build();
     LoomException e = assertThrows(LoomException.class, () -> c.get("k"));
     assertEquals(0, e.status());
@@ -569,10 +569,17 @@ class LoomClientTest {
   void theIdentityAndBaseUrlAreRequired() {
     assertThrows(
         IllegalArgumentException.class,
-        () -> LoomClient.builder().baseUrl(url()).namespace("n").agent("a").build());
+        () -> LoomClient.builder().baseUrl(url()).token("").namespace("n").agent("a").build());
     assertThrows(
         IllegalArgumentException.class,
-        () -> LoomClient.builder().baseUrl(url()).org("o").namespace("n").agent(" ").build());
+        () ->
+            LoomClient.builder()
+                .baseUrl(url())
+                .token("")
+                .org("o")
+                .namespace("n")
+                .agent(" ")
+                .build());
   }
 
   private static final String ADDRESS_REFUSED =

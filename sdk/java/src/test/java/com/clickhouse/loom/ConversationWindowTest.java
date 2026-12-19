@@ -349,8 +349,14 @@ class ConversationWindowTest {
 
   private ConversationWindow windowWithStore(RecordingStore store, NotStored onNotStored) {
     LoomClient client =
-        LoomClient.builder().baseUrl(loom.url()).org("dev").namespace("local").agent("java-test")
-            .sessionProtection(store).build();
+        LoomClient.builder()
+            .baseUrl(loom.url())
+            .token("")
+            .org("dev")
+            .namespace("local")
+            .agent("java-test")
+            .sessionProtection(store)
+            .build();
     return new ConversationWindow(client, onNotStored);
   }
 

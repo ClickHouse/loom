@@ -19,6 +19,10 @@ from pydantic import BaseModel
 
 import server.auth.bearer as bearer_mod
 import server.core.idempotency as idempotency
+
+# The app builds its op routes from the registry when it is first imported, so it is
+# imported here, at collection, before a case replaces the op list.
+import server.main  # noqa: F401
 import server.transport.mcp_call as mcp_call
 import server.transport.mcp_outcome as mcp_outcome
 from server.auth.jwt import AuthInfo, TokenError
