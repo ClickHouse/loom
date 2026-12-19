@@ -106,7 +106,8 @@ def updated(text: str, values: Mapping[str, str]) -> tuple[str, list[str]]:
     """`text`, a dotenv file's, with each of `values` set, and the keys whose value that
     changes. The first binding of a key (`KEY=`, `export KEY=`, quoted or not) takes the
     value in place, unless it holds it already; a later binding of it, which dotenv
-    would read over the first, is dropped; a key the file lacks is appended. Every other
+    would read over the first, is dropped; a key the file lacks is appended. A key
+    matches in any letter case, as the server's settings read the file. Every other
     line, comments, blank lines and line endings included, is kept as it is, and so is a
     leading byte-order mark: read and write `text` with ``newline=""``."""
     from dotenv.parser import parse_stream
@@ -114,11 +115,13 @@ def updated(text: str, values: Mapping[str, str]) -> tuple[str, list[str]]:
     # Parsed without the mark, which only newer dotenv readers drop themselves.
     bom = "\ufeff" if text.startswith("\ufeff") else ""
     bindings = list(parse_stream(io.StringIO(text.removeprefix(bom))))
-    held = {b.key: b.value for b in bindings if b.key is not None and not b.error}
+    # The value the server reads for each key: its last binding, in any letter case.
+    held = {b.key.upper(): b.value for b in bindings if b.key is not None and not b.error}
     out: list[str] = []
     seen: set[str] = set()
     for binding in bindings:
-        line, key = binding.original.string, binding.key
+        line = binding.original.string
+        key = binding.key.upper() if binding.key is not None else None
         if binding.error or key is None or key not in values:
             out.append(line)
         elif key in seen:

@@ -536,12 +536,12 @@ def _environ(key: str) -> tuple[str, str] | None:
     return found
 
 
-def _llm_shadowed() -> tuple[str, str] | None:
-    """Why the preset would not choose the server's LLM, and the pronoun of what to unset:
-    Lite's environment, which wins over every settings file, sets LOOM_LLM_PROVIDER or
-    LOOM_LLM_MODEL to a value the server resolves to another LLM. A value counts as the
-    server resolves it: an empty provider is another LLM, while an empty model or `Local`
-    is the preset's own. None when neither is set so."""
+def _llm_shadowing() -> list[str]:
+    """The spellings of LOOM_LLM_PROVIDER and LOOM_LLM_MODEL that Lite's environment, which
+    wins over every settings file, sets to a value the server resolves to another LLM, so
+    the preset would not choose the server's LLM. A value counts as the server resolves
+    it: an empty provider is another LLM, while an empty model or `Local` is the preset's
+    own. Empty when neither is set so."""
     from server.core.llm_provider import resolve_llm_provider
 
     values = local_llm_preset.preset(local_llm_preset.LITE_BASE_URL)
@@ -551,13 +551,16 @@ def _llm_shadowed() -> tuple[str, str] | None:
         resolved = resolve_llm_provider(pair["LOOM_LLM_PROVIDER"], pair["LOOM_LLM_MODEL"])
         return resolved.provider, resolved.model
 
-    names = [
+    return [
         found[0]
         for key in ("LOOM_LLM_PROVIDER", "LOOM_LLM_MODEL")
         if (found := _environ(key)) and runs({key: found[1]}) != runs({})
     ]
-    if not names:
-        return None
+
+
+def _shadowed(names: list[str]) -> tuple[str, str]:
+    """Why the preset would not choose the server's LLM, said of `names` (`_llm_shadowing`),
+    and the pronoun of what to unset."""
     one = len(names) == 1
     why = (
         f"{' and '.join(names)} in Lite's environment {'wins' if one else 'win'} over every "
@@ -571,8 +574,8 @@ def _llm_kept(settings: Any, env_file: str | None, data: Path) -> str | None:
     the fix; None while they may write it. A directory Lite has served (every start
     leaves metadata/) can hold an LLM saved in Models & keys, which its store keeps and a
     start does not read."""
-    if shadowed := _llm_shadowed():
-        why, them = shadowed  # the option refuses until it is unset
+    if names := _llm_shadowing():
+        why, them = _shadowed(names)  # the option refuses until it is unset
         return f"{why} (unset {them}, then start with the `--local-llm ollama` option)"
     if _llm_chosen(settings, env_file):
         return (
@@ -622,7 +625,7 @@ def _write_local_llm(data: Path, target: Path) -> bool | None:
     text, changed = local_llm_preset.updated(old, values)
     for key, value in values.items():
         if (found := _environ(key)) and found[1] != value:
-            print(f"! {found[0]} in this shell wins over {SETTINGS_FILE}")
+            print(f"! {found[0]} in Lite's environment wins over {SETTINGS_FILE}")
     if text == old:
         return False
     try:
@@ -660,8 +663,8 @@ def _local_llm(args: argparse.Namespace, settings: Any, data: Path) -> bool | No
         return False
     # Before LOOM_ENV_FILE's refusal: the environment wins over every settings file, so
     # the fix that refusal gives, the preset's lines in another file, would lose to it too.
-    if flag and (shadowed := _llm_shadowed()):
-        why, them = shadowed
+    if flag and (names := _llm_shadowing()):
+        why, them = _shadowed(names)
         print(f"✗ {why}: unset {them}, then start again", file=sys.stderr)
         return None
     target = data / SETTINGS_FILE

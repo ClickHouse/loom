@@ -96,7 +96,7 @@ def test_lite_loads_the_preset_from_its_settings_file(
     assert "LOOM_MODEL_ENDPOINT_INSECURE_ALLOWED" not in LITE_PRESET
 
 
-def test_the_preset_replaces_its_own_lines_and_keeps_every_other() -> None:
+def test_the_preset_replaces_its_own_lines_and_keeps_every_other(tmp_path: Path) -> None:
     text = (
         "# my settings\r\n"
         "OPENAI_API_KEY=sk-mine\r\n"
@@ -130,6 +130,21 @@ def test_the_preset_replaces_its_own_lines_and_keeps_every_other() -> None:
     )
     assert changed == ["LOOM_LLM_PROVIDER", "LOOM_LLM_MODEL"]
     assert local_llm_preset.updated(out, values) == (out, [])
+    # The settings read a key in any letter case, the later spelling winning: a later
+    # binding in another case is dropped too, and one that holds the value is kept.
+    mixed = "LOOM_LLM_PROVIDER=openai\nloom_llm_provider=anthropic\nloom_llm_model=" + MODEL
+    out, changed = local_llm_preset.updated(mixed, values)
+    assert out == (
+        "LOOM_LLM_PROVIDER=local\n"
+        f"loom_llm_model={MODEL}\n"
+        "LOOM_ENTITY_EXTRACT_ENABLED=false\n"
+        "LOOM_RETRIEVAL_JUDGE_MODEL=\n"
+    )
+    assert changed == ["LOOM_LLM_PROVIDER"]
+    with_mixed = tmp_path / "mixed.env"
+    with_mixed.write_text(out)
+    loaded = Settings(_env_file=str(with_mixed), storage="chdb")  # type: ignore[call-arg]
+    assert (loaded.llm_provider, loaded.llm_model) == ("local", MODEL)
     # A dropped last line without an ending leaves no blank line above the appended keys.
     out, _ = local_llm_preset.updated("LOOM_LLM_MODEL=a\nLOOM_LLM_MODEL=b", values)
     assert out == (
@@ -888,7 +903,7 @@ def test_a_shell_variable_that_shadows_the_preset_is_named(
     env = {"LOOM_LLM_REQUEST_TIMEOUT_S": "60"}
     _lite(monkeypatch, data, health=[None, _UP], env=env, local_llm="ollama")
     out = capsys.readouterr().out
-    assert "! LOOM_LLM_REQUEST_TIMEOUT_S in this shell wins over loom.env" in out
+    assert "! LOOM_LLM_REQUEST_TIMEOUT_S in Lite's environment wins over loom.env" in out
     assert "! LOOM_LLM_PROVIDER" not in out
 
 
