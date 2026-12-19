@@ -1112,7 +1112,10 @@ class ClickHouseSettings(BaseModel):
     # inherit first, under Loom's pins and caps, which win. Empty = none.
     ch_profile_analyst: OperatorProfile = ""
     # Host of a second compute, on the same storage and access entities, for every statement
-    # run as the analyst, on LOOM_CH_PORT and LOOM_CH_SECURE. Empty = LOOM_CH_HOST.
+    # run as the analyst, on LOOM_CH_PORT and LOOM_CH_SECURE. Empty = LOOM_CH_HOST. Under
+    # the Postgres authority `loom migrate` splits the SQL surface's connections over both
+    # computes' replicas: run it after setting this or changing either compute's number of
+    # replicas.
     ch_analyst_host: str = ""
 
     # --- traffic classes ---
@@ -2640,6 +2643,11 @@ class ErasureSettings(BaseModel):
     # People one namespace keeps out at most (erasures refused at it, writes stopped past it);
     # each sync turn in flight holds the list: about 125 MiB at 10,000 and 620 MiB at 50,000.
     erasure_keep_out_max_entries: Annotated[int, LIVE] = Field(default=10_000, ge=1_000, le=50_000)
+    # Namespaces with meetings or chats an org-wide person preview accepts, counted over the
+    # requester's view; more are refused 422 preview_org_too_large.
+    erasure_preview_org_max_namespaces: Annotated[int, LIVE] = Field(
+        default=100_000, ge=10_000, le=1_000_000
+    )
 
     # ---- org deletion ----
     # Days after an org's suspension before org.delete may delete it; `immediate` with a
@@ -3411,6 +3419,11 @@ class KnowledgeSettings(BaseModel):
     knowledge_source_worker_copy_withhold_seconds: Annotated[int, LIVE] = Field(
         default=129600, ge=3600
     )
+    # Seconds a source's deletion clock (its last complete listing) may age before its
+    # catalogue card reads it behind, and at twice this, for a source shown to every reader
+    # of its namespace, `ops.incidents` lists a `source_contract` incident. A longer bound a
+    # source declares is clamped to it. Serving does not change.
+    knowledge_source_deletion_lag_max_seconds: Annotated[int, LIVE] = Field(default=259200, ge=3600)
     # Documents one source holds: its stored ones plus the new ones a turn writes. At it a
     # turn tries no new file, notes how many as `too_many_documents`, and still updates
     # and retires. No upper bound: a sync turn's reads of a source's stored copies are
@@ -7412,6 +7425,19 @@ class StorageSettings(BaseModel):
     # ADMISSION_CONTENDED; memory.consolidate and a background writer leave the keys for
     # their next pass.
     pg_admission_rounds: int = Field(default=3, ge=1)
+    # Under the Postgres authority, the connection limit of the SQL surface's Postgres role
+    # for the whole cell: each session lives for one read of a grant source by a SQL user's
+    # query. Changed by the next `loom migrate`.
+    sql_surface_pg_connections: int = Field(default=32, ge=2)
+    # host:port at which ClickHouse reaches Postgres for the SQL surface; "" = LOOM_PG_DSN's
+    # host and port.
+    sql_surface_pg_host: str = ""
+    # Password of the SQL surface's Postgres role when an admin made it, because Loom's own
+    # role cannot create roles; Loom then never alters that role. "" = Loom makes the role.
+    sql_surface_pg_password: str = ""
+    # PEM of the CA that signed Postgres's certificate, for ClickHouse's connection; "" =
+    # the file LOOM_PG_DSN's sslrootcert names.
+    sql_surface_pg_ca_pem: str = ""
     # Milliseconds a Postgres write (a memory or knowledge commit, a dataset write, a
     # ClickHouse send, an intake check, a shared-row write, the digest) or a
     # `memory.redact` waits for any one lock before answering a retryable 503, so a long
@@ -8512,6 +8538,14 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "knowledge.add": 115,
     "knowledge.bulk_add": 2000,
     "knowledge.bulk_delete": 500,
+    # Per namespace read: the registry, the cards, the sync states, the copies' state rows
+    # and the newest stats generation, keyed reads of the key's prefix; a mirrored source
+    # adds the mirror's plan (its listings and the reader's groups, decision statements)
+    # and its stats rows. One mirrored source at the 20,000 access-list bound, on a
+    # single-node ClickHouse: its stats read 53 ms (20,736 rows, 9.75 MiB), its group read
+    # 12 ms, and judging its lists about 380 ms of Python; at 5,000 lists 25 ms, 12 ms and
+    # 91 ms. The whole request is not measured.
+    "knowledge.catalog": 500,
     # The usual call: one namespace, and at most one document's bound of text (512 KiB)
     # compared. Under the ClickHouse authority that is an identifier read and a text read,
     # each with sequential consistency (about 10 ms of Keeper round trip each on a

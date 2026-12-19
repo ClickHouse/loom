@@ -608,6 +608,21 @@ async def _speaker_suppressions(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.entry_ids(ORG, "n", limit=10_001, ch=ch)
 
 
+async def _speaker_items(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A speaker saga's write-ahead lists, a page at a time from the first and after an
+    item, in one namespace and in every one, the values of a page's addresses, and the
+    preview record a confirmation reads (its marker, then its documents by address)."""
+    from server.erasure.store import speaker_items as store
+
+    at = datetime(2026, 12, 3, 10, 12)
+    for ns in (None, "n"):
+        for after in (None, ("n", "doc://a")):
+            await store.page(ORG, _ID, "document", ns, after, 1000, requested_at=at, ch=ch)
+    await store.values(ORG, _ID, "held", "n", ["doc://a", "doc://b"], ch=ch)
+    await store.read_preview(ORG, _ID, "n", ch=ch)
+    await store.preview_page(ORG, _ID, store.PREVIEW_DOC, "n", "doc://a", 1000, ch=ch)
+
+
 def _wait_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
     if "SELECT erasure_id, source_uri, version FROM loom.erasure_hold_waits" in sql:
         return [{"erasure_id": _ID, "source_uri": "doc://a", "version": 1}]
@@ -726,4 +741,5 @@ def cases() -> list[Case]:
             _speaker_suppressions,
             {},
         ),
+        Case("erasure.speaker_items", "server.erasure.store.speaker_items", _speaker_items, {}),
     ]

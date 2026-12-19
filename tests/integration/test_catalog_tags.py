@@ -160,7 +160,11 @@ class _Leg:
 
     async def run(self) -> Any:
         with self.unembedded():
-            tally = await self.leg.run_once(stop_at=time.monotonic() + 300, reads=self.reads())
+            tally = await self.leg.run_once(
+                refresh_stop_at=time.monotonic() + 300,
+                stop_at=time.monotonic() + 300,
+                reads=self.reads(),
+            )
         assert self.failures == []
         return tally
 

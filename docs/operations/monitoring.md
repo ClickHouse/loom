@@ -197,13 +197,14 @@ is degraded now, for a client that polls it rather than reading one answer's
 lists an incident. Each incident is `{kind, subject, severity, detail, age_s}`, errors
 first, at most 20:
 
-| `kind`      | Listed when                                                                                                                                                                                                                                                                                                                       | Severity                                  |
-| ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- |
-| `readiness` | a readiness check of this process fails, except `draining`: a process shutting down still answers what it started, and every deploy drains one; `clickhouse` also when this server's own `SELECT 1` failed within the last 5 s, since that check only gates startup                                                               | error when required, else warn            |
-| `provider`  | a provider's last call failed within `LOOM_OPS_INCIDENTS_WINDOW_MINUTES` (15); a later success clears it                                                                                                                                                                                                                          | warn                                      |
-| `worker`    | an enabled worker's last 3 or more passes failed in a row, the last within 6 hours, in this deployment's processes (`loom.worker_status` rows unlabelled or whose label's first `:` segment is `deploy`; an isolated or a bench server reads only its own label's)                                                                | warn                                      |
-| `requests`  | at least `LOOM_OPS_INCIDENTS_ERROR_SHARE` (0.1) of one SLO class's calls, other than `ops.incidents`' own, in the org the call acts in failed on the server over the window, counted once the class has `LOOM_OPS_INCIDENTS_MIN_REQUESTS` (20)                                                                                    | error                                     |
-| `quota`     | the org the call acts in holds 80% or more of a limit that holds on this deployment (`memories` and `documents` under the Postgres memory authority, `code_repos` in both modes), listed to any viewer of the org with the share alone, never the count or the limit ([org quotas](../architecture/org-quotas.md#near-the-limit)) | warn below the limit, error at or past it |
+| `kind`            | Listed when                                                                                                                                                                                                                                                                                                                                                                                     | Severity                                  |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- |
+| `readiness`       | a readiness check of this process fails, except `draining`: a process shutting down still answers what it started, and every deploy drains one; `clickhouse` also when this server's own `SELECT 1` failed within the last 5 s, since that check only gates startup                                                                                                                             | error when required, else warn            |
+| `provider`        | a provider's last call failed within `LOOM_OPS_INCIDENTS_WINDOW_MINUTES` (15); a later success clears it                                                                                                                                                                                                                                                                                        | warn                                      |
+| `worker`          | an enabled worker's last 3 or more passes failed in a row, the last within 6 hours, in this deployment's processes (`loom.worker_status` rows unlabelled or whose label's first `:` segment is `deploy`; an isolated or a bench server reads only its own label's)                                                                                                                              | warn                                      |
+| `requests`        | at least `LOOM_OPS_INCIDENTS_ERROR_SHARE` (0.1) of one SLO class's calls, other than `ops.incidents`' own, in the org the call acts in failed on the server over the window, counted once the class has `LOOM_OPS_INCIDENTS_MIN_REQUESTS` (20)                                                                                                                                                  | error                                     |
+| `quota`           | the org the call acts in holds 80% or more of a limit that holds on this deployment (`memories` and `documents` under the Postgres memory authority, `code_repos` in both modes), listed to any viewer of the org with the share alone, never the count or the limit ([org quotas](../architecture/org-quotas.md#near-the-limit))                                                               | warn below the limit, error at or past it |
+| `source_contract` | a document source every reader of its namespace sees, not a worker's, in the org the call acts in, breaks its contract, read from its newest catalogue clocks row: reason `deletion_lag`, no complete listing within twice `knowledge_source_deletion_lag_max_seconds`, a new source judged from when it was added; listed under the same rule as `sources`, `<namespace>/<source>` the subject | warn                                      |
 
 Request counts come from `loom_telemetry.sli_minute`, which trails the calls by about two
 minutes and keeps no namespace or user. They leave out `ops.incidents`' own calls, so a
@@ -253,12 +254,18 @@ request counts, and `sources.read` answers in the same words; it is also `unread
 the caller's collection grants could not be read within
 `LOOM_READINESS_CHECK_TIMEOUT_S`. It leaves out the collections the caller holds no
 grant for, since an org admin reaches a collection only through a grant (a platform
-admin reads every one). A failing document source is never
-an incident and never by itself makes `status` `degraded`: a revoked credential is its
-org's to rotate, and `status` stays Loom's own health. The `knowledge_source_sync`
-worker becomes a `worker` incident after 3 failed passes in a row, like any worker. A
-pass fails when it fails outright (its source list or registry unread, or past its
-deadline), or when a leg of it fails for most of the orgs it serves, as
+admin reads every one). A failed sync turn is not an incident and never by itself makes
+`status` `degraded`: a revoked credential is its org's to rotate, and `status` stays
+Loom's own health. A source whose deletion clock is past its contract is: the
+`source_contract` incident above, read beside the failing sources and cached as long, under
+its own `LOOM_READINESS_CHECK_TIMEOUT_S`: a contract read that failed or ran past it is
+named in `degraded` on every answer that serves it, and the failing sources still answer.
+When the caller's collection grants, or whether it reads the org whole, could not be read,
+neither read runs and both are named there. The
+`knowledge_source_sync` worker becomes a `worker` incident after 3 failed passes in a
+row, like any worker. A pass fails when it fails outright (its source list or registry
+unread, or past its deadline), or when a leg of it fails for most of the orgs it
+serves, as
 [source failures and the worker's health](../features/knowledge.md#source-failures-and-the-workers-health)
 describes.
 

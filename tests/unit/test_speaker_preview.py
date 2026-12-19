@@ -20,7 +20,9 @@ from server.core.errors import AuthInsufficientError, HoldsUnreadableError, Vali
 from server.core.principals import COLLECTION_PREFIX
 from server.erasure.api.models_speaker import ErasureSpeakerPreviewInput
 from server.erasure.app import speaker_preview as sp
+from server.erasure.domain import speaker_match as sm
 from server.erasure.domain.person_hash import person_hash
+from server.erasure.store import speaker_items
 from server.knowledge.app import legal_holds
 from server.knowledge.app import speaker_documents as docs
 from server.knowledge.domain.discussion import Kind, Participant, Turn, TurnMap
@@ -30,6 +32,7 @@ from server.knowledge.store.documents import DocumentRow
 from server.memory.app import speaker_decisions
 from server.memory.app.speaker_decisions import FoundDecision
 from server.operations.base import Role
+from server.settings import settings
 
 ORG = "acme"
 NOW = datetime(2026, 12, 1, tzinfo=UTC)
@@ -162,6 +165,10 @@ class World:
     owed_too_many: set[str] = field(default_factory=set)
     labels: list[docs.LabelCount] = field(default_factory=list)
     reads: list[tuple[str, str]] = field(default_factory=list)
+    # S0's view and limit, as each call bound them
+    s0: list[tuple[str, dict[str, Any], int]] = field(default_factory=list)
+    # The preview record: (preview id, kind, namespace, key) -> value
+    record: dict[tuple[str, str, str, str], str] = field(default_factory=dict)
     hidden_asked: int = 0
     active: int = 0
     most_active: int = 0
@@ -198,10 +205,30 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     async def readable(auth: Any, org: str) -> list[str]:
         return list(w.readable)
 
-    async def discussion_namespaces(org: str, *, limit: int) -> list[str]:
-        # The store's S0 leaves reserved names out (`not_reserved_sql`); so does the fake.
+    async def every_namespace_scope(org: str) -> auth_context.OrgScopeFilter:
+        hidden = list(w.hidden)
+        return auth_context.OrgScopeFilter(
+            accessible=True,
+            where=" AND NOT has({ns_hidden:Array(String)}, namespace)",
+            params={"ns_hidden": hidden},
+            hidden=tuple(hidden),
+        )
+
+    async def discussion_namespaces(
+        org: str, *, limit: int, where: str = "", params: Any = None
+    ) -> list[str]:
+        # The store's S0 leaves reserved names out (`not_reserved_sql`), and binds the
+        # caller's view; so does the fake.
         w.reads.append(("S0", ""))
-        return sorted(ns for ns in w.discussion if not ns.startswith("acl-"))[:limit]
+        w.s0.append((where, dict(params or {}), limit))
+        hidden = set((params or {}).get("ns_hidden") or ())
+        found = [ns for ns in w.discussion if not ns.startswith("acl-") and ns not in hidden]
+        return sorted(found)[:limit]
+
+    async def write_preview(org: str, preview_id: str, rows: Any, **_: Any) -> None:
+        for kind, ns, key, value in rows:
+            w.reads.append(("write", kind))
+            w.record[(preview_id, kind, ns, key)] = value
 
     def matches(d: Doc, keys: list[str]) -> bool:
         return bool(set(d.keys()) & set(keys))
@@ -302,6 +329,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         return {}
 
     monkeypatch.setattr(authz, "row_in_scope", row_in_scope)
+    monkeypatch.setattr(auth_context, "every_namespace_scope", every_namespace_scope)
+    monkeypatch.setattr(speaker_items, "write_preview", write_preview)
     monkeypatch.setattr(auth_context, "restricted_namespaces_hidden_from", hidden_from)
     monkeypatch.setattr(sharing, "readable", readable)
     for name, fn in {
@@ -509,10 +538,16 @@ def test_what_an_earlier_answer_carries_is_bounded(carried: dict[str, Any]) -> N
         _input(**carried)
 
 
-async def test_past_10000_discussion_namespaces_the_caller_names_them(world: World) -> None:
+async def test_past_the_setting_an_org_wide_preview_is_refused_naming_none(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "erasure_preview_org_max_namespaces", 10_000)
     world.discussion = [f"ns{i:05d}" for i in range(10_001)]
-    with pytest.raises(ValidationError, match="more than 10,000"):
+    with pytest.raises(ValidationError) as e:
         await _preview(world, caller=ORG_ADMIN, namespaces=["*"])
+    assert e.value.extra == {"reason": "preview_org_too_large"}
+    assert "erasure_preview_org_max_namespaces" in str(e.value)
+    assert "ns0" not in str(e.value) and "10,001" not in str(e.value)
     assert not [r for r in world.reads if r[0] == "S1m"]
 
 
@@ -1017,6 +1052,121 @@ async def test_namespace_blocks_run_at_most_four_at_once(world: World) -> None:
     world.docs = [_ana(f"ns{i}") for i in range(9)]
     await _preview(world, caller=ORG_ADMIN, namespaces=["*"])
     assert 1 <= world.most_active <= sp.PREVIEW_CONCURRENCY
+
+
+# ============================================================
+# The preview record
+# ============================================================
+
+
+def _rows(world: World, kind: str) -> dict[tuple[str, str], dict[str, Any]]:
+    """(namespace, key) -> value of the record's rows of `kind`."""
+    return {
+        (ns, key): json.loads(value or "{}")
+        for (_id, k, ns, key), value in world.record.items()
+        if k == kind
+    }
+
+
+async def test_the_record_keeps_addresses_and_hashes_under_the_answers_id(world: World) -> None:
+    world.docs = [_ana()]
+    out = await _preview(world)
+    assert {key[0] for key in world.record} == {out.preview_id}
+    assert list(_rows(world, speaker_items.PREVIEW_NAMESPACE)) == [("eng", "")]
+    [doc] = out.namespaces[0].documents
+    value = _rows(world, speaker_items.PREVIEW_DOC)[("eng", "zoom://1/a")]
+    assert set(value) == {"rev", "deleted", "held", "matched", "turns"}
+    assert (value["rev"], value["deleted"], value["held"]) == (1, False, False)
+    assert value["matched"] == sorted(sm.label_hash(ORG, n) for n in doc.matched_names)
+    assert [t["hash"] for t in value["turns"]] == doc.turn_sha256s
+    # The run hashes are a row of their own, which no confirmation reads.
+    said = [w for s, _r, w in _ana().turns if s.startswith("Ana")]
+    runs = _rows(world, speaker_items.PREVIEW_RUNS)[("eng", "zoom://1/a")]
+    assert runs == {"runs": sorted(sm.quote_run_hashes(ORG, sm.quote_runs(said)))}
+    dumped = json.dumps(list(world.record.values()))
+    assert "ana" not in dumped.lower() and "billing" not in dumped and "@" not in dumped
+
+
+async def test_the_answers_hash_is_the_records_with_every_matched_name(world: World) -> None:
+    world.docs = [_ana(), _ana(uri="zoom://1/b")]
+    out = await _preview(world)
+    docs_ = _rows(world, speaker_items.PREVIEW_DOC)
+    part = sm.preview_namespace_sha256(
+        {uri: v["matched"] for (_ns, uri), v in docs_.items()},
+        {uri: [t["hash"] for t in v["turns"]] for (_ns, uri), v in docs_.items()},
+    )
+    assert out.preview_sha256 == sm.preview_sha256({"eng": part})
+
+
+# Fails when a block holds its documents' rows, run hashes included, until it ends.
+async def test_each_page_hands_its_rows_to_the_writer_before_the_next_page_loads(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(speaker_items, "WRITE_PAGE", 1)
+    world.docs = [_ana(uri=f"zoom://1/{i:02d}") for i in range(sp.PAGE + 1)]
+    await _preview(world)
+    events = [e for e in world.reads if e[0] in ("page", "write")]
+    first_write = events.index(("write", speaker_items.PREVIEW_DOC))
+    assert events.index(("page", "eng")) < first_write < len(events) - 1
+    assert ("page", "eng") in events[first_write:]
+    assert len(_rows(world, speaker_items.PREVIEW_DOC)) == sp.PAGE + 1
+
+
+async def test_a_namespace_answered_with_nothing_listed_keeps_its_marker(world: World) -> None:
+    out = await _preview(world)
+    assert out.namespaces[0].documents == []
+    assert [k[1:] for k in world.record] == [(speaker_items.PREVIEW_NAMESPACE, "eng", "")]
+
+
+async def test_a_namespace_left_unchecked_writes_no_record(world: World) -> None:
+    world.docs = [_ana()]
+    world.owed_too_many = {"eng"}
+    out = await _preview(world)
+    assert out.unchecked_namespaces == ["eng"]
+    assert world.record == {}
+
+
+async def test_the_record_keeps_every_decision_listed_past_its_cap_or_outside(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sp, "MAX_DECISIONS_LISTED", 1)
+    world.docs = [_ana()]
+    world.decisions = [
+        _decision("m1", "eng", quoting=True),
+        _decision("m2", "eng", quoting=True),
+        _decision("m9", "repo", quoting=False),
+    ]
+    block = (await _preview(world)).namespaces[0]
+    assert [d.memory_id for d in block.decisions_quoting] == ["m1"]
+    derived = _rows(world, speaker_items.PREVIEW_DERIVED)
+    states = {key: (v["state"], v["basis"], v["namespace"]) for (_ns, key), v in derived.items()}
+    assert states == {
+        speaker_items.key_text(("eng", "agent", "-", "-", "decision.m1")): (
+            "listed",
+            "quotes",
+            "eng",
+        ),
+        speaker_items.key_text(("eng", "agent", "-", "-", "decision.m2")): (
+            "past_cap",
+            "quotes",
+            "eng",
+        ),
+        speaker_items.key_text(("repo", "agent", "-", "-", "decision.m9")): (
+            "outside",
+            "names",
+            "repo",
+        ),
+    }
+    assert {tuple(v["source_keys"]) for v in derived.values()} == {("zoom://1/a",)}
+
+
+def test_quote_run_hashes_are_keyed_by_the_org_and_keep_no_word() -> None:
+    runs = sm.quote_runs(["we ship the billing change on friday after the review"])
+    mine = sm.quote_run_hashes(ORG, runs)
+    assert len(mine) == len(runs) and mine == sm.quote_run_hashes(ORG, sorted(runs))
+    assert not mine & sm.quote_run_hashes("globex", runs)
+    assert not any("billing" in h for h in mine)
+    assert sm.quote_run_hashes(ORG, sm.quote_runs(["too short"])) == frozenset()
 
 
 # ============================================================

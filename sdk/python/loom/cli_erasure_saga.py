@@ -56,7 +56,10 @@ _SECTIONS: Final = (
 )
 _SEP: Final = "  "
 _DOT: Final = " · "
-_STALE: Final = "This person's words in a selected document changed since the preview."
+_STALE: Final = (
+    "This person's words in a selected document changed since the preview, or Loom no "
+    "longer holds the preview (it is more than 89 days old)."
+)
 
 
 def add_erase_parser(speaker_cmds: Any) -> None:
@@ -342,7 +345,8 @@ def warning_lines(saved: Mapping[str, Any], path: str, *, session: Sequence[str]
     if left := answer.get("unchecked_namespaces") or []:
         out.append(
             f"{_plural(len(left), 'namespace was', 'namespaces were')} not checked and "
-            f"{'is' if len(left) == 1 else 'are'} not erased: preview them with --namespace"
+            f"{'is' if len(left) == 1 else 'are'} not erased: preview them with "
+            "--unchecked-from"
         )
     for b in answer.get("namespaces") or []:
         for u in b.get("unchecked") or []:
