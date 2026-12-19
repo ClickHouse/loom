@@ -23,6 +23,7 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
+from server.core.listed_names import quoted_name
 from server.identity.api.models_org import (
     Org,
     OrgClaimed,
@@ -127,7 +128,7 @@ async def handle_update(inp: OrgUpdateInput) -> OrgClaimed:
         _, token_org = current_caller()
         if inp.state == "suspended" and token_org == inp.name:
             raise ValidationError(
-                f"this token acts in org {inp.name!r}, so it could not reactivate it: "
+                f"this token acts in org {quoted_name(inp.name)}, so it could not reactivate it: "
                 "suspend it with a token of another org"
             )
         changed = await org_claims.update_row(inp.name, inp.version, actor, state=inp.state)
@@ -136,8 +137,8 @@ async def handle_update(inp: OrgUpdateInput) -> OrgClaimed:
         row = await org_admin_changes.org_here(inp.name)
         if row["version"] != inp.version:
             raise PreconditionFailedError(
-                f"org {inp.name!r} is at version {row['version']}, not {inp.version}: read it "
-                "again",
+                f"org {quoted_name(inp.name)} is at version {row['version']}, not {inp.version}: "
+                "read it again",
                 reason="version",
             )
         if inp.add_org_admin:

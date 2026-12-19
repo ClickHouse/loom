@@ -101,8 +101,8 @@ A non-2xx response from `POST /v1/<op>` has one body shape:
   presence or grep presence over a `namespaces` list, lists the refused ones between
   brackets, each quoted, or gives their count when they cannot be listed together: when
   one of them would read `(name not shown)`, or when together they are more than 2,046
-  bytes as an answer lists them or as the list writes them. A name that is not valid
-  UTF-8, that is more than 2,046 bytes as an answer lists it (the bound of
+  bytes as an answer lists them or as the list writes them. A name that is empty, that is
+  not valid UTF-8, that is more than 2,046 bytes as an answer lists it (the bound of
   [unknown fields](./http-api.md#unknown-and-removed-fields)), or whose quoted form is
   more than 2,046 bytes, is written `(name not shown)` and is never cut.
   `IDENTITY_INCOMPLETE`, `RATE_LIMITED`, `UNKNOWN_BRANCH` and the refusal of branches that

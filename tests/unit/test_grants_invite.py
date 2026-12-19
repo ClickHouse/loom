@@ -316,7 +316,7 @@ async def test_a_verified_email_is_granted_under_its_handle(world: World) -> Non
 
 @pytest.mark.asyncio
 async def test_a_handle_no_account_holds_is_refused_and_writes_nothing(world: World) -> None:
-    with pytest.raises(NotFoundError, match="no account in o signs in as 'robinn'"):
+    with pytest.raises(NotFoundError, match="no account in 'o' signs in as 'robinn'"):
         await invite("robinn")
     assert world.grants == [] and world.invites == {}
 

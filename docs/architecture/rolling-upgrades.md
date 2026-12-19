@@ -7967,16 +7967,22 @@ in ClickHouse as before.
      `the grants of its owner` and `the claims of a token`. A text that names an org
      alone reads the same on both builds for an org that can be listed, holds no quote
      mark and no character that renders as nothing; N writes any other org by the same
-     rule, where N-1 writes it as `repr` does. Eight such texts name the org bare on
+     rule, where N-1 writes it as `repr` does. Twelve such texts name the org bare on
      N-1 and between quotes on N: the two refusals of a delegated token whose creator
      is not active, or holds too low a grant, in the org; the refusal of an erasure
      preview whose namespace classification cannot be read; the refusal of an
-     invitation accepted from another org; a collection title no free name derives
-     from; a group the org does not hold; an erasure backend's transport error; and a
-     decision extraction whose model calls are held. In an MCP validation refusal N
-     writes an unknown key, a path key or a message that holds a character that
-     renders as nothing as a quoted name with the escape; N-1 writes the character as
-     it is. N's refusal of a code
+     invitation accepted from another org; the refusal of an invitation to a login
+     handle no account of the org signs in as; a collection title no free name derives
+     from; a group the org does not hold; an erasure backend's transport error; a
+     decision extraction whose model calls are held; and the refusals of a change of
+     an org's collection tree, model-call switch or default retention that another
+     change holds, that cannot be claimed or that did not finish in time. In an MCP
+     validation refusal N writes a path key or a message that holds a character that
+     renders as nothing as a quoted name with the escape, where N-1 writes the
+     character as it is; N writes an unknown key by the same rule, N-1 as `repr`
+     does. N's `loom_op` refusal of a key it does not read lists its keys by the same
+     rule, or names none when they cannot be listed together, where N-1 writes each
+     as `repr` does. N's refusal of a code
      operation that checks several namespaces at once gives the count of the refused
      namespaces when they cannot be listed together, where N-1 lists them. N's code or
      tracker index refusal over MCP writes the token's subject quoted, N-1 bare.

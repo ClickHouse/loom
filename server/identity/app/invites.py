@@ -176,8 +176,8 @@ async def handle_grants_invite(input: GrantsInviteInput) -> GrantsInviteOutput:
         return await _granted(input, person)
     if "@" not in person:
         raise NotFoundError(
-            f"no account in {input.org} signs in as {person!r}: check the login handle, "
-            "or invite them by email"
+            f"no account in {quoted_name(input.org)} signs in as {person!r}: check the login "
+            "handle, or invite them by email"
         )
     if not valid_signup_email(person.lower()):
         # One plain address, so it names one recipient and keys its own mail limit.

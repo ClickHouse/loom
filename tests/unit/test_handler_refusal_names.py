@@ -9,7 +9,8 @@ gate placed keeps `from_namespace` by the ledger's identifier rule. The index re
 MCP writes the token's subject the same way. The code fan-out lists the namespaces it
 refused between brackets, or gives their count. A text that wrote a plain name between
 quotes reads the same. A text that names an org alone writes it as a quoted name, and the
-`loom_op` refusal of a key it does not read writes each key as one.
+`loom_op` refusal of a key it does not read lists its keys as quoted names, or names none
+when they cannot be listed together.
 
 `memory.copy_to`, `memory.cross_promote` and `procedure.fork` run behind the real router,
 the real MCP tool call and the real `/mcp` endpoint (`tests.unit.nesting_transports`),
@@ -28,7 +29,9 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -39,34 +42,39 @@ import server.auth.authz as authz
 import server.auth.bearer as bearer_mod
 import server.code.app.member_writes as member_writes
 from server.assistant.app import runtime
-from server.auth import delegation
+from server.auth import delegation, grant_claims, local_orgs
 from server.auth.jwt import AuthInfo
 from server.code.app import coverage_watch, repo_admin, search_fanout
 from server.code.app.index import maintainers
-from server.core import scan_slots, tenant_slots
+from server.core import instances, org_names, scan_slots, tenant_slots
 from server.core.errors import (
     AuthInsufficientError,
+    GrantBusyError,
     LoomServerError,
     OrgNameRetiredError,
     OrgNotFoundError,
     OrgSuspendedError,
     RateLimitedError,
+    ValidationError,
     WrongCellError,
     register_exception_handler,
 )
 from server.core.listed_names import NAME_NOT_SHOWN, quoted_name, quoted_scope
 from server.erasure.app import speaker_preview, speaker_saga
 from server.identity.api.models_collections import CollectionCreateInput, CollectionMoveInput
+from server.identity.api.models_org import OrgUpdateInput
 from server.identity.api.models_skills import SkillUsageInput
 from server.identity.app import (
     collections,
     conversation_logging,
     namespace_membership,
+    org_admin,
     registration,
     skill_usage,
     token_grants,
 )
 from server.identity.app import namespace as namespace_app
+from server.identity.app import orgs as org_ops
 from server.identity.store import namespaces as namespaces_repo
 from server.knowledge.app import conversations
 from server.memory.api.models_crud import MemoryVerifyInput
@@ -74,6 +82,9 @@ from server.memory.app import verify
 from server.observability.event_args import bounded_error
 from server.operations import registry
 from server.operations.base import Operation, Role
+from server.router import directory as router_directory
+from server.router import identity as router_identity
+from server.router import orgs as router_orgs
 from server.settings import settings
 from server.transport import access_refusal, mcp_op
 from server.transport import mcp as mcp_mod
@@ -972,6 +983,385 @@ def test_a_plain_org_in_a_text_that_quoted_reads_as_before() -> None:
     assert WrongCellError(org, cell="cell-b").message == (
         f"org {org!r} is not held by this cell: it is placed in cell 'cell-b'. Call that cell."
     )
+
+
+def test_the_refusal_of_an_empty_org_shows_no_name() -> None:
+    """Fails when the refusal of a call that names an empty org writes the empty name
+    between quotes: a name that is empty is not shown."""
+    with pytest.raises(ValidationError) as refused:
+        org_admin.one_org("")
+    assert refused.value.message == f"org must name one org, got {NAME_NOT_SHOWN}"
+
+
+# A plain org beside the orgs of `_EACH_ORG`: a text that wrote the org between quotes
+# reads the same for it.
+_EACH_ORG_AND_PLAIN = pytest.mark.parametrize(
+    "org_id", ["plain", "both-marks", "invisible", "long"]
+)
+
+
+def _reads(message: str, expected: str, org: str) -> None:
+    """`message` is `expected`, and where the rule writes `org` another way than as sent
+    it holds the org by the rule alone (`_names_the_org`)."""
+    assert message == expected, message[:300]
+    if quoted_name(org) != f"'{org}'":
+        _names_the_org(message, org)
+
+
+# One row of the deployment's own org directory, as a change reads it under the org's
+# lease.
+_ROW = {
+    "version": 1,
+    "state": "active",
+    "owner_claim_version": 1,
+    "request_hash": "00",
+    "suspended_at": None,
+}
+_SUSPENDED_AT = local_orgs._now()
+_DELETABLE_AT = local_orgs._iso(_SUSPENDED_AT + timedelta(days=1))
+_CLAIM = (b"", 5, 60)
+
+
+def _created(org: str, origin: org_names.OrgOrigin) -> Any:
+    return local_orgs.create(org, "Acme", origin, "admin", nonce="", claim_hash=b"", claim_ttl_s=60)
+
+
+def _deleted(org: str) -> Any:
+    return local_orgs.delete(org, "admin", grace_s=86_400, immediate=False, reason="")
+
+
+# Each refusal of the deployment's own org directory that names its org: the row the
+# change reads, the change, and the text for the org as the rule writes it.
+_DIRECTORY: dict[str, tuple[dict[str, Any] | None, Callable[[str], Any], str]] = {
+    "created-by-another-request": (
+        _ROW,
+        lambda org: _created(org, "admin"),
+        "org {org} exists: another request created it",
+    ),
+    "in-use": (
+        None,
+        lambda org: _created(org, "self_service"),
+        "org {org} exists: it is in use",
+    ),
+    "update-of-no-row": (
+        None,
+        lambda org: local_orgs.update(org, 1, "admin"),
+        "the org directory has no org {org}",
+    ),
+    "update-at-another-version": (
+        _ROW,
+        lambda org: local_orgs.update(org, 2, "admin"),
+        "org {org} is at version 1, not 2: read it again",
+    ),
+    "update-of-a-deleting-org": (
+        {**_ROW, "state": "deleting"},
+        lambda org: local_orgs.update(org, 1, "admin"),
+        "org {org} is deleting: only an active or suspended org changes",
+    ),
+    "reissue-at-another-claim-version": (
+        _ROW,
+        lambda org: local_orgs.update(org, 1, "admin", claim=_CLAIM),
+        "org {org} is at claim version 1, so a reissue is claim version 2",
+    ),
+    "delete-of-no-row": (None, _deleted, "the org directory has no org {org}"),
+    "delete-of-an-active-org": (
+        _ROW,
+        _deleted,
+        "org {org} is active: suspend it with org.update before deleting it",
+    ),
+    "delete-inside-the-grace": (
+        {**_ROW, "state": "suspended", "suspended_at": _SUSPENDED_AT},
+        _deleted,
+        "org {org} was suspended less than its grace ago: delete it after "
+        f"{_DELETABLE_AT}, or now with immediate and a reason",
+    ),
+    "close-of-no-row": (None, local_orgs.mark_deleted, "the org directory has no org {org}"),
+    "close-of-an-active-org": (_ROW, local_orgs.mark_deleted, "org {org} is active, not deleting"),
+    "claim-spent": (
+        None,
+        lambda org: local_orgs.claimed(org, 1, b""),
+        "org {org}'s owner claim is spent, expired or reissued",
+    ),
+}
+
+
+@_EACH_ORG_AND_PLAIN
+@pytest.mark.parametrize("text", sorted(_DIRECTORY))
+def test_the_org_directory_names_the_org_through_the_rule(
+    monkeypatch: pytest.MonkeyPatch, text: str, org_id: str
+) -> None:
+    """Fails when a refusal of the deployment's own org directory writes the org another
+    way than the rule does, or changes a byte for a plain org. The name rule, which
+    answers before a create reads the directory, is stubbed."""
+    row, change, words = _DIRECTORY[text]
+
+    @asynccontextmanager
+    async def _changing(org: str) -> AsyncIterator[dict[str, Any] | None]:
+        yield row
+
+    async def _in_use(org: str) -> bool:
+        return True
+
+    monkeypatch.setattr(local_orgs, "_changing", _changing)
+    monkeypatch.setattr(local_orgs, "in_use", _in_use)
+    monkeypatch.setattr(instances, "every_live_replica_at", lambda migration: True)
+    monkeypatch.setattr(org_names, "chosen_refusal", lambda *args, **kwargs: "")
+    org = _NAMES[org_id]
+    with pytest.raises(LoomServerError) as refused:
+        asyncio.run(change(org))
+    _reads(refused.value.message, words.format(org=quoted_name(org)), org)
+
+
+class _RouterRows:
+    """The router's directory as the statements of one change read it: `row` answers each
+    read of one row, `value` each read of one value, and nothing is written."""
+
+    def __init__(self, row: dict[str, Any] | None = None, value: Any = None) -> None:
+        self.row, self.value = row, value
+
+    @asynccontextmanager
+    async def session(self) -> AsyncIterator[_RouterRows]:
+        yield self
+
+    @asynccontextmanager
+    async def transaction(self) -> AsyncIterator[None]:
+        yield
+
+    async def execute(self, statement: str, *args: Any) -> None:
+        return None
+
+    async def fetch(self, statement: str, *args: Any) -> list[Any]:
+        return []
+
+    async def fetchrow(self, statement: str, *args: Any) -> dict[str, Any] | None:
+        return self.row
+
+    async def fetchval(self, statement: str, *args: Any) -> Any:
+        return self.value
+
+
+_CELL = "cell-a"
+# One row of the router's directory, placed on `_CELL`, which has read the directory to
+# its end.
+_PLACED = {**_ROW, "cell": _CELL, "reconciled_generation": 1, "mutation_generation": 1}
+_NO_ROWS = _RouterRows()
+_ROUTER_DELETABLE_AT = datetime.now(UTC) + timedelta(days=1)
+
+
+def _router_created(org: str) -> Any:
+    return router_orgs.create(
+        _CELL,
+        "credential",
+        name=org,
+        display_name="Acme",
+        origin="admin",
+        actor="admin",
+        refusal=lambda cell: "",
+    )
+
+
+def _router_updated(org: str, version: int, **change: Any) -> Any:
+    return router_orgs.update(_CELL, "credential", name=org, version=version, actor="a", **change)
+
+
+def _router_deleted(org: str) -> Any:
+    return router_orgs.delete(
+        _CELL, "credential", name=org, actor="admin", grace_s=86_400, immediate=False, reason=""
+    )
+
+
+# Each refusal of the router's org directory that names its org: the row and the value
+# its statements read, the change, and the text for the org as the rule writes it.
+_ROUTER: dict[str, tuple[_RouterRows, Callable[[str], Any], str]] = {
+    "created-by-another-request": (
+        _RouterRows({**_PLACED, "request_hash": b"\x00"}),
+        _router_created,
+        "org {org} exists: another request created it, or it was registered",
+    ),
+    "retired": (
+        _RouterRows({**_PLACED, "state": "deleted"}),
+        _router_created,
+        "org {org} was deleted, and its name is retired",
+    ),
+    "another-spelling": (
+        _RouterRows(),
+        _router_created,
+        "org {org} exists: another spelling of org {spelling}",
+    ),
+    "no-row": (
+        _RouterRows(),
+        lambda org: router_orgs.get(_CELL, "credential", org),
+        "the org directory has no org {org}",
+    ),
+    "update-at-another-version": (
+        _RouterRows(_PLACED),
+        lambda org: _router_updated(org, 2),
+        "org {org} is at version 1, not 2: read it again",
+    ),
+    "update-of-a-deleting-org": (
+        _RouterRows({**_PLACED, "state": "deleting"}),
+        lambda org: _router_updated(org, 1),
+        "org {org} is deleting: only an active or suspended org changes",
+    ),
+    "reissue-at-another-claim-version": (
+        _RouterRows(_PLACED),
+        lambda org: _router_updated(org, 1, claim=_CLAIM),
+        "org {org} is at claim version 1, so a reissue is claim version 2, not 5",
+    ),
+    "delete-of-an-active-org": (
+        _RouterRows(_PLACED),
+        _router_deleted,
+        "org {org} is active: suspend it with org.update before deleting it",
+    ),
+    "delete-inside-the-grace": (
+        _RouterRows({**_PLACED, "state": "suspended"}, _ROUTER_DELETABLE_AT),
+        _router_deleted,
+        "org {org} was suspended less than its grace ago: delete it after "
+        f"{_ROUTER_DELETABLE_AT.isoformat()}, or now with immediate and a reason",
+    ),
+    "close-of-an-active-org": (
+        _RouterRows(_PLACED),
+        lambda org: router_orgs.deleted(_CELL, "credential", org),
+        "org {org} is active, not deleting",
+    ),
+    "claim-spent": (
+        _RouterRows(_PLACED),
+        lambda org: router_orgs.claimed(
+            _CELL, "credential", name=org, claim_version=1, claim_hash=b""
+        ),
+        "org {org}'s owner claim is spent, expired or reissued",
+    ),
+    "not-placed": (
+        _NO_ROWS,
+        lambda org: router_identity._refuse_unplaced(_NO_ROWS, _CELL, {org}, lock=False),
+        "org {org} is not placed on cell 'cell-a', or is deleted",
+    ),
+}
+
+
+@_EACH_ORG_AND_PLAIN
+@pytest.mark.parametrize("text", sorted(_ROUTER))
+def test_the_routers_org_directory_names_the_org_through_the_rule(
+    monkeypatch: pytest.MonkeyPatch, text: str, org_id: str
+) -> None:
+    """Fails when a refusal of the router's org directory writes the org, or the other
+    spelling of it that is placed, another way than the rule does, or changes a byte for
+    a plain org."""
+    rows, change, words = _ROUTER[text]
+
+    async def _first_cell(conn: Any, cell_name: str, presented: str, **kwargs: Any) -> Any:
+        return {"is_first": True}
+
+    async def _spelling(conn: Any, org: str) -> str:
+        return org.swapcase()
+
+    monkeypatch.setattr(router_directory, "session", rows.session)
+    monkeypatch.setattr(router_directory, "case_variant", _spelling)
+    monkeypatch.setattr(router_orgs, "calling_cell", _first_cell)
+    org = _NAMES[org_id]
+    with pytest.raises(router_orgs.OrgRefused) as refused:
+        asyncio.run(change(org))
+    expected = words.format(org=quoted_name(org), spelling=quoted_name(org.swapcase()))
+    _reads(refused.value.reason, expected, org)
+
+
+# The words of each busy refusal that names an org alone, before the org.
+_BUSY: dict[str, tuple[Callable[[str], Any], str]] = {
+    "collections": (grant_claims.collections_change, "the collections of "),
+    "model-calls": (grant_claims.model_calls_change, "the model-call switch of "),
+    "retention": (grant_claims.org_retention_change, "the default retention of "),
+}
+
+
+@_EACH_ORG_AND_PLAIN
+@pytest.mark.parametrize("change", sorted(_BUSY))
+def test_a_busy_refusal_of_an_orgs_change_names_the_org_through_the_rule(
+    monkeypatch: pytest.MonkeyPatch, change: str, org_id: str
+) -> None:
+    """Fails when the refusal of a change of an org's collection tree, model-call switch
+    or default retention, while another change holds it, writes the org another way than
+    the rule does."""
+
+    async def _held_by_another(name: str, **kwargs: Any) -> None:
+        return None
+
+    async def _attempt(claim: Any) -> None:
+        async with claim:
+            raise AssertionError("the claim was taken")
+
+    monkeypatch.setattr(grant_claims, "take", _held_by_another)
+    claimed, words = _BUSY[change]
+    org = _NAMES[org_id]
+    with pytest.raises(GrantBusyError) as busy:
+        asyncio.run(_attempt(claimed(org)))
+    expected = f"another change to {words}{quoted_name(org)} is running; retry shortly"
+    _reads(busy.value.message, expected, org)
+
+
+# An org of the longest name an op's input admits, which no answer lists.
+_ORG_AT_THE_INPUT_BOUND = "x" * 2_048
+_UPDATES: dict[str, tuple[dict[str, Any], str]] = {
+    "suspension-by-its-own-token": (
+        {"state": "suspended"},
+        "this token acts in org {org}, so it could not reactivate it: suspend it with a "
+        "token of another org",
+    ),
+    "admin-change-at-another-version": (
+        {"add_org_admin": "bob"},
+        "org {org} is at version 3, not 1: read it again",
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    "org",
+    ["team-alpha", _NAMES["both-marks"], _NAMES["invisible"], _ORG_AT_THE_INPUT_BOUND],
+    ids=["plain", "both-marks", "invisible", "past-bound"],
+)
+@pytest.mark.parametrize("text", sorted(_UPDATES))
+def test_an_org_update_refusal_names_the_org_through_the_rule(
+    monkeypatch: pytest.MonkeyPatch, text: str, org: str
+) -> None:
+    """Fails when `org.update` refuses a suspension by a token of the org itself, or an
+    org admin change at another version, in a text that writes the org another way than
+    the rule does."""
+
+    async def _row(name: str) -> dict[str, Any]:
+        return {"version": 3}
+
+    monkeypatch.setattr(org_ops, "_admin", lambda **kwargs: "admin")
+    monkeypatch.setattr(org_ops, "current_caller", lambda: ("alice", org))
+    monkeypatch.setattr(org_ops.org_admin_changes, "org_here", _row)
+    change, words = _UPDATES[text]
+    with pytest.raises(LoomServerError) as refused:
+        asyncio.run(org_ops.handle_update(OrgUpdateInput(name=org, version=1, **change)))
+    _reads(refused.value.message, words.format(org=quoted_name(org)), org)
+
+
+@_EACH_ORG
+def test_the_org_name_rule_names_a_refused_name_through_the_rule(org_id: str) -> None:
+    """Fails when the refusal of a name no new org may take writes the name another way
+    than the rule does."""
+    org = _NAMES[org_id]
+    message = org_names.chosen_refusal(org, frozenset())
+    assert message == (
+        f"org name {quoted_name(org)} is not a DNS label: 1 to 63 of a-z, 0-9 and '-', "
+        "starting and ending with a letter or digit"
+    )
+    _names_the_org(message, org)
+
+
+def test_the_loom_op_refusal_lists_its_keys_together_or_names_none() -> None:
+    """Fails when the refusal of a `loom_op` call that carries a key whose quoted form is
+    past the bound on a listed name writes `(name not shown)` between the names of its
+    other keys, or when `ignored_args` stops holding keys that can be listed as sent."""
+    keys = ["'" * 600, "plain"]
+    body = mcp_op._envelope_refusal(keys, "loom_op reads only op and arguments", "")
+    assert body["error"] == (
+        "loom_op reads only op and arguments; a key beside them is too large or invalid "
+        "to name; nothing ran"
+    )
+    assert body["ignored_args"] == keys
 
 
 def test_the_loom_op_refusal_of_a_key_it_does_not_read_writes_each_key_quoted() -> None:

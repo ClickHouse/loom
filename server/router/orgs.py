@@ -89,17 +89,21 @@ def _unauthorized() -> OrgRefused:
 
 
 def _exists(name: str, why: str) -> OrgRefused:
-    return OrgRefused(f"org {name!r} exists: {why}", status=409, code="ORG_EXISTS")
+    return OrgRefused(f"org {quoted_name(name)} exists: {why}", status=409, code="ORG_EXISTS")
 
 
 def _retired(name: str) -> OrgRefused:
     return OrgRefused(
-        f"org {name!r} was deleted, and its name is retired", status=409, code="ORG_NAME_RETIRED"
+        f"org {quoted_name(name)} was deleted, and its name is retired",
+        status=409,
+        code="ORG_NAME_RETIRED",
     )
 
 
 def _not_found(name: str) -> OrgRefused:
-    return OrgRefused(f"the org directory has no org {name!r}", status=404, code="ORG_NOT_FOUND")
+    return OrgRefused(
+        f"the org directory has no org {quoted_name(name)}", status=404, code="ORG_NOT_FOUND"
+    )
 
 
 def answer(row: Any) -> dict[str, Any]:
@@ -139,7 +143,7 @@ def claim_values(row: dict[str, Any]) -> list[Any]:
 
 def _spent(name: str) -> OrgRefused:
     return OrgRefused(
-        f"org {name!r}'s owner claim is spent, expired or reissued",
+        f"org {quoted_name(name)}'s owner claim is spent, expired or reissued",
         status=409,
         code="OWNER_CLAIM_SPENT",
     )
@@ -217,7 +221,7 @@ async def create(
         if await conn.fetchval("SELECT 1 FROM loom_router.placements WHERE org = $1", name):
             raise _exists(name, "it is placed, and backfill registers it")
         if variant := await directory.case_variant(conn, name):
-            raise _exists(name, f"another spelling of org {variant!r}")
+            raise _exists(name, f"another spelling of org {quoted_name(variant)}")
         if reason := org_names.chosen_refusal(
             name, await directory.reserved_names(conn), reserved_ok=origin == "admin"
         ):
@@ -437,21 +441,23 @@ async def update(
             raise _not_found(name)
         if row["version"] != version:
             raise OrgRefused(
-                f"org {name!r} is at version {row['version']}, not {version}: read it again",
+                f"org {quoted_name(name)} is at version {row['version']}, not {version}: "
+                "read it again",
                 status=409,
                 code="PRECONDITION_FAILED",
             )
         if row["state"] not in (ACTIVE, SUSPENDED):
             raise OrgRefused(
-                f"org {name!r} is {row['state']}: only an active or suspended org changes",
+                f"org {quoted_name(name)} is {row['state']}: "
+                "only an active or suspended org changes",
                 status=409,
                 code="PRECONDITION_FAILED",
                 extra={"reason": "state"},
             )
         if claim is not None and claim[1] != row["owner_claim_version"] + 1:
             raise OrgRefused(
-                f"org {name!r} is at claim version {row['owner_claim_version']}, so a "
-                f"reissue is claim version {row['owner_claim_version'] + 1}, not {claim[1]}",
+                f"org {quoted_name(name)} is at claim version {row['owner_claim_version']}, "
+                f"so a reissue is claim version {row['owner_claim_version'] + 1}, not {claim[1]}",
                 status=409,
                 code="PRECONDITION_FAILED",
             )
@@ -516,7 +522,8 @@ async def delete(
             return answer(row)
         if row["state"] != SUSPENDED:
             raise OrgRefused(
-                f"org {name!r} is {row['state']}: suspend it with org.update before deleting it",
+                f"org {quoted_name(name)} is {row['state']}: "
+                "suspend it with org.update before deleting it",
                 status=409,
                 code="ORG_NOT_SUSPENDED",
             )
@@ -528,7 +535,7 @@ async def delete(
         )
         if deletable_at is not None and not immediate:
             raise OrgRefused(
-                f"org {name!r} was suspended less than its grace ago: delete it after "
+                f"org {quoted_name(name)} was suspended less than its grace ago: delete it after "
                 f"{deletable_at.isoformat()}, or now with immediate and a reason",
                 status=409,
                 code="ORG_DELETE_GRACE",
@@ -565,7 +572,7 @@ async def deleted(cell_name: str, presented: str, name: str) -> dict[str, Any]:
             return answer(row)
         if row["state"] != DELETING:
             raise OrgRefused(
-                f"org {name!r} is {row['state']}, not deleting",
+                f"org {quoted_name(name)} is {row['state']}, not deleting",
                 status=409,
                 code="PRECONDITION_FAILED",
             )

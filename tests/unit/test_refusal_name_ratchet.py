@@ -102,7 +102,7 @@ BASELINE = {
     "server/identity/app/claim_release.py": 2,
     "server/identity/app/collections.py": 7,
     "server/identity/app/grants.py": 11,
-    "server/identity/app/invites.py": 5,
+    "server/identity/app/invites.py": 4,
     "server/identity/app/me_service_accounts.py": 1,
     "server/identity/app/namespace.py": 3,
     "server/identity/app/namespace_membership.py": 6,
