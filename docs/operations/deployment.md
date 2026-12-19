@@ -349,13 +349,12 @@ back.
   `loom secrets reseal` refuses while a model change is pending: let a rebuild finish, and
   retry or discard a failed one in Admin › Models first. Under the Postgres authority it
   also refuses, `--dry-run` and `--check` included, until the upgrade's first boot or
-  `loom migrate` has copied the model configurations into Postgres, so the upgrade that
-  copies them cannot publish a root change: keep `LOOM_JWT_SECRET` as it is (on Helm,
-  `mustMatchChange.publish` too), and publish a root change with a later upgrade, once the
-  new build serves. The keyring commands and `loom mint-token` refuse to run with any
-  other root secret than the one recorded; `/v1/health` (`keyring_root_mismatch`,
-  `signing_keys_unsealable`) and `loom doctor` (`signing_keyring`) flag a process that
-  holds another.
+  `loom migrate` has copied the signing keys, the sessions' refresh grants and the model
+  provider configurations into Postgres, so the upgrade that copies them publishes no root
+  change ([the full stop from 1.4](./upgrades.md#the-full-stop-from-14)). The keyring
+  commands and `loom mint-token` refuse to run with any other root secret than the one
+  recorded; `/v1/health` (`keyring_root_mismatch`, `signing_keys_unsealable`) and
+  `loom doctor` (`signing_keyring`) flag a process that holds another.
 - **`LOOM_PLATFORM_ADMINS`.** Tokens and grants carry only `viewer`, `writer` or
   `admin` on namespaces. A login handle promotes that password account; an email
   promotes only an OIDC sign-in whose provider verified it (a self-signup email never
