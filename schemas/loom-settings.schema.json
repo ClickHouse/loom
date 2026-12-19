@@ -4370,6 +4370,12 @@
           "type": "integer",
           "description": "Bytes the upload parts of one chat archive import may hold together; a dry run past it is refused (ARCHIVE_TOO_LARGE) and reads no part's bytes."
         },
+        "knowledge_source_deletion_lag_max_seconds": {
+          "default": 259200,
+          "minimum": 3600,
+          "type": "integer",
+          "description": "Seconds a source's deletion clock (its last complete listing) may age before its catalogue card reads it behind, and at twice this, for a source shown to every reader of its namespace, `ops.incidents` lists a `source_contract` incident. A longer bound a source declares is clamped to it. Serving does not change."
+        },
         "knowledge_source_follow_max_channels": {
           "default": 500,
           "maximum": 5000,

@@ -88,6 +88,13 @@ def facet_value(value: str) -> str:
     return _FACET_DROPPED.sub("", value.lower())[:TAG_VALUE_MAX]
 
 
+def channel_tag(cid: str, name: str = "") -> str:
+    """A chat channel's facet tag, `channel:<name>` (`facet_value`), its id when it has no
+    name; '' when that leaves no value."""
+    value = facet_value(name or cid)
+    return CHANNEL_PREFIX + value if value else ""
+
+
 def path_facets(path: str, root: str, segments: int) -> list[str]:
     """`path:<directory>` for each of the first `segments` directories of the file at
     `path` under `root` (`facet_value`), outermost first and distinct; [] when `segments`
@@ -114,8 +121,8 @@ def managed(
     tags = [*w.admin, *w.item_tags.get(item, ())]
     if CHANNEL_PREFIX in w.prefixes and item.startswith(CHANNEL_ITEM):
         cid = item.removeprefix(CHANNEL_ITEM)
-        if name := facet_value(channel_name or w.channel_names.get(cid) or cid):
-            tags.append(CHANNEL_PREFIX + name)
+        if tag := channel_tag(cid, channel_name or w.channel_names.get(cid, "")):
+            tags.append(tag)
     if CREATED_PREFIX in w.prefixes and (at := parse_iso_aware(metadata.get(CREATED_KEY))):
         tags.append(f"{CREATED_PREFIX}{at:%Y-%m}")
     if str(metadata.get(ITEM_TYPE_KEY) or "") in w.author_types:

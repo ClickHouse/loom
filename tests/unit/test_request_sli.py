@@ -1385,6 +1385,12 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/knowledge/app/discussion_hits.py", "document_discussion", never),
         # Each namespace a legal hold listing names: an unverified verdict marks.
         ("server/knowledge/app/legal_holds.py", "_named_scope", cond),
+        # Each extra namespace a catalogue call names: an unverified verdict marks.
+        ("server/knowledge/app/catalog.py", "_namespaces", cond),
+        # A source's card is served either way; this picks whether an admin's parts are
+        # shown: the names of mirrored items no list admits, the listing clocks' codes
+        # and the card's lint.
+        ("server/knowledge/app/catalog.py", "_viewer", never),
         # (the ADMIN check refused the link; this picks 403 or NOT_A_TRACKER_NAMESPACE)
         ("server/code/app/repo_admin.py", "_tracker_or_refuse", never),
         # (the scope's protection refused the change; this picks whether it is named)

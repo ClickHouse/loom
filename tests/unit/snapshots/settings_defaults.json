@@ -754,6 +754,7 @@
  "knowledge_source_acl_stale_seconds": 3600,
  "knowledge_source_archive_jobs_max_per_org": 2,
  "knowledge_source_archive_max_bytes": 21474836480,
+ "knowledge_source_deletion_lag_max_seconds": 259200,
  "knowledge_source_follow_max_channels": 500,
  "knowledge_source_governance_behind_interval_seconds": 30,
  "knowledge_source_max_documents": 50000,

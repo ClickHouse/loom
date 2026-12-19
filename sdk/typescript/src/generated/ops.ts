@@ -6756,6 +6756,128 @@ export interface KnowledgeBulkDeleteOutput {
   total_chunks_tombstoned: number;
 }
 
+export interface KnowledgeCatalogInput {
+  org: string;
+  namespace: string;
+  namespaces?: string[];
+  sources?: string[];
+  kinds?: string[];
+  fields?: Array<"items" | "mode" | "capabilities" | "clocks" | "data_sets" | "card_lint" | "lifecycle" | "pending_notice" | "rate" | "cost_30d" | "contract" | "progress" | "probe" | "mode_advice">;
+  include_items?: boolean;
+  lint?: boolean;
+}
+
+export interface Applied {
+  field: string;
+  requested: unknown;
+  served: unknown;
+  setting?: string | null;
+  reason?: string | null;
+}
+
+export interface Cut {
+  reason: "deadline" | "cap" | "limit" | "hub" | "nodes" | "reply_budget" | "transport_ceiling";
+  dropped?: number | null;
+  clipped?: number | null;
+  remaining?: number | null;
+  next?: NextCall | null;
+  next_live?: NextCall | null;
+}
+
+export interface NextCall {
+  op: string;
+  arguments?: Record<string, unknown>;
+}
+
+export interface CatalogCard {
+  type?: "source" | "repository_set" | "registration";
+  name: string;
+  namespace: string;
+  kind: string;
+  engine: "native" | "worker";
+  authority?: "primary" | "authoritative" | "corroborating" | "unrated";
+  owner: "namespace" | "person" | "worker";
+  state: "current" | "behind" | "not_syncing" | "paused" | "unknown";
+  description?: string | null;
+  tags?: string[];
+  date_kind?: string;
+  documents?: number | null;
+  facet_prefixes?: string[];
+  mode?: ModeView | null;
+  quality_tier?: "indexed_mirrored" | "indexed_namespace" | "rolling" | "cached" | "live" | "fetch_only" | null;
+  capabilities?: Record<string, WordView>;
+  clocks?: ClocksView | null;
+  data_sets?: DataSetView[];
+  items?: CatalogItem[];
+  tags_pending?: boolean | null;
+  card_lint?: CardLintFinding[] | null;
+}
+
+export interface ModeView {
+  computed: RungView;
+  capability_ceiling: RungView;
+  terms_ceiling: RungView;
+  admin_choice?: RungView | null;
+  missing?: string[];
+}
+
+export interface RungView {
+  name: "none" | "live" | "cache" | "rolling" | "index" | "delegated";
+  days?: number | null;
+  ttl_s?: number | null;
+}
+
+export interface WordView {
+  declared: boolean;
+  proven: boolean;
+  proven_at?: string | null;
+  reason?: string;
+}
+
+export interface ClocksView {
+  content?: ClockView | null;
+  permissions?: ClockView | null;
+  discoverability?: ClockView | null;
+  deletion?: ClockView | null;
+}
+
+export interface ClockView {
+  at?: string | null;
+  bound_s: number;
+  state: "current" | "behind" | "withheld" | "not_applicable";
+}
+
+export interface DataSetView {
+  name: string;
+  mode: ModeView;
+}
+
+export interface CatalogItem {
+  key: string;
+  name: string;
+  visibility: "full" | "name_only";
+  follow_state?: string;
+  confirmation?: string;
+  listing_state?: string;
+  description?: string | null;
+  tags?: string[];
+  documents?: number | null;
+  oldest_at?: string | null;
+  newest_at?: string | null;
+  content_state?: string | null;
+}
+
+export interface KnowledgeCatalogOutput {
+  coverage?: Coverage | null;
+  applied?: Applied[];
+  truncated?: boolean;
+  cut?: Cut | null;
+  ignored_args?: string[] | null;
+  namespaces_unread_count?: number | null;
+  set_changed?: boolean | null;
+  sources?: CatalogCard[];
+}
+
 export interface Citation {
   /** The document revision the citation names. */
   ref: CitationRef;
@@ -17667,7 +17789,7 @@ export interface OpsIncidentsInput {
 }
 
 export interface OpsIncident {
-  kind: "readiness" | "provider" | "worker" | "requests" | "quota";
+  kind: "readiness" | "provider" | "worker" | "requests" | "quota" | "source_contract";
   subject: string;
   severity: "warn" | "error";
   detail: string;
@@ -19594,14 +19716,6 @@ export interface LiveSearchHit {
   provider: "gdrive" | "notion" | "linear";
   content?: string;
   live?: true;
-}
-
-export interface Applied {
-  field: string;
-  requested: unknown;
-  served: unknown;
-  setting?: string | null;
-  reason?: string | null;
 }
 
 export interface SearchSection {
@@ -21573,6 +21687,7 @@ export type OpName =
   | "knowledge.add"
   | "knowledge.bulk_add"
   | "knowledge.bulk_delete"
+  | "knowledge.catalog"
   | "knowledge.citations.check"
   | "knowledge.corrections.apply"
   | "knowledge.corrections.cancel"
@@ -22133,6 +22248,7 @@ export interface OpMap {
   "knowledge.add": { input: KnowledgeAddInput; output: KnowledgeAddOutput };
   "knowledge.bulk_add": { input: KnowledgeBulkAddInput; output: KnowledgeBulkAddOutput };
   "knowledge.bulk_delete": { input: KnowledgeBulkDeleteInput; output: KnowledgeBulkDeleteOutput };
+  "knowledge.catalog": { input: KnowledgeCatalogInput; output: KnowledgeCatalogOutput };
   "knowledge.citations.check": { input: KnowledgeCitationsCheckInput; output: KnowledgeCitationsCheckOutput };
   "knowledge.corrections.apply": { input: KnowledgeCorrectionsApplyInput; output: KnowledgeCorrectionsApplyOutput };
   "knowledge.corrections.cancel": { input: KnowledgeCorrectionsCancelInput; output: KnowledgeCorrectionsCancelOutput };
@@ -22693,6 +22809,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.add", group: "knowledge", method: "add", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 115, audit: false, readOnly: false, appliedFields: {"change_note": "", "decisions": "", "derived_from": "", "expected_draft_sha256": "", "expected_revision": "outcome", "replaces": ""} },
   { name: "knowledge.bulk_add", group: "knowledge", method: "bulkAdd", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 2000, audit: false, readOnly: false, appliedFields: {"entries[].derived_from": "sources_linked", "entries[].expected_revision": "outcomes", "entries[].replaces": "replaces_linked"} },
   { name: "knowledge.bulk_delete", group: "knowledge", method: "bulkDelete", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 500, audit: true, readOnly: false },
+  { name: "knowledge.catalog", group: "knowledge", method: "catalog", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 500, audit: false, readOnly: true },
   { name: "knowledge.citations.check", group: "knowledge", method: "citationsCheck", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true, appliedFields: {"include_turns": ""} },
   { name: "knowledge.corrections.apply", group: "knowledge", method: "correctionsApply", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 45000, audit: true, readOnly: false },
   { name: "knowledge.corrections.cancel", group: "knowledge", method: "correctionsCancel", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
