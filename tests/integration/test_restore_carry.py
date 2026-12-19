@@ -144,6 +144,22 @@ def _count(ch_sync: Any, sql: str, org: str, **params: Any) -> int:
     return int(rows[0][0])
 
 
+def _put_back(ch_sync: Any, org: str, table: str, rows: list[Any], columns: Any) -> None:
+    """The org's rows of `table` replaced by `rows`, as the backup read them. The raw
+    client reads a `DateTime` as a naive UTC time and writes a naive one as local time:
+    each is marked UTC, so the rows keep their times in any zone."""
+    ch_sync.command(f"DELETE FROM loom.{table} WHERE org = {{o:String}}", parameters={"o": org})
+    if rows:
+        held = [[_utc(v) for v in r] for r in rows]
+        ch_sync.insert(f"loom.{table}", held, column_names=columns)
+
+
+def _utc(value: Any) -> Any:
+    if isinstance(value, datetime) and value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value
+
+
 async def test_a_restore_keeps_the_removals_made_after_the_backup(
     control_plane_url: str,
     mint_test_token: Any,
@@ -382,9 +398,7 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
 
     # The restore: the org's rows as the backup held them, every removed value back.
     for t, rows in backup.items():
-        ch_client.command(f"DELETE FROM loom.{t} WHERE org = {{o:String}}", parameters={"o": o.org})
-        if rows.result_rows:
-            ch_client.insert(f"loom.{t}", rows.result_rows, column_names=rows.column_names)
+        _put_back(ch_client, o.org, t, rows.result_rows, rows.column_names)
     # The recovery worker would resume the checkpoint the backup holds.
     stuck = {"stale_threshold_seconds": 0, "max_attempts": 1000, "batch_size": 100_000}
 
@@ -735,9 +749,7 @@ async def test_a_backup_between_a_session_census_and_its_receipt_keeps_the_turn_
     assert census < point - timedelta(seconds=CLOCK_MARGIN_S), carried
 
     for t, rows in backup.items():
-        ch_client.command(f"DELETE FROM loom.{t} WHERE org = {{o:String}}", parameters={"o": o.org})
-        if rows.result_rows:
-            ch_client.insert(f"loom.{t}", rows.result_rows, column_names=rows.column_names)
+        _put_back(ch_client, o.org, t, rows.result_rows, rows.column_names)
     stuck = {"stale_threshold_seconds": 0, "max_attempts": 1000, "batch_size": 100_000}
 
     async def resumable() -> set[str]:
@@ -890,9 +902,7 @@ async def test_a_session_run_after_the_backup_runs_again_over_an_earlier_complet
     assert census >= ended.replace(microsecond=0) + timedelta(seconds=CLOCK_MARGIN_S + 1), carried
 
     for t, rows in backup.items():
-        ch_client.command(f"DELETE FROM loom.{t} WHERE org = {{o:String}}", parameters={"o": o.org})
-        if rows.result_rows:
-            ch_client.insert(f"loom.{t}", rows.result_rows, column_names=rows.column_names)
+        _put_back(ch_client, o.org, t, rows.result_rows, rows.column_names)
     assert turns() == ["m-between"]
 
     async def applied(at: datetime, rc: int = 0, end: datetime = ended) -> str:
@@ -964,13 +974,11 @@ async def test_a_delete_carried_over_a_head_the_store_redacted_leaves_none_of_it
     assert await restore_carry.export(store, record, orgs={o.org}) == 0
 
     for t, rows in backup.items():
-        ch_client.command(f"DELETE FROM loom.{t} WHERE org = {{o:String}}", parameters={"o": o.org})
         held = rows.result_rows
         if t == "memory_versions":  # copied before the first version's row landed
             at = rows.column_names.index("memory_key")
             held = [r for r in held if r[at] != "k"]
-        if held:
-            ch_client.insert(f"loom.{t}", held, column_names=rows.column_names)
+        _put_back(ch_client, o.org, t, held, rows.column_names)
     secret = (
         "SELECT count() FROM loom.{table} WHERE org = {{o:String}} "
         "AND position(value, {{s:String}}) > 0"
@@ -985,3 +993,4 @@ async def test_a_delete_carried_over_a_head_the_store_redacted_leaves_none_of_it
     for table in ("memory", "memory_versions"):
         assert _count(ch_client, secret.format(table=table), o.org, s=_HEAD_SECRET) == 0, out
     assert not await o.served("u", "k")
+
