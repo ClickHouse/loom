@@ -10876,7 +10876,9 @@ in ClickHouse as before.
      group. N-1 reads the table by column name, writes a new row without the column and
      copies a row whole, so a row N-1 wrote reads as the default group and a group N wrote
      is kept by N-1's copy. N-1's writes name the columns it knows, so none resets the
-     column. A pod of N serving the default group keeps the presence row `code_shard/<host>`
+     column. N reads a repository's group from its oldest registry row, so a row N-1 wrote
+     later joins that row's group; removing the oldest row makes the next oldest the lead,
+     which can move a repository with a row N-1 wrote as a whole. A pod of N serving the default group keeps the presence row `code_shard/<host>`
      that N-1 reads; a group's rows are `code_shard_group/<group>/<host>`, which N-1 never
      counts as members. N-1 knows no group: it runs every entry it lists among the default
      group's members, so an entry N moved to a named group is run by both until the N-1

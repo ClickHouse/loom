@@ -23,10 +23,12 @@ import os
 import re
 import time
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
+from datetime import UTC, datetime
 from typing import Any
 
 from server.code.domain.index import shard_group
-from server.code.domain.index.remote import parse_remote
+from server.code.domain.index.remote import parse_remote, repo_key
 from server.code.domain.index.repos import (
     WHOLE_TREE,
     RepoConfig,
@@ -210,12 +212,29 @@ async def refresh_db_repos(*, force: bool = False, ch: Any | None = None) -> lis
 
 
 def _snapshot(rows: list[dict[str, Any]]) -> tuple[list[RepoConfig], frozenset[tuple[str, str]]]:
-    """The entries of the active rows, and the (org, namespace) of the page rows."""
+    """The entries of the active rows, and the (org, namespace) of the page rows. The page
+    rows of one repository (its org and `repo_key`, as `repos._mirror_ids` ties them) take
+    the stored group of the oldest of them (`created_at`, then namespace): a row written
+    later, by any writer, in any group, places nothing, so one repository is never in two
+    groups. Removing that row makes the next oldest the lead."""
     page = frozenset(
         (str(r["org"]), str(r["namespace"])) for r in rows if r.get("row_kind") == "page"
     )
     active = [r for r in rows if r.get("active") and r.get("namespace") and r.get("repo")]
-    return [row_to_config(r) for r in active], page
+    entries = [row_to_config(r) for r in active]
+    lead: dict[tuple[str, str], tuple[tuple[datetime, str], str]] = {}
+    for r, c in zip(active, entries, strict=True):
+        if c.row_kind == "page":
+            key = (c.org, repo_key(c.repo, c.git_remote))
+            stamp = (r.get("created_at") or datetime.min, c.namespace)
+            if key not in lead or stamp < lead[key][0]:
+                lead[key] = (stamp, c.shard_group)
+    return [
+        replace(c, shard_group=lead[(c.org, repo_key(c.repo, c.git_remote))][1])
+        if c.row_kind == "page"
+        else c
+        for c in entries
+    ], page
 
 
 # Under the Postgres authority: the largest change seq this process's snapshot holds, None
@@ -567,38 +586,30 @@ async def upsert_access(
     await repo.insert_code_repo_row(row)
 
 
-async def set_shard_group(
-    cfg: Any, group: str, *, current: dict[str, Any], ch: Any | None = None
-) -> None:
-    """A new version of the registry row `current` (`live_row`) with its shard group set
-    to `group` ("" the default group), every other column kept. Under the Postgres
-    authority the row is changed in place, so a column written since `live_row` read it (a
-    resealed token) stays."""
-    from datetime import UTC, datetime
-
+async def set_shard_group(cfg: Any, group: str, *, ch: Any | None = None) -> bool:
+    """Set the shard group of the active page row of `cfg`'s namespace to `group` ("" the
+    default group), every other column kept, if that row still holds `cfg`'s repository
+    and remote; False when it does not (removed, or replaced by another repository's).
+    Under the Postgres authority the row is changed in place, so a column written since
+    `cfg` was read (a resealed token) stays."""
     from server.code.store.index import CodeRepo
     from server.core import pg_code_repos
+    from server.core.ch import sequential_reads
 
-    if pg.enabled() and await pg_code_repos.change_shard_group(cfg.org, cfg.namespace, group):
-        return
+    if pg.enabled():
+        return await pg_code_repos.change_shard_group(
+            cfg.org, cfg.namespace, group, repo=cfg.repo, git_remote=cfg.git_remote
+        )
+    with sequential_reads():  # a lagging read must not replace a row with a new one
+        row = await CodeRepo(ch).code_repo_row(cfg.org, cfg.namespace)
+    if not row or not row.get("active") or row.get("row_kind") != "page":
+        return False
+    if (row["repo"], row["git_remote"]) != (cfg.repo, cfg.git_remote):
+        return False
     now = datetime.now(UTC).replace(microsecond=0, tzinfo=None)
-    row = dict(current)
     row.update({"shard_group": group, "updated_at": now, "version": time.time_ns()})
     await CodeRepo(ch).insert_code_repo_row(row)
-
-
-async def set_shard_groups(org: str, entries: Sequence[Any], group: str, *, same_repo: Any) -> bool:
-    """Every registry row of one repository (`entries`, each as read) set to `group`
-    together: under the Postgres authority one compare-and-set over the whole repository
-    (`pg_code_repos.change_shard_groups`). False when the Postgres head holds no such rows
-    (the caller moves them one by one, as ClickHouse versions)."""
-    from server.core import pg_code_repos
-
-    if not pg.enabled():
-        return False
-    return await pg_code_repos.change_shard_groups(
-        org, {c.namespace: c.shard_group for c in entries}, group, same_repo=same_repo
-    )
+    return True
 
 
 RELEASE_BRANCH_RE = re.compile(r"^(v?\d+\.\d+(\.\d+)?(\.x)?|(release|releases|stable|rel)[/-].+)$")

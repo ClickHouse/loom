@@ -422,10 +422,10 @@ class CodeRepoRemoveInput(BaseModel):
 class CodeRepoSetShardGroupInput(BaseModel):
     """Set the shard group of a repository: the group of workers pods that indexes it. The
     group belongs to the repository, not to a namespace: every registry entry of the
-    repository (its trunk and its branches, which share one mirror) moves with the one
-    named. The move takes effect on the next pass of the pods of both groups: the new owner
-    clones the mirror and indexes from the entries' watermarks, and the old owner's mirror
-    is swept after `code_shard_grace_s`. A repository with an operator entry is not a
+    repository (its trunk and its branches, which share one mirror) is written with the one
+    named, and the oldest of them places the repository. The move takes effect on the next
+    pass of the pods of both groups: the new owner clones the mirror and indexes from the
+    entries' watermarks, and the old owner's mirror is swept after `code_shard_grace_s`. A repository with an operator entry is not a
     registry row: its group is its `shard_group` in the deployment configuration
     (REPO_FROM_CONFIG). Only a platform admin may call it."""
 
@@ -441,7 +441,8 @@ class CodeRepoSetShardGroupOutput(BaseModel):
     namespace: str
     # Every namespace of the repository that moved.
     namespaces: list[str] = Field(default_factory=list)
-    # The group as stored ('' the default group), and the one before this call.
+    # The group the repository resolves to after the call, read back ('' the default group),
+    # and the one before it.
     shard_group: str = ""
     previous_shard_group: str = ""
     # Seconds within which every process re-reads the entries.

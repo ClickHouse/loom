@@ -165,7 +165,7 @@ SELECT org, namespace,
        CASE WHEN active THEN scip_ts_projects ELSE '{}' END AS scip_ts_projects,
        include_contrib,
        CASE WHEN active THEN include_contrib_paths ELSE '{}' END AS include_contrib_paths,
-       ignore_file, shard_group, row_kind, active
+       ignore_file, shard_group, row_kind, active, created_at
 FROM loom.code_repos
 WHERE (active OR row_kind = 'page')"""
 
@@ -397,76 +397,29 @@ async def change_access(
     return True
 
 
-async def change_shard_group(org: str, namespace: str, group: str) -> bool:
-    """Set the active page row's shard group in place, every other column kept; False when
-    the key has no such row."""
+async def change_shard_group(
+    org: str, namespace: str, group: str, *, repo: str, git_remote: str
+) -> bool:
+    """Set the active page row's shard group in place, every other column kept, when the
+    row still holds `repo` at `git_remote`; False when the key has no such row (removed, or
+    replaced by another repository's)."""
     await _copied()
     pg.refuse_unstorable({"org": org, "namespace": namespace, "shard_group": group})
     async with pg.transaction() as conn:
         changed = await conn.fetchval(
             "UPDATE loom.code_repos AS c SET shard_group = $3, updated_at = now(), "
             f"version = {_NEXT_VERSION} "
-            "WHERE org = $1 AND namespace = $2 AND active AND row_kind = 'page' RETURNING true",
+            "WHERE org = $1 AND namespace = $2 AND repo = $4 AND git_remote = $5 "
+            "AND active AND row_kind = 'page' RETURNING true",
             org,
             namespace,
             group,
+            repo,
+            git_remote,
         )
         if not changed:
             return False
         await pg_mirrors.owe(conn, org, TABLE, [namespace])
-        await mark(conn, org)
-    return True
-
-
-async def change_shard_groups(
-    org: str,
-    was: Mapping[str, str],
-    group: str,
-    *,
-    same_repo: Callable[[Mapping[str, Any]], bool],
-) -> bool:
-    """Move the repository's active page rows `was` (namespace -> the group it was read in)
-    to `group` as one unit: one transaction, each row locked, every other column kept. A
-    compare-and-set over the whole repository: ValidationError SHARD_GROUP_CHANGED, nothing
-    written, when a row is no longer in the group it was read in or another active page row
-    of the org for which `same_repo` holds (a branch added meanwhile) is not among them, so
-    a move that was paused cannot finish over a newer one and two moves cannot split a
-    repository. A set only some of whose namespaces still have an active page row is the
-    same refusal (a branch removed meanwhile), so a repository is never moved in part.
-    False, nothing written, only when none of them has one here: the rows are not in this
-    head and the caller moves them another way."""
-    await _copied()
-    for n in was:
-        pg.refuse_unstorable({"org": org, "namespace": n, "shard_group": group})
-    async with pg.transaction() as conn:
-        rows = await conn.fetch(
-            "SELECT namespace, shard_group, repo, git_remote FROM loom.code_repos "
-            "WHERE org = $1 AND active AND row_kind = 'page' ORDER BY namespace FOR UPDATE",
-            org,
-        )
-        held = {r["namespace"]: r for r in rows}
-        if not set(was) & set(held):
-            return False
-        gone = [n for n in was if n not in held]
-        stale = [n for n in was if n in held and held[n]["shard_group"] != was[n]]
-        newcomers = [n for n, r in held.items() if n not in was and same_repo(dict(r))]
-        if gone or stale or newcomers:
-            raise ValidationError(
-                "the repository's entries changed while its shard group was being set: "
-                "read them again and retry",
-                code="SHARD_GROUP_CHANGED",
-            )
-        namespaces = sorted(was)
-        await conn.execute(
-            "UPDATE loom.code_repos AS c SET shard_group = $3, updated_at = now(), "
-            f"version = {_NEXT_VERSION} "
-            "WHERE org = $1 AND namespace = ANY($2::text[]) AND active AND row_kind = 'page'",
-            org,
-            namespaces,
-            group,
-        )
-        for namespace in namespaces:
-            await pg_mirrors.owe(conn, org, TABLE, [namespace])
         await mark(conn, org)
     return True
 

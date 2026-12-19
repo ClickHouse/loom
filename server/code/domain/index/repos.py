@@ -540,13 +540,13 @@ def _with_registry(env_repos: list[RepoConfig]) -> list[RepoConfig]:
     return out + _follow_operator_group(out, extra)
 
 
-def _mirror_ids(c: RepoConfig) -> set[Any]:
+def _mirror_ids(org: str, repo: str, git_remote: str, git_dir: str) -> set[Any]:
     """What ties two entries to one repository: its clone, and its org with its remote."""
     from server.code.domain.index.remote import repo_key
 
-    ids: set[Any] = {("remote", c.org, repo_key(c.repo, c.git_remote))}
-    if c.git_dir:
-        ids.add(("clone", os.path.realpath(c.git_dir)))
+    ids: set[Any] = {("remote", org, repo_key(repo, git_remote))}
+    if git_dir:
+        ids.add(("clone", os.path.realpath(git_dir)))
     return ids
 
 
@@ -563,11 +563,12 @@ def _follow_operator_group(
 
     placed: dict[Any, str] = {}
     for c in operator:
-        for i in _mirror_ids(c):
+        for i in _mirror_ids(c.org, c.repo, c.git_remote, c.git_dir):
             placed.setdefault(i, c.shard_group)
     out: list[RepoConfig] = []
     for c in registry:
-        group = next((placed[i] for i in _mirror_ids(c) if i in placed), c.shard_group)
+        ids = _mirror_ids(c.org, c.repo, c.git_remote, c.git_dir)
+        group = next((placed[i] for i in ids if i in placed), c.shard_group)
         out.append(c if group == c.shard_group else dataclasses.replace(c, shard_group=group))
     return out
 
@@ -693,7 +694,7 @@ def _configured_from_env(config: Settings, errors: dict[str, str]) -> list[RepoC
     # A fork and its upstream derive the same clone dir; in one clone each fetch would
     # move the other's branch refs.
     clone_holders: dict[str | tuple[int, int], tuple[str, str]] = {}
-    group_holders: dict[str, tuple[str, str]] = {}
+    group_holders: dict[Any, tuple[str, str]] = {}
     for i, e in enumerate(entries):
         if not isinstance(e, dict) or not e.get("namespace"):
             errors[f"entry:{i}"] = f"code repo entry missing 'namespace', skipped: {e!r}"
@@ -729,7 +730,8 @@ def _configured_from_env(config: Settings, errors: dict[str, str]) -> list[RepoC
         # directory is checked as any entry's.
         if _clone_taken(clone_holders, git_dir, git_remote, ns, errors):
             continue
-        if _group_split(group_holders, git_dir, group, ns, errors):
+        ids = _mirror_ids(org, repo_name, git_remote, git_dir)
+        if _group_split(group_holders, ids, group, ns, errors):
             continue
         repos.append(
             RepoConfig(
@@ -787,17 +789,18 @@ def _configured_from_env(config: Settings, errors: dict[str, str]) -> list[RepoC
 
 
 def _group_split(
-    holders: dict[str, tuple[str, str]], git_dir: str, group: str, ns: str, errors: dict[str, str]
+    holders: dict[Any, tuple[str, str]], ids: set[Any], group: str, ns: str, errors: dict[str, str]
 ) -> bool:
-    """Whether an earlier entry of the same clone names another shard group; records the
-    entry's config error when one does. One repository has one mirror, and a mirror is
-    cloned by the pods of one group only."""
-    key = os.path.realpath(git_dir)
-    held_group, held_ns = holders.setdefault(key, (group, ns))
+    """Whether an earlier entry of the same repository (`_mirror_ids`) names another shard
+    group; records the entry's config error when one does. One repository has one mirror,
+    and a mirror is cloned by the pods of one group only."""
+    held_group, held_ns = next((holders[i] for i in ids if i in holders), (group, ns))
+    for i in ids:
+        holders.setdefault(i, (group, ns))
     if held_group == group:
         return False
     errors[f"shard_group:{ns}"] = (
-        f"code repo {ns} skipped: it shares its clone {git_dir} with {held_ns}, which is in "
+        f"code repo {ns} skipped: it shares its repository with {held_ns}, which is in "
         f"shard group {shard_group.label(held_group)!r}; the entries of one repository name "
         "one group"
     )

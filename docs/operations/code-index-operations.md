@@ -645,14 +645,20 @@ one or more groups.
   chart's per-group `repos` list stamps its group onto the entries that name none, which is
   how a group's list gives affinity (an entry that names another group is refused at
   render). A self-service entry takes it from `code.repo.add` (its
-  `shard_group`) and `code.repo.set_shard_group`, which only a platform admin calls; a branch added
-  with `code.repo.add_branch` is stored in the group the repository's registry entries store (an
-  operator entry's group overlays them while it is listed and is not copied onto the branch). `""` and `default` name the default
-  group, which every entry that names none belongs to. The registry holds it in a
-  `shard_group` column of `loom.code_repos`. The group belongs to the repository: every
-  entry of one repository (its trunk and its branches share one mirror) names the same
-  group. A second entry of a repository that names another is skipped with the reason
-  (operator list) or refused (`code.repo.add`, `code.repo.add_branch`: `SHARD_GROUP_SPLIT`).
+  `shard_group`) and `code.repo.set_shard_group`, which only a platform admin calls. `""` and
+  `default` name the default group, which every entry that names none belongs to. The
+  registry holds it in a `shard_group` column of `loom.code_repos`. The group belongs to the
+  repository (its trunk and its branches share one mirror), and it is worked out when the
+  registry is read: every registry entry of a repository runs in the group its oldest entry
+  stores (by `created_at`, then namespace), whatever the column of the others says, so a
+  branch added late, by an older pod, or while the repository was being moved, cannot leave
+  it in two groups. An operator entry for the repository places it instead while it is
+  listed. A second operator entry of one repository (one org and remote, whichever clone
+  directory) that names another group is skipped with the reason, and `code.repo.add` of a
+  group other than the repository's is refused (`SHARD_GROUP_SPLIT`). Removing the oldest
+  entry makes the next oldest the lead, so a repository with a row written by a pod of the
+  previous version, which stores no group, can change group as a whole then; it never runs
+  in two.
 - **A pod names the groups it serves.** `LOOM_CODE_SHARD_GROUPS` is a comma list of names
   (lower-case letters, digits, `.`, `_` and `-`, at most 32 characters each; `default`
   names the default group; empty serves the default group alone; restart-only). The pod
@@ -674,11 +680,12 @@ Moving an entry to another group (`code.repo.set_shard_group`, or `shard_group` 
 configuration) moves its owner and its mirror on the next pass of the pods of both groups,
 as a change of members does: the new owner clones the mirror and continues from the
 entry's watermarks, and the old owner sweeps its mirror after the grace.
-`code.repo.set_shard_group` moves every registry entry of the repository together and
-refuses a repository with an operator entry (`REPO_FROM_CONFIG`): change its `shard_group`
-in the configuration. A repository that loses or gains an entry while the move is being
-made is refused whole (`SHARD_GROUP_CHANGED` under Postgres, `NOT_A_REPO` when an entry is
-gone before the first row is written elsewhere): read it again and repeat the call.
+`code.repo.set_shard_group` writes the group on every registry entry of the repository, each
+only while it still holds the repository, and answers with the group the repository then
+resolves to. It refuses a repository with an operator entry (`REPO_FROM_CONFIG`): change its
+`shard_group` in the configuration. When the oldest entry was not written (removed or
+replaced meanwhile) the repository does not resolve to the group asked, and the call is
+refused (`NOT_A_REPO`): read it with `code.repos` and repeat.
 
 A group that an entry names and no pod serves leaves the entry indexed by nobody, and Loom
 says so rather than skip it silently. Every process reads the presence rows on the registry

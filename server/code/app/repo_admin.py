@@ -26,7 +26,6 @@ from server.auth.context import current_auth, current_caller
 from server.auth.grant_claims import (
     NotClaimed,
     account_change,
-    accounts_change,
     admins_change,
     to_its_end_within_claims,
 )
@@ -575,7 +574,6 @@ async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
     # Another replica's entry counts too: the duplicate check reads a fresh registry.
     await reg.refresh_db_repos(force=True)
     _require_one_group(input.org, repo, git_remote, group)
-    _require_stored_group(input.org, repo, git_remote, group)
     if _indexed(input.org, repo, git_remote, branch):
         # The namespace that holds it may be restricted: it is not named.
         raise ValidationError(
@@ -1002,21 +1000,20 @@ async def _remove_mirror(cfg: Any) -> bool:
     return await retire.remove_mirror_if_orphaned(cfg, configured_repos())
 
 
-def inherited_rules(src: code_repos.RepoConfig, *, group: str | None = None) -> dict[str, Any]:
+def inherited_rules(src: code_repos.RepoConfig) -> dict[str, Any]:
     """How a branch added from `src` is indexed, the keywords of `_register`: the path
     prefixes and exclusion rules of the index it is added from (`embed_exclude` among the
     `columns`), so the two index the same paths and embed the same chunks, its compiler
     tier (`scip_producer`; in `columns` the further tiers and the TypeScript projects: a
     tier switched off there is off here) and what it takes in beyond the path rules.
     `src` is the entry as resolved, an operator's or a row, and an operator entry spells
-    the whole tree `("",)`, which a row holds as no prefix. `group` is the shard group the
-    row is stored with where that is not `src`'s own."""
+    the whole tree `("",)`, which a row holds as no prefix."""
     return {
         "path_prefixes": [p for p in src.path_prefixes if p],
         "exclude": list(src.exclude),
         "exclude_generated": src.exclude_generated,
         "scip_producer": src.scip_producer,
-        "columns": reg.indexing_columns(src) | ({} if group is None else {"shard_group": group}),
+        "columns": reg.indexing_columns(src),
     }
 
 
@@ -1090,11 +1087,6 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
             f"the namespace {namespace} that {src.repo} @ {branch} would get is taken in this org",
             code="REPO_EXISTS",
         )
-    # The branch is stored in the group of the repository's registry rows, never in an
-    # operator entry's overlay of them (which a later removal of that entry would drop,
-    # leaving the branch alone in its group): a repository split across groups by an
-    # earlier build is moved before it grows.
-    _require_one_group(input.org, src.repo, src.git_remote, src.shard_group)
     await _require_repo_room(input.org)
     try:
         head = await reg.remote_has_branch(
@@ -1117,7 +1109,7 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
         classification="restricted" if restricted else src.classification,
         join_policy=join_policy,
         github_token=src.github_token,
-        **inherited_rules(src, group=_stored_group(input.org, src)),
+        **inherited_rules(src),
         remote_head=head,
         git_proxy_identity=src.git_proxy_identity,
         base_namespace=src.namespace,
@@ -1385,54 +1377,15 @@ def _require_one_group(org: str, repo: str, git_remote: str, group: str) -> None
             )
 
 
-def _registry_groups(org: str, repo: str, git_remote: str) -> set[str]:
-    """The groups the registry rows of one repository of `org` store, as stored: an
-    operator entry's group overlays them in memory (`repos._follow_operator_group`) and is
-    not read here. Empty when the registry holds no row of the repository."""
-    want = repo_key(repo, git_remote)
-    return {
-        c.shard_group
-        for c in registry_repos()
-        if c.org == org and c.row_kind != "access" and repo_key(c.repo, c.git_remote) == want
-    }
-
-
-def _require_stored_group(org: str, repo: str, git_remote: str, group: str) -> None:
-    """A row stored for the repository carries the group its registry rows store, so
-    dropping an operator entry that overlays them leaves the repository in one group: a
-    registry row of `org` for it that stores another group than `group` refuses the add."""
-    stored = _registry_groups(org, repo, git_remote) - {group}
-    if stored:
-        raise ValidationError(
-            f"{repo} has registry entries stored in shard group "
-            f"{shard_group.label(sorted(stored)[0])!r}, and the branches of one repository run in "
-            "one group: remove the operator entry that places it elsewhere, or add the branch "
-            "with code.repo.add_branch, which stores the registry's group",
-            code="SHARD_GROUP_SPLIT",
-        )
-
-
-def _stored_group(org: str, src: Any) -> str:
-    """The group a branch added from `src` is stored in: the one the repository's registry
-    rows store, not the one an operator entry overlays on them; `src`'s own when the
-    registry holds no row of the repository yet."""
-    stored = _registry_groups(org, src.repo, src.git_remote)
-    if len(stored) > 1:
-        raise ValidationError(
-            f"the registry entries of {src.repo} are stored in different shard groups: move "
-            "the repository with code.repo.set_shard_group before it grows",
-            code="SHARD_GROUP_SPLIT",
-        )
-    return next(iter(stored), src.shard_group)
-
-
 @pg_registry.landing()
 async def handle_code_repo_set_shard_group(
     input: CodeRepoSetShardGroupInput,
 ) -> CodeRepoSetShardGroupOutput:
     """A platform admin sets the shard group of a repository: every registry entry of its
     repository (its trunk and its branches, which share one mirror) moves together, each
-    kept as one row with its other columns, a resealed token included. The pods of the new
+    kept as one row with its other columns, a resealed token included. A repository's group
+    is the one its oldest registry row stores (`repo_registry._snapshot`), so the call refuses
+    when that row was not written (a repository that lost it meanwhile). The pods of the new
     group take them on their next pass and the old group's pod sweeps its mirror after the
     grace (`shards`). A repository with an operator entry is refused (REPO_FROM_CONFIG):
     its group is its `shard_group` in the deployment configuration."""
@@ -1464,34 +1417,24 @@ async def handle_code_repo_set_shard_group(
                 "shard_group of the repository's entries there",
                 code="REPO_FROM_CONFIG",
             )
-    want = repo_key(cfg.repo, cfg.git_remote)
-
-    def same_repo(row: Mapping[str, Any]) -> bool:
-        return repo_key(str(row["repo"]), str(row["git_remote"])) == want
-
-    # One compare-and-set over the repository's rows where Postgres holds them: a move
-    # paused after its first row cannot finish over a newer one, and a repository that
-    # lost an entry meanwhile is refused whole (SHARD_GROUP_CHANGED). Elsewhere
-    # (ClickHouse versions) every entry's account is held at once and every row is read
-    # before the first is written, so an entry removed through the same claim refuses the
-    # move with nothing written (NOT_A_REPO).
-    moved = [c.namespace for c in entries]
-    if not await reg.set_shard_groups(input.org, entries, group, same_repo=same_repo):
-        async with accounts_change(input.org, moved):
-            current_rows: list[tuple[Any, dict[str, Any]]] = []
-            for c in entries:
-                current = await reg.live_row(c)
-                if current is None:
-                    raise ValidationError(f"{c.namespace} was removed", code="NOT_A_REPO")
-                current_rows.append((c, current))
-            for c, current in current_rows:
-                await reg.set_shard_group(c, group, current=current)
+    # Every row of the repository is written, each only while it still holds this
+    # repository; the group the repository then resolves to is the lead row's.
+    for c in entries:
+        await reg.set_shard_group(c, group)
     await reg.refresh_db_repos(force=True)
+    now: Any = repo_for_namespace(input.org, input.namespace)
+    if now is None or now.shard_group != group:
+        raise ValidationError(
+            f"{input.namespace} changed while its shard group was being set: its group is "
+            f"now {shard_group.label(getattr(now, 'shard_group', ''))!r}; read it with "
+            "code.repos and repeat",
+            code="NOT_A_REPO",
+        )
     return CodeRepoSetShardGroupOutput(
         org=input.org,
         namespace=input.namespace,
-        namespaces=sorted(moved),
-        shard_group=group,
+        namespaces=sorted(c.namespace for c in entries),
+        shard_group=now.shard_group,
         previous_shard_group=str(cfg.shard_group),
         effective_within_s=int(settings.code_repos_refresh_seconds),
         warning=shard_groups.no_pod_warning(group),

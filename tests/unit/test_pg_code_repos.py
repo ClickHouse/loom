@@ -301,12 +301,12 @@ async def test_a_shard_group_change_on_a_current_row_changes_that_column_in_plac
     head: dict[str, Any],
 ) -> None:
     cfg = repo_registry.row_to_config({"org": ORG, "namespace": "code-a", "repo": "o/a"})
-    current = {"org": ORG, "namespace": "code-a", "github_token_enc": "read-before"}
-    await repo_registry.set_shard_group(cfg, "vllm", current=current, ch=_RefusingClickHouse())
+    assert await repo_registry.set_shard_group(cfg, "vllm", ch=_RefusingClickHouse())
     (update, args), (owe, _) = _marked(head["sent"])
     assert update.startswith("UPDATE loom.code_repos AS c SET shard_group = $3")
     assert "github_token_enc" not in update  # a token resealed since the read stays
-    assert "row_kind = 'page'" in update and args == (ORG, "code-a", "vllm")
+    assert "repo = $4 AND git_remote = $5" in update and "row_kind = 'page'" in update
+    assert args == (ORG, "code-a", "vllm", "o/a", cfg.git_remote)
     assert "mirror_deliveries" in owe and head["landed"] == []
 
 
@@ -314,18 +314,39 @@ async def test_a_shard_group_change_under_clickhouse_only_writes_a_new_version_o
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(pg, "enabled", lambda: False)
+    cfg = repo_registry.row_to_config({"org": ORG, "namespace": "code-a", "repo": "o/a"})
+    live = {
+        "org": ORG,
+        "namespace": "code-a",
+        "repo": "o/a",
+        "git_remote": cfg.git_remote,
+        "row_kind": "page",
+        "active": True,
+        "github_token_enc": "kept",
+        "version": 1,
+    }
     inserted: list[Any] = []
 
     class _CH:
+        row: dict[str, Any] | None = live
+
+        async def query_one(self, *_: Any, **__: Any) -> dict[str, Any] | None:
+            return self.row
+
         async def insert(self, table: str, rows: list[dict[str, Any]]) -> None:
             inserted.append((table, rows))
 
-    cfg = repo_registry.row_to_config({"org": ORG, "namespace": "code-a", "repo": "o/a"})
-    current = {"org": ORG, "namespace": "code-a", "github_token_enc": "kept", "version": 1}
-    await repo_registry.set_shard_group(cfg, "vllm", current=current, ch=_CH())
+    ch = _CH()
+    assert await repo_registry.set_shard_group(cfg, "vllm", ch=ch)
     ((table, (row,)),) = inserted
     assert table == "loom.code_repos" and row["shard_group"] == "vllm"
     assert row["github_token_enc"] == "kept" and row["version"] > 1
+    # A row another repository replaced it with, or removed, is not written.
+    inserted.clear()
+    for other in ({**live, "repo": "other/app"}, {**live, "active": False}, None):
+        ch.row = other
+        assert not await repo_registry.set_shard_group(cfg, "heavy", ch=ch)
+    assert inserted == []
 
 
 async def test_an_access_change_with_no_row_to_change_writes_the_configured_one(

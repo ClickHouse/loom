@@ -168,6 +168,9 @@ async def test_an_access_change_keeps_every_other_column(copied: str) -> None:
     )
 
 
+_SAME_REPO = {"repo": "acme/app", "git_remote": "github.com/acme/app"}
+
+
 async def test_a_shard_group_change_keeps_every_other_column_and_owes_its_delivery(
     copied: str,
 ) -> None:
@@ -175,7 +178,7 @@ async def test_a_shard_group_change_keeps_every_other_column_and_owes_its_delive
     written = _entry(org, "code-app", row_kind="page")
     await pg_code_repos.put(written)
     before = await pg_code_repos.row(org, "code-app")
-    assert await pg_code_repos.change_shard_group(org, "code-app", "vllm")
+    assert await pg_code_repos.change_shard_group(org, "code-app", "vllm", **_SAME_REPO)
     after = await pg_code_repos.row(org, "code-app")
     assert before is not None and after is not None
     _same(after, written, but={"shard_group", "version", "updated_at"})
@@ -183,58 +186,43 @@ async def test_a_shard_group_change_keeps_every_other_column_and_owes_its_delive
     assert await _owed(copied, org) == [["code-app"], ["code-app"]]
     rows = await pg_code_repos.registry_rows([org])
     assert [r["shard_group"] for r in rows] == ["vllm"]
-    # An operator entry's access row and a namespace with no row are not the page's.
+    # An operator entry's access row, a namespace with no row and a row another repository
+    # replaced it with are not the page's.
     await pg_code_repos.put(_entry(org, "code-access", row_kind="access"))
-    assert not await pg_code_repos.change_shard_group(org, "code-access", "vllm")
-    assert not await pg_code_repos.change_shard_group(org, "code-none", "vllm")
+    assert not await pg_code_repos.change_shard_group(org, "code-access", "vllm", **_SAME_REPO)
+    assert not await pg_code_repos.change_shard_group(org, "code-none", "vllm", **_SAME_REPO)
+    other = {"repo": "other/app", "git_remote": "github.com/other/app"}
+    assert not await pg_code_repos.change_shard_group(org, "code-app", "light", **other)
+    assert (await pg_code_repos.row(org, "code-app") or {})["shard_group"] == "vllm"
 
 
-async def test_a_paused_shard_group_move_cannot_finish_over_a_newer_one(copied: str) -> None:
-    """The reviewer's interleaving: a move to heavy has read the repository and is paused;
-    a move to light runs to completion; the first resumes. It is refused whole, and the
-    trunk and its release branch stay together in light. A branch added after a move read
-    the repository refuses that move too."""
-    from server.core.errors import ValidationError
+async def test_a_row_added_later_or_by_an_older_writer_joins_the_oldest_rows_group(
+    copied: str,
+) -> None:
+    """The reviewers' interleavings: an add whose group was read before a move lands after
+    it, and an older writer's add omits the column. The repository's entries all read the
+    group the oldest row stores."""
+    from server.code.app.index import repo_registry
 
-    org = unique_org("repos-race")
-    for ns, branch in (("code-app", "main"), ("code-app-26-8", "26.8")):
-        await pg_code_repos.put(_entry(org, ns, git_branch=branch, row_kind="page", shard_group=""))
-    was = {"code-app": "", "code-app-26-8": ""}
-
-    def same(row: Any) -> bool:
-        return bool(row["repo"] == "acme/app")
-
-    assert await pg_code_repos.change_shard_groups(org, was, "light", same_repo=same)
-    with pytest.raises(ValidationError) as paused:
-        await pg_code_repos.change_shard_groups(org, was, "heavy", same_repo=same)
-    assert paused.value.extra["code"] == "SHARD_GROUP_CHANGED"
-    rows = await pg_code_repos.registry_rows([org])
-    assert {r["namespace"]: r["shard_group"] for r in rows} == {
-        "code-app": "light",
-        "code-app-26-8": "light",
+    org = unique_org("repos-lead")
+    at = datetime(2030, 5, 6, 7, 8, 9, tzinfo=UTC)
+    trunk = _entry(org, "code-app", row_kind="page", shard_group="heavy", created_at=at)
+    delayed = _entry(
+        org, "code-app-26-8", git_branch="26.8", row_kind="page", shard_group="", created_at=at
+    )
+    omitted = _entry(org, "code-app-26-7", git_branch="26.7", row_kind="page", created_at=at)
+    del omitted["shard_group"]
+    other = _entry(org, "code-lib", repo="acme/lib", row_kind="page", shard_group="", created_at=at)
+    delayed["created_at"] = omitted["created_at"] = at.replace(second=10)
+    for row in (delayed, omitted, other, trunk):
+        await pg_code_repos.put(row)
+    entries, _ = repo_registry._snapshot(await pg_code_repos.registry_rows([org]))
+    assert {c.namespace: c.shard_group for c in entries} == {
+        "code-app": "heavy",
+        "code-app-26-8": "heavy",
+        "code-app-26-7": "heavy",
+        "code-lib": "",
     }
-
-    light = {"code-app": "light", "code-app-26-8": "light"}
-    await pg_code_repos.put(
-        _entry(org, "code-app-26-9", git_branch="26.9", row_kind="page", shard_group="light")
-    )
-    with pytest.raises(ValidationError):
-        await pg_code_repos.change_shard_groups(org, light, "heavy", same_repo=same)
-    # Namespaces none of which has an active page row here are the caller's to move another
-    # way; a set some of which has none is a partial one, refused with nothing written.
-    assert not await pg_code_repos.change_shard_groups(
-        org, {"code-none": ""}, "heavy", same_repo=same
-    )
-    with pytest.raises(ValidationError) as partial:
-        await pg_code_repos.change_shard_groups(
-            org, {**light, "code-none": ""}, "heavy", same_repo=same
-        )
-    assert partial.value.extra["code"] == "SHARD_GROUP_CHANGED"
-    assert {r["shard_group"] for r in await pg_code_repos.registry_rows([org])} == {"light"}
-    assert await pg_code_repos.change_shard_groups(
-        org, {**light, "code-app-26-9": "light"}, "heavy", same_repo=same
-    )
-    assert {r["shard_group"] for r in await pg_code_repos.registry_rows([org])} == {"heavy"}
 
 
 async def test_a_removal_keeps_every_column_but_active_and_the_token(copied: str) -> None:
@@ -536,28 +524,24 @@ async def test_set_shard_group_moves_every_row_of_the_repository_and_lands_it(
     assert all(r["shard_group"] == "heavy" for r in seen.values())
 
 
-async def test_a_repository_losing_a_branch_before_the_locked_read_is_refused_whole(
+async def test_a_row_replaced_while_the_move_runs_keeps_its_group(
     dsn: str, client: CHClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The reviewers' interleaving: branches A, B and C are read in that order, and B is
-    deactivated before the locked read. The move is refused before any write, so A and C
-    are not split from each other, and a repeat once B is gone moves the two that are
-    left."""
+    """The reviewer's interleaving: acme/app and its release branch are read, the release
+    row is removed and other/app registered in its namespace, then the move reaches it. The
+    other repository keeps its group and the move of acme/app still lands."""
     import contextlib
 
     from server.code.api.models_repos import CodeRepoSetShardGroupInput
     from server.code.app import repo_admin
     from server.code.app.index import repo_registry, shard_groups
-    from server.core.errors import ValidationError
 
-    org = unique_org("repos-gone")
+    org = unique_org("repos-replaced")
     pg_code_repos.register_mirror()
     await mode_steps.run_once(pg_code_repos.STEP, _step(client))
     await mode_steps.require_passed(pg_code_repos.STEP)
-    for ns, branch in (("code-a", "a"), ("code-b", "b"), ("code-c", "c")):
-        await pg_code_repos.put(
-            _entry(org, ns, repo="acme/app", git_branch=branch, row_kind="page", shard_group="")
-        )
+    for ns, branch in (("code-app", "main"), ("code-app-release", "release")):
+        await pg_code_repos.put(_entry(org, ns, git_branch=branch, row_kind="page", shard_group=""))
     repo_registry.reset_for_tests()
     shard_groups.reset_for_tests()
     monkeypatch.setattr(repo_admin, "require_code_intel", lambda: None)
@@ -565,29 +549,35 @@ async def test_a_repository_losing_a_branch_before_the_locked_read_is_refused_wh
     monkeypatch.setattr(repo_admin, "_is_platform_admin", lambda auth: True)
     monkeypatch.setattr(repo_admin, "current_auth", lambda: None)
     monkeypatch.setattr(repo_admin, "account_change", lambda *a: contextlib.nullcontext())
-    monkeypatch.setattr(repo_admin, "accounts_change", lambda *a: contextlib.nullcontext())
 
-    real = repo_admin.reg.set_shard_groups
+    real = repo_admin.reg.set_shard_group
+    replaced = False
 
-    async def after_b_is_removed(*args: Any, **kwargs: Any) -> bool:
-        assert await pg_code_repos.deactivate(org, "code-b")
-        return await real(*args, **kwargs)
+    async def after_the_release_is_replaced(cfg: Any, group: str, **kwargs: Any) -> bool:
+        nonlocal replaced
+        if not replaced:
+            replaced = True
+            assert await pg_code_repos.deactivate(org, "code-app-release")
+            await pg_code_repos.put(
+                _entry(
+                    org,
+                    "code-app-release",
+                    repo="other/app",
+                    git_remote="github.com/other/app",
+                    row_kind="page",
+                    shard_group="",
+                )
+            )
+        return await real(cfg, group, **kwargs)
 
-    monkeypatch.setattr(repo_admin.reg, "set_shard_groups", after_b_is_removed)
-    call = CodeRepoSetShardGroupInput(org=org, namespace="code-a", shard_group="heavy")
-    with pytest.raises(ValidationError) as refused:
-        await repo_admin.handle_code_repo_set_shard_group(call)
-    assert refused.value.extra["code"] == "SHARD_GROUP_CHANGED"
-    for namespace in ("code-a", "code-c"):
-        head = await pg_code_repos.row(org, namespace)
-        assert head is not None and head["shard_group"] == "", namespace
-
-    monkeypatch.setattr(repo_admin.reg, "set_shard_groups", real)
+    monkeypatch.setattr(repo_admin.reg, "set_shard_group", after_the_release_is_replaced)
+    call = CodeRepoSetShardGroupInput(org=org, namespace="code-app", shard_group="heavy")
     done = await repo_admin.handle_code_repo_set_shard_group(call)
-    assert done.namespaces == ["code-a", "code-c"]
-    for namespace in ("code-a", "code-c"):
-        head = await pg_code_repos.row(org, namespace)
-        assert head is not None and head["shard_group"] == "heavy", namespace
+    assert done.shard_group == "heavy"
+    trunk = await pg_code_repos.row(org, "code-app")
+    foreign = await pg_code_repos.row(org, "code-app-release")
+    assert trunk is not None and trunk["shard_group"] == "heavy"
+    assert foreign is not None and foreign["repo"] == "other/app" and foreign["shard_group"] == ""
 
 
 async def test_reconcile_records_the_step_only_over_a_mirror_without_the_token(
