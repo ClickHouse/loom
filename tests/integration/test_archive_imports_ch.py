@@ -340,7 +340,7 @@ async def test_a_namespace_erasure_deletes_its_jobs_and_a_user_erasure_blanks_th
     ch = _ch()
     await ch.connect()
     org = unique_org("archive-erasure")
-    async with versions_kept(archive_imports.TABLE, org):
+    async with versions_kept(org, archive_imports.TABLE):
         confirmed = await _job(org, "previewed", expires_at=_now() - timedelta(hours=1))
         await _decide(org, confirmed, "confirm", ago=timedelta(minutes=3))
         # A second version of the same decision: the older one is not merged away yet.
