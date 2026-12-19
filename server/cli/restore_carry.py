@@ -835,7 +835,10 @@ async def _deployment_id(ch: Any) -> str:
 
 
 async def _entries(
-    ch: Any, erasures: list[dict[str, Any]], kept: Callable[[str], bool]
+    ch: Any,
+    erasures: list[dict[str, Any]],
+    kept: Callable[[str], bool],
+    late: list[dict[str, Any]],
 ) -> AsyncIterator[dict[str, Any]]:
     from server.core.ch_stream import stream_rows
     from server.memory.domain.delete_marks import RESTORE_CARRY_TRACE
@@ -871,6 +874,8 @@ async def _entries(
     async for r in stream_rows(ch, _REVOKED, {}):
         if kept(r["org"]):
             yield {"kind": "grant_revoke", "at": _when(r.pop("revoked_at")), **r}
+    for entry in late:  # the erasures it does not carry (`_late_erasures`)
+        yield entry
 
 
 async def _redaction_entries(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]:
@@ -1685,11 +1690,8 @@ async def export(ch: Any, out: Path, *, orgs: Collection[str] | None = None) -> 
         try:
             with f:
                 f.write(json.dumps(header) + "\n")
-                async for entry in _entries(ch, erasures, kept):
+                async for entry in _entries(ch, erasures, kept, late):
                     f.write(json.dumps(entry, default=str) + "\n")
-                    counts[entry["kind"]] += 1
-                for entry in late:
-                    f.write(json.dumps(entry) + "\n")
                     counts[entry["kind"]] += 1
                 # Its last line: a record cut off before it is refused.
                 f.write(json.dumps({"kind": END, "entries": counts.total()}) + "\n")

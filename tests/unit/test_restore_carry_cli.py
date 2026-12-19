@@ -5262,7 +5262,7 @@ def test_a_key_moved_to_a_live_row_is_kept_through_its_redacted_tombstone(
 
     async def entries() -> list[dict[str, Any]]:
         ch = clickhouse_local.LocalCH(*setup)
-        return [e async for e in restore_carry._entries(ch, [], lambda org: True)]
+        return [e async for e in restore_carry._entries(ch, [], lambda org: True, [])]
 
     got = asyncio.run(entries())
     deleted = sorted(e["memory_key"] for e in got if e["kind"] == "memory_delete")
@@ -5453,7 +5453,7 @@ def test_a_key_moved_to_a_live_row_is_no_delete_of_a_value_its_identity_refused(
 
     async def entries() -> list[dict[str, Any]]:
         ch = clickhouse_local.LocalCH(*setup)
-        return [e async for e in restore_carry._entries(ch, [], lambda org: True)]
+        return [e async for e in restore_carry._entries(ch, [], lambda org: True, [])]
 
     got = asyncio.run(entries())
     deleted = sorted(e["memory_key"] for e in got if e["kind"] == "memory_delete")
