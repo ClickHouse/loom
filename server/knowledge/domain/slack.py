@@ -19,7 +19,6 @@ path reaches every chunk, citation and parse.
 from __future__ import annotations
 
 import hashlib
-import json
 import re
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
@@ -78,7 +77,7 @@ _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct",
 _MAX_LABEL = 80  # not a setting: a speaker label fits one line
 _FIRST_LINE = 200  # not a setting: ItemMeta.first_line's bound
 MAX_MESSAGE_CHARS = 40_000  # not a setting: one message's share of a document's chunk window
-_CUT_LINE = "[message cut at 40,000 characters]"
+_CUT_LINE = f"[message cut at {MAX_MESSAGE_CHARS:,} characters]"
 # Keys of an attachment that previews a linked page: its words are the page's, not the
 # message's, so it renders nothing.
 _PREVIEW_KEYS = ("from_url", "original_url", "is_app_unfurl")
@@ -422,16 +421,23 @@ def _written(messages: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
 
 
 def mentioned(messages: Sequence[Mapping[str, Any]]) -> set[str]:
-    """The members whose names the written messages show: authors, `<@U…>` mentions in a
-    text or a rendered attachment, and the members a rendered block names."""
+    """The members whose names the written messages show: their authors and the members
+    each one names (`_named`)."""
     found: set[str] = set()
     for m in _written(messages):
         user = str(m.get("user") or "")
         if MEMBER_RE.fullmatch(user):
             found.add(user)
-        for text in (str(m.get("text") or ""), *_attachment_texts(m)):
-            found.update(_MENTION_RE.findall(text))
-        found |= _block_members(_rendered_blocks(m))
+        found |= _named(m)
+    return found
+
+
+def _named(message: Mapping[str, Any]) -> set[str]:
+    """The members a message's paragraph names: `<@U…>` mentions in its text or a rendered
+    attachment, and the members a rendered block names."""
+    found = _block_members(_rendered_blocks(message))
+    for text in (str(message.get("text") or ""), *_attachment_texts(message)):
+        found.update(_MENTION_RE.findall(text))
     return found
 
 
@@ -496,13 +502,7 @@ def _block_members(blocks: Iterable[Mapping[str, Any]]) -> set[str]:
     return found
 
 
-def rich(message: Mapping[str, Any]) -> bool:
-    """Whether a message renders more than its text: an attachment that is not a link
-    preview, or blocks under an empty text."""
-    return bool(_attachments(message) or _shown_blocks(message))
-
-
-def machine_authored(message: Mapping[str, Any], who: Person) -> bool:
+def _machine_authored(message: Mapping[str, Any], who: Person) -> bool:
     """Whether a bot, app, integration or webhook wrote the message, not a person."""
     return bool(message.get("bot_id")) or message.get("subtype") == "bot_message" or who.non_human
 
@@ -561,7 +561,8 @@ def _token(inner: str, people: Mapping[str, Person]) -> str:
 class _Line(NamedTuple):
     text: str
     # A line of preformatted code: its leading whitespace kept, and never dropped as a
-    # repeat, since code repeats lines.
+    # repeat, since code repeats lines. A blank line of code is not kept: it would end
+    # the message's paragraph.
     verbatim: bool = False
 
 
@@ -612,7 +613,8 @@ def _inline(elements: Iterable[Mapping[str, Any]], people: Mapping[str, Person])
 
 def _rich_text_lines(element: Mapping[str, Any], people: Mapping[str, Person]) -> list[_Line]:
     """One element of a `rich_text` block as lines: a list's items marked `• ` or `1. `
-    and indented by level, a quote's lines after `> `, preformatted code verbatim."""
+    and indented by level, a quote's lines after `> `, preformatted code verbatim but for
+    its blank lines, which would end the message's paragraph."""
     kind = element.get("type")
     inner = _mappings(element.get("elements"))
     if kind == "rich_text_preformatted":
@@ -695,18 +697,32 @@ def _bounded(lines: list[_Line]) -> list[str]:
     return out
 
 
-def _body(message: Mapping[str, Any], people: Mapping[str, Person]) -> list[str]:
-    """A message as lines: its text (mentions and links in words, entities read, one
-    ` [file: name]` per file), then each attachment that is not a link preview, then, when
-    the text is empty, its blocks. A line an earlier part shows is dropped (code never),
-    the lines are bounded by `MAX_MESSAGE_CHARS`, and `[no text]` stands for none."""
+def _parts(message: Mapping[str, Any], people: Mapping[str, Person]) -> list[list[_Line]]:
+    """A message's parts as lines: its text (mentions and links in words, entities read,
+    one ` [file: name]` per file), then each attachment that is not a link preview, then,
+    when the text is empty, each of its blocks."""
     text = _words(str(message.get("text") or ""), people)
     for f in message.get("files") or []:
         name = (f.get("name") or f.get("title")) if isinstance(f, Mapping) else ""
         text += f" [file: {name}]" if name else " [file]"
     parts = [_lines(text), *(_attachment_lines(a, people) for a in _attachments(message))]
-    parts += [_block_lines(b, people) for b in _shown_blocks(message)]
-    return _bounded(_distinct(parts)) or ["[no text]"]
+    return parts + [_block_lines(b, people) for b in _shown_blocks(message)]
+
+
+def _body(message: Mapping[str, Any], people: Mapping[str, Person]) -> list[str]:
+    """A message as lines: its parts (`_parts`), less each line an earlier part shows (code
+    never), bounded by `MAX_MESSAGE_CHARS`; `[no text]` stands for none."""
+    return _bounded(_distinct(_parts(message, people))) or ["[no text]"]
+
+
+def _rich_lines(message: Mapping[str, Any]) -> list[_Line]:
+    """The lines a message's attachments and blocks add to its text, each member named by
+    id; none for a message that renders only its text. Whether a line is added does not
+    depend on names, so no lookup is needed."""
+    if not (_attachments(message) or _shown_blocks(message)):
+        return []
+    text, *rest = _parts(message, {})
+    return _distinct([text, *rest])[len(text) :]
 
 
 def paragraph_prefix(label: str, said_at: datetime) -> str:
@@ -788,7 +804,7 @@ def render(
         lines[0] = paragraph_prefix(who.name, said_at) + lines[0]
         start, end = doc.add("\n".join(_neutral(line) for line in lines))
         link = permalink(team_url, channel_id, ts, thread_ts)
-        author: AuthorKind = "bot" if machine_authored(m, who) else "person"
+        author: AuthorKind = "bot" if _machine_authored(m, who) else "person"
         turns.append(
             Turn(
                 n,
@@ -834,7 +850,7 @@ def render(
         last_at=times[-1],
         message_ts=tuple(_ts(m) for m in written),
         newest_edit=max(edits, default=None),
-        rich_messages=sum(rich(m) for m in written),
+        rich_messages=sum(bool(_rich_lines(m)) for m in written),
         skipped_block_types=dict(skipped),
     )
 
@@ -848,10 +864,11 @@ def shape(messages: Sequence[Mapping[str, Any]]) -> tuple[tuple[str, ...], datet
 
 def listing_sha256(title: str, messages: Sequence[Mapping[str, Any]]) -> str:
     """A channel-day's listing key: over its title and each written message's ts, author
-    id, bot name, raw text and file names, and the attachments and shown blocks of a
-    message that renders them (`rich`), each length-prefixed; a message that renders only
-    its text adds nothing more. No display name, edit mark or reaction, so an equal key
-    needs no name lookup and no render."""
+    id, bot name, raw text and file names, and the lines its attachments and blocks add
+    (`_rich_lines`), each length-prefixed; a message whose attachments and blocks add no
+    line adds nothing more, so neither does a field that renders nothing (a colour, a
+    button). No display name, edit mark or reaction, so an equal key needs no name lookup
+    and no render."""
     digest = hashlib.sha256()
 
     def put(value: str) -> None:
@@ -865,9 +882,8 @@ def listing_sha256(title: str, messages: Sequence[Mapping[str, Any]]) -> str:
         for value in (_ts(m), str(m.get("user") or ""), _bot_label(m), str(m.get("text") or "")):
             put(value)
         put("\x1f".join(names))
-        if rich(m):
-            shown = {"a": _attachments(m), "b": _shown_blocks(m)}
-            put("\x1e" + json.dumps(shown, sort_keys=True, separators=(",", ":")))
+        if added := _rich_lines(m):
+            put("\x1e" + "\n".join(line.text for line in added))
     return digest.hexdigest()
 
 
@@ -1036,10 +1052,8 @@ def rule_scopes(rules: Iterable[Rule]) -> tuple[str, ...]:
 
 def listed_ids(parent: Mapping[str, Any]) -> set[str]:
     """The members a thread parent's listing names: its author, its repliers and the
-    members its text mentions."""
-    ids = {u for u in _repliers(parent)}
-    ids.update(_MENTION_RE.findall(str(parent.get("text") or "")))
-    return ids
+    members its paragraph names (`_named`)."""
+    return {*_repliers(parent), *_named(parent)}
 
 
 def _repliers(parent: Mapping[str, Any]) -> list[str]:
@@ -1273,6 +1287,7 @@ __all__ = [
     "ADDRESS_PREFIX",
     "CHANNEL_STATUSES",
     "ENTRY_DEFAULTS",
+    "MAX_MESSAGE_CHARS",
     "QUIET_S",
     "RELIST_S",
     "REMOVAL_CAUSE",

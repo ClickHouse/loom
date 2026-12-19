@@ -38,6 +38,7 @@ from server.knowledge.domain.transcripts import Entry, recording_turn_map
 from server.knowledge.store import discussion_turns, documents
 from server.knowledge.store.documents import DocumentRow
 from server.memory.domain.provenance import pipeline_actor
+from tests.integration import _speakers
 from tests.integration._in_process import stores
 from tests.integration._resources import unique_org
 
@@ -176,37 +177,14 @@ async def _write_alert(org: str, ns: str) -> str:
     }
     reply = {"type": "message", "ts": slack.ts_of(at.replace(minute=9)), "thread_ts": ts}
     reply |= {"user": MEMBER, "text": "looking into it"}
-    rendered = slack.render(
+    return await _speakers.rendered_thread(
+        _speakers.source(org, ns, "chat", "slack"),
         [alert, reply],
-        item_type="slack_thread",
-        channel_id=CID,
+        {MEMBER: slack.Person(MEMBER, "Ana Lima")},
+        team=TEAM,
+        channel=CID,
         channel_name="ops",
-        team_url="https://acme.slack.com/",
-        thread_ts=ts,
-        people={MEMBER: slack.Person(MEMBER, "Ana Lima")},
     )
-    assert rendered is not None
-    uri, title = slack.thread_address(TEAM, CID, ts), slack.thread_title("ops", at)
-    f = {"id": f"{CID}/{ts}", "name": title, "modifiedTime": rendered.last_at.isoformat()}
-    meta = slack.rendered_meta(
-        rendered,
-        item_id=f["id"],
-        address=uri,
-        title=title,
-        channel_id=CID,
-        channel_name="ops",
-        thread_ts=ts,
-    )
-    metadata = {"source_item_type": "slack_thread", "source_channel_id": CID}
-    src = KnowledgeSource(
-        org=org, namespace=ns, name="chat", kind="slack", source_id=str(uuid.uuid4())
-    )
-    item = DiscussionItem(meta, title, rendered.text, rendered.turn_map, metadata)
-    with pipeline_actor(SYNC_WORKER_ACTOR):
-        assert await discussion_writes.write_item(
-            src, f, item, ingested_format="slack", description="Slack thread in #ops"
-        )
-    return uri
 
 
 async def test_an_alert_carried_by_an_attachment_is_found_and_marked_a_bot_s(

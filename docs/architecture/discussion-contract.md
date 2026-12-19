@@ -386,3 +386,12 @@ read. A build that predates hit turns names
 `include_turns` in `ignored_args` (the SDKs raise `NotAppliedError`) and serves no
 `discussion` on hits and no turn labels. A build that does not keep turn authors writes
 no `turn_author_kind`, which reads as unknown, and ignores a participant's `non_human`.
+
+Such a build also renders a Slack message's text alone. While it runs Slack turns beside
+a build that renders attachments and blocks, a channel-day holding a message whose
+attachments or blocks add a line is written again by each build in turn at every
+listing, since their listing keys and texts differ, and a thread holding one takes the
+render of whichever build fetches it next; the older build's copy lacks those lines.
+This ends once the older build is gone. After a rollback the older build writes each
+such day once more at its next listing, and each such thread at its next fetch, without
+those lines.

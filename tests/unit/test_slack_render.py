@@ -247,15 +247,14 @@ CREW = {**PEOPLE, CY: Person(CY, "Cy Park")}
 DAY_TITLE = "#design · messages of 3 Dec 2026"
 
 
-def _said(*names: str, people: dict[str, Person] = CREW) -> tuple[str, slack.Rendered]:
-    """The fixture messages `names` rendered as one channel-day: its text and render."""
-    out = _render([MESSAGES[n] for n in names], people=people)
-    return out.text, out
+def _said(*names: str, people: dict[str, Person] = CREW) -> slack.Rendered:
+    """The fixture messages `names` rendered as one channel-day."""
+    return _render([MESSAGES[n] for n in names], people=people)
 
 
 def test_an_alert_with_no_text_renders_its_attachment_title_text_and_fields() -> None:
-    text, out = _said("alert_attachment")
-    assert text.endswith(
+    out = _said("alert_attachment")
+    assert out.text.endswith(
         "Monitor (14:04 UTC): Paging @Cy Park\n"
         "Disk usage high (https://status.example.com/alerts/42)\n"
         "Volume /data is at 91% & rising\n"
@@ -263,19 +262,19 @@ def test_an_alert_with_no_text_renders_its_attachment_title_text_and_fields() ->
         "Ticket: abc-123-x\n"
         "Monitor"
     )
-    assert "Disk usage high on db-1" not in text, "a fallback renders only alone"
-    assert "[no text]" not in text and out.rich_messages == 1
+    assert "Disk usage high on db-1" not in out.text, "a fallback renders only alone"
+    assert "[no text]" not in out.text and out.rich_messages == 1
 
 
 def test_a_fallback_that_repeats_the_text_appears_once() -> None:
-    text, _ = _said("fallback_equals_text")
+    text = _said("fallback_equals_text").text
     assert text.endswith("Builds (14:05 UTC): Build 512 passed\nCoverage 87%")
     assert "Coverage report" not in text
 
 
 def test_blocks_under_an_empty_text_render_lists_quotes_and_code() -> None:
-    text, out = _said("rich_text_lists")
-    assert text.endswith(
+    out = _said("rich_text_lists")
+    assert out.text.endswith(
         "Ana Lima (14:06 UTC): Release steps for @Ben Ode:\n"
         "• freeze the branch\n"
         "• tag the build\n"
@@ -289,7 +288,7 @@ def test_blocks_under_an_empty_text_render_lists_quotes_and_code() -> None:
 
 
 def test_code_keeps_its_indentation_and_repeated_lines_and_text_keeps_its_characters() -> None:
-    text, _ = _said("preformatted_code")
+    text = _said("preformatted_code").text
     assert text.endswith(
         "Ana Lima (14:07 UTC): 部署完了 — café & crème\n"
         "Stage: <prod>\n"
@@ -314,12 +313,12 @@ def test_a_tab_indented_code_line_starts_no_section() -> None:
 
 
 def test_a_client_message_and_a_link_preview_render_their_text_alone() -> None:
-    text, out = _said("client_message", "link_preview")
-    assert text.endswith(
+    out = _said("client_message", "link_preview")
+    assert out.text.endswith(
         "Ana Lima (14:02 UTC): Ship the plan (https://docs.example.com/plan) today\n\n"
         "Ben Ode (14:03 UTC): see https://docs.example.com/page"
     )
-    assert "Words the linked page shows" not in text
+    assert "Words the linked page shows" not in out.text
     assert out.rich_messages == 0 and out.skipped_block_types == {}
 
 
@@ -368,15 +367,48 @@ def test_each_turn_of_a_machine_message_says_bot(
     assert (who[second.speaker_ref].name, who[second.speaker_ref].non_human) == ("Ben Ode", False)
 
 
-def test_a_day_without_rich_messages_keeps_its_listing_key() -> None:
+BUTTON = {"type": "button", "text": "Rerun", "url": "https://ci.example.com/512"}
+# An attachment that adds no line: its fallback repeats the text, its colour and button
+# render nothing.
+BAR = {"fallback": "Build 512 passed", "color": "good", "actions": [BUTTON]}
+IMAGE = {"type": "image", "image_url": "https://img.example.com/chart.png", "alt_text": "chart"}
+
+
+def _plain_day() -> list[dict[str, Any]]:
+    """A day of messages whose attachments and blocks add no line to their text: a client
+    message, a link preview, a shared file, a colour bar and blocks that render nothing."""
     files = {"subtype": "file_share", "files": [{"name": "plan.pdf"}]}
     shared = {**_msg(AT + timedelta(minutes=6), ""), **files}
-    day = [MESSAGES["client_message"], MESSAGES["link_preview"], shared]
-    # The key of these messages before attachments and blocks were read.
-    pinned = "42ebf89dcabd5126c5ff3e342bc8a1e1bb96944071f55143d47d2ab7a02b6687"
+    bar = _msg(AT + timedelta(minutes=7), "Build 512 passed", attachments=[BAR])
+    shapes = _msg(AT + timedelta(minutes=8), "", blocks=[{"type": "divider"}, IMAGE])
+    return [MESSAGES["client_message"], MESSAGES["link_preview"], shared, bar, shapes]
+
+
+def test_attachments_and_blocks_that_add_no_line_render_and_count_nothing() -> None:
+    out = _render(_plain_day())
+    assert "Ben Ode (14:03 UTC): see https://docs.example.com/page\n\n" in out.text
+    assert out.text.endswith(
+        "Ana Lima (14:08 UTC): [file: plan.pdf]\n\n"
+        "Ana Lima (14:09 UTC): Build 512 passed\n\n"
+        "Ana Lima (14:10 UTC): [no text]"
+    )
+    assert out.rich_messages == 0 and out.skipped_block_types == {"divider": 1, "image": 1}
+
+
+def test_a_day_without_attachment_or_block_lines_keeps_its_listing_key() -> None:
+    day = _plain_day()
+    # The key these messages have with their attachments and blocks unread, so a day
+    # stored with it is not rendered or written again.
+    pinned = "6ac3c03c7ba0055f9a517b3af832b1d73e8a856e5011432396021785911052e1"
     assert slack.listing_sha256(DAY_TITLE, day) == pinned
+    pressed = {**day[3], "attachments": [{**BAR, "color": "danger", "actions": []}]}
+    assert slack.listing_sha256(DAY_TITLE, [*day[:3], pressed, day[4]]) == pinned
     with_alert = slack.listing_sha256(DAY_TITLE, [*day, MESSAGES["alert_attachment"]])
     plain_alert = {**MESSAGES["alert_attachment"], "attachments": []}
     assert with_alert != slack.listing_sha256(DAY_TITLE, [*day, plain_alert])
     edited = {**MESSAGES["alert_attachment"], "attachments": [{"text": "other"}]}
     assert with_alert != slack.listing_sha256(DAY_TITLE, [*day, edited])
+    recoloured = {**edited, "attachments": [{"text": "other", "color": "warning"}]}
+    assert slack.listing_sha256(DAY_TITLE, [*day, recoloured]) == (
+        slack.listing_sha256(DAY_TITLE, [*day, edited])
+    )

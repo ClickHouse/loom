@@ -900,6 +900,45 @@ def test_an_app_s_alert_is_written_from_its_attachment_and_marked_a_bot_s(
     assert again.kind_state["slack_rendered_rich"] == 0
 
 
+def test_a_day_is_rendered_again_only_until_its_listing_key_is_stored(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an attachment that adds no line (a colour bar whose fallback repeats the
+    text) moves the key a day without it would have, or when a day whose key moved while
+    its text did not is left with the stored key: every listing would then look up its
+    names, render it and count it again."""
+    src = _added(world)
+    bar = {"fallback": "Build 512 passed", "color": "good"}
+    message = _msg(DAY, "Build 512 passed", BEN, attachments=[bar])
+    world.slack.messages[DESIGN] = [message]
+    renders: list[str] = []
+    render = slack_domain.render
+
+    def counted(messages: Sequence[Mapping[str, Any]], **kw: Any) -> Any:
+        renders.append(kw["item_type"])
+        return render(messages, **kw)
+
+    monkeypatch.setattr(slack_domain, "render", counted)
+    _turn(world, src, monkeypatch)
+    ((_, day, _),) = docs.items
+    key = day.metadata["source_listing_sha256"]
+    assert key == slack_domain.listing_sha256(day.title, [{**message, "attachments": []}])
+    world.advance(4000)
+    again = _turn(world, src, monkeypatch)
+    assert renders == ["slack_channel_day"] and len(docs.items) == 1
+    assert again.kind_state["slack_rendered_rich"] == 0
+    uri = _day_uri(DESIGN, DAY)
+    docs.rows[uri]["listing_sha256"] = "0" * 64  # a key another build stored
+    world.advance(4000)
+    _turn(world, src, monkeypatch)
+    assert len(renders) == 2 and docs.written() == [uri, uri]
+    stored = docs.items[-1][1]
+    assert stored.text == day.text and stored.metadata["source_listing_sha256"] == key
+    world.advance(4000)
+    _turn(world, src, monkeypatch)
+    assert len(renders) == 2 and len(docs.items) == 2
+
+
 def test_a_day_whose_name_lookup_failed_stores_no_listing_key_and_is_written_again(
     world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
 ) -> None:

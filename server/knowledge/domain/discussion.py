@@ -368,6 +368,7 @@ def raw_span(text: str, canonical_start: int, canonical_len: int) -> tuple[int, 
 
 
 __all__ = [
+    "AUTHOR_KINDS",
     "DISCUSSION_DOC_SQL",
     "ITEM_TYPES",
     "KINDS",
@@ -376,6 +377,7 @@ __all__ = [
     "TIME_PRECISIONS",
     "TURNS_CURSOR_CHARS",
     "TURNS_PAGE",
+    "AuthorKind",
     "CitedSpan",
     "DiscussionItem",
     "DiscussionSource",

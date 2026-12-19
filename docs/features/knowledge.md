@@ -214,8 +214,9 @@ operation.
 
 - `knowledge.get` ([reference](../reference/operations/knowledge.md#knowledgeget)): in the
   dashboard, Library → a document, whose Turns list marks a bot's message;
-  `loom docs cat`; `loom call knowledge.get`; over MCP, the `loom_fetch` tool. Each turn
-  of a meeting or chat says who wrote it in `author_kind`.
+  `loom docs cat`; `loom call knowledge.get`; over MCP, the `loom_fetch` tool. Each chat
+  turn says whether a person or a bot wrote it in `author_kind`; a meeting's turns answer
+  an empty string.
 - `knowledge.source.set_rules` ([reference](../reference/operations/knowledge.md#knowledgesourceset_rules)):
   in the dashboard, a source's Privacy and retention… → Exclusion rules; `loom sources rules add`;
   `loom call knowledge.source.set_rules`. Not served over MCP: only a person sets these rules.
@@ -1686,7 +1687,8 @@ the source never fetches an item it matches. A rule matches by kind:
   or punctuation. On a Zoom source it reads the meeting topic only, never Loom's
   `Meeting <id> <time>` title, so a transcript without a topic is reported as not
   checked (`no_topic`) and never matched. On a Slack source it reads the first 200
-  characters of a thread's first message, never stored.
+  characters of a thread's first message as the document shows it, an alert's attachment
+  or block words included, never stored.
 - `participant`: an attendee by email, or by the name shown in the meeting, which
   matches anyone shown with it (`name_only`), and on Slack a member by `slack_user_id`.
   Zoom needs the participants read scope, Slack `users:read.email` for an email and
