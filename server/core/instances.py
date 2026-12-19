@@ -114,6 +114,10 @@ _pruned_at = -math.inf  # monotonic counts from boot: a fresh host prunes at onc
 # The leader's dead-key sweep runs in its own task, at most one at a time, so it never
 # extends a heartbeat tick.
 _dead_sweep: asyncio.Task[None] | None = None
+# A shutdown drain still pending at `control_state_sweep_drain_timeout_s` finishes on
+# its own; the loop tracks tasks weakly, so this module keeps the strong reference
+# until it lands (cleared by `_finish_sweep_drain`), never left to GC mid-flight.
+_sweep_drain: asyncio.Task[None] | None = None
 # (monotonic read time, the live rows of this deployment); None = never read.
 _live: tuple[float, list[dict[str, Any]]] | None = None
 _live_seq = 0
@@ -560,9 +564,6 @@ async def start(
 
 # A shutdown's stop write gets this long: past it the row ages out instead.
 STOP_S = 5.0
-# Shutdown's drain window for the sweep task is the setting
-# `settings.control_state_sweep_drain_timeout_s`: past it `stop` writes the stop row
-# whatever the sweep is still doing (a cancelled sweep stuck in its read).
 # The lifespan's shutdown drains (supervisor, write drains, judge, scores,
 # emitter, HTTP pool) together get at most this, counted from before the stop
 # write; participant retirement and the client close run after it whatever
@@ -588,18 +589,33 @@ async def _drain_dead_sweep() -> None:
     await control_state.drain_dead_deletes()
 
 
+def _finish_sweep_drain(task: asyncio.Task[None]) -> None:
+    """Drop the module's strong reference to a shutdown drain once it lands: until then
+    the reference above is what keeps a pending drain out of GC's hands."""
+    global _sweep_drain
+    if _sweep_drain is task:
+        _sweep_drain = None
+    if not task.cancelled():
+        task.exception()  # consume a late failure: no "exception was never retrieved"
+
+
 async def stop(ch: Any) -> None:
     """Mark this process's row stopped, so it stops counting at once; best effort,
-    within `STOP_S`. The sweep task gets `settings.control_state_sweep_drain_timeout_s`
-    to drain: past that the stop write goes on whatever the sweep is still awaiting."""
+    within `STOP_S`. The sweep task gets `control_state_sweep_drain_timeout_s` to
+    drain: past that the stop write goes on whatever the sweep is still awaiting."""
     from server.core.ch import statement_timeout
 
-    drain_s = float(settings.control_state_sweep_drain_timeout_s)
     # `wait` bounds the drain without cancelling it: a sweep stuck in an
     # uninterruptible read swallows a cancel, so a cancel would never land and the
-    # bound would never fire. A drain still pending at the deadline is left to
-    # finish on its own; the stop write goes on.
+    # bound would never fire. A drain still pending at the deadline keeps the
+    # module's strong reference (`_sweep_drain`) until it lands, so it finishes on
+    # its own through the controlled path instead of being destroyed by GC; the
+    # stop write goes on.
     drain = asyncio.create_task(_drain_dead_sweep(), name="loom-sweep-drain")
+    global _sweep_drain
+    _sweep_drain = drain
+    drain.add_done_callback(_finish_sweep_drain)
+    drain_s = float(settings.control_state_sweep_drain_timeout_s)
     done, _ = await asyncio.wait({drain}, timeout=drain_s)
     if not done:  # shutdown goes on: the stop write is not held by the sweep
         log.warning("control state sweep not drained in %ss: the stop write goes on", drain_s)
@@ -613,6 +629,7 @@ async def stop(ch: Any) -> None:
 
 def _reset_for_tests() -> None:
     global _live, _live_seq, _live_cached_seq, _pruned_at, _on_beat, _cell_beating, _dead_sweep
+    global _sweep_drain
     _live = None
     _cell_beating = None
     _live_seq = 0
@@ -620,6 +637,7 @@ def _reset_for_tests() -> None:
     _pruned_at = -math.inf
     _on_beat = _no_read
     _dead_sweep = None
+    _sweep_drain = None
 
 
 __all__ = [

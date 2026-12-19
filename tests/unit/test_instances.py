@@ -812,3 +812,80 @@ def test_stop_goes_on_when_the_sweep_ignores_cancellation(
                 await task
 
     asyncio.run(run())
+
+
+def test_stop_keeps_a_strong_reference_to_a_timed_out_drain(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Bugbot 4969716396: a drain still pending at
+    `control_state_sweep_drain_timeout_s` must keep a strong reference: the loop
+    tracks tasks weakly only, so an untracked drain can be destroyed by GC
+    mid-flight instead of finishing through the controlled path."""
+    started = asyncio.Event()
+    give_up = False
+    cancels: list[bool] = []
+
+    async def stuck(_ch: Any, *, term: Any = None) -> int:
+        nonlocal give_up
+        started.set()
+        fetch = asyncio.ensure_future(asyncio.sleep(100))
+        while not give_up:
+            try:
+                await asyncio.shield(fetch)
+            except asyncio.CancelledError:
+                cancels.append(True)
+        fetch.cancel()
+        return 0
+
+    monkeypatch.setattr(instances.control_state, "sweep_dead", stuck)
+    monkeypatch.setattr(instances.control_state, "dead_prefixes", lambda: True)
+    monkeypatch.setattr(settings, "control_state_sweep_drain_timeout_s", 0.05)
+
+    async def run() -> None:
+        nonlocal give_up
+        ch = _Ch()
+        await asyncio.wait_for(instances.tick(ch, term=election_fence.Term(7)), timeout=1.0)
+        await asyncio.wait_for(started.wait(), timeout=1.0)
+        sweep = instances._dead_sweep
+        assert sweep is not None and not sweep.done()
+        try:
+            await asyncio.wait_for(instances.stop(ch), timeout=2.0)
+            assert cancels, "the drain did not even cancel the sweep"
+            drain = instances._sweep_drain
+            assert drain is not None and not drain.done(), (
+                "a drain still pending after the timeout has no strong reference: "
+                "the loop tracks tasks weakly, so GC can destroy it mid-flight"
+            )
+            assert drain.get_name() == "loom-sweep-drain"
+            give_up = True
+            await asyncio.wait_for(drain, timeout=2.0)
+            await asyncio.sleep(0)  # let the drain's done callback run
+            assert instances._sweep_drain is None, (
+                "the module kept the strong reference after the drain landed"
+            )
+        finally:
+            # release the stuck sweep so teardown is clean even when the asserts fail
+            give_up = True
+            sweep.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await sweep
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("bad", ["inf", "-inf", "nan", "0", "-1", "61", "1e999"])
+def test_the_sweep_drain_timeout_must_be_finite_and_capped(bad: str) -> None:
+    """Review 4987067288: an infinite drain window would leave `instances.stop` waiting on a
+    sweep that never ends, and the stopped row would never be written."""
+    from pydantic import ValidationError
+
+    from server.settings import Settings
+
+    with pytest.raises(ValidationError):
+        Settings(control_state_sweep_drain_timeout_s=bad, _env_file=None)  # type: ignore[arg-type]
+    assert (
+        Settings(
+            control_state_sweep_drain_timeout_s="60", _env_file=None
+        ).control_state_sweep_drain_timeout_s
+        == 60.0
+    )  # type: ignore[arg-type]
