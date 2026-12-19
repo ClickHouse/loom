@@ -18,8 +18,9 @@ from server.core import hosts, settings_overrides
 from server.core.ch import get_client
 from server.core.errors import PreconditionFailedError
 from server.core.repo_base import _CHClient
+from server.erasure.domain.keep_out import KEEP_OUT_BEFORE_GATE, KEEP_OUT_UIDS_MIGRATION
 from server.knowledge.domain.sources import DOCUMENTS_BEFORE_GATE, MAX_DOCUMENTS_MIGRATION
-from server.settings import MAX_DOCUMENTS_SETTING, OUTBOUND_HOSTS_MODE_SETTING
+from server.settings import KEEP_OUT_MAX_SETTING, MAX_DOCUMENTS_SETTING, OUTBOUND_HOSTS_MODE_SETTING
 
 
 @dataclass(frozen=True)
@@ -38,6 +39,11 @@ FLEET_GATED: dict[str, Gate] = {
     # release's and holds its sources to its own default.
     MAX_DOCUMENTS_SETTING: Gate(
         MAX_DOCUMENTS_MIGRATION, lambda bound: bound <= DOCUMENTS_BEFORE_GATE
+    ),
+    # A process before the gate migration keeps its own keep-out bound and reads a longer
+    # list as unreadable, which stops every discussion write of that namespace.
+    KEEP_OUT_MAX_SETTING: Gate(
+        KEEP_OUT_UIDS_MIGRATION, lambda bound: bound <= KEEP_OUT_BEFORE_GATE
     ),
 }
 

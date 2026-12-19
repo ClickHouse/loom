@@ -40,6 +40,9 @@ REPORTED = "reported"
 # Never queued: the reason of a retirement an exclusion list makes (`knowledge.source.exclude`,
 # or a claim that finds an excluded copy), as its audit row says.
 EXCLUDED = "excluded"
+# Never queued: the reason a worker's put gives the retirement of a copy whose new version
+# a person erasure's keep-out holds.
+KEPT_OUT = "kept_out"
 
 
 @dataclass(frozen=True)

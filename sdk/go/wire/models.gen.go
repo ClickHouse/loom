@@ -21426,6 +21426,7 @@ type SourceCardSummary struct {
 	ItemTags         Optional[map[string][]string] `json:"item_tags,omitempty"`
 	CardLint         Optional[[]CardLintFinding]   `json:"card_lint,omitempty"`
 	Authority        *string                       `json:"authority,omitempty"`
+	TagsPending      Optional[bool]                `json:"tags_pending,omitempty"`
 }
 
 // SourceCoverage is a model used by Loom operations.
@@ -21940,6 +21941,7 @@ type SuppressionEntryOut struct {
 	CreatedAt        string                      `json:"created_at"`
 	Requester        *string                     `json:"requester,omitempty"`
 	TurnsDropped     int64                       `json:"turns_dropped"`
+	CommentsDropped  *int64                      `json:"comments_dropped,omitempty"`
 	DocumentsDropped int64                       `json:"documents_dropped"`
 	LastDroppedAt    Optional[string]            `json:"last_dropped_at,omitempty"`
 	RetitleLater     bool                        `json:"retitle_later"`
@@ -21947,9 +21949,10 @@ type SuppressionEntryOut struct {
 
 // SuppressionIdentifierCounts is a model used by Loom operations.
 type SuppressionIdentifierCounts struct {
-	Emails       int64 `json:"emails"`
-	SlackUserIds int64 `json:"slack_user_ids"`
-	SpeakerNames int64 `json:"speaker_names"`
+	Emails       int64  `json:"emails"`
+	SlackUserIds int64  `json:"slack_user_ids"`
+	SpeakerNames int64  `json:"speaker_names"`
+	UpstreamIds  *int64 `json:"upstream_ids,omitempty"`
 }
 
 // SyncedFrom is a model used by Loom operations.

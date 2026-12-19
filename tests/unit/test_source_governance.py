@@ -45,7 +45,7 @@ def _pass(w: GovWorld, *, seconds: float = 300.0) -> tuple[gov.Tally, pass_conte
     """One pass of the per-source legs inside a supervised pass's context."""
     ctx = pass_context.begin(gov.WORKER)
     try:
-        tally = asyncio.run(gov.run_once(stop_at=time.monotonic() + seconds))
+        tally = asyncio.run(gov.run_once(stop_at=time.monotonic() + seconds, reads=gov.PassReads()))
     finally:
         pass_context.clear()
     return tally, ctx
@@ -522,7 +522,7 @@ def test_run_once_leaves_the_release_legs_cursor_alone(
     w.docs_of(src, 2, days_old=40)
     ctx = pass_context.begin(gov.WORKER, resume_cursor="r" * 2000)
     try:
-        tally = asyncio.run(gov.run_once(stop_at=time.monotonic() + 300))
+        tally = asyncio.run(gov.run_once(stop_at=time.monotonic() + 300, reads=gov.PassReads()))
     finally:
         pass_context.clear()
     assert tally.removed == 2 and ctx.failures == []

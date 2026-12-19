@@ -93,7 +93,6 @@ READS: dict[str, frozenset[str]] = {
             "publications_owed",
             "reconcile_page",
             "reconcile_rows",
-            "retag_candidates",
             "revision_by_ingestion",
             "revision_heads",
             "section_slice",
@@ -231,10 +230,13 @@ NOT_READS: dict[str, frozenset[str]] = {
         {
             "build_chunk_rows",
             "copy_revision",
+            "copy_revisions",
             "delete_versions",
             "insert_chunks",
             "mark_doc_superseded",
             "mark_docs_superseded",
+            "moves_params",  # the bindings of a statement, no statement
+            "moves_parts",  # the bindings of a statement, no statement
             "retire_versions",
         }
     ),
@@ -339,6 +341,8 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.anchor_reconcile._probe_if_due": "writer",
     "knowledge.app.anchor_reconcile._scope_page": "writer",
     "knowledge.app.anchor_reconcile._wave": "writer",
+    # a tag rewrite reads the heads it writes over, under their claims
+    "knowledge.app.catalog_tags._rewrite_held": "writer",
     # a code draft's index page is written from the purpose lines of its modules' own
     # documents, and its protection refusal reads its own document's head
     "knowledge.app.code_drafts.purpose_lines": "writer",
@@ -424,8 +428,6 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.restore_reconcile.hold_documents_behind": "offline",
     "knowledge.app.source_claims.heads_under_claim": "writer",
     "knowledge.app.source_governance._purge_owed": "retirement and sync",
-    "knowledge.app.source_retag._retag_one": "retirement and sync",
-    "knowledge.app.source_retag.retag_repository": "retirement and sync",
     "knowledge.app.source_retirements._owed": "retirement and sync",
     "knowledge.app.source_retirements.copies_at": "retirement and sync",
     "knowledge.app.source_retirements._settled": "retirement and sync",
@@ -556,8 +558,9 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/store/archive_imports.py": "retirement and sync",
     "server/knowledge/store/blobs.py": "writer",
     # A worker source's card check asks which of the hosts it names its copies' links
-    # name: a flag per asked host, never a document.
-    "server/knowledge/store/catalog.py": "count",
+    # name: a flag per asked host, never a document. The card tags' leg reads an owner's
+    # own copies, a withheld one too, to retag them.
+    "server/knowledge/store/catalog.py": "retirement and sync, count",
     # The lexical leg's key set and its tie group are read under a search's scope.
     "server/knowledge/store/chunk_terms.py": "retirement and sync, count, "
     "through: knowledge.app.search._where",

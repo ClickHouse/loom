@@ -163,20 +163,27 @@ def test_a_code_admin_write_with_a_dash_org_takes_the_code_org(
     assert (out.org, out.namespace) == ("code-org", "repo@main")
 
 
-def test_a_tracker_read_with_an_absent_org_takes_the_tracker_org(
+def test_a_tracker_read_with_an_absent_org_takes_the_tokens_org(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(settings, "tracker_org", "trackers")
+    """A tracker namespace belongs to one org: a "-" org is the token's own, as on any op
+    but a code one, never the code plane's."""
+    monkeypatch.setattr(settings, "code_org", "code-org")
     from server.operations.registry import OPERATIONS_BY_NAME
     from server.tracker.api.models import TrackerItemInput
     from server.transport.gates import authz_target, with_target
 
+    auth = verify_token(
+        mint_token(
+            subject="probe", org="globex", namespaces=["qa-team"], roles=["viewer"], ttl_seconds=300
+        )
+    )
     op = OPERATIONS_BY_NAME["tracker.item"]
     body = {"org": "-", "namespace": "qa-team", "numbers": [1]}
     inp = TrackerItemInput.model_validate(_resolved(op, body))
-    target = authz_target(op, org=inp.org, namespace=inp.namespace, auth=None)
+    target = authz_target(op, org=inp.org, namespace=inp.namespace, auth=auth)
     out = with_target(op, inp, target)
-    assert (out.org, out.namespace) == ("trackers", "qa-team")
+    assert (out.org, out.namespace) == ("globex", "qa-team")
     # A tracker namespace has no plane default: a "-" one is missing, for validation to name.
     assert "namespace" not in _resolved(op, {**body, "namespace": "-"})
 
@@ -551,19 +558,12 @@ def test_a_write_whose_org_is_optional_keeps_its_default(
 def test_an_http_tracker_call_with_a_token_that_leaves_out_org_runs_where_a_dash_does(
     seen: list[tuple[str, str, str]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A tracker op whose org is required takes the tracker org, else the token's own, as
-    a "-" one does. A tracker org the token is not of refuses it, naming only the token's
-    org: the call never named the tracker's."""
-    monkeypatch.setattr(settings, "code_org", "")
-    monkeypatch.setattr(settings, "tracker_org", "")
+    """A tracker op whose org is required takes the token's own, as a "-" one does, and
+    never the code plane's."""
+    monkeypatch.setattr(settings, "code_org", "code-org")
     _post("tracker.source.list", {}, role="admin")
-    assert seen == [("TrackerSourceListInput", "globex", "")]
-    monkeypatch.setattr(settings, "tracker_org", "trk")
-    refused = _post("tracker.source.list", {}, role="admin")
-    assert refused.status_code == 403, refused.text
-    said = "token is for another org: the token's org is 'globex'"
-    assert refused.json()["detail"]["message"] == said
-    assert seen == [("TrackerSourceListInput", "globex", "")]
+    _post("tracker.source.list", {"org": "-"}, role="admin")
+    assert seen == [("TrackerSourceListInput", "globex", "")] * 2
 
 
 @pytest.mark.parametrize("org", [None, 0, []])

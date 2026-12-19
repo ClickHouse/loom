@@ -24,7 +24,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceInspectInput,
     KnowledgeSourceListInput,
 )
-from server.knowledge.app import mirrors, source_sync
+from server.knowledge.app import catalog_tags, mirrors, source_sync
 from server.knowledge.app import source_exclusions as app
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.removal_audit import address_sha256
@@ -961,7 +961,7 @@ def test_a_native_source_does_not_write_an_excluded_page(
     monkeypatch.setattr(source_sync.writes, "handle_knowledge_upsert", upsert)
     monkeypatch.setattr(source_sync.writes, "handle_knowledge_delete", delete)
     monkeypatch.setattr(source_sync.audit, "emit", no_audit)
-    monkeypatch.setattr(source_sync, "_repo_tag", lambda _src: "")
+    monkeypatch.setattr(catalog_tags, "trunk_repo_tag", lambda _src: "")
 
     async def write(uri: str, source: KnowledgeSource = src) -> bool:
         item = {"id": uri, "name": "A page", "modifiedTime": "2026-01-02T03:04:05Z"}

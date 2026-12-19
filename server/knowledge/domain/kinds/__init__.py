@@ -6,8 +6,9 @@ A source takes `kind_options` only when it holds its own credential (`shared`), 
 worker source and its kind has a spec (`takes_options`). The first option, `author_tags`,
 applies to every kind and records whether the source's documents are to be tagged
 `author:<name>`: set, it covers every document item type of the source; unset, each type
-follows the kind's `author_tags_default` (`author_types`). The choice is stored and
-answered; no write adds the tag (`author_tags` makes it from the stamped `source_author`).
+follows the kind's `author_tags_default` (`author_types`). A copy of a covered item type
+carries the tag among its card's tags (`card_tags.managed`), which `author_tags` makes
+from the stamped `source_author`.
 """
 
 from __future__ import annotations

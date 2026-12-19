@@ -161,6 +161,17 @@ describe("noteLine", () => {
     );
   });
 
+  // Fails if a row set aside for its premise is not told that the premise holds again.
+  it("words a premise that holds again, naming who brought it back when the change says", () => {
+    const back = upstream({ change: "reinstated", changed_at: "2026-12-16 10:00:00", cause: undefined });
+    expect(noteLine(back, "Ledger p99 stays under 50 ms")).toBe(
+      'Rested on "Ledger p99 stays under 50 ms", which holds again since 16 Dec (alice). Bring this back?',
+    );
+    expect(noteLine({ ...back, changed_by: null }, null)).toBe(
+      "Rested on hyp:ledger-latency, which holds again since 16 Dec. Bring this back?",
+    );
+  });
+
   it("names the upstream by its key when its text could not be read, and words no other change", () => {
     expect(noteLine(upstream(), null)).toBe(
       "Rests on hyp:ledger-latency, refuted by exp:latency-run on 14 Dec. Does this still hold?",
@@ -176,7 +187,7 @@ describe("useExcerpts", () => {
     vi.mocked(getMemoryById).mockReset();
   });
 
-  it("reads each refuted or set-aside upstream once for every caller, cut at a space", async () => {
+  it("reads each refuted, set-aside or reinstated upstream once for every caller, cut at a space", async () => {
     vi.mocked(getMemoryById).mockResolvedValue({
       found: true,
       memory_id: "u-1",
@@ -187,7 +198,11 @@ describe("useExcerpts", () => {
       pinned: false,
       created_at: null,
     });
-    const changes = [upstream(), upstream({ change: "revised", memory_id: "u-2" })];
+    const changes = [
+      upstream(),
+      upstream({ change: "revised", memory_id: "u-2" }),
+      upstream({ change: "reinstated", memory_id: "u-3" }),
+    ];
     const one = renderHook(() => useExcerpts("acme", changes));
     const two = renderHook(() => useExcerpts("acme", changes));
     // Still reading: absent.
@@ -196,7 +211,8 @@ describe("useExcerpts", () => {
     await waitFor(() => expect(one.result.current.get("u-1")).toBe(cut));
     await waitFor(() => expect(two.result.current.get("u-1")).toBe(cut));
     expect(one.result.current.has("u-2")).toBe(false);
-    expect(getMemoryById).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(one.result.current.get("u-3")).toBe(cut));
+    expect(getMemoryById).toHaveBeenCalledTimes(2);
     expect(getMemoryById).toHaveBeenCalledWith("acme", "u-1", { omit_high_value: true });
   });
 
@@ -259,6 +275,12 @@ describe("the set-aside confirms", () => {
       title: "Bring dec:y back?",
       message:
         "It is no longer labelled set aside. The notes its set-aside raised clear, and the notes it settled show again.",
+      confirmLabel: "Restore",
+    });
+    expect(restoreConfirm("dec:y", 3)).toEqual({
+      title: "Bring these 3 back?",
+      message:
+        "They are no longer labelled set aside. The notes their set-aside raised clear, and the notes it settled show again.",
       confirmLabel: "Restore",
     });
   });

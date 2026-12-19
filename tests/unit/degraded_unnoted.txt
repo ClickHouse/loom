@@ -144,6 +144,8 @@ server/knowledge/app/anchor_pass.py::follow_all.one::timeout::1                 
 server/knowledge/app/anchor_reconcile.py::_wave::gather::1                             logged_only_nonanswer  # the reconcile pass: a document whose plan failed is recorded and left for the next cycle
 server/knowledge/app/bm25.py::postings_namespaces::1                                   full_answer_fallback  # the chunk counts of a namespace's postings; the lexical leg ranks the namespace from its text
 server/knowledge/app/bm25.py::pruned_namespaces::1                                     full_answer_fallback  # the corpus sizes that decide pruning; the lexical leg scores every posting, which returns the same rows
+server/knowledge/app/catalog_leg.py::in_turn::1                                        logged_only_nonanswer  # a mirrored source's retag at the end of its sync turn; noted on the pass, the next turn tries again
+server/knowledge/app/catalog_leg.py::run_once.visit::1                                 logged_only_nonanswer  # one owner's retag in the governance pass; noted on the pass and counted pending
 server/knowledge/app/chunk_writes.py::reset_after_erasure::1                           write  # the index reset or partition drop after an erased write; the write's own answer stands and the erasure step resets too
 server/knowledge/app/connected_accounts.py::_revoke::timeout::1                        write  # the provider revoke after local inactivation; the disconnect is already durable
 server/knowledge/app/connected_accounts.py::token_for::2                               write  # cleanup of the refresh reservation inside a handler that re-raises the failure
@@ -244,7 +246,6 @@ server/knowledge/app/source_sync.py::_extract_source::2                         
 server/knowledge/app/source_sync.py::_fetch_and_write::1                               logged_only_nonanswer  # the sync worker's file fetch; the file waits for a later pass
 server/knowledge/app/source_sync.py::_fetch_and_write::2                               logged_only_nonanswer  # the sync worker's file write; the file waits for a later pass
 server/knowledge/app/source_sync.py::_read_held::1                                     logged_only_nonanswer  # the sync turn's read of the suites for its held files; a failed read releases none
-server/knowledge/app/source_sync.py::_retag::1                                         logged_only_nonanswer  # the sync worker's retag of a source's documents; recorded as unfinished, retried next turn
 server/knowledge/app/source_sync.py::_retire_removed_sources::1                        logged_only_nonanswer  # the sync worker's retirement of removed sources; counted in the pass
 server/knowledge/app/source_sync.py::_kind_turn::1                                     logged_only_nonanswer  # the sync worker's turn; recorded as the source's failed turn
 server/knowledge/app/source_sync.py::_sync_turn::1                                     logged_only_nonanswer  # the sync worker's pass; one source's failure is counted in the pass

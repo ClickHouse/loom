@@ -83,6 +83,10 @@ MAX_DOCUMENTS_SETTING = "knowledge_source_max_documents"
 # (`server.insights.app.setting_gates`).
 OUTBOUND_HOSTS_MODE_SETTING = "outbound_hosts_mode"
 
+# The bound on the people one namespace keeps out after person erasures, whose override
+# above what an older build reads waits for the fleet (`server.insights.app.setting_gates`).
+KEEP_OUT_MAX_SETTING = "erasure_keep_out_max_entries"
+
 # The settings that name a destination a checked sender calls: the outbound host check
 # lists the host of every URL in them (`server.core.hosts.configured_hosts`). A URL in
 # any other setting (a browser origin or redirect, Loom's own address, a span filter)
@@ -494,6 +498,7 @@ __all__ = [
     "ENDPOINT_SETTINGS",
     "EndUserIssuer",
     "FULL_SYNC_INTERVAL_SETTING",
+    "KEEP_OUT_MAX_SETTING",
     "MAX_DOCUMENTS_SETTING",
     "OUTBOUND_HOSTS_MODE_SETTING",
     "Settings",

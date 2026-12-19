@@ -170,11 +170,6 @@ module ClickHouse
       CODE = "BAD_NAMESPACE"
     end
 
-    # `BAD_ORG`: Server code
-    class BadOrg < Error
-      CODE = "BAD_ORG"
-    end
-
     # `BAD_PATTERN`: Server code
     class BadPattern < Error
       CODE = "BAD_PATTERN"
@@ -1450,7 +1445,6 @@ module ClickHouse
       "BAD_MAPPING" => BadMapping,
       "BAD_NAME" => BadName,
       "BAD_NAMESPACE" => BadNamespace,
-      "BAD_ORG" => BadOrg,
       "BAD_PATTERN" => BadPattern,
       "BAD_REPO" => BadRepo,
       "BAD_REQUEST" => BadRequest,

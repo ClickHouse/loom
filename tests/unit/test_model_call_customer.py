@@ -421,7 +421,7 @@ def test_the_tracker_refit_embeds_for_the_namespaces_org(metered, monkeypatch) -
     monkeypatch.setattr(
         namespaces,
         "configured_namespaces",
-        lambda: {"t": TrackerNamespace(org="acme", namespace="t")},
+        lambda: [TrackerNamespace(org="acme", namespace="t")],
     )
     monkeypatch.setattr(links, "score_namespace", score)
     monkeypatch.setattr(links, "refit_dupcheck", score)

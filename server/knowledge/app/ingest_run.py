@@ -424,7 +424,7 @@ async def _map_published(job: dict[str, Any], revision: int, *, counted: bool) -
         if head is None or head.revision != revision:
             return None
         c, title = await _convert_original(job)
-        kept = await _suppressed(job, c, title)
+        kept, _ = await _suppressed(job, c, title)
         turn_map = _stored_map(head.content, c, kept.result.item)
         await discussion_writes.record_turn_map(head, turn_map, strict=True)
         return None
@@ -597,13 +597,15 @@ async def _parse_transcript(job: dict[str, Any]) -> Parsed:
 
     data = await _original(job)
     c, title = await asyncio.to_thread(_converted, job, data)
-    kept = await _suppressed(job, c, title)
+    kept, suppress = await _suppressed(job, c, title)
     if kept.result.entries:
         item = kept.result.item
         turns = c.turns - kept.result.dropped
         c, title = replace(c, text=item.text, turn_map=item.turn_map, turns=turns), item.title
     if not c.text:
         raise JobFailed("no_text", "the transcript holds no turn with text")
+    await _refuse_kept_out(job, title, c.text, suppress)
+    del suppress  # the whole list is not held while the text is chunked and embedded
     artifact = transcript_upload.artifact(c)
     rendered = render_text(artifact)
     assert rendered.content == c.text, "a converted transcript's artifact renders its text"
@@ -650,11 +652,12 @@ def _item(job: dict[str, Any], c: transcript_upload.Converted, title: str) -> Di
 
 async def _suppressed(
     job: dict[str, Any], c: transcript_upload.Converted, title: str
-) -> Suppressed:
+) -> tuple[Suppressed, suppression.Suppressor]:
     """`c` after the speaker suppression of the job's namespace: the turns of each person
     a speaker erasure erased there removed, unless a hold there covers the document, whose
-    turns are kept for its release to erase. BackendUnavailableError (retried) when the
-    entries or the holds cannot be read: an upload is never stored unsuppressed."""
+    turns are kept for its release to erase; and the suppressor, which the keep-out
+    content test applies too. BackendUnavailableError (retried) when the entries or the
+    holds cannot be read: an upload is never stored unsuppressed."""
     org, ns = job["org"], job["namespace"]
     try:
         suppress = await suppression.suppressor(org, ns)
@@ -664,7 +667,34 @@ async def _suppressed(
         )
     except (suppression.SuppressionUnreadable, HoldsUnreadable) as e:
         raise BackendUnavailableError(_SUPPRESSION_UNREAD, operation="knowledge.ingest") from e
-    return Suppressed(result, hold_ids, suppression.applied_ids(suppress))
+    return Suppressed(result, hold_ids, suppression.applied_ids(suppress)), suppress
+
+
+async def _refuse_kept_out(
+    job: dict[str, Any], title: str, text: str, suppress: suppression.Suppressor | None = None
+) -> None:
+    """JobFailed `suppressed` when a keep-out entry of the job's namespace holds this
+    version (a person erasure there erased the document at the job's address whole, and
+    its title or text writes one of the person's forms), before anything is chunked or
+    embedded: tested with `suppress`, the namespace's suppressor a transcript's conversion
+    read, else with one read of the entries that erased the address.
+    BackendUnavailableError (retried) when the entries cannot be read."""
+    org, ns, uri = job["org"], job["namespace"], job["source_uri"]
+    try:
+        entry = await (
+            suppress.kept_out_by(uri, title, text)
+            if suppress is not None
+            else suppression.kept_out_by_store(org, ns, uri, title, text)
+        )
+    except suppression.SuppressionUnreadable as e:
+        raise BackendUnavailableError(_SUPPRESSION_UNREAD, operation="knowledge.ingest") from e
+    if entry is not None:
+        raise JobFailed(
+            "suppressed",
+            f"keep-out entry {entry.entry_id} of a person erasure holds this document: the"
+            " erasure removed the document at this source, and this text still names the"
+            " person",
+        )
 
 
 async def _suppression_unchanged(job: dict[str, Any], kept: Suppressed) -> None:
@@ -719,6 +749,7 @@ async def _parse(job: dict[str, Any]) -> Parsed:
             " extracted; ingest with allow_partial to publish it anyway",
         )
     rendered = render_text(artifact)
+    await _refuse_kept_out(job, job["title"], rendered.content)
     admission = await _admitted(job, rendered.content)
     embedder = get_embedder()
     spec = _spec(job, rendered.content, job["title"], job["metadata"], embedder)
@@ -760,8 +791,8 @@ async def _vectors(
     """A vector per embedding input by `embedder`, the one that counted its windows, and
     how many were reused: an input the namespace's live chunks hold under that model keeps
     its stored vector (`vector_reuse.embed_reusing`), read at the source's address when it
-    holds a `live` document. Each window fits the embedder's limit by its own count, so
-    none is cut."""
+    holds a `live` document and, in a mirror, at the other sources' copies of the item.
+    Each window fits the embedder's limit by its own count, so none is cut."""
     from server.core.vectors import codes_state
 
     await codes_state.refuse_width("chunks", embedder.dim)
@@ -771,6 +802,7 @@ async def _vectors(
         embedder,
         inputs,
         source_uris=[job["source_uri"]] if live else [],
+        copies_of=[job["source_uri"]],
         path="ingest",
     )
     return got.vectors, got.reused
@@ -1034,7 +1066,7 @@ async def _audit_suppressed(row: DocumentInsertRow, parsed: Parsed) -> None:
     if parsed.suppressed is not None and parsed.suppressed.result.entries:
         org, ns, uri = row["org"], row["namespace"], row["source_uri"]
         result = parsed.suppressed.result
-        await suppression.audit_dropped(org, ns, uri, result, actor=str(row["actor"]))
+        await suppression.audit_dropped(org, ns, uri, result, actor=str(row["actor"]), source_id="")
 
 
 def _document_row(

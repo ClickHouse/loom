@@ -200,9 +200,10 @@ def _decision_links_closed() -> Iterator[None]:
 
 @pytest.fixture(autouse=True)
 def _no_speaker_suppressions() -> Iterator[None]:
-    """Every discussion write reads its namespace's speaker suppressions; here a namespace
-    has none, with no read. A test of suppression replaces them with
-    `monkeypatch.setattr(speaker_entries, "active_entries", ...)` (and `entry_ids`).
+    """Every write reads its namespace's speaker suppressions; here a namespace has none,
+    with no read. A test of suppression replaces them with
+    `monkeypatch.setattr(speaker_entries, "active_entries", ...)` (and `entry_ids`, or
+    `erased_whole_at` for a write that reads only the entries that erased its document).
     (Not `monkeypatch`, as `_no_usage_meter_state` says.)"""
     from server.erasure.app import speaker_entries
 
@@ -212,11 +213,23 @@ def _no_speaker_suppressions() -> Iterator[None]:
     async def no_ids(org: str, namespace: str) -> frozenset[str]:
         return frozenset()
 
-    real = (speaker_entries.active_entries, speaker_entries.entry_ids)
+    async def none_erased(org: str, namespace: str, address_sha256: str) -> tuple[Any, ...]:
+        return ()
+
+    real = (
+        speaker_entries.active_entries,
+        speaker_entries.entry_ids,
+        speaker_entries.erased_whole_at,
+    )
     speaker_entries.active_entries = no_entries  # type: ignore[assignment]
     speaker_entries.entry_ids = no_ids  # type: ignore[assignment]
+    speaker_entries.erased_whole_at = none_erased  # type: ignore[assignment]
     yield
-    speaker_entries.active_entries, speaker_entries.entry_ids = real  # type: ignore[assignment]
+    (
+        speaker_entries.active_entries,
+        speaker_entries.entry_ids,
+        speaker_entries.erased_whole_at,
+    ) = real  # type: ignore[assignment]
 
 
 @pytest.fixture
@@ -628,8 +641,9 @@ def _no_source_controls(request: pytest.FixtureRequest) -> Iterator[None]:
     """A sync turn reads its source's retention, its acting changes and its exclusion
     rules, and a source's add, list, inspect and removal read or write its controls,
     changes, rules, governance row and card (`server.knowledge.store.source_controls`,
-    `source_rules`, `source_governance`, `catalog`), and list and inspect read the
-    namespace's documents retention beside it. The unit fakes hold none of them: each read
+    `source_rules`, `source_governance`, `catalog`), a write and a turn read its card and
+    its card tags' state, and list and inspect read the namespace's documents retention
+    beside it. The unit fakes hold none of them: each read
     finds no row and no namespace retention and each write is dropped, unless a test is
     marked `source_controls` or patches the statement it runs. No `monkeypatch`, as
     above."""
@@ -713,7 +727,12 @@ def _no_source_controls(request: pytest.FixtureRequest) -> Iterator[None]:
         },
         cards: {
             "read_cards": _no_map,
+            "read_card_tags": _no_map,
             "read_shown_cards": _no_map,
+            "read_owner_states": _no_map,
+            "write_owner_state": _none,
+            "repository_cards": _no_rows,
+            "copy_page": _no_rows,
             "card_next_version": _first,
             "write_card": _none,
             "delete_namespaces": _none,

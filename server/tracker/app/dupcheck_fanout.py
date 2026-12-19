@@ -80,7 +80,7 @@ async def readable_tracker_namespaces(
         operator_repositories,
         refresh_overrides,
     )
-    from server.tracker.domain.namespaces import configured_namespaces, tracker_namespace
+    from server.tracker.domain.namespaces import org_namespaces, tracker_namespace
 
     out: list[str] = [bound] if bound else []
     linked_gone = await deleted(org) if linked else frozenset()
@@ -109,7 +109,7 @@ async def readable_tracker_namespaces(
     kinds = await kind_map(org)
     gone = await deleted(org)
     operator = operator_repositories()  # once for every tracker below
-    for ns in sorted(configured_namespaces()):
+    for ns in sorted(org_namespaces(org)):
         if ns in out or ns in gone:
             continue
         # hides_answer=False: Loom adds this tracker, the caller did not name it

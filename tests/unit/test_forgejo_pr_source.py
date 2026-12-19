@@ -22,7 +22,7 @@ from server.clients import forgejo
 from server.clients.github import GitHubError, RateLimited
 from server.code.app import pr_decisions_state
 from server.code.domain.index import repos as r
-from server.code.domain.index.remote import forgejo_api_repo, pr_web_url
+from server.code.domain.index.remote import forgejo_api_repo, issue_web_url, pr_web_url
 from server.code.domain.pr_decisions import DEFAULT
 from server.settings import settings
 from tests.unit.code_fixtures import repo_config
@@ -132,6 +132,21 @@ def test_pr_web_url_per_host() -> None:
     )
     assert pr_web_url("", 7, git_remote="", pr_source="github") == ""
     assert pr_web_url("acme/widgets", 0, git_remote="", pr_source="github") == ""
+
+
+def test_issue_web_url_per_host() -> None:
+    github = "https://github.com/acme/widgets/issues/7"
+    assert issue_web_url("acme/widgets", 7, git_remote="", pr_source="github") == github
+    forgejo = "https://forgejo.example.org/acme/widgets/issues/7"
+    assert issue_web_url("acme/widgets", 7, git_remote=REMOTE, pr_source="forgejo") == forgejo
+    # Where a pull request has no known page, an issue has none either.
+    for repo, source in (
+        ("acme/widgets", ""),
+        ("github.com/acme/widgets", "github"),
+        ("", "github"),
+    ):
+        assert issue_web_url(repo, 7, git_remote="", pr_source=source) == ""
+    assert issue_web_url("acme/widgets", 0, git_remote="", pr_source="github") == ""
 
 
 # ---- the client over recorded responses --------------------------------------------

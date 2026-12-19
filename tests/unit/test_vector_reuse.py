@@ -1,12 +1,14 @@
 """A knowledge write embeds only the inputs whose vector its namespace's live chunks do not
 hold under the embedder's model (`server.knowledge.app.vector_reuse`): the write's own
-addresses are read first, the namespace only for a few inputs still missing, and a lookup
-that fails embeds what it did not find."""
+addresses are read first, in a mirror with the copies its other sources keep of the same
+items, the namespace only for a few inputs still missing, and a lookup that fails embeds
+what it did not find."""
 
 from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
@@ -23,21 +25,26 @@ from tests.unit.ch_fake import RecordingCH
 from tests.unit.embedder_tokens import TokenEmbedder, unit_vector
 
 ORG, NS, URI = "acme", "handbook", "doc://handbook/returns.md"
+# A mirror of the namespace `OWNER`, and an item's address in it.
+MIRROR, OWNER, ITEM = "acl-" + "0f" * 12, "team", "doc://drive/returns"
 
 
 class _Lookups:
     """`vectors_by_input` over `stored` ({digest: vector}), recording each call's model,
-    width, digests and addresses; `fail` raises `error` from the call of that index on."""
+    width, digests and addresses; `fail` raises `error` from the call of that index on.
+    With `held_at`, a read of listed addresses answers only when it lists that one."""
 
     def __init__(
         self,
         stored: dict[str, list[float]],
         fail: int | None = None,
         error: Exception | None = None,
+        held_at: str | None = None,
     ) -> None:
         self.stored = stored
         self.fail = fail
         self.error = error or ConnectionError("the store did not answer")
+        self.held_at = held_at
         self.calls: list[dict[str, Any]] = []
 
     async def __call__(
@@ -56,6 +63,8 @@ class _Lookups:
         )
         if self.fail is not None and len(self.calls) > self.fail:
             raise self.error
+        if self.held_at is not None and source_uris is not None and self.held_at not in source_uris:
+            return {}
         return {s: self.stored[s] for s in shas if s in self.stored}
 
 
@@ -88,10 +97,12 @@ def _reusing(
     monkeypatch: pytest.MonkeyPatch, lookups: _Lookups, texts: list[str], **kw: Any
 ) -> tuple[TokenEmbedder, vector_reuse.Embedded]:
     embedder = kw.pop("embedder", None) or TokenEmbedder()
+    namespace = kw.pop("namespace", NS)
     monkeypatch.setattr(chunks_repo, "vectors_by_input", lookups)
     kw.setdefault("source_uris", [URI])
+    kw.setdefault("copies_of", [])
     kw.setdefault("path", "upsert")
-    got = asyncio.run(embed_reusing(ORG, NS, embedder, texts, **kw))
+    got = asyncio.run(embed_reusing(ORG, namespace, embedder, texts, **kw))
     return embedder, got
 
 
@@ -141,13 +152,18 @@ def test_a_tally_sums_the_reused_and_embedded_inputs_of_the_calls_inside_it(
     monkeypatch.setattr(chunks_repo, "vectors_by_input", _Lookups(_stored_of(texts[:3])))
     embedder = TokenEmbedder()
 
+    async def rechunk(some: list[str]) -> None:
+        await embed_reusing(
+            ORG, NS, embedder, some, source_uris=[URI], copies_of=[URI], path="rechunk"
+        )
+
     async def calls() -> tuple[vector_reuse.Tally, vector_reuse.Tally]:
-        await embed_reusing(ORG, NS, embedder, texts, source_uris=[URI], path="rechunk")
+        await rechunk(texts)
         with vector_reuse.tally() as first:
-            await embed_reusing(ORG, NS, embedder, texts, source_uris=[URI], path="rechunk")
-            await embed_reusing(ORG, NS, embedder, texts[:2], source_uris=[URI], path="rechunk")
+            await rechunk(texts)
+            await rechunk(texts[:2])
         with vector_reuse.tally() as second:
-            await embed_reusing(ORG, NS, embedder, [texts[3]], source_uris=[URI], path="rechunk")
+            await rechunk([texts[3]])
         return first, second
 
     first, second = asyncio.run(calls())
@@ -284,7 +300,9 @@ def test_a_batch_over_many_addresses_is_read_in_one_statement(
     uris = [f"doc://handbook/{i:03d}.md" for i in range(500)]
     texts = _texts(2500)
     embedder = TokenEmbedder()
-    asyncio.run(embed_reusing(ORG, NS, embedder, texts, source_uris=uris, path="bulk_add"))
+    asyncio.run(
+        embed_reusing(ORG, NS, embedder, texts, source_uris=uris, copies_of=uris, path="bulk_add")
+    )
     (statement,) = ch.calls
     assert statement.external_data is not None
     assert embedder.calls == [texts]
@@ -315,4 +333,158 @@ def test_the_digest_is_the_one_a_stored_chunk_row_carries() -> None:
     assert row[0]["embed_input_sha256"] == embed_input_digest(embedding_text(context, text))
     assert embed_input_digest("Refunds are issued within 14 days.") == (
         "ff07d2ea9d568b03e9728035735fad8055ac401f27b10dd57a02217c46028ca4"
+    )
+
+
+class _Registry:
+    """The registry as `vector_reuse._registrations` reads it: `MIRROR` held by `OWNER`
+    (none with `owned` false), whose active mirrored sources are `sources`. Records each
+    read; `fail` raises from the sources read."""
+
+    def __init__(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        sources: Sequence[str] = ("s1", "s2"),
+        *,
+        owned: bool = True,
+        fail: Exception | None = None,
+    ) -> None:
+        self.owner_reads: list[list[tuple[str, str]]] = []
+        self.source_reads: list[tuple[str, list[str], bool]] = []
+
+        async def owners_of(keys: Sequence[tuple[str, str]], **_: Any) -> dict:
+            self.owner_reads.append(list(keys))
+            return {(ORG, MIRROR): OWNER} if owned else {}
+
+        async def active_sources(
+            org: str, namespaces: list[str], *, workers: bool = False, **_: Any
+        ) -> list[dict[str, Any]]:
+            self.source_reads.append((org, namespaces, workers))
+            if fail is not None:
+                raise fail
+            return [{"namespace": OWNER, "name": f"drive-{s}", "source_id": s} for s in sources]
+
+        monkeypatch.setattr(vector_reuse.mirrors_repo, "owners_of", owners_of)
+        monkeypatch.setattr(vector_reuse.access_repo, "active_sources", active_sources)
+
+
+def _copy(source_id: str, address: str = ITEM) -> str:
+    return f"{address}#{source_id}"
+
+
+@pytest.mark.parametrize(
+    ("own", "listed"),
+    [([], [_copy("s1")]), ([_copy("s2")], [_copy("s1"), _copy("s2")])],
+    ids=["new copy", "live copy"],
+)
+def test_a_copy_in_a_mirror_reads_the_other_sources_copies_whatever_is_missing(
+    monkeypatch: pytest.MonkeyPatch, own: list[str], listed: list[str]
+) -> None:
+    """Fails when a second source's copy of an item embeds a window the first source's copy
+    holds, when more missing inputs than the probe takes skip the copies, or when the
+    copies are read in more than the one by-address statement."""
+    texts = _texts(40)
+    assert len(texts) > PROBE_MAX
+    registry = _Registry(monkeypatch)
+    lookups = _Lookups(_stored_of(texts), held_at=_copy("s1"))
+    embedder, got = _reusing(
+        monkeypatch, lookups, texts, namespace=MIRROR, source_uris=own, copies_of=[_copy("s2")]
+    )
+    assert registry.owner_reads == [[(ORG, MIRROR)]]
+    assert registry.source_reads == [(ORG, [OWNER], True)]
+    [call] = lookups.calls
+    assert (call["scope"], call["at"]) == ((ORG, MIRROR), listed)
+    assert embedder.calls == [] and (got.reused, got.embedded) == (40, 0)
+
+
+def test_the_probe_takes_what_the_copies_left(monkeypatch: pytest.MonkeyPatch) -> None:
+    texts = _texts(40)
+    _Registry(monkeypatch)
+    lookups = _Lookups(_stored_of(texts[:30]), held_at=_copy("s1"))
+    embedder, got = _reusing(
+        monkeypatch, lookups, texts, namespace=MIRROR, source_uris=[], copies_of=[_copy("s2")]
+    )
+    copies, probe = lookups.calls
+    assert copies["at"] == [_copy("s1")]
+    assert probe["at"] is None
+    assert probe["shas"] == sorted(embed_input_digest(t) for t in texts[30:])
+    assert embedder.calls == [texts[30:]] and got.reused == 30
+
+
+def test_a_bulk_write_reads_the_copies_of_its_new_entries_too(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # One entry holds a live document of the writer; the other's address is new to it.
+    other = "doc://drive/shipping"
+    _Registry(monkeypatch)
+    lookups = _Lookups({})
+    _reusing(
+        monkeypatch,
+        lookups,
+        _texts(40),
+        namespace=MIRROR,
+        source_uris=[_copy("s2")],
+        copies_of=[_copy("s2"), _copy("s2", other)],
+    )
+    assert lookups.calls[0]["at"] == [_copy("s1"), _copy("s2"), _copy("s1", other)]
+
+
+def test_a_writer_the_replica_has_not_seen_still_reads_the_others(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _Registry(monkeypatch, sources=("s1",))
+    lookups = _Lookups({})
+    _reusing(
+        monkeypatch, lookups, _texts(2), namespace=MIRROR, source_uris=[], copies_of=[_copy("s2")]
+    )
+    assert lookups.calls[0]["at"] == [_copy("s1")]
+
+
+@pytest.mark.parametrize(
+    ("namespace", "sources", "owned"),
+    [(OWNER, ("s1", "s2"), True), (MIRROR, ("s2",), True), (MIRROR, ("s1", "s2"), False)],
+    ids=["outside a mirror", "one source", "no mirror row"],
+)
+def test_where_no_other_copy_can_be_held_only_the_given_addresses_are_read(
+    monkeypatch: pytest.MonkeyPatch, namespace: str, sources: tuple[str, ...], owned: bool
+) -> None:
+    """Fails when a `#` outside a mirror is read as a copy suffix, when a mirror with one
+    source or a mirror the registry does not name lists an address that holds nothing, or
+    when the sources are read for a mirror no namespace holds."""
+    registry = _Registry(monkeypatch, sources, owned=owned)
+    lookups = _Lookups({})
+    # A bulk call's new addresses: none listed, and too many inputs for the probe.
+    embedder, _ = _reusing(
+        monkeypatch,
+        lookups,
+        _texts(PROBE_MAX + 1),
+        namespace=namespace,
+        source_uris=[],
+        copies_of=[_copy("s2"), _copy("s2", "doc://drive/shipping")],
+    )
+    assert lookups.calls == [] and len(embedder.calls) == 1
+    assert registry.owner_reads == ([] if namespace == OWNER else [[(ORG, MIRROR)]])
+    assert registry.source_reads == (
+        [(ORG, [OWNER], True)] if namespace == MIRROR and owned else []
+    )
+
+
+def test_a_failed_registration_read_embeds_everything(
+    monkeypatch: pytest.MonkeyPatch,
+    counted: dict[str, _Counter],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    texts = _texts(8)
+    _Registry(monkeypatch, fail=ConnectionError("the registry did not answer"))
+    lookups = _Lookups(_stored_of(texts))
+    with caplog.at_level(logging.WARNING, logger=vector_reuse.__name__):
+        embedder, got = _reusing(
+            monkeypatch, lookups, texts, namespace=MIRROR, copies_of=[_copy("s2")]
+        )
+    assert lookups.calls == []
+    assert embedder.calls == [texts] and got.reused == 0
+    assert {a["outcome"]: n for n, a in counted["reuse"].added} == {"lookup_failed": 8}
+    (record,) = caplog.records
+    assert record.getMessage() == (
+        "vector reuse lookup failed on upsert (ConnectionError); embedding the rest"
     )

@@ -336,6 +336,17 @@ def mirror_uri_suffix(source_id: str) -> str:
     return f"#{source_id}"
 
 
+def same_address_copies(source_uris: Iterable[str], registrations: Iterable[str]) -> list[str]:
+    """The copies (`mirror_uri`) the sources `registrations` keep of the items stored at
+    `source_uris`, each a mirrored copy's `source_uri`, other than `source_uris`
+    themselves: sorted, without repeats. The item address is the text before the last
+    `#`, so an address that holds a `#` keeps it; a URI without one adds none."""
+    own = set(source_uris)
+    ids = set(registrations)
+    addresses = {address for uri in own if (address := uri.rpartition("#")[0])}
+    return sorted({mirror_uri(address, sid) for address in addresses for sid in ids} - own)
+
+
 def home(src: KnowledgeSource) -> tuple[str, str]:
     """Where the source's documents live and the tag that marks them its own: the
     namespace and `source:<name>`, or for a mirrored source its mirror and
@@ -1298,6 +1309,7 @@ __all__ = [
     "prompt_not_before",
     "revoked_clock_cleared",
     "revoked_purge_at",
+    "same_address_copies",
     "served",
     "shown",
     "source_id_tag",

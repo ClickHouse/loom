@@ -955,12 +955,15 @@ caller without the writer role on the namespace is refused by the namespace gate
 
 **The turn ops.** `knowledge.source.worker.put` reads the list after it has proved the
 turn and checked the upload: for a listed address it writes nothing and answers
-`unchanged`, a status every worker already handles. `knowledge.source.worker.claim`
-reads the list under the turn lease before it answers a turn and retires every live
-copy at a listed address in the source's key range. The op does not take the turn
-lease, so an upload that passed its check before the document was listed can still
-write its copy; the claim of the next turn retires it. The same claim retires a copy
-written through a replica that does not read the list.
+`unchanged`, a status every worker already handles. It answers `unchanged` the same way
+for a version a person erasure's keep-out holds, and retires the source's copy at the
+address with the reason `kept_out`
+([speaker erasure](speaker-erasure.md#upstream-ids-forms-and-change-history)).
+`knowledge.source.worker.claim` reads the list under the turn lease before it answers a
+turn and retires every live copy at a listed address in the source's key range. The op
+does not take the turn lease, so an upload that passed its check before the document was
+listed can still write its copy; the claim of the next turn retires it. The same claim
+retires a copy written through a replica that does not read the list.
 
 **What the worker skips.** A claimed turn's `excluded` holds the `document_id` of each
 entry whose address is the one the source stores that id at, from the read of the list
@@ -1624,7 +1627,9 @@ as today.
 So a file that two `namespace` sources reach is written once and read through one
 document. Between the owner's retirement and the other source's next listing of the
 file, the document is missing; that gap is the cost of keeping one owner per address
-there. A mirror pays duplicate chunks for a file two mirrored sources reach instead.
+there. A mirror stores duplicate chunks for a file two mirrored sources reach instead,
+and a later copy reuses the vectors an earlier copy of the same file already stored
+([vector cost](failure-and-recovery.md#vector-cost)).
 
 A mirrored predecessor never makes `add` of its name answer `SOURCE_DELETE_PENDING`,
 since mirror ownership goes by source id, and it counts toward no source quota while it
@@ -3399,7 +3404,9 @@ An update that sends only `kind_options` is a switch, written under the sources 
 the row as it is then. The first option, `author_tags`, records whether the source's
 documents are to be tagged `author:<name>`: `true` every document item type, `false`
 none, unset the kind's default (`kinds.author_types`). Loom stores and answers the
-choice, and no sync writes an `author:` tag.
+choice, and a copy of a covered item type carries `author:<name>` from its stamped
+`source_author`, among the tags its card gives it
+([card tags](source-governance.md#card-tags)).
 
 **Drive spreadsheets, text files and comments.** A `gdrive` source's `include` and a
 filter's `kinds` also take `sheets`, `xlsx`, `md`, `txt`, `csv` and `html`
@@ -3510,7 +3517,7 @@ requests. That design has to answer what this page found:
   tracker namespace) predicate on every read.
 - A source serves only with `github_issues`, `github_prs` and `edges` ([record
   contract](../features/tracker/record-contract.md)); the contract's `source_id` names a
-  repository; and tracker namespaces belong to `LOOM_TRACKER_ORG` alone.
+  repository; and each tracker namespace and source belongs to one org.
 - An issue of a private team, or read through a person's connected account, is private
   (`is_private = 1`). The contract derives an item's id from `source_id`, which changes
   when an issue moves to another team; the design changes the contract to take the

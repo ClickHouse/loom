@@ -424,10 +424,9 @@ def test_checks_follow_the_tracker_then_the_deployment(monkeypatch) -> None:
     entry = lambda extra: json.dumps(  # noqa: E731
         {
             "sources": {"acme": {**base, **extra}},
-            "namespaces": {"tracker-acme": {"source": "acme", "repos": ["Acme/w"]}},
+            "namespaces": {"tracker-acme": {"org": "acme", "source": "acme", "repos": ["Acme/w"]}},
         }
     )
-    monkeypatch.setattr(settings, "tracker_org", "acme", raising=False)
     monkeypatch.setattr(settings, "tracker_checks_from", "", raising=False)
     monkeypatch.setattr(settings, "tracker_checks_repo", "", raising=False)
     monkeypatch.setattr(settings, "tracker_sources_json", entry({}), raising=False)

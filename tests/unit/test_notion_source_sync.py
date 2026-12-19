@@ -24,6 +24,7 @@ from server.core.hashing import sha256_text
 from server.core.secrets_at_rest import seal
 from server.core.upstream_budget import BudgetKey
 from server.knowledge.app import (
+    catalog_tags,
     source_draw,
     source_probes,
     source_sync,
@@ -214,7 +215,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _Store:
         return []
 
     monkeypatch.setattr(repo_registry, "refresh_db_repos", _registry)
-    monkeypatch.setattr(source_sync, "_repo_tag", lambda src: "repo:abc")
+    monkeypatch.setattr(catalog_tags, "trunk_repo_tag", lambda src: "repo:abc")
 
     @contextlib.asynccontextmanager
     async def _held(name: str, **kw: Any) -> AsyncIterator[bool]:
@@ -314,7 +315,7 @@ def test_a_first_turn_writes_every_listed_page_and_database_page(world: _Store) 
     doc = world.docs[_uri(world, PAGE)]
     inp = doc["input"]
     assert doc["actor"] == SYNC_WORKER_ACTOR and inp.source_class == "imported"
-    assert inp.tags == ["source-kind:design_doc", "repo:abc", "source:wiki"]
+    assert inp.tags == ["source-kind:design_doc", "source:wiki", "repo:abc"]
     assert inp.title == "Design notes" and inp.content == "Text of 1111."
     assert doc["metadata"] == {
         "source_kind": "notion",
