@@ -10900,28 +10900,38 @@ in ClickHouse as before.
      three forms of a remote or a reference as git reads them. A host written in
      brackets is one part of the reduction, with the `:` it holds:
      `https://[2001:db8::1]:8443/owner/name.git` and `git@[2001:db8::1]:owner/name.git`
-     name `[2001:db8::1]/owner/name`. The first part is read after its last `@`,
-     whatever the number of parts, for a registry entry's remote as for a reference:
-     `ci@corp@host:owner/name.git` names `host/owner/name`, and `ci@corp@host:name.git`
-     the name `host/name` and no id. The remote-helper prefixes (`<helper>::`) a value
-     starts with are no part of the reduction: `helper::https://host/owner/name.git`
-     names `host/owner/name`. N-1, the build before this rule, derives another
-     `host/owner/name` and another id for such a remote, or none where N derives one,
-     or one where N derives none; every other value reduces alike on both builds. The
-     Python SDK and the coding-agent plugins reduce by N's rule from the release and the
-     plugin version that carry it. The two builds derive two ids for a host in brackets
-     with a path of two parts or more; for a prefix before an address that reduces to
-     three parts or more (a URL with a path of two parts or more, a `host/owner/name`, a
-     local path of three folders or more, a `login@host:<digits>/<a>/<b>`); and, for a
-     registry entry alone, for `login@host:path` with an `@` in its login and for a URL
-     with an empty authority before an `@`, where a reference to the remote and its
-     checkouts name N's id on both builds. N alone derives an id for
+     name `[2001:db8::1]/owner/name`; a port written inside the brackets stays in that
+     part. The first part is read after its last `@`, whatever the number of parts, for
+     a registry entry's remote as for a reference: `ci@corp@host:owner/name.git` names
+     `host/owner/name`, and `ci@corp@host:name.git` the name `host/name` and no id. The
+     remote-helper prefixes (`<helper>::`) a value starts with are no part of the
+     reduction: `helper::https://host/owner/name.git` names `host/owner/name`. N-1, the
+     build before this rule, derives another `host/owner/name` and another id for such
+     a remote, or none where N derives one, or one where N derives none. A value with
+     no host in brackets, no `@` left in its first part once its login is cut and no
+     prefix reduces alike on both builds. The Python SDK and the coding-agent plugins
+     reduce by N's rule from the release and the plugin version that carry it. The two
+     builds derive two ids for a host in brackets that holds a `:`, with a path of two
+     parts or more; for a prefix before a URL that names a host and a path of two parts
+     or more, before a `host/owner/name`, before a path on the machine of three folders
+     or more, plain or as a `file` URL, and before `login@host:<digits>/<a>/<b>`; and,
+     for a registry entry alone, for `login@host:path` with an `@` in its login, for a
+     URL with an empty authority before an `@`, and for a path on the machine or a
+     `file` URL of three folders or more whose first folder holds an `@`, which N reads
+     after that `@`. A reference to such an entry's remote and its checkouts name N's
+     id on both builds. N alone derives an id for
      `<helper>::login@host:<digits>/<name>`. N-1 alone derives one for a remote that
      names a host and one part after it, which on N has no id, as any remote of a host
-     and one part: a URL with a host in brackets and a path of one part, and a prefix
-     before an address that reduces to two parts (`<helper>::owner/name`, a URL with a
-     path of one part, a local path of two folders). `login@host:<name>` with an `@` in
-     its login has no id on either build, and N names it `host/<name>`. The code
+     and one part: a URL whose host in brackets holds a `:` and whose path has one
+     part, and a prefix before an `owner/name`, before a URL that names a host and a
+     path of one part and before a path on the machine of two folders, plain or as a
+     `file` URL. A prefix before `login@host:path` whose first path part is not digits
+     alone and whose path holds no `:` changes nothing on either build: each reduces
+     the value as it reduces the same value with no prefix, so with no `@` in its login
+     and no brackets around its host it reduces alike on both. `login@host:<name>` with
+     an `@` in its login has no id on either build, and N names it `host/<name>`; a
+     path on the machine or a `file` URL of two folders whose first holds an `@` has
+     none either, and N names it by the text after that `@` and its name. The code
      registry stores an entry's remote, never its id, tag or key, which are derived at
      each read. An entry's documents follow the id (rule 379): where the builds derive
      two ids, each build's pass writes them under its own and retires the copies under

@@ -737,7 +737,9 @@ remote-helper prefix (`<helper>::`) is no part of the reduction, so
 `helper::https://host/owner/name.git` names `host/owner/name`. A host written in
 brackets is one part with the `:` it holds, so
 `https://[2001:db8::1]:8443/owner/name.git` and `git@[2001:db8::1]:owner/name.git` name
-`[2001:db8::1]/owner/name`. A reference with an identity whose reduction has three parts
+`[2001:db8::1]/owner/name`. A port written inside the brackets stays in that part, so
+write such a remote as an `ssh://` URL with the port after the host
+(`ssh://login@host:2222/owner/name.git`). A reference with an identity whose reduction has three parts
 or more names its `host/owner/name`, the first three parts, and the id derived from that
 text; one whose reduction has two parts names that `owner/name` and no id, and a single
 part names neither. One with none
