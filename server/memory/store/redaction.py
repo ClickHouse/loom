@@ -406,7 +406,8 @@ async def keep_history_row(
     row it lacks. `loom restore-carry apply` writes it for a head it kept with what it
     cleared beside the value (`scrub_beside_value`), and for a head it scrubbed in place or
     found marked, which a later export reads from that row, once a later write replaced
-    the head too (`restore_carry._KEPT_HEADS`, `restore_carry._REDACTIONS`)."""
+    the head too (`restore_carry._KEPT_HEADS`, `restore_carry._REDACTIONS`), and for a head
+    before its delete's tombstone, which a redaction of the version reaches through it."""
     ch = ch or _default_client()
     org, namespace, agent, user_id, session_id, memory_key = key
     params = {

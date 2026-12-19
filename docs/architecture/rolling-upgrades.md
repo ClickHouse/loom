@@ -11103,7 +11103,8 @@ in ClickHouse as before.
      for each session N-1 erased since the point and each erasure it completed since
      ([restore-carry](../operations/backup-and-recovery.md#a-backup-from-before-a-delete)).
      A rollback changes no data, and N's export after it holds erasures from the
-     rollback's last N-1 beat on, with the window and the drain.
+     rollback's last N-1 beat on, with the window and the drain, or from when its last
+     N-1 command stopped when that is later, which the export is told.
      N's reconcile pass writes a `retention.audit_log_ttl` audit row before an ALTER that
      changes the audit log's delete retention, which waits when the row fails, and
      another once a pass sees the TTL carry it, or carry days no row explains, or when no

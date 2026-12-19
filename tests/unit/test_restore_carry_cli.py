@@ -389,6 +389,32 @@ def test_both_commands_refuse_under_the_postgres_authority(
     assert not (tmp_path / "x").exists()
 
 
+def test_the_export_takes_when_an_older_builds_last_command_stopped(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`--older-commands-stopped` reaches the export as a time; one that is no ISO 8601
+    time, or later than now, which would refuse every point of the record once the store
+    is restored, is refused before the store is read."""
+    got: list[Any] = []
+
+    async def export(ch: Any, out: Path, *, commands_stopped: datetime | None) -> int:
+        got.append(commands_stopped)
+        return 0
+
+    monkeypatch.setattr(restore_carry, "export", export)
+    monkeypatch.setattr(restore_carry, "run_connected", lambda run, **_: asyncio.run(run(None)))
+    out = ["restore-carry", "export", "--out", str(tmp_path / "x")]
+    assert app.main(out) == 0
+    assert app.main([*out, "--older-commands-stopped", "2026-01-05T00:00:00"]) == 0
+    assert got == [None, datetime(2026, 1, 5, tzinfo=UTC)]
+    assert app.main([*out, "--older-commands-stopped", "last week"]) == 2
+    assert "'last week' is not an ISO 8601 time" in capsys.readouterr().err
+    later = (datetime.now(UTC) + timedelta(days=1)).isoformat()
+    assert app.main([*out, "--older-commands-stopped", later]) == 2
+    assert "is later than now" in capsys.readouterr().err
+    assert len(got) == 2
+
+
 # --------------------------------------------------------------------------- apply
 
 
@@ -963,17 +989,18 @@ def test_an_erasure_trusts_only_the_copys_checkpoints_from_before_the_point(
     assert read.params["actor"] == f"process:cli:restore-carry/{_iso(NOW)}"
 
 
-def test_a_later_run_of_an_erasure_the_copy_holds_completed_runs_every_step_again(
+def test_a_later_run_of_an_erasure_the_copy_holds_completed_is_not_told_from_the_copy(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Every saga but a session's fences its scope's writes while it runs, not once it
     completed, and the recovery worker can run one again that it listed failed before a
-    resume completed it: that run deletes what the scope wrote since the completion. The
-    copy holds the first run's completed row, two minutes before the point, and a row of
-    the scope; the record names the later run's completion six minutes after the point,
-    four after the backup's end. The copy's row stands for no step of that run: every one
-    runs again. One the later run completed while the backup ran is not carried in that
-    copy, and a completion the copy's own row names, to the second, is skipped."""
+    resume completed it: that run runs again the steps the listed row lacked. The copy
+    holds the first run's completed row, two minutes before the point, and a row of the
+    scope; the record names the later run's completion six minutes after the point, four
+    after the backup's end. The copy shows none of that run's steps, so its row of the
+    scope may be one that run deleted or one the store kept: it is not carried, and no step
+    runs. In a copy that holds none, every step runs, which deletes nothing. A completion
+    the copy's own row names, to the second, is skipped."""
     first = POINT - timedelta(minutes=2)
     held_run = _ledger("completed", ["memory.tombstone", "x.y"])
     held_run |= {"completed_at": first.replace(tzinfo=None)}
@@ -987,13 +1014,19 @@ def test_a_later_run_of_an_erasure_the_copy_holds_completed_runs_every_step_agai
         assert _run(_record(tmp_path, entry), apply=True, ch=copy.ch, backup_end=end) == rc
         return capsys.readouterr().out
 
-    assert ": issued, residue 0\n" in applied(_erasure(POINT + timedelta(minutes=6)))
-    ((_, kwargs),) = copy.issued
-    assert kwargs["previously_completed"] == restore_carry._not_restored()
+    later = _erasure(POINT + timedelta(minutes=6))
+    out = applied(later, rc=3)
+    assert "not carried: the copy holds the completed row of an earlier run of it" in out
+    assert "the copy holds 1 rows of its scope" in out and copy.issued == []
+    # One the later run completed while the backup ran is not carried either.
     out = applied(_erasure(POINT + timedelta(minutes=1)), rc=3)
-    assert "not carried: it completed before the backup's end" in out and copy.issued == []
+    assert "not carried: the copy holds the completed row of an earlier run" in out
     assert ": skipped: completed in the copy\n" in applied(_erasure(first + timedelta(seconds=0.5)))
     assert copy.issued == []
+    copy.scopes["u1"] = 0
+    assert ": issued, residue 0\n" in applied(later)
+    ((_, kwargs),) = copy.issued
+    assert kwargs["previously_completed"] == restore_carry._not_restored()
 
 
 def test_a_completion_stamped_within_the_skew_before_the_point_runs_the_erasure_again(
@@ -3306,7 +3339,7 @@ def test_a_point_before_an_older_build_last_ran_is_refused_unless_asked(
 
     out = tmp_path / "carry.jsonl"
     store = _store(older_build=timedelta(days=10))  # the audit log kept for good
-    # A command of such a build beats into no row: the export needs told when the last
+    # A command of such a build beats into no row: the export must be told when the last
     # one stopped, here before that build's last beat.
     assert asyncio.run(restore_carry.export(store, out)) == 2
     assert "pass --older-commands-stopped with when the last one stopped" in (

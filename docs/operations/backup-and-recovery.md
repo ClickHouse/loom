@@ -992,7 +992,10 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   as the apply does, and while an erasure has not completed, an abandoned one included:
   start the deployment until the recovery worker completes a queued or running one, run a
   failed one with `loom erasure-re-verify --resume` until it completes, then stop the
-  deployment and export again. The file holds every refusal fingerprint, the tombstone of
+  deployment and export again. On a deployment that ever ran a build before migration
+  `297_erasure_receipts.sql`, it refuses without `--older-commands-stopped <time>`: when
+  the last `loom` command of such a build stopped, or its last server when no such
+  command ran after it ([below](#a-backup-from-before-a-delete)). The file holds every refusal fingerprint, the tombstone of
   each delete, clear and blacklist sweep, an earlier apply's included at the version of
   the last delete of its key it carried, and for a `memory.delete_version` the version it
   checked: the apply removes no later version, since a write that call did not see was
@@ -1179,11 +1182,12 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   that holds none it runs again. A completed row of the saga that the copy holds stands
   for the erasure only when it completed no earlier than the file's time for it, both
   stamped to the second: the recovery worker can run a saga again that it listed failed
-  before a resume completed it, and that later run deleted what the scope wrote since the
-  completion. An earlier run's row names none of that run's steps: every step runs again,
-  under the same rule of the backup's end. A checkpoint later than `--backup-end`'s whole second and
-  those 5 seconds
-  is in no copy of that backup: the apply and its dry run refuse it, with
+  before a resume completed it, and that later run ran again the steps the listed row
+  lacked, which deleted what the scope wrote to their tables since the completion. The
+  copy shows none of that run's steps: one that holds a row of the scope does not carry
+  the entry, as above, and one that holds none runs every step again, which deletes
+  nothing. A checkpoint later than `--backup-end`'s whole second and those 5 seconds is in
+  no copy of that backup: the apply and its dry run refuse it, with
   `--checkpoints-after-point` too, and name it, for a wrong `--backup-end` or a store that
   is not that backup's copy. A session's saga runs every step again: it fences no write,
   so the copy holds the turns written after a step ran, which its last run deleted. One
@@ -1548,7 +1552,9 @@ removed since. The restore ends both before any client reaches it:
    ```
 
    Just after a stop the export refuses while a worker's last pass is within two lease
-   terms (a minute by default): run it again. The record holds no memory value, but it
+   terms (a minute by default): run it again. A directory that ever ran a build before
+   the erasure receipts' migration also needs `--older-commands-stopped <time>`
+   ([above](#a-backup-from-before-a-delete)). The record holds no memory value, but it
    holds digests of the deleted and redacted values and, in clear, keys, user ids,
    erasure scopes, blacklist patterns, grant subjects, actors and reasons
    ([above](#a-backup-from-before-a-delete)). When the current directory is lost, nothing

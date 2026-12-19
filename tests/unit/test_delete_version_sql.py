@@ -1496,12 +1496,14 @@ async def test_a_carried_delete_retires_the_chunks_its_delete_retired(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("fails", ["restore", "read after"])
 async def test_a_carried_delete_that_cannot_put_a_shared_passage_back_fails_and_its_retry_does(
-    ch: KeptCH, monkeypatch: pytest.MonkeyPatch
+    ch: KeptCH, monkeypatch: pytest.MonkeyPatch, fails: str
 ) -> None:
     # `loom restore-carry` carries a memory.delete_version strictly: the retire takes the
     # opening passage another session's row of the key still serves, and a failure to put
-    # it back fails the carry, which the apply's next run finishes, putting it back.
+    # it back, or to read the values it serves after, fails the carry, which the apply's
+    # next run finishes, putting it back.
     from server.memory.app import set_chunks
     from server.memory.domain.delete_marks import restore_carry_trace
 
@@ -1517,18 +1519,23 @@ async def test_a_carried_delete_that_cannot_put_a_shared_passage_back_fails_and_
     await ch.insert("loom.memory_chunks", _chunk_rows(removed_value) + kept)
     existing = await _read_back(ch)
     trace = restore_carry_trace("2026-01-02T00:00:00+00:00", head + 1, head)
-    restore, calls = set_chunks.restore_set_chunks, []
+    module, name = (
+        (set_chunks, "restore_set_chunks") if fails == "restore" else (hm, "_served_chunks")
+    )
+    call, calls = getattr(module, name), []
 
-    async def fails_once(**kw: Any) -> Any:
+    async def fails_once(*args: Any, **kw: Any) -> Any:
         calls.append(kw)
-        if len(calls) == 1:
-            raise RuntimeError("ClickHouse refused the insert")
-        return await restore(**kw)
+        # The restore's first call; the read's second, after the restore.
+        if len(calls) == (1 if fails == "restore" else 2):
+            raise RuntimeError("ClickHouse refused the query")
+        return await call(*args, **kw)
 
-    monkeypatch.setattr(set_chunks, "restore_set_chunks", fails_once)
-    with pytest.raises(RuntimeError, match="refused the insert"):
+    monkeypatch.setattr(module, name, fails_once)
+    with pytest.raises(RuntimeError, match="refused the query"):
         await hm.carry_tombstone(existing, expire_reason="", trace=trace)
-    assert kept[0]["content"] not in await _live_chunk_contents(ch)
+    if fails == "restore":
+        assert kept[0]["content"] not in await _live_chunk_contents(ch)
     key = memory_repo.identity_key({**_ID, "memory_key": _KEY})
     rows = await memory_repo.memory_rows_by_identity_keys([key], ch=ch, include_tombstoned=True)
     tombstone = rows[key]
