@@ -3198,7 +3198,6 @@ b28c41921399	ALTER TABLE loom.conversation_embeddings UPDATE is_saved = false, s
 b2907c9aed5b	SELECT source_uri, count() AS n FROM loom.chunks WHERE org = {org:String} AND namespace = {ns:String} AND source_uri IN {uris:Array(String)} AND doc_version < transform(source_uri, {uris:Array(String)
 b290f1458f0d	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, -- The content hash, for the read receipt of a hit this
 b29763aacc63	SELECT record_id, parent_memory_key, session_id, schema_name, record_json, field_text, lexical_score, least( ?, ? * lexical_score + ? + ? ) AS rank_score, -- NB: alias the stringified date as *_iso, N
-b2aabc9eaf35	SELECT groupUniqArray(?)((deployment_id, copy_id)) AS m FROM loom.authority_copy SETTINGS select_sequential_consistency = ?, timeout_overflow_mode = ?, timeout_overflow_mode_leaf = ?, read_overflow_mo
 b2b1685b2de7	SELECT count() AS n FROM loom.code_coverage_files WHERE org = {org:String} AND namespace IN {ns:Array(String)}
 b2b29cd1a42e	SELECT memory_id, org, namespace, agent, user_id, session_id, memory_key, memory_type, if(length(toString(value_json)) > ?, ifNull(toString(accurateCastOrNull(value, ?)), toString(value_json)), value)
 b2b79b1e5e4a	SELECT event, event_id, definition_id, at, target_sha256, target_version, source_name, objects, actor FROM loom.knowledge_schema_checks WHERE org = {org:String} AND namespace = {ns:String} AND target_
@@ -4427,6 +4426,7 @@ f6758b7ad443	SELECT org, target_namespace FROM loom.document_link_targets WHERE 
 f67e13bdb817	SELECT cityHash64(namespace, entity) AS h FROM (SELECT namespace, entity FROM (SELECT namespace, entity_a AS entity, memory_key FROM loom.entity_edge_memories FINAL WHERE org = {org:String} UNION ALL
 f686e6b443d1	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, -- The content hash, for the read receipt of a hit this
 f698398f2d90	SELECT count() AS n FROM loom.document_drafts WHERE org = {org:String} AND namespace IN {ns:Array(String)}
+f6a9c6891225	SELECT groupUniqArray((deployment_id, copy_id)) AS m FROM loom.authority_copy SETTINGS select_sequential_consistency = ?, timeout_overflow_mode = ?, timeout_overflow_mode_leaf = ?, read_overflow_mode
 f6aa1b8705d2	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, e.content_sha256 AS content_sha256, cosineDistance(e.em
 f6b09af77b98	SELECT DISTINCT toString(memory_id) AS id FROM loom.entity_triple_rows WHERE org = {org:String} AND namespace IN {ns:Array(String)} AND memory_id NOT IN (SELECT memory_id FROM loom.memory FINAL WHERE
 f6b0e48c5618	SELECT namespace, toString(sha256) AS sha, count() AS n FROM loom.document_blobs WHERE org = {org:String} AND namespace = {ns:String} AND ((namespace, toString(sha256)) IN {f_b0:Array(Tuple(String, St

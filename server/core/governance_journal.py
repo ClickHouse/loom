@@ -447,6 +447,15 @@ _PATHS: dict[str, PathRule] = {
             "command makes the removal that reaches the copy"
         ),
     ),
+    "authority.abort": PathRule(
+        "housekeeping",
+        _AUTHORITY_COPY | {"pg:loom.idempotency"},
+        "cli",
+        reason=(
+            "empties an authority migration's pre-copy, which serves no reader, when an "
+            "operator undoes it with `loom authority migrate --abort`"
+        ),
+    ),
     "knowledge.retired_purge": PathRule(
         "housekeeping",
         frozenset({"loom.chunks", "loom.chunk_vectors", "loom.chunk_terms"}),
