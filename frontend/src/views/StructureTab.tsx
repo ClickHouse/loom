@@ -45,6 +45,8 @@ import { ListState } from "../components/ui/ListState";
 import { Modal, ModalFooter } from "../components/ui/Modal";
 import { Alert, ListTime, Loading, Panel, SectionHeading, Unavailable } from "../components/ui";
 import { EntityIdentityPanel } from "./EntityIdentityPanel";
+import { RelationDialog } from "../flows/RelationDialog";
+import { docsText } from "../lib/docsText";
 
 /**
  * Settings → Structure: what a namespace declares about the shape of its memory. The
@@ -621,14 +623,18 @@ function Ontology({ registerReason }: { registerReason: Reason }) {
   const [kind, setKind] = useState<OntologyKind>("entity_type");
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
+  // The relation the dialog edits: null for a new one, undefined while it is closed.
+  const [editing, setEditing] = useState<OntologyEntry | null | undefined>(undefined);
   // A registration replaces the entry, so a listed name is accepted from its row, not added again.
   const listed = data?.some((e) => e.kind === kind && e.name === name.trim()) ?? false;
 
-  const accept = async (e: OntologyEntry) => {
+  // Accept a pending term, or restore a retired relation: either is the entry registered
+  // accepted, its relation fields kept.
+  const accept = async (e: OntologyEntry, done: string) => {
     setBusy(true);
     try {
       await registerOntologyTerm(identity, e);
-      toast(`Accepted ${e.name}`, "ok");
+      toast(done, "ok");
       refresh();
     } catch (err) {
       toastError("Failed", err);
@@ -649,6 +655,13 @@ function Ontology({ registerReason }: { registerReason: Reason }) {
       setBusy(false);
     }
   };
+  const addRelation = (
+    <Unavailable reason={registerReason}>
+      <Button type="secondary" htmlType="button" onClick={() => setEditing(null)}>
+        {docsText("ui.structure.relation_add")}
+      </Button>
+    </Unavailable>
+  );
 
   return (
     <Panel>
@@ -660,36 +673,96 @@ function Ontology({ registerReason }: { registerReason: Reason }) {
         </p>
       )}
       <ul className="mt-2 divide-y divide-border">
-        {data?.map((e) => (
-          <li key={`${e.kind}-${e.name}`} className="flex flex-wrap items-center gap-2 py-1.5">
-            <span className="text-xs text-text-muted w-24">{KIND_LABEL[e.kind] ?? e.kind}</span>
-            <span className="font-mono text-sm min-w-0 flex-1 truncate">{e.name}</span>
-            {e.status === "pending" && <Badge text="pending" state="warning" size="sm" />}
-            {e.status === "pending" && (
-              <Unavailable reason={registerReason}>
-                <Button
-                  type="secondary"
-                  htmlType="button"
-                  disabled={busy}
-                  aria-label={`Accept ${e.name}`}
-                  onClick={() => void accept(e)}
-                >
-                  Accept
-                </Button>
-              </Unavailable>
-            )}
-            {e.description && <span className="basis-full text-xs text-text-muted break-words">{e.description}</span>}
-          </li>
-        ))}
+        {data?.map((e) => {
+          // A relation from a server that serves the relation fields.
+          const relation = e.kind === "relation_verb" && e.origin !== undefined;
+          return (
+            <li key={`${e.kind}-${e.name}`} className="flex flex-wrap items-center gap-2 py-1.5">
+              <span className="text-xs text-text-muted w-24">{KIND_LABEL[e.kind] ?? e.kind}</span>
+              <span className="font-mono text-sm min-w-0 flex-1 truncate">{e.name}</span>
+              {relation && (
+                <Badge
+                  text={docsText(
+                    e.origin === "seed" ? "ui.structure.relation_seed" : "ui.structure.relation_namespace",
+                  )}
+                  state="neutral"
+                  size="sm"
+                />
+              )}
+              {e.status === "pending" && <Badge text="pending" state="warning" size="sm" />}
+              {e.status === "tombstoned" && (
+                <Badge text={docsText("ui.structure.relation_retired")} state="neutral" size="sm" />
+              )}
+              {relation && e.inverse && (
+                <span className="text-xs text-text-muted font-mono">
+                  {docsText("ui.structure.relation_inverse_shown", { inverse: e.inverse })}
+                </span>
+              )}
+              {relation && (
+                <span className="text-xs text-text-muted">
+                  {e.origin === "seed" ? (
+                    docsText("ui.structure.relation_no_change")
+                  ) : (
+                    <>
+                      {docsText("ui.structure.relation_updated")} <ListTime time={e.updated_at} quiet />
+                      {e.created_by && ` ${docsText("ui.structure.relation_by", { creator: e.created_by })}`}
+                    </>
+                  )}
+                </span>
+              )}
+              {e.status === "pending" && (
+                <Unavailable reason={registerReason}>
+                  <Button
+                    type="secondary"
+                    htmlType="button"
+                    disabled={busy}
+                    aria-label={`Accept ${e.name}`}
+                    onClick={() => void accept(e, `Accepted ${e.name}`)}
+                  >
+                    Accept
+                  </Button>
+                </Unavailable>
+              )}
+              {relation && e.status === "tombstoned" && (
+                <Unavailable reason={registerReason}>
+                  <Button
+                    type="secondary"
+                    htmlType="button"
+                    disabled={busy}
+                    aria-label={docsText("ui.structure.relation_restore", { name: e.name })}
+                    onClick={() => void accept(e, docsText("ui.structure.relation_restored", { name: e.name }))}
+                  >
+                    Restore
+                  </Button>
+                </Unavailable>
+              )}
+              {relation && (
+                <Unavailable reason={registerReason}>
+                  <Button
+                    type="secondary"
+                    htmlType="button"
+                    disabled={busy}
+                    aria-label={docsText("ui.structure.relation_edit", { name: e.name })}
+                    onClick={() => setEditing(e)}
+                  >
+                    Edit
+                  </Button>
+                </Unavailable>
+              )}
+              {e.description && <span className="basis-full text-xs text-text-muted break-words">{e.description}</span>}
+            </li>
+          );
+        })}
       </ul>
       {/* The form is for whoever can register; anyone else sees its button, unavailable. */}
       {registerReason && (
-        <div className="mt-3">
+        <div className="mt-3 flex flex-wrap gap-2">
           <Unavailable reason={registerReason}>
             <Button type="secondary" htmlType="button">
               Add term
             </Button>
           </Unavailable>
+          {addRelation}
         </div>
       )}
       {!registerReason && (
@@ -722,7 +795,11 @@ function Ontology({ registerReason }: { registerReason: Reason }) {
           >
             Add term
           </Button>
+          {addRelation}
         </div>
+      )}
+      {editing !== undefined && (
+        <RelationDialog scope={identity} entry={editing} onClose={() => setEditing(undefined)} onSaved={refresh} />
       )}
     </Panel>
   );

@@ -19,7 +19,7 @@ from typing import Any
 from server.core.ch import own_write_reads
 from server.core.error_summary import error_summary
 from server.knowledge.app import legal_holds, suppression
-from server.knowledge.domain import access_list
+from server.knowledge.domain import access_list, kinds
 from server.knowledge.domain.discussion import DiscussionItem, TurnMap, discussion_kind
 from server.knowledge.domain.legal_holds import EMPTY as EMPTY_HOLDS
 from server.knowledge.domain.legal_holds import HeldSet
@@ -113,9 +113,11 @@ async def write_item(
     """Write one meeting or chat item of a sync pass at `item.meta.address` with its turn
     map (`source_sync.write_document`): titled `item.title`, dated by the item's time (the
     listing's `modifiedTime` when the item has none) and carrying `item.metadata`. `f`
-    stays the listing item, so its revision key is kept byte for byte. `description`, when
-    given, is stored instead of one taken from the text. False, writing nothing, as
-    `write_document` answers; its exceptions go on, and HoldsUnreadable as `_turn_held`."""
+    stays the listing item, so its revision key is kept byte for byte; its `createdTime`
+    (else the meeting's start) and `author` are stamped with the item's type, the author
+    only while their turns survive the speaker suppression. `description`, when given, is
+    stored instead of one taken from the text. False, writing nothing, as `write_document`
+    answers; its exceptions go on, and HoldsUnreadable as `_turn_held`."""
     # source_sync imports writes, which imports this module; source_gate reaches writes
     from server.knowledge.app import source_gate, source_sync
 
@@ -137,10 +139,17 @@ async def write_item(
         if hold_ids:
             result = suppress.apply(item, held=True)
     item = result.item
-    when = item.meta.item_time
+    when, starts = item.meta.item_time, item.meta.starts_at
+    stamped = {
+        "name": item.title,
+        "createdTime": str(f.get("createdTime") or (starts.isoformat() if starts else "")),
+        # Read after the suppression: a person it removed takes their name out too.
+        "author": kinds.author_after(str(f.get("author") or ""), item.turn_map),
+        "item_type": item.meta.item_type,
+    }
     written = await source_sync.write_document(
         src,
-        {**f, "name": item.title},
+        {**f, **stamped},
         address,
         item.text,
         ingested_format=ingested_format,

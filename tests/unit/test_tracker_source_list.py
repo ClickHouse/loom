@@ -164,6 +164,7 @@ async def test_list_names_every_source_with_its_namespaces_rule_and_standing(mon
         "checked_at": "",
         "optional_present": [],
         "features": {},
+        "readiness": None,
     }
     assert cs["breaker"]["state"] == "unconfigured" and cs["freshness"] == {}
     (only,) = cs["namespaces"]
@@ -375,15 +376,19 @@ async def test_contract_and_freshness_that_do_not_answer_are_statuses(monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_item_counts_carry_the_privacy_predicate(monkeypatch) -> None:
+async def test_item_counts_carry_the_privacy_predicate_and_the_repositories(monkeypatch) -> None:
     seen: list[str] = []
+    bound: list[dict[str, Any]] = []
 
     async def _rows(sql, params=None, *, credential="qa", **kw):
         seen.append(" ".join(sql.split()))
+        bound.append(params or {})
         return [{"n": 3, "newest": "2026-09-16 12:00:00"}]
 
     monkeypatch.setattr(qi, "query_rows", _rows)
     out = await src.TrackerSource(ORG, PUB).item_counts(ORG, PUB)
     assert out == {"issues": 3, "prs": 3, "last_refresh_at": "2026-09-16 12:00:00"}
-    assert len(seen) == 2 and all("WHERE is_private = 0 AND 1" in q for q in seen)
+    scope = "is_private = 0 AND splitByChar('#', source_id)[1] IN {scope_repos:Array(String)}"
+    assert len(seen) == 2 and all(f"WHERE {scope} AND 1" in q for q in seen)
+    assert all(p == {"scope_repos": [REPO]} for p in bound)
     assert any("qa_intelligence.github_issues FINAL" in q for q in seen)

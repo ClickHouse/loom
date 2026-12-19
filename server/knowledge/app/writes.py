@@ -18,9 +18,10 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, AbstractContextManager, nullcontext
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, Literal
+from itertools import islice
+from typing import TYPE_CHECKING, Any, Final, Literal
 
-from server.core import org_quota, pg
+from server.core import governance_journal, org_quota, pg
 from server.core.ch import own_write_reads
 from server.core.datetimes import naive_utc_now_ms
 from server.core.error_summary import error_summary
@@ -30,6 +31,8 @@ from server.core.errors import (
     ChecksRequiredError,
     DocumentLockedError,
     DraftLimitError,
+    HoldsUnreadableError,
+    LegalHoldError,
     OverloadedError,
     PreconditionFailedError,
     ValidationError,
@@ -79,11 +82,14 @@ from server.knowledge.app import (
     marks_confirm,
     protection,
     source_claims,
+    vector_reuse,
     window_settings,
 )
 from server.knowledge.app.anchoring import AnchorOutcome
 from server.knowledge.app.document_effects import WriteContext
 from server.knowledge.app.link_targets import LinkPlan
+from server.knowledge.app.removal_audit import address_sha256
+from server.knowledge.app.vector_reuse import ReusePath
 from server.knowledge.domain import (
     access_list,
     document_review,
@@ -225,14 +231,16 @@ async def _drop_own_chunks(
     its index again, and one with no index loses its partitions of the index table."""
     if isinstance(refusal, DocumentErased):  # first, and whatever the retirement does
         try:
-            await knowledge_repo.delete_versions(org, namespace, own)
+            with governance_journal.not_journalled("erasure.fence"):
+                await knowledge_repo.delete_versions(org, namespace, own)
         except Exception as e:  # noqa: BLE001 — the write's own error is the answer, not this
             log.warning("knowledge write: its erased chunks stay: %s", error_summary(e))
         await chunk_writes.reset_after_erasure(org, namespace)
     try:
-        await knowledge_repo.retire_versions(
-            org, namespace, own, embedding_models=[embedding_model], when=now
-        )
+        with governance_journal.not_journalled("knowledge.reingest"):
+            await knowledge_repo.retire_versions(
+                org, namespace, own, embedding_models=[embedding_model], when=now
+            )
     except Exception as e:  # noqa: BLE001 — the write's own error is the answer, not this one
         log.warning(
             "knowledge write: its unpublished chunks of %d sources stay: %s",
@@ -264,7 +272,9 @@ async def _retire_orphans(
     cut = time.time_ns() - int(age_s * 1_000_000_000)
     old = await knowledge_repo.count_active_by_uri(org, namespace, source_uris, before_version=cut)
     if old:
-        await knowledge_repo.mark_docs_superseded(org, namespace, dict.fromkeys(old, cut), when=now)
+        with governance_journal.not_journalled("knowledge.reingest"):
+            superseded = dict.fromkeys(old, cut)
+            await knowledge_repo.mark_docs_superseded(org, namespace, superseded, when=now)
     return old
 
 
@@ -435,14 +445,6 @@ async def _resolve_blob(
         blob_path = prior.blob_path
         blob_size = prior.blob_size or 0
     return blob_path, blob_size, blob_content_type, original_filename
-
-
-async def _embed_inline_batch(embedder: Embedder, contents: list[str]) -> list[list[float]]:
-    """One upstream call for all of a document's chunks. Each window fits the embedder's
-    limit by its own count, so none is cut; one past it is refused (422)."""
-    if not contents:
-        return []
-    return await embedder.embed_many(contents)
 
 
 def embedding_texts(chunks: Sequence[Chunk]) -> list[str]:
@@ -647,7 +649,8 @@ def settle_text(
     """`write_outcome.settle` for writing `body` over `head` as `stamp`: `unchanged` only
     for a guarded write or one that sends `derived_from` or `replaces` (its list still
     applies), since an unguarded one that sends the text the document holds means to store
-    it again (a reindex, a rechunk, a new embedding)."""
+    it again (a reindex, a rechunk): a window whose embedding input is unchanged keeps its
+    stored vector, so only a new embedding model embeds it again."""
     # `replaces: []` counts: it ends the links the document's field declares.
     sends_link_fields = body.derived_from is not None or body.replaces is not None
     decides = body.expected_revision is not None or sends_link_fields
@@ -678,10 +681,31 @@ class _Embedded:
     vectors: list[list[float]]
 
 
-async def _embedded(embedder: Embedder, chunks: list[Chunk]) -> _Embedded:
+async def _embedded(
+    embedder: Embedder,
+    chunks: list[Chunk],
+    *,
+    org: str,
+    namespace: str,
+    source_uris: Sequence[str],
+    path: ReusePath,
+    reuse: bool = True,
+) -> _Embedded:
+    """A document's chunks and their vectors, in one upstream call for the windows whose
+    stored vector is not reused (`vector_reuse.embed_reusing`, which reads `source_uris`
+    first). Each window fits the embedder's limit by its own count, so none is cut; one
+    past it is refused (422)."""
     with traced("embed.chunks", model=embedder.model_name, chunk_count=len(chunks)):
-        vectors = await _embed_inline_batch(embedder, embedding_texts(chunks))
-    return _Embedded(chunks, vectors)
+        got = await vector_reuse.embed_reusing(
+            org,
+            namespace,
+            embedder,
+            embedding_texts(chunks),
+            source_uris=source_uris,
+            path=path,
+            reuse=reuse,
+        )
+    return _Embedded(chunks, got.vectors)
 
 
 def _version_rows(
@@ -839,6 +863,8 @@ async def prepare_text(
     publish: DraftPublish | None = None,
     carry_original: bool = True,
     turn_map: TurnMap | None = None,
+    embed_path: ReusePath = "upsert",
+    reuse_vectors: bool = True,
 ) -> PreparedText | write_outcome.Settled:
     """What a text write does before its source's claim, and takes none for: it reads the
     source (the read under the claim decides; this one refuses early), judges the write
@@ -851,8 +877,10 @@ async def prepare_text(
     text a required regression suite holds (409 `CHECKS_REQUIRED`) and a source past the
     org's documents limit, then stores the original's new bytes (inside `commit_guard`)
     and chunks and embeds the text, its windows snapped to the turns of `turn_map`, or of
-    the prior's map when the write stores the prior's own discussion text again. A write
-    judged a draft is checked as storable and goes no further. A refusal stores nothing."""
+    the prior's map when the write stores the prior's own discussion text again, as the
+    write path `embed_path` and reusing stored vectors unless `reuse_vectors` is false
+    (`vector_reuse.embed_reusing`). A write judged a draft is checked as storable and goes
+    no further. A refusal stores nothing."""
     # not served: a write's prior row; the write serves no text
     embedder = get_embedder()
     await codes_state.refuse_width("chunks", embedder.dim)
@@ -895,7 +923,16 @@ async def prepare_text(
             carried,
             uploader=stamp["user_id"],  # the writer's, even when the document keeps its author
         )
-    text = await _embedded(embedder, chunks)
+    # Only a live document's address holds chunks to reuse; a new one would cost a read.
+    text = await _embedded(
+        embedder,
+        chunks,
+        org=body.org,
+        namespace=body.namespace,
+        source_uris=[body.source_uri] if _live_id(prior) else [],
+        path=embed_path,
+        reuse=reuse_vectors,
+    )
     return PreparedText(
         route=route,
         review_route=review_route,
@@ -1520,6 +1557,8 @@ async def handle_knowledge_upsert(
     stamp: dict[str, str] | None = None,
     carry_original: bool = True,
     moved_from: DocumentRow | None = None,
+    embed_path: ReusePath = "upsert",
+    reuse_vectors: bool = True,
 ) -> KnowledgeUpsertOutput:
     """Insert new chunks for `source_uri`; soft-supersede prior chunks.
 
@@ -1588,6 +1627,11 @@ async def handle_knowledge_upsert(
     caller leaves out a document that was under legal hold, or that an erasure waited
     on, when it read the namespace's holds, and sends no `hidden`. Never a field of the
     op, so no request copies another document's settings.
+
+    `embed_path`: the write path an in-process writer embeds as (`vector_reuse.ReusePath`,
+    a metric label). `reuse_vectors`: false for a writer that must embed its text again
+    whatever its chunks hold; by default a window whose embedding input the namespace's
+    live chunks hold under the same model keeps that vector. Neither is a field of the op.
     """
     if stamp is not None and author:
         raise ValueError("stamp and author are exclusive")
@@ -1622,6 +1666,8 @@ async def handle_knowledge_upsert(
         links=links,
         carry_original=carry_original,
         turn_map=turn_map,
+        embed_path=embed_path,
+        reuse_vectors=reuse_vectors,
     )
     duplicate_of_uri, superseded_count = "", 0
     if isinstance(p, PreparedText) and p.text is not None:  # a draft publishes nothing
@@ -1756,6 +1802,28 @@ async def handle_knowledge_delete(
             return await _delete(input, review_route)
 
 
+# What the document store raises when it refuses a tombstone before it writes anything: a
+# head that moved since its read, an erasure of the document, a legal hold placed since the
+# call's check, or holds it could not read. Such a removal removed nothing, so under the
+# Postgres authority its governance record is dropped (`removed_nothing`).
+STORE_REFUSALS: Final = (HeadMoved, DocumentErased, LegalHoldError, HoldsUnreadableError)
+
+
+def _removal(path: str, org: str, namespace: str, uris: list[str]) -> Any:
+    """The governance removal of the sources at `uris`, named by their address hashes (a
+    record per page of them); a Postgres-held head writes its records in the tombstone's
+    commit, and a removal that writes before that commit, or makes none, writes them first
+    (`governance_journal.record_pending`)."""
+    return governance_journal.removal(
+        path,
+        org=org,
+        namespace=namespace,
+        body=governance_journal.paged("addresses", [address_sha256(u) for u in uris]),
+        actor=writer_actor(),
+        in_pg_commit=pg.enabled(),
+    )
+
+
 def _delete_answer(
     doc: DocumentRow | None, *, deleted: bool, chunks: int, cleared: list[MarkRef] | None = None
 ) -> KnowledgeDeleteOutput:
@@ -1809,9 +1877,33 @@ async def _delete(input: KnowledgeDeleteInput, review_route: str) -> KnowledgeDe
     live = write_outcome.live_of(doc)
     if live.exists and (current := write_outcome.guard(input.expected_revision, live)):
         return _delete_conflict(current)
+    if doc is None and active == 0:
+        return _delete_answer(doc, deleted=False, chunks=0)
+    if doc is not None and doc.superseded_at is None:
+        await document_rules.judge(
+            review_route,
+            org=input.org,
+            namespace=input.namespace,
+            uri=input.source_uri,
+            actor=document_rules.review_actor(),
+            prior=doc,
+        )
+    # Recorded once the source holds something to delete and the delete is allowed: a
+    # conflict, a missing source or a refusal writes no record.
+    async with _removal("knowledge.delete", input.org, input.namespace, [input.source_uri]):
+        return await _delete_found(input, doc, active, now)
+
+
+async def _delete_found(
+    input: KnowledgeDeleteInput, doc: DocumentRow | None, active: int, now: datetime
+) -> KnowledgeDeleteOutput:
+    """`_delete` of a source with a document row or `active` chunks, once judged, inside
+    its removal."""
+    # not served: a write's prior row; the write serves no text
+    if doc is None or doc.superseded_at is not None:
+        # No tombstone to commit, whose transaction would carry the record: it goes first.
+        await governance_journal.record_pending()
     if doc is None:
-        if active == 0:
-            return _delete_answer(doc, deleted=False, chunks=0)
         # No document, chunks left (a failed write's cleanup that failed too, a crash, a
         # TTL that took the row): those old enough to belong to no write still to commit go.
         old = await _retire_orphans(input.org, input.namespace, [input.source_uri], now)
@@ -1830,14 +1922,6 @@ async def _delete(input: KnowledgeDeleteInput, review_route: str) -> KnowledgeDe
 
     cleared: list[MarkRef] = []
     if doc.superseded_at is None:
-        await document_rules.judge(
-            review_route,
-            org=input.org,
-            namespace=input.namespace,
-            uri=input.source_uri,
-            actor=document_rules.review_actor(),
-            prior=doc,
-        )
         # The tombstone retires the chunks once it is the source's head, so a delete
         # that loses the head to another write leaves that write's chunks alone.
         tombstone = documents_repo.version_past(doc.version)
@@ -1853,8 +1937,10 @@ async def _delete(input: KnowledgeDeleteInput, review_route: str) -> KnowledgeDe
                 input.org, input.namespace, {input.source_uri: doc.version}
             )
             raise
-        except HeadMoved:
-            if input.expected_revision is None:
+        except STORE_REFUSALS as refused:
+            # The tombstone was refused before it wrote anything: no record.
+            governance_journal.removed_nothing()
+            if not isinstance(refused, HeadMoved) or input.expected_revision is None:
                 raise
             moved = await _settled_after_head_moved(input.org, input.namespace, input.source_uri)
             return _delete_conflict(moved.live.current())
@@ -2536,13 +2622,14 @@ async def _retire_overtaken(
             chunked = await knowledge_repo.live_versions_by_uri(
                 org, namespace, list(decides), embedding_model=embedding_model
             )
-        await knowledge_repo.retire_versions(
-            org,
-            namespace,
-            [(uri, own[uri]) for uri, v in decides.items() if v in chunked.get(uri, ())],
-            embedding_models=[embedding_model],
-            when=now,
-        )
+        with governance_journal.not_journalled("knowledge.reingest"):
+            await knowledge_repo.retire_versions(
+                org,
+                namespace,
+                [(uri, own[uri]) for uri, v in decides.items() if v in chunked.get(uri, ())],
+                embedding_models=[embedding_model],
+                when=now,
+            )
     except Exception as e:  # any failure: the rows are in, and the caller must know
         raise documents_repo.OlderNotRetired(e) from e
 
@@ -2836,6 +2923,8 @@ async def _hold_drafts(
 
 
 async def _embed_entries(
+    org: str,
+    namespace: str,
     entries: list[_KnowledgeBulkEntry],
     embedder: Embedder,
     priors: Mapping[str, DocumentRow],
@@ -2843,7 +2932,10 @@ async def _embed_entries(
     carried: Mapping[str, TurnMap],
 ) -> list[tuple[_KnowledgeBulkEntry, _Embedded]]:
     """Every entry chunked before any is embedded, so one past the chunk cap refuses the
-    batch, then embedded, before any version is stamped. An entry that sends its head's
+    batch, then every entry's windows embedded in one call before any version is stamped,
+    a window whose stored vector is reused left out (`vector_reuse.embed_reusing`). Only
+    the addresses that hold a live document are read for stored vectors: a new address
+    holds none, and reading it would still cost a granule. An entry that sends its head's
     text keeps its hidden passages apart (`_marks`) and its windows snap to the head's
     turns (`carried`, by source_uri), and it is windowed by the original it carries
     (`_bulk_version`)."""
@@ -2863,8 +2955,19 @@ async def _embed_entries(
                 counter=embedder,
             )
         )
+    held = [e.source_uri for e in entries if _live_id(priors.get(e.source_uri))]
+    with traced("embed.chunks", model=embedder.model_name, chunk_count=sum(map(len, cut))):
+        got = await vector_reuse.embed_reusing(
+            org,
+            namespace,
+            embedder,
+            [text for chunks in cut for text in embedding_texts(chunks)],
+            source_uris=held,
+            path="bulk_add",
+        )
+    vectors = iter(got.vectors)
     return [
-        (entry, await _embedded(embedder, chunks))
+        (entry, _Embedded(chunks, list(islice(vectors, len(chunks)))))
         for entry, chunks in zip(entries, cut, strict=True)
     ]
 
@@ -3147,7 +3250,7 @@ async def handle_knowledge_bulk_add(
     carried = await discussion_writes.carried_maps(
         [(priors.get(e.source_uri), e.content, e.metadata) for e in writing]
     )
-    embedded = await _embed_entries(writing, embedder, priors, plans, carried)
+    embedded = await _embed_entries(org, ns, writing, embedder, priors, plans, carried)
     now = datetime.now(UTC).replace(tzinfo=None)
     b = _Bulk(input, stamp, embedder, now, priors, plans, admission, outcomes, links, carried)
     rebuilding = [e for e in input.entries if _rebuilds_entry(b, e.source_uri)]
@@ -3200,19 +3303,17 @@ async def handle_knowledge_bulk_delete(
     `knowledge.delete`'s. A document under legal hold refuses the whole call first, and
     an agent's call naming a protected document is refused whole before anything goes
     (423, naming up to ten refused sources); `review_route` as `knowledge.delete`'s."""
-    uris = list(dict.fromkeys(input.source_uris))
+    uris = list(dict.fromkeys(input.source_uris))  # a source named twice is deleted once
     await legal_holds.assert_not_held(input.org, input.namespace, uris, verb="delete")
     with own_write_reads():
         async with source_claims.holding_sources(input.org, input.namespace, uris):
-            return await _bulk_delete(input, review_route)
+            return await _bulk_delete(input, uris, review_route)
 
 
 async def _bulk_delete(
-    input: KnowledgeBulkDeleteInput, review_route: str
+    input: KnowledgeBulkDeleteInput, uris: list[str], review_route: str
 ) -> KnowledgeBulkDeleteOutput:
     # not served: a write's prior row; the write serves no text
-    now = datetime.now(UTC).replace(tzinfo=None)
-    uris = list(dict.fromkeys(input.source_uris))  # a source named twice is deleted once
     # Each source's latest row before this delete, superseded or not: the datasets
     # of the versions up to it go, so a source deleted before (by this build or an
     # older one, or as an approval landed) loses what is left. An ingest running
@@ -3220,7 +3321,6 @@ async def _bulk_delete(
     latest = await documents_repo.get_many_by_uris(
         input.org, input.namespace, uris, include_superseded=True
     )
-    retired = {d.source_uri: d.version for d in latest}
     existing_docs = [d for d in latest if d.superseded_at is None]
     await document_rules.judge_all(
         review_route,
@@ -3229,7 +3329,23 @@ async def _bulk_delete(
         targets=[(d.source_uri, d) for d in existing_docs],
         actor=document_rules.review_actor(),
     )
+    # Recorded once the call is allowed, every named source found or not: a refused
+    # call writes no record.
+    async with _removal("knowledge.bulk_delete", input.org, input.namespace, uris):
+        return await _bulk_delete_judged(input, uris, latest, existing_docs)
 
+
+async def _bulk_delete_judged(
+    input: KnowledgeBulkDeleteInput,
+    uris: list[str],
+    latest: list[DocumentRow],
+    existing_docs: list[DocumentRow],
+) -> KnowledgeBulkDeleteOutput:
+    """`_bulk_delete` of the sources `uris`, whose latest rows are `latest` (the live
+    ones `existing_docs`), once judged, inside its removal."""
+    # not served: a write's prior row; the write serves no text
+    now = datetime.now(UTC).replace(tzinfo=None)
+    retired = {d.source_uri: d.version for d in latest}
     counts = await knowledge_repo.count_active_by_uri(
         input.org,
         input.namespace,
@@ -3237,12 +3353,16 @@ async def _bulk_delete(
     )
     live_uris = {d.source_uri for d in existing_docs}
     orphans = [u for u in uris if counts.get(u, 0) and u not in retired]
+    # Each deleted source's leftovers, as `knowledge.delete`'s.
+    leftovers = [u for u in uris if u not in live_uris and u in retired and counts.get(u, 0)]
+    if orphans or leftovers or not existing_docs:
+        # Written before the tombstones' commit, or with none to carry the record: it goes
+        # first.
+        await governance_journal.record_pending()
     old = await _retire_orphans(input.org, input.namespace, orphans, now)  # as the delete's
     for u in orphans:  # counted by what went: a first write's young chunks stay
         counts[u] = old.get(u, 0)
-    for u in uris:  # each deleted source's leftovers, as `knowledge.delete`'s
-        if u in live_uris or u not in retired or not counts.get(u, 0):
-            continue
+    for u in leftovers:
         left = await _retire_leftovers(input.org, input.namespace, u)
         if left is None:  # written again meanwhile: nothing of it is deleted
             counts.pop(u)
@@ -3268,6 +3388,11 @@ async def _bulk_delete(
             )
         except PublicationPending:  # committed: their datasets go now, as on success
             await datasets_repo.forget_published(input.org, input.namespace, retired)
+            raise
+        except STORE_REFUSALS:
+            # Refused before they wrote anything: no record, unless one went first for the
+            # retirements above.
+            governance_journal.removed_nothing()
             raise
         actor = writer_actor()
         await document_effects.after_delete_many(

@@ -12,10 +12,13 @@ import type {
   KnowledgeSourceCheckResult,
   KnowledgeSourceDetail,
   KnowledgeSourceExcludeResult,
+  KnowledgeSourceKindOptions,
   KnowledgeSourceList,
   KnowledgeSourcePauseResult,
   KnowledgeSourceProbe,
   KnowledgeSourceRemoveResult,
+  RemovalAsk,
+  RemovalReason,
   KnowledgeSourceRotateResult,
   KnowledgeSourceSyncNowResult,
   PendingChange,
@@ -63,6 +66,8 @@ export interface KnowledgeSourceUpdateChanges {
   optout_reaction?: string;
   /** The source's name, confirming a change that exposes or removes content. */
   confirm?: string;
+  /** A shared source of a native kind: the options to set; one not sent stays as stored. */
+  kind_options?: KnowledgeSourceKindOptions;
 }
 
 export interface KnowledgeSourceUpdateResult {
@@ -78,6 +83,9 @@ export interface KnowledgeSourceUpdateResult {
   notice?: string;
   /** A recording source: its recording links as now in force. */
   recording_links?: boolean;
+  /** A shared source of a native kind: its options and author-tagged types as stored. */
+  kind_options?: KnowledgeSourceKindOptions | null;
+  author_tag_types?: string[] | null;
   /** The request fields the server did not know. */
   ignored_args?: string[];
 }
@@ -149,18 +157,20 @@ export async function rotateKnowledgeSource(
   });
 }
 
+/** Retires a source. `forGood`: its documents are removed for good too, which cannot be
+ *  undone, recorded with why and who asked (an empty requester records the caller). */
 export async function removeKnowledgeSource(
   id: Ns,
   name: string,
   confirm: string,
-  deleteDocuments: boolean,
+  forGood: RemovalAsk | null = null,
 ): Promise<KnowledgeSourceRemoveResult> {
   return post<KnowledgeSourceRemoveResult>("/v1/knowledge.source.remove", {
     org: id.org,
     namespace: id.namespace,
     name,
     confirm,
-    delete_documents: deleteDocuments,
+    ...(forGood ? { delete_documents: true, ...askedBody(forGood) } : {}),
   });
 }
 
@@ -262,10 +272,13 @@ export function setSourceRules(id: Ns, name: string, body: SetRulesBody): Promis
 /** Changes a source's exclusion list: `add` excludes the documents at these addresses,
  *  retiring their copies, and `remove` lets excluded documents back in. Each address is a
  *  document's `source_uri`. Not idempotent: a failed call may have written the list. */
+/** `asked`: why the documents are excluded and who asked, recorded in the audit log; an
+ *  older server names them in `ignored_args`. */
 export function excludeFromSource(
   id: Ns,
   name: string,
   change: { add?: string[]; remove?: string[] },
+  asked: RemovalAsk | null = null,
 ): Promise<KnowledgeSourceExcludeResult> {
   return post<KnowledgeSourceExcludeResult>("/v1/knowledge.source.exclude", {
     org: id.org,
@@ -273,6 +286,7 @@ export function excludeFromSource(
     name,
     add: change.add ?? [],
     remove: change.remove ?? [],
+    ...(asked ? askedBody(asked) : {}),
   });
 }
 
@@ -549,4 +563,10 @@ export function listWorkerResources(
     },
     opts.signal,
   );
+}
+
+/** A removal's reason, and its requester only when one was typed. */
+function askedBody(asked: RemovalAsk): { reason: RemovalReason; requester?: string } {
+  const requester = asked.requester.trim();
+  return requester ? { reason: asked.reason, requester } : { reason: asked.reason };
 }

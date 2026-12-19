@@ -947,10 +947,13 @@ class DocumentChecksHeld(BaseModel):
     # The state of the text under that revision; '' for a token narrowed below the
     # namespace, which also reads no counts (null).
     state: str = ""
-    # The deciding result set's cases by outcome.
+    # The deciding result set's cases by outcome, and the revision's cases whose pinned
+    # evidence changed or is gone, left out of those counts: only a publish that pins
+    # the current evidence clears them.
     passed: int | None = None
     failed: int | None = None
     unavailable: int | None = None
+    drifted: int | None = None
     # The hash of the document's title and text, to record results under with
     # knowledge.suites.submit_results (`source_uri`); the same write is then stored.
     content_sha256: str = ""
@@ -1850,9 +1853,17 @@ class KnowledgeRestoreOutput(BaseModel):
     # the caller may read it; "" otherwise.
     moved_to: str = ""
     # With reason `purged`: what removed it: retention, store_deleted, rule,
-    # channel_change, optout or erasure; "" otherwise.
+    # channel_change, optout, erasure, credential_revoked or source_removed; "" otherwise.
     purge_cause: Literal[
-        "", "retention", "store_deleted", "rule", "channel_change", "optout", "erasure"
+        "",
+        "retention",
+        "store_deleted",
+        "rule",
+        "channel_change",
+        "optout",
+        "erasure",
+        "credential_revoked",
+        "source_removed",
     ] = ""
     # With reason `purged`: when it was purged, or when it was removed while its purge is
     # still to run (UTC); null otherwise.

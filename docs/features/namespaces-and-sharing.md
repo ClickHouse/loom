@@ -950,7 +950,8 @@ out. `complete` is false when any of them was skipped.
 reviewed rework plan. Vocabulary is registered with `namespace.register_category`,
 `namespace.list_categories`, `namespace.search_categories` (categories) and
 `namespace.register_ontology`, `namespace.list_ontology` (entity types and relation verbs
-for the [entity graph](entity-graph.md)).
+for the [entity graph](entity-graph.md), and the relations links name, listed over the
+seed vocabulary: [relation registry](../architecture/links.md#relation-registry)).
 
 Registering a name that is registered replaces its description and summary. A register
 that carries `if_match_sha256` is refused with 409 `PRECONDITION_FAILED` unless what its
@@ -1069,11 +1070,11 @@ conflicts as `conflicts.list` counts them: two conflicted rows that name each ot
 one, and a conflicted row that none names back is one on its own. Under every other kind
 `open_conflicts` is null. A kind carries
 its whole count (`total`), `truncated` when it holds more than `limit` lists (10 per kind
-by default, at most 100) or, on the assistant connection, when rows of it were dropped to
-fit the tool result bound, why its rows wait (`reason`), the operation and role that
+by default, at most 100), why its rows wait (`reason`), the operation and role that
 settle one (`settle_op`, `settle_role`), the lowest role that may list it
 (`listing_role`), and `capped` when its read stopped at a scan cap, so that `total` is a
-floor. An item names one row by its key, id, version and identity columns, with
+floor. On the assistant connection `truncated` is also set when rows of the kind were
+dropped to fit the tool result bound. An item names one row by its key, id, version and identity columns, with
 `source_class`, `sensitivity` and `updated_at`, and never carries its value. Under every
 kind it also carries who verified the row and when (`verified_by`, `verified_at`): empty
 and null when nobody did. Its `state` is empty under every kind except
@@ -1966,10 +1967,16 @@ for entity type drafts when an admin presses its **Draft entity types**.
   timeout each draft nothing and are listed in `skipped` under `ontology.entity_types`.
 
 A draft's `apply` is `namespace.register_ontology` with `status: "accepted"` and its
-`reject` the same write with `status: "tombstoned"`, both an admin's. Neither has a guard:
-registering a name again replaces its entry. Accepting changes no stored row; memories
-written after it are extracted with the new entry. `namespace.tune_apply` answers
-`not_applicable` for these drafts.
+`reject` the same write with `status: "tombstoned"`, both an admin's. Accepting a verb
+draft is refused with 422 `relations_max` once the namespace holds
+`knowledge_relations_max` live relation verbs; rejecting one is not. Either write of a
+verb replaces the entry's status, description and cardinality, keeps the relation fields
+stored for the name, and is refused with 422 `relation_unreadable` when this server
+cannot read them ([relation registry](../architecture/links.md#relation-registry)).
+Rejecting a verb draft whose name is a seed relation, such as `blocks` or `member_of`,
+retires that relation for links in the namespace; **Restore** under Settings → Structure
+brings it back. Accepting changes no stored row; memories written after it are extracted
+with the new entry. `namespace.tune_apply` answers `not_applicable` for these drafts.
 
 ### Document drafts
 

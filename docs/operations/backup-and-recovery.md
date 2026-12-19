@@ -3,8 +3,8 @@
 A Loom backup is a ClickHouse backup, plus the document bucket while any catalog row
 names an object in it, and under the Postgres authority a backup of Postgres too.
 ClickHouse holds the originals' catalog (`loom.document_blobs`, and on the default store
-their bytes), the token signing keys (`loom.signing_keys`, in Postgres under the Postgres
-authority) and the admin runtime overrides (`loom.runtime_overrides`). These sit outside
+their bytes), the token signing keys (`loom.signing_keys`) and the admin runtime overrides
+(`loom.runtime_overrides`), both in Postgres under the Postgres authority. These sit outside
 ClickHouse:
 
 - `LOOM_JWT_SECRET`, the root secret. It seals the stored credentials and the signing
@@ -94,7 +94,25 @@ A versioned bucket keeps every deleted object as a noncurrent version, and repli
 does not replicate deletes by default, so erased and swept originals stay in the bucket
 (or its replica) until a lifecycle rule (`NoncurrentVersionExpiration`, and expiry on the
 replica) removes them. That rule's window is how long an erased original can still be
-restored, as a ClickHouse backup's retention is for rows.
+restored, as a ClickHouse backup's retention is for rows. `loom doctor` checks it on its
+`document_bucket_lifecycle` line:
+
+- `PASS` with the longest an erased original's last version stays: `NoncurrentDays` plus
+  two days, as the store counts from the next midnight UTC and expires asynchronously
+  (72 h for `NoncurrentDays` 1). Any window passes, since it is the deployment's choice
+  of restore window; the line says how long it is.
+- `FAIL` for a versioned bucket with no rule that expires noncurrent versions under
+  `LOOM_DOCUMENT_S3_PREFIX` (add `NoncurrentVersionExpiration`, `NoncurrentDays` 1).
+- For each bucket an Enabled replication rule copies the prefix into, numbered, one more
+  part: `FAIL` when the rule does not replicate delete markers (the replica keeps erased
+  originals as current versions) or the replica has no such expiry rule, `WARN` when its
+  lifecycle cannot be read with Loom's credential.
+- `WARN` when the bucket refuses a read (`AccessDenied`), naming the permission to grant
+  (`s3:GetBucketVersioning`, `s3:GetLifecycleConfiguration` or
+  `s3:GetReplicationConfiguration`), and `WARN` with the store's error for any other
+  failed read.
+
+The line never prints a bucket's name.
 
 A dump carries no original's bytes for such rows, so it cannot move them: rows restored
 into another deployment still name the source bucket, its erasure refuses them as outside

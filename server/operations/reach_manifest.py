@@ -384,6 +384,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "cost.agent_summary": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "cost.budget_status": (
@@ -393,6 +394,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "cost.record_turns": (
         "sdk_method",
+        "sdk_example",
         "plugin_hook",
     ),
     "cost.summary": (
@@ -821,6 +823,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "knowledge.source.exclude": (
         "sdk_method",
         "dashboard",
+    ),
+    "knowledge.source.import_archive": (
+        "sdk_method",
+        "sdk_example",
     ),
     "knowledge.source.inspect": (
         "sdk_method",
@@ -1412,6 +1418,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "namespace.list_ontology": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "namespace.mark_seen": (
@@ -1429,6 +1436,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "namespace.register_ontology": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "namespace.restore": (
@@ -1856,6 +1864,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "dashboard",
     ),
     "tracker.source.rotate": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "tracker.source.set_audience": (
         "sdk_method",
         "dashboard",
     ),

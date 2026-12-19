@@ -35,6 +35,7 @@ import {
   RECORDING_LINKS_HELP,
   probeCount,
   projectIds,
+  removedForGoodMessage,
   retiredMessage,
   sourceAddBody,
   sourceFormFingerprint,
@@ -104,6 +105,29 @@ describe("syncBadge", () => {
     const tip = syncBadge(sync({ status: "credential_invalid" }), "crawl").tip;
     expect(tip).toContain("Check the source and its delegation");
     expect(tip).toContain("knowledge.source.rotate");
+  });
+
+  it("names a revoked token with when its copies are deleted", () => {
+    const revoked = sync({
+      status: "credential_revoked",
+      revoked_since: "2026-12-13T10:00:00+00:00",
+      revoked_purge_at: "2026-12-23T10:00:00+00:00",
+    });
+    const before = Date.parse("2026-12-20T00:00:00Z");
+    expect(syncBadge(revoked, undefined, 0, "", before)).toEqual({
+      text: "Credential revoked",
+      tone: "danger",
+      tip: "Slack revoked this source's token on Dec 13, 2026, 10:00 UTC. Rotate it before Dec 23, 2026, 10:00 UTC, or Loom deletes the source's copies then.",
+    });
+    // Past the deletion time a rotation no longer saves the copies.
+    const after = Date.parse("2026-12-23T10:00:00Z");
+    expect(syncBadge(revoked, undefined, 0, "", after).tip).toBe(
+      "Slack revoked this source's token on Dec 13, 2026, 10:00 UTC. Loom has been deleting the source's copies since Dec 23, 2026, 10:00 UTC; rotate it to read the source again.",
+    );
+    // An older server answers the status without the times.
+    expect(syncBadge(sync({ status: "credential_revoked" })).tip).toBe(
+      "Slack revoked this source's token. Rotate it, or Loom deletes the source's copies.",
+    );
   });
 
   it("directs retired Meet sources to Google Drive without suggesting credential rotation", () => {
@@ -738,14 +762,28 @@ describe("toggleInclude", () => {
 });
 
 describe("retiredMessage", () => {
-  it("says whether the documents stay, how many go, and that they wait while sync is off", () => {
-    expect(retiredMessage("d", false, 5, true, "namespace")).toBe("Retired d; its documents stay");
-    expect(retiredMessage("d", true, 0, true, "namespace")).toBe("Retired d; it has no documents left to retire");
-    expect(retiredMessage("d", true, 1, true, "namespace")).toBe(
-      "Retired d; its 1 document is retired over the next sync passes",
+  it("says the documents stay, and that mirrored copies wait while sync is off", () => {
+    expect(retiredMessage("d", 5, true, "namespace")).toBe("Retired d; its documents stay");
+    expect(retiredMessage("d", 0, false, "mirrored")).toBe(
+      "Retired d; its mirrored copies are queued for retirement once sync is on for this deployment",
     );
-    expect(retiredMessage("d", true, 3, false, "namespace")).toBe(
-      "Retired d; its 3 documents are retired once sync is on for this deployment",
+  });
+});
+
+describe("removedForGoodMessage", () => {
+  // Fails when a mirrored source's withheld count is shown, or what the worker still
+  // removes reads as done.
+  it("says what is removed and withholds a mirror's count", () => {
+    const out = { name: "d", documents_pending: 0 };
+    expect(removedForGoodMessage("d", out)).toBe("Retired d; its documents are removed for good");
+    expect(removedForGoodMessage("d", { ...out, documents_pending: 1 })).toBe(
+      "Retired d; 1 document is still being removed for good",
+    );
+    expect(removedForGoodMessage("d", { ...out, documents_pending: 4 })).toBe(
+      "Retired d; 4 documents are still being removed for good",
+    );
+    expect(removedForGoodMessage("d", { ...out, documents_withheld: true })).toBe(
+      "Retired d; its copies are being removed for good",
     );
   });
 });

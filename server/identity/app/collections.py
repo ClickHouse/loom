@@ -11,7 +11,7 @@ from server.auth import sharing
 from server.auth.authz import check_authorized
 from server.auth.context import current_auth
 from server.auth.grant_claims import account_change, collections_change
-from server.core import grant_cache, pg, pg_registry
+from server.core import governance_journal, grant_cache, pg, pg_registry
 from server.core.ch import get_client, own_write_reads
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import AuthInsufficientError, CollectionNameTakenError, ValidationError
@@ -44,6 +44,7 @@ from server.identity.store import namespaces as namespaces_repo
 from server.knowledge.api.models_anchors import DocumentRulesOut
 from server.knowledge.app import client_channel, document_rules
 from server.knowledge.app.document_reads import document_counts
+from server.memory.app.provenance import writer_actor
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
 from server.operations.base import Role
@@ -495,10 +496,17 @@ async def handle_collection_delete(input: CollectionDeleteInput) -> CollectionDe
     # Before the purge; the binding check is delete_namespace's, under the lock a placement
     # writes under: a hold placed during the purge keeps its documents and the collection.
     await assert_namespace_not_held(input.org, input.namespace, removal="delete")
-    erasure = await erase_namespace(
-        input.org, input.namespace, requester=resolve_subject() or "collection.delete"
-    )
-    out = await delete_namespace(input.org, input.namespace)
+    async with governance_journal.removal(
+        "collection.delete",
+        org=input.org,
+        namespace=input.namespace,
+        body={"collection": input.namespace},
+        actor=writer_actor(),
+    ):
+        erasure = await erase_namespace(
+            input.org, input.namespace, requester=resolve_subject() or "collection.delete"
+        )
+        out = await delete_namespace(input.org, input.namespace)
     return CollectionDeleteOutput(
         namespace=input.namespace,
         deleted=out.deleted,

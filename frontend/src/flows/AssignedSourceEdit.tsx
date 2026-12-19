@@ -35,6 +35,7 @@ import {
   ASSIGN_WORDS,
   normalisedName,
   NOTHING_SAVED,
+  readerOptionLines,
   sourceNameProblem,
   type AssignmentDraft,
   type KnowledgeSourceDetail,
@@ -77,7 +78,7 @@ interface Props {
 
 type Read =
   | { kind: "loading" }
-  | { kind: "ready"; held: SourceAssignment }
+  | { kind: "ready"; held: SourceAssignment; options: string[] }
   | { kind: "uneditable" }
   | { kind: "failed"; error: string };
 
@@ -233,7 +234,9 @@ function AssignedSourceEdit({ open, onOpenChange, org, namespace, name, noun, on
           setText(held.items.map((item) => item.id).join("\n"));
           setLimit(String(held.max_documents));
         }
-        setRead(held ? { kind: "ready", held } : { kind: "uneditable" });
+        setRead(
+          held ? { kind: "ready", held, options: readerOptionLines(detail.reader_options) } : { kind: "uneditable" },
+        );
       } catch (e) {
         if (live()) setRead({ kind: "failed", error: humanizeError(e, { read: true }) });
       }
@@ -242,6 +245,7 @@ function AssignedSourceEdit({ open, onOpenChange, org, namespace, name, noun, on
   );
 
   const held = read.kind === "ready" ? read.held : null;
+  const options = read.kind === "ready" ? read.options : [];
   const listed = held?.selection === "listed";
   const ids = idsOf(text, listed);
   const idsWrong = held ? idsProblem(ids, listed) : "";
@@ -375,6 +379,11 @@ function AssignedSourceEdit({ open, onOpenChange, org, namespace, name, noun, on
             <p className="m-0">
               Synced by {held.worker_subject} with the reader {held.reader}.
             </p>
+            {options.map((line) => (
+              <p key={line} className="m-0">
+                {line}
+              </p>
+            ))}
             <p className="m-0">
               {listed ? "Selection: one container, listed on every pass." : "Selection: documents named one by one."}
             </p>

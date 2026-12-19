@@ -29,17 +29,16 @@ A namespace's turn, by its `build` row:
   and the oldest queued build takes the next free slot. Any other begins at once: a
   `building` row holds its slot already, and the partitions of a held, failed or ready
   index hold copies that writers made, which the build drops. The build writes
-  `building`, waits in later turns
-  until no search still reads the index under the state it held and no earlier fill
-  statement can still commit, drops the namespace's partitions, copies its live rows
-  in batches along the store's cursor, walks them again once every writer writes
-  index rows, until a walk copies nothing, waits for the graphs, then checks: every
-  key once, the graphs' loaded bytes within the memory budget and the org's share of
-  it (`budget.Room`), recall against the exact scan. The first check that fits the
-  budget loads the graphs once and keeps the cache's growth in place of the model
-  when the two agree (`budget.observe`). A build past the budget or the share writes
-  `held` and drops nothing: its partitions stay, writers keep copying into them, and
-  each pass takes the checks again.
+  `building`, waits in later turns until no search still reads the index under the
+  state it held and no earlier fill statement can still commit, drops the namespace's
+  partitions, copies its live rows in batches along the store's cursor, walks them
+  again once every writer writes index rows, until a walk copies nothing, waits for
+  the graphs, then checks: every key once, the graphs' loaded bytes within the memory
+  budget and the org's share of it (`budget.Room`), recall against the exact scan. The
+  first check that fits the budget loads the graphs once and keeps the cache's growth
+  in place of the model when the two agree (`budget.observe`). A build past the budget
+  or the share writes `held` and drops nothing: its partitions stay, writers keep
+  copying into them, and each pass takes the checks again.
 - `held`: the checks again, in a pass that has time for them: the room other indexes
   take can come back. A held build that fits goes on to the recall check in a free
   build slot, and stays held while none is free. A row that a build of the release
@@ -303,9 +302,9 @@ async def graph_bytes_by_namespace(
     keep = None if namespaces is None else set(namespaces)
     graphs: dict[str, int] = {}
     for s in await index_state.org_build_states(plane.spec, org):
-        held = s.loaded_bytes() if budget.loads_graph(s) else None
-        if held is not None and (keep is None or s.namespace in keep):
-            graphs[s.namespace] = held
+        loaded = s.loaded_bytes() if budget.loads_graph(s) else None
+        if loaded is not None and (keep is None or s.namespace in keep):
+            graphs[s.namespace] = loaded
     return graphs
 
 
@@ -321,9 +320,9 @@ async def read_pass(plane: Plane, states: Sequence[IndexState], refused: list[st
     for other in plane.indexes:
         if other != spec:
             with own_write_reads():
-                held = await index_state.build_states(other)
-            graphs |= budget.ready_graphs(other, held)
-            every += held
+                others = await index_state.build_states(other)
+            graphs |= budget.ready_graphs(other, others)
+            every += others
     limit: int | None
     try:
         limit = await budget.limit_bytes()
@@ -525,9 +524,9 @@ async def advance(state: IndexState, env: Pass) -> str:
             # The index failed its own check: a reset builds it again.
             return vi.FAILED
         if state.failed_for_cache():
-            # Its graphs' figure sums every graph of the deployment, and it kept the
-            # keys of an observed figure: the checks count the parts' model again.
-            for key in ("reason", "cache_bytes", vi.GRAPH_BYTES, vi.LOADED_BY, _OBSERVED_PARTS):
+            # Its graphs' figure sums every graph of the deployment: the checks count
+            # the parts' model again.
+            for key in ("reason", "cache_bytes", vi.GRAPH_BYTES):
                 turn.detail.pop(key, None)
     ready = state.build == vi.READY
     begun_ms = state.build_age_ms if ready else state.ages_ms.get(vi.STARTED_AT, 0)

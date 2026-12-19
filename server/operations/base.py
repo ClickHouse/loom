@@ -183,10 +183,13 @@ class Operation:
     # frame, so MCP also refuses it inside a multi-entry batch and drops it unrun as a
     # notification: a payload-free op that needs neither rule must not set this.
     retains_no_payload: bool = False
-    # False: the replay cache keeps no answer of this idempotent op for a retry, which runs
-    # it again (`gates.idempotency_check`). For an answer that must not outlive what it
-    # names in `loom.idempotency`, which is filed under the org the call acted in: a
-    # bundle's part, a transfer of another org's rows.
+    # False: the replay cache keeps no answer of this op for a retry sent with its
+    # idempotency key, which runs it again (`gates.idempotency_check`). For an answer that
+    # must not outlive what it names in `loom.idempotency`, which is filed under the org the
+    # call acted in (a bundle's part, a transfer of another org's rows), and for one that
+    # carries a credential, a challenge, a live claim, a read under the caller's access
+    # now or a status that asks for a retry (`overloaded`). A read-only op stores no answer
+    # whatever it declares.
     replays: bool = True
     # The per-attempt timeout, in seconds, the TypeScript and Python SDKs give this op while
     # its caller set none; 0 leaves their own default (60 s). Set it to the longest the
@@ -244,8 +247,9 @@ class Operation:
     def budget_p99_ms(self) -> int:
         """The design-target p99 latency in Loom time, from the budgets table in
         `server/settings/catalog.py`. A successful request whose Loom time (its time less
-        its waits on model providers) runs longer emits a `budget.violated` event;
-        `effective_budget_ms` applies the deployment's overrides and multiplier."""
+        its waits on model providers and live sources) runs longer emits a
+        `budget.violated` event; `effective_budget_ms` applies the deployment's overrides
+        and multiplier."""
         return OP_BUDGETS_P99_MS[self.name]
 
     @property

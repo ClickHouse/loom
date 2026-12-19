@@ -53,9 +53,9 @@ from server.knowledge.app import (
 )
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.document_state import HeadFacts
+from server.knowledge.domain import kinds, speaker_text
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain import sources as domain
-from server.knowledge.domain import speaker_text
 from server.knowledge.domain.discussion import TurnMap
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable, source_names_of
 from server.knowledge.domain.removals import Removal, record_doc_id
@@ -82,6 +82,7 @@ from server.knowledge.domain.source_controls import (
     new_pass_id,
     purge_owed,
     retention_after_of,
+    swept_of,
     thread_after_of,
     unsettled_of,
 )
@@ -780,6 +781,14 @@ async def _rewrite_threads(
     owed = {d.source_uri: d.row.revision + 1 for d, _ in cuts}
     await _owe(src, add=owed)
     for d, r in cuts:
+        # A starter whose messages all went takes `source_author` and its tag with them.
+        metadata, tags = kinds.author_kept(
+            slack_domain.kept_metadata(
+                json_object(d.row.metadata), d.row.title, r.text, r.turn_map
+            ),
+            d.row.tags,
+            r.turn_map,
+        )
         w = await speaker_documents.store_rewrite(
             src.org,
             src.namespace,
@@ -789,10 +798,9 @@ async def _rewrite_threads(
             run_id=visit.pass_id,
             actor=SYNC_WORKER_ACTOR,
             review_route="internal:retention",
-            metadata=slack_domain.kept_metadata(
-                json_object(d.row.metadata), d.row.title, r.text, r.turn_map
-            ),
+            metadata=metadata,
             description=d.row.description,
+            tags=tags,
         )
         uri = d.source_uri
         if not w.written:
@@ -1069,10 +1077,6 @@ class RuleLeg:
     blocked: tuple[str, ...] = ()  # RULES_UNREADABLE when the re-read failed
 
 
-def _strings(raw: object) -> list[str]:
-    return [x for x in raw if isinstance(x, str)] if isinstance(raw, list) else []
-
-
 async def _rule_leg(
     src: KnowledgeSource,
     read: _Read,
@@ -1090,7 +1094,7 @@ async def _rule_leg(
     state = read.states.get(src.name)
     detail = state.detail if state is not None and state.source_id == src.source_id else {}
     first, _ = source_rules.decoded(src, rows)
-    swept = set(_strings(detail.get("swept_rules")))
+    swept = set(swept_of(detail))
     cursors = detail.get("sweep_cursor")
     cursors = cursors if isinstance(cursors, dict) else {}
     leg.swept_drop = sorted(r for r in swept if not first.active(r))

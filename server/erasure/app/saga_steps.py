@@ -34,6 +34,7 @@ from server.core.vectors.index.domain import (
 from server.erasure.store import census as erasure_census
 from server.erasure.store import refusals as refusal_steps
 from server.erasure.store import speaker_suppressions
+from server.erasure.store import steps_archive_imports as archive_steps
 from server.erasure.store import steps_discussion_turns as discussion_turn_steps
 from server.erasure.store import steps_graph as graph_steps
 from server.erasure.store import steps_held as held_steps
@@ -316,6 +317,17 @@ async def _step_delete_discussion_turns_by_ns(org: str, namespace: _NS) -> int:
     return await discussion_turn_steps.delete_by_namespace(org, namespace)
 
 
+async def _step_delete_archive_imports_by_user(org: str, user_id: str) -> int:
+    """The user's name on the archive import decisions they made, blanked under any
+    spelling the directory ties to the user."""
+    return await archive_steps.blank_by_user(org, await folded_spellings(org, user_id))
+
+
+async def _step_delete_archive_imports_by_ns(org: str, namespace: _NS) -> int:
+    """The namespace's archive import jobs and decisions."""
+    return await archive_steps.delete_by_namespace(org, namespace)
+
+
 async def _step_delete_documents_by_ns(org: str, namespace: _NS) -> int:
     """Erase the namespace's uploaded originals, then delete its
     whole-document rows. The originals go first, while
@@ -367,6 +379,15 @@ async def _step_scrub_decision_reviews_by_user(org: str, user_id: str) -> int:
     """The user as the reviewer of a decision, under every spelling the directory ties to
     them, with their reason and note. The records stay, by `<erased>`."""
     return await ledger_steps.scrub_decision_reviews_by_user(
+        org, await folded_spellings(org, user_id)
+    )
+
+
+async def _step_blank_requester_by_user(org: str, user_id: str) -> int:
+    """The user as a source removal's requester and as the admin who wrote, confirmed or
+    removed a source's rules and changes, under every spelling the directory ties to them.
+    The rows stay, the requester blank and the admin `<erased>`."""
+    return await ledger_steps.blank_source_requester_by_user(
         org, await folded_spellings(org, user_id)
     )
 
@@ -1230,6 +1251,8 @@ USER_STEPS: tuple[UserStep, ...] = (
     # After the documents, as the step above: a map written by a write that read its
     # document before the tombstone is residue the census finds.
     ("discussion_turns.delete_by_user", _step_delete_discussion_turns_by_user),
+    # The user's name on the archive import decisions they made; the decisions stay.
+    ("archive_imports.delete", _step_delete_archive_imports_by_user),
     # The user as a principal (`user:<user_id>`): what a grant, a group or the tree still
     # says about them. Under Postgres the grants, the groups, the directory and the tree
     # are heads, each with its step ahead of the ClickHouse one.
@@ -1241,6 +1264,9 @@ USER_STEPS: tuple[UserStep, ...] = (
     # A review written after the step can name the user again: the census counts that
     # row, and a resumed saga runs the step again.
     ("decision_reviews.scrub", _step_scrub_decision_reviews_by_user),
+    # A rule or change written after the step can name the user again: the step counts
+    # again itself, and a resumed saga runs it again.
+    ("source_rules.blank_requester", _step_blank_requester_by_user),
     # A definition written after the step can name the user again: the census counts
     # that row, and a resumed saga runs the step again. Then the definitions Postgres
     # holds, as for a namespace.
@@ -1278,6 +1304,8 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     # ClickHouse; the push setup likewise.
     ("pg_knowledge_sources.retire", _step_retire_pg_knowledge_sources_by_ns),
     ("knowledge_sources.retire", _step_retire_knowledge_sources_by_ns),
+    # After the sources' retirement, so no further turn writes a job row.
+    ("archive_imports.delete", _step_delete_archive_imports_by_ns),
     ("knowledge_source_push.delete", ledger_steps.delete_source_push_by_namespace),
     ("pg_source_push.delete", pg_steps.delete_pg_source_push_by_namespace),
     ("pg_memory.delete", pg_steps.delete_pg_memory_by_namespace),

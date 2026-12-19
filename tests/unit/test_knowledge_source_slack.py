@@ -1035,8 +1035,10 @@ def _turn(
     ):
         result = asyncio.run(source_sync_slack.turn(src, state, run))
     source_sync._budget_ending(src, result, d)
-    # The turn's state as `_record_turn` keeps it: its own keys and the file waits.
-    detail = json.loads(state.get("detail") or "{}") | result.kind_state
+    # The turn's state as `_write_state` keeps it: the stored state read again, a write
+    # made during the turn included, with the turn's own keys and the file waits.
+    stored = world.store.states.get(src.name) or {}
+    detail = json.loads(stored.get("detail") or "{}") | result.kind_state
     detail["file_waits"] = result.waits
     world.store.states[src.name] = {"state_value": "", "detail": json.dumps(detail)}
     return result

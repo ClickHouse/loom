@@ -54,6 +54,10 @@ ORG_KEPT: dict[str, str] = {
         "a speaker erasure's write-ahead lists, which a restore's replay of the kept requests "
         "reads; no content; aged out by its TTL."
     ),
+    "loom.governance_outbox": (
+        "the governance records of removals, the org's deletion among them, which a restore "
+        "replays to take the rows out again; no content; no delete reaches the table."
+    ),
 }
 
 # The tables an erasure step reaches, called once per org before the coalesced delete. The
@@ -251,6 +255,8 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
     Batch("loom.namespace_invites", (("namespace", "text"), ("invite_id", "text"))),
     # An org's SCIM users; the cell's are under org '', which no org deletion reaches.
     Batch("loom.scim_users", (("id", "text"),)),
+    # The org's single sign-on links: a deleted org's account signs in nobody.
+    Batch("loom.sso_links", (("namespace", "text"), ("email", "text"))),
     Batch("loom.graph_inflight", (("namespace", "text"), ("token", "uuid"))),
     Batch("loom.graph_writes", (("namespace", "text"),)),
     Batch("loom.org_scan_slots", (("slot", "integer"),)),
@@ -367,6 +373,7 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
         "loom.record_fields",
         (("namespace", "text"), ("record_id", "uuid"), ("field_name", "text")),
     ),
+    Batch("loom.org_model_calls", ()),
 )
 
 # The org-keyed Postgres tables whose rows stay, and why.
@@ -391,6 +398,10 @@ PG_ORG_KEPT: dict[str, str] = {
     "loom.code_repos_changes": (
         "the repository registry's last change number per org, no content; kept so a "
         "process that reads after the deletion still drops the org's entries."
+    ),
+    "loom.governance_outbox": (
+        "the governance records of removals, the org's deletion among them, which a restore "
+        "replays to take the rows out again; no content."
     ),
 }
 

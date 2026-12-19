@@ -12,6 +12,7 @@ def tracker_sources_json(
     repo_map: str | dict[str, str] | None = None,
     *,
     restricted: str | Iterable[str] = "",
+    audience: dict[str, list[str]] | None = None,
     source: str = "qa",
     host: str = "qa.example",
     port: int = 8443,
@@ -21,7 +22,9 @@ def tracker_sources_json(
     extra_namespaces: dict[str, Any] | None = None,
 ) -> str:
     """`repo_map` is `{repo: namespace}` (a dict or its JSON text); `restricted` a namespace
-    name, a comma-separated list or an iterable. Returns the JSON text."""
+    name, a comma-separated list or an iterable, and `audience` the audience each of them
+    declares (`{"containers": [...], "values": [...]}`); without one a restricted namespace
+    serves nothing. Returns the JSON text."""
     if isinstance(repo_map, str):
         repo_map = json.loads(repo_map) if repo_map.strip() else {}
     repo_map = repo_map or {}
@@ -35,6 +38,8 @@ def tracker_sources_json(
             ns, {"source": source, "repos": [], "restricted": ns in flagged}
         )
         entry["repos"].append(repo)
+        if ns in flagged and audience is not None:
+            entry["audience"] = audience
     namespaces.update(extra_namespaces or {})
     sources: dict[str, Any] = {
         source: {"host": host, "port": port, "secure": secure, "database": database}

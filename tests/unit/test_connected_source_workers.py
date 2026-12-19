@@ -70,7 +70,7 @@ class _World(_PublicationWorld):
         monkeypatch.setattr(mirrors, "mirrors_of", self.mirror_rows)
         monkeypatch.setattr(mirror_store, "_default_client", lambda: self)
         monkeypatch.setattr(source_store, "read_states", self.read_states)
-        monkeypatch.setattr(source_store, "source_revisions", self.source_revisions)
+        monkeypatch.setattr(source_store, "every_copy", self.every_copy)
         monkeypatch.setattr(documents, "publications_owed", self.publications_owed)
 
     async def mirror_rows(self, org: str, namespaces: list[str], **kw: Any):
@@ -81,7 +81,7 @@ class _World(_PublicationWorld):
         assert (org, namespace, names) == ("team", _MIRROR, {"source-id": "source-id"})
         return {}
 
-    async def source_revisions(
+    async def every_copy(
         self, org: str, namespace: str, tag: str, **_kw: Any
     ) -> list[dict[str, str]]:
         assert (org, namespace, tag) == ("team", _MIRROR, "source-id:source-id")

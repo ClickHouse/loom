@@ -30,7 +30,7 @@ from __future__ import annotations
 
 import re
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -135,6 +135,13 @@ OPTIONAL: dict[str, dict[str, str]] = {
     "cloud_instances": {"instance_id": "UInt"},
     "rel_instance_mentions": {"from_id": "UUID", "instance_id": "UInt"},
     "slack_incidents": {"incident_id": "String"},
+    # the cross-source bug view: issues, incidents and escalations by their `source`
+    "qa_bugs": {
+        "source_id": "String",
+        "title": "String",
+        "source": "String",
+        "created_at": "DateTime",
+    },
 }
 
 # optional column groups on required tables, named for the op that needs them
@@ -224,12 +231,37 @@ ALIASES: dict[str, dict[str, tuple[Alias, ...]]] = {
     "core_incidents": {
         "severity_level": (Alias("''", note="incidents carry no severity upstream"),),
         "has_test": (_HAS_TEST_FROM_JSON, Alias("CAST(NULL AS Nullable(UInt8))", note="unknown")),
+        # The recorded root cause under its plain names. None has a default: without the
+        # columns an incident's root cause is not provided, never an empty one
+        "rca_confidence": (
+            Alias(
+                "root_cause_confidence",
+                {"root_cause_confidence": "String"},
+                "the source names it root_cause_confidence",
+            ),
+        ),
+        "rca_caused_by_prs": (
+            Alias(
+                "caused_by_prs",
+                {"caused_by_prs": "Array(String)"},
+                "the source names it caused_by_prs",
+            ),
+        ),
+        "rca_fix_prs": (
+            Alias("fix_prs", {"fix_prs": "Array(String)"}, "the source names it fix_prs"),
+        ),
+        "rca_notes": (
+            Alias(
+                "root_cause_notes",
+                {"root_cause_notes": "String"},
+                "the source names it root_cause_notes",
+            ),
+        ),
     },
     # `has_test` lies past the table's minimum; its type's default, 0, would read "no test"
     "support_cases": {
         "has_test": (_HAS_TEST_FROM_JSON, Alias("CAST(NULL AS Nullable(UInt8))", note="unknown")),
     },
-    # the cross-source bug view the answer route reads (not a contract table)
     "qa_bugs": {
         "severity_level": (
             Alias("severity", {"severity": "String"}, "the source names it `severity`"),
@@ -318,6 +350,18 @@ class ContractReport:
     stubbed: list[str] = field(default_factory=list)
     mapping_defaulted: dict[str, list[str]] = field(default_factory=dict)
     mapping_errors: list[str] = field(default_factory=list)
+    # feature → table → what a sample of its columns held: `real`, `zero`, `empty`,
+    # `no_rows`, or `unsampled: <error kind>` when the sample's read failed
+    feature_samples: dict[str, dict[str, str]] = field(default_factory=dict)
+
+    @property
+    def unsampled(self) -> bool:
+        """Whether a feature's sample could not be read, so the verdict is kept briefly."""
+        return any(
+            v.startswith(UNSAMPLED)
+            for tables in self.feature_samples.values()
+            for v in tables.values()
+        )
 
     def provides(self, table: str) -> bool:
         if self.mode == "mapping":
@@ -463,6 +507,7 @@ class ContractReport:
             "refused": list(self.refused),
             "undescribed": list(self.undescribed),
             "features": dict(self.features),
+            "feature_samples": {f: dict(t) for f, t in self.feature_samples.items()},
             "aliased": {t: dict(c) for t, c in self.aliased.items()},
             "defaulted": {t: dict(c) for t, c in self.defaulted.items()},
             "projected_columns": {t: len(c) for t, c in self.columns.items()},
@@ -471,6 +516,46 @@ class ContractReport:
 
 
 Described = dict[str, dict[str, str]]  # table → column → live type
+
+# --- what a read needs --------------------------------------------------------
+
+# A need on Loom's own setting rather than on the source: the restricted repository
+# whose numbers name a kind's records, `SETTING_INPUT + "incident"` or `+ "escalation"`
+SETTING_INPUT = "LOOM_TRACKER_RESTRICTED_REPOS_JSON."
+UNSAMPLED = "unsampled"
+
+
+def lacking_in(
+    report: ContractReport | None,
+    needs: Iterable[str],
+    *,
+    any_of: Sequence[Sequence[str]] = (),
+    unknown_lacks: bool = False,
+    settings_set: frozenset[str] = frozenset(),
+) -> list[str]:
+    """Each of `needs`, and of the groups `any_of`, that the source does not hold, in
+    declaration order. A table is held when the report provides it; a `table.column`
+    when the report holds real data for it, so a column served only by a default is
+    lacking. A table the check left undescribed is held unless `unknown_lacks`. A
+    `SETTING_INPUT` need is held when it is in `settings_set`, with or without a report;
+    without one every other need is held. `any_of` adds nothing when one group is
+    wholly held, else every group's lacking inputs."""
+
+    def lacks(need: str) -> bool:
+        if need.startswith(SETTING_INPUT):
+            return need not in settings_set
+        if report is None:
+            return False
+        table, _, column = need.partition(".")
+        if table in report.undescribed:
+            return unknown_lacks
+        return not report.provides(table) or bool(column and not report.has_column(table, column))
+
+    out = [n for n in needs if lacks(n)]
+    groups = [[n for n in group if lacks(n)] for group in any_of]
+    if groups and all(groups):
+        out += [n for group in groups for n in group if n not in out]
+    return out
 
 
 def _check_columns(
@@ -639,6 +724,8 @@ def diff_mapped(
                 rep.mapping_errors.append(str(e))
     rep.stubbed = sorted(t for t in COLUMNS_READ if t not in rep.mapped)
     rep.optional_present = sorted(t for t in rep.mapped if t in OPTIONAL)
+    for name, tables in FEATURES.items():
+        rep.features[name] = all(rep.has_column(t, c) for t, cols in tables.items() for c in cols)
     rep.ok = not rep.mapping_errors and not rep.missing_columns and "github_issues" in rep.mapped
     return rep
 
@@ -744,16 +831,24 @@ def default_expr(family: str) -> str:
 
 # --- the contract as a person reads it ---------------------------
 
-# The `edges.rel_type` values the contract page names, an open list; a backport
-# edge runs from the backport PR to the PR it repeats.
-REL_BACKPORTS = "backports"
-REL_TYPES: tuple[str, ...] = (
-    "fixes",
-    "related_to",
-    "duplicate_of",
-    "caused_by",
-    REL_BACKPORTS,
-    "reverts",
+# The relations the contract page names for `edges.rel_type`: relation registry names. A
+# view may write any spelling the namespace's registry maps to one of them (an alias), and
+# the readers answer the name (`relation_names`); a spelling the registry does not map is
+# not served.
+REL_FIXES = "fixes"
+REL_REFERENCES = "references"
+REL_DUPLICATE_OF = "duplicate_of"
+REL_CAUSED_BY = "caused_by"
+# from the backport PR to the PR it repeats
+REL_BACKPORT_OF = "backport_of"
+REL_REVERTS = "reverts"
+CONTRACT_RELATIONS: tuple[str, ...] = (
+    REL_FIXES,
+    REL_REFERENCES,
+    REL_DUPLICATE_OF,
+    REL_CAUSED_BY,
+    REL_BACKPORT_OF,
+    REL_REVERTS,
 )
 
 # What a column holds, in the words of docs/features/tracker/record-contract.md — shown
@@ -795,7 +890,7 @@ COLUMN_NOTES: dict[str, str] = {
     "to_id": "the item an edge ends at — derived the same way",
     "from_type": "github_issue / github_pr / core_incident / support_case (+ _private)",
     "to_type": "as from_type",
-    "rel_type": " / ".join(REL_TYPES) + " …",
+    "rel_type": " / ".join(CONTRACT_RELATIONS) + ", or an alias the namespace registers",
 }
 TABLE_NOTES: dict[str, str] = {
     "github_issues": "one row per issue",
@@ -803,6 +898,7 @@ TABLE_NOTES: dict[str, str] = {
     "edges": "the links between items: which PR fixes which issue, duplicates, backports",
     "core_incidents": "production incidents, with stack frames for the frames leg",
     "checks": "CI checks and the tests they ran",
+    "qa_bugs": "issues, incidents and escalations in one view, each row's class in `source`",
 }
 _TRIAGE_PREFIX = "triage_"
 

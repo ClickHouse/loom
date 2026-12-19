@@ -25,13 +25,21 @@ from server.core import ch, grant_cache, idempotency
 from server.core.ch_params import chunks
 from server.erasure.app import org_delete, speaker_entries, speaker_saga
 from server.erasure.domain.held_scope import include
+from server.erasure.domain.speaker_match import HashedPerson
 from server.erasure.store import census
 from server.erasure.store.org_deletions import Deletion
 from server.erasure.store.steps_held import ReleaseKeys
 from server.knowledge.app import source_search
 from server.knowledge.app.search import HybridSearchQuery
 from server.knowledge.app.source_access import ReadPlan
-from server.knowledge.store import source_retirements
+from server.knowledge.store import (
+    archive_imports,
+    source_controls,
+    source_governance,
+    source_retirements,
+)
+from server.knowledge.store import sources as source_store
+from server.memory.store import MemoryRow, history
 
 OFF = {"use_query_condition_cache": 0}
 
@@ -136,6 +144,8 @@ async def _speaker_census(client: _SettingsRecorder) -> None:
         org="acme",
         scope=SimpleNamespace(namespaces=()),
         items=SimpleNamespace(decisions={("docs", "notes", "-", "-", "decision-1"): None}),
+        person=HashedPerson("acme", frozenset(), frozenset(), frozenset()),
+        principals={},
     )
     await speaker_saga.speaker_residue(run)  # type: ignore[arg-type]
 
@@ -177,6 +187,23 @@ async def _org_deletion_count(client: _SettingsRecorder) -> None:
 
 
 _ITEM = source_retirements.Retirement("acme", "docs", "notes", "s1", "mcp", "docs")
+_JOB = "ai_" + "0" * 24
+_HEAD = MemoryRow(
+    memory_id="22222222-2222-2222-2222-222222222222",
+    org="acme",
+    namespace="team",
+    agent="a",
+    user_id="-",
+    session_id="-",
+    memory_key="deploy_day",
+    memory_type="semantic",
+    value="Tuesday",
+    version=1,
+    expires_at=None,
+    confidence=1.0,
+    pinned=False,
+    created_at=datetime(2026, 1, 1),
+)
 
 # Each decision funnel, driven against the recording client.
 FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
@@ -199,7 +226,68 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "mirror permission check": _mirror_check,
     "retirement page": lambda c: source_retirements.page(("", ""), ch=c),  # type: ignore[arg-type]
     "retirement pending": lambda c: source_retirements.pending(_ITEM, ch=c),  # type: ignore[arg-type]
+    "removal copy page": lambda c: source_governance.stored_addresses(
+        "acme",
+        "docs",
+        "s1",
+        after="",
+        page=500,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "restorable copy page": lambda c: source_store.deleted_copies(
+        "acme",
+        "docs",
+        tag="source:notes",
+        since=datetime(2026, 1, 1),
+        after="",
+        limit=500,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "removal change read": lambda c: source_controls.removal_change_of(
+        "acme",
+        "docs",
+        "notes",
+        "s1",
+        ch=c,  # type: ignore[arg-type]
+    ),
     "idempotency replay": lambda c: idempotency._stored("key-1"),
+    "archive import job": lambda c: archive_imports.job("acme", "docs", "chat", _JOB, ch=c),  # type: ignore[arg-type]
+    "archive import jobs of a source": lambda c: archive_imports.jobs_of(
+        "acme",
+        "docs",
+        "chat",
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "archive import jobs of an org": lambda c: archive_imports.active_in_org("acme", ch=c),  # type: ignore[arg-type]
+    "archive import copies": lambda c: archive_imports.import_copies(
+        "acme",
+        "docs",
+        "chat://acme/",
+        "src:chat",
+        _JOB,
+        after="",
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "source copies": lambda c: source_store.every_copy("acme", "docs", "source:notes", ch=c),  # type: ignore[arg-type]
+    "source copies at addresses": lambda c: source_store.revisions_at(
+        "acme",
+        "docs",
+        "source:notes",
+        ["kb://acme/notes.md"],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "source revalidation page": lambda c: source_store.revalidation_page(
+        "acme",
+        "docs",
+        "source:notes",
+        "",
+        500,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "source document count": lambda c: source_store.count_documents(
+        "acme", "docs", "source:notes", ch=c
+    ),  # type: ignore[arg-type]
+    "keyed revision replay": lambda c: history.revision_by_client_op(_HEAD, "key-1", since=0, ch=c),  # type: ignore[arg-type]
 }
 
 

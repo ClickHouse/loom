@@ -16,8 +16,12 @@ from server.core.naming import present
 from server.observability import degradations, genai
 from server.transport._common import ledger_identity
 from server.transport.arg_check import _note, attach, search_ignored_block, served
-from server.transport.assistant_call import assistant_call
-from server.transport.lean_results import fit_worklist, keep_coverage, mcp_op_result, tool_text
+from server.transport.lean_results import (
+    fit_for_assistant,
+    keep_coverage,
+    mcp_op_result,
+    tool_text,
+)
 from server.transport.mcp_config import TOOL_EXEC_FAILED, _err, _ok
 from server.transport.mcp_identity import default_namespace_note
 from server.transport.mcp_runs import caller_session
@@ -226,10 +230,7 @@ async def _success_response(
         lean_dict = {**lean_dict, "namespace_resolved": resolved}
     if isinstance(lean_dict, dict):  # a non-home default says so
         lean_dict = request_work.flag_response({**lean_dict, **default_namespace_note()})
-    if op.name == "namespace.worklist" and assistant_call() and isinstance(lean_dict, dict):
-        from server.settings import settings
-
-        lean_dict = fit_worklist(lean_dict, settings.assistant_max_tool_result_chars)
+    lean_dict = fit_for_assistant(op.name, lean_dict)
     return request_work.flag_response(
         _ok(
             req_id,
@@ -238,6 +239,8 @@ async def _success_response(
                     "content": [{"type": "text", "text": tool_text(op.output_model, lean_dict)}],
                     "isError": False,
                     "structuredContent": lean_dict,
+                    # A handler that answered from what an earlier send of the key committed.
+                    **({"_meta": {"idempotentReplay": True}} if request_work.replayed() else {}),
                 }
             ),
         )

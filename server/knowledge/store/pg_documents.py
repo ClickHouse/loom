@@ -16,7 +16,15 @@ from collections.abc import Mapping, Sequence, Set
 from datetime import datetime
 from typing import Any, Literal, NamedTuple
 
-from server.core import election_fence, org_quota, org_registry, pg, pg_lease, usage_counts
+from server.core import (
+    election_fence,
+    governance_journal,
+    org_quota,
+    org_registry,
+    pg,
+    pg_lease,
+    usage_counts,
+)
 from server.core.datetimes import as_aware_utc, to_naive_utc_second
 from server.core.errors import NotFoundError, PreconditionFailedError
 from server.knowledge.domain.owed_originals import NEEDS_ORIGINAL, OPEN_JOB, OWED_SHAS
@@ -227,6 +235,8 @@ async def commit(
                 int(targets[uri]),
                 lease_s,
             )
+        # A removal's governance record commits with its tombstone (`governance_journal`).
+        await governance_journal.commit_pending(conn)
         # Last, so the counter row is the last lock taken and held only to the commit.
         live = {u for u in uris if by_uri[u].get("superseded_at") is None}
         delta = len(live - was_live) - len(was_live - live)
@@ -256,16 +266,17 @@ async def complete_own(rows: Sequence[Mapping[str, Any]]) -> None:
     """The deliveries a commit's own publication finished (under COMMIT_TOKEN), for each
     of one namespace's committed rows: deleted, in one statement. A delivery another
     holder took over is left to it, which settles it (`complete`)."""
-    await pg.execute(
-        "DELETE FROM loom.knowledge_deliveries d USING unnest($3::text[], $4::bigint[]) "
-        "AS k(source_uri, version) WHERE d.org = $1 AND d.namespace = $2 "
-        "AND (d.source_uri, d.version) = (k.source_uri, k.version) AND d.lease_token = $5",
-        rows[0]["org"],
-        rows[0]["namespace"],
-        [str(r["source_uri"]) for r in rows],
-        [int(r["version"]) for r in rows],
-        COMMIT_TOKEN,
-    )
+    with governance_journal.not_journalled("store.settled"):
+        await pg.execute(
+            "DELETE FROM loom.knowledge_deliveries d USING unnest($3::text[], $4::bigint[]) "
+            "AS k(source_uri, version) WHERE d.org = $1 AND d.namespace = $2 "
+            "AND (d.source_uri, d.version) = (k.source_uri, k.version) AND d.lease_token = $5",
+            rows[0]["org"],
+            rows[0]["namespace"],
+            [str(r["source_uri"]) for r in rows],
+            [int(r["version"]) for r in rows],
+            COMMIT_TOKEN,
+        )
 
 
 class Head(NamedTuple):

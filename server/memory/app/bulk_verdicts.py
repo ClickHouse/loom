@@ -174,7 +174,7 @@ def stamp_proposals(plan: BulkVerdictPlan) -> dict[str, list[Any]]:
     plan.conflict_marks += [
         (new_id, [str(p.memory_id) for p in refined]) for new_id, _key, refined in plan.refines
     ]
-    plan.conflicted += [key for key in held if key not in plan.conflicted]
+    plan.conflicted += list(held)
     plan.refines = []
     return held
 

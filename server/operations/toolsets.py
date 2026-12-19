@@ -73,9 +73,16 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # A person adds or removes a source's exclusion rules, which delete stored
         # documents for good; an agent reads the counts with knowledge.source.inspect.
         "knowledge.source.set_rules",
+        # A person decides what history a chat source imports; an agent reads the job with
+        # knowledge.source.inspect.
+        "knowledge.source.import_archive",
         # A namespace admin lets an erased person's words back into later syncs: a person
         # decides it, with the entry's erasure and date in front of them.
         "erasure.suppressions_remove",
+        # A namespace admin declares a restricted tracker namespace's audience in the
+        # dashboard's Trackers list on the Repositories page: a person decides what the
+        # namespace reads.
+        "tracker.source.set_audience",
         # ---- Operator / admin surface ----
         # Memory housekeeping.
         "memory.dedup_list",

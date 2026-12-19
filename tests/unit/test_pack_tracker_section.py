@@ -13,7 +13,7 @@ import pytest
 import server.code.app.index.packs as packs
 import server.identity.app.namespace_classification as ncls
 import server.tracker.app.binding as binding
-from server.tracker.domain.contract import REL_BACKPORTS
+from server.tracker.domain.contract import REL_BACKPORT_OF
 from server.tracker.domain.errors import TrackerUnavailable
 
 ORG, NS, QA = "clickhouse", "code-clickhouse", "tracker-clickhouse"
@@ -48,7 +48,7 @@ class _Source:
             },
             {
                 "src_ref": f"{REPO}#77",
-                "rel_type": REL_BACKPORTS,
+                "rel_type": REL_BACKPORT_OF,
                 "dst_ref": f"{REPO}#90",
                 "direction": "in",
             },
