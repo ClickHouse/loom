@@ -71,7 +71,8 @@ def _lite(
 ) -> tuple[list[_Proc], list[str], int]:
     """Run `loom lite` on `data` with fake children and a fake answer per health and
     readiness call (the last one repeats). An `instance` of "server" in a health body
-    is the started server's. `flags` replace the start's own (`--port 7781` on `data`).
+    is the server's, the last one started. `flags` replace the start's own (`--port
+    7781` on `data`).
     The started children, what the running file said while the banner printed, and the
     exit code."""
     started: list[_Proc] = []
@@ -86,7 +87,7 @@ def _lite(
     def running(url: str) -> dict[str, Any] | None:
         body = health.pop(0) if len(health) > 1 else health[0]
         if body is not None and body.get("instance") == "server":
-            server = next(p for p in started if "server.cli" in p.argv)
+            server = [p for p in started if "server.cli" in p.argv][-1]
             body = {**body, "instance": f"host:{server.pid}"}
         return body
 
@@ -979,6 +980,93 @@ def test_a_free_port_for_the_server_is_never_the_extractors(
     assert server.argv[-2:] == ["--port", "7802"]
 
 
+def _lost(monkeypatch: pytest.MonkeyPatch, *ports: int) -> None:
+    """The ports another process holds by the time the server would bind them."""
+    monkeypatch.setattr(lite, "_taken", lambda port: port in ports)
+
+
+def test_a_picked_port_another_process_took_is_picked_again(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The server binds at the end of its boot: the port picked for it can be gone."""
+    data = tmp_path / "lite"
+    _free_ports(monkeypatch, 7801, 7802, 7803)
+    _lost(monkeypatch, 7802)
+    # The first server exits without serving; the second answers from its first poll.
+    started, shown, code = _lite(
+        monkeypatch, data, health=[None, None, _UP], server_polls=2, flags={"port": 0}
+    )
+    first, second = (p for p in started if "server.cli" in p.argv)
+    assert code == 0 and first.argv[-2:] == ["--port", "7802"]
+    assert second.argv[-2:] == ["--port", "7803"]
+    assert second.env["LOOM_INSTANCE_LABEL"] == "lite:7803"
+    # Both children went down with the lost port and came up again.
+    assert len(started) == 4 and started[0].terminated
+    assert [json.loads(s)["port"] for s in shown] == [7803]
+    assert "! port 7802 went to another process as the server started" in capsys.readouterr().out
+
+
+def test_a_start_gives_up_once_every_picked_port_was_taken(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _free_ports(monkeypatch, 7801, 7802, 7803, 7804)
+    _lost(monkeypatch, 7802, 7803, 7804)
+    started, shown, code = _lite(
+        monkeypatch, tmp_path / "lite", health=[None], server_polls=2, flags={"port": 0}
+    )
+    assert (code, shown) == (1, []) and len(started) == 2 * lite._PORT_PICKS
+    assert "✗ 3 free ports each went to another process" in capsys.readouterr().err
+    assert not (tmp_path / "lite" / "lite.json").exists()
+
+
+@pytest.mark.parametrize(
+    ("flags", "taken"),
+    [
+        ({"port": 0}, ()),  # the server failed for a reason of its own
+        ({}, (7781,)),  # a named port is the caller's choice
+    ],
+)
+def test_a_server_that_exits_is_started_again_only_for_a_picked_port_that_was_taken(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, flags: dict[str, Any], taken: tuple[int, ...]
+) -> None:
+    _free_ports(monkeypatch, 7801, 7802)
+    _lost(monkeypatch, *taken)
+    started, shown, code = _lite(
+        monkeypatch, tmp_path / "lite", health=[None], server_polls=2, flags=flags
+    )
+    assert (code, shown) == (1, []) and len(started) == 2
+
+
+def test_a_port_is_taken_while_a_process_holds_it() -> None:
+    import socket
+
+    with socket.socket() as held:
+        held.bind(("127.0.0.1", 0))
+        port = held.getsockname()[1]
+        assert lite._taken(port)
+        held.listen()
+        assert lite._taken(port)
+    assert not lite._taken(port)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="a closed connection holds a port on POSIX")
+def test_a_port_is_not_taken_by_the_connections_its_server_closed() -> None:
+    """A server that answered a poll and then exited leaves them: it failed for a
+    reason of its own, and a start on another port would fail the same way."""
+    import socket
+
+    with socket.socket() as server:
+        server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        server.bind(("127.0.0.1", 0))
+        server.listen()
+        port = server.getsockname()[1]
+        with socket.create_connection(("127.0.0.1", port)) as caller:
+            answered, _ = server.accept()
+            answered.close()  # the server closes first, as it does after a health poll
+            assert caller.recv(1) == b""
+    assert not lite._taken(port)
+
+
 def test_a_named_port_is_served_as_named(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     _free_ports(monkeypatch, 7781)  # the extractor's, which a named port may equal
     (_, server), _, code = _lite(monkeypatch, tmp_path / "lite", health=[None, _UP])
@@ -1058,7 +1146,7 @@ def test_an_ephemeral_start_names_the_settings_file_the_environment_names(
     assert f"Settings:   {settings} (read at start)" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("where", ["environment", "settings file"])
+@pytest.mark.parametrize("where", ["environment", "dotenv file", "settings file"])
 @pytest.mark.parametrize("value", ["true", "false"])
 def test_an_ephemeral_start_keeps_the_adoption_setting_it_is_given(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, where: str, value: str
@@ -1066,13 +1154,18 @@ def test_an_ephemeral_start_keeps_the_adoption_setting_it_is_given(
     scratch = _ephemeral(monkeypatch, tmp_path)
     name = "LOOM_ADOPTION_TELEMETRY_ENABLED"
     env = {name: value}
-    if where == "settings file":
+    if where == "dotenv file":
         (tmp_path / "test.env").write_text(f"{name}={value}\n")
         env = {"LOOM_ENV_FILE": str(tmp_path / "test.env")}
+    elif where == "settings file":
+        (tmp_path / "loom.yaml").write_text(
+            f"version: 1\nsettings:\n  adoption_telemetry_enabled: {value}\n"
+        )
+        env = {"LOOM_SETTINGS_FILE": str(tmp_path / "loom.yaml")}
     (_, server), _, code = _lite(
         monkeypatch, scratch, health=[None, _UP], env=env, flags=_EPHEMERAL
     )
-    # The server reads the file itself: the launcher puts nothing over what it says.
+    # The server reads a file itself: the launcher puts nothing over what it says.
     assert code == 0 and server.env.get(name) == (value if where == "environment" else None)
 
 

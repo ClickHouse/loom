@@ -93,6 +93,9 @@ def _args(action: str, data: Path, port: int = 7777) -> argparse.Namespace:
         port=port,
         open=False,
         restore_cleanup=False,
+        ephemeral=False,
+        ready_file=None,
+        stop_on_stdin_close=False,
         apply=False,
         follow=True,
     )

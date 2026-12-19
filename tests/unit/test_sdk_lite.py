@@ -231,7 +231,6 @@ class _Ephemeral:
         self.polls, self.serves_at = 0, serves_at
         self.asked: list[str] = []
         self.stdin = self
-        self.at_fork: Any = None
         out.write(b"\xe2\x9c\x97 the reason Lite gave\n")
 
     def poll(self) -> int | None:
@@ -263,15 +262,9 @@ class _Ephemeral:
 
 
 def _ephemeral(monkeypatch: pytest.MonkeyPatch, **how: Any) -> list[_Ephemeral]:
-    """Fake Popen and clock for `lite.ephemeral`; the Lites it started. Each one's pipe
-    is closed in a process forked from this one, which would hold it open."""
+    """Fake Popen and clock for `lite.ephemeral`; the Lites it started."""
     started: list[_Ephemeral] = []
     clock = iter(range(10**6))
-
-    def at_fork(after_in_child: Any) -> None:
-        started[-1].at_fork = after_in_child
-
-    monkeypatch.setattr(lite.os, "register_at_fork", at_fork, raising=False)
     monkeypatch.setattr(lite.shutil, "which", lambda name: f"/bin/{name}")
     monkeypatch.setattr(lite.time, "sleep", lambda s: None)
     monkeypatch.setattr(lite.time, "monotonic", lambda: float(next(clock)))
@@ -305,10 +298,20 @@ def test_ephemeral_serves_for_its_block_and_stops_lite_with_it(
             str(scratch / "ready.json"),
         ]
         assert (scratch / "lite.log").read_bytes().startswith(b"\xe2\x9c\x97")
-        if hasattr(os, "register_at_fork"):
-            assert proc.at_fork == proc.close and proc.asked == []
+        assert proc.stdin in lite._PIPES
     # Its pipe closes, which reaches the supervisor whatever launcher stands before it.
     assert proc.asked == ["its pipe", "wait 60"] and not scratch.exists()
+
+
+def test_a_process_forked_from_the_application_closes_its_copy_of_each_pipe(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """It would hold the pipe open, and Lite running, after the application ended."""
+    started = _ephemeral(monkeypatch)
+    with lite.ephemeral(), lite.ephemeral():
+        first, second = started
+        lite._close_pipes()  # what the fork hook runs in the forked process
+        assert (first.asked, second.asked) == (["its pipe"], ["its pipe"])
 
 
 def test_ephemeral_on_a_named_port_asks_lite_for_it(monkeypatch: pytest.MonkeyPatch) -> None:

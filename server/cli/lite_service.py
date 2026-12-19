@@ -378,7 +378,7 @@ def _manage(manager: _Manager, args: argparse.Namespace) -> int | _Config:
 
 def run(args: argparse.Namespace) -> int:
     lite._configure_output()
-    if any(getattr(args, flag, None) for flag in _FOREGROUND_FLAGS):
+    if any(getattr(args, flag) for flag in _FOREGROUND_FLAGS):
         named = ", ".join(f"--{flag.replace('_', '-')}" for flag in _FOREGROUND_FLAGS)
         print(f"Run service without {named}", file=sys.stderr)
         return 2

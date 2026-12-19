@@ -295,5 +295,6 @@ def test_an_ephemeral_lite_stops_when_the_application_holding_it_is_killed(
             with contextlib.suppress(ProcessLookupError):
                 os.kill(forked, signal.SIGKILL)
         for left in run.tmp.glob("*/ready.json"):  # a Lite the application left behind
-            with contextlib.suppress(ProcessLookupError):
-                os.kill(_serving(left).get("pid", os.getpid()), signal.SIGTERM)
+            if pid := _serving(left).get("pid"):
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(pid, signal.SIGTERM)

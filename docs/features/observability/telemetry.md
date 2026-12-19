@@ -114,7 +114,8 @@ keeps `LOOM_ADOPTION_TELEMETRY_ENABLED=false` given to it in the install directo
 
 An [ephemeral Loom Lite](../../architecture/loom-lite.md#an-ephemeral-start), which
 serves a temporary directory for a test run, sends no report unless
-`LOOM_ADOPTION_TELEMETRY_ENABLED` is set for it.
+`LOOM_ADOPTION_TELEMETRY_ENABLED` is set for it, or `adoption_telemetry_enabled` in its
+settings file.
 
 This switch stops all future adoption reports. Before upgrading, set it to
 `false` if your deployment must continue withholding contact domains or their

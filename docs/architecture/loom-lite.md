@@ -145,6 +145,12 @@ can stop both when it receives Ctrl-C.
   extracted and leaves it stopped.
 - `--port 0` serves on a free loopback port. The supervisor picks it last, as it starts
   the server, and `lite.json` and the banner name it. A service takes a fixed port.
+  - The server binds its port at the end of its start, after the migrations, so
+    another process can take a picked port first. The server then exits, and the
+    supervisor stops the extractor, picks another port and starts both again: three
+    picks in all, then the start fails.
+  - A server that exits while its picked port is still free failed for a reason of
+    its own, and a named port is the caller's: neither is started again.
 - `--ready-file FILE` is for a caller that does not know the data directory or the
   port. Once the server is ready the supervisor writes `lite.json`'s content and the
   directory (`path`) to FILE (`0600`, replaced whole). On the way out it removes FILE
@@ -166,7 +172,9 @@ can stop both when it receives Ctrl-C.
   - What a caller writes to the pipe is read and dropped.
   - A caller that also held standard output takes it along: the stop notices then go
     nowhere, and the children are stopped all the same.
-  - A start given no pipe (a null device, a closed descriptor) stops at once.
+  - A start given no pipe stops when its standard input is at its end: at once on a
+    null device or a closed descriptor, and on a Windows console; on a Unix terminal,
+    at Ctrl-D.
 - On Windows the server writes its process ID to `lite.pid`. A virtual environment
   can start an intermediary whose process ID differs from the one in the health response.
   Creating `lite.stop` in the data directory requests a clean stop without a console,
@@ -200,14 +208,17 @@ side by side and none meets the Lite on `~/.loom/lite`.
 - The supervisor removes the directory when it stops: on Ctrl-C, on a termination
   signal (during the model download and the server's start too), when the server exits
   and when the start fails. A stop signal during the removal is ignored, so a repeated
-  stop request leaves no half of the directory. One in the instant before the removal
-  begins can still skip it.
+  stop request leaves no half of the directory. Two instants stay open, and a stop
+  signal in either leaves the directory: just as the directory is made, and just
+  before the removal begins.
 - A termination signal during the model download ends the download, which can leave
   its unfinished `.partial` file in the model directory. A supervisor that is killed
   removes nothing and stops no child.
-- It sends no [adoption report](../features/observability/telemetry.md) unless
-  `LOOM_ADOPTION_TELEMETRY_ENABLED` is set, in the environment or in the file
-  `LOOM_ENV_FILE` names: every new directory would count as one more installation.
+- It sends no [adoption report](../features/observability/telemetry.md) unless the
+  start is given the setting: `LOOM_ADOPTION_TELEMETRY_ENABLED` in the environment or
+  in the file `LOOM_ENV_FILE` names, or `adoption_telemetry_enabled` in the settings
+  file `LOOM_SETTINGS_FILE` names. Every new directory would count as one more
+  installation.
 - The start reads the environment and no `loom.env`: a new directory has none.
   `LOOM_ENV_FILE` names one to read. `LOOM_CHDB_PATH` is not read.
 - `--ephemeral` goes without `--path` and `--restore-cleanup`, so it removes only a
@@ -232,10 +243,14 @@ application holds and in a session of its own:
 - A terminal's Ctrl-C reaches Lite as the block ends, so code in the block can use
   Lite until then.
 - A Lite still running 60 s after the pipe closed (it downloads the model) is sent
-  a termination signal, and is killed 60 s after that.
-- `uvx` runs the Lite of the SDK's release. An installed `clickhouse-loom-lite` from
-  an older release refuses `--ephemeral`, and `loom.lite.start(port=0)` on it ends at
-  its timeout: that Lite serves a port it does not name.
+  a termination signal, and is killed 60 s after that. On Windows the termination is
+  a kill: the supervisor ends at once, its children stop as their pipes close, and
+  the directory stays.
+- `uvx` runs the Lite of the SDK's release, and the newest published Lite for a
+  candidate SDK. A Lite older than these flags, whether `uvx` ran it or
+  `clickhouse-loom-lite` is installed, refuses `--ephemeral`, and
+  `loom.lite.start(port=0)` on it ends at its timeout: that Lite serves a port it does
+  not name.
 
 ```python
 import pytest

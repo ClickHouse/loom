@@ -100,7 +100,8 @@ pipe from it. A caller in another language gets the same with `--stop-on-stdin-c
 and a pipe to Loom's standard input, which stops Loom when the pipe closes.
 
 An ephemeral start reads its settings from the environment, not from a `loom.env`, and
-sends no adoption report unless `LOOM_ADOPTION_TELEMETRY_ENABLED` is set. The embedding
+sends no adoption report unless `LOOM_ADOPTION_TELEMETRY_ENABLED` is set (or
+`adoption_telemetry_enabled`, in a settings file). The embedding
 model stays in `~/.loom/models` (`LOOM_LOCAL_EMBEDDING_MODEL_DIR`), so only the first
 start downloads it.
 
