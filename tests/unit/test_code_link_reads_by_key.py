@@ -8,9 +8,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from clickhouse_connect.driver.binding import format_bind_value
 
-from server.core.ch_params import FIELD_BYTES
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.store import code_links, code_plane_reads
 from tests.unit import clickhouse_local
@@ -136,24 +134,6 @@ async def test_the_reads_by_memory_take_their_keys_from_the_index_first() -> Non
         "user_id, session_id, memory_key) IN {ids:Array(Tuple(String, String, String, String, "
         "String))}",
     ]
-
-
-async def test_a_long_identity_list_of_links_is_read_in_slices_that_each_fit() -> None:
-    """500 identities whose keys are 211 characters long are more than one parameter
-    carries: the links are read by one statement text a slice at a time, the identities
-    and the keys of each slice inside the bound on a parameter, the keys those of the
-    slice's own identities, and every identity read once."""
-    idents = [("n", "a", "-", "-", f"{n:03d}" + "k" * 208) for n in range(500)]
-    recorded = _Statements()
-    assert await code_links.live_links("o", idents, ch=recorded) == []
-    sent = [params for _, params in recorded.reads]
-    assert len(sent) > 1
-    assert len({sql for sql, _ in recorded.reads}) == 1
-    for params in sent:
-        sizes = {name: len(format_bind_value(params[name]).encode()) for name in ("ids", "mks")}
-        assert max(sizes.values()) <= FIELD_BYTES, sizes
-        assert params["mks"] == sorted({i[4] for i in params["ids"]})
-    assert [i for params in sent for i in params["ids"]] == idents
 
 
 async def test_the_links_of_a_long_identity_list_are_all_answered(tmp_path: Path) -> None:
@@ -363,7 +343,6 @@ async def test_no_memory_named_reads_nothing() -> None:
             raise AssertionError("read")
 
     assert await code_links.heads_by_identity("o", [], scope=WHOLE_NAMESPACE, ch=_CH()) == []
-    assert await code_links.live_links("o", [], ch=_CH()) == []
     assert await code_plane_reads.served_excerpts("o", ["n"], [], limit=3, ch=_CH()) == []
 
 

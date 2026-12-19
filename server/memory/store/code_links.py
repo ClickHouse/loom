@@ -1114,7 +1114,7 @@ async def live_links(
     memory_key), read through the memory_key index, a slice of the list at a time."""
     if not idents:
         return []
-    client = ch or _default_client()
+    ch = ch or _default_client()
     sql = (
         f"SELECT * {_LIVE}"
         + _by_index("org = {org:String} AND memory_key IN {mks:Array(String)}")
@@ -1126,5 +1126,5 @@ async def live_links(
     # one list. A slice's keys are inside its identities, so `mks` fits where `ids` does.
     for part in chunks(sorted(set(idents))):
         mks = sorted({i[4] for i in part})
-        rows += await client.query_all(sql, params={"org": org, "ids": part, "mks": mks})
+        rows += await ch.query_all(sql, params={"org": org, "ids": part, "mks": mks})
     return _links(rows)
