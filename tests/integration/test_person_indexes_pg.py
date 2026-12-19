@@ -23,7 +23,7 @@ from server.auth import (
     self_signup,
     sso_links,
 )
-from server.core import grant_cache, mode_steps, pg
+from server.core import cell, grant_cache, mode_steps, pg
 from server.identity.app import account_admin, namespace_membership, password_link
 from server.identity.store import namespaces
 from server.knowledge.store import connected_accounts
@@ -236,7 +236,7 @@ async def test_an_address_in_another_case_still_misses_where_an_exact_match_is_k
 
 
 async def test_an_email_longer_than_an_index_entry_is_stored_and_told_apart(admin: Any) -> None:
-    """The indexes key an email by its first 256 characters and each read compares the
+    """The indexes key an email by its first 128 characters and each read compares the
     whole value: an account whose email is past what an index entry holds is written, and
     one whose email shares those characters is told apart from it."""
     long = secrets.token_hex(2000)  # past 2.7 kB, in text compression does not shrink
@@ -258,3 +258,20 @@ async def test_an_email_longer_than_an_index_entry_is_stored_and_told_apart(admi
     assert [r["contact_email"] for r in rows] == [email]
     released = f"{email}.old"
     assert await grant_cache._ties(ORG, released) == ([released], [released])
+
+
+async def test_the_longest_org_name_keeps_an_email_of_wide_characters(admin: Any) -> None:
+    """The per-org indexes hold an org of `cell.ORG_MAX_BYTES` bytes beside the key of an
+    email of 4-byte characters longer than the key."""
+    # random text, which compression does not shrink
+    org = secrets.token_hex(cell.ORG_MAX_BYTES // 2)
+    wide = "".join(chr(0x20000 + secrets.randbelow(0xA6E0)) for _ in range(300))
+    email = f"{wide}@example.com"
+    await admin.execute(
+        "INSERT INTO loom.namespaces (org, namespace, owner_email, contact_email, password_hash)"
+        " VALUES ($1, 'wide', $2, $2, 'hash')",
+        org,
+        email,
+    )
+    assert [r["namespace"] for r in await login._head_credentials(email, org)] == ["wide"]
+    assert await namespaces.holds_account(org, email)

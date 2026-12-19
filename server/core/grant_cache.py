@@ -679,7 +679,7 @@ async def _ties(org: str, subject: str) -> tuple[list[str], list[str]]:
     only cap it. `released_aliases <> '{}'` is the predicate of the index that holds the
     released spellings' keys."""
     from server.core import pg, pg_grants
-    from server.core.pg_registry import equals, folded, index_key
+    from server.core.pg_registry import equals, folded, index_key, index_keys
 
     owner, contact = folded("n.owner_email"), folded("n.contact_email")
     rows = await pg.fetch_rows(
@@ -689,7 +689,7 @@ async def _ties(org: str, subject: str) -> tuple[list[str], list[str]]:
         " FROM loom.namespaces AS n WHERE n.org = $1"
         f" AND ((n.contact_email <> '' AND ({equals(owner, '$2')} OR {equals(contact, '$2')}))"
         " OR (n.released_aliases <> '{}'"
-        f" AND loom.scim_keys(n.released_aliases) @> ARRAY[{index_key('$2::text')}]"
+        f" AND {index_keys('n.released_aliases')} @> ARRAY[{index_key('$2::text')}]"
         " AND n.released_aliases @> ARRAY[$2::text]))",
         org,
         subject,

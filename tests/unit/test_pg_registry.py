@@ -97,11 +97,11 @@ def test_the_per_person_indexes_hold_what_the_reads_compare() -> None:
     """An index on another expression than the reads' keys would never be used
     (tests/integration/test_person_indexes_pg.py reads the plans)."""
     sql = " ".join((MIGRATION.parent / "122_namespaces_person_indexes.sql").read_text().split())
-    assert f"ON loom.namespaces ({pg_registry.index_key('contact_email')}) WHERE active;" in sql
     for column in ("owner_email", "contact_email"):
+        assert f"ON loom.namespaces ({pg_registry.index_key(column)}) WHERE active;" in sql
         key = pg_registry.index_key(pg_registry.folded(column))
         assert f"ON loom.namespaces (org, {key});" in sql
-    assert "USING gin (loom.scim_keys(released_aliases))" in sql
+    assert f"USING gin ({pg_registry.index_keys('released_aliases')})" in sql
 
 
 def _row(**over: Any) -> dict[str, Any]:

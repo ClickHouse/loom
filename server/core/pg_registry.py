@@ -386,10 +386,15 @@ def folded_or_wide(column: str, param: str) -> str:
 
 
 def index_key(expr: str) -> str:
-    """`expr` as the head's indexes key an email: its first 256 characters
-    (`loom.scim_key`). An index entry holds about 2.7 kB and an email may be longer, so a
-    read compares the whole value beside the key (`equals`)."""
-    return f"loom.scim_key({expr})"
+    """`expr` as the head's indexes key an email: its first 128 characters
+    (`loom.email_key`), which fit an index entry beside the longest org. An email may be
+    longer, so a read compares the whole value beside the key (`equals`)."""
+    return f"loom.email_key({expr})"
+
+
+def index_keys(expr: str) -> str:
+    """`index_key` of each email in `expr`, a text array (`loom.email_keys`)."""
+    return f"loom.email_keys({expr})"
 
 
 def equals(expr: str, value: str) -> str:
@@ -400,7 +405,7 @@ def equals(expr: str, value: str) -> str:
 
 def equals_any(expr: str, values: str) -> str:
     """`expr = ANY(values)` (a text array), with their keys compared too, as `equals`."""
-    return f"({index_key(expr)} = ANY(loom.scim_keys({values})) AND {expr} = ANY({values}))"
+    return f"({index_key(expr)} = ANY({index_keys(values)}) AND {expr} = ANY({values}))"
 
 
 def exactly(column: str, param: str) -> str:

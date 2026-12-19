@@ -6,6 +6,7 @@ move to."""
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Sequence
 from typing import Any
 
@@ -59,8 +60,10 @@ async def plan_nodes(conn: Any, statement: Statement, plan: str) -> list[dict[st
         f"EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE q({', '.join(_literal(a) for a in args)})"
     )
     await conn.execute("DEALLOCATE q")
-    # a generic plan keeps the parameters; a custom one has the values folded in
-    assert ("$1" in json.dumps(plan_json)) == (plan == "force_generic_plan")
+    # A generic plan keeps the parameters; a custom one has the values folded in. Postgres
+    # 16 also names an InitPlan's outputs "(returns $1)", which are not parameters.
+    text = re.sub(r"\(returns [^)]*\)", "", json.dumps(plan_json))
+    assert ("$1" in text) == (plan == "force_generic_plan")
     nodes, stack = [], [plan_json["Plan"]]
     while stack:
         node = stack.pop()
