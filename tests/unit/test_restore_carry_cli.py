@@ -1117,7 +1117,10 @@ def test_an_erasure_completed_before_the_backup_s_end_is_not_run_in_a_copy_of_it
     speaker_scope = {"scope_type": "speaker", "scope_value": json.dumps(person)}
     speaker = during | speaker_scope
     assert applied(speaker, rc=3) == []
-    assert "the copy holds 4 rows of its scope" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "the copy holds 4 rows of its scope" in out
+    # Its ledger row holds the stored form, which `erasure.request` refuses.
+    assert "no step runs; run `erasure.speaker_preview` for the speaker again" in out
     # A speaker's saga fences no write: one that completed after the end and the skew is
     # not carried either when it was requested before them, and runs when it was not.
     done = _erasure(end + timedelta(seconds=CLOCK_MARGIN_S + 1)) | speaker_scope

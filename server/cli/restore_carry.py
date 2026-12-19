@@ -3085,7 +3085,7 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
     # reach rows no census counts, a grant made since among them.
     if completed and e["scope_type"] != "session":
         run.not_carried.add(erasure_id)
-        return _scope_not_carried(e, None) + await _resumed(run, erasure_id)
+        return _scope_not_carried(e, _held_by_earlier_run()) + await _resumed(run, erasure_id)
     # A speaker's saga fences no write (`scopes.may_cover_intake`): from its request on.
     speaker = e["scope_type"] == "speaker"
     if (
@@ -3094,7 +3094,7 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
         and (rows := await _scope_rows(run, e))
     ):
         run.not_carried.add(erasure_id)
-        return _scope_not_carried(e, rows) + await _resumed(run, erasure_id)
+        return _scope_not_carried(e, _held_since_backup(e, rows)) + await _resumed(run, erasure_id)
     # A session saga runs every step again.
     done = set(trusted["done"]) if trusted is not None and e["scope_type"] != "session" else set()
     verified_at = None if unproven else census
@@ -3118,35 +3118,45 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
     return f"{ISSUED}, residue {out.residue_count}"
 
 
-def _scope_not_carried(e: dict[str, Any], rows: int | None) -> str:
-    """The line of an erasure other than a session's that is not carried: one whose
-    completed row in the copy is an earlier run's (`rows` None), whose later run, the
-    recovery worker's of a failed row it listed, ran again only the steps that row lacked,
-    which the copy shows none of; or one that completed, or for a speaker's was requested,
-    before the backup's end, of whose scope the copy holds `rows` rows, which no time tells
-    from those it deleted."""
-    if rows is None:
-        why = (
-            "the copy holds the completed row of an earlier run of it, and the record names "
-            "a later run, which ran again only the steps the failed row it resumed from "
-            "lacked and which the copy shows none of, so the copy's rows of its scope, and "
-            "those no census counts, may be ones that run deleted or ones the store kept"
-        )
-    else:
-        when = (
-            "a speaker's erasure fences no write, and it was requested"
-            if e["scope_type"] == "speaker"
-            else "it completed"
-        )
-        why = (
-            f"{when} before the backup's end and the clocks' skew after it (--backup-end), so "
-            "a table the backup copied after it ran may hold what its scope wrote since, which "
-            f"the store kept, and the copy holds {rows} rows of its scope, which no time in "
-            "them tells from those it deleted"
-        )
+def _scope_not_carried(e: dict[str, Any], why: str) -> str:
+    """The line of an erasure other than a session's that is not carried, for `why`, and
+    what to send again: a speaker's ledger row holds the stored form, which
+    `erasure.request` refuses."""
+    again = (
+        _PREVIEW_AGAIN
+        if e["scope_type"] == "speaker"
+        else "send `erasure.request` again for the scope its line in the record names"
+    )
+    return f"not carried: {why}: no step runs; {again}, which deletes them all"
+
+
+def _held_by_earlier_run() -> str:
+    """Why an erasure whose completed row in the copy is an earlier run's is not carried:
+    its later run, the recovery worker's of a failed row it listed, ran again only the
+    steps that row lacked, which the copy shows none of, and a step may reach rows no
+    census counts."""
     return (
-        f"not carried: {why}: no step runs; send `erasure.request` again for the scope its "
-        "line in the record names, which deletes them all"
+        "the copy holds the completed row of an earlier run of it, and the record names a "
+        "later run, which ran again only the steps the failed row it resumed from lacked "
+        "and which the copy shows none of, so the copy's rows of its scope, and those no "
+        "census counts, may be ones that run deleted or ones the store kept"
+    )
+
+
+def _held_since_backup(e: dict[str, Any], rows: int) -> str:
+    """Why an erasure that completed, or for a speaker's was requested, before the backup's
+    end is not carried in a copy that holds `rows` rows of its scope: no time tells them
+    from those it deleted."""
+    when = (
+        "a speaker's erasure fences no write, and it was requested"
+        if e["scope_type"] == "speaker"
+        else "it completed"
+    )
+    return (
+        f"{when} before the backup's end and the clocks' skew after it (--backup-end), so a "
+        "table the backup copied after it ran may hold what its scope wrote since, which the "
+        f"store kept, and the copy holds {rows} rows of its scope, which no time in them "
+        "tells from those it deleted"
     )
 
 
