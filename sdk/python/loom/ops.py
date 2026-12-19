@@ -17324,6 +17324,7 @@ class DocumentChecksHeld(TypedDict, total=False):
     passed: NotRequired[Optional[int]]
     failed: NotRequired[Optional[int]]
     unavailable: NotRequired[Optional[int]]
+    drifted: NotRequired[Optional[int]]
     content_sha256: NotRequired[str]
 
 
@@ -22765,6 +22766,7 @@ class KnowledgeSuitesGetOutput(TypedDict, total=False):
     written_at: NotRequired[Optional[str]]
     drafts: NotRequired[list["SuiteDraft"]]
     required: NotRequired[bool]
+    drifted: NotRequired[list[str]]
 
 
 class SuiteCase(TypedDict, total=False):
@@ -22774,6 +22776,16 @@ class SuiteCase(TypedDict, total=False):
     expectation: NotRequired[str]
     withdrawn: NotRequired[str]
     origin: NotRequired[list["SuiteOrigin"]]
+    pins: NotRequired[list["SuitePin"]]
+
+
+class SuitePin(TypedDict, total=False):
+    kind: Required[Literal["document_revision", "memory_version", "commit"]]
+    namespace: NotRequired[str]
+    key: NotRequired[str]
+    path: NotRequired[str]
+    revision: NotRequired[str]
+    digest: NotRequired[str]
 
 
 class SuiteDraft(TypedDict, total=False):
@@ -22873,6 +22885,7 @@ class KnowledgeSuitesResultsOutput(TypedDict, total=False):
     passed: NotRequired[int]
     failed: NotRequired[int]
     unavailable: NotRequired[int]
+    drifted: NotRequired[int]
     runner: NotRequired[str]
     config: NotRequired[dict[str, str]]
     recorded_at: NotRequired[Optional[str]]
@@ -22888,6 +22901,7 @@ class SuiteCaseResult(TypedDict, total=False):
     baseline: Required[Literal["pass", "fail", "unavailable", ""]]
     candidate: Required[Literal["pass", "fail", "unavailable"]]
     change: Required[Literal["fixed", "regressed", "same", "unavailable", "no_baseline"]]
+    drifted: NotRequired[bool]
 
 
 class KnowledgeSuitesSubmitResultsInput(TypedDict, total=False):
@@ -22929,6 +22943,7 @@ class KnowledgeSuitesSubmitResultsOutput(TypedDict, total=False):
     passed: Required[int]
     failed: Required[int]
     unavailable: Required[int]
+    drifted: NotRequired[int]
 
 
 class KnowledgeSynthesizeInput(TypedDict, total=False):
@@ -23637,6 +23652,7 @@ class ChecksHeld(TypedDict, total=False):
     passed: NotRequired[Optional[int]]
     failed: NotRequired[Optional[int]]
     unavailable: NotRequired[Optional[int]]
+    drifted: NotRequired[Optional[int]]
     content_sha256: NotRequired[str]
 
 
@@ -27740,6 +27756,7 @@ class ProposalChecks(TypedDict, total=False):
     failed: Required[int]
     unavailable: Required[int]
     required: NotRequired[bool]
+    drifted: NotRequired[int]
 
 
 class ProposalSource(TypedDict, total=False):

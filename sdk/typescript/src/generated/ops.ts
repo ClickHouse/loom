@@ -6684,6 +6684,7 @@ export interface DocumentChecksHeld {
   passed?: number | null;
   failed?: number | null;
   unavailable?: number | null;
+  drifted?: number | null;
   content_sha256?: string;
 }
 
@@ -11254,6 +11255,16 @@ export interface SuiteCase {
   expectation?: string;
   withdrawn?: string;
   origin?: SuiteOrigin[];
+  pins?: SuitePin[];
+}
+
+export interface SuitePin {
+  kind: "document_revision" | "memory_version" | "commit";
+  namespace?: string;
+  key?: string;
+  path?: string;
+  revision?: string;
+  digest?: string;
 }
 
 export interface SuiteDraft {
@@ -11275,6 +11286,7 @@ export interface KnowledgeSuitesGetOutput {
   written_at?: string | null;
   drafts?: SuiteDraft[];
   required?: boolean;
+  drifted?: string[];
 }
 
 export interface KnowledgeSuitesListInput {
@@ -11334,6 +11346,7 @@ export interface SuiteCaseResult {
   baseline: "pass" | "fail" | "unavailable" | "";
   candidate: "pass" | "fail" | "unavailable";
   change: "fixed" | "regressed" | "same" | "unavailable" | "no_baseline";
+  drifted?: boolean;
 }
 
 export interface KnowledgeSuitesResultsOutput {
@@ -11345,6 +11358,7 @@ export interface KnowledgeSuitesResultsOutput {
   passed?: number;
   failed?: number;
   unavailable?: number;
+  drifted?: number;
   runner?: string;
   config?: Record<string, string>;
   recorded_at?: string | null;
@@ -11377,6 +11391,7 @@ export interface KnowledgeSuitesSubmitResultsOutput {
   passed: number;
   failed: number;
   unavailable: number;
+  drifted?: number;
 }
 
 export interface KnowledgeSynthesizeInput {
@@ -11829,6 +11844,7 @@ export interface ChecksHeld {
   passed?: number | null;
   failed?: number | null;
   unavailable?: number | null;
+  drifted?: number | null;
   content_sha256?: string;
 }
 
@@ -14781,6 +14797,7 @@ export interface ProposalChecks {
   failed: number;
   unavailable: number;
   required?: boolean;
+  drifted?: number;
 }
 
 export interface ProposalSource {

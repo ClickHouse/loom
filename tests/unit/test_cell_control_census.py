@@ -352,6 +352,8 @@ GENERIC_SQL_EXCLUSIONS = {
     },
     # A namespace erasure's exclusion rules, on `TABLE`, loom.knowledge_source_rules.
     "server/knowledge/store/source_rules.py": {("delete_namespaces", "DELETE FROM", "{TABLE}"): 1},
+    # A namespace erasure's source cards, on `TABLE_CARDS`, loom.knowledge_source_cards.
+    "server/knowledge/store/catalog.py": {("delete_namespaces", "DELETE FROM", "{TABLE_CARDS}"): 1},
     # A decision's review records on `TABLE`, loom.decision_reviews: an upgrade record an
     # erasure reached after it was stored, and every record of a purged decision.
     "server/memory/store/decision_reviews.py": {

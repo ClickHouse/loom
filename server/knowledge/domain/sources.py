@@ -1066,6 +1066,7 @@ def _held_entry(record: dict[str, Any]) -> dict[str, Any]:
         "passed": int(record.get("passed") or 0),
         "failed": int(record.get("failed") or 0),
         "unavailable": int(record.get("unavailable") or 0),
+        "drifted": int(record.get("drifted") or 0),
         "content_sha256": str(record.get("content_sha256") or ""),
     }
 

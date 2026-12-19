@@ -18,6 +18,7 @@ from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Protocol
 
 from server.core.errors import caller_text
+from server.core.listed_names import quoted_name
 from server.core.ttl_cache import TtlCache
 from server.settings import settings
 from server.tracker.domain import sources as _sources
@@ -216,8 +217,9 @@ class SourceBase:
             )
             raise AudienceRequired(
                 ["audience"],
-                f"{self.namespace} is a restricted tracker namespace with no audience; it serves "
-                f"nothing until a namespace admin declares one in {_AUDIENCE_PLACE}",
+                f"{quoted_name(self.namespace)} is a restricted tracker namespace with no "
+                f"audience; it serves nothing until a namespace admin declares one in "
+                f"{_AUDIENCE_PLACE}",
             )
 
     def _unreached(self, what: str, lacking: list[str]) -> AudienceRequired:

@@ -5273,6 +5273,9 @@ type SuiteHead = wire.SuiteHead
 // SuiteOrigin is a model used by Loom operations.
 type SuiteOrigin = wire.SuiteOrigin
 
+// SuitePin is a model used by Loom operations.
+type SuitePin = wire.SuitePin
+
 // SupersedeSkipped is a model used by Loom operations.
 type SupersedeSkipped = wire.SupersedeSkipped
 

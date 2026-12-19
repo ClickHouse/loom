@@ -38525,6 +38525,8 @@ pub struct DocumentChecksHeld {
     pub failed: Option<Integer>,
     #[serde(default = "default_document_checks_held_unavailable")]
     pub unavailable: Option<Integer>,
+    #[serde(default = "default_document_checks_held_drifted")]
+    pub drifted: Option<Integer>,
     #[serde(default = "default_document_checks_held_content_sha256")]
     pub content_sha256: String,
 }
@@ -53581,6 +53583,33 @@ pub struct KnowledgeSuitesGetOutputSuiteOrigin {
     pub report_id: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SuitePinKind {
+    #[serde(rename = "document_revision")]
+    DocumentRevision,
+    #[serde(rename = "memory_version")]
+    MemoryVersion,
+    #[serde(rename = "commit")]
+    Commit,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SuitePin {
+    pub kind: SuitePinKind,
+    #[serde(default = "default_suite_pin_namespace")]
+    pub namespace: String,
+    #[serde(default = "default_suite_pin_key")]
+    pub key: String,
+    #[serde(default = "default_suite_pin_path")]
+    pub path: String,
+    #[serde(default = "default_suite_pin_revision")]
+    pub revision: String,
+    #[serde(default = "default_suite_pin_digest")]
+    pub digest: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct SuiteCase {
@@ -53593,6 +53622,8 @@ pub struct SuiteCase {
     pub withdrawn: String,
     #[serde(default = "default_suite_case_origin")]
     pub origin: Vec<KnowledgeSuitesGetOutputSuiteOrigin>,
+    #[serde(default = "default_suite_case_pins")]
+    pub pins: Vec<SuitePin>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -53628,6 +53659,8 @@ pub struct KnowledgeSuitesGetOutput {
     pub drafts: Vec<SuiteDraft>,
     #[serde(default = "default_knowledge_suites_get_output_required")]
     pub required: bool,
+    #[serde(default = "default_knowledge_suites_get_output_drifted")]
+    pub drifted: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -53777,6 +53810,85 @@ pub enum KnowledgeSuitesPublishInputSuiteCaseKind {
     MustNotState,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSuitesPublishInputSuitePinKind {
+    #[serde(rename = "document_revision")]
+    DocumentRevision,
+    #[serde(rename = "memory_version")]
+    MemoryVersion,
+    #[serde(rename = "commit")]
+    Commit,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSuitesPublishInputSuitePin {
+    pub kind: KnowledgeSuitesPublishInputSuitePinKind,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub key: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub path: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub revision: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub digest: Option<String>,
+}
+impl KnowledgeSuitesPublishInputSuitePin {
+    pub fn new(kind: KnowledgeSuitesPublishInputSuitePinKind) -> Self {
+        Self {
+            kind,
+            namespace: None,
+            key: None,
+            path: None,
+            revision: None,
+            digest: None,
+        }
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn key(mut self, key: impl Into<String>) -> Self {
+        self.key = Some(key.into());
+        self
+    }
+    pub fn path(mut self, path: impl Into<String>) -> Self {
+        self.path = Some(path.into());
+        self
+    }
+    pub fn revision(mut self, revision: impl Into<String>) -> Self {
+        self.revision = Some(revision.into());
+        self
+    }
+    pub fn digest(mut self, digest: impl Into<String>) -> Self {
+        self.digest = Some(digest.into());
+        self
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeSuitesPublishInputSuiteCase {
@@ -53801,6 +53913,12 @@ pub struct KnowledgeSuitesPublishInputSuiteCase {
         deserialize_with = "present_value"
     )]
     pub origin: Option<Vec<SuiteOrigin>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub pins: Option<Vec<KnowledgeSuitesPublishInputSuitePin>>,
 }
 impl KnowledgeSuitesPublishInputSuiteCase {
     pub fn new(
@@ -53815,6 +53933,7 @@ impl KnowledgeSuitesPublishInputSuiteCase {
             expectation: None,
             withdrawn: None,
             origin: None,
+            pins: None,
         }
     }
     pub fn expectation(mut self, expectation: impl Into<String>) -> Self {
@@ -53827,6 +53946,10 @@ impl KnowledgeSuitesPublishInputSuiteCase {
     }
     pub fn origin(mut self, origin: Vec<SuiteOrigin>) -> Self {
         self.origin = Some(origin);
+        self
+    }
+    pub fn pins(mut self, pins: Vec<KnowledgeSuitesPublishInputSuitePin>) -> Self {
+        self.pins = Some(pins);
         self
     }
 }
@@ -54012,6 +54135,8 @@ pub struct SuiteCaseResult {
     pub baseline: SuiteCaseResultBaseline,
     pub candidate: SuiteCaseResultCandidate,
     pub change: SuiteCaseResultChange,
+    #[serde(default = "default_suite_case_result_drifted")]
+    pub drifted: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -54032,6 +54157,8 @@ pub struct KnowledgeSuitesResultsOutput {
     pub failed: Integer,
     #[serde(default = "default_knowledge_suites_results_output_unavailable")]
     pub unavailable: Integer,
+    #[serde(default = "default_knowledge_suites_results_output_drifted")]
+    pub drifted: Integer,
     #[serde(default = "default_knowledge_suites_results_output_runner")]
     pub runner: String,
     #[serde(default = "default_knowledge_suites_results_output_config")]
@@ -54140,6 +54267,8 @@ pub struct KnowledgeSuitesSubmitResultsOutput {
     pub passed: Integer,
     pub failed: Integer,
     pub unavailable: Integer,
+    #[serde(default = "default_knowledge_suites_submit_results_output_drifted")]
+    pub drifted: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -56563,6 +56692,8 @@ pub struct ChecksHeld {
     pub failed: Option<Integer>,
     #[serde(default = "default_checks_held_unavailable")]
     pub unavailable: Option<Integer>,
+    #[serde(default = "default_checks_held_drifted")]
+    pub drifted: Option<Integer>,
     #[serde(default = "default_checks_held_content_sha256")]
     pub content_sha256: String,
 }
@@ -70095,6 +70226,8 @@ pub struct ProposalChecks {
     pub unavailable: Integer,
     #[serde(default = "default_proposal_checks_required")]
     pub required: bool,
+    #[serde(default = "default_proposal_checks_drifted")]
+    pub drifted: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -109675,6 +109808,9 @@ fn default_document_checks_held_failed() -> Option<Integer> {
 fn default_document_checks_held_unavailable() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_document_checks_held_drifted() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_document_checks_held_content_sha256() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -112535,6 +112671,24 @@ fn default_knowledge_suites_get_output_suite_origin_report_id() -> String {
 fn default_suite_case_origin() -> Vec<KnowledgeSuitesGetOutputSuiteOrigin> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_suite_pin_namespace() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_suite_pin_key() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_suite_pin_path() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_suite_pin_revision() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_suite_pin_digest() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_suite_case_pins() -> Vec<SuitePin> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_knowledge_suites_get_output_cases() -> Vec<SuiteCase> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -112549,6 +112703,9 @@ fn default_knowledge_suites_get_output_drafts() -> Vec<SuiteDraft> {
 }
 fn default_knowledge_suites_get_output_required() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_knowledge_suites_get_output_drifted() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_suite_head_source_uris() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
@@ -112592,6 +112749,9 @@ fn default_knowledge_suites_results_output_failed() -> Integer {
 fn default_knowledge_suites_results_output_unavailable() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_knowledge_suites_results_output_drifted() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_knowledge_suites_results_output_runner() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -112607,11 +112767,17 @@ fn default_knowledge_suites_results_output_earlier() -> Integer {
 fn default_knowledge_suites_results_output_earlier_failed() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_suite_case_result_drifted() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_knowledge_suites_results_output_cases() -> Vec<SuiteCaseResult> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_knowledge_suites_results_output_kinds() -> std::collections::HashMap<String, Integer> {
     serde_json::from_str("{}").expect("schema default")
+}
+fn default_knowledge_suites_submit_results_output_drifted() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_knowledge_synthesize_output_citations() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
@@ -113009,6 +113175,9 @@ fn default_checks_held_failed() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_checks_held_unavailable() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_checks_held_drifted() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_checks_held_content_sha256() -> String {
@@ -115267,6 +115436,9 @@ fn default_memory_proposal_advice_reasons() -> Vec<ProposalAdviceReason> {
 }
 fn default_proposal_checks_required() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_proposal_checks_drifted() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_memory_proposal_checks() -> Option<ProposalChecks> {
     serde_json::from_str("null").expect("schema default")
