@@ -764,8 +764,9 @@ async fn ask_sources_history_abstention_and_malformed_answers_never_add_reliance
             .iter()
             .any(|field| input.get(field).is_some_and(|value| !value.is_null()))
         {
+            // An answer for the asked time: its coverage block names the clock it read.
             if let Reply::Json(_, body) = &mut reply {
-                body["coverage"] = json!({});
+                body["coverage"] = json!({"clock": "record"});
             }
         }
         replies.push(reply);
