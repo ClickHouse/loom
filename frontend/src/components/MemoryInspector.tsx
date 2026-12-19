@@ -408,8 +408,12 @@ export function MemoryInspector({
   // The inspection whose row `detail` holds: the section reads keyed to the row (Evidence)
   // wait for it, since a key change leaves the previous row on screen for a render.
   const detailOf = useRef(-1);
-  // The drawer's tag writes, one after another (`persistTags`).
+  // The drawer's tag writes, one after another (`persistTags`), the edits counted, and what
+  // the writes since the drawer last settled them owe it: a read of the row, or a change
+  // told to the page.
   const tagWrites = useRef<Promise<unknown>>(Promise.resolve());
+  const tagEdits = useRef(0);
+  const tagsOwed = useRef<"" | "change" | "read">("");
   const [links, setLinks] = useState<{ in: MemoryBacklinkEdge[]; out: MemoryBacklinkEdge[] } | null>(null);
   // A decision's documents resting on it, from the same read as its links; null for none.
   const [restingDocs, setRestingDocs] = useState<{ docs: RestingDocument[]; total: number } | null>(null);
@@ -664,6 +668,7 @@ export function MemoryInspector({
     setRestingDocs(null);
     inspection.current += 1;
     shown.current = shownAs(identity, memoryKey);
+    tagsOwed.current = "";
     requested.current = new Set();
     setDone(new Set());
     // A read for a key the drawer has moved off must not land: its value under the new
@@ -1038,6 +1043,7 @@ export function MemoryInspector({
   // the state to "stale" on its own, so there is nothing to un-set here.
   const onVerify = async () => {
     if (!detail || verifyReason) return;
+    const mine = inspection.current;
     const live = detail.verification === "human" || detail.verification === "process";
     try {
       // At the row's own identity: the hash is that row's, and the drawer's agent may
@@ -1060,7 +1066,8 @@ export function MemoryInspector({
         await reread();
         return;
       }
-      setDetail({ ...detail, verified_by: r.verified_by, verified_at: r.verified_at, verification: r.verification });
+      if (inspection.current === mine)
+        setDetail({ ...detail, verified_by: r.verified_by, verified_at: r.verified_at, verification: r.verification });
       onChanged();
     } catch (e) {
       await verifyFailed(e, "Verify failed");
@@ -1088,6 +1095,7 @@ export function MemoryInspector({
   // `what`: it answers for the event, else for the recheck time, the row has.
   const onStillTrue = async (what?: StillTrueFor) => {
     if (!detail || stillTrueReason) return;
+    const mine = inspection.current;
     const outOfDate = outOfDateLines(detail).events.length > 0;
     const recheck = !!detail.recheck_due;
     const answers = what ?? (recheck && !outOfDate ? "recheck" : "event");
@@ -1116,7 +1124,9 @@ export function MemoryInspector({
         await reread();
         return;
       }
-      setDetail({ ...detail, verified_by: r.verified_by, verified_at: r.verified_at, verification: r.verification });
+      // The drawer may have moved to another memory while the attestation was out.
+      if (inspection.current === mine)
+        setDetail({ ...detail, verified_by: r.verified_by, verified_at: r.verified_at, verification: r.verification });
       if (n > 0 && detail.memory_id && hitRow)
         rememberRow(detail.memory_id, hitRow, parseChTime(r.verified_at)?.getTime() ?? 0);
       // An out-of-date memory past its recheck time too has both settled by the one attestation.
@@ -1274,15 +1284,15 @@ export function MemoryInspector({
   };
 
   // A write changes the row: read it again, unless the drawer moved off the key this
-  // closure was made for; a failed re-read leaves the drawer as it was. Answers the row it
-  // read, or null when it read none.
+  // closure was made for or `wanted` no longer holds when the read answers; a failed
+  // re-read leaves the drawer as it was. Answers the row it read, or null when it read none.
   const showing = () => shown.current === shownAs(identity, memoryKey);
-  const reread = async (): Promise<MemoryDetail | null> => {
+  const reread = async (wanted = () => true): Promise<MemoryDetail | null> => {
     onChanged();
     if (!showing()) return null;
     try {
       const row = await readMemory();
-      if (!showing()) return null;
+      if (!showing() || !wanted()) return null;
       setDetail(row);
       // A row the write took away leaves no form open behind "not found".
       if (!row.found) {
@@ -1462,6 +1472,8 @@ export function MemoryInspector({
   // could otherwise land out of order and keep the older list.
   const persistTags = async (nextTags: string[]) => {
     if (!detail) return;
+    const edit = ++tagEdits.current;
+    const latest = () => tagEdits.current === edit;
     const prev = detail.tags || [];
     setDetail({ ...detail, tags: nextTags });
     let kept: Awaited<ReturnType<typeof keptRecheck>> | undefined;
@@ -1475,21 +1487,30 @@ export function MemoryInspector({
       });
     });
     tagWrites.current = write.catch(() => undefined);
+    let wrote = true;
     try {
       await write;
     } catch (e) {
       const undo = () => setDetail((d) => (d ? { ...d, tags: prev } : d));
       if (await refusedAsChanged(e, undo)) return;
-      if (!committedAnyway("Tag update failed", e)) {
-        undo();
-        return;
-      }
+      wrote = committedAnyway("Tag update failed", e);
+      if (!wrote) undo();
     }
     // The stage and kept_tags follow the tags, and the write kept the recheck time the read
     // before it found, which a confirmation can have moved: read them again before a pin or
     // an edit writes the kept tags, and so the drawer shows the time kept.
-    if (detail.stage || detail.recheck_at || kept?.recheckAt) await reread();
-    else onChanged();
+    if (wrote)
+      tagsOwed.current =
+        tagsOwed.current === "read" || detail.stage || detail.recheck_at || kept?.recheckAt ? "read" : "change";
+    // Only the latest edit settles what the writes owe: the read of an earlier one can answer
+    // after a later edit showed its tag, and would put back a list without it.
+    if (!latest()) return;
+    if (tagsOwed.current === "read") {
+      if (await reread(latest)) tagsOwed.current = "";
+    } else if (tagsOwed.current === "change") {
+      tagsOwed.current = "";
+      onChanged();
+    }
   };
 
   const onRemoveTag = (t: string) => {

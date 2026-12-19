@@ -317,6 +317,40 @@ describe("MemoryInspector recheck due", () => {
     await waitFor(() => expect(screen.queryByRole("region", { name: "Due for a recheck" })).toBeNull());
   });
 
+  it("leaves the memory the drawer moved to when Still true answers after the move", async () => {
+    const other: MemoryDetail = {
+      ...DUE,
+      memory_id: "m-2",
+      value: "the deploy runbook lives in the wiki",
+      recheck_due: false,
+    };
+    let attest: (r: typeof ATTESTED) => void = () => {};
+    vi.mocked(api.verifyMemory).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          attest = resolve;
+        }),
+    );
+    vi.mocked(api.getMemory).mockResolvedValue(DUE);
+    useStore.setState({ authed: true, whoami: bob, myNamespaces: [grant("writer")], identity });
+    const drawer = (memoryKey: string) => (
+      <MemoryInspector identity={identity} memoryKey={memoryKey} onClose={() => {}} onChanged={() => {}} />
+    );
+    const { rerender } = render(drawer("release/blocker"));
+    await screen.findByText(DUE.value as string);
+    await userEvent.click(within(due()).getByRole("button", { name: "Still true" }));
+    await waitFor(() => expect(api.verifyMemory).toHaveBeenCalledTimes(1));
+    vi.mocked(api.getMemory).mockResolvedValue(other);
+    rerender(drawer("deploy/window"));
+    await screen.findByText(other.value as string);
+    attest(ATTESTED);
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith("Marked still true; it is no longer due for a recheck.", "ok"),
+    );
+    expect(screen.getByText(other.value as string)).toBeVisible();
+    expect(screen.queryByText(DUE.value as string)).toBeNull();
+  });
+
   it("reads an unverified due memory again after More actions → Verify, so the banner goes", async () => {
     const unverified: MemoryDetail = { ...DUE, verification: "none", verified_by: "", verified_at: null };
     vi.mocked(api.verifyMemory).mockResolvedValue(ATTESTED);
@@ -511,6 +545,61 @@ describe("MemoryInspector recheck due", () => {
       ["release", "q3", "ops"],
       ["release", "ops"],
     ]);
+  });
+
+  it("keeps a later tag when the read after an earlier tag change answers last", async () => {
+    await openDrawer({ ...DUE, tags: ["release"] });
+    let held: (d: MemoryDetail) => void = () => {};
+    vi.mocked(api.getMemory)
+      .mockResolvedValueOnce({ ...DUE, tags: ["release"] }) // before ops's write
+      .mockImplementationOnce(
+        () =>
+          new Promise<MemoryDetail>((resolve) => {
+            held = resolve; // after it, held
+          }),
+      )
+      .mockResolvedValueOnce({ ...DUE, tags: ["release", "ops"] }) // before dev's write
+      .mockResolvedValue({ ...DUE, tags: ["release", "ops", "dev"] });
+    await userEvent.type(screen.getByLabelText("Add a tag"), "ops{Enter}");
+    await waitFor(() => expect(api.getMemory).toHaveBeenCalledTimes(3));
+    await userEvent.type(screen.getByLabelText("Add a tag"), "dev{Enter}");
+    await waitFor(() => expect(api.getMemory).toHaveBeenCalledTimes(5));
+    held({ ...DUE, tags: ["release", "ops"] });
+    await userEvent.type(screen.getByLabelText("Add a tag"), "support{Enter}");
+    await waitFor(() => expect(api.setMemory).toHaveBeenCalledTimes(3));
+    expect(vi.mocked(api.setMemory).mock.calls.map((c) => c[3]?.tags)).toEqual([
+      ["release", "ops"],
+      ["release", "ops", "dev"],
+      ["release", "ops", "dev", "support"],
+    ]);
+  });
+
+  it("reads the memory for an earlier tag change when the later one fails", async () => {
+    await openDrawer({ ...DUE, tags: ["release"] });
+    let held: (d: MemoryDetail) => void = () => {};
+    vi.mocked(api.getMemory)
+      .mockResolvedValueOnce({ ...DUE, tags: ["release"] })
+      .mockImplementationOnce(
+        () =>
+          new Promise<MemoryDetail>((resolve) => {
+            held = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({ ...DUE, tags: ["release", "ops"] })
+      .mockResolvedValue({ ...DUE, tags: ["release", "ops"], recheck_at: "2026-12-23 15:00:00", recheck_due: false });
+    vi.mocked(api.setMemory)
+      .mockResolvedValueOnce({ version: 4, pinned: false })
+      .mockRejectedValueOnce(new Error("network"));
+    await userEvent.type(screen.getByLabelText("Add a tag"), "ops{Enter}");
+    await waitFor(() => expect(api.getMemory).toHaveBeenCalledTimes(3));
+    await userEvent.type(screen.getByLabelText("Add a tag"), "dev{Enter}");
+    // The failed change takes dev back and reads the memory that ops's write left.
+    await waitFor(() => expect(api.getMemory).toHaveBeenCalledTimes(5));
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Due for a recheck" })).toBeNull());
+    expect(screen.queryByText("dev")).toBeNull();
+    held({ ...DUE, tags: ["release"] });
+    await waitFor(() => expect(screen.getByText("ops")).toBeVisible());
+    expect(screen.queryByRole("region", { name: "Due for a recheck" })).toBeNull();
   });
 
   it("changes the expiry of a due memory with its own recheck time", async () => {
