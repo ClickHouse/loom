@@ -85,7 +85,7 @@ that answered, and their matches stay.
 | `tags`          | Filter memory and knowledge rows carrying any of them; profile, conversations and tracker search ignore tags. Coding-session rows carry `project:<folder>` and `repo:<id>`. |
 | `recipe`        | `fast`, `balanced`, `quality`, `verbatim`, `code`, `temporal`, `graph`.                                                                                                     |
 | `bodies`        | `excerpt` (default, 200 characters; a decision or constraint row as stored), `full`, `unit`, `none`.                                                                        |
-| `page`          | A `memory.next_page` handle from an earlier response.                                                                                                                       |
+| `page`          | A `memory.next_page` handle from an earlier response. Send the first page's `tags` or none: other `tags` leave the memory section `unavailable`.                            |
 | `explain`       | A `why:` note per memory hit; nothing withheld.                                                                                                                             |
 | `live`          | Default false. Add ephemeral hits from the asker's connected sources on an untagged, undated first-page search.                                                             |
 | `reviewed_only` | Default false. Keep only the memory rows a person other than their writer verified; the other sections are not searched ([below](#reviewed-rows-only)).                     |

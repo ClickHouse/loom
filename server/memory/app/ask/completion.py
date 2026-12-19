@@ -64,7 +64,6 @@ async def bridge_rows_by_key(search_input: Any, bridge: str, *, top_k: int = 6) 
     where, params = identity
     # the hard tags, as the fact legs carry them: an off-tag row must not stand in for
     # the semantic follow
-    params = dict(params)
     where = [*where, *hard_tag_where(search_input, params, alias="")]
     try:
         from server.core.ch import get_client
