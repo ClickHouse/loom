@@ -36,7 +36,7 @@ from server.code.app.index import repo_documents as leg
 from server.code.app.index.pass_budget import CodeIngestResult
 from server.code.domain.index import repo_documents as docs
 from server.code.domain.index import repos
-from server.core import org_quota, usage_counts
+from server.core import instances, org_quota, usage_counts
 from server.core.errors import (
     HoldsUnreadableError,
     LegalHoldError,
@@ -46,6 +46,7 @@ from server.core.errors import (
 from server.knowledge.api.models_knowledge import KnowledgeUpdateMetadataInput
 from server.knowledge.app import address_copies, document_removals, legal_holds, writes
 from server.knowledge.domain.legal_holds import EMPTY, HeldSet, HoldsUnreadable
+from server.knowledge.domain.sources import MAX_DOCUMENTS_MIGRATION
 from server.knowledge.store import legal_holds as holds_store
 from server.knowledge.store.documents import STICKY_COLUMNS, StoredCopy
 from server.observability import audit
@@ -195,6 +196,12 @@ class World:
         self.deferrals: dict[str, tuple[str, tuple[int, ...], str, str]] = {}
         self.deferral_reads = 0
         self.counter: _Counter | None = None  # set by `counted`
+        # The live processes' heartbeats, or what their read raises: every one runs the
+        # documents bound's gate migration unless a test says otherwise.
+        self.live: list[dict[str, Any]] | Exception = [{"schema_version": MAX_DOCUMENTS_MIGRATION}]
+        self.fleet_reads = 0
+        monkeypatch.setattr(instances, "read_live", self._live)
+        monkeypatch.setattr(leg, "get_client", lambda: None)
         monkeypatch.setattr(leg, "repo_members", lambda org, repo: self.members)
         for name in ("ls_tree_blobs", "show_file", "last_commit"):
             monkeypatch.setattr(gitrepo, name, self._counted(name, getattr(gitrepo, name)))
@@ -212,6 +219,12 @@ class World:
         monkeypatch.setattr(legal_holds, "held_documents", self._held_documents)
         monkeypatch.setattr(document_removals, "deferred_uris", self._deferred_uris)
         monkeypatch.setattr(document_removals, "defer_restorable", self._defer_restorable)
+
+    async def _live(self, _ch: Any, **_: Any) -> list[dict[str, Any]]:
+        self.fleet_reads += 1
+        if isinstance(self.live, Exception):
+            raise self.live
+        return self.live
 
     # ---- the repository
     def _git(self, *args: str) -> str:
@@ -1907,6 +1920,53 @@ async def test_files_over_the_cap_are_left_out_and_counted(
     await world.run()
     assert world.written == [_uri("docs/_first.md")] and world.retired == [_uri("docs/c.md")]
     assert (world.brought.count, world.brought.left_out) == (3, 3)
+
+
+async def test_a_repository_holds_no_more_documents_than_its_own_bound(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a documents bound above the repository's own lets more files become
+    documents (the comparison's pages cost about the square of the documents), or when a
+    bound an older build cannot read selects more files than that build does before every
+    live process reads it: each build's pass retires what its own selection leaves out,
+    so the next pass of the other would write and embed those files again. And when a
+    pass whose fleet cannot be read retires anything or records its head: held to the
+    older build's default, it would retire every document past it until the next
+    commit."""
+    monkeypatch.setattr(leg, "MAX_DOCUMENTS", 3)
+    monkeypatch.setattr(leg, "DEFAULT_BEFORE_GATE", 2)
+    monkeypatch.setattr(settings, "knowledge_source_max_documents", 1_000_000)
+    world.live = [{"schema_version": MAX_DOCUMENTS_MIGRATION - 1}]
+    world.commit({f"docs/{name}.md": f"# {name}\n\nText.\n" for name in "abcde"})
+    world.option()
+    await world.run()
+    assert sorted(world.docs) == [_uri(f"docs/{name}.md") for name in "ab"]
+    assert world.fleet_reads == 1
+    world.live = [{"schema_version": MAX_DOCUMENTS_MIGRATION}]
+    world.commit({"docs/f.md": "# f\n\nText.\n"})
+    await world.run()
+    kept = [_uri(f"docs/{name}.md") for name in "abc"]
+    assert sorted(world.docs) == kept
+    assert (world.brought.count, world.brought.left_out) == (3, 3)
+    # A file that sorts first would take a place: on a fleet that cannot be read, or that
+    # names no live process, nothing is written or retired and the head stays.
+    head = world.brought.head
+    world.commit({"docs/_first.md": "# First\n\nText.\n"})
+    for unread in (ConnectionError("no beat read"), []):
+        world.live = unread
+        result = await world.run()
+        assert result.partial and "documents@fleet unread" in result.resume
+        assert world.written == world.retired == [] and sorted(world.docs) == kept
+        assert world.brought.head == head
+    world.live = [{"schema_version": MAX_DOCUMENTS_MIGRATION}]
+    await world.run()
+    assert world.written == [_uri("docs/_first.md")] and world.retired == [_uri("docs/c.md")]
+    # A bound every build reads asks nothing of the fleet.
+    monkeypatch.setattr(settings, "knowledge_source_max_documents", 1)
+    reads = world.fleet_reads
+    world.commit({"docs/g.md": "# g\n\nText.\n"})
+    await world.run()
+    assert sorted(world.docs) == [_uri("docs/_first.md")] and world.fleet_reads == reads
 
 
 async def test_the_comparison_reads_copies_in_keyset_pages(

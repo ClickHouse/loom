@@ -10668,7 +10668,7 @@ export interface KnowledgeSourceWorkerAssignInput {
   changed_since?: boolean;
   /** 1-1000 distinct ids of at most 2048 bytes for `selected`, or one container id for `listed`; every reader of the namespace is shown them, so never a secret. */
   items: KnowledgeSourceAssignedItem[];
-  /** The documents the source keeps, at most; from 1 to the deployment's LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS. */
+  /** The documents the source keeps, at most; from 1 to the deployment's LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS, and never above 200,000. */
   max_documents?: number;
   /** Keep the assignment and stop its sync. */
   paused?: boolean;
@@ -10704,7 +10704,7 @@ export interface KnowledgeSourceWorkerAssignPreviewInput {
   changed_since?: boolean;
   /** 1-1000 distinct ids of at most 2048 bytes for `selected`, or one container id for `listed`; every reader of the namespace is shown them, so never a secret. */
   items: KnowledgeSourceAssignedItem[];
-  /** The documents the source keeps, at most; from 1 to the deployment's LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS. */
+  /** The documents the source keeps, at most; from 1 to the deployment's LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS, and never above 200,000. */
   max_documents?: number;
   /** Keep the assignment and stop its sync. */
   paused?: boolean;

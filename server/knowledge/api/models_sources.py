@@ -22,6 +22,7 @@ from server.knowledge.api.models_knowledge import DocumentChecksHeld
 from server.knowledge.api.models_legal_holds import HOLD_FIELDS, omit_none
 from server.knowledge.domain.assigned_source import (
     DEFAULT_MAX_DOCUMENTS,
+    MAX_ASSIGNED_DOCUMENTS,
     MAX_ASSIGNED_ITEMS,
     MAX_ITEM_ID_BYTES,
 )
@@ -2028,7 +2029,7 @@ class KnowledgeSourceWorkerAssignInput(BaseModel):
     max_documents: int = Field(
         DEFAULT_MAX_DOCUMENTS,
         description="The documents the source keeps, at most; from 1 to the deployment's "
-        "LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS.",
+        f"LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS, and never above {MAX_ASSIGNED_DOCUMENTS:,}.",
     )
     paused: bool = Field(False, description="Keep the assignment and stop its sync.")
 

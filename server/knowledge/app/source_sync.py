@@ -109,7 +109,15 @@ import logging
 import time
 import uuid
 from collections import Counter, defaultdict, deque
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator, Mapping
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Collection,
+    Iterable,
+    Iterator,
+    Mapping,
+)
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import Enum, StrEnum
@@ -127,7 +135,7 @@ from server.code.domain.index.repos import (
     require_registry_read,
 )
 from server.core import leases, org_quota, org_registry, source_context, upstream_budget
-from server.core.ch import sequential_reads
+from server.core.ch import query_tag, sequential_reads
 from server.core.errors import (
     ChecksRequiredError,
     HoldsUnreadableError,
@@ -364,11 +372,19 @@ class TurnResult:
     # What else a turn that did not fail noted: an item or file it could not read. With
     # the marks and the held-back count, shown as the error when there is none.
     note: str = ""
-    # New documents the turn may still write; `stored_copies_with_room` sets it before any
-    # file, so a turn that never calls it writes nothing new.
-    room: int = 0
+    # New documents the turn may still write: set by a read of every copy, else read once
+    # when a new item first needs it (`_source_full`). A turn that never reads its copies
+    # keeps a bound of 0, so it writes nothing new.
+    room: int | _Unread = _Unread.UNREAD
     # LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS as this turn read it.
     bound: int = 0
+    # Every live copy, flagged `searchable`, when the turn read them all (a full listing,
+    # or a kind that reads every copy each turn): what `retire_absent` finds absent in.
+    # None after a read of the listed addresses alone, and once the turn is recorded.
+    copies: list[dict[str, str]] | None = None
+    # The addresses the turn wrote, and those an item moved away from (`_retire_moved`):
+    # `copies` was read before both, so `retire_absent` leaves them.
+    addresses_touched: set[str] = field(default_factory=set)
     # New files held back past the room.
     held: int = 0
     # The repository tag every document of the source carries once the turn's retag
@@ -866,17 +882,30 @@ def _turn_operation(worker: str) -> str:
     return f"worker.{worker}.turn"
 
 
+def _turn_tag(src: KnowledgeSource, worker: str) -> str:
+    """The `log_comment` of a source's statements outside its turn's ledger row
+    (`_turn_row`): the worker and the source."""
+    return f"worker.{worker}:{src.source_id}"
+
+
 @contextlib.asynccontextmanager
 async def _source_turn(src: KnowledgeSource, worker: str = WORKER) -> AsyncIterator[leases.Lease]:
     """The source's lease (LeaseBusy when another copy holds it), its tenant for
     the embedding calls, and the worker's actor for every write. The turn's queries
-    and spend are attributed to `worker`."""
+    and spend are attributed to `worker`, and each query's `log_comment` names the
+    source as well (`_turn_tag`) until the turn's ledger row (`_turn_row`) or a mining
+    leg tags it with its turn id, which that row joins to the source; private work (a
+    mirrored turn) sends none."""
     pass_context.set_namespace(src.namespace)
     set_worker_identity(worker, org=src.org, namespace=src.namespace)
     async with leases.cluster_lease(
         turn_lease_name(src.org, src.namespace, src.name), ttl_s=TURN_LEASE_TTL_S
     ) as lease:
-        with customer.for_org(src.org, namespace=src.namespace), pipeline_actor(SYNC_WORKER_ACTOR):
+        with (
+            customer.for_org(src.org, namespace=src.namespace),
+            pipeline_actor(SYNC_WORKER_ACTOR),
+            query_tag(_turn_tag(src, worker)),
+        ):
             yield lease
 
 
@@ -1038,9 +1067,7 @@ async def _sync_turn(
                         )
                         return None
                 _budget_ending(src, turn, draws)
-                await _close_gate(gate, turn)
-                await _retag(src, state, turn)
-                await _write_state(src, state, turn, wait_s=lease_wait_s)
+                await _end_turn(src, state, gate, turn, wait_s=lease_wait_s)
                 outcome.error_code = turn.status if _turn_failed(src, turn) else ""
     except leases.LeaseBusy:
         log.info("knowledge_source_sync: %s is being synced by another copy", _cursor_of(src))
@@ -1118,6 +1145,23 @@ def _budget_ending(src: KnowledgeSource, turn: TurnResult, draws: upstream_draw.
         log.info("knowledge_source_sync: %s: upstream budget store unavailable", _cursor_of(src))
     elif turn.status == "rate_limited" and draws.paused_until is not None:
         turn.paused_until = draws.paused_until.replace(microsecond=0).isoformat()
+
+
+async def _end_turn(
+    src: KnowledgeSource,
+    state: dict[str, str],
+    gate: source_gate.Gate | None,
+    turn: TurnResult,
+    *,
+    wait_s: float,
+) -> None:
+    """What a turn records once it ran: what its gate learned, its documents' repository
+    tag and its sync state. Its read of every copy is dropped then, since only the turn
+    reads it and a pass keeps the turn's result through the next turn."""
+    await _close_gate(gate, turn)
+    await _retag(src, state, turn)
+    await _write_state(src, state, turn, wait_s=wait_s)
+    turn.copies = None
 
 
 async def _close_gate(gate: source_gate.Gate | None, turn: TurnResult) -> None:
@@ -1334,8 +1378,11 @@ async def _turn(src: KnowledgeSource, state: dict[str, str], run: Pass) -> TurnR
     if trusted:
         listed_ids = set(listed_at_revision)
         turn.waits = {k: v for k, v in turn.waits.items() if k in listed_ids}
-    # Only a full listing lists an unchanged file, so only it asks for the pictures.
-    stored = await stored_copies_with_room(src, turn, pictures=turn.full)
+    # Only a full listing lists an unchanged file, so only it asks for the pictures. An
+    # incremental one reads the copies at the listed addresses alone: a file that moved
+    # is written at its new one as a new file, and the next full listing retires the old.
+    listed_uris = None if turn.full else [source_uri_of(f) for f in files]
+    stored = await stored_copies_with_room(src, turn, pictures=turn.full, listed=listed_uris)
     for f in files:
         if not await sync_file(
             src, token, f, source_uri_of(f), stored.get(str(f["id"])), run, turn
@@ -1426,22 +1473,44 @@ def _note_listing(turn: TurnResult, listing: gdrive_items.Listing) -> None:
 
 
 async def stored_copies_with_room(
-    src: KnowledgeSource, turn: TurnResult, *, pictures: bool = False
+    src: KnowledgeSource,
+    turn: TurnResult,
+    *,
+    pictures: bool = False,
+    listed: Collection[str] | None = None,
 ) -> dict[str, dict[str, str]]:
-    """The source's searchable stored copies by file id (`store.source_revisions`), and
-    the turn's room for new documents: LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS less what it
-    holds, so past the bound a turn still updates and retires but writes no new file."""
-    revisions = await store.source_revisions(src.org, *home(src), pictures=pictures)
-    return index_with_room(turn, revisions)
+    """The source's searchable stored copies by file id, and the turn's room for new
+    documents: LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS less what it holds, so past the bound
+    a turn still updates and retires but writes no new file. A full turn, or one of a
+    kind that names no `listed` addresses (it reads every copy each turn), reads every
+    copy once (`store.every_copy`, with `pictures`) and takes its room from them
+    (`index_with_room`). An incremental turn reads only the copies at the addresses it
+    lists (`store.revisions_at`), and its room is read when a new item first needs it
+    (`_source_full`)."""
+    if turn.full or listed is None:
+        return index_with_room(turn, await store.every_copy(src.org, *home(src), pictures=pictures))
+    turn.bound = settings.knowledge_source_max_documents
+    copies = await store.revisions_at(src.org, *home(src), listed)
+    return {d["file_id"]: d for d in copies}
 
 
-def index_with_room(turn: TurnResult, revisions: list[dict[str, str]]) -> dict[str, dict[str, str]]:
-    """The stored copies `revisions` by file id, and the turn's room for new documents
-    (`stored_copies_with_room`)."""
-    stored = {d["file_id"]: d for d in revisions}
+def index_with_room(turn: TurnResult, copies: list[dict[str, str]]) -> dict[str, dict[str, str]]:
+    """A read of every copy, flagged `searchable` (`store.every_copy`), kept as the
+    turn's copies; answers the searchable ones by file id, and sets the turn's room for
+    new documents from them (`stored_copies_with_room`)."""
+    turn.copies = copies
+    stored = {d["file_id"]: d for d in copies if d["searchable"]}
     turn.bound = settings.knowledge_source_max_documents
     turn.room = max(0, turn.bound - len(stored))
     return stored
+
+
+async def _source_full(src: KnowledgeSource, turn: TurnResult) -> bool:
+    """Whether the source holds its bound, so a new item is held back unfetched: from
+    the turn's read of every copy, else from one count a turn."""
+    if turn.room is _Unread.UNREAD:
+        turn.room = max(0, turn.bound - await store.count_documents(src.org, *home(src)))
+    return turn.room <= 0
 
 
 def start_waits(turn: TurnResult, detail: dict[str, Any]) -> None:
@@ -1577,12 +1646,16 @@ async def retire_absent(
     record instead (`store_retired`), which the release leg runs once the hold is
     released; one already deferred is looked up for nothing. A deferred document the
     listing names at its own address again has its record cancelled. Unread holds
-    retire nothing."""
+    retire nothing. The turn's read of every copy (`turn.copies`) predates its writes,
+    so an address the turn wrote, or retired as an item's old one, is left alone."""
+    docs = turn.copies
+    if docs is None:
+        # A full turn reads every copy before it lists; a keyed read cannot say what is absent.
+        raise RuntimeError("retire_absent needs the turn's read of every copy")
     held = await _turn_holds(src, turn)
     if held is None:
         return
     namespace = home(src)[0]
-    docs = await store.source_revisions(src.org, *home(src), searchable_only=False)
     waiting = await document_removals.deferred_uris(src.org, namespace, source_name=src.name)
     relisted = {
         doc["source_uri"]
@@ -1591,7 +1664,12 @@ async def retire_absent(
     }
     if relisted:
         await _cancel_relisted(src, relisted, run.pass_id)
-    absent = [doc for doc in docs if listed.get(doc["file_id"]) != doc["source_uri"]]
+    absent = [
+        doc
+        for doc in docs
+        if listed.get(doc["file_id"]) != doc["source_uri"]
+        and doc["source_uri"] not in turn.addresses_touched
+    ]
     try:
         kept = await legal_holds.held_documents(
             src.org, namespace, [doc["source_uri"] for doc in absent], held=held
@@ -1666,6 +1744,7 @@ async def _retire_moved(src: KnowledgeSource, uri: str, run: Pass, turn: TurnRes
     covers it (by any source tag of its head, or the address) defers the retirement; so
     does one placed since, which refuses the delete, and holds that cannot be read (the
     release leg judges the record once they read)."""
+    turn.addresses_touched.add(uri)
     namespace = home(src)[0]
     held = await _turn_holds(src, turn)
     hit = await _held_now(src, namespace, uri, held) if held is not None else {uri: ()}
@@ -1782,7 +1861,7 @@ async def sync_item(
     is skipped; one a required regression suite holds at this revision, and has not
     released, is counted and skipped, with no fetch (`hold_for_checks`); one given up
     on this revision is unconverted; a new one past the
-    source's bound is held back (`stored_copies_with_room`), with no read; one at an
+    source's bound is held back (`_source_full`), unfetched; one at an
     address another writer holds, or the source's exclusion list names, is skipped (a
     list that cannot be read fails the turn and stops the listing); `before_fetch` (a
     kind's own checks) may settle it; then it costs one of the pass bound and
@@ -1831,8 +1910,8 @@ async def sync_item(
         turn.unconverted_for(str(entry[2]))
         _forget_held(turn, file_id)
         return True
-    if prior is None and turn.room <= 0:
-        turn.held += 1  # past the source's bound: it waits for room, at no read
+    if prior is None and await _source_full(src, turn):
+        turn.held += 1  # past the source's bound: it waits for room, unfetched
         _forget_held(turn, file_id)
         return True
     if prior is None and await _org_full(src.org, turn):
@@ -1872,11 +1951,21 @@ async def sync_item(
     # again; one held again was recorded again by `hold_for_checks`.
     if outcome not in ("waiting", "held"):
         _forget_held(turn, file_id)
-    if outcome == "written" and prior is None:
-        turn.room -= 1
-    if outcome == "written" and prior and prior["source_uri"] != uri:
-        await _retire_moved(src, prior["source_uri"], run, turn)
+    if outcome == "written":
+        await _written(src, uri, prior, run, turn)
     return True
+
+
+async def _written(
+    src: KnowledgeSource, uri: str, prior: dict[str, str] | None, run: Pass, turn: TurnResult
+) -> None:
+    """After an item's write at `uri`: the address is the turn's own (`retire_absent`
+    leaves it), a new item takes room, and the address a moved item left is retired."""
+    turn.addresses_touched.add(uri)
+    if prior is None and turn.room is not _Unread.UNREAD:
+        turn.room -= 1
+    if prior and prior["source_uri"] != uri:
+        await _retire_moved(src, prior["source_uri"], run, turn)
 
 
 async def _rechecked(

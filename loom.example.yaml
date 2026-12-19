@@ -4009,9 +4009,12 @@ settings:
 
   # Documents one source holds: its stored ones plus the new ones a turn writes. At it a
   # turn tries no new file, notes how many as `too_many_documents`, and still updates
-  # and retires. At most 200,000: each read of the stored copies grows with its square.
-  # [live]
-  # knowledge_source_max_documents: 50000
+  # and retires. No upper bound: a sync turn's reads of a source's stored copies are
+  # linear in them. `settings.set` refuses a value above 200,000 until every live
+  # process runs this release, and until then a repository's documents read such a value
+  # as 50,000. A repository's checked-in documents and a source assigned to a worker
+  # stay at most 200,000 whatever the value. [live]
+  # knowledge_source_max_documents: 500000
 
   # Seconds after which a source's next pass lists every file, not only those changed
   # since the last one: what finds a file trashed or moved out of a folder. [live]
@@ -6739,6 +6742,13 @@ settings:
   # Seconds a request to document_s3_bucket may take to answer (a streamed download, per
   # chunk); past it the request fails as a store error (503). [restart]
   # document_s3_read_timeout_s: 30.0
+
+  # --- governance journal ---
+
+  # Where the governance journal lives: '' picks the document bucket when
+  # document_object_store is s3, else Postgres under the Postgres memory authority, else
+  # none, and no governance outbox row is written. Read at startup. [restart]
+  # governance_journal_store: ""
 
   # --- retention ---
   # Opt-in retention, applied as idempotent ALTER TABLE MODIFY TTL by

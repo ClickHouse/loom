@@ -54,7 +54,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
-from server.core import leases, org_quota, pg
+from server.core import governance_journal, leases, org_quota, pg
 from server.core.ch import sequential_reads
 from server.core.document_formats import SERVER_FORMATS, format_of
 from server.core.error_summary import error_summary
@@ -326,10 +326,11 @@ async def _retire_unpublished(job: dict[str, Any]) -> None:
     version = int((await _current(job))["doc_version"])
     if not version:
         return
-    await chunks_repo.mark_doc_superseded(
-        job["org"], job["namespace"], job["source_uri"], only_version=version
-    )
-    await datasets_repo.forget(job["org"], job["namespace"], [job["source_uri"]], only=version)
+    with governance_journal.not_journalled("knowledge.reingest"):
+        await chunks_repo.mark_doc_superseded(
+            job["org"], job["namespace"], job["source_uri"], only_version=version
+        )
+        await datasets_repo.forget(job["org"], job["namespace"], [job["source_uri"]], only=version)
 
 
 async def _end(job: dict[str, Any], state: str, code: str, message: str) -> str:
@@ -373,8 +374,11 @@ async def _finish_published(job: dict[str, Any], revision: int, *, counted: bool
         return waiting
     org, ns, uri = job["org"], job["namespace"], job["source_uri"]
     if int(job["doc_version"]):
-        await chunks_repo.mark_doc_superseded(org, ns, uri, before_version=int(job["doc_version"]))
-        await datasets_repo.forget(org, ns, [uri], before=int(job["doc_version"]))
+        with governance_journal.not_journalled("knowledge.reingest"):
+            await chunks_repo.mark_doc_superseded(
+                org, ns, uri, before_version=int(job["doc_version"])
+            )
+            await datasets_repo.forget(org, ns, [uri], before=int(job["doc_version"]))
     complete = json.loads(job["coverage"] or "{}").get("complete", True)
     state = "ready" if complete else "partial"
     await _save(

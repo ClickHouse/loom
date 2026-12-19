@@ -140,6 +140,12 @@ class _Store:
             if d["actor"] == SYNC_WORKER_ACTOR and tag in d["tags"]
         ]
 
+    async def every_copy(
+        self, org: str, ns: str, tag: str, *, pictures: bool = False
+    ) -> list[dict[str, str]]:
+        copies = await self.source_revisions(org, ns, tag, searchable_only=False)
+        return [{**d, "searchable": "1", "access_json": ""} for d in copies]
+
     def answer(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
         path = request.url.path.removeprefix("/v1")
@@ -200,6 +206,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _Store:
         "write_state",
         "get_source",
         "source_revisions",
+        "every_copy",
     ):
         monkeypatch.setattr(source_sync.store, name, getattr(w, name))
 

@@ -265,8 +265,11 @@ stored the copy. It is no table TTL: the governance pass removes each document p
 as a privacy removal, the purge worker deletes it for good within 24 hours, and Recently
 deleted offers no restore. A change that deletes stored documents is previewed, confirmed
 with the source's name and waits one hour, during which a namespace admin cancels it. A
-document under a legal hold is deferred until the hold is released. Under the Postgres
-authority, where document TTLs are refused, it is how a source's documents are bounded
+preview reads at most 200,000 of the source's documents in scope past the cut-off; past
+that it answers `SCOPE_TOO_LARGE`, and a longer retention, shortened in steps, brings
+each change under it. A document under a legal hold is deferred until the hold is
+released. Under the Postgres authority, where document TTLs are refused, it is how a
+source's documents are bounded
 ([source governance](../../architecture/source-governance.md),
 [document sources](../knowledge.md#retention-of-a-source)). A recording source that
 follows the store also loses, the same way, the transcripts Zoom deleted
@@ -548,7 +551,7 @@ checkpoint naming every step that `loom restore-carry apply` writes in a restore
 with the census time it carries: a run from it, while it is the saga's latest ledger row,
 writes the receipt and the completed row only and keeps the turns, and one that reads a
 completed row of the apply writes nothing. A build from migration
-`205_session_erasure.sql` to 278 wrote both after the ledger's rows and passed a failed
+`205_session_erasure.sql` to 281 wrote both after the ledger's rows and passed a failed
 write: [`loom restore-carry`](../../operations/backup-and-recovery.md#a-backup-from-before-a-delete)
 holds session erasures from the last time such a build ran, or an older build ran after
 migration 205: a later build writes the start row of a session saga such a build

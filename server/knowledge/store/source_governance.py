@@ -24,7 +24,6 @@ from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import ScopeTooLargeError
 from server.core.repo_base import _CHClient, _default_client
-from server.knowledge.domain.assigned_source import MAX_DOCUMENTS_CEILING
 from server.knowledge.domain.source_controls import (
     GOVERNANCE_KEY_PREFIX,
     Item,
@@ -37,8 +36,10 @@ from server.knowledge.domain.source_rules import TurnHeader
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, json_object
 
 STATE_TABLE = "loom.code_index_state"
-# not a setting: the `le` of knowledge_source_max_documents; past it a preview refuses
-PLAN_ROWS = MAX_DOCUMENTS_CEILING
+# The documents past the cut-off one retention preview reads; past it the preview refuses,
+# so a source above it (its documents bound has no ceiling) sets a long retention first and
+# shortens it in steps.
+PLAN_ROWS = 200_000  # not a setting: the rows one preview plans in memory
 _PASS_ORDER_READ = 100_000  # not a setting: one row per governed source of the deployment
 
 
@@ -86,8 +87,9 @@ _STRADDLES = (
     "first_at < {cutoff:DateTime64(3, 'UTC')} AND item_time >= {cutoff:DateTime64(3, 'UTC')}"
 )
 _TOO_LARGE = (
-    f"This source holds more than {PLAN_ROWS:,} documents in scope, more than one preview "
-    "reads; nothing was changed."
+    f"This source holds more than {PLAN_ROWS:,} documents in scope past the cut-off, more "
+    "than one preview reads; nothing was changed. Set a longer retention first and shorten "
+    "it in steps."
 )
 
 
@@ -114,21 +116,26 @@ async def plan_items(
     types: Sequence[str],
     cutoff: datetime,
     ch: _CHClient | None = None,
-) -> list[Item]:
-    """The source's in-scope items past `cutoff`, and those with no item time (counted,
-    never deleted), in address order. ScopeTooLargeError past PLAN_ROWS."""
-    rows = await (ch or _default_client()).query_all(
+) -> tuple[list[Item], int]:
+    """The source's in-scope items past `cutoff`, in address order, and how many in-scope
+    items have no item time: those are never deleted, so they are counted, not read.
+    ScopeTooLargeError past PLAN_ROWS items past `cutoff`."""
+    client = ch or _default_client()
+    params = own_params(org, namespace, tag, types=list(types), cutoff=cutoff, limit=PLAN_ROWS + 1)
+    rows = await client.query_all(
         f"SELECT source_uri, item_time, item_type FROM ({_ITEMS}) "
-        "WHERE item_type IN {types:Array(String)} "
-        "AND (item_time IS NULL OR item_time < {cutoff:DateTime64(3, 'UTC')}) "
+        "WHERE item_type IN {types:Array(String)} AND item_time < {cutoff:DateTime64(3, 'UTC')} "
         "ORDER BY source_uri LIMIT {limit:UInt32}",
-        params=own_params(
-            org, namespace, tag, types=list(types), cutoff=cutoff, limit=PLAN_ROWS + 1
-        ),
+        params=params,
     )
     if len(rows) > PLAN_ROWS:
         raise ScopeTooLargeError(_TOO_LARGE)
-    return _items(rows)
+    unknown = await client.query_one(
+        f"SELECT count() AS n FROM ({_ITEMS}) "
+        "WHERE item_type IN {types:Array(String)} AND item_time IS NULL",
+        params=params,
+    )
+    return _items(rows), int((unknown or {}).get("n") or 0)
 
 
 class Counts(NamedTuple):

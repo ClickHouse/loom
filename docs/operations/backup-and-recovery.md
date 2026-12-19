@@ -1084,7 +1084,7 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   `sessions_from` is at or after the export: the apply refuses every point unless
   `--past-erasure-window` is passed. A deleted org's are left out: its deletion erased the
   sessions, and an org a restore brings back is deleted again (the table above). A build
-  from migration `205_session_erasure.sql` to 278 wrote both audit rows after the ledger's
+  from migration `205_session_erasure.sql` to 281 wrote both audit rows after the ledger's
   and passed a failed write, so a session it erased may have neither once the ledger drops
   the saga: the file holds session erasures from the last beat of such a build's process
   in `loom.instances`, which keeps it for good, plus the time it may have run on after it

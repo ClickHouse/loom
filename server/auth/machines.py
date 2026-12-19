@@ -105,15 +105,24 @@ ROLLOUT_INCOMPLETE = "not every Loom server runs this version yet; try again in 
 
 
 async def fleet_at(ch: Any, migration: int) -> bool:
-    """Every live replica, in every deployment, runs `migration` or later."""
+    """Every live replica, in every deployment, runs `migration` or later. An unread
+    fleet answers False, so what it gates refuses."""
+    return await fleet_state(ch, migration) is True
+
+
+async def fleet_state(ch: Any, migration: int) -> bool | None:
+    """Whether every live replica, in every deployment, runs `migration` or later; None
+    when the heartbeats cannot be read or name no live replica. For a caller that must
+    tell a fleet that cannot be read from one that is behind: one that decides what to
+    retire."""
     from server.core import instances
 
     try:
         live = await instances.read_live(ch, all_deployments=True)
-        return bool(live) and all(int(row["schema_version"] or 0) >= migration for row in live)
-    except Exception as e:  # noqa: BLE001 — an unread fleet refuses what it gates
+        return all(int(row["schema_version"] or 0) >= migration for row in live) if live else None
+    except Exception as e:  # noqa: BLE001 — an unread fleet is an answer, never a failure
         log.warning("fleet check for migration %d failed: %s", migration, type(e).__name__)
-        return False
+        return None
 
 
 class Refused(Exception):

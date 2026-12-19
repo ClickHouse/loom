@@ -47,6 +47,7 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     "memory_copy_rule_runs": ("builder", "test_repository_column_sets_match_schema.py"),
     "knowledge_mirrors": ("builder", "test_knowledge_mirrors.py"),
     "knowledge_source_listings": ("builder", "test_knowledge_mirrors.py"),
+    "knowledge_source_archive_imports": ("builder", "test_archive_imports_store.py"),
     "knowledge_source_controls": ("builder", "test_source_controls.py"),
     "knowledge_source_changes": ("builder", "test_source_controls.py"),
     "knowledge_source_rules": ("builder", "test_source_rules.py"),

@@ -17,7 +17,7 @@ from typing import Any, Literal, NamedTuple, NotRequired, TypedDict, cast
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from server.core import ch_params
+from server.core import ch_params, governance_journal
 from server.core.ch import own_write_reads, plain_reads, sequential_reads
 from server.core.errors import BackendUnavailableError, HoldsUnreadableError, LegalHoldError
 from server.core.final_reads import keyed_by_index
@@ -440,9 +440,10 @@ async def _newest(
                 newest[uri] = got
                 continue
             if not columns:
-                await pg_documents.drop_unbacked(
-                    org, namespace, uri, int(heads[uri].row["version"])
-                )
+                with governance_journal.not_journalled("erasure.fence"):
+                    await pg_documents.drop_unbacked(
+                        org, namespace, uri, int(heads[uri].row["version"])
+                    )
             heads.pop(uri)
             if got is not None:
                 newest[uri] = got

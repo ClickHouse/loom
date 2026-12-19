@@ -44,7 +44,7 @@ from collections.abc import Awaitable, Callable, Collection, Sequence
 from datetime import timedelta
 from typing import Any, NamedTuple
 
-from server.core import jobs, org_registry, pg
+from server.core import governance_journal, jobs, org_registry, pg
 from server.core.ch import sequential_reads
 from server.core.ch_names import split_table
 from server.core.datetimes import UNIX_EPOCH, as_aware_utc, to_naive_utc
@@ -1424,9 +1424,10 @@ async def carried_payloads(ch: Any, keys: list[tuple[str, ...]]) -> dict[tuple[s
 async def clear_queue(ch: Any) -> None:
     """Submit the delete of every request, not waited for: under the Postgres authority no
     path reads the table once the first boot copied the open ones."""
-    await ch.execute(
-        "ALTER TABLE loom.memory_extraction_queue DELETE WHERE 1 SETTINGS mutations_sync = 0"
-    )
+    with governance_journal.not_journalled("store.settled"):
+        await ch.execute(
+            "ALTER TABLE loom.memory_extraction_queue DELETE WHERE 1 SETTINGS mutations_sync = 0"
+        )
 
 
 def carried_job(row: dict[str, Any], payload: str) -> jobs.Carried | None:

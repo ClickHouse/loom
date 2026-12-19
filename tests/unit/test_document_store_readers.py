@@ -452,7 +452,9 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.source_worker_turns._keeps_chunks": "worker",
     "knowledge.app.tune.document_drafts": "count",
     "knowledge.app.writes._bulk_delete": "writer",
+    "knowledge.app.writes._bulk_delete_judged": "writer",
     "knowledge.app.writes._delete": "writer",
+    "knowledge.app.writes._delete_found": "writer",
     "knowledge.app.writes._duplicate_of": "writer",
     "knowledge.app.writes._rebuild": "writer",
     "knowledge.app.writes._replaced_now": "writer",
@@ -480,6 +482,8 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
 TABLE_MODULES: dict[str, str] = {
     "server/cli/instance_export.py": "offline",
     "server/cli/instance_import.py": "offline",
+    # The governance journal names the tables a removal path deletes from; it reads none.
+    "server/core/governance_journal.py": "text",
     "server/core/hashing.py": "text",
     "server/core/retention_stamps.py": "text",
     "server/core/schema/migrate.py": "text",

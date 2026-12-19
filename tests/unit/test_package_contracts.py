@@ -69,6 +69,8 @@ CORE_IO = (
     "server.core.hosts",
     "server.core.webhooks",
     "server.core.leases",
+    "server.core.governance_journal",
+    "server.core.store",
     "server.core.object_store",
     "server.core.vectors.index.state",
     "server.core.vectors.index.pg_state",

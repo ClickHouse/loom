@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
-from server.core import lease_writes, pg, write_deadline
+from server.core import governance_journal, lease_writes, pg, write_deadline
 from server.core.background import create_deferred_task
 from server.core.datetimes import as_aware_utc
 from server.core.error_summary import error_summary
@@ -224,7 +224,7 @@ SESSION_CARRIED_STEPS = frozenset(
 # The first schema whose builds write a session saga's audit rows before its ledger rows,
 # failing the request, or the saga, when one is not written (`begin_erasure`,
 # `audit.receipt`).
-SESSION_RECEIPTS_MIGRATION = 279  # tests/unit/test_erasure_session_scope.py ties it to the file
+SESSION_RECEIPTS_MIGRATION = 282  # tests/unit/test_erasure_session_scope.py ties it to the file
 
 
 def audit_actor(row: Mapping[str, Any]) -> str:
@@ -309,6 +309,29 @@ async def _checkpoint_running(row: RequestRow, completed: set[str]) -> None:
         await erasure_pg_ledger.reopen(row["org"], str(row["id"]))
 
 
+def _erasure_change(
+    input: ErasureRequestInput, erasure_id: str, actor: str
+) -> governance_journal.Change:
+    """The erasure's restrictive record, the same for every run of its saga. A long scope
+    (a long namespace list) is named by its SHA-256; the erasure ledger keeps the whole
+    value under the same erasure id."""
+    body = {
+        "erasure_id": erasure_id,
+        "scope_type": input.scope_type,
+        **governance_journal.text_field("scope_value", input.scope_value),
+    }
+    namespace = audit_namespace(input.scope_type, input.scope_value)
+    return governance_journal.removal_change(
+        "erasure.request",
+        org=input.org,
+        namespace="" if namespace == "-" else namespace,
+        body=body,
+        actor=actor,
+        filed_on="org" if namespace == "-" else "namespace",
+        record_id=governance_journal.stable_record_id("erasure", erasure_id),
+    )
+
+
 async def begin_erasure(
     input: ErasureRequestInput, *, erasure_id: str | None = None
 ) -> tuple[ErasureRequestInput, RequestRow, str, datetime]:
@@ -350,6 +373,8 @@ async def begin_erasure(
         detail="",
     )
 
+    # Before the saga's first write, so a restore past this point erases the scope again.
+    await governance_journal.record(_erasure_change(input, erasure_id, row["actor"]))
     session = input.scope_type == "session"
     if pg.enabled():
         # First, so a ClickHouse restore cannot lose an erasure ClickHouse never recorded.
@@ -704,6 +729,7 @@ async def _run_steps(run: _Run, residue: Mapping[str, Any] | str | None) -> Exce
     with (
         erasure_mutations.saga_scope(erasure_id),
         erasure_mutations.recorded_scope(run.requested_at),
+        governance_journal.journalled_by("erasure.request"),
     ):
         try:
             if input.scope_type == "user_id":
