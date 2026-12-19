@@ -597,6 +597,7 @@ export const DOCS_TEXT = {
   "ui.structure.relation_attribute_values": "Attribute {n} values",
   "ui.structure.relation_attribute_required": "Required",
   "ui.structure.relation_attribute_remove": "Remove attribute {n}",
+  "ui.structure.relation_attribute_remove_short": "Remove",
   "ui.structure.relation_attribute_add": "Add attribute",
   "ui.structure.relation_cardinality": "Cardinality",
   "ui.structure.relation_cardinality_seed": "Seed list decides",
@@ -607,10 +608,10 @@ export const DOCS_TEXT = {
   "ui.structure.relation_status_pending": "Pending",
   "ui.structure.relation_save": "Save relation",
   "ui.structure.relation_seed_copy":
-    "Saving makes a namespace copy of this seed relation. This namespace then uses the copy's fields, not later changes to the seed.",
+    "Saving a change to the inverse, direction, authority, endpoint types, attributes or aliases makes a namespace copy of this seed relation. This namespace then uses the copy's fields, not later changes to the seed.",
   "ui.structure.relation_follow_seed": "Follow the seed",
   "ui.structure.relation_follow_seed_confirm":
-    "The inverse, direction, authority, endpoint types, attributes and aliases set for {name} here are cleared, and the seed relation's apply again.",
+    "The inverse, direction, authority, endpoint types, attributes and aliases set for {name} here are cleared, and the seed relation's fields apply again.",
   "ui.structure.relation_saved": "Saved {name}",
   "ui.structure.relation_older_server":
     "Saved without the relation fields: the server that answered runs an older version. Try again in a minute.",

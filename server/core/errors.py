@@ -67,8 +67,8 @@ class ValidationError(LoomServerError):
     `relation_name`, `relation_endpoint`, `relation_direction`, `relation_attribute`,
     `relation_attributes_max`, `relation_alias_conflict`, `relations_max` or
     `relation_unreadable`, with the `field` at fault for a relation field, and nothing was
-    written. The assistant
-    answers it with `reason` `question_too_long` for a question over 20,000 characters."""
+    written. The assistant answers it with `reason` `question_too_long` for a question
+    over 20,000 characters."""
 
     code = "VALIDATION_FAILED"
     status_code = 422

@@ -258,8 +258,10 @@ underscores, starting with a letter, at most 64 characters (`relation_name`,
 `relation_attribute`). An endpoint type is `item`, `item:<kind>`, `entity` or
 `entity:<kind>` (`relation_endpoint`). An attribute's type is `keyword` (1 to 512
 characters), `enum`, `number`, `datetime`, `boolean` or `address` (1 to 2,048
-characters); only an enum lists values. A relation holds at most
-`knowledge_relation_attributes_max` attributes (`relation_attributes_max`).
+characters); only an enum lists values. A call that sends `attributes` lists at most
+`knowledge_relation_attributes_max` (`relation_attributes_max`); one that leaves them out
+keeps the stored list, so an entry stored with more before the limit was lowered can
+still be retired, accepted or edited.
 
 Spellings are matched case-folded, with spaces and hyphens read as underscores, so an
 upstream `Fixed by` is `fixed_by`. Each spelling of a relation (its name, its inverse and

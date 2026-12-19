@@ -1973,8 +1973,10 @@ draft is refused with 422 `relations_max` once the namespace holds
 verb replaces the entry's status, description and cardinality, keeps the relation fields
 stored for the name, and is refused with 422 `relation_unreadable` when this server
 cannot read them ([relation registry](../architecture/links.md#relation-registry)).
-Accepting changes no stored row; memories written after it are extracted with the new
-entry. `namespace.tune_apply` answers `not_applicable` for these drafts.
+Rejecting a verb draft whose name is a seed relation, such as `blocks` or `member_of`,
+retires that relation for links in the namespace; **Restore** under Settings → Structure
+brings it back. Accepting changes no stored row; memories written after it are extracted
+with the new entry. `namespace.tune_apply` answers `not_applicable` for these drafts.
 
 ### Document drafts
 

@@ -180,7 +180,7 @@ export interface RelationFields {
   aliases: string[];
 }
 
-/** Every relation field at its default: sent for a seed name, the seed relation's apply again. */
+/** Every relation field at its default: sent for a seed name, the seed relation's fields apply again. */
 export const RELATION_DEFAULTS: RelationFields = {
   inverse: "",
   direction: "",
@@ -262,11 +262,15 @@ export interface RelationEntry extends RelationFields {
   status: "accepted" | "pending" | "tombstoned";
 }
 
-/** POST /v1/namespace.register_ontology for a relation with every field, so the entry stored
- *  is the form's. A server a release behind names the relation fields in `ignored_args`. */
+/** A relation's registration: a relation field left out keeps the stored one, or the seed's for
+ *  an entry that follows the seed. */
+export type RelationRegistration = Omit<RelationEntry, keyof RelationFields> & Partial<RelationFields>;
+
+/** POST /v1/namespace.register_ontology for a relation. A server a release behind names the
+ *  relation fields sent in `ignored_args`. */
 export async function registerRelation(
   id: Scope,
-  entry: RelationEntry,
+  entry: RelationRegistration,
 ): Promise<{ registered: boolean; ignored_args?: string[] }> {
   return post("/v1/namespace.register_ontology", { ...scope(id), kind: "relation_verb", ...entry });
 }

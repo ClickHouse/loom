@@ -1,7 +1,7 @@
 /**
- * Settings → Structure → a relation's form: Save sends every field, a refusal shows the
- * server's words, a seed relation says a save makes the namespace's copy, and a namespace
- * entry of a seed name can follow the seed again.
+ * Settings → Structure → a relation's form: Save sends the relation fields the admin changed,
+ * a refusal shows the server's words, a seed relation says a changed field makes the
+ * namespace's copy, and a namespace entry of a seed name can follow the seed again.
  */
 import { cleanup, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
@@ -114,10 +114,10 @@ describe("RelationDialog", () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
-  it("says a seed relation is saved as the namespace's copy, with the seed's fields", async () => {
+  it("says a changed field makes the namespace's copy of a seed relation, and sends that field", async () => {
     open(seedFixes);
     const dialog = screen.getByRole("dialog", { name: "Relation fixes" });
-    expect(dialog).toHaveTextContent("Saving makes a namespace copy of this seed relation.");
+    expect(dialog).toHaveTextContent("makes a namespace copy of this seed relation.");
     expect(within(dialog).getByLabelText("Name")).toHaveAttribute("readonly");
     expect(within(dialog).getByLabelText("Inverse")).toHaveValue("fixed_by");
     // A seed relation already follows the seed.
@@ -126,15 +126,32 @@ describe("RelationDialog", () => {
     await userEvent.click(within(dialog).getByRole("button", { name: "Save relation" }));
     await waitFor(() =>
       expect(registerRelation).toHaveBeenCalledWith(scope, {
-        ...RELATION_DEFAULTS,
         name: "fixes",
         description: "A change that fixes an issue.",
         cardinality: "",
         status: "accepted",
-        inverse: "fixed_by",
-        from_types: ["item"],
-        to_types: ["item"],
+        // The server copies the seed's other fields.
         aliases: ["resolves"],
+      }),
+    );
+  });
+
+  it("sends no relation field for a description edit, so an entry that follows the seed keeps following it", async () => {
+    open({
+      ...seedFixes,
+      origin: "namespace",
+      attributes: [{ name: "reason", type: "keyword", enum: [], required: false }],
+    });
+    const description = screen.getByLabelText("Description");
+    await userEvent.clear(description);
+    await userEvent.type(description, "Ours.");
+    await userEvent.click(screen.getByRole("button", { name: "Save relation" }));
+    await waitFor(() =>
+      expect(registerRelation).toHaveBeenCalledWith(scope, {
+        name: "fixes",
+        description: "Ours.",
+        cardinality: "",
+        status: "accepted",
       }),
     );
   });
@@ -181,8 +198,9 @@ describe("RelationDialog", () => {
   });
 
   it("says when the server that answered does not store the relation fields", async () => {
-    vi.mocked(registerRelation).mockResolvedValueOnce({ registered: true, ignored_args: ["inverse", "aliases"] });
+    vi.mocked(registerRelation).mockResolvedValueOnce({ registered: true, ignored_args: ["aliases"] });
     const { onClose, onSaved } = open(seedFixes);
+    await userEvent.type(screen.getByLabelText("Aliases"), "resolves");
     await userEvent.click(screen.getByRole("button", { name: "Save relation" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("the server that answered runs an older version");
     expect(onSaved).not.toHaveBeenCalled();

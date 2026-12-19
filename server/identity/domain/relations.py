@@ -196,12 +196,14 @@ def allowed(end: str, types: Iterable[str]) -> bool:
 
 
 def check_definition(
-    rel: RelationDef, others: RelationIndex, *, attributes_max: int
+    rel: RelationDef, others: RelationIndex, *, attributes_max: int | None
 ) -> Refusal | None:
     """The first refusal of a registration, or None. The entry is checked as the index
     serves it (`inherited`), and only when that has relation fields, so a memory verb (a
     stemmed or long name, or one that another relation spells) keeps registering as it
-    did."""
+    did. `attributes_max` None leaves the attribute count unchecked, for a call that keeps
+    the stored or seed attributes: a limit lowered since never blocks a retire or an edit
+    of another field."""
     rel = inherited(rel)
     if not rel.has_relation_fields():
         return None
@@ -227,7 +229,7 @@ def check_definition(
             return Refusal("relation_name", f"aliases[{i}]", alias)
     if refused := _check_attribute_defs(rel.attributes):
         return refused
-    if len(rel.attributes) > attributes_max:
+    if attributes_max is not None and len(rel.attributes) > attributes_max:
         return Refusal("relation_attributes_max", "attributes", str(len(rel.attributes)))
     return _alias_conflict(rel, others)
 
@@ -388,7 +390,7 @@ def index(namespace_rows: Iterable[RelationDef]) -> RelationIndex:
         key, (first, second) = min(dropped.items())
         log.warning(
             "relation spelling %s is claimed by %s and %s; links under it are refused "
-            "(%d such spellings)",
+            "(spellings dropped: %d)",
             key,
             first,
             second,

@@ -44,6 +44,7 @@ log = logging.getLogger(__name__)
 # The update time a seed entry answers: it was never registered here, and older clients
 # read the field as a time.
 _SEED_UPDATED_AT = datetime(1970, 1, 1)
+_SECOND = timedelta(seconds=1)
 
 _TEXT = {
     "relation_fields_on_kind": (
@@ -119,7 +120,7 @@ async def handle_namespace_register_ontology(
     candidate = RelationDef(input.name)
     if relation:
         candidate = _candidate(input, stored, sent)
-        _check_definition(candidate, rows)
+        _check_definition(candidate, rows, attributes_sent="attributes" in sent)
         _check_count(input, stored, rows)
     row = {
         "org": org,
@@ -153,9 +154,6 @@ async def handle_namespace_register_ontology(
         previous=previous,
         entry=_served(row),
     )
-
-
-_SECOND = timedelta(seconds=1)
 
 
 def _candidate(
@@ -195,11 +193,14 @@ def _candidate(
     )
 
 
-def _check_definition(candidate: RelationDef, rows: list[dict[str, Any]]) -> None:
+def _check_definition(
+    candidate: RelationDef, rows: list[dict[str, Any]], *, attributes_sent: bool
+) -> None:
     """Refuses a definition the registry does not take, checked against the namespace's
-    other relations and the seed."""
+    other relations and the seed. The attribute limit holds for attributes the call sends,
+    so an entry stored with more before the limit was lowered can still be retired."""
     others = relations.index(_relation_defs(r for r in rows if r["name"] != candidate.name))
-    limit = settings.knowledge_relation_attributes_max
+    limit = settings.knowledge_relation_attributes_max if attributes_sent else None
     refused = relations.check_definition(candidate, others, attributes_max=limit)
     if refused is not None:
         text = _TEXT[refused.reason].format(
@@ -266,13 +267,19 @@ def _relation_defs(rows: Iterable[Mapping[str, Any]]) -> list[RelationDef]:
 
 
 def _relation_wire(rel: RelationDef) -> dict[str, Any]:
-    """The relation fields as an entry serves them: the stored columns, with the
-    attributes as objects."""
-    attributes = [
-        _RelationAttribute(name=a.name, type=a.type, enum=list(a.enum), required=a.required)
-        for a in rel.attributes
-    ]
-    return _columns(rel) | {"attributes": attributes}
+    """The relation fields as an entry serves them, the attributes as objects."""
+    return {
+        "inverse": rel.inverse,
+        "direction": relations.direction_text(rel.direction),
+        "authority_class": rel.authority_class,
+        "from_types": list(rel.from_types),
+        "to_types": list(rel.to_types),
+        "attributes": [
+            _RelationAttribute(name=a.name, type=a.type, enum=list(a.enum), required=a.required)
+            for a in rel.attributes
+        ],
+        "aliases": list(rel.aliases),
+    }
 
 
 def _served(row: Mapping[str, Any]) -> _OntologyEntry:

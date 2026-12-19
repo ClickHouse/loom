@@ -28,7 +28,7 @@ SEED = index([])
 
 
 def _check(
-    rel: RelationDef, others: relations.RelationIndex = SEED, *, most: int = 16
+    rel: RelationDef, others: relations.RelationIndex = SEED, *, most: int | None = 16
 ) -> Refusal | None:
     return check_definition(rel, others, attributes_max=most)
 
@@ -118,6 +118,8 @@ def test_more_attributes_than_the_setting_are_refused() -> None:
     )
     assert _check(rel, most=3) is None
     assert _check(rel, most=2) == Refusal("relation_attributes_max", "attributes", "3")
+    # No limit: the call keeps the stored attributes.
+    assert _check(rel, most=None) is None
 
 
 def test_a_stemmed_memory_verb_without_relation_fields_passes() -> None:
@@ -322,7 +324,7 @@ def test_a_spelling_two_namespace_entries_claim_is_dropped(
         "relation_unknown", "relation", "shuts"
     )
     assert [r.message for r in caplog.records] == [
-        "relation spelling shuts is claimed by closes and ends; links under it are refused (1 such spellings)"
+        "relation spelling shuts is claimed by closes and ends; links under it are refused (spellings dropped: 1)"
     ]
 
 

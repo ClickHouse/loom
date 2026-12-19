@@ -5,6 +5,7 @@ after; the list merges the seed under the namespace's entries."""
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -311,6 +312,25 @@ async def test_more_attributes_than_the_setting_are_refused(
         "Not registered: 3 attributes is more than knowledge_relation_attributes_max (2)."
     )
     assert (await _register(name="closes", attributes=attributes[:2])).registered
+
+
+async def test_a_relation_stored_past_a_lowered_attribute_limit_is_still_retired_and_accepted(
+    table: Ontology, fleet: list[int], clock: list[datetime], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    attributes = [{"name": f"a{i}", "type": "keyword"} for i in range(3)]
+    await _register(name="rates", inverse="rated_by", attributes=attributes)
+    monkeypatch.setattr(settings, "knowledge_relation_attributes_max", 2)
+    for status in ("tombstoned", "accepted"):
+        clock[0] += timedelta(seconds=5)
+        await _register(name="rates", status=status)
+        [row] = table.final()
+        assert (row["status"], len(json.loads(row["attributes"]))) == (status, 3)
+    # An edit of another field keeps the stored attributes too.
+    assert (await _register(name="rates", inverse="rated_in")).registered
+    # Sending the attributes holds them to the limit.
+    with pytest.raises(ValidationError) as refused:
+        await _register(name="rates", attributes=attributes)
+    assert refused.value.extra["reason"] == "relation_attributes_max"
 
 
 async def test_a_new_relation_past_the_limit_is_refused_but_an_edit_or_retire_is_not(

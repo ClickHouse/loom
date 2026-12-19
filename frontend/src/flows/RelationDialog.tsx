@@ -13,6 +13,8 @@ import {
   type RelationAttributeType,
   type RelationAuthority,
   type RelationEntry,
+  type RelationFields,
+  type RelationRegistration,
 } from "../api/structure";
 import { docsText, type DocsTextKey } from "../lib/docsText";
 import { humanizeError } from "../lib/errorWords";
@@ -42,8 +44,7 @@ const ATTRIBUTE_TYPES: RelationAttributeType[] = ["keyword", "enum", "number", "
 const NONE = "-";
 // The endpoint types a direction offers when its end allows any.
 const ANY_END = ["item", "entity"];
-// The fields a server a release behind does not store.
-const RELATION_FIELDS = Object.keys(RELATION_DEFAULTS);
+const RELATION_FIELDS = Object.keys(RELATION_DEFAULTS) as (keyof RelationFields)[];
 
 const t = docsText;
 const list = (text: string) =>
@@ -71,6 +72,12 @@ function formOf(entry: OntologyEntry | null): RelationEntry {
   };
 }
 
+/** The relation fields of `fields` that differ from the entry as loaded. */
+function changed(fields: RelationFields, loaded: RelationFields): Partial<RelationFields> {
+  const keys = RELATION_FIELDS.filter((k) => JSON.stringify(fields[k]) !== JSON.stringify(loaded[k]));
+  return Object.fromEntries(keys.map((k) => [k, fields[k]])) as Partial<RelationFields>;
+}
+
 /** The choices of a direction's end: the types its end allows, else any item or entity, and
  *  the value stored when it is none of those. */
 function endChoices(types: string[], current: string): string[] {
@@ -80,9 +87,11 @@ function endChoices(types: string[], current: string): string[] {
 
 /**
  * Settings → Structure: a relation's form, for a new relation (`entry` null), a seed relation
- * (saved as the namespace's copy) or the namespace's own. Save sends every field; a namespace
- * entry of a seed name can follow the seed again, which sends the relation fields at their
- * defaults. A refusal shows the server's words.
+ * or the namespace's own. Save sends the name, description, cardinality and status, and only
+ * the relation fields the admin changed: the server keeps the rest, so a description edit of
+ * an entry that follows the seed goes on following it, and a changed field of a seed relation
+ * makes the namespace's copy. A namespace entry of a seed name can follow the seed again,
+ * which sends the relation fields at their defaults. A refusal shows the server's words.
  */
 export function RelationDialog({
   scope,
@@ -97,7 +106,9 @@ export function RelationDialog({
 }) {
   const id = useId();
   const mounted = useMounted();
-  const [form, setForm] = useState<RelationEntry>(() => formOf(entry));
+  // The entry as loaded, which a save compares the form against.
+  const [loaded] = useState<RelationEntry>(() => formOf(entry));
+  const [form, setForm] = useState(loaded);
   // The comma-separated fields as typed, parsed on save.
   const [fromTypes, setFromTypes] = useState(form.from_types.join(", "));
   const [toTypes, setToTypes] = useState(form.to_types.join(", "));
@@ -112,13 +123,14 @@ export function RelationDialog({
   const editAttribute = (i: number, patch: Partial<RelationAttribute>) =>
     edit({ attributes: form.attributes.map((a, j) => (j === i ? { ...a, ...patch } : a)) });
 
-  const save = async (body: RelationEntry) => {
+  const save = async (body: RelationRegistration) => {
     setBusy(true);
     setError(null);
     try {
       const r = await registerRelation(scope, body);
       if (!mounted.current) return;
-      if (r.ignored_args?.some((f) => RELATION_FIELDS.includes(f))) {
+      // A server a release behind does not store the relation fields.
+      if (r.ignored_args?.some((f) => Object.hasOwn(RELATION_DEFAULTS, f))) {
         setError(t("ui.structure.relation_older_server"));
         return;
       }
@@ -131,17 +143,23 @@ export function RelationDialog({
       if (mounted.current) setBusy(false);
     }
   };
+  const base = {
+    name: form.name.trim(),
+    description: form.description,
+    cardinality: form.cardinality,
+    status: form.status,
+  };
   const submit = () => {
-    const attributes = form.attributes.map((a, i) => ({ ...a, enum: a.type === "enum" ? list(values[i] ?? "") : [] }));
-    void save({
-      ...form,
-      name: form.name.trim(),
+    const fields: RelationFields = {
       inverse: form.inverse.trim(),
+      direction: form.direction,
+      authority_class: form.authority_class,
       from_types: list(fromTypes),
       to_types: list(toTypes),
+      attributes: form.attributes.map((a, i) => ({ ...a, enum: a.type === "enum" ? list(values[i] ?? "") : [] })),
       aliases: list(aliases),
-      attributes,
-    });
+    };
+    void save({ ...base, ...changed(fields, loaded) });
   };
   const followSeed = async () => {
     const confirmed = await confirmAction({
@@ -149,7 +167,7 @@ export function RelationDialog({
       message: t("ui.structure.relation_follow_seed_confirm", { name: form.name }),
       confirmLabel: t("ui.structure.relation_follow_seed"),
     });
-    if (confirmed) void save({ ...form, ...RELATION_DEFAULTS });
+    if (confirmed) void save({ ...base, ...RELATION_DEFAULTS });
   };
 
   const fromChoices = endChoices(list(fromTypes), start);
@@ -348,7 +366,7 @@ export function RelationDialog({
                       setValues((all) => all.filter((_, j) => j !== i));
                     }}
                   >
-                    Remove
+                    {t("ui.structure.relation_attribute_remove_short")}
                   </Button>
                 </div>
               );
