@@ -825,7 +825,11 @@ arguments."` followed by each field error, every unknown key with the field
   an op reads as one) is shown as the op reads it, without the user info of a URL
   ([how Loom reads a repository reference](../features/code-index/repositories.md#how-loom-reads-a-repository-reference)),
   in the text and in `structuredContent`, and the line about a hidden value
-  is not added for it. An op that
+  is not added for it. The value of a legal hold target (an entry of `targets`
+  or `if_removed`) reads `…` too, in the text and in `structuredContent`, with
+  the line about a hidden value after the example: the field takes a source
+  name, a document address or a repository, and the retry sends the caller's own
+  value. An op that
   changes state (any op that is not read-only) given a near-miss key is refused before
   validation (`UNKNOWN_ARGUMENT`, nothing written) with `did_you_mean` and the
   op's arguments. Any op given an argument that nests more than 100 arrays and

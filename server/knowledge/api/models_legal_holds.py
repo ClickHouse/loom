@@ -16,6 +16,7 @@ from server.knowledge.domain.legal_holds import (
     hold_label,
     parse_hold_label,
 )
+from server.operations.base import EXAMPLE_HIDDEN
 
 # A request's target list: twice a hold's targets, so a list with repeats still reaches
 # the `target_limit` refusal once they are dropped, while the body stays bounded.
@@ -57,8 +58,8 @@ class HoldTargetInput(BaseModel):
     # in the namespace (`repo-doc:<id>:` addresses).
     kind: TargetKind
     # The source name, the document address, or the repository as `repo:<id>`, its id or
-    # its git remote (answered as its id).
-    value: str = Field(..., min_length=1, max_length=2048)
+    # its git remote (answered as its id). The example of a refused call shows `…` here.
+    value: Annotated[str, EXAMPLE_HIDDEN] = Field(..., min_length=1, max_length=2048)
 
 
 class HoldTargetOut(BaseModel):

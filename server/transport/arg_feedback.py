@@ -13,7 +13,8 @@ misspelled keys. The example shows `…` in place of the value of an argument
 whose name marks a credential (`masked`), as the caller wrote the name and as the
 example corrects it, and the line after such an example says so
 (`HIDDEN_VALUE_LINE`). It shows a repository reference as the op reads it, without the
-user info of a URL.
+user info of a URL. The value of a field an op declares with `EXAMPLE_HIDDEN` reads `…`
+too, and the same line follows the example.
 """
 
 from __future__ import annotations
@@ -32,6 +33,7 @@ from server.core.invisible_chars import strip_invisible
 from server.core.listed_names import names_fit, quoted_name
 from server.observability.audit import is_credential, is_vocabulary
 from server.operations.arguments import IDENTITY_KEYS, TRANSPORT_KEYS, known_fields
+from server.operations.base import EXAMPLE_HIDDEN
 from server.transport.arg_check import asks_namespace, did_you_mean, unknown_args
 
 _MAX_ERRORS = 4
@@ -290,7 +292,9 @@ def masked(model: type[BaseModel] | None, value: Any, *, as_sent: bool = False) 
     under such a name reads the plain `…`, not the one-item array that is its template.
     A repository reference is shown as the op reads it, without the user info of a URL
     (`_as_read`): under a field of `model`, of a model nested in it, or of the model a
-    list's items are declared with. `value` and what it holds are not changed.
+    list's items are declared with. In those places a non-empty string, array or object
+    under a field declared with `EXAMPLE_HIDDEN` reads `…`. `value` and what it holds are
+    not changed.
 
     Raises `TooLongToShow` once the members of the objects and arrays read and the
     characters of the strings kept are together more than an example has characters, or
@@ -308,7 +312,8 @@ def masked(model: type[BaseModel] | None, value: Any, *, as_sent: bool = False) 
 
     def walk(model: type[BaseModel] | None, value: Any, item: type[BaseModel] | None) -> Any:
         """`item` is the model an array's objects are declared with: it names their
-        references, and keeps no value a name alone would hide."""
+        references and their `EXAMPLE_HIDDEN` fields, and keeps no value a name alone
+        would hide."""
         nonlocal room
         if isinstance(value, counted):
             room -= len(value)
@@ -336,6 +341,14 @@ def masked(model: type[BaseModel] | None, value: Any, *, as_sent: bool = False) 
                 out[key] = "…"
                 continue
             typed = declared.get(key) if isinstance(key, str) else None
+            if (
+                typed is not None
+                and member
+                and isinstance(member, str | list | dict)
+                and any(m is EXAMPLE_HIDDEN for m in typed.metadata)
+            ):
+                out[key] = "…"
+                continue
             of = _item_annotation(typed.annotation) if typed is not None else None
             below = _model_from_annotation(typed.annotation) if typed is not None else None
             shown = walk(

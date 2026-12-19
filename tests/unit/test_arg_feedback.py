@@ -25,9 +25,11 @@ from pydantic import BaseModel, Field, ValidationError
 import server.transport.mcp_call as mcp_call
 from server.core.invisible_chars import strip_invisible
 from server.core.listed_names import quoted_name
+from server.knowledge.api.models_legal_holds import HoldTargetInput
 from server.memory.api.models_apply import ApplyTarget
 from server.observability.audit import is_credential
 from server.operations.arguments import IDENTITY_KEYS
+from server.operations.base import EXAMPLE_HIDDEN
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.tracker.api.models import TrackerSourceRotateInput, TrackerSourceRotateOutput
 from server.transport import arg_check, arg_feedback, mcp_op
@@ -997,6 +999,161 @@ def test_a_reference_as_sent_is_not_read_before_its_key_is_corrected(
     with pytest.raises(TooLongToShow):
         masked(_model("code.repos"), {"repo": "https://ci:" + "made-up" * 60 + "@git.example/a/b"})
     assert read == []
+
+
+# ------------------------------------------- a legal hold target in the example
+
+# Made-up targets, a repository and a document, and the two as an example shows them.
+_HOLD_TARGETS = [
+    {"kind": "repository", "value": _CLONE_URL},
+    {"kind": "document", "value": "https://ci:made-up@git.example/acme/api"},
+]
+_TARGETS_SHOWN = '[{"kind": "repository", "value": "…"}, {"kind": "document", "value": "…"}]'
+
+
+@pytest.mark.parametrize(
+    ("op_name", "arguments", "shown"),
+    [
+        (
+            "knowledge.legal_hold.place",
+            {"targets": _HOLD_TARGETS},
+            f'{{"targets": {_TARGETS_SHOWN}, "reason": "…"}}',
+        ),
+        (
+            "knowledge.legal_hold.get",
+            {"if_removed": _HOLD_TARGETS},
+            f'{{"if_removed": {_TARGETS_SHOWN}, "hold_id": "…"}}',
+        ),
+        (
+            "knowledge.legal_hold.place",
+            {"targets": _HOLD_TARGETS, "reson": "Matter 14"},
+            f'{{"targets": {_TARGETS_SHOWN}, "reason": "Matter 14"}}',
+        ),
+        (
+            "knowledge.legal_hold.place",
+            {"target": _HOLD_TARGETS, "reason": "Matter 14"},
+            f'{{"targets": {_TARGETS_SHOWN}, "reason": "Matter 14"}}',
+        ),
+        (
+            "knowledge.legal_hold.place",
+            {"targets": [{"kind": "document", "value": "https://git.example/" + "a" * 2028}]},
+            '{"targets": [{"kind": "document", "value": "…"}], "reason": "…"}',
+        ),
+    ],
+    ids=[
+        "place-without-reason",
+        "get-without-hold-id",
+        "another-key-corrected",
+        "its-own-key-corrected",
+        "a-value-at-the-bound",
+    ],
+)
+def test_the_example_shows_a_placeholder_for_the_value_of_a_legal_hold_target(
+    op_name: str, arguments: dict[str, Any], shown: str
+) -> None:
+    """Fails when the example of a refused legal hold call shows the value of a target,
+    in the text or in the typed parts, as the caller wrote the key or as the example
+    corrects it, when a target's `kind` loses its value, when a value of the longest
+    length the field takes leaves the example out, or when the line that says a value is
+    hidden is missing or there twice."""
+    message, data = _fail(op_name, arguments)
+    assert _from_example(message) == [f"example: {shown}", HIDDEN_VALUE_LINE]
+    assert message.count(HIDDEN_VALUE_LINE) == 1
+    assert data["example"] == json.loads(shown)
+    answered = message + json.dumps(data)
+    assert not [part for part in ("made-up", "ci:", "git.example") if part in answered]
+
+
+@pytest.mark.parametrize("loom_op", [False, True], ids=["listed-tool", "wrapper-tool"])
+def test_the_example_over_the_endpoint_shows_a_placeholder_for_the_value_of_a_legal_hold_target(
+    monkeypatch: pytest.MonkeyPatch, loom_op: bool
+) -> None:
+    """Fails when `POST /mcp` answers a `knowledge.legal_hold.place` call that left out
+    `reason`, sent by the op's listed tool or through `loom_op`, with an example that
+    shows the value of a target, in the text or in `structuredContent`, or without the
+    line that says a value is hidden."""
+    op = dataclasses.replace(OPERATIONS_BY_NAME["knowledge.legal_hold.place"], handler=_never_run)
+    transports = wire(monkeypatch, [op])
+
+    async def _defaults(auth: Any, client_name: str | None = None) -> dict[str, str]:
+        return dict(IDENT)
+
+    monkeypatch.setattr(mcp_call, "_caller_defaults", _defaults)
+    response = transports.frames(op, {"targets": _HOLD_TARGETS}, batch=False, loom_op=loom_op)
+    assert response.status_code == 200
+    result = response.json()["result"]
+    assert result["isError"] is True
+    shown = f'{{"targets": {_TARGETS_SHOWN}, "reason": "…"}}'
+    assert result["structuredContent"]["example"] == json.loads(shown)
+    text = result["content"][0]["text"]
+    assert _from_example(text)[:2] == [f"example: {shown}", HIDDEN_VALUE_LINE]
+    assert text.count(HIDDEN_VALUE_LINE) == 1
+    answered = json.dumps(response.json())
+    assert not [part for part in ("made-up", "ci:", "git.example") if part in answered]
+
+
+def _marked_calls(
+    model: type[BaseModel], seen: frozenset[type[BaseModel]]
+) -> Iterator[tuple[str, dict[str, Any]]]:
+    """(`Model.field`, a call) for each field of `model`, at any depth, whose metadata
+    holds `EXAMPLE_HIDDEN`, with the made-up URL there. A field of a nested model is sent
+    in an object or, where the model is a list's item, in an array of one."""
+    for name, info in model.model_fields.items():
+        if any(mark is EXAMPLE_HIDDEN for mark in info.metadata):
+            yield f"{model.__name__}.{name}", {name: _CLONE_URL}
+        for sub in models_in(info.annotation):
+            if sub in seen:
+                continue
+            for field, call in _marked_calls(sub, seen | {sub}):
+                yield field, {name: [call] if "list[" in str(info.annotation) else call}
+
+
+def test_the_fields_an_example_hides_by_their_mark_are_the_legal_hold_targets() -> None:
+    """Fails when a field of a registered op's input, at any depth, carries
+    `EXAMPLE_HIDDEN` and is not the value of a legal hold target, when one of the four
+    target lists does not reach that field, or when the example would show a value sent
+    there."""
+    reached: set[str] = set()
+    for op in OPERATIONS_BY_NAME.values():
+        for field, call in _marked_calls(op.input_model, frozenset({op.input_model})):
+            assert field == "HoldTargetInput.value", (op.name, field)
+            (under,) = call
+            reached.add(f"{op.input_model.__name__}.{under}")
+            assert masked(op.input_model, call) == {under: [{"value": "…"}]}, (op.name, call)
+    assert reached == {
+        "KnowledgeLegalHoldPlaceInput.targets",
+        "KnowledgeLegalHoldUpdateInput.add_targets",
+        "KnowledgeLegalHoldUpdateInput.remove_targets",
+        "KnowledgeLegalHoldGetInput.if_removed",
+    }
+
+
+def test_a_legal_hold_target_keeps_what_its_example_does_not_hide() -> None:
+    """Fails when the example hides an empty value or a target's `kind`, shows a
+    credential sent beside the value, or changes the call as sent, when a call with more
+    members than an example has characters gets one, or when the schema of a target's
+    value holds a key beside its type, its bounds and its title."""
+    call = {
+        "targets": [
+            {"kind": "source", "value": ""},
+            {"kind": "repository", "value": _CLONE_URL, "token": _SECRET},
+        ]
+    }
+    as_sent = copy.deepcopy(call)
+    empty, beside = masked(_model("knowledge.legal_hold.place"), call)["targets"]
+    assert empty == {"kind": "source", "value": ""}
+    assert beside["kind"] == "repository" and beside["token"] == "…"
+    assert call == as_sent
+    message, data = _fail(
+        "knowledge.legal_hold.place", {"targets": [{"kind": "source", "value": "docs"}] * 320}
+    )
+    assert "example" not in data and "example:" not in message
+    assert HoldTargetInput.model_json_schema()["properties"]["value"] == {
+        "maxLength": 2048,
+        "minLength": 1,
+        "title": "Value",
+        "type": "string",
+    }
 
 
 # ---------------------------------------------------- over the MCP transport
