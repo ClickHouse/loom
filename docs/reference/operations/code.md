@@ -1825,7 +1825,7 @@ A maintainer turns decision offers or read-back on or off for one repository.
 
 Set the shard group of a repository: the group of workers pods that indexes it.
 
-`POST /v1/code.repo.set_shard_group` · not served over MCP · role `admin` · idempotent · audited
+`POST /v1/code.repo.set_shard_group` · not served over MCP · role `admin` · idempotent · audited · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
