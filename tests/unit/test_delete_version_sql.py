@@ -1683,7 +1683,9 @@ async def test_a_carried_delete_retires_the_chunks_its_delete_retired(
     ch.create("SET enable_quantized_codec = 1", ddl("memory_embeddings"))  # retired strictly
     head, _removed, newer = await _seed_long_value_with_chunks(ch)
     existing = await _read_back(ch)
-    trace = restore_carry_trace("2026-01-02T00:00:00+00:00", head + 1, head if checked else None)
+    trace = restore_carry_trace(
+        "2026-01-02T00:00:00+00:00", head + 1, head if checked else None, head
+    )
     if finish:
         tombstone = existing.model_copy(
             update={"version": head + 1, "source_trace": trace, "tombstoned_at": datetime.now()}
@@ -1719,7 +1721,7 @@ async def test_a_carried_delete_that_cannot_put_a_shared_passage_back_fails_and_
     kept = _chunk_rows(other_value)
     await ch.insert("loom.memory_chunks", _chunk_rows(removed_value) + kept)
     existing = await _read_back(ch)
-    trace = restore_carry_trace("2026-01-02T00:00:00+00:00", head + 1, head)
+    trace = restore_carry_trace("2026-01-02T00:00:00+00:00", head + 1, head, head)
     # The nth call of each op the carry's first run makes, and what it does instead.
     faults = {
         "restore": {("restore", 1): "raise"},

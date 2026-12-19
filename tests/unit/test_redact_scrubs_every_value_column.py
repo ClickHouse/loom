@@ -405,20 +405,30 @@ async def test_a_redaction_clears_the_reason_of_each_version_it_reaches() -> Non
     [(1, True), (2, True), (9, False)],
     ids=["over the version", "over a copy", "over another version"],
 )
-async def test_a_tombstone_named_as_carried_is_scrubbed_past_other_text(
-    over: int, reached: bool
-) -> None:
-    """`loom restore-carry` names its tombstones of the key's versions by the head each
-    was written over: one over the redacted version, or over a copy scrubbed with it,
+async def test_a_carried_tombstone_is_scrubbed_past_other_text(over: int, reached: bool) -> None:
+    """`loom restore-carry apply` names the head each of its tombstones was written over in
+    the tombstone's trace. One over the redacted version, or over a copy scrubbed with it,
     holds that text past a version of other text, where the copies its text names stop,
-    and is scrubbed with them. One over a version the redaction does not reach keeps its
-    value. Fails when `carried` is dropped, or reaches a version the text does not."""
+    under the placeholder hash here, which names no text: any redaction of the version
+    scrubs it with them, `memory.redact` after the apply too. One over a version the
+    redaction does not reach keeps its value. Fails when the trace is not read, or reaches
+    a version the text does not."""
+    from server.memory.domain.delete_marks import restore_carry_trace
     from tests.unit.clickhouse_local import ddl
     from tests.unit.test_profile_redaction import _StatefulLocalCH
 
+    org, namespace, agent, user_id, session_id, key = _KEY
+    trace = restore_carry_trace("2026-01-02T00:00:00+00:00", 8, None, over)
     tables = ("memory", "memory_versions")
+    tombstone = [
+        f"INSERT INTO loom.{t} (org, namespace, agent, user_id, session_id, memory_key, "
+        "memory_type, value, memory_id, content_sha256, version, tombstoned_at, source_trace) "
+        f"VALUES ('{org}', '{namespace}', '{agent}', '{user_id}', '{session_id}', '{key}', "
+        f"'semantic', '{SECRET}', '{_MID}', '0', 7, toDateTime(1700000000), '{trace}')"
+        for t in tables
+    ]
     ch = _StatefulLocalCH(
-        *(ddl(t) for t in tables), *(row for t in tables for row in _version_rows(t))
+        *(ddl(t) for t in tables), *(row for t in tables for row in _version_rows(t)), *tombstone
     )
     copies = await redaction.redact_versions(
         _KEY,
@@ -428,12 +438,12 @@ async def test_a_tombstone_named_as_carried_is_scrubbed_past_other_text(
         reason_blob="again|admin",
         head=None,
         profiles=[],
-        carried=[(over, 5)],  # v5 stands in for the tombstone
         ch=ch,
     )
-    assert copies == ([2, 3, 4, 5] if reached else [2, 3, 4])
-    rows = await ch.query_all("SELECT value FROM loom.memory_versions WHERE version = 5")
-    assert (rows[0]["value"] == SECRET) is not reached
+    assert copies == ([2, 3, 4, 7] if reached else [2, 3, 4])
+    for table in tables:
+        rows = await ch.query_all(f"SELECT value FROM loom.{table} WHERE version = 7")
+        assert (rows[0]["value"] == SECRET) is not reached, table
 
 
 @pytest.mark.parametrize("head_live", [True, False])

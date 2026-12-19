@@ -26,7 +26,7 @@ one writes an ordinary row.
 `loom restore-carry` stamps the tombstone it writes in a restored copy with the record it
 carries, the version of the delete it carries, for a memory.delete_version the version it
 checked, and the version of the copy's head it was written over, whose text it holds
-(`restore-carry:<the record's export time>@<version>[:<checked>][/<head version>]`): a
+(`restore-carry:<the record's export time>@<version>[:<checked>]/<head version>`): a
 later apply of the record finishes what the tombstone left, a redaction of that head's
 version scrubs the tombstone with it, and a later export reads the tombstone as that
 delete whatever value and version it keeps. Every other version drops the marker, as it
@@ -100,48 +100,43 @@ def delete_version_checked(trace: str | None) -> int | None:
     return int(checked) if trace.startswith(DELETE_VERSION_TRACE) and checked.isdigit() else None
 
 
-def restore_carry_trace(
-    exported_at: str, version: int, checked: int | None = None, copied: int | None = None
-) -> str:
+def restore_carry_trace(exported_at: str, version: int, checked: int | None, copied: int) -> str:
     """The trace of the tombstone an apply of the record exported at `exported_at` writes
     for the delete of `version`, a memory.delete_version of `checked` when given, over
-    the copy's head at version `copied`, whose text it holds, when given."""
+    the copy's head at version `copied`, whose text it holds."""
     carried = f"{int(version)}" if checked is None else f"{int(version)}:{int(checked)}"
-    of = "" if copied is None else f"/{int(copied)}"
-    return f"{RESTORE_CARRY_TRACE}{exported_at}@{carried}{of}"
+    return f"{RESTORE_CARRY_TRACE}{exported_at}@{carried}/{int(copied)}"
 
 
-def _carried_parts(trace: str | None) -> tuple[str, str, str] | None:
-    """A `loom restore-carry` tombstone's trace as the version, the checked version ('' for
-    none) and the copied version ('' for none) it names; None for any other trace. An
-    export time holds no `@` and no `/`."""
+def _carried_parts(trace: str | None) -> tuple[int, int | None, int] | None:
+    """A `loom restore-carry` tombstone's trace as the version, the checked version (None
+    for none) and the copied head's version it names; None for any other trace. An export
+    time holds no `@` and no `/`."""
     trace = trace or ""
     if not trace.startswith(RESTORE_CARRY_TRACE):
         return None
     _, sep, carried = trace.rpartition("@")
     carried, slash, copied = carried.partition("/")
     version, colon, checked = carried.partition(":")
-    if not sep or not version.isdigit() or (colon and not checked.isdigit()):
+    if not (sep and slash and version.isdigit() and copied.isdigit()):
         return None
-    if slash and not copied.isdigit():
+    if colon and not checked.isdigit():
         return None
-    return version, checked, copied
+    return int(version), int(checked) if colon else None, int(copied)
 
 
 def restore_carry_delete(trace: str | None) -> tuple[int, int | None] | None:
     """The version of the delete a `loom restore-carry` tombstone carries and, for a
     memory.delete_version, the version it checked (else None); None for any other trace."""
-    if (parts := _carried_parts(trace)) is None:
-        return None
-    version, checked, _ = parts
-    return int(version), int(checked) if checked else None
+    parts = _carried_parts(trace)
+    return None if parts is None else (parts[0], parts[1])
 
 
 def restore_carry_copied(trace: str | None) -> int | None:
     """The version of the copy's head a `loom restore-carry` tombstone was written over,
-    whose text it holds; None for a trace that names none."""
+    whose text it holds; None for any other trace."""
     parts = _carried_parts(trace)
-    return int(parts[2]) if parts is not None and parts[2] else None
+    return None if parts is None else parts[2]
 
 
 def cascade_trace(cause: str) -> str:

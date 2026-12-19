@@ -111,7 +111,7 @@ from server.core import pg
 from server.core.ch import sequential_reads
 from server.core.repo_base import _CHClient, _default_client
 from server.core.vectors.index import state as index_state
-from server.memory.domain.delete_marks import TRACE_BODY_SQL
+from server.memory.domain.delete_marks import TRACE_BODY_SQL, restore_carry_copied
 from server.memory.domain.record_kinds import SET_ASIDE_NOTE
 from server.memory.domain.redaction_lineage import (
     REDACTED_VALUE,
@@ -462,7 +462,6 @@ async def redact_versions(
     reason_blob: str,
     head: tuple[str, int] | None,
     profiles: Sequence[tuple[str, str]],
-    carried: Sequence[tuple[int, int]] = (),
     ch: _CHClient | None = None,
 ) -> list[int]:
     """Scrub the named (memory_id, version) of `key`, the later versions of the key that
@@ -470,16 +469,16 @@ async def redact_versions(
     on loom.memory and memory_versions. Under Postgres its rows are scrubbed first, only
     while the key's live head is still `head`, with the heads of `profiles` locked: the
     (session_id, memory_key) of the user's profile keys built from the memory
-    (`profile_keys_built_from`). Under the ClickHouse authority, the only one `loom
-    restore-carry apply` runs under, `carried` names its tombstones of the key's versions,
-    as (the version, the tombstone's): one over the named version or a copy scrubbed with
-    it holds that text past any version of other text, and is scrubbed with the copies.
-    Returns the later copies scrubbed."""
+    (`profile_keys_built_from`). Under the ClickHouse authority, a tombstone `loom
+    restore-carry apply` wrote over the named version or a copy scrubbed with it, which its
+    trace names, holds that text past any version of other text, and is scrubbed with the
+    copies (`_carried_over`). Returns the later copies scrubbed."""
     ch = ch or _default_client()
     org, namespace, agent, user_id, session_id, memory_key = key
     if pg.enabled():
         # ClickHouse's versions of the key, which hold those past the journal's horizon.
-        delivered = await _key_history(key, memory_id, version, settings="", ch=ch)
+        held = await _key_history(key, memory_id, version, settings="", ch=ch)
+        delivered = [v for v, _ in held]
         leases, copies = await pg_memory.redact(
             key,
             memory_id,
@@ -494,10 +493,9 @@ async def redact_versions(
         await pg.wait_out(leases)
     else:
         live = head[1] if head and UUID(str(head[0])) == UUID(str(memory_id)) else None
-        history = await _key_history(key, memory_id, version, settings=_SEQUENTIAL, ch=ch)
-        copies = later_copies(history, version, live=live)
-        reached = {version, *copies}
-        copies = sorted({*copies, *(tombstone for of, tombstone in carried if of in reached)})
+        held = await _key_history(key, memory_id, version, settings=_SEQUENTIAL, ch=ch)
+        copies = later_copies([v for v, _ in held], version, live=live)
+        copies = sorted({*copies, *_carried_over(held, {version, *copies})})
     params = {
         "org": org,
         "ns": namespace,
@@ -526,15 +524,17 @@ async def _key_history(
     *,
     settings: str,
     ch: _CHClient,
-) -> list[Version]:
-    """The key's versions of the memory in ClickHouse from `version` on, ascending: what
-    `redaction_lineage.later_copies` follows. No lock holds the key here: a restore of the
+) -> list[tuple[Version, str]]:
+    """The key's versions of the memory in ClickHouse from `version` on, ascending, each
+    with its `source_trace`: what `redaction_lineage.later_copies` follows, and the
+    tombstones `_carried_over` takes. No lock holds the key here: a restore of the
     redacted text landing during the redaction is a copy and is scrubbed too, so the text
     does not come back."""
     org, namespace, agent, user_id, session_id, memory_key = key
     rows = await ch.query_all(
         f"""
-        SELECT version, toStringCutToZero(content_sha256) AS sha FROM loom.memory_versions
+        SELECT version, toStringCutToZero(content_sha256) AS sha, source_trace
+        FROM loom.memory_versions
         WHERE org = {{org:String}} AND namespace = {{ns:String}} AND agent = {{agent:String}}
           AND user_id = {{u:String}} AND session_id = {{sid:String}}
           AND memory_key = {{key:String}} AND memory_id = {{mid:UUID}} AND version >= {{v:UInt64}}
@@ -551,7 +551,16 @@ async def _key_history(
             "v": version,
         },
     )
-    return [Version(int(r["version"]), str(r["sha"])) for r in rows]
+    return [(Version(int(r["version"]), str(r["sha"])), str(r["source_trace"])) for r in rows]
+
+
+def _carried_over(held: Sequence[tuple[Version, str]], reached: set[int]) -> set[int]:
+    """The versions in `held` that are tombstones `loom restore-carry apply` wrote over one
+    of the `reached` versions, which each one's trace names (`restore_carry_copied`): it
+    holds that version's text past any version of other text between them, which a backup
+    that copied the history after the head can hold, and under a placeholder hash, which
+    names no text to follow."""
+    return {v.version for v, trace in held if restore_carry_copied(trace) in reached}
 
 
 async def key_versions(

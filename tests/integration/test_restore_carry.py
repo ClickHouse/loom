@@ -995,7 +995,9 @@ async def test_a_delete_carried_over_a_head_the_store_redacted_leaves_none_of_it
     assert not await o.served("u", "k")
 
 
-@pytest.mark.parametrize("shape", ["hashed", "placeholder hash", "a copy at the head"])
+@pytest.mark.parametrize(
+    "shape", ["hashed", "placeholder hash", "a copy at the head", "redacted after the apply"]
+)
 async def test_a_tombstone_carried_over_a_split_backup_s_head_leaves_none_of_its_text(
     control_plane_url: str,
     mint_test_token: Any,
@@ -1014,7 +1016,8 @@ async def test_a_tombstone_carried_over_a_split_backup_s_head_leaves_none_of_its
     with, and a second apply finds nothing left. So too when the copy holds the first
     under the placeholder hash of a row written before hashes, which names no text to
     follow, and when the copy's head is a touch's copy of the first, which the store's
-    redaction scrubbed as a copy."""
+    redaction scrubbed as a copy. A `memory.redact` of the first on the restored store,
+    whose record carried no redaction, scrubs the tombstone too."""
     from server.cli import restore_carry
     from server.core import instances
     from server.knowledge.store import connected_accounts
@@ -1042,7 +1045,9 @@ async def test_a_tombstone_carried_over_a_split_backup_s_head_leaves_none_of_its
     backup["memory"] = memory
     ended = datetime.now(UTC)
     scrub = {"memory_id": first["memory_id"], "version": str(first["version"]), "reason": "leak"}
-    assert (await o.call("memory.redact", scrub))["redacted"]
+    after = shape == "redacted after the apply"
+    if not after:
+        assert (await o.call("memory.redact", scrub))["redacted"]
     assert (await o.call("memory.delete", k))["tombstoned"]
     _proved(monkeypatch, datetime.now(UTC) - timedelta(days=30))
     record = tmp_path / "carry.jsonl"
@@ -1070,5 +1075,9 @@ async def test_a_tombstone_carried_over_a_split_backup_s_head_leaves_none_of_its
         assert rc == 0, out
         for table in ("memory", "memory_versions"):
             held = _count(ch_client, secret.format(table=table), o.org, s=_HEAD_SECRET)
-            assert held == 0, (table, out)
+            assert (held > 0) is after, (table, out)
+    if after:
+        assert (await o.call("memory.redact", scrub))["redacted"]
+        for table in ("memory", "memory_versions"):
+            assert _count(ch_client, secret.format(table=table), o.org, s=_HEAD_SECRET) == 0
     assert not await o.served("u", "k")

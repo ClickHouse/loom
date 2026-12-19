@@ -418,15 +418,6 @@ _REDACTED_BY_APPLY = (
     "JSONExtractUInt(subject, 'version')) IN {pairs:Array(Tuple(UUID, UInt64))} "
     "GROUP BY mid, version"
 )
-# The tombstones an apply wrote on a key's memory past one version, with the trace that
-# names the head each was written over (`_carried_copies`).
-_CARRIED_TOMBSTONES = (
-    "SELECT version, source_trace FROM loom.memory_versions "
-    "WHERE org = {org:String} AND namespace = {ns:String} AND agent = {agent:String} "
-    "AND user_id = {u:String} AND session_id = {sid:String} AND memory_key = {key:String} "
-    "AND memory_id = {mid:UUID} AND version > {v:UInt64} "
-    "AND startsWith(source_trace, {carried:String})"
-)
 # When an apply of the record last finished each carry asked for in the copy since the
 # export: it writes a delete's row once its tombstone and the rows derived from the value
 # are retired, and a sweep's once every tombstone of the sweep it wrote or finished is
@@ -2525,17 +2516,17 @@ def _newest_deletes(path: Path) -> dict[tuple[str, ...], tuple[int, int | None]]
     return {k: (d["version"], d["checked"]) for k, d in newest.items()}
 
 
-def _trace(run: _Apply, e: dict[str, Any], copied: int | None) -> str:
+def _trace(run: _Apply, e: dict[str, Any], copied: int) -> str:
     """The `source_trace` of the tombstone the apply writes for the entry over the copy's
     head at version `copied`: the record's, the delete of its key the record holds that
     removed the newest version, which a later export reads (`_entries`), and that head,
-    whose text the tombstone holds, which a redaction of it scrubs (`_carried_copies`). A
-    later delete of the key is skipped once the first is carried, so its version would
-    be lost."""
+    whose text the tombstone holds, which a redaction of it scrubs
+    (`redaction._carried_over`). A later delete of the key is skipped once the first is
+    carried, so its version would be lost."""
     from server.memory.domain.delete_marks import restore_carry_trace
     from server.memory.store.rows import identity_key
 
-    return restore_carry_trace(run.record, *run.newest[identity_key(e)], copied=copied)
+    return restore_carry_trace(run.record, *run.newest[identity_key(e)], copied)
 
 
 def _own_tombstone(run: _Apply, e: dict[str, Any], head: Any) -> bool:
@@ -2548,7 +2539,8 @@ def _own_tombstone(run: _Apply, e: dict[str, Any], head: Any) -> bool:
 
     if e.get("unproven") or head is None or head.tombstoned_at is None:
         return False
-    if head.source_trace != _trace(run, e, restore_carry_copied(head.source_trace)):
+    copied = restore_carry_copied(head.source_trace)
+    if copied is None or head.source_trace != _trace(run, e, copied):
         return False
     reason = str(head.expire_reason or "")
     return (reason if reason.startswith(SWEEP_REASON_PREFIX) else "") == str(e["swept"])
@@ -2623,7 +2615,7 @@ async def _carried(run: _Apply, e: dict[str, Any], head: Any, *, finish: bool) -
     else:
         # The head's history row first, which a backup may lack (`keep_history_row`): a
         # redaction of its version the record carries reaches it there, and the tombstone,
-        # which copies its text and names the version in its trace (`_carried_copies`).
+        # which copies its text and names the version in its trace (`_trace`).
         key, at = identity_key(e), (str(head.memory_id), int(head.version))
         await memory_repo.keep_history_row(key, *at, ch=run.ch)
         trace = _trace(run, e, int(head.version))
@@ -2782,7 +2774,6 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
         gated=False,
         scrub_head=held["head"],
         announce=False,
-        carried=await _carried_copies(run, _target_key(org, target), memory_id, version),
     )
     if out.refused_head:  # a head the batch's read did not see
         return "failed: the version is the copy's head since it was read; run again"
@@ -2794,38 +2785,6 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
     await _keep_history(run, e, held, target)
     await _redacted(e)
     return ISSUED
-
-
-async def _carried_copies(
-    run: _Apply, key: IdentityKey, memory_id: str, version: int
-) -> list[tuple[int, int]]:
-    """The tombstones an apply wrote on the key's memory over the copy's head at
-    `version` or a later version, as (that head's version, the tombstone's), the head
-    named by the tombstone's trace (`_trace`): each holds that head's text, and a
-    redaction scrubs those over the version and over each copy of it it scrubs
-    (`redact_versions`). A backup that copied the history after the head can hold a
-    version of other text between the head and its tombstone, where the copies a text
-    names stop, or the head under a placeholder hash, which names no text; the trace
-    names the head whatever it holds, on every run."""
-    from server.memory.domain.delete_marks import RESTORE_CARRY_TRACE, restore_carry_copied
-
-    org, namespace, agent, user_id, session_id, memory_key = key
-    params = {
-        "org": org,
-        "ns": namespace,
-        "agent": agent,
-        "u": user_id,
-        "sid": session_id,
-        "key": memory_key,
-        "mid": memory_id,
-        "v": version,
-        "carried": RESTORE_CARRY_TRACE,
-    }
-    pairs: set[tuple[int, int]] = set()
-    for r in await run.ch.query_all(_CARRIED_TOMBSTONES, params=params):
-        if (head := restore_carry_copied(r["source_trace"])) is not None and head >= version:
-            pairs.add((head, int(r["version"])))
-    return sorted(pairs)
 
 
 async def _keep_history(
@@ -3198,28 +3157,30 @@ async def _held_since(run: _Apply, e: dict[str, Any], done: set[str]) -> str:
     run changes rows no census counts (`census.STEP_ONLY_TABLES`, such as a grant), the
     steps `done` in the copy aside, and a table the backup copied after the erasure may
     hold such rows its scope wrote since. The steps are those its run here takes, the
-    ClickHouse authority's, and of those a step that changes no table is left out."""
+    ClickHouse authority's. A step whose entry names no table is left out: what it
+    changes follows from rows a census counts, which the copy holds none of here, as
+    `entity_names.prune` reaches only the user's own names and `kinds.recompute` only the
+    hypotheses the user's experiments assessed."""
     from server.erasure.app.saga_steps import authority_steps, steps_for
     from server.erasure.store.census import STEP_ONLY_TABLES
 
     if rows := await _scope_rows(run, e):
-        return _held_since_backup(e, rows)
+        held = f"the copy holds {rows} rows of its scope, which no time in them tells"
+        return f"{_since_backup(e)}, and {held} from those it deleted"
     steps = authority_steps(steps_for(str(e["scope_type"])))
     left = {name for name, _ in steps} - done - _not_restored()
     if not (uncounted := sorted(name for name in left if STEP_ONLY_TABLES.get(name))):
         return ""
     return (
-        "it completed before the backup's end and the clocks' skew after it (--backup-end), "
-        "so a table the backup copied after it ran may hold what its scope wrote since, "
-        f"which the store kept, and the steps it would run, {', '.join(uncounted)}, change "
-        "rows no census counts, so the copy's may be ones it removed or ones written since"
+        f"{_since_backup(e)}, and the steps it would run, {', '.join(uncounted)}, change rows "
+        "no census counts, so the copy's may be ones it removed or ones written since"
     )
 
 
-def _held_since_backup(e: dict[str, Any], rows: int) -> str:
+def _since_backup(e: dict[str, Any]) -> str:
     """Why an erasure that completed, or for a speaker's was requested, before the backup's
-    end is not carried in a copy that holds `rows` rows of its scope: no time tells them
-    from those it deleted."""
+    end may find what its scope wrote since in the copy: the opening of its not-carried
+    line (`_held_since`)."""
     when = (
         "a speaker's erasure fences no write, and it was requested"
         if e["scope_type"] == "speaker"
@@ -3228,8 +3189,7 @@ def _held_since_backup(e: dict[str, Any], rows: int) -> str:
     return (
         f"{when} before the backup's end and the clocks' skew after it (--backup-end), so a "
         "table the backup copied after it ran may hold what its scope wrote since, which the "
-        f"store kept, and the copy holds {rows} rows of its scope, which no time in them "
-        "tells from those it deleted"
+        "store kept"
     )
 
 

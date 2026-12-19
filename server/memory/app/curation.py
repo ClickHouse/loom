@@ -868,7 +868,6 @@ async def redact_version_with_copies(
     gated: bool = True,
     scrub_head: bool = False,
     announce: bool = True,
-    carried: Sequence[tuple[int, int]] = (),
 ) -> tuple[MemoryRedactOutput, tuple[int, ...]]:
     """`memory.redact` of `target`'s `version` once the caller may: the scrub of the
     version, its copies on the key and the profile versions built from it, their derived
@@ -879,11 +878,8 @@ async def redact_version_with_copies(
     redacted version again, the write that replaced it lost with the restore, scrubs it in
     place with its derived rows. With `announce` False (`loom restore-carry` for every
     redaction it carries) receivers hear of nothing: they heard of the redaction when it
-    was made. `carried` names the tombstones `loom restore-carry` wrote over a version of
-    the key, as (that version, the tombstone's): those over the named version or a copy it
-    scrubs hold its text whatever the versions between them hold (`redact_versions`).
-    Returns the answer and the later versions of the key scrubbed with the named one,
-    which `loom restore-carry` ends with it."""
+    was made. Returns the answer and the later versions of the key scrubbed with the named
+    one, which `loom restore-carry` ends with it."""
     import server.memory.store as memory_repo
 
     # All versions of a memory share one memory_id, so "is this the live head"
@@ -945,7 +941,6 @@ async def redact_version_with_copies(
             reason=reason,
             redacted_by=redacted_by,
             announce=announce,
-            carried=carried,
         )
 
 
@@ -962,7 +957,6 @@ async def _scrub_version(
     reason: str,
     redacted_by: str,
     announce: bool,
-    carried: Sequence[tuple[int, int]],
 ) -> tuple[MemoryRedactOutput, tuple[int, ...]]:
     """`redact_version_with_copies`'s writes, once nothing refuses it."""
     import server.memory.store as memory_repo
@@ -988,7 +982,6 @@ async def _scrub_version(
         reason_blob=f"{reason_blob}|{by_blob}",
         head=(str(head.memory_id), head.version) if head is not None else None,
         profiles=[(p.session_id, p.memory_key) for p in profiles],
-        carried=carried,
     )
     # The key's embedding and chunk rows are per key, not per version: scrub every one
     # whose text is not the live head's, the head read again now (every older one once
