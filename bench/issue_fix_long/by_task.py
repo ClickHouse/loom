@@ -15,7 +15,9 @@ import csv
 import json
 import sys
 from pathlib import Path
+from typing import Any
 
+Task = dict[str, Any]  # a task of tasks.json
 Pair = tuple[dict[str, str], dict[str, str]]  # a repetition's sessions: without Loom, with Loom
 
 
@@ -28,7 +30,7 @@ def line(name: str, pairs: list[Pair]) -> str:
     return "| " + " | ".join(cells) + " |"
 
 
-def pairs(rows_file: str) -> list[tuple[dict[str, str], list[Pair]]]:
+def repetitions(rows_file: str) -> list[tuple[Task, list[Pair]]]:
     """Each task of tasks.json that the rows hold, with its counted repetitions."""
     tasks = json.loads(Path(__file__).with_name("tasks.json").read_text(encoding="utf-8"))
     with open(rows_file, encoding="utf-8", newline="") as f:
@@ -41,17 +43,17 @@ def pairs(rows_file: str) -> list[tuple[dict[str, str], list[Pair]]]:
     out = []
     for t in tasks:
         reps = sorted({k[1] for k in by_arm if k[0] == t["id"]})
-        both = [
+        counted = [
             (by_arm[t["id"], rep, "N"], by_arm[t["id"], rep, "L"])
             for rep in reps
             if (t["id"], rep, "N") in by_arm and (t["id"], rep, "L") in by_arm
         ]
-        if both:
-            out.append((t, both))
+        if counted:
+            out.append((t, counted))
     return out
 
 
-def report(task: dict[str, str]) -> str:
+def report(task: Task) -> str:
     """The bug report a task's id names: an issue of its repository, or a pull request."""
     number = task["id"].rsplit("-", 1)[1]  # an issue's number; "pr" before a pull request's
     kind = f"pull/{number[2:]}" if number.startswith("pr") else f"issues/{number}"
@@ -59,9 +61,9 @@ def report(task: dict[str, str]) -> str:
 
 
 def table(rows_file: str) -> list[str]:
-    counted = pairs(rows_file)
-    out = [line(f"[`{t['id']}`]({report(t)})", both) for t, both in counted]
-    return [*out, line("All long tasks", [p for _, both in counted for p in both])]
+    by_task = repetitions(rows_file)
+    out = [line(f"[`{t['id']}`]({report(t)})", pairs) for t, pairs in by_task]
+    return [*out, line("All long tasks", [p for _, pairs in by_task for p in pairs])]
 
 
 if __name__ == "__main__":

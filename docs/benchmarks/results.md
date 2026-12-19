@@ -1067,15 +1067,17 @@ at random.
   session costs less in 10 tasks and more in 13, and cost is level: its reader prints both
   groups together as −4.2% [−13.8, +5.3], a reading it shows apart and never as the result.
 - **Why a session with Loom sometimes costs more.** The plugin adds text to every session:
-  in the long-task benchmark the first request's prompt is 21,087 tokens with Loom and
-  19,016 without. A session with Loom is rarely cheaper unless it makes fewer model requests
-  than the session without it. Where the agent reaches its patch in as few requests without
-  help, the added text is cost with nothing saved. In the timeline run the session with
-  Loom made fewer requests in 32 of the 44 pairs and cost more in 6 of those; it made as
-  many or more in the other 12 and cost more in all 12. In the long-task benchmark it made
-  fewer in 63 of the 111 pairs and cost more in 3 of those; it made as many or more in the
-  other 48 and cost more in 46. Which tasks those are is not predictable from these runs:
-  only 11 of the 23 tasks keep the direction of their cost change from one run to the other.
+  in the long-task benchmark the first request's prompt is 21,087 tokens on average with
+  Loom and 19,016 without. A session with Loom is cheaper when it makes fewer model requests
+  than the session without Loom in the same repetition, and rarely otherwise. In the
+  timeline run it made fewer requests in 32 of the 44 counted repetitions and cost more in 6
+  of those; it made as many in 3 and more in 9, and cost more in all 12. In the long-task
+  benchmark it made fewer requests in 63 of the 111 counted repetitions and cost more in 3
+  of those; it made as many in 3 and more in 45, and cost more in 46 of those 48. Where the
+  requests are as many, the agent reached its patch as fast without help and the added text
+  is the extra cost. Where they are more, the extra requests are most of the extra cost, and
+  the runs do not show whether the plugin's text caused them. The split is not stable
+  between the two runs, as "What a row is" counts.
 - **Time.** In the timeline run a session with Loom takes less time in 18 of the 23 tasks
   and more in 5; over all long tasks the reader gives −31.9% [−47.2, −11.2], with p 0.109
   in its test over repositories, and the arm without Loom differs from itself by +42.7%

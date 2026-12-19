@@ -2,7 +2,6 @@
 
 import hashlib
 import json
-import re
 import runpy
 import subprocess
 import sys
@@ -145,43 +144,45 @@ def test_the_task_by_task_tables_on_the_page_are_what_the_rows_give() -> None:
 
 
 def test_the_tasks_table_links_each_report_and_both_commits() -> None:
+    report = runpy.run_path(str(BENCH / "by_task.py"))["report"]
     page = (ROOT / "docs/benchmarks/issue-fix-long.md").read_text(encoding="utf-8")
     commits = json.loads((ROOT / "bench/issue_fix_timeline/tasks.json").read_text(encoding="utf-8"))
     commits = {t["id"]: t for t in commits}
     tasks = json.loads((BENCH / "tasks.json").read_text(encoding="utf-8"))
     for t in tasks:
         (row,) = [x for x in page.splitlines() if x.startswith(f"| `{t['id']}`")]
-        repo, number = f"https://github.com/{t['repository']}", t["id"].rsplit("-", 1)[1]
-        report = f"pull/{number[2:]}" if number.startswith("pr") else f"issues/{number}"
-        for link in (
-            report,
-            *(f"commit/{commits[t['id']][c]}" for c in ("base_commit", "fix_commit")),
-        ):
-            assert f"({repo}/{link})" in row, (t["id"], link)
+        repo = f"https://github.com/{t['repository']}"
+        assert report(t).startswith(f"{repo}/") and f"({report(t)})" in row, t["id"]
+        for commit in ("base_commit", "fix_commit"):
+            assert f"({repo}/commit/{commits[t['id']][commit]})" in row, (t["id"], commit)
     assert len(tasks) == 23
 
 
-def test_the_page_counts_the_pairs_where_loom_saved_no_request() -> None:
-    counted = runpy.run_path(str(BENCH / "by_task.py"))["pairs"]
+def test_the_page_counts_the_repetitions_where_loom_saved_no_request() -> None:
+    repetitions = runpy.run_path(str(BENCH / "by_task.py"))["repetitions"]
     page = " ".join((ROOT / "docs/benchmarks/results.md").read_text(encoding="utf-8").split())
-    for rows, said in (
+    # Repetitions where the session with Loom made fewer, as many and more requests than the
+    # one without, and how many of each cost more with Loom.
+    for rows, counts, said in (
         (
             "issue_fix_timeline_sessions.tsv",
-            "fewer requests in 32 of the 44 pairs and cost more in 6 of those; it made as many or "
-            "more in the other 12 and cost more in all 12",
+            {"fewer": (32, 6), "as many": (3, 3), "more": (9, 9)},
+            "fewer requests in 32 of the 44 counted repetitions and cost more in 6 of those; it "
+            "made as many in 3 and more in 9, and cost more in all 12",
         ),
         (
             "issue_fix_long_sessions.tsv",
-            "fewer in 63 of the 111 pairs and cost more in 3 of those; it made as many or more in "
-            "the other 48 and cost more in 46",
+            {"fewer": (63, 3), "as many": (3, 2), "more": (45, 44)},
+            "fewer requests in 63 of the 111 counted repetitions and cost more in 3 of those; it "
+            "made as many in 3 and more in 45, and cost more in 46 of those 48",
         ),
     ):
-        pairs = [p for _, both in counted(str(ROOT / "bench/results" / rows)) for p in both]
-        fewer = [
-            p for p in pairs if int(p[1]["answered_requests"]) < int(p[0]["answered_requests"])
-        ]
-        dearer = [p for p in pairs if float(p[1]["dollars"]) > float(p[0]["dollars"])]
-        got = (len(fewer), len(pairs), sum(p in dearer for p in fewer))
-        got += (len(pairs) - len(fewer), sum(p not in fewer for p in dearer))
-        assert got == tuple(int(n) for n in re.findall(r"\d+", said)), rows
+        got = {"fewer": [0, 0], "as many": [0, 0], "more": [0, 0]}
+        for _, pairs in repetitions(str(ROOT / "bench/results" / rows)):
+            for without, loom in pairs:
+                saved = int(without["answered_requests"]) - int(loom["answered_requests"])
+                kind = got["fewer" if saved > 0 else "more" if saved < 0 else "as many"]
+                kind[0] += 1
+                kind[1] += float(loom["dollars"]) > float(without["dollars"])
+        assert {k: tuple(v) for k, v in got.items()} == counts, rows
         assert said in page, rows
