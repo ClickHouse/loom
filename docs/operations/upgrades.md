@@ -468,7 +468,9 @@ run `loom cell update --finish` once no replica of the new release runs.
 During the rollout an older replica serves only its former tracker org's self-service
 sources; a call for another org's source that lands on it answers as for an unknown name.
 `loom tracker-*` and `loom tracker-feed` commands take `--org`, which defaults to the one
-org the tracker configuration names.
+org the tracker sources name, the operator's and the self-service ones. They read the
+self-service sources from the deployment's ClickHouse, `loom tracker-contract-check`
+included, which checks them with the operator's.
 
 ## The speaker erasure request
 

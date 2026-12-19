@@ -1,7 +1,7 @@
-"""The `loom tracker-*` commands act in one org: the one `--org` names, else the one org
-the tracker configuration names, the registry's rows included once a connected command
-has read them. A configuration of several orgs, or of none, needs `--org`, and a source
-or namespace is looked up in that org alone."""
+"""The `loom tracker-*` commands read the registry once connected, then act in one org: the
+one `--org` names, else the one org the tracker sources name, the operator's and the
+self-service ones. Sources of several orgs, or none, need `--org`, and a source or
+namespace is looked up in that org alone."""
 
 from __future__ import annotations
 
@@ -85,9 +85,10 @@ def _row(org: str, name: str, namespace: str) -> qs.DbSource:
 
 def _connected(
     monkeypatch: pytest.MonkeyPatch, rows: list[qs.DbSource], checked: list[tuple[str, ...]]
-) -> None:
+) -> list[dict[str, Any]]:
     """`run_connected` on no store: the registry read installs `rows`, and the cell's
-    check records the orgs it is asked for."""
+    check records the orgs it is asked for. Returns what each connect declared."""
+    declared: list[dict[str, Any]] = []
 
     async def refresh(**_kw: Any) -> list[qs.DbSource]:
         qs.set_registered(rows)
@@ -96,10 +97,15 @@ def _connected(
     async def check(*, orgs: Any = None, **_kw: Any) -> None:
         checked.append(tuple(orgs or ()))
 
+    def run_connected(run: Any, **kw: Any) -> Any:
+        declared.append(kw)
+        return asyncio.run(run(None))
+
     monkeypatch.setattr(settings, "tracker_self_service_enabled", True)
     monkeypatch.setattr(registry_sources, "refresh_db_sources", refresh)
     monkeypatch.setattr(tracker, "check_acceptance", check)
-    monkeypatch.setattr(tracker, "run_connected", lambda run, **_kw: asyncio.run(run(None)))
+    monkeypatch.setattr(tracker, "run_connected", run_connected)
+    return declared
 
 
 def _reset_args(argv: list[str]) -> argparse.Namespace:
@@ -164,20 +170,22 @@ def test_an_operator_org_and_a_registry_org_need_org_before_any_work(
     assert "pass --org (one of: acme, globex)" in capsys.readouterr().err
 
 
-def test_a_named_org_reads_no_registry(monkeypatch) -> None:
+def test_a_named_org_is_checked_once_with_the_registry_read(monkeypatch) -> None:
+    """`--org` wins over the orgs the sources name; the command connects declaring none,
+    reads the registry, so the org's self-service namespaces are known, and the cell is
+    asked about the named org once."""
     from server.tracker.app import embed_index
 
     _configure(monkeypatch, {**_ACME, **_GLOBEX})
     checked: list[tuple[str, ...]] = []
-    _connected(monkeypatch, [], checked)
-    monkeypatch.setattr(
-        registry_sources, "refresh_db_sources", lambda **_kw: pytest.fail("read the registry")
-    )
+    declared = _connected(monkeypatch, [_row("globex", "rec", "tracker-c")], checked)
     cursors = _Cursors()
     monkeypatch.setattr(embed_index, "cursor_state", lambda: cursors)
     args = _reset_args(["--namespace", "tracker-b", "--org", "globex", "--kind", "pr", "--apply"])
     assert args.func(args) == 0
-    assert checked == [] and cursors.cleared == [("globex", "tracker-b", "pr")]
+    assert declared == [{"orgs": ()}] and checked == [("globex",)]
+    assert qs.namespace_entry("globex", "tracker-c") is not None
+    assert cursors.cleared == [("globex", "tracker-b", "pr")]
 
 
 @pytest.mark.parametrize(
@@ -200,12 +208,47 @@ def test_the_contract_check_looks_up_a_source_or_namespace_in_its_org(
         return None
 
     _configure(monkeypatch, {**_ACME, **_GLOBEX})
+    checked: list[tuple[str, ...]] = []
+    _connected(monkeypatch, [], checked)
     monkeypatch.setattr(qa_intel, "close", _close)
-    parser = argparse.ArgumentParser()
-    tracker.register_tracker_contract_check(parser.add_subparsers(dest="command"))
-    args = parser.parse_args(["tracker-contract-check", *flags])
+    args = _contract_args(flags)
     try:
         rc = args.func(args)
     except SystemExit as stopped:
         rc = stopped.code
     assert rc in (1, 2) and said in capsys.readouterr().err
+
+
+def _contract_args(flags: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser()
+    tracker.register_tracker_contract_check(parser.add_subparsers(dest="command"))
+    return parser.parse_args(["tracker-contract-check", *flags])
+
+
+def test_the_contract_check_reads_the_registry_and_checks_a_self_service_source(
+    monkeypatch, capsys
+) -> None:
+    """With self-service sources alone, a namespace resolves its org and its source from
+    the registry the command read, as a read that checks no org's acceptance."""
+    from server.tracker.app import contract
+    from server.tracker.store.source import qa_intel
+
+    async def _close() -> None:
+        return None
+
+    asked: list[str] = []
+
+    async def _check(key: str, database: str) -> None:
+        asked.append(key)
+        raise ConnectionError("refused")
+
+    _configure(monkeypatch, {})
+    checked: list[tuple[str, ...]] = []
+    declared = _connected(monkeypatch, [_row("globex", "rec", "tracker-b")], checked)
+    monkeypatch.setattr(qa_intel, "close", _close)
+    monkeypatch.setattr(contract, "check", _check)
+    args = _contract_args(["--namespace", "tracker-b"])
+    assert args.func(args) == 1
+    assert asked == [qs.registry_key("globex", "rec")] and checked == []
+    assert [d["org_free"].kind for d in declared] == ["read"]
+    assert "globex/rec (record): UNAVAILABLE" in capsys.readouterr().err

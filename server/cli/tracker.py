@@ -10,16 +10,16 @@ import sys
 from typing import TYPE_CHECKING, Any
 
 from server.cli._apply import add_apply_flags
-from server.cli._ch import check_acceptance, dry_run_orgs, run_connected
+from server.cli._ch import check_acceptance, dry_run_orgs, reads, run_connected
 
 if TYPE_CHECKING:
     from server.tracker.api.models import DanglingEdges, TemplateReadiness
 
 
 def tracker_org_of(args: argparse.Namespace) -> str:
-    """The org a tracker command acts in: its `--org`, else the one org the tracker
-    configuration names (the operator's entries, and the registry's rows this process has
-    read). Exits 2 when it names several, or none."""
+    """The org a tracker command acts in: its `--org`, else the one org the tracker sources
+    name, the operator's and the self-service ones (the registry's rows the command read
+    first). Exits 2 when they name several, or none."""
     from server.tracker.domain import sources
 
     if getattr(args, "org", None):
@@ -38,23 +38,21 @@ def tracker_org_of(args: argparse.Namespace) -> str:
     raise SystemExit(2)
 
 
-async def _connected_org(args: argparse.Namespace) -> None:
-    """Inside `run_connected`, with no `--org`: read the registry's rows, take the one org
-    the tracker sources then name (`tracker_org_of`), and check the cell holds it, as
-    `run_connected` checked the org a `--org` names."""
-    if args.org:
-        return
+async def resolve_tracker_org(args: argparse.Namespace) -> None:
+    """On a connected client, before a tracker command's work: read the registry's rows,
+    which a new CLI process has not read, so a self-service source or namespace is known as
+    the operator's are, then set `args.org` to the org the command acts in
+    (`tracker_org_of`). The command checks the cell holds that org next: it connected
+    declaring none, since the org is known only here."""
     from server.tracker.app import registry_sources
 
-    # A new CLI process has read no registry rows: the org follows the sources read.
     await registry_sources.refresh_db_sources(force=True)
     args.org = tracker_org_of(args)
-    await check_acceptance(orgs=dry_run_orgs(args))
 
 
 _ORG_HELP = (
-    "the org of the tracker namespace (default: the one org the tracker configuration "
-    "names; required when it names several)"
+    "the org of the tracker namespace (default: the one org the tracker sources name, the "
+    "operator's and the self-service ones; required when they name several)"
 )
 
 # ----------------------------------------------------------------------
@@ -117,7 +115,8 @@ def _cmd_tracker_dupcheck_fit(args: argparse.Namespace) -> int:
         from server.tracker.app.source import tracker_source
         from server.tracker.store.source import qa_intel
 
-        await _connected_org(args)
+        await resolve_tracker_org(args)
+        await check_acceptance(orgs=dry_run_orgs(args))
         org = str(args.org)
         src = tracker_source(org, args.namespace)
 
@@ -151,7 +150,7 @@ def _cmd_tracker_dupcheck_fit(args: argparse.Namespace) -> int:
         await qa_intel.close()
         return 0 if out.status in ("written", "dry_run") else 1, fit
 
-    code, fit = run_connected(_run, orgs=dry_run_orgs(args))
+    code, fit = run_connected(_run, orgs=())  # the org is checked once resolved
     if args.out and fit:
         pathlib.Path(args.out).write_text(json.dumps(fit, indent=1, default=str))
     return code
@@ -192,7 +191,8 @@ def _cmd_tracker_embed_reset(args: argparse.Namespace) -> int:
     async def _run(ch: Any) -> int:
         from server.tracker.app.embed_index import KINDS, cursor_state
 
-        await _connected_org(args)
+        await resolve_tracker_org(args)
+        await check_acceptance(orgs=dry_run_orgs(args))
         kinds = [k for k in KINDS if not args.kind or k == args.kind]
         state = cursor_state()
         for kind in kinds:
@@ -204,7 +204,7 @@ def _cmd_tracker_embed_reset(args: argparse.Namespace) -> int:
             print(f"{args.namespace}/{kind}: cursor {before} → cleared")
         return 0
 
-    return run_connected(_run, orgs=dry_run_orgs(args))
+    return run_connected(_run, orgs=())  # the org is checked once resolved
 
 
 def register_tracker_embed_reset(sub: Any) -> None:
@@ -330,9 +330,9 @@ def _checked_keys(args: argparse.Namespace) -> tuple[list[str], str] | None:
 
 
 def _cmd_tracker_contract_check(args: argparse.Namespace) -> int:
-    """Read each configured tracker source's schema through its own credential
-    and compare it with the record contract: required tables and columns,
-    optional tables, feature columns and what a sample of their rows holds,
+    """Read each tracker source's schema, the operator's and the self-service ones,
+    through its own credential and compare it with the record contract: required tables
+    and columns, optional tables, feature columns and what a sample of their rows holds,
     which templates the source provides, what item ids follow, the edges of a
     sample whose end matches no item row, and whether each restricted namespace
     declares an audience. `--source` and `--namespace` name one of an org's
@@ -342,9 +342,9 @@ def _cmd_tracker_contract_check(args: argparse.Namespace) -> int:
     import asyncio
     import time
 
-    async def _run() -> int:
+    async def _run(ch: Any) -> int:
         from server.settings import settings
-        from server.tracker.app import contract
+        from server.tracker.app import contract, registry_sources
         from server.tracker.app.sources import (
             audience_checks,
             dangling_edges,
@@ -354,6 +354,9 @@ def _cmd_tracker_contract_check(args: argparse.Namespace) -> int:
         from server.tracker.domain import sources
         from server.tracker.store.source import qa_intel
 
+        # A new CLI process has read no registry rows: the self-service sources are
+        # looked up and checked as the operator's are.
+        await registry_sources.refresh_db_sources(force=True)
         eps = sources.endpoints()
         only = getattr(args, "namespace", "")
         if (picked := _checked_keys(args)) is None:
@@ -424,7 +427,7 @@ def _cmd_tracker_contract_check(args: argparse.Namespace) -> int:
             print(json.dumps(reports, indent=2, default=str))
         return rc
 
-    return asyncio.run(_run())
+    return run_connected(_run, org_free=reads("reads the tracker source registry"))
 
 
 def register_tracker_contract_check(sub: Any) -> None:

@@ -5,6 +5,7 @@ exit code — and the tracker client is closed on every path."""
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 from types import SimpleNamespace
 from typing import Any
@@ -12,6 +13,18 @@ from typing import Any
 import pytest
 
 from server.cli import tracker
+from server.tracker.app import registry_sources
+
+
+@pytest.fixture(autouse=True)
+def _connected_on_no_store(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The command runs on no store, and its registry read finds no row."""
+
+    async def refresh(**_kw: Any) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(registry_sources, "refresh_db_sources", refresh)
+    monkeypatch.setattr(tracker, "run_connected", lambda run, **_kw: asyncio.run(run(None)))
 
 
 def test_json_stdout_parses_when_sources_fail(

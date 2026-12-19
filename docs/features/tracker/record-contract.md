@@ -683,11 +683,15 @@ same statements, tests and privacy predicates run for every source.
 ## Checking a source
 
 ```bash
-loom tracker-contract-check                           # every configured source
+loom tracker-contract-check                           # every source, every org's
 loom tracker-contract-check --source widgets          # one source
 loom tracker-contract-check --namespace tracker-widgets
 loom tracker-contract-check --json
 ```
+
+The command reads the self-service sources from the deployment's ClickHouse and checks
+them with the operator's. `--source` and `--namespace` name one of an org's: the org
+`--org` names, by default the one org the sources name.
 
 The server runs the same check on the first tracker read of each process: it reads the
 schema through the source's own credential (`system.columns`, or `DESCRIBE` per table when

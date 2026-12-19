@@ -146,6 +146,12 @@ def registry_key(org: str, name: str) -> str:
     return f"{org}/{name}"
 
 
+def key_name(key: str) -> str:
+    """The name an org knows a source by, from its key: an operator source's key is its
+    name, and a registry key ends in it (`registry_key`)."""
+    return key.rpartition("/")[2]
+
+
 def host_of(raw: str) -> str:
     """The bare hostname of a host setting: `https://x.example/` and
     `x.example` name the same service (the first value was
@@ -614,6 +620,7 @@ __all__ = [
     "endpoints_for",
     "host_of",
     "key_for",
+    "key_name",
     "mapping_for",
     "namespace_entries",
     "namespace_entries_for",

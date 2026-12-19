@@ -268,10 +268,9 @@ async def _run(args: argparse.Namespace) -> dict[str, Any]:
     from types import SimpleNamespace
 
     from server.cli._ch import check_acceptance, connect_verified, disconnect
-    from server.cli.tracker import tracker_org_of
+    from server.cli.tracker import resolve_tracker_org
     from server.core.ch import get_client, set_query_tag
     from server.insights.app.provider_command import model_command
-    from server.tracker.app import registry_sources
     from server.tracker.store import github_feed as store
 
     # Before any connection: a missing id or key file reads and writes nothing.
@@ -284,10 +283,7 @@ async def _run(args: argparse.Namespace) -> dict[str, Any]:
         await connect_verified(deployment)
         async with model_command():
             try:
-                # This is a new CLI process: an unsuccessful refresh cannot inherit a
-                # previously cached registered source. The org follows the sources read.
-                await registry_sources.refresh_db_sources(force=True)
-                args.org = tracker_org_of(args)
+                await resolve_tracker_org(args)
                 await check_acceptance(orgs=(args.org,))
                 owner = await store.database_uuid(deployment)
                 allowed: set[str] = set()
@@ -388,7 +384,7 @@ def register_tracker_feed(sub: Any) -> None:
             default="",
             help=(
                 "Loom organization of the tracker record; the source is this org's "
-                "(default: the one org the tracker configuration names)"
+                "(default: the one org the tracker sources name)"
             ),
         )
         command.add_argument(

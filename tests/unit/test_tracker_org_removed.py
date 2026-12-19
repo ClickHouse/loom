@@ -5,15 +5,13 @@ boot, and only the upgrade notes mention it."""
 from __future__ import annotations
 
 import logging
-import subprocess
+import re
 from pathlib import Path
-
-import pytest
 
 from server.settings import Settings, unknown_env_keys
 from server.settings._file import read_settings_file
+from tests.unit.tracked_files import ROOT, tracked
 
-ROOT = Path(__file__).resolve().parents[2]
 # Spelled in two parts so this file is not a hit of its own search
 _FIELD = "tracker" + "_org"
 _ENV = "LOOM_" + _FIELD.upper()
@@ -40,15 +38,13 @@ def test_the_old_file_key_is_logged_and_ignored(tmp_path: Path, caplog) -> None:
     assert f"no setting is named {_FIELD}; ignored" in caplog.text
 
 
-@pytest.mark.parametrize("name", [_FIELD, _ENV])
-def test_nothing_reads_or_documents_the_old_name(name: str) -> None:
-    found = subprocess.run(
-        ["git", "grep", "-l", "-w", name, "--", "server", "tests", "deploy", "docs", "sdk"],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert found.returncode in (0, 1), found.stderr
-    hits = set(found.stdout.split()) - _SAYS_TO_REMOVE
-    assert hits == set(), f"{name} is still named in {sorted(hits)}"
+def test_nothing_reads_or_documents_the_old_name() -> None:
+    named = re.compile(rf"\b(?:{_FIELD}|{_ENV})\b".encode())
+    hits = [
+        path
+        for path in tracked("server", "tests", "deploy", "docs", "sdk")
+        if path not in _SAYS_TO_REMOVE
+        and (ROOT / path).is_file()
+        and named.search((ROOT / path).read_bytes())
+    ]
+    assert hits == [], f"{_FIELD} or {_ENV} is still named in {hits}"

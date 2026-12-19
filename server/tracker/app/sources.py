@@ -564,7 +564,7 @@ async def handle_tracker_source_list(input: TrackerSourceListInput) -> TrackerSo
     entries = sources.namespace_entries_for(input.org)
     names = sorted(entries)
     # A namespace may name a source with no endpoint yet: it is listed by its key's name
-    shown = {e.source: e.source.rpartition("/")[2] for e in entries.values()} | {
+    shown = {e.source: sources.key_name(e.source) for e in entries.values()} | {
         k: ep.name for k, ep in by_key.items()
     }
     if not shown:

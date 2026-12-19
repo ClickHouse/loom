@@ -157,6 +157,7 @@ def test_a_registry_row_of_another_org_keeps_its_own_key_and_credential(monkeypa
     qs.set_registered([_row(B, "rec", {"tracker-b": {"repos": ["globex/gears"]}})])
     key = qs.registry_key(B, "rec")
     assert key == "globex/rec" and qs.key_for(B, "rec") == key and qs.key_for(A, "rec") == "rec"
+    assert qs.key_name(key) == qs.key_name("rec") == "rec"
     assert qs.endpoint(key) == qs.endpoints_for(B)["rec"]
     assert (qs.endpoint(key).name, qs.endpoint(key).org, qs.endpoint(key).host) == (
         "rec",

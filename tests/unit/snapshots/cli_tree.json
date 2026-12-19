@@ -65817,7 +65817,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "the org of the tracker namespace (default: the one org the tracker configuration names; required when it names several)",
+       "help": "the org of the tracker namespace (default: the one org the tracker sources name, the operator's and the self-service ones; required when they name several)",
        "metavar": null
       },
       {
@@ -65912,7 +65912,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "the org of the tracker namespace (default: the one org the tracker configuration names; required when it names several)",
+       "help": "the org of the tracker namespace (default: the one org the tracker sources name, the operator's and the self-service ones; required when they name several)",
        "metavar": null
       },
       {
@@ -66047,7 +66047,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "the org of the tracker namespace (default: the one org the tracker configuration names; required when it names several)",
+       "help": "the org of the tracker namespace (default: the one org the tracker sources name, the operator's and the self-service ones; required when they name several)",
        "metavar": null
       },
       {
@@ -66215,7 +66215,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "Loom organization of the tracker record; the source is this org's (default: the one org the tracker configuration names)",
+           "help": "Loom organization of the tracker record; the source is this org's (default: the one org the tracker sources name)",
            "metavar": null
           },
           {
@@ -66383,7 +66383,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "Loom organization of the tracker record; the source is this org's (default: the one org the tracker configuration names)",
+           "help": "Loom organization of the tracker record; the source is this org's (default: the one org the tracker sources name)",
            "metavar": null
           },
           {
@@ -66625,7 +66625,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "Loom organization of the tracker record; the source is this org's (default: the one org the tracker configuration names)",
+           "help": "Loom organization of the tracker record; the source is this org's (default: the one org the tracker sources name)",
            "metavar": null
           },
           {
@@ -66796,7 +66796,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "Loom organization of the tracker record; the source is this org's (default: the one org the tracker configuration names)",
+           "help": "Loom organization of the tracker record; the source is this org's (default: the one org the tracker sources name)",
            "metavar": null
           },
           {
@@ -66941,7 +66941,7 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "Loom organization of the tracker record; the source is this org's (default: the one org the tracker configuration names)",
+           "help": "Loom organization of the tracker record; the source is this org's (default: the one org the tracker sources name)",
            "metavar": null
           },
           {
