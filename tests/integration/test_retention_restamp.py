@@ -157,6 +157,7 @@ async def test_the_backfilled_clause_deletes_by_stamp_and_holds_a_lengthening(ch
 
 
 @pytest.mark.asyncio
+@pytest.mark.skipif(pg.enabled(), reason="a ClickHouse-only deployment")
 async def test_a_clickhouse_only_deployment_keeps_the_clause_that_names_each_namespace() -> None:
     from server.core.ch import get_client
 
