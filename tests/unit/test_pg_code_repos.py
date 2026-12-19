@@ -602,13 +602,12 @@ async def test_the_copy_leaves_out_an_org_whose_deletion_is_past_its_postgres_ba
 
 
 class _Recorder:
-    def __init__(self, rows: list[dict[str, Any]] | None = None) -> None:
+    def __init__(self) -> None:
         self.sent: list[str] = []
-        self.rows = rows or []
 
     async def query_all(self, sql: str, params: Any = None, **k: Any) -> list[dict[str, Any]]:
         self.sent.append(sql)
-        return self.rows
+        return []
 
 
 async def test_sql_access_takes_restricted_repositories_from_the_head(

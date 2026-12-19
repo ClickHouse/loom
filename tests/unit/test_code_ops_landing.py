@@ -1,7 +1,7 @@
-"""A code op is one `pg_registry.landing` block: the namespace registry's waits leave their
-deliveries to it, and the op waits for them all once, after its last step; the repository
-registry's writes only owe theirs. `landing_keeps` returns an answer that reports work left
-undone when that wait runs out, and an op that raises answers its own error."""
+"""A code op is one `pg_registry.landing` block, which answers `PublicationPending` when a
+delivery it waits for is still owed. `landing_keeps` returns an answer that reports work
+left undone instead, an op that raises answers its own error, and under ClickHouse-only a
+code op sends no Postgres statement."""
 
 from __future__ import annotations
 
@@ -27,23 +27,6 @@ def owed(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(pg_mirrors.settings, "pg_mirror_wait_s", 0.05)
     monkeypatch.setattr(pg_mirrors, "POLL_S", 0.01)
     return state
-
-
-async def test_the_directory_rows_wait_at_the_end_of_the_op(owed: dict[str, Any]) -> None:
-    steps: list[str] = []
-
-    @pg_registry.landing()
-    async def op() -> str:
-        await pg_registry.land({"acme": [2]})
-        steps.append("after the write")
-        await pg_registry.land({"acme": [1], "beta": [7]})
-        steps.append("last step")
-        assert owed["polls"] == []  # nothing waited inside the op
-        return "answer"
-
-    assert await op() == "answer"
-    assert steps == ["after the write", "last step"]
-    assert owed["polls"] == [("acme", [1, 2]), ("beta", [7])]
 
 
 async def test_an_owed_row_answers_publication_pending_after_every_step(
