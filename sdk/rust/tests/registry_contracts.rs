@@ -5897,6 +5897,11 @@ fn knowledge_source_inspect() {
         "knowledge.source.inspect:deferred_deletions"
     );
     assert_eq!(
+        encoded["retirements"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:retirements"
+    );
+    assert_eq!(
         encoded["retention_days"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "knowledge.source.inspect:retention_days"

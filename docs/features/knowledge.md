@@ -2313,6 +2313,39 @@ of the listed pages, the listed databases and the pages that listing had; a chil
 out from under them, and its own children, are retired this way. A database query the
 store marks incomplete is an incomplete listing (`listing: incomplete result`).
 
+#### How a retirement is recorded
+
+Every document a source retires leaves a removal record, which names how the retirement
+was decided: `listing` for an item a complete listing lacked and a lookup found gone,
+with the listing's item count and digest (the sha256 over its distinct item ids, sorted,
+each followed by a newline); `lookup` for an item its own lookup found gone or at another
+address; `feed` for a copy a source worker reported gone; `scope_change` for an item that
+left what the source reads (a channel dropped, a selection replaced); `privacy_exclusion`
+for a document put on the exclusion list; `source_removed` for a source removed with its
+documents; and `revocation` for a copy whose access was revoked or lapsed. A source a
+worker reads under a reader profile also records the profile's digest, a paused or
+removed one included. The source's retirement audit row carries the same fields, and so
+does the row of a retirement a legal hold kept back until its release. A record is
+written for each page of up to 1,000 documents before their deletes, and settled after
+them, so a turn that stops part-way leaves no document retired without its record. A
+repository's documents are not a source's: their comparison records only a retirement a
+legal hold keeps back, as `listing` with no count or digest.
+
+`knowledge.source.inspect` answers an administrator of the source's namespace
+`retirements`: the source's documents removed, purged or held back by a legal hold over
+the last 30 days, counted by mechanism and cause, each with its newest time, and its
+newest listing decision (when, the pass, the listing's item count and digest, the profile
+digest, how many documents it retired). For a source whose copies live in a mirror, only
+a platform admin is answered them. `loom knowledge source inspect` prints them as a
+block, each digest cut to its first 8 characters, and the dashboard's source details show
+them under **Retirements**:
+
+```text
+retirements (30 days):
+  listing	gone from Google Drive	3	last 2026-12-01T09:30:00+00:00
+last listing: 2026-12-01T09:30:00+00:00, 40 items listed, digest 1f3a9c02, profile -, 3 retired
+```
+
 ### Change notifications
 
 A `gdrive`, `notion` or `linear` source shown to every reader of its namespace can have

@@ -731,6 +731,7 @@ async def _remove_documents(
             pass_id=pass_id,
             actor=SYNC_WORKER_ACTOR,
             held=held,
+            decided=document_removals.decided_for(src, "rule"),
             rule_id=rule.rule_id,
         )
         metrics.record_governance_removals(
