@@ -10,8 +10,8 @@ authority, where the ClickHouse table is the head's mirror without the sealed to
 - `orgs`: a read of the mirror under a declared `orgs` scope (the barrier);
 - `journal`: each naming of the table is the table argument of a
   `governance_journal.governed_write`, whose stored-row read is on the head under Postgres
-  (`governance_fields.TABLE_KEYS`); the write it wraps is a site of its own, a function
-  and never a lambda;
+  (`governance_fields.TABLE_KEYS`); a statement the write runs is in a function listed on
+  its own, never inline in a lambda;
 - `mention`: a table list, no statement on it.
 
 A site is keyed `<path>::<function>`, a nested function by its enclosing functions
@@ -27,6 +27,8 @@ import re
 from collections.abc import Iterator
 from pathlib import Path
 from typing import NamedTuple
+
+import pytest
 
 from server.core.governance_fields import TABLE_KEYS
 
@@ -165,7 +167,7 @@ def _sites() -> dict[str, _Site]:
 
 def _outside_governed_writes(site: _Site) -> list[str]:
     """The site's namings of the table that are not the table argument of a
-    `governance_journal.governed_write`: a statement a lambda it passes runs, say."""
+    `governance_journal.governed_write`, such as a statement in a lambda it passes."""
     tables = {
         id(n.args[0])
         for n in _own(site.fn)
@@ -208,6 +210,12 @@ async def insert(self, row):
         "loom.code_repos", [row], lambda: self._ch.insert("loom.code_repos", [row])
     )
 """
+_CONSTANT_LAMBDA_WRITE = """
+TABLE = "loom.code_repos"
+
+async def insert(self, row):
+    await governance_journal.governed_write(TABLE, [row], lambda: self._ch.insert(TABLE, [row]))
+"""
 _NESTED_WRITE = """
 async def insert(self, row):
     async def write():
@@ -225,8 +233,28 @@ def test_a_journal_site_wraps_its_statement_in_a_site_of_its_own() -> None:
     lambda_form = _file_sites(ast.parse(_LAMBDA_WRITE), "m.py")
     assert list(lambda_form) == ["m.py::insert"]
     assert _outside_governed_writes(lambda_form["m.py::insert"]) == ["'loom.code_repos'"]
+    constant_form = _file_sites(ast.parse(_CONSTANT_LAMBDA_WRITE), "m.py")
+    assert _outside_governed_writes(constant_form["m.py::insert"]) == ["TABLE"]
 
     nested_form = _file_sites(ast.parse(_NESTED_WRITE), "m.py")
     assert sorted(nested_form) == ["m.py::insert", "m.py::insert.write"]
     assert _outside_governed_writes(nested_form["m.py::insert"]) == []
     assert "pg.enabled()" in ast.unparse(nested_form["m.py::insert.write"].fn)
+
+
+_TWO_CLASSES = """
+class A:
+    def f(self):
+        return "loom.code_repos"
+
+class B:
+    def f(self):
+        return "loom.code_repos"
+"""
+
+
+def test_two_functions_keyed_alike_fail_the_census() -> None:
+    """A class adds nothing to a key, so two methods of one name in one file would share
+    one; the census refuses rather than keep the last."""
+    with pytest.raises(AssertionError, match=re.escape("two functions are keyed m.py::f")):
+        _file_sites(ast.parse(_TWO_CLASSES), "m.py")
