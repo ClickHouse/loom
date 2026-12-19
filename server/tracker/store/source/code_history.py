@@ -476,8 +476,9 @@ class CodeHistoryReads(SourceBase):
         it was reverted (`is_reverted`, or the target of a `reverts` edge
         from a PR the namespace reads) or an issue it reads was traced to it
         (`caused_by`). One statement, oldest first; the label subqueries are
-        keyed reads on `edges`' first key column. A pass-time read for the
-        weekly refit, budgeted as a scan (12,821 rows in 160–180 ms live)."""
+        keyed reads on `edges`' first key column, each beside the ids of the
+        PRs or issues the namespace reads. A pass-time read for the weekly
+        refit, budgeted as a scan."""
         repos = self.repos()
         if not repos:
             return []

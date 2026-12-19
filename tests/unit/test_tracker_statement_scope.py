@@ -201,11 +201,19 @@ async def test_an_edge_a_ref_out_of_scope_asserts_is_not_read_as_ours(monkeypatc
     assert "AS from_reached" in edges.sql and resolve.params["ids"] == [outside]
 
 
+def _without_audience_column() -> None:
+    """The source's report: its restricted tables hold no `audience` column."""
+    described = _full_schema()
+    for columns in described.values():
+        columns.pop("audience", None)
+    reports.mark_for_tests(SOURCE, rc.diff(SOURCE, "loom", described))
+
+
 async def test_a_refusal_names_where_a_person_declares_the_audience_never_an_op(
     monkeypatch,
 ) -> None:
     # values only, and no audience column for them to match: no restricted table is reached
-    reports.reset_for_tests()
+    _without_audience_column()
     refusals = []
     for reader, call in CALLS:
         _, error = await capture(monkeypatch, VALUES, reader, restricted=RESTRICTED, call=call)
@@ -219,7 +227,7 @@ async def test_a_refusal_names_where_a_person_declares_the_audience_never_an_op(
 
 async def test_a_restricted_leg_the_audience_does_not_reach_is_not_read(monkeypatch) -> None:
     # values only, and no audience column for them to match: no restricted table is reached
-    reports.reset_for_tests()
+    _without_audience_column()
     gate = RecordingGate(RESTRICTED)
     monkeypatch.setattr(base, "_gate", gate)
     source = TrackerSource(ORG, VALUES)
@@ -235,6 +243,31 @@ async def test_a_restricted_leg_the_audience_does_not_reach_is_not_read(monkeypa
     gate.statements.clear()
     assert await source._resolve_ids(["x"], {"core_incident"}, tag="resolve") == []
     assert gate.statements == []
+
+
+class _CheckingGate(RecordingGate):
+    """The gate's contract check as on a fresh replica: no report is cached until the
+    check describes the source."""
+
+    async def ensure_contract(self, cfg: Any) -> None:
+        if reports.cached(cfg.credential) is None:
+            reports.mark_for_tests(cfg.credential, rc.diff(SOURCE, "loom", _full_schema()))
+
+
+@pytest.mark.parametrize("reader", ["version_exposure", "similar_bugs"])
+async def test_a_values_audience_is_served_before_the_contract_report_is_cached(
+    monkeypatch, reader
+) -> None:
+    """A reader builds its clause before its first statement: admission runs first, so the
+    clause reads the report the contract check caches, never a cold one."""
+    reports.reset_for_tests()
+    gate = _CheckingGate(RESTRICTED)
+    monkeypatch.setattr(base, "_gate", gate)
+    args, kwargs = READER_CALLS[reader]
+    await getattr(TrackerSource(ORG, VALUES), reader)(ORG, VALUES, *args, **kwargs)
+    assert gate.statements
+    for s in gate.statements:
+        assert "{scope_values:Array(String)}" in s.sql and s.params["scope_values"] == [VALUE]
 
 
 async def test_a_changed_audience_is_read_again_and_an_unchanged_one_is_cached(

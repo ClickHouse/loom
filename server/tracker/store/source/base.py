@@ -216,16 +216,10 @@ class SourceBase:
         self._require_audience()
         return self.cfg
 
-    def _scope(self, table: str, *, alias: str = "") -> ScopeClause:
-        cfg = self._cfg()
-        rep = contract_reports.cached(cfg.credential)
-        column = rep is not None and rep.has_column(table, "audience")
-        return scope_sql(cfg, table, alias=alias, audience_column=column)
-
     def _item_scope(self, alias: str = "") -> str:
         """The item tables' clause, with a trailing " AND ": the namespace's
         repositories, and their private rows only where the audience reaches."""
-        return self._scope("github_issues", alias=alias).sql + " AND "
+        return scope_sql(self._cfg(), "github_issues", alias=alias).sql + " AND "
 
     def _reached_ids(self, *tables: str) -> str:
         """A subquery of the ids among `{ids}` whose rows the namespace reads, each looked up
@@ -241,32 +235,43 @@ class SourceBase:
     def _readable_ids(self, *tables: str) -> str:
         """A subquery of the ids of every row of `tables` the namespace reads. A read that
         counts edges counts only those whose other end is one of them: an edge to a row out
-        of scope changes nothing it answers."""
+        of scope changes nothing it answers. It scans the tables under the scope, so only
+        pass-time reads use it."""
         scope = self._item_scope()
         return " UNION ALL ".join(
             f"SELECT id FROM {self.db}.{table} FINAL WHERE {scope}1" for table in tables
         )
 
-    def _restricted_scope(self, table: str, *, alias: str = "") -> str:
+    async def _audience_column(self, table: str) -> bool:
+        """Whether the source holds a real `audience` column on `table`, from its contract
+        report. A clause is built before its read's first statement, so admission runs
+        here first: its contract check caches the report, which a cold replica does not
+        hold yet, and without it no audience value would be read."""
+        await self._admit()
+        rep = contract_reports.cached(self._cfg().credential)
+        return rep is not None and rep.has_column(table, "audience")
+
+    async def _restricted_clause(self, table: str, alias: str) -> ScopeClause:
+        self._require_restricted(table)
+        column = await self._audience_column(table)
+        return scope_sql(self._cfg(), table, alias=alias, audience_column=column)
+
+    async def _restricted_scope(self, table: str, *, alias: str = "") -> str:
         """A restricted-only table's clause; a standard namespace is refused first,
         and a table the audience does not reach raises `AudienceRequired`."""
-        self._require_restricted(table)
-        clause = self._scope(table, alias=alias)
+        clause = await self._restricted_clause(table, alias)
         if not clause.admits:
             raise self._unreached(table, list(clause.lacking))
         return clause.sql
 
-    def _restricted_scope_or_none(self, table: str, *, alias: str = "") -> str | None:
+    async def _restricted_scope_or_none(self, table: str, *, alias: str = "") -> str | None:
         """`_restricted_scope` for one part of a larger read: None leaves the part out."""
-        self._require_restricted(table)
-        clause = self._scope(table, alias=alias)
+        clause = await self._restricted_clause(table, alias)
         return clause.sql if clause.admits else None
 
-    def _bugs_scope(self) -> str:
-        cfg = self._cfg()
-        rep = contract_reports.cached(cfg.credential)
-        column = rep is not None and rep.has_column("qa_bugs", "audience")
-        return bugs_scope(cfg, audience_column=column).sql
+    async def _bugs_scope(self) -> str:
+        column = await self._audience_column("qa_bugs")
+        return bugs_scope(self._cfg(), audience_column=column).sql
 
     def _scope_params(self) -> dict[str, list[str]]:
         cfg = self._cfg()
@@ -392,7 +397,7 @@ class SourceBase:
         for table in sorted(tables):
             kind = next(k for k, t in KIND_TABLES.items() if t == table)
             if table in CONTAINER_TABLES:
-                clause = self._restricted_scope_or_none(table)
+                clause = await self._restricted_scope_or_none(table)
                 if clause is None:
                     continue
                 where = f"{clause} AND id IN {{ids:Array(UUID)}}"

@@ -18,8 +18,9 @@ from server.tracker.domain.scope import (
     CONTAINER_TABLES,
     RESTRICTED_ONLY,
     Audience,
-    basis,
+    Reach,
     bugs_scope,
+    reach,
     scope_digest,
     scope_sql,
 )
@@ -110,22 +111,22 @@ def test_no_repository_container_or_value_is_ever_part_of_the_text() -> None:
     assert "zz-" not in bugs_scope(ns, audience_column=True).sql
 
 
-def test_the_basis_says_what_admits_each_table_and_the_clause_follows_it() -> None:
+def test_the_reach_says_what_admits_each_table_and_the_clause_follows_it() -> None:
     containers, values = ("acme/incidents",), ("billing",)
     cases = [
-        ("support_cases", containers, values, False, "containers"),
-        ("support_cases", containers, values, True, "containers+values"),
-        ("support_cases", (), values, True, "values"),
-        ("support_cases", (), values, False, "not covered"),
-        ("slack_incidents", containers, values, False, "configured container"),
-        ("slack_incidents", ("acme/widgets",), values, True, "values"),
-        (INSTANCES, containers, values, False, "not covered"),
-        (INSTANCES, containers, values, True, "values"),
+        ("support_cases", containers, values, False, Reach(containers=True)),
+        ("support_cases", containers, values, True, Reach(containers=True, values=True)),
+        ("support_cases", (), values, True, Reach(values=True)),
+        ("support_cases", (), values, False, Reach()),
+        ("slack_incidents", containers, values, False, Reach(whole=True)),
+        ("slack_incidents", ("acme/widgets",), values, True, Reach(values=True)),
+        (INSTANCES, containers, values, False, Reach()),
+        (INSTANCES, containers, values, True, Reach(values=True)),
     ]
     for table, cs, vs, column, expected in cases:
-        assert basis(table, cs, vs, audience_column=column) == expected, (table, cs, column)
+        assert reach(table, cs, vs, audience_column=column) == expected, (table, cs, column)
         clause = scope_sql(_ns(containers=cs, values=vs), table, audience_column=column)
-        assert clause.admits == (expected != "not covered"), (table, cs, column)
+        assert clause.admits == expected.covered, (table, cs, column)
 
 
 def test_the_bug_view_reads_each_class_as_its_own_table_does() -> None:

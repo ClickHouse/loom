@@ -59,7 +59,13 @@ from server.tracker.api.models import (
 )
 from server.tracker.app import contract
 from server.tracker.domain import contract as record_contract
-from server.tracker.domain.scope import RESTRICTED_ONLY, Audience, basis, restricted_repo
+from server.tracker.domain.scope import (
+    RESTRICTED_ONLY,
+    Audience,
+    Reach,
+    reach,
+    restricted_repo,
+)
 from server.tracker.domain.sources import SOURCE_NAME_RE, NamespaceEntry
 from server.tracker.store.source import contract_reports, source_health
 
@@ -1118,7 +1124,11 @@ async def handle_tracker_source_set_audience(
     input: TrackerSourceSetAudienceInput,
 ) -> TrackerSourceSetAudienceOutput:
     """Declare which restricted rows one restricted namespace of a registered tracker
-    reads: an admin of that namespace may, after the same checks a list shows. A new
+    reads. Refuses a namespace the source does not have (`NOT_A_NAMESPACE`), a standard
+    one (`BAD_AUDIENCE`), and a caller who does not administer it. The answer carries
+    `audience_check`, the check `tracker.source.check` shows an admin: what admits each
+    restricted table the source provides, which declared containers no row carries, and
+    values on a table with no `audience` column. Its findings refuse nothing. A new
     version of the registry row carries every other namespace as it was. `audience:
     null` removes it, and the namespace then serves nothing."""
     from server.tracker.app import registry_sources
@@ -1263,6 +1273,15 @@ async def _containers_found(
     return present
 
 
+def _reach_words(r: Reach) -> str:
+    """What admits a table, in the check's words: `containers`, `values`,
+    `containers+values`, `configured container`, or `not covered`."""
+    if r.whole:
+        return "configured container"
+    named = (("containers", r.containers), ("values", r.values))
+    return "+".join(w for w, on in named if on) or "not covered"
+
+
 def _audience_verdict(
     report: Any,
     namespace: str,
@@ -1287,8 +1306,8 @@ def _audience_verdict(
     if report is not None:
         for table in sorted(t for t in RESTRICTED_ONLY if report.provides(t)):
             column = report.has_column(table, "audience")
-            out.tables[table] = basis(
-                table, audience.containers, audience.values, audience_column=column
+            out.tables[table] = _reach_words(
+                reach(table, audience.containers, audience.values, audience_column=column)
             )
             if audience.values and not column:
                 out.notes.append(f"values match nothing in {table}: it has no audience column")

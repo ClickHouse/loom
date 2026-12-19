@@ -599,7 +599,7 @@ class PrReads(SourceBase):
         assert self.cfg is not None
         if not self.cfg.restricted:
             return out
-        scope = self._restricted_scope_or_none("support_cases")
+        scope = await self._restricted_scope_or_none("support_cases")
         if scope is None:
             return {**out, "not_provided": {"escalated": ["audience:support_cases"]}}
         esc = await self._rows(

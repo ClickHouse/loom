@@ -887,11 +887,13 @@ async def test_gold_and_negative_statements_carry_the_predicate_the_period_and_t
     assert await s.duplicate_negatives(ORG, NS, since=since, until=until, limit=7, seed=5) == []
     sql, params = up.calls[-1]
     assert "state_reason IN ('completed', 'not planned')" in sql
-    assert sql.count("NOT IN (SELECT") == 2 and "rel_type IN ('related_to', 'duplicate_of')" in sql
-    # an edge excludes a negative only when its other end is a row the namespace reads
+    assert sql.count("NOT IN (SELECT") == 1 and "rel_type IN ('related_to', 'duplicate_of')" in sql
+    # an edge excludes a negative only when its other end is a row the namespace reads: the
+    # negative is one, so both ends are, and both ends of such an edge are excluded
     flat = " ".join(sql.split())
+    assert "NOT IN (SELECT arrayJoin([from_id, to_id])" in flat
     assert flat.count(f"FINAL WHERE {SCOPE}1") == 4
-    assert "AND to_id IN (SELECT id" in flat and "AND from_id IN (SELECT id" in flat
+    assert "AND from_id IN (SELECT id" in flat and "AND to_id IN (SELECT id" in flat
     assert "cityHash64(source_id, {seed:UInt64})" in sql and "is_private = 0" in sql
     assert params == {"scope_repos": [REPO], "since": since, "until": until, "limit": 7, "seed": 5}
     # Every candidate reader carries QA's version_affected

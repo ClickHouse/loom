@@ -422,14 +422,15 @@ setting; any replica of the newer release still running raises `egress_pending`.
 A restricted tracker namespace reads only the private rows its declared audience reaches,
 and nothing without one ([public and private](../features/tracker/record-contract.md#public-and-private)).
 Before upgrading, add an `audience` to each restricted namespace of
-`LOOM_TRACKER_SOURCES_JSON`; until then the namespace answers every read `not_provided`
-with `lacking: ["audience"]`, and `loom tracker-contract-check` exits 1 naming it. No
-migration is involved. During the rollout an older replica still serves restricted
-namespaces without an audience, and a newer one serves only declared audiences. For a
-registered source, a namespace admin declares the audience (`tracker.source.set_audience`)
-once every replica runs the new release: an older replica that rewrites the source's row
-(a rotate or a mapping change) drops the audience, and the namespace then serves nothing
-until it is declared again.
+`LOOM_TRACKER_SOURCES_JSON`; until then the namespace serves nothing: `tracker.answer`
+sections answer `not_provided` with `lacking: ["audience"]`, every other read answers as
+for a source that cannot serve (`tracker_unavailable: true` on `tracker.item`), and
+`loom tracker-contract-check` exits 1 naming it. No migration is involved. During the
+rollout an older replica still serves restricted namespaces without an audience, and a
+newer one serves only declared audiences. For a registered source, a namespace admin
+declares the audience (`tracker.source.set_audience`) once every replica runs the new
+release: an older replica that rewrites the source's row (a rotate or a mapping change)
+drops the audience, and the namespace then serves nothing until it is declared again.
 
 ## The speaker erasure request
 

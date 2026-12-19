@@ -206,13 +206,16 @@ enforced by Loom statement by statement. Every statement reads only the namespac
 | `qa_bugs`                                                | its public issues          | its public issues, its private issues in a declared container, and its incidents and escalations reached as the tables above are |
 
 A restricted namespace declares its **audience**: `containers` and `values`, up to 300
-entries each. Without one it serves nothing: every read answers `not_provided` with
-`lacking: ["audience"]`, and [the check](#checking-a-source) reports the namespace
-failing. A table the audience reaches by nothing is refused and named under `lacking` as
-`audience:<table>`, never answered as empty. The repositories, containers and values are
-bound as query parameters, never written into a statement, and a cached read is keyed by
-them, so a changed audience applies on a server's next read once that server has refreshed
-its sources: at once on the server that took the change, within
+entries each. Without one it serves nothing. Each `tracker.answer` section answers
+`not_provided` with `lacking: ["audience"]`. Every other op that reads the tracker answers
+as for a source that cannot serve, without the reason: `tracker.item`, `tracker.release`,
+`tracker.component` and `tracker.flaky` answer `tracker_unavailable: true`.
+[The check](#checking-a-source) reports the namespace failing, naming it. A table the
+audience reaches by nothing is refused, never answered as empty: a `tracker.answer`
+section names it under `lacking` as `audience:<table>`. The repositories, containers and
+values are bound as query parameters, never written into a statement, and a cached read
+is keyed by them, so a changed audience applies on a server's next read once that server
+has refreshed its sources: at once on the server that took the change, within
 `LOOM_TRACKER_SOURCES_REFRESH_SECONDS` on the others.
 
 `edges` and `rel_instance_mentions` are read only by the ids of rows already admitted,

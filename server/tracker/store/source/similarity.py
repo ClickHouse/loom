@@ -279,6 +279,7 @@ class SimilarReads(SourceBase):
             """
         else:
             params["paths"] = [p for p in paths if p] or ["\x00loom-no-path"]
+            scope = await self._restricted_scope("core_incidents")
             sql = f"""
                 SELECT 'incident' AS kind, source_id, url, title, created_at, closed_at,
                        '' AS state_reason, primary_component,
@@ -289,7 +290,7 @@ class SimilarReads(SourceBase):
                        arrayMap(f -> arrayExists(s -> endsWith(s, f), stack_functions),
                                 {{paths:Array(String)}}) AS path_hits
                 FROM {self.db}.core_incidents FINAL
-                WHERE {self._restricted_scope("core_incidents")}
+                WHERE {scope}
                   AND (hasAnyTokens(body, {{variants:Array(String)}})
                        OR arrayExists(s -> arrayExists(f -> endsWith(s, f),
                                                        {{paths:Array(String)}}), stack_functions))
@@ -480,24 +481,24 @@ class SimilarReads(SourceBase):
         `related_to` / `duplicate_of` edge in either direction to an issue
         or PR the namespace reads — a hash-ordered sample of `limit`, the
         same rows every pass for one `seed`. A negative nobody labelled as a
-        duplicate is the known noise of this set. Budgeted as a scan (5,077
-        candidates live)."""
+        duplicate is the known noise of this set. A pass-time read, budgeted
+        as a scan: the period's issues, the two edge types, and once the ids
+        of every issue and PR the namespace reads."""
         repos = self.repos()
         if not repos:
             return []
         lim = max(1, min(int(limit), 5000))
         readable = self._readable_ids("github_issues", "github_prs")
+        # every candidate is readable, so an edge to a readable item is one whose
+        # two ends are: one edge read, and the readable ids built once for it
         sql = f"""
             SELECT source_id, created_at
             FROM {self.db}.github_issues FINAL
             WHERE {self._item_scope()}state_reason IN ('completed', 'not planned')
               AND created_at >= {{since:DateTime64(3)}} AND created_at <= {{until:DateTime64(3)}}
-              AND id NOT IN (SELECT from_id FROM {self.db}.edges
+              AND id NOT IN (SELECT arrayJoin([from_id, to_id]) FROM {self.db}.edges
                              WHERE rel_type IN ('related_to', 'duplicate_of')
-                               AND to_id IN ({readable}))
-              AND id NOT IN (SELECT to_id FROM {self.db}.edges
-                             WHERE rel_type IN ('related_to', 'duplicate_of')
-                               AND from_id IN ({readable}))
+                               AND from_id IN ({readable}) AND to_id IN ({readable}))
             ORDER BY cityHash64(source_id, {{seed:UInt64}})
             LIMIT {{limit:UInt32}}
         """

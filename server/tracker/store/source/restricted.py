@@ -102,7 +102,7 @@ class RestrictedReads(SourceBase):
         conds, params = self._area_conds(component, path_prefix, term, "top_function")
         if not conds:
             return []
-        scope = self._restricted_scope("core_incidents")
+        scope = await self._restricted_scope("core_incidents")
         # the area is any of its conditions; the filters below narrow it, so
         # they are AND-ed onto the group, never OR-ed into it
         narrow: list[str] = []
@@ -150,7 +150,7 @@ class RestrictedReads(SourceBase):
         conds, params = self._area_conds(component, "", term or component, "")
         if not conds:
             return []
-        scope = self._restricted_scope("support_cases")
+        scope = await self._restricted_scope("support_cases")
         sql = f"""
             SELECT source_id, url, title, severity, severity_level, primary_component, org_name,
                    spoken_name, cloud_provider, cloud_region, cloud_tier, version_affected,
@@ -185,7 +185,7 @@ class RestrictedReads(SourceBase):
         conds, params = self._area_conds(component, "", term or component, "")
         if not conds:
             return []
-        scope = self._restricted_scope("support_cases")
+        scope = await self._restricted_scope("support_cases")
         sql = f"""
             SELECT org_name, count() AS cases,
                    countIf(severity_level = 'critical') AS critical,
@@ -257,7 +257,7 @@ class RestrictedReads(SourceBase):
             ctx and await self.lacking(("slack_incidents",), unknown_lacks=True)
         ):
             return ctx
-        scope = self._restricted_scope_or_none("slack_incidents")
+        scope = await self._restricted_scope_or_none("slack_incidents")
         if scope is None:
             # the lifecycle is a part only beside a found incident; with none, the
             # refused lifecycle read is the whole answer
@@ -302,12 +302,13 @@ class RestrictedReads(SourceBase):
         extra = _RCA_COLS if table == "core_incidents" else ""
         # The head first, under the audience's clause: the edges and mentions are
         # read by its id only once the namespace may see it
+        scope = await self._restricted_scope(table)
         head = await self._rows(
             "doc_head",
             f"""SELECT id, source_id, url, title, severity_level, primary_component, created_at,
                        closed_at, substring(body, 1, 1200) AS excerpt{extra}
                 FROM {self.db}.{table} FINAL WHERE source_id = {{sid:String}}
-                  AND {self._restricted_scope(table)} LIMIT 1""",
+                  AND {scope} LIMIT 1""",
             {"sid": source_id},
             cache_key=[table, source_id],
         )
@@ -417,7 +418,7 @@ class RestrictedReads(SourceBase):
             "instances": INSTANCES,
             "incidents": "slack_incidents",
         }
-        scopes = {part: self._restricted_scope_or_none(t) for part, t in parts.items()}
+        scopes = {part: await self._restricted_scope_or_none(t) for part, t in parts.items()}
         refused = {part: [f"audience:{parts[part]}"] for part, sql in scopes.items() if sql is None}
         if len(refused) == len(parts):
             raise self._unreached(
@@ -508,7 +509,7 @@ class RestrictedReads(SourceBase):
             params["channel"] = channel
         if not matched and not channel:
             return []
-        conds.insert(0, self._restricted_scope("slack_threads"))
+        conds.insert(0, await self._restricted_scope("slack_threads"))
         sql = f"""
             SELECT source_id, url, title, channel_name, reply_count, participants, severity_level,
                    created_at, substring(body, 1, 300) AS excerpt
@@ -545,7 +546,7 @@ class RestrictedReads(SourceBase):
         minor = str(version).strip()
         if not minor:
             return {}
-        scope = self._restricted_scope(INSTANCES)
+        scope = await self._restricted_scope(INSTANCES)
         lim = max(1, min(int(limit), 50))
         totals, tiers, orgs = await asyncio.gather(
             self._rows(
@@ -612,7 +613,7 @@ class RestrictedReads(SourceBase):
         reason — incident-driven pins a release manager must know about;
         optionally those capped at or below `version`. Restricted."""
         self._require_restricted("version limits")
-        scope = self._restricted_scope(INSTANCES)
+        scope = await self._restricted_scope(INSTANCES)
         # `version_limit_max` is empty on most capped instances (verified live:
         # the reason text carries the link); a version narrows only where it is set
         cond = (

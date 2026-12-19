@@ -187,12 +187,10 @@ class ItemReads(SourceBase):
             WHERE (from_reached OR to_id IN ({reached})){rel_pred}
             LIMIT 2000
         """
-        # `edges` is keyed (rel_type, from_id, to_id) but a read by our ids is a
-        # range scan whatever its shape (live, typed parameters: OR of
-        # the two sides 223k rows / 249 ms warm; the two keyed legs unioned 413k
-        # rows / 387 ms; cold 600–2,600 ms) — the point-read budget lost the
-        # whole QA half of four ops to it, so the graph reads under the scan
-        # budget
+        # `edges` is keyed (rel_type, from_id, to_id), so a read by our ids is a
+        # scan whatever its shape, and the graph reads under the scan budget.
+        # The lookups of our ends are keyed reads of a granule or so per ref,
+        # built once for the statement
         raw = await self._rows(
             "edges",
             sql,
@@ -684,7 +682,7 @@ class ItemReads(SourceBase):
                 "(has(affected_versions, {version:String}) OR position(body, {version:String}) > 0)"
             )
             params["version"] = version
-        scope = self._bugs_scope()
+        scope = await self._bugs_scope()
         sql = f"""
             SELECT source_id, url, title, source, severity_level, primary_component, labels,
                    affected_versions, has_test, reactions_total, created_at, closed_at,

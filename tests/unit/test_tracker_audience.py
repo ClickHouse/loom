@@ -31,7 +31,7 @@ from server.tracker.app.sources import (
 )
 from server.tracker.domain import contract as rc
 from server.tracker.domain.columns import INSTANCES
-from server.tracker.domain.scope import Audience
+from server.tracker.domain.scope import Audience, Reach
 from server.tracker.store.source import source_health
 from tests.unit.test_tracker_source_add import ORG, PRIV, _add_input, _auth, _cfg
 from tests.unit.test_tracker_sources import _full_schema
@@ -395,6 +395,18 @@ async def test_the_namespaces_of_a_source_are_checked_with_one_read_of_their_con
         ("tracker-b", 1, ["acme/b"]),
         ("tracker-c", 1, []),
     ]
+
+
+def test_the_check_words_what_admits_each_table() -> None:
+    cases = [
+        (Reach(containers=True), "containers"),
+        (Reach(values=True), "values"),
+        (Reach(containers=True, values=True), "containers+values"),
+        (Reach(whole=True), "configured container"),
+        (Reach(), "not covered"),
+    ]
+    for r, words in cases:
+        assert h._reach_words(r) == words, r
 
 
 async def test_values_on_a_table_without_the_column_are_noted() -> None:
