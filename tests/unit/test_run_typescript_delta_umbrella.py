@@ -289,6 +289,51 @@ def test_umbrella_workspace_members_resolve_unbuilt_packages(tmp_path: Path) -> 
     assert json.loads((repo / "packages/app/tsconfig.json").read_text()) == {"include": ["src"]}
 
 
+def test_a_window_that_retargets_a_package_export_rebuilds_every_member(tmp_path: Path) -> None:
+    """The rewrite maps `@x/lib` to the source of the file its `exports` names in each
+    other member's config, so retargeting `packages/lib/package.json` from
+    `./dist/index.js` to `./dist/two.js` moves `app`'s import to `lib/src/two.ts`,
+    though no file of `app` changed. The window rebuilds every member, `app` through the
+    new alias. A manifest edit that moves no alias, a version bump, rebuilds `lib`
+    alone, and so does a retarget on a pass without the rewrite."""
+    repo = tmp_path / "repo"
+
+    def lib_manifest(target: str, **extra: str) -> str:
+        return json.dumps({"name": "@x/lib", **extra, "exports": {".": target}})
+
+    files = {
+        "pnpm-workspace.yaml": 'packages:\n  - "packages/*"\n',
+        "tsconfig.json": json.dumps(
+            {"files": [], "references": [{"path": "packages/app"}, {"path": "packages/lib"}]}
+        ),
+        "packages/app/package.json": json.dumps({"name": "@x/app"}),
+        "packages/app/tsconfig.json": json.dumps({"include": ["src"]}),
+        "packages/app/src/a.ts": 'import { b } from "@x/lib";\nexport const a = b;\n',
+        "packages/lib/package.json": lib_manifest("./dist/index.js"),
+        "packages/lib/tsconfig.json": json.dumps({"include": ["src"]}),
+        "packages/lib/src/index.ts": "export const b = 1;\n",
+        "packages/lib/src/two.ts": "export const b = 2;\n",
+    }
+    for rel, text in files.items():
+        path = repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    _git(tmp_path, "init", "-q", str(repo))
+    base = _commit(repo, "base")
+    (repo / "packages/lib/package.json").write_text(lib_manifest("./dist/two.js"))
+    head = _commit(repo, "retarget")
+    log = _run(tmp_path, repo, base, head)
+    assert _targets(_runs(log)) == ["packages/app", "packages/lib"]
+    app = _indexed_tsconfigs(tmp_path)["packages/app"]
+    assert app["compilerOptions"]["paths"] == {"@x/lib": ["../lib/src/two.ts"]}
+    log = _run(tmp_path, repo, base, head, {"SCIP_TS_PATHS": "0"})
+    assert _targets(_runs(log)) == ["packages/lib"]
+    (repo / "packages/lib/package.json").write_text(lib_manifest("./dist/two.js", version="1.0.1"))
+    bumped = _commit(repo, "bump")
+    log = _run(tmp_path, repo, head, bumped)
+    assert _targets(_runs(log)) == ["packages/lib"]
+
+
 def test_umbrella_root_is_indexed_as_member_projects(tmp_path: Path) -> None:
     repo = _repo(tmp_path)
     head = _git(repo, "rev-parse", "HEAD")

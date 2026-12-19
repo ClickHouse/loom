@@ -2915,6 +2915,41 @@ def test_a_package_json_above_a_member_selects_the_member_it_scopes(tmp_path: Pa
     assert _selected(tmp_path, projects, "pkg/package.json", base=base) == []
 
 
+def test_a_linked_package_json_selects_by_the_file_it_names(tmp_path: Path) -> None:
+    """`pkg/package.json` may be a link to `pkg/manifest.json`, which TypeScript reads
+    through it: retargeting `#shared` in `manifest.json` alone moves the import of
+    `pkg/app/a.ts` from `one.ts` to `two.ts` (TypeScript 5.9.3), and the window lists
+    only `pkg/manifest.json`. It counts as a change of the manifest the link names: it
+    selects `pkg/app`, the member that manifest is nearest to, and the config check
+    counts it. A root `package.json` linked the same way keeps the full set."""
+    node = {"module": "nodenext", "moduleResolution": "nodenext", "noEmit": True}
+    leaf = json.dumps({"compilerOptions": node, "include": ["."]})
+    _write(tmp_path, "root.json", json.dumps({"name": "root", "private": True}))
+    (tmp_path / "package.json").symlink_to("root.json")
+    _write(tmp_path, "tsconfig.json", _umbrella("pkg/app", "lib"))
+    for member in ("pkg/app", "lib"):
+        _write(tmp_path, f"{member}/tsconfig.json", leaf)
+    _write(tmp_path, "pkg/app/a.ts", 'import { v } from "#shared";\nexport const w = v;\n')
+    _write(tmp_path, "pkg/app/one.ts", "export const v = 1;\n")
+    _write(tmp_path, "pkg/app/two.ts", 'export const v = "two";\n')
+    _write(tmp_path, "lib/l.ts", "export const l = 1;\n")
+    (tmp_path / "pkg/package.json").symlink_to("manifest.json")
+    projects = discover_umbrella_projects(tmp_path)
+    assert projects == ["pkg/app", "lib"]
+
+    def manifest(target: str) -> None:
+        imports = {"#shared": target}
+        _write(tmp_path, "pkg/manifest.json", json.dumps({"type": "module", "imports": imports}))
+
+    manifest("./app/one.js")
+    base = _commit(tmp_path, "base")
+    manifest("./app/two.js")
+    _commit(tmp_path, "head")
+    assert _selected(tmp_path, projects, "pkg/manifest.json", base=base) == ["pkg/app"]
+    assert _run("has-config", tmp_path, "pkg/manifest.json", "--", *projects).returncode == 0
+    assert _selected(tmp_path, projects, "root.json", base=base) == projects
+
+
 def _collapsed(root: Path, member_config: str, base: str, head: str, *others: str) -> str:
     """A root that names `member_config` and `others`, whose config holds `base` in the
     first commit and `head` in the second, which is checked out; the first commit."""

@@ -17,8 +17,9 @@
 # indexed as a whole. A delta still bounds the converted output with
 # --changed-files, and only the projects that contain those files, or that lie below a
 # changed package.json nearest to them, are indexed unless a shared config or lockfile
-# changed. A window that changes a manifest, lockfile, tsconfig or jsconfig of one
-# project, or of a selected member, or a config a reference or a named project reads a
+# changed, or, with the paths rewrite, a package's name or export targets did. A window
+# that changes a manifest, lockfile, tsconfig or jsconfig of one project, or of a selected
+# member, or a config a reference or a named project reads a
 # project through, or one any of them
 # extends, or an umbrella tsconfig the member list is read from (every member, then),
 # converts the whole index instead, and lists as deleted each tracked file
@@ -541,9 +542,12 @@ if [[ "$BASE" != "--full" ]]; then
       CONFIG_ONLY_REBUILD=1
     fi
   else
-    # `--base`: a change to a config that was a hub at the base keeps every member too
+    # `--base`: a change to a config that was a hub at the base keeps every member too, as
+    # does one that moves an alias the paths rewrite writes into every member's config
+    rewrite=()
+    [[ "$SCIP_TS_PATHS" == "1" ]] && rewrite=(--workspace-paths)
     "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" filter --checkout "$CHECKOUT" "${UMBRELLA[@]}" \
-      --base "$BASE" "${filter_args[@]}" -- "${PROJECTS[@]}" >"$WORK/filtered"
+      "${rewrite[@]}" --base "$BASE" "${filter_args[@]}" -- "${PROJECTS[@]}" >"$WORK/filtered"
     if [[ -s "$WORK/filtered" ]]; then
       mapfile -t -d '' PROJECTS <"$WORK/filtered"
     else

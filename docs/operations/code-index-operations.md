@@ -897,7 +897,11 @@ memory the workers process has. The full index of such a tree takes about an hou
   that is no file path looks for, such as the nearest one to its config, a created or
   deleted one included; and of each member a changed `package.json` above it is the
   nearest one to at either end of the window, as TypeScript reads a file's `type`,
-  `imports` and self-named `exports` from that one),
+  `imports` and self-named `exports` from that one; and of every member when the
+  workspace `paths` rewrite runs and a changed `package.json` moves a package's `name`,
+  `exports`, `types`, `module` or `main`, from which the rewrite writes an alias into
+  each other member's config; a `package.json` that is a link changes when the file it
+  names does),
   since a `paths` alias or a package's `exports` can retarget an import in a file that did
   not change. Such a rebuild lists as deleted each tracked file it no longer compiles (one
   a tsconfig's `files` or `include` stopped naming), so its compiler rows are retired

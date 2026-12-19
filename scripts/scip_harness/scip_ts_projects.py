@@ -7,9 +7,11 @@ workspace: scip-typescript loads every referenced project at once and can
 exhaust the heap. This helper expands that root to its member project
 directories or explicit tsconfig files, and on a delta pass keeps only the
 members that contain a changed path, or whose directory a changed `package.json`
-above it is the nearest one to at either end of the window. A change to a shared
-config or lockfile, or to an umbrella config the members are read from, falls back
-to the full member set, and so does a TypeScript path that no
+above it is the nearest one to at either end of the window, a `package.json` link
+changing when the file it names does (`manifest_links`). A change to a shared config
+or lockfile, to an umbrella config the members are read from, or, where the workspace
+`paths` rewrite runs, to a package's name or export targets (`exports_moved`), falls
+back to the full member set, and so does a TypeScript path that no
 member owns when the window also selects a member or changes a manifest, a
 lockfile, a tsconfig or a jsconfig. A window whose only changes are such paths
 selects none: the merge keeps a document only from a member that owns it.
@@ -1467,6 +1469,91 @@ def manifests_above(checkout: Path, projects: Iterable[str]) -> frozenset[str]:
     return frozenset(found)
 
 
+def manifest_links(checkout: Path, projects: Iterable[str]) -> dict[str, frozenset[str]]:
+    """The `package.json` names the filter and the config check read a change of by name,
+    each tracked one and each in or above one of `projects`' directories, by each other
+    name git can report a change of one under (`_reported_names`): the file a link among
+    them names, and each link on the way. TypeScript reads a manifest through its links,
+    so a window that changes only the file one leads to changes that manifest."""
+    root = checkout.resolve()
+    listed = _git_out(checkout, "ls-files", "-z", "--", ":(glob)**/package.json")
+    names = {os.fsdecode(name) for name in listed.split(b"\0") if name}
+    for project in projects:
+        scope = Path(project_scope(project))
+        names.update(f"{d.as_posix()}/package.json" for d in (scope, *scope.parents))
+    links: dict[str, set[str]] = {}
+    for name in map(posix_path, names):
+        for other in _reported_names(checkout / name, checkout, root) - {name}:
+            links.setdefault(other, set()).add(name)
+    return {other: frozenset(found) for other, found in links.items()}
+
+
+def _with_links(paths: list[str], links: dict[str, frozenset[str]]) -> list[str]:
+    """`paths`, and the manifest each one stands for (`manifest_links`)."""
+    return [*paths, *(name for p in paths for name in sorted(links.get(posix_path(p), ())))]
+
+
+# The fields the workspace rewrite reads a package's aliases from (`scip_ts_paths.py`
+# `workspace_packages`, `paths_for`)
+_ALIAS_FIELDS = ("name", "exports", "types", "module", "main")
+
+
+def _alias_fields(data: object) -> tuple[object, ...] | None:
+    """A manifest's `_ALIAS_FIELDS`, None when the rewrite lists no package for it: no
+    JSON object, or no name."""
+    if not isinstance(data, dict) or not isinstance(data.get("name"), str) or not data["name"]:
+        return None
+    return tuple(data.get(field) for field in _ALIAS_FIELDS)
+
+
+def _manifest_at(data: bytes) -> object:
+    """A `package.json` as the rewrite reads it: JSON, a byte that is not UTF-8 replaced;
+    None when it is no JSON."""
+    try:
+        return json.loads(data.decode("utf-8", "replace"))
+    except (ValueError, RecursionError):
+        return None
+
+
+def exports_moved(checkout: Path, base: str | None, paths: Iterable[str]) -> bool:
+    """Whether a window that changes `paths` moves an alias the workspace rewrite writes
+    into the configs of the members (`scip_ts_paths.py`): one changes, adds or deletes a
+    `package.json` the rewrite reads, outside node_modules and dot-directories, whose
+    name or export targets (`_ALIAS_FIELDS`) differ at `base`. The rewrite maps each
+    package's name to the source of the file those name in each other member's config,
+    so the window moves an import of a member whose files it does not change. Without
+    `base`, or where the base holds the manifest as a link or past the read limit, each
+    such `package.json` moves one."""
+    wanted = {
+        path
+        for path in map(posix_path, paths)
+        if Path(path).name == "package.json"
+        and "node_modules" not in Path(path).parts
+        and not any(part.startswith(".") for part in Path(path).parts[:-1])
+    }
+    if not wanted:
+        return False
+    if not base:
+        return True
+    tree = _tree_at(checkout, base, wanted)
+    if wanted & tree.links.keys():
+        return True
+    sizes = _sizes_at(checkout, list(tree.asked))
+    if any(size > _BASE_CONFIG_LIMIT for size in sizes.values()):
+        return True
+    before: dict[str, object] = {}
+    for oid, data in _read_blobs(checkout, list(tree.asked)):
+        before.update(dict.fromkeys(tree.asked[oid], _alias_fields(_manifest_at(data))))
+    for path in wanted:
+        try:
+            head = _manifest_at((checkout / path).read_bytes())
+        except OSError:  # deleted at the head, or no file there
+            head = None
+        if _alias_fields(head) != before.get(path):
+            return True
+    return False
+
+
 def _nearest_above(path: str, project: str, manifests: frozenset[str]) -> bool:
     """Whether `path` is a `package.json` in a directory above `project`'s that is the
     nearest one to it at the base or at the head: none of `manifests`, those the head holds
@@ -1608,6 +1695,12 @@ def main(argv: list[str] | None = None) -> int:
         help="with --umbrella, the window's base commit: a change to a config that was an "
         "umbrella config there keeps the full set too (`hubs_at`)",
     )
+    filt.add_argument(
+        "--workspace-paths",
+        action="store_true",
+        help="the pass writes the workspace's `paths` aliases into the members' configs "
+        "(scip_ts_paths.py): a window that moves one keeps the full set (`exports_moved`)",
+    )
     filt.add_argument("--changed-file-list", type=Path)
     filt.add_argument("--deleted-file-list", type=Path)
     filt.add_argument("projects", nargs="*")
@@ -1685,11 +1778,10 @@ def main(argv: list[str] | None = None) -> int:
     elif args.cmd == "has-config":
         changed = _read_lines(args.changed_file_list) + _read_lines(args.deleted_file_list)
         try:
-            extended = (
-                extended_configs(args.checkout, args.projects)
-                if args.checkout
-                else _NOTHING_EXTENDED
-            )
+            extended = _NOTHING_EXTENDED
+            if args.checkout:
+                extended = extended_configs(args.checkout, args.projects)
+                changed = _with_links(changed, manifest_links(args.checkout, args.projects))
         except Exception as e:  # noqa: BLE001 — exit 1 would read as "no config changed"
             print(f"has-config: cannot follow the tsconfig extends chains: {e}", file=sys.stderr)
             return 2
@@ -1705,11 +1797,16 @@ def main(argv: list[str] | None = None) -> int:
             extended_configs(args.checkout, args.projects) if args.checkout else _NOTHING_EXTENDED
         )
         hubs: frozenset[str] = frozenset()
+        moved = False
         try:
             if args.umbrella and args.checkout:
                 hubs = umbrella_configs(args.checkout)
                 if args.base:
                     hubs |= hubs_at(args.checkout, args.base, changed, args.projects)
+            if args.checkout:
+                changed = _with_links(changed, manifest_links(args.checkout, args.projects))
+                if args.workspace_paths:
+                    moved = exports_moved(args.checkout, args.base, changed)
         except DiscoveryUnbounded as e:
             print(f"filter: {e}", file=sys.stderr)
             return 2
@@ -1722,8 +1819,12 @@ def main(argv: list[str] | None = None) -> int:
             if args.checkout and not _in_tree(args.checkout, project)
         )
         manifests = manifests_above(args.checkout, args.projects) if args.checkout else frozenset()
-        projects = select_projects_for_delta(
-            list(args.projects), changed, extended, hubs, missing, manifests
+        projects = (
+            list(args.projects)
+            if moved
+            else select_projects_for_delta(
+                list(args.projects), changed, extended, hubs, missing, manifests
+            )
         )
     # One NUL-terminated path per record: a member directory is a path, so a space, a
     # tab or a newline in it is a byte of the name, not a record break. The shell loads
