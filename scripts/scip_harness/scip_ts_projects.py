@@ -41,7 +41,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path, PurePosixPath
 from typing import Any, NamedTuple
 
@@ -308,6 +308,7 @@ class _Tree:
         self.configs = configs
         self.fallback = fallback
         self.typescript = typescript
+        self.rev: str | None = None
         self.members = members
         self.expanded = expanded
         self.fingerprint = fingerprint
@@ -551,6 +552,7 @@ def build_base_tree(checkout: Path, base_rev: str, typescript: str | None = None
             return _Tree(configs={}, fallback="the BASE tree could not be built")
         base_checkout = Path(temp)
         tree = load_tree(base_checkout, typescript)
+        tree.rev = base_rev
         if not tree.fallback:
             expanded: set[str] = set()
             members = discover_umbrella_projects(base_checkout, tree=tree, expanded=expanded)
@@ -1542,13 +1544,23 @@ def _scope_owners(projects: list[str], path: str) -> list[str]:
     return [project for project in owners if scope_specificity(project) == best]
 
 
-def _nearest_package_manifest(scope: str, checkout: Path | None) -> str | None:
-    if checkout is None:
+def _nearest_package_manifest(
+    scope: str, checkout: Path | None, exists: Callable[[str], bool] | None = None
+) -> str | None:
+    """The nearest package manifest enclosing `scope`. `exists` defaults to the
+    HEAD checkout's filesystem; a BASE-revision walk passes a `git show` reader."""
+    if checkout is None and exists is None:
         return None
+    if exists is None:
+        assert checkout is not None
+
+        def exists(rel: str) -> bool:
+            return (checkout / rel).is_file()
+
     current = "" if scope in ("", ".") else posix_path(scope).rstrip("/")
     while True:
         candidate = f"{current}/package.json" if current else "package.json"
-        if (checkout / candidate).is_file():
+        if exists(candidate):
             return candidate
         if not current:
             return None
@@ -1569,33 +1581,68 @@ _MANIFEST_RESOLUTION_FIELDS = (
 )
 
 
-def _manifest_has_resolution_fields(checkout: Path, manifest: str) -> bool:
+def _base_revision_reader(checkout: Path, rev: str) -> Callable[[str], bytes | None]:
+    """A BASE revision's file reader: `git show <rev>:<path>` reads objects
+    without touching the HEAD checkout's files or writing in `.git`."""
+
+    def read(rel: str) -> bytes | None:
+        proc = subprocess.run(
+            ["git", "-C", str(checkout), "show", f"{rev}:{rel}"],
+            capture_output=True,
+            check=False,
+        )
+        return proc.stdout if proc.returncode == 0 else None
+
+    return read
+
+
+def _manifest_has_resolution_fields(read: Callable[[str], bytes | None], manifest: str) -> bool:
     """Whether this package.json carries fields Node/TypeScript resolve
     through (imports, exports, type, entry points). A metadata-only edit does
-    not change what a nested member resolves from it."""
+    not change what a nested member resolves from it. A manifest the revision
+    does not carry reads as if it did."""
+    raw = read(manifest)
+    if raw is None:
+        return True
     try:
-        data = json.loads((checkout / manifest).read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError):
+        data = json.loads(raw.decode("utf-8-sig"))
+    except (ValueError, UnicodeDecodeError):
         return True
     return isinstance(data, dict) and any(field in data for field in _MANIFEST_RESOLUTION_FIELDS)
 
 
-def _enclosing_manifest_members(projects: list[str], checkout: Path | None, path: str) -> list[str]:
+def _enclosing_manifest_members(
+    projects: list[str],
+    checkout: Path | None,
+    path: str,
+    read: Callable[[str], bytes | None] | None = None,
+) -> list[str]:
     """Members that resolve this package.json as their nearest enclosing
     package manifest: directory at or under the manifest's directory and no
     closer package.json. A member nested under another member's directory is
     only pulled when the manifest carries resolution fields the nested member
-    can consume."""
+    can consume. `read` defaults to the HEAD checkout's files; a BASE-revision
+    reader walks the tree as it stood at BASE, so a deleted (or newly added)
+    manifest still selects the members whose nearest manifest it was there."""
     if checkout is None:
         return []
     manifest = posix_path(path)
     if PurePosixPath(manifest).name != "package.json":
         return []
+    if read is None:
+
+        def read(rel: str) -> bytes | None:
+            file = checkout / rel
+            return file.read_bytes() if file.is_file() else None
+
+    def exists(rel: str) -> bool:
+        return read(rel) is not None
+
     manifest_dir = str(PurePosixPath(manifest).parent)
     manifest_dir = "." if manifest_dir in ("", ".") else posix_path(manifest_dir)
     if manifest_dir == ".":
         return list(projects)
-    resolution_fields = _manifest_has_resolution_fields(checkout, manifest)
+    resolution_fields = _manifest_has_resolution_fields(read, manifest)
     scopes = [(project, project_scope(project)) for project in projects]
     out: list[str] = []
     for project, scope in scopes:
@@ -1609,7 +1656,7 @@ def _enclosing_manifest_members(projects: list[str], checkout: Path | None, path
             for other, other_scope in scopes
         ):
             continue
-        if _nearest_package_manifest(scope, checkout) == manifest:
+        if _nearest_package_manifest(scope, None, exists) == manifest:
             out.append(project)
     return out
 
@@ -1881,6 +1928,14 @@ def select_projects_for_delta(
                 for project in _enclosing_manifest_members(projects, checkout, path):
                     if project not in touched:
                         touched.append(project)
+                # a deleted or newly-added manifest is nobody's nearest one on
+                # the HEAD tree: also take the members whose nearest enclosing
+                # manifest at BASE was this path
+                if base_tree is not None and base_tree.rev:
+                    base_read = _base_revision_reader(checkout, base_tree.rev)
+                    for project in _enclosing_manifest_members(projects, checkout, path, base_read):
+                        if project not in touched:
+                            touched.append(project)
             for project in touched:
                 add(project)
             for project in _competing_member_targets(

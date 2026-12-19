@@ -3149,6 +3149,53 @@ def test_an_enclosing_package_manifest_edit_selects_its_member_users(
     assert delta["kept"] == full["kept"]
 
 
+def test_a_deleted_enclosing_package_manifest_selects_its_base_member_users(
+    tmp_path: Path, compiler: str
+) -> None:
+    _repo(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps({"files": [], "references": [{"path": "pkg"}]}),
+            "pkg/package.json": json.dumps(
+                {
+                    "name": "pkg",
+                    "type": "module",
+                    "imports": {"#shared": "./app/one.js"},
+                }
+            ),
+            "pkg/tsconfig.json": json.dumps(
+                {"include": ["app"], "references": [{"path": "./ref"}]}
+            ),
+            "pkg/app/tsconfig.json": json.dumps(
+                {
+                    "compilerOptions": {
+                        "module": "NodeNext",
+                        "moduleResolution": "NodeNext",
+                    },
+                    "include": ["*.ts"],
+                }
+            ),
+            "pkg/app/a.ts": 'import { value } from "#shared";\nexport const a = value;\n',
+            "pkg/app/one.ts": "export const value = 1;\n",
+            "pkg/app/two.ts": "export const value = 2;\n",
+            "pkg/ref/tsconfig.json": json.dumps({"include": ["*.ts"]}),
+            "pkg/ref/r.ts": "export const r = 1;\n",
+        },
+    )
+    base = _git(tmp_path, "rev-parse", "HEAD")
+    (tmp_path / "pkg" / "package.json").unlink()
+    _commit(tmp_path, "delete the enclosing manifest")
+    assert _resolve_package_import(tmp_path, compiler, "pkg/app/a.ts", "#shared") == "UNRESOLVED"
+    members = _MOD.discover_umbrella_projects(tmp_path)
+    assert members == ["pkg/app", "pkg/ref"]
+    _members, selected, dropped, tree, _base_tree = _selection(tmp_path, base, ["pkg/package.json"])
+    assert selected == members
+    assert dropped == []
+    full = _merged(tmp_path, members, tree=tree)
+    delta = _merged(tmp_path, selected, members, tree)
+    assert delta["kept"] == full["kept"]
+
+
 def _resolve_manifest_import(
     root: Path, compiler: str, config_rel: str, importer: str, specifier: str
 ) -> str:
