@@ -10620,6 +10620,7 @@ in ClickHouse as before.
      unread and nothing else behind. `tests/unit/test_revalidation_core.py` (a state
      without the key starts a rotation, and an unknown key in it stays) checks N's side;
      the mixed-version gate does not check this rule.
+
 517. **A keyed write applies once, and a keyed call fails closed** (migration
      `286_memory_client_op_id.sql`: `client_op_id` on `loom.memory` and
      `loom.memory_versions`): N takes an idempotency key on every op that is not read-only
