@@ -10,8 +10,8 @@ another is fetched when it is first named (`fetch-reranker <alias>` gets it ahea
 fastembed truncates each query and passage pair at the length the model's tokenizer
 files state (the longer of the two loses tokens first), which is the pinned input limit:
 the files are checked by sha256, and `fetch-reranker` checks that limit against the pin.
-It pads a batch of pairs to its longest, so on few threads each pair runs in a batch of
-its own (`ONE_PAIR_MAX_THREADS`).
+It pads a batch of pairs to its longest, so a process with few threads runs each pair in a
+batch of its own and one with more runs small batches (`ONE_PAIR_MAX_THREADS`).
 `fastembed` is the optional `local-embedder` extra, imported lazily.
 """
 
@@ -41,18 +41,30 @@ LOAD_RETRY_S = 60.0
 # query would hold the one inference slot.
 QUERY_CHARS = 2000
 # not a setting: how long before its caller's cut (`cut_deadline`) a search stops waiting
-# for the slot, keeping its order as busy, so it still answers with its hits after the
-# rerank (search.query's memory section reads the request's line after it)
+# for the slot, keeping its order as busy, so the steps after the rerank still finish before
+# the cut: search.query's memory section then reads the namespace's serve line to drop the
+# hits off it (`serve_line.drop_off_line_search_hits`)
 CUT_RESERVE_S = 0.5
-# not a setting: how often a search waiting for the slot reads its caller's cut again, which
-# a provider wait meanwhile moves out
+# not a setting: how often a search waiting for the slot reads its caller's cut again. A
+# provider wait meanwhile pauses the cut's clock: the time left stops falling but never rises,
+# so the wait may run longer than a first reading allowed.
 _RECHECK_S = 0.25
-# not a setting: the threads up to which each pair runs in a batch of its own. In a batch
-# every pair is padded to the longest, so one passage dense in tokens (a table rule is a
-# token per dash) makes each pair cost as much as it: on one thread `minilm-l6` took 7.9 s
-# rather than 3.6 s for 30 passages of 800 characters from a page with tables. One pair at a
-# time was as fast or faster on prose up to four threads; from eight, one batch was faster.
-ONE_PAIR_MAX_THREADS = 4
+# not a setting: the threads up to which each pair runs in a batch of its own, and the batch
+# above them. In a batch every pair is padded to the longest, so one passage dense in tokens
+# (a table rule is a token per dash) makes each pair cost as much as it, in time and in ONNX
+# Runtime's working memory: for 30 passages of 800 characters from a page with tables,
+# `minilm-l6` took 7.9 s on one thread in one batch rather than 3.6 s one pair at a time,
+# and one batch peaked 1.6 GB above the loaded model, against 55 MB one pair at a time and
+# 440 MB eight at a time. One pair at a time cost prose at most 5% up to six threads and 9
+# to 15% at seven; above six, batches of eight kept prose within a few percent of one batch.
+ONE_PAIR_MAX_THREADS = 6
+MANY_THREADS_BATCH = 8
+# not a setting: the characters a pair's fixed cost in a run is worth, counted per pair in
+# the rate estimate (`_Turns.rate`). One pair at a time, a run cost `minilm-l6` about 6 ms
+# beyond its text on one thread and 2.4 ms on four, about 100 characters' worth; counting
+# text alone, one short passage recorded 1.5 to 1.8 times the rate of 30 long ones, which
+# would make a long search that waits busy too soon.
+PAIR_CHARS = 100
 
 
 class _CrossEncoder(Protocol):
@@ -73,8 +85,8 @@ class Unready(Exception):
 
 
 class Busy(Exception):
-    """Contention for the slot in this process (`LocalReranker.scores` says when): a kept
-    order, not a failed call."""
+    """No turn at the slot in this process in time (`LocalReranker.scores` says when): a
+    kept order, not a failed call."""
 
     def __init__(self, alias: str) -> None:
         super().__init__(f"builtin:local:{alias} is busy")
@@ -87,7 +99,8 @@ class _Turns:
     not none, because search.query runs its memory and knowledge sections at once and both
     rerank (the namespace's `rerank_endpoint`, `LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT`): the
     second to reach the slot would usually find the first's inference running. `rate`
-    holds each alias's seconds per character of text in its last inference here."""
+    holds each alias's seconds per character in its last inference here, each pair counting
+    PAIR_CHARS beside its text."""
 
     def __init__(self) -> None:
         self.slot = asyncio.Semaphore(1)
@@ -161,26 +174,28 @@ class LocalReranker:
     async def scores(self, query: str, passages: list[str], budget_s: float) -> list[float]:
         """One score per passage, in input order, within `budget_s` for the wait for the slot
         and the inference; only the inference is a provider wait. Raises Unready while the
-        model is not loaded; Busy while another search waits for the slot, when the
-        budget or the caller's cut less CUT_RESERVE_S (`cut_deadline`, read again every
-        _RECHECK_S) ends during the wait, or when the search waited and has less of its budget
-        left than its alias's last inference here took for as much text; TimeoutError when
-        the budget ends during the inference, which keeps the slot until it ends. The cut
-        does not bound the inference, a provider wait, which moves it out."""
+        model is not loaded; Busy while another search waits for the slot, when the slot is
+        free but the caller's cut is due, when the budget or the caller's cut less
+        CUT_RESERVE_S (`cut_deadline`, read again every _RECHECK_S) ends during the wait, or
+        when the search waited and has less of its budget left than its alias's last
+        inference here took for as much text; TimeoutError when the budget ends during the
+        inference, which keeps the slot until it ends. The cut does not bound the inference:
+        a provider wait pauses the cut's clock, so the time left stops falling but never
+        rises."""
         model = self.model()
         query = query[:QUERY_CHARS]
-        batch = 1 if self._threads <= ONE_PAIR_MAX_THREADS else max(1, len(passages))
+        batch = 1 if self._threads <= ONE_PAIR_MAX_THREADS else MANY_THREADS_BATCH
 
         def _run() -> list[float]:
             return [float(s) for s in model.rerank(query, passages, batch_size=batch)]
 
-        chars = max(1, sum(len(query) + len(p) for p in passages))
+        chars = max(1, sum(len(query) + len(p) + PAIR_CHARS for p in passages))
         loop = asyncio.get_running_loop()
         deadline = loop.time() + budget_s
 
         def wait_left() -> float:
             # Read again every slice: the inference waited for may be the same request's
-            # other section's, a provider wait, which moves the cut out as it runs.
+            # other section's, a provider wait, which pauses the cut's clock as it runs.
             return min(deadline - loop.time(), cut_deadline.left_s() - CUT_RESERVE_S)
 
         turns = _turns()
@@ -188,8 +203,14 @@ class LocalReranker:
         # acquire, a search taking the slot would put it behind that inference as well.
         waited = turns.slot.locked() or turns.waiting > 0
         if not waited:
+            # A task whose cut is due is cut at its caller's next check: an inference started
+            # now would hold the slot while its scores are thrown away, and the kept order
+            # may still answer before that check.
+            if cut_deadline.left_s() <= 0:
+                raise Busy(self.alias)
             await turns.slot.acquire()  # free: returns without suspending
-        # The time left never grows: an in-flight provider wait holds it, it does not add back.
+        # A provider wait pauses the cut's clock: the time left stops falling but never rises,
+        # so a search with none left to wait gets none by waiting.
         elif turns.waiting or wait_left() <= 0:
             raise Busy(self.alias)
         else:

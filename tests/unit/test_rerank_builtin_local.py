@@ -759,7 +759,7 @@ async def test_an_inference_that_fails_after_its_caller_left_is_logged_once(
     ]
 
 
-@pytest.mark.parametrize(("threads", "batch"), [(3, 1), (4, 1), (8, 3)])
+@pytest.mark.parametrize(("threads", "batch"), [(1, 1), (6, 1), (7, 8)])
 @pytest.mark.asyncio
 async def test_on_few_threads_each_pair_runs_alone_and_scores_keep_input_order(
     stub_model: type[_StubCrossEncoder],
@@ -769,13 +769,31 @@ async def test_on_few_threads_each_pair_runs_alone_and_scores_keep_input_order(
 ) -> None:
     """fastembed pads a batch to its longest pair, so one passage dense in tokens makes
     every pair beside it cost as much: up to ONE_PAIR_MAX_THREADS the model gets batches of
-    one pair, and on more threads one batch of every passage. Either way the scores come
+    one pair, and on more threads batches of MANY_THREADS_BATCH. Either way the scores come
     back in input order."""
     monkeypatch.setattr(local_rerank, "onnx_threads", lambda: threads)
     await _loaded()
     reranker = local_rerank.reranker("minilm-l6")
     assert await reranker.scores("q", ["a 3", "b 1", "c 2"], 5) == [3.0, 1.0, 2.0]
     assert stub_model.batch_sizes == [batch]
+
+
+@pytest.mark.asyncio
+async def test_the_rate_counts_a_pairs_fixed_cost_beside_its_text(
+    stub_model: type[_StubCrossEncoder],
+) -> None:
+    """A run costs about PAIR_CHARS characters' worth beyond its text, so the rate of one
+    short passage, counted over its text alone, would price a long search that waits too
+    high: the rate counts PAIR_CHARS per pair."""
+    await _loaded()
+    stub_model.delay_s = 0.1
+    started = time.monotonic()
+    await local_rerank.reranker("minilm-l6").scores("q", ["a 1"], 5)
+    took = time.monotonic() - started
+    priced = local_rerank._turns().rate["minilm-l6"] * (
+        len("q") + len("a 1") + local_rerank.PAIR_CHARS
+    )
+    assert 0.1 <= priced <= took
 
 
 @pytest.mark.asyncio
@@ -980,12 +998,29 @@ async def test_a_waiting_section_reads_its_cut_again_as_the_other_sections_infer
 async def test_a_search_that_finds_the_slot_free_runs_however_near_its_cut(
     stub_model: type[_StubCrossEncoder],
 ) -> None:
-    """Only a wait for the slot ends before the caller's cut: the inference is a provider
-    wait, which moves a cut that counts Loom time out, so a free slot is taken."""
+    """Only a wait for the slot ends CUT_RESERVE_S before the caller's cut: the inference
+    is a provider wait, which pauses a cut that counts Loom time, so a free slot is taken
+    with any time left."""
     await _loaded()
-    with cut_deadline.cut_by(lambda: 0.0):
+    with cut_deadline.cut_by(lambda: 0.01):
         reranked = await _local(_cands("a 1", "b 2"), timeout_s=5)
     assert [c.content_excerpt for c in reranked] == ["b 2", "a 1"]
+
+
+@pytest.mark.asyncio
+async def test_a_search_whose_cut_is_due_takes_no_free_slot(
+    stub_model: type[_StubCrossEncoder],
+) -> None:
+    """The caller cuts a task whose cut is due at its next check, so an inference started
+    then would only hold the slot: the search keeps its order as busy and starts none, and
+    the slot stays free."""
+    await _loaded()
+    cands = _cands("a 1", "b 2")
+    degradations.begin()
+    with cut_deadline.cut_by(lambda: 0.0):
+        assert await _local(cands, timeout_s=5) is cands
+    assert degradations.current() == ["rerank:local: input_order_kept (busy)"]
+    assert stub_model.calls == [] and not local_rerank._turns().slot.locked()
 
 
 @pytest.mark.asyncio
