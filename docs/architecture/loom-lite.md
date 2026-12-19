@@ -160,9 +160,9 @@ can stop both when it receives Ctrl-C.
   which required checks still fail. A server whose `status` is `degraded` but ready
   serves, and the banner lists its error problems with their fixes and, for a local model
   server, whether it serves Ask AI's model and the model jobs' (`llm_provider` and
-  `llm_model` from `/v1/health`, which a setup saved in Models & keys changes). Another process
-  holding the directory stops that start at the preflight: "another process has `<path>`
-  open: Loom Lite is already running there".
+  `llm_model` from `/v1/health`, which a setup saved in Models & keys changes). Another
+  process holding the directory stops that start at the preflight: "another process has
+  `<path>` open: Loom Lite is already running there".
 - Once the server is ready it writes `lite.json` (`{"pid", "server_pid", "port", "url"}`,
   `0600`, replaced whole) for a second start and for `loom.lite.start` in the Python SDK,
   and removes it on the way out. An extractor that exits is started again, after 2 s,
