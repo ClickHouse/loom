@@ -47,6 +47,9 @@ _NOT_LOCKED_AGAINST_EXPIRY = (
 # so the primary index prunes it.
 _MEMORY_KEY = ", ".join(IDENTITY_COLUMNS)
 
+# loom.memory_embeddings' sort key: one embedding row slot (`_stub_key`).
+_STUB_KEY = "org, namespace, agent, user_id, session_id, scope, embedding_model, memory_key"
+
 
 async def find_expired_candidates(
     *,
@@ -178,47 +181,74 @@ async def find_embedding_stubs(
         extra_where += " AND namespace = {ns_filter:String}"
         params["ns_filter"] = namespace_filter
     extra_where += org_registry.ch_refused_sql("org", sorted(exclude_orgs), params, "exclude_orgs")
-    # Two phases. Under FINAL the WHERE is applied after the merge, so a
-    # single query would read every selected column of every row (3.1 GB and
-    # 488k rows per pass) to find an empty queue. Phase 1 has no FINAL: its
-    # PREWHERE on the UInt16 `embedding_dim` skips every granule without a
-    # stub through the column's minmax index (migration 173) and yields
-    # candidate KEYS (some may be stale pre-merge versions, which is fine:
-    # they only narrow phase 2). Phase 2 is the FINAL read, restricted by the
-    # full sort key of the candidates so the primary index prunes to their
-    # granules.
-    # Newest stub version first: stale versions of since-embedded stubs and
-    # old versions of poisoned ones are old, so they cannot fill the window
-    # ahead of a fresh stub while they wait for a merge (such keys can
-    # outnumber the window).
-    candidates = await ch.query_all(
+    # Two reads, as the expiry sweep's. Under FINAL the WHERE applies after the merge,
+    # so one statement would read every selected column of every row (3.1 GB and 488k
+    # rows per pass) to find an empty queue. The first names the batch's keys:
+    #   holders  no FINAL: the keys that hold a due stub row. The PREWHERE on the
+    #            UInt16 `embedding_dim` skips every granule without a stub through the
+    #            column's minmax index (migration 173). A key the worker has since
+    #            embedded still holds its stub version until a merge collapses it. A
+    #            held row is no holder: a key this read returns has a due stub as its
+    #            newest row. A hold rewrites the stub at its version + 1
+    #            (_carry_signals in the embedding worker), and the earlier due row
+    #            stays a holder until a merge drops it. Once it has, the held stubs of
+    #            an org whose key was refused neither fill the key set nor lower the
+    #            floor below.
+    #   stubs    no FINAL, the narrow columns of the holders' rows, each key judged by
+    #            its newest version. A key whose newest row carries a vector, a
+    #            tombstone, a poison mark or a later retry time is dropped here,
+    #            before the LIMIT, so however many wait for a merge they take no slot
+    #            from a stub: one write queues thousands (an import, a restore), and
+    #            the versions the worker has filled are newer than those it has not.
+    #            The newest `batch_size` x 4 by version. The holders' keys prune this
+    #            read through the primary index up to _INDEX_SET_MAX_KEYS of them (the
+    #            batch, when that is larger). Past that, the holders' (org, namespace)
+    #            pairs prune it to their namespaces, and the oldest holder row's
+    #            version prunes those through the `version` minmax index: a row older
+    #            than every holder row is never a holder's newest, so no verdict
+    #            changes. The read takes the rows those namespaces gained since the
+    #            oldest due stub; one floor serves them all, so a due stub as old as
+    #            the namespaces (one the orphan scan queued at its memory's version)
+    #            makes it read them whole, never the vectors.
+    # The second is the FINAL read of those keys, pruned by the primary index to their
+    # granules: the oldest `batch_size` by `created_at`.
+    holding = f"""
+            FROM loom.memory_embeddings
+            PREWHERE embedding_dim = 0
+            WHERE tombstoned_at IS NULL
+              AND embed_failed_at IS NULL
+              AND embed_attempts < {{ma:UInt16}}
+              AND (embed_retry_at IS NULL OR embed_retry_at <= now64(3))
+              {extra_where}"""
+    stub_keys = await ch.query_all(
         f"""
-        SELECT org, namespace, agent, user_id, session_id,
-               scope, embedding_model, memory_key
+        SELECT {_STUB_KEY}
         FROM loom.memory_embeddings
-        PREWHERE embedding_dim = 0
-        WHERE tombstoned_at IS NULL
-          AND embed_failed_at IS NULL
-          AND embed_attempts < {{ma:UInt16}}
+        WHERE (org, namespace) IN (SELECT DISTINCT org, namespace {holding})
+          AND version >= (SELECT min(version) {holding})
+          AND ({_STUB_KEY}) IN (SELECT {_STUB_KEY} {holding})
           {extra_where}
-        GROUP BY org, namespace, agent, user_id, session_id,
-                 scope, embedding_model, memory_key
-        HAVING argMax(embed_retry_at IS NULL OR embed_retry_at <= now64(3), version) = 1
+        GROUP BY {_STUB_KEY}
+        HAVING argMax(embedding_dim, version) = 0
+           -- argMax skips NULLs: test IS NULL inside it, or an older tombstoned
+           -- row (a high write's fence) hides the newer live stub above it
+           AND argMax(tombstoned_at IS NULL, version) = 1
+           AND argMax(embed_failed_at IS NULL, version) = 1
+           AND argMax(embed_attempts, version) < {{ma:UInt16}}
+           AND argMax(embed_retry_at IS NULL OR embed_retry_at <= now64(3), version) = 1
         ORDER BY max(version) DESC
         LIMIT {{cand_lim:UInt32}}
         """,
         params={**params, "cand_lim": int(batch_size) * 4},
+        settings={
+            "use_index_for_in_with_subqueries_max_values": max(int(batch_size), _INDEX_SET_MAX_KEYS)
+        },
     )
-    if not candidates:
+    if not stub_keys:
         return []
-    # The candidate keys go to the next reads in parameters that each fit one form
-    # field (server/core/ch_params.py): a few hundred cell-shaped keys exceed it.
-    confirmed: list[dict[str, Any]] = []
-    for part in chunks([_stub_key(r) for r in candidates]):
-        confirmed.extend(await _confirmed_stubs(ch, part, params, extra_where))
-    if not confirmed:
-        return []
-    parts = list(chunks([_stub_key(r) for r in confirmed]))
+    # The keys go to the FINAL read in parameters that each fit one form field
+    # (server/core/ch_params.py): a few hundred cell-shaped keys exceed it.
+    parts = list(chunks([_stub_key(r) for r in stub_keys]))
     rows: list[dict[str, Any]] = []
     for part in parts:
         rows.extend(await _stub_rows(ch, part, params, extra_where))
@@ -246,47 +276,14 @@ def _stub_key(r: dict[str, Any]) -> tuple[str, ...]:
     )
 
 
-async def _confirmed_stubs(
-    ch: _CHClient, keys: list[tuple[str, ...]], params: dict[str, Any], extra_where: str
-) -> list[dict[str, Any]]:
-    """Phase 1b. A stub row that was later embedded keeps its stub VERSION in the
-    table until a merge collapses it, so phase 1 keeps returning it, and the FINAL
-    read would read every column of every granule those keys touch, the two vectors
-    included (1.17 GB a tick for a few hundred stale stubs), to return nothing. Each
-    candidate is confirmed on its newest version first: a keyed GROUP BY without
-    FINAL reads the narrow columns of the same granules only."""
-    rows: list[dict[str, Any]] = await ch.query_all(
-        f"""
-        SELECT org, namespace, agent, user_id, session_id, scope,
-               embedding_model, memory_key
-        FROM loom.memory_embeddings
-        WHERE (org, namespace, agent, user_id, session_id, scope,
-               embedding_model, memory_key)
-              IN {{keys:Array(Tuple(String, String, String, String,
-                                    String, String, String, String))}}
-          {extra_where}
-        GROUP BY org, namespace, agent, user_id, session_id, scope,
-                 embedding_model, memory_key
-        HAVING argMax(embedding_dim, version) = 0
-           -- argMax skips NULLs: test IS NULL inside it, or an older tombstoned
-           -- row (a high write's fence) hides the newer live stub above it
-           AND argMax(tombstoned_at IS NULL, version) = 1
-           AND argMax(embed_failed_at IS NULL, version) = 1
-           AND argMax(embed_attempts, version) < {{ma:UInt16}}
-           AND argMax(embed_retry_at IS NULL OR embed_retry_at <= now64(3), version) = 1
-        """,
-        params={**params, "keys": keys},
-    )
-    return rows
-
-
 async def _stub_rows(
     ch: _CHClient,
     keys: list[tuple[str, ...]],
     params: dict[str, Any],
     extra_where: str,
 ) -> list[dict[str, Any]]:
-    """Read confirmed stubs oldest first, rechecking their retry time under FINAL."""
+    """Read the chosen keys' stubs oldest first, rechecking under FINAL that each key's
+    newest row is still a due stub."""
     rows: list[dict[str, Any]] = await ch.query_all(
         f"""
         SELECT org, namespace, agent, user_id, session_id, memory_key,
@@ -300,10 +297,8 @@ async def _stub_rows(
                source_class, verified, conflict_checked_at, content_sha256,
                version
         FROM loom.memory_embeddings FINAL
-        WHERE (org, namespace, agent, user_id, session_id, scope,
-               embedding_model, memory_key)
-              IN {{keys:Array(Tuple(String, String, String, String,
-                                    String, String, String, String))}}
+        WHERE ({_STUB_KEY}) IN {{keys:Array(Tuple(String, String, String, String,
+                                                  String, String, String, String))}}
           AND embedding_dim = 0
           AND tombstoned_at IS NULL
           AND embed_failed_at IS NULL
