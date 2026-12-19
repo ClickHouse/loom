@@ -82,6 +82,7 @@ READS: dict[str, frozenset[str]] = {
             "list_deleted",
             "list_rows_at",
             "list_with_chunk_counts",
+            "live_addresses",
             "live_versions",
             "ordinary_live_source_uris",
             "owner_rows_at",

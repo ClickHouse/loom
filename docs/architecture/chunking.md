@@ -139,9 +139,10 @@ at the bound, and the server logs one warning per setting at startup naming the 
 the embedder and the bound in force. A default past a small embedder's bound (400 tokens
 against a 256-token local model) is used at the bound without a warning, since no one set
 it. Stored documents keep the windows they were cut with until they are
-[re-chunked](#re-chunking). A search narrows a hit to a sentence window of a stored chunk, which a chunk cut under
-another embedder can pass; that window is cut to the limit, counted as
-`loom.embed.inputs_cut{path="span"}` ([input limits](llm-architecture.md#input-limits)).
+[re-chunked](#re-chunking). A search narrows a hit to a sentence window of a stored
+chunk, which a chunk cut under another embedder can pass; that window is cut to the
+limit, counted as `loom.embed.inputs_cut{path="span"}`
+([input limits](llm-architecture.md#input-limits)).
 
 During a rolling upgrade a build a release behind keeps cutting windows its own way, and
 a chunk it writes carries no `content_class` or `tokens` in its metadata; both builds read
@@ -165,16 +166,21 @@ through `knowledge.upsert` over the version read, keeping its access list, and e
 window whose digest a live chunk of the namespace holds keeps that chunk's vector
 ([vector cost](failure-and-recovery.md#vector-cost)). A dry run counts as re-embedded
 every planned window whose digest the document's own chunks lack, so it is an upper
-bound. A file `knowledge.ingest` stored is skipped, since its windows come from the
-file's extracted artifact.
+bound. A file `knowledge.ingest` stored is skipped and its address printed, since its
+windows come from the file's extracted artifact: only a new ingest of its original cuts
+or embeds it again.
 
-The run pages the documents newest first, so a rewritten document moves above the page
-and is not read again. Before each page it flushes the spend it booked and reads the
-namespace's daily spend cap, failing closed: over the cap, or with the cap unread, it
-stops and exits 3, past the cap by at most one page's spend. The spend of a mirror's
-documents goes to the private ledger, as every private pass's does, and its run writes
-only its end row in `loom.worker_status`, which carries the state alone. A run that
-raises ends its row as `failed`, or `cancelled` when interrupted.
+The run pages the documents newest first, reading only their addresses and write times,
+so a rewritten document moves above the page and is not read again. Before the first page,
+and before each page that follows one that spent, it flushes the spend it booked and reads
+the daily spend cap of the namespace the documents live in, failing closed: over the cap,
+or with the cap unread, it stops and exits 3, past the cap by at most one page's spend.
+The spend of a mirror's documents goes to the private ledger, as every private pass's
+does, and is held at the mirror's cap, which falls back to `default_daily_cost_cap_usd`
+as any namespace's does. A run on a mirror writes only its end row in
+`loom.worker_status`, which carries the state alone; any other writes a row as it starts,
+one about every minute and its end. A run that raises ends its row as `failed`, or
+`cancelled` when interrupted, with its counts and spend as they stood then.
 
 ## Limits
 

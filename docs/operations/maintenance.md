@@ -74,15 +74,18 @@ before ClickHouse applies it; watch `system.mutations`.
   through `knowledge.upsert` each one whose windows changed, embedding only its new
   windows (`--source NAME` for one source's documents, `--source-uri URI` for one
   document). A document whose windows are unchanged gets no call and no write, and a file
-  `knowledge.ingest` stored from an upload is skipped
-  ([re-chunking](../features/knowledge.md#re-chunking-stored-documents)). Dry run until
-  `--apply`: the dry run's windows and cost are an upper bound, since a write also reuses
-  the vector of a window another document holds. `--json` prints the counts as one
-  object. It exits 0 when done, 1 when a document failed, 2 when it refused to start and
-  3 when the namespace's daily spend cap held it: run it again after the cap resets. A
-  run with `--apply` reports to the **Health** view as the worker `knowledge_rechunk`,
-  with a row each minute while it runs (none for a mirror's documents) and its result at
-  the end, `failed` or `cancelled` for a run an error or an interrupt stopped
+  `knowledge.ingest` stored from an upload is skipped and named under `to ingest again:`,
+  since only a new ingest of its original cuts or embeds it again, after an embedding
+  model change too ([re-chunking](../features/knowledge.md#re-chunking-stored-documents)).
+  Dry run until `--apply`: the dry run's windows and cost are an upper bound, since a
+  write also reuses the vector of a window another document holds. `--json` prints the
+  counts as one object. It exits 0 when done, skipped uploads included, 1 when a document
+  failed, 2 when it refused to start and 3 when the daily spend cap held it: run it again
+  after the cap resets. The cap is the namespace's, or for a mirrored source the mirror's,
+  which falls back to `default_daily_cost_cap_usd`. A run with `--apply` reports to the
+  **Health** view as the worker `knowledge_rechunk`, with a row as it starts and each
+  minute while it runs (none for a mirror's documents) and its result at the end,
+  `failed` or `cancelled` for a run an error or an interrupt stopped
   ([worker status](./monitoring.md)). The deployment's operator runs it, like every
   command on this page. `knowledge.update_metadata` with `reindex=true` rewrites one text
   document through the API, and the chunk findings of

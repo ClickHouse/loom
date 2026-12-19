@@ -30,8 +30,8 @@ from server.knowledge.store import chunks as chunks_repo
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.documents import DocumentRow
 from server.knowledge.store.pg_documents import HeadMoved
+from tests.unit.rechunk_stubs import offline
 from tests.unit.source_claims_fake import claims as claims  # the fixture
-from tests.unit.test_cli_rechunk_source import offline
 from tests.unit.test_document_row_builder import _FakeEmbedder
 from tests.unit.test_knowledge_writes import _Store
 
@@ -250,9 +250,9 @@ def test_a_rechunk_carries_the_heads_map(monkeypatch: pytest.MonkeyPatch) -> Non
     maps.stored[("team", "zoom://m/1", 2)] = _map("carried")
 
     async def listed(*_: Any, **__: Any) -> list[dict[str, Any]]:
-        return [{"source_uri": "zoom://m/1", "ingested_at": _head().ingested_at, "chunk_count": 1}]
+        return [{"source_uri": "zoom://m/1", "ingested_at": _head().ingested_at}]
 
-    monkeypatch.setattr(documents_repo, "list_with_chunk_counts", listed)
+    monkeypatch.setattr(documents_repo, "live_addresses", listed)
     offline(monkeypatch, _FakeEmbedder())
     out = asyncio.run(rechunk_documents("acme", "team", dry_run=False))
     assert (out.rewritten, out.failed) == (1, [])

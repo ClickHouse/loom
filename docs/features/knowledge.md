@@ -159,14 +159,19 @@ every document of the namespace.
   keeps its author, its `source_class`, its access list, its hidden passages and, for a
   chat or a transcript, its turn map, and gets a new revision. A window whose input did
   not change keeps its stored vector; only the others are embedded.
-- A file `knowledge.ingest` stored from an upload is skipped: its windows come from the
-  file, and a new `knowledge.ingest` of its original cuts it again. A document a source
-  synced from a file is cut again from its text.
+- A file `knowledge.ingest` stored from an upload is skipped and named under
+  `to ingest again:`: its windows come from the file, and only a new `knowledge.ingest`
+  of its original cuts or embeds it again, which after a change of `LOOM_EMBEDDING_MODEL`
+  it needs before vector search finds it. A document a source synced from a file is cut
+  again from its text.
 - A document whose windows are unchanged keeps its chunks as they are, their noise
   labels included; `knowledge.update_metadata` with `reindex=true` writes one again.
-- The run stops when the namespace's daily spend cap (`daily_cost_cap_usd`) holds it,
-  checked before each page of 50 documents, and when the cap cannot be read. Run it again
-  after the cap resets: the documents it rewrote read as unchanged and cost nothing.
+- The run stops when the daily spend cap holds it, or cannot be read. The cap is read
+  before the first page of 50 documents and again before each page that follows one that
+  spent. It is the namespace's (`daily_cost_cap_usd`), and for a mirrored source the
+  mirror's, where the run's spend is filed: with no cap of its own, the deployment's
+  `default_daily_cost_cap_usd`, and none when that is 0. Run it again after the cap
+  resets: the documents it rewrote read as unchanged and cost nothing.
 
 The command prints the documents it read, then the changed ones by content class: their
 windows, the windows embedded again, the windows that kept their vector and the
@@ -178,13 +183,15 @@ class        documents  windows  re-embedded  reused  cost_usd
 prose               38      705          240     465    0.0024
 total               38      705          240     465    0.0024
 took 84.2 s; model my-embedder
-an uploaded file keeps its windows: ingest it again to cut it again
+an uploaded file is cut from its original, not its stored text: ingest the original again to re-chunk it
+  to ingest again: kb://decks/roadmap.pdf
 ```
 
 A dry run prints the same table as an estimate, an upper bound: a write also reuses the
 vector of a window another document of the namespace holds. `--json` prints the counts as
-one object. The command exits 0 when every document was read, 1 when a document failed
-(each is named under `failed:`), 2 when it refused to start (an unknown source, or
+one object, the skipped uploads' addresses in `skipped_uploads`. The command exits 0 when
+every document it read was unchanged, rewritten or a skipped upload, 1 when a document
+failed (each is named under `failed:`), 2 when it refused to start (an unknown source, or
 `--source` with `--source-uri`) and 3 when the spend cap held it.
 
 ## Operations
@@ -6241,9 +6248,10 @@ a decision's **More** menu.
   model's name is the key: point `LOOM_EMBEDDING_MODEL` at a new name when the model
   behind it changes.
 - **Search reads only the live embedding model's vectors.** After changing
-  `LOOM_EMBEDDING_MODEL`, documents are invisible to vector search until re-embedded
-  (`loom rechunk --apply` re-chunks and re-embeds them,
-  [re-chunking](#re-chunking-stored-documents)).
+  `LOOM_EMBEDDING_MODEL`, documents are invisible to vector search until re-embedded:
+  `loom rechunk --apply` re-chunks and re-embeds them
+  ([re-chunking](#re-chunking-stored-documents)), and skips a file `knowledge.ingest`
+  stored from an upload, which only a new `knowledge.ingest` of its original embeds again.
 - **A namespace with no chunk has no lexical leg**; its results are vector-only. The
   leg appears at the first search after the first upload. The statistics it ranks with
   (a namespace's chunk count and mean chunk length, and each term's document frequency)

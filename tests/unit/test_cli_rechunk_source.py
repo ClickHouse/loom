@@ -32,24 +32,16 @@ from server.llm import customer
 from server.observability import budget, cost_accumulator, events
 from server.settings import settings
 from server.workers import cost_event, status_store
-from tests.unit.embedder_tokens import TokenEmbedder, set_windows
+from tests.unit.embedder_tokens import PricedEmbedder, set_windows
 
 ORG, NS = "acme", "docs"
 MIRROR = "acl-0123456789abcdef01234567"
 PRICE = 0.02  # USD per 1,000 tokens, the stub embedder's
+UPLOAD = "upload/a.pdf"
 ACCESS = '{"anyone":false,"domains":[],"emails":["ana@example.com"],"groups":[],"owner":"","unread":false}'
 SECTION = "Refunds are issued within fourteen days of a return being received at the warehouse. "
 # The cap check as the module defines it, before a test stubs it.
 REAL_OVER_CAP = budget.namespace_over_cap
-
-
-class _PricedEmbedder(TokenEmbedder):
-    """Reports each call's tokens as a hosted embedder does, at `PRICE`."""
-
-    async def embed_many(self, texts: list[str]) -> list[list[float]]:
-        vectors = await super().embed_many(texts)
-        cost_accumulator.report_embed(self.model_name, sum(map(self.count_tokens, texts)))
-        return vectors
 
 
 def _note(i: int) -> str:
@@ -94,7 +86,7 @@ class _World:
     """The stores a run reads and writes, and what it sent them."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        self.embedder = _PricedEmbedder(limit=64, dim=4)
+        self.embedder = PricedEmbedder(limit=64, dim=4)
         self.docs: dict[str, DocumentRow] = {}
         self.source: KnowledgeSource | None = KnowledgeSource(
             org=ORG, namespace=NS, name="handbook", kind="gdrive", source_id="s-1"
@@ -120,7 +112,7 @@ class _World:
         )
         monkeypatch.setattr(sources_repo, "get_source", self._get_source)
         monkeypatch.setattr(mirrors, "live_mirror", self._live_mirror)
-        monkeypatch.setattr(documents_repo, "list_with_chunk_counts", self._list)
+        monkeypatch.setattr(documents_repo, "live_addresses", self._list)
         monkeypatch.setattr(documents_repo, "get_many_by_uris", self._get_many)
         monkeypatch.setattr(discussion_writes, "carried_maps", self._no_maps)
         monkeypatch.setattr(chunks_repo, "live_inputs", self._live_inputs)
@@ -156,20 +148,20 @@ class _World:
     async def _live_mirror(self, org: str, ns: str) -> str:
         return self.mirror
 
-    async def _list(self, org: str, namespaces: list[str], **kw: Any) -> list[dict[str, Any]]:
-        self.listings.append({"namespaces": namespaces, **kw})
+    async def _list(self, org: str, namespace: str, **kw: Any) -> list[dict[str, Any]]:
+        self.listings.append({"namespace": namespace, **kw})
         tag = kw.get("tag_filter")
         prefixes = kw.get("uri_prefixes")
         rows = [
             {"source_uri": r.source_uri, "ingested_at": r.ingested_at}
             for r in self.docs.values()
-            if r.namespace in namespaces
+            if r.namespace == namespace
             and (tag is None or set(tag.tags) & set(r.tags))
             and (not prefixes or any(r.source_uri.startswith(p) for p in prefixes))
         ]
         rows.sort(key=lambda r: (r["ingested_at"], r["source_uri"]), reverse=True)
         if (cursor := kw.get("cursor")) is not None:
-            rows = [r for r in rows if (r["ingested_at"], namespaces[0], r["source_uri"]) < cursor]
+            rows = [r for r in rows if (r["ingested_at"], namespace, r["source_uri"]) < cursor]
         return rows[: kw["limit"]]
 
     async def _get_many(self, org: str, ns: str, uris: list[str], **_: Any) -> list[DocumentRow]:
@@ -228,26 +220,6 @@ class _World:
         self.rows.append({"worker": worker, **kw})
 
 
-def offline(monkeypatch: pytest.MonkeyPatch, embedder: Any) -> None:
-    """A run's reads besides its documents', answered with no store: `embedder` serves, no
-    address holds a live chunk, the spend cap never holds and the emitter holds nothing."""
-
-    async def no_inputs(*_: Any, **__: Any) -> dict[str, list[str]]:
-        return {}
-
-    async def under_cap(*_: Any, **__: Any) -> bool:
-        return False
-
-    class _Emitter:
-        async def flush_now(self) -> None:
-            return None
-
-    monkeypatch.setattr(served, "_cached", embedder)
-    monkeypatch.setattr(chunks_repo, "live_inputs", no_inputs)
-    monkeypatch.setattr(budget, "namespace_over_cap", under_cap)
-    monkeypatch.setattr(events, "get_emitter", _Emitter)
-
-
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     set_windows(monkeypatch, 48)
@@ -298,19 +270,20 @@ def test_an_unknown_source_exits_2_and_reads_no_document(
 def test_an_assigned_source_selects_by_its_prefix_and_a_namespace_source_by_its_tag(
     world: _World,
 ) -> None:
-    _run(source="handbook")
+    # The run names the source as it was looked up.
+    assert _run(source=" Handbook ").source == "handbook"
     world.source = dataclasses.replace(
         world.source, credential_mode="worker", worker_subject="bot-1", source_id="s-9"
     )
     _run(source="handbook")
     by_tag, by_prefix = world.listings
-    assert (by_tag["namespaces"], by_tag["tag_filter"].tags, by_tag["tag_filter"].match) == (
-        [NS],
+    assert (by_tag["namespace"], by_tag["tag_filter"].tags, by_tag["tag_filter"].match) == (
+        NS,
         ("source:handbook",),
         "exact_any",
     )
     assert "uri_prefixes" not in by_tag
-    assert by_prefix["namespaces"] == [NS] and "tag_filter" not in by_prefix
+    assert by_prefix["namespace"] == NS and "tag_filter" not in by_prefix
     assert by_prefix["uri_prefixes"] == [assigned_prefix("s-9")]
 
 
@@ -328,7 +301,7 @@ def test_a_mirrored_source_reads_writes_and_books_in_its_mirror(world: _World) -
     )
     counts = _run(source="handbook", dry_run=False)
     assert (counts.home, counts.rewritten, counts.failed) == (MIRROR, 1, [])
-    assert world.listings[0]["namespaces"] == [MIRROR]
+    assert world.listings[0]["namespace"] == MIRROR
     assert world.listings[0]["tag_filter"].tags == ("source-id:s-2",)
     assert world.live_reads == [(MIRROR, [row.source_uri])]
     (upsert,) = world.upserts
@@ -488,41 +461,43 @@ def test_a_mirrors_run_writes_its_end_row_alone_with_its_state_alone(
     ("error", "status"),
     [(ConnectionError("the store is unreachable"), "failed"), (KeyboardInterrupt(), "cancelled")],
 )
-def test_a_run_that_raises_after_a_progress_row_ends_it_with_its_counts(
+def test_a_run_that_raises_ends_its_row_with_its_counts_and_spend_as_they_stood(
     world: _World, monkeypatch: pytest.MonkeyPatch, error: BaseException, status: str
 ) -> None:
+    """The run raises before its first timed progress row: its end still counts the
+    documents it wrote and what they spent."""
     for n in range(3):
         world.add(_row(f"notes/{n}.md", _prose(), n))
-    monkeypatch.setattr(ops, "PROGRESS_EVERY_S", 0.0)
     _pages_of(monkeypatch, 2)
 
-    async def second_page_raises(org: str, namespaces: list[str], **kw: Any) -> Any:
+    async def second_page_raises(org: str, namespace: str, **kw: Any) -> Any:
         if world.listings:
             raise error
-        return await world._list(org, namespaces, **kw)
+        return await world._list(org, namespace, **kw)
 
-    monkeypatch.setattr(documents_repo, "list_with_chunk_counts", second_page_raises)
+    monkeypatch.setattr(documents_repo, "live_addresses", second_page_raises)
     with pytest.raises(type(error)):
         _command(monkeypatch)
-    *progress, final = world.rows
-    assert progress and all(r["status"] == "partial" for r in progress)
-    assert {(r["pass_id"], r["started"]) for r in progress} == {
-        (final["pass_id"], final["started"])
-    }
+    started, final = world.rows
+    # The row the run wrote as it started, replaced by its end.
+    assert (started["status"], started["items_planned"], started["spent_usd"]) == ("partial", 0, 0)
+    assert (started["pass_id"], started["started"]) == (final["pass_id"], final["started"])
     assert final["status"] == status
     assert json.loads(final["detail"])["state"] == f"stopped: {type(error).__name__}"
     assert (final["items_planned"], final["items_done"]) == (2, 2)
+    spent = sum(booked for *_, booked in world.booked)
+    assert spent > 0 and final["spent_usd"] == pytest.approx(spent)
 
 
-def test_a_run_that_raises_before_any_progress_row_ends_with_its_state_alone(
+def test_a_run_that_raises_before_it_starts_ends_with_its_state_alone(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async def unreadable(*_: Any, **__: Any) -> Any:
         raise ConnectionError("the store is unreachable")
 
-    monkeypatch.setattr(documents_repo, "list_with_chunk_counts", unreadable)
+    monkeypatch.setattr(sources_repo, "get_source", unreadable)
     with pytest.raises(ConnectionError):
-        _command(monkeypatch)
+        _command(monkeypatch, source="handbook")
     (row,) = world.rows
     assert (row["namespace"], row["status"], row["finished"]) == (NS, "failed", row["started"])
     assert "items_planned" not in row
@@ -537,13 +512,13 @@ def test_a_write_refused_for_a_moved_head_is_failed_and_the_run_goes_on(
 ) -> None:
     for n in range(2):
         world.add(_row(f"notes/{n}.md", _prose(), n))
-    world.add(_row("upload/a.pdf", _prose(), 2, artifact_sha256="ab" * 32))
+    world.add(_row(UPLOAD, _prose(), 2, artifact_sha256="ab" * 32))
     world.raises["notes/1.md"] = HeadMoved("notes/1.md")
     assert _command(monkeypatch) == 1
     assert len(world.upserts) == 2
     out = capsys.readouterr().out
     assert "  failed: notes/1.md: HeadMoved: 'notes/1.md' was written by another request" in out
-    (row,) = world.rows
+    *_, row = world.rows
     assert (row["status"], row["partial_failures"]) == ("failed", 1)
     # The skipped upload is done; the refused document's windows are not written.
     assert (row["items_planned"], row["items_done"]) == (3, 2)
@@ -556,11 +531,11 @@ def test_a_listed_address_with_no_live_row_is_a_failed_document(world: _World) -
     assert counts.exit_code() == 1 and world.live_reads == []
 
 
-def test_an_uploaded_file_is_skipped_and_counted(world: _World) -> None:
-    world.add(_row("upload/a.pdf", _prose(), 1, artifact_sha256="ab" * 32))
+def test_an_uploaded_file_is_skipped_and_named(world: _World) -> None:
+    world.add(_row(UPLOAD, _prose(), 1, artifact_sha256="ab" * 32))
     world.add(_row("notes/b.md", _prose(), 2, metadata='{"ingested_format": "pdf"}'))
     counts = _run(dry_run=False)
-    assert (counts.documents, counts.skipped_uploads, counts.rewritten) == (2, 1, 1)
+    assert (counts.documents, counts.skipped_uploads, counts.rewritten) == (2, [UPLOAD], 1)
     assert [u["body"].source_uri for u in world.upserts] == ["notes/b.md"]
     assert world.live_reads == [(NS, ["notes/b.md"])]
 
@@ -570,12 +545,14 @@ def test_json_prints_one_object_that_reads_back_to_the_counts(
 ) -> None:
     world.add(_row("notes/a.md", _prose(), 1))
     world.add(_row("notes/b.md", _prose(), 2), stored=True)
+    world.add(_row(UPLOAD, _prose(), 3, artifact_sha256="ab" * 32))
     rc = _command(monkeypatch, json=True)
     printed = json.loads(capsys.readouterr().out)
     classes = {k: ops.ClassCounts(**v) for k, v in printed.pop("classes").items()}
     counts = ops.RechunkCounts(**printed, classes=classes)
     assert rc == counts.exit_code() == 0
-    assert (counts.documents, counts.unchanged, counts.rewritten) == (2, 1, 1)
+    assert (counts.documents, counts.unchanged, counts.rewritten) == (3, 1, 1)
+    assert counts.skipped_uploads == [UPLOAD]
     assert counts.classes["prose"].re_embedded > 0
 
 
@@ -587,7 +564,7 @@ def test_the_printed_table_of_fixed_counts() -> None:
         source="s",
         documents=42,
         unchanged=3,
-        skipped_uploads=1,
+        skipped_uploads=[UPLOAD],
         rewritten=37,
         failed=["notes/x.md: HeadMoved: moved"],
         classes={
@@ -606,11 +583,13 @@ def test_the_printed_table_of_fixed_counts() -> None:
         "code                 8       96            0      96    0.0000",
         "total               38      506          122     384    0.0031",
         "took 41.2 s; model token-test-embedder",
-        "an uploaded file keeps its windows: ingest it again to cut it again",
+        "an uploaded file is cut from its original, not its stored text: ingest the original "
+        "again to re-chunk it",
+        f"  to ingest again: {UPLOAD}",
         "  failed: notes/x.md: HeadMoved: moved",
     ]
     held = dataclasses.replace(
-        counts, home=MIRROR, failed=[], skipped_uploads=0, held_at_cap=True, priced=False
+        counts, home=MIRROR, failed=[], skipped_uploads=[], held_at_cap=True, priced=False
     )
     assert ops.rechunk_lines(held)[0].startswith(
         f"re-chunked source s of acme/docs (documents in acme/{MIRROR}): "
@@ -620,7 +599,7 @@ def test_the_printed_table_of_fixed_counts() -> None:
         f"held at the daily spend cap of acme/{MIRROR} after 42 document(s); run the command "
         "again after the cap resets",
     ]
-    estimate = dataclasses.replace(counts, dry_run=True, failed=[], skipped_uploads=0)
+    estimate = dataclasses.replace(counts, dry_run=True, failed=[], skipped_uploads=[])
     assert ops.rechunk_lines(estimate)[0].startswith("would re-chunk source s of acme/docs: ")
     assert ops.rechunk_lines(estimate)[-1] == (
         "(estimated: at most this many windows re-embedded; run with --apply to re-chunk)"

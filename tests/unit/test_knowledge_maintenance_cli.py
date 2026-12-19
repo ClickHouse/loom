@@ -15,7 +15,7 @@ import pytest
 from server.core import bm25
 from server.knowledge.store.documents import DocumentRow
 from tests.unit.embedder_tokens import TokenEmbedder
-from tests.unit.test_cli_rechunk_source import offline
+from tests.unit.rechunk_stubs import offline
 
 
 def _head(uri: str, *, version: int = 7) -> DocumentRow:
@@ -61,7 +61,7 @@ def test_rechunk_rewrites_a_document_from_its_stored_row(
     ]
     seen_cursors: list[Any] = []
 
-    async def _list(org: str, namespaces: list[str], *, cursor: Any, **kw: Any) -> list[Any]:
+    async def _list(org: str, namespace: str, *, cursor: Any, **kw: Any) -> list[Any]:
         seen_cursors.append(cursor)
         return pages.pop(0) if pages else []
 
@@ -76,7 +76,7 @@ def test_rechunk_rewrites_a_document_from_its_stored_row(
         return NS(chunks_created=5, chunks_superseded=3)
 
     _stored(monkeypatch, _head("kb://a"))  # kb://b vanished between the list and the read
-    monkeypatch.setattr(documents_repo, "list_with_chunk_counts", _list)
+    monkeypatch.setattr(documents_repo, "live_addresses", _list)
     monkeypatch.setattr("server.knowledge.app.writes.handle_knowledge_upsert", _upsert)
 
     out = asyncio.run(ops.rechunk_documents("o", "ns", dry_run=False, page_size=100))
@@ -314,14 +314,14 @@ def test_rechunk_walks_the_pages_with_the_namespace_in_its_position(
     pages = [[{"source_uri": "kb://a", "ingested_at": at}], []]
     seen: list[Any] = []
 
-    async def _list(org: str, namespaces: list[str], *, cursor: Any, **kw: Any) -> list[Any]:
-        seen.append((namespaces, cursor))
+    async def _list(org: str, namespace: str, *, cursor: Any, **kw: Any) -> list[Any]:
+        seen.append((namespace, cursor))
         return pages.pop(0)
 
     _stored(monkeypatch)
-    monkeypatch.setattr(documents_repo, "list_with_chunk_counts", _list)
+    monkeypatch.setattr(documents_repo, "live_addresses", _list)
     asyncio.run(ops.rechunk_documents("o", "ns", page_size=1, dry_run=True))
-    assert seen == [(["ns"], None), (["ns"], (at, "ns", "kb://a"))]
+    assert seen == [("ns", None), ("ns", (at, "ns", "kb://a"))]
 
 
 def test_lexical_stats_rebuild_never_reads_or_writes_mirror_statistics() -> None:

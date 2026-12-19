@@ -245,7 +245,8 @@ def _add_integrity_and_stats_parsers(sub: Any) -> None:
         "windows are unchanged is left as it is; a changed one keeps the stored vector of "
         "each unchanged window and embeds only the new ones. Prints the documents, windows "
         "re-embedded and reused by content class, the cost and the duration. Files "
-        "knowledge.ingest stored are skipped. Holds at the namespace's daily spend cap "
+        "knowledge.ingest stored are skipped and named, to ingest again. Holds at the daily "
+        "spend cap of the namespace, or of the mirror a mirrored source's documents live in "
         "(exit 3). Dry run by default (an estimate); --apply re-chunks.",
     )
     p_rechunk.add_argument("--org", required=True, help="Org that owns the namespace")

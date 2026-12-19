@@ -22,7 +22,7 @@ import pytest
 
 from tests.integration._resources import unique_org
 from tests.integration._sources import seed_source
-from tests.unit.embedder_tokens import TokenEmbedder
+from tests.unit.embedder_tokens import PricedEmbedder
 
 pytestmark = pytest.mark.usefixtures("ch_target_required")
 
@@ -35,20 +35,6 @@ _HEADS = (
     " FROM loom.documents FINAL WHERE org = {org:String} AND namespace = {ns:String}"
     " AND superseded_at IS NULL"
 )
-
-
-class _PricedEmbedder(TokenEmbedder):
-    """Reports each call's tokens as a hosted embedder does, at `PRICE`."""
-
-    async def embed_many(self, texts: list[str]) -> list[list[float]]:
-        from server.observability import cost_accumulator
-
-        vectors = await super().embed_many(texts)
-        cost_accumulator.report_embed(self.model_name, sum(map(self.count_tokens, texts)))
-        return vectors
-
-    def sent(self) -> list[str]:
-        return [text for call in self.calls for text in call]
 
 
 @pytest.fixture
@@ -67,13 +53,13 @@ async def ch() -> AsyncIterator[Any]:
 
 
 @pytest.fixture
-def priced(monkeypatch: pytest.MonkeyPatch) -> _PricedEmbedder:
-    """The serving embedder of this process, at the store's width, priced."""
+def priced(monkeypatch: pytest.MonkeyPatch) -> PricedEmbedder:
+    """The serving embedder of this process, at the store's width, priced at `PRICE`."""
     from server.embedding import embedder as served
     from server.observability import cost_accumulator
     from server.settings import settings
 
-    embedder = _PricedEmbedder(limit=8192, dim=settings.embedding_dim)
+    embedder = PricedEmbedder(limit=8192, dim=settings.embedding_dim)
     monkeypatch.setattr(served, "_cached", embedder)
     for table in (
         cost_accumulator.PRICE_PER_1K_TOKENS,
@@ -152,7 +138,7 @@ def _versions(heads: dict[str, dict[str, Any]]) -> dict[str, int]:
 
 
 async def test_rechunk_reuse_and_counts(
-    ch: Any, ch_client: Any, priced: _PricedEmbedder, monkeypatch: pytest.MonkeyPatch
+    ch: Any, ch_client: Any, priced: PricedEmbedder, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a run over an unchanged source embeds or writes, when a smaller prose
     window re-embeds a window that kept its input or touches the code documents, when the
@@ -377,7 +363,7 @@ async def test_rechunk_source_rewindows_extracted_file(
 ) -> None:
     """Fails when a file the source's sync extracted is not cut again by a smaller window,
     or when a file `knowledge.ingest` stored from an upload is written as text or not
-    counted as skipped."""
+    named as skipped."""
     from server.cli.ops import rechunk_documents
     from server.settings import settings
 
@@ -390,7 +376,8 @@ async def test_rechunk_source_rewindows_extracted_file(
 
     monkeypatch.setattr(settings, "knowledge_window_tokens_prose", 64)
     done = await rechunk_documents(org, NS, source=SOURCE, dry_run=False)
-    assert (done.documents, done.skipped_uploads, done.rewritten, done.failed) == (2, 1, 1, [])
+    assert (done.documents, done.rewritten, done.failed) == (2, 1, [])
+    assert done.skipped_uploads == ["decks/upload.pdf"]
     after = await _heads(ch, org)
     assert after["decks/plan.pdf"]["revision"] == before["decks/plan.pdf"]["revision"] + 1
     assert after["decks/upload.pdf"] == before["decks/upload.pdf"]
