@@ -3230,15 +3230,6 @@ key back after its insert, whatever the insert answered, and decides from that o
 call's `gen` there is revision 1, another incarnation (live or tombstoned) is False, and no key
 raises.
 
-A document of more than 64 KiB
-of JSON text is not bound as a value, because ClickHouse refuses a bound value over its form
-field limit (`http_max_field_value_size`, 128 KiB, on the escaped text: 15,000 emoji are about
-180 KB): the same statement reads it from an external table sent as a file part of the request
-(`INSERT … SELECT … FROM control_doc`, `UPDATE … SET body = (SELECT body FROM control_doc)`), so
-the write stays one conditional statement and Loom adds no size limit of its own on either
-store. The live tests write documents of 134,000 ASCII characters, 15,000 emoji and 5 MB on both
-stores; a ClickHouse 26.11 KeeperMap took 100 MB.
-
 `tests/integration/test_control_state_live_ch.py` holds every backend to the same promises and
 races two writers on each. A deployment that moves from the ClickHouse authority to Postgres
 with documents in the KeeperMap table has them in neither the mover's copy (`authority_copy`

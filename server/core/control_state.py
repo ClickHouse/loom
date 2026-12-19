@@ -49,10 +49,6 @@ once. A compare-and-set, delete or revive answers whether this call's write land
 by its nonce where the backend cannot say; `create` answers the revision it wrote (1, or the
 tombstone's revision + 1 for a revive), or False when a live key is there. A lost race is an
 answer and any other error is raised.
-
-A document over `DOC_INLINE_BYTES` of JSON text goes to ClickHouse as an
-external table, not a bound value, which its form field limit (128 KiB) would refuse; neither
-store has a size limit of Loom's.
 """
 
 from __future__ import annotations
@@ -65,8 +61,6 @@ import secrets
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol
-
-from clickhouse_connect.driver.external import ExternalData
 
 from server.core import pg, write_deadline
 from server.core.errors import BackendUnavailableError, OverloadedError
@@ -114,34 +108,6 @@ TOMBSTONE_UPDATE = (
     f"AND body != {{tombstone:String}} {_STRICT}"
 )
 
-# A document of more than `DOC_INLINE_BYTES` bytes of text is not bound as a value: ClickHouse
-# refuses a bound value (a form field of the request) over `http_max_field_value_size`, 128 KiB
-# by default, however small the document is for Keeper (a 134,000-character body, or 15,000
-# emoji whose JSON escapes come to about 180 KB, are refused by the server). It is sent as an
-# external table, a file part of the request that no field limit meets, and the statement reads
-# it as `control_doc`: the same write, the same `WHERE` on `rev` and `gen`, with the body taken
-# from the table instead of a bound value.
-INSERT_DOC = (
-    "INSERT INTO loom.control_state (key, rev, by, gen, body) "
-    "SELECT {key:String}, 1, {by:String}, {gen:String}, body FROM control_doc "
-    f"{_STRICT}, async_insert = 0, insert_keeper_max_retries = 0"
-)
-UPDATE_DOC = (
-    "ALTER TABLE loom.control_state UPDATE rev = rev + 1, by = {by:String}, "
-    "body = (SELECT body FROM control_doc) "
-    f"WHERE key = {{key:String}} AND rev = {{rev:UInt64}} AND gen = {{gen:String}} "
-    f"AND body != {{tombstone:String}} {_STRICT}"
-)
-REVIVE_DOC = (
-    "ALTER TABLE loom.control_state UPDATE rev = rev + 1, by = {by:String}, gen = {gen:String}, "
-    "body = (SELECT body FROM control_doc) "
-    f"WHERE key = {{key:String}} AND rev = {{rev:UInt64}} AND gen = {{old_gen:String}} "
-    f"AND body = {{tombstone:String}} {_STRICT}"
-)
-# The text length (ASCII: non-ASCII is escaped) from which a document goes as `control_doc`;
-# half the server's default field limit, so a changed default or the other bound values of the
-# statement never put an inline document over it.
-DOC_INLINE_BYTES = 64 * 1024  # not a setting: the largest document bound inline
 # How often a change decides again after the key moved under it before it answers OVERLOADED.
 ATTEMPTS = 30  # not a setting: bounds a loop that only repeats while other writers win
 # The pause after a lost write, drawn up to this many seconds times the attempt's number.
@@ -275,20 +241,6 @@ def _nonce() -> str:
     return secrets.token_hex(8)
 
 
-def _with_body(
-    inline: str, doc: str, params: dict[str, Any], text: str
-) -> tuple[str, dict[str, Any], dict[str, Any]]:
-    """The statement, its bound values and the extra arguments of the call that writes `text`:
-    bound as `body` up to `DOC_INLINE_BYTES`, above it as the external table `control_doc`
-    (one `RawBLOB` row: the text as it is, whole)."""
-    if len(text) <= DOC_INLINE_BYTES:
-        return inline, {**params, "body": text}, {}
-    table = ExternalData(
-        file_name="control_doc", data=text.encode("utf-8"), fmt="RawBLOB", structure=["body String"]
-    )
-    return doc, params, {"external_data": table}
-
-
 def _client(ch: Any) -> Any:
     if ch is not None:
         return ch
@@ -355,9 +307,7 @@ class KeeperControlState:
         _reject_tombstone_body(body)
         by = _nonce()
         gen = _nonce()
-        sql, params, extra = _with_body(
-            INSERT, INSERT_DOC, {"key": key, "by": by, "gen": gen}, _body_text(body)
-        )
+        params = {"key": key, "by": by, "gen": gen, "body": _body_text(body)}
         write_deadline.check("a control-state create")
         before = await self._read_raw(key)
         if before is not None:
@@ -366,7 +316,7 @@ class KeeperControlState:
             return False
         failed: Exception | None = None
         try:
-            await self.ch.execute(sql, params=params, **extra)
+            await self.ch.execute(INSERT, params=params)
         except Exception as e:  # noqa: BLE001 - the read-back decides, the error is kept
             failed = e
         now = await self._read_raw(key)
@@ -379,23 +329,19 @@ class KeeperControlState:
     async def _revive(
         self, key: str, tombstone: Versioned, by: str, gen: str, body: dict[str, Any]
     ) -> int | Literal[False]:
-        sql, params, extra = _with_body(
-            REVIVE,
-            REVIVE_DOC,
-            {
-                "key": key,
-                "rev": tombstone.rev,
-                "old_gen": tombstone.gen,
-                "gen": gen,
-                "by": by,
-                "tombstone": TOMBSTONE_JSON,
-            },
-            _body_text(body),
-        )
+        params = {
+            "key": key,
+            "rev": tombstone.rev,
+            "old_gen": tombstone.gen,
+            "gen": gen,
+            "by": by,
+            "tombstone": TOMBSTONE_JSON,
+            "body": _body_text(body),
+        }
         write_deadline.check("a control-state revive")
         written = tombstone.rev + 1
         try:
-            await self.ch.execute(sql, params=params, **extra)
+            await self.ch.execute(REVIVE, params=params)
         except Exception as e:
             if not lost_race(e):
                 now = await self._read_raw(key)
@@ -414,15 +360,17 @@ class KeeperControlState:
         `mutate` create the key again and revive the deleted one."""
         _reject_tombstone_body(body)
         by = _nonce()
-        sql, params, extra = _with_body(
-            UPDATE,
-            UPDATE_DOC,
-            {"key": key, "rev": rev, "gen": gen, "by": by, "tombstone": TOMBSTONE_JSON},
-            _body_text(body),
-        )
+        params = {
+            "key": key,
+            "rev": rev,
+            "gen": gen,
+            "by": by,
+            "tombstone": TOMBSTONE_JSON,
+            "body": _body_text(body),
+        }
         write_deadline.check("a control-state write")
         try:
-            await self.ch.execute(sql, params=params, **extra)
+            await self.ch.execute(UPDATE, params=params)
         except Exception as e:
             if not lost_race(e):
                 if _landed(await self._read_raw(key), rev, by, gen):
