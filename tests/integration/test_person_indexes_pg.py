@@ -69,6 +69,18 @@ _SEED = (
 # with no folded one beside it reads them all, or the whole org.
 _ELSEWHERE = """INSERT INTO loom.namespaces (org, namespace, owner_email, contact_email)
     SELECT 'org' || i, 'user', $1, $1 FROM generate_series(1, 2000) AS i"""
+# 2,000 orgs of one account each, with its owner's grant. A generic plan takes `org = $1`
+# for an average org's rows, here one or two, so reading ORG by its own indexes looks
+# cheaper to it than a person's probe.
+_SMALL_ORGS = (
+    """INSERT INTO loom.namespaces (org, namespace, owner_email, contact_email)
+       SELECT 'small' || i, 'user', 'small' || i || '@example.com',
+              'small' || i || '@example.com'
+       FROM generate_series(1, 2000) AS i""",
+    """INSERT INTO loom.namespace_grants (org, namespace, subject, role)
+       SELECT org, namespace, owner_email, 'admin' FROM loom.namespaces
+       WHERE org LIKE 'small%'""",
+)
 
 
 @pytest.fixture
@@ -217,6 +229,20 @@ async def test_the_folded_match_keeps_a_person_held_in_many_orgs_in_one_org(
     await _assert_indexed(admin, record_statements(admin, monkeypatch), reads)
 
 
+async def test_the_grant_reads_of_a_large_org_beside_many_small_ones_read_the_person(
+    admin: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Beside 2,000 one-account orgs, the restricted-grant widening and the grant map read
+    the person's rows of a 100,000-account org under the generic plan too."""
+    person = await _seed(admin, 100_000)
+    for sql in _SMALL_ORGS:
+        await admin.execute(sql)
+    await admin.execute("ANALYZE loom.namespaces, loom.namespace_grants")
+    every = _reads(person)
+    reads = {name: every[name] for name in ("restricted grants", "grant map")}
+    await _assert_indexed(admin, record_statements(admin, monkeypatch), reads)
+
+
 async def test_an_address_in_another_case_still_misses_where_an_exact_match_is_kept(
     admin: Any,
 ) -> None:
@@ -233,6 +259,49 @@ async def test_an_address_in_another_case_still_misses_where_an_exact_match_is_k
     # The folded reads match in any case, as ClickHouse's lower() does.
     rows = await aliases._rows(ORG, shouted, None)
     assert [(r["owner_email"], r["contact_email"]) for r in rows] == [(person, person)]
+
+
+async def test_the_widening_names_the_orgs_live_restricted_grants_and_deleted_ones_at_admin(
+    admin: Any,
+) -> None:
+    """The widening reads the person's grants in every org and keeps ORG's: a live
+    restricted namespace at any role, a soft-deleted one at admin, in any case of the
+    subject; never a revoked grant, a standard namespace or another org's grant."""
+    # namespace -> (classification, active, the grant's role, the grant revoked)
+    rows = {
+        "r-live-viewer": ("restricted", True, "viewer", False),
+        "r-gone-admin": ("restricted", False, "admin", False),
+        "r-gone-writer": ("restricted", False, "writer", False),
+        "r-gone-revoked": ("restricted", False, "admin", True),
+        "s-live-admin": ("standard", True, "admin", False),
+    }
+    for org in (ORG, "acme"):
+        await admin.execute(
+            "INSERT INTO loom.namespaces (org, namespace, classification, active)"
+            " SELECT $1, ns, c, a FROM unnest($2::text[], $3::text[], $4::bool[]) AS t(ns, c, a)",
+            org,
+            list(rows),
+            [c for c, _, _, _ in rows.values()],
+            [a for _, a, _, _ in rows.values()],
+        )
+    await admin.execute(
+        "INSERT INTO loom.namespace_grants (org, namespace, subject, role, revoked_at)"
+        " SELECT $1, ns, 'Ann', r, CASE WHEN gone THEN now() END"
+        " FROM unnest($2::text[], $3::text[], $4::bool[]) AS t(ns, r, gone)",
+        ORG,
+        list(rows),
+        [r for _, _, r, _ in rows.values()],
+        [gone for _, _, _, gone in rows.values()],
+    )
+    await admin.execute(
+        "INSERT INTO loom.namespace_grants (org, namespace, subject, role)"
+        " VALUES ('acme', 'r-gone-writer', 'ann', 'admin')"
+    )
+    assert await login.widen_with_restricted_grants("ann", ORG, ["ann"]) == [
+        "ann",
+        "r-gone-admin",
+        "r-live-viewer",
+    ]
 
 
 async def test_an_email_longer_than_an_index_entry_is_stored_and_told_apart(admin: Any) -> None:

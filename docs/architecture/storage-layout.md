@@ -2216,9 +2216,13 @@ revocation are stored with the latest expiry the table holds (`revocation_expiry
 the write's time (`write` in `server/auth/pg_revocation.py`). `namespace_grants` keys by
 `(org, namespace, subject)`, with an index on `(lower(subject), org)` for a principal's
 reach across orgs, which SCIM deprovisioning reads case-folded (`_orgs_beyond` in
-`server/auth/scim.py`); the sign-up check, the grant map and the restricted-grant widening
-read it within one org (`refuse_empowered` in `server/auth/self_signup.py`, `_read` in
-`server/core/grant_cache.py`, `widen_with_restricted_grants` in `server/auth/login.py`).
+`server/auth/scim.py`); the sign-up check and the grant map read it within one org
+(`refuse_empowered` in `server/auth/self_signup.py`, `_read` in
+`server/core/grant_cache.py`). The restricted-grant widening at sign-in reads the person's
+live grants in every org by this index, keeps the org's, then reads each grant's namespace
+by its key (`widen_with_restricted_grants` in `server/auth/login.py`). No plan of it reads
+the whole org: a cached generic plan takes an org for an average org's few rows, and beside
+many small orgs it would read every restricted namespace of a large one with its grants.
 `namespaces` keys by `(org, namespace)`, with indexes for the reads of one person's
 accounts, so sign-in, a refresh, the alias and grant-map reads and SCIM's owner checks read
 that person's rows, never the whole org

@@ -357,13 +357,20 @@ async def widen_with_restricted_grants(subject: str, org: str, namespaces: list[
 
 
 # The restricted namespaces a subject holds a live grant on, on the Postgres heads: a live
-# namespace at any role, a soft-deleted one at admin.
+# namespace at any role, a soft-deleted one at admin. The person's live grants are read by
+# their spellings alone, in every org, and kept to `org` after, and each one's namespace by
+# its key: a cached generic plan takes `org = $1` for an average org's few rows, and beside
+# many small orgs it would otherwise read every grant or restricted namespace of a big one.
 _PG_RESTRICTED_GRANTS = f"""
+WITH held AS MATERIALIZED (
+    SELECT org, namespace, role FROM loom.namespace_grants
+    WHERE lower(subject) = ANY($2::text[]) AND {LIVE_GRANT}
+)
 SELECT g.namespace
-FROM loom.namespace_grants AS g
-JOIN loom.namespaces AS n ON n.org = g.org AND n.namespace = g.namespace
-WHERE g.org = $1 AND lower(g.subject) = ANY($2::text[]) AND {LIVE_GRANT}
-  AND n.classification = 'restricted' AND (n.active OR g.role = 'admin')
+FROM held AS g
+WHERE g.org = $1
+  AND (SELECT n.classification = 'restricted' AND (n.active OR g.role = 'admin')
+       FROM loom.namespaces AS n WHERE n.org = g.org AND n.namespace = g.namespace)
 ORDER BY g.namespace
 """
 
