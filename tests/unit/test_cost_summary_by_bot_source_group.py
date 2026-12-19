@@ -169,6 +169,25 @@ def test_by_group_under_postgres_the_groups_are_the_heads(
 
 
 @sql_test
+def test_by_group_and_model_under_postgres_the_groups_are_the_heads(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The scan by model joins the head's memberships as the plain scan does."""
+
+    async def memberships(org: str) -> list[tuple[str, str]]:
+        return [(ALICE, "eng"), (CAROL, "sre")]
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_groups, "memberships", memberships)
+    out = _summary(monkeypatch, ["idp_group", "model"], KeptCH(tmp_path, *_setup()))
+    ops: dict[str, int] = {}
+    for r in out.rows:
+        ops[r.idp_group] = ops.get(r.idp_group, 0) + r.ops
+    assert ops == {"group:eng": 1, "group:sre": 1, "": 3}
+    assert (out.total_ops, out.total_cost_usd) == (5, 0.9375)
+
+
+@sql_test
 def test_by_group_under_postgres_an_org_with_no_live_group_reads_one_row(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
