@@ -387,7 +387,8 @@ def folded_or_wide(column: str, param: str) -> str:
 
 def index_key(expr: str) -> str:
     """`expr` as the head's indexes key an email: its first 128 characters
-    (`loom.email_key`), which fit an index entry beside the longest org. An email may be
+    (`loom.email_key`), which fit an index entry beside the longest org a cell holds
+    (`cell.ORG_MAX_BYTES`; without a cell an org name has no such bound). An email may be
     longer, so a read compares the whole value beside the key (`equals`)."""
     return f"loom.email_key({expr})"
 

@@ -8,9 +8,12 @@
 -- `loom.email_keys` for an array), and each read compares the whole value too
 -- (`pg_registry.equals`): ClickHouse holds an email of any length, which the copy and the
 -- writes must store all the same, and a btree entry holds at most 2,704 bytes. 128
--- characters of up to 4 bytes each beside an org of up to 2,048 bytes
--- (`cell.ORG_MAX_BYTES`) stay within the 2,560 bytes of `pg.KEY_MAX_BYTES`. A read names
--- the same function as its index, so the bound is written here alone.
+-- characters of up to 4 bytes each beside an org of up to 2,048 bytes stay within the
+-- 2,560 bytes of `pg.KEY_MAX_BYTES`, so the per-org indexes hold any row of an org a cell
+-- holds (`cell.ORG_MAX_BYTES`). Without a cell an org name has no such bound: an org past
+-- it beside an email of wide characters can pass an entry's limit, and such a row is
+-- refused at its write and stops the boot copy. A read names the same function as its
+-- index, so the key's length is written here alone.
 CREATE OR REPLACE FUNCTION loom.email_key(t text) RETURNS text
     LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
     AS $$ SELECT left(t, 128) $$;
