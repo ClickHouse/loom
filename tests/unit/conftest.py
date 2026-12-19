@@ -118,23 +118,29 @@ def _no_search_scope_state() -> Iterator[None]:
 
 @pytest.fixture(autouse=True)
 def _no_live_broker_state() -> Iterator[None]:
-    """The live broker keeps a breaker per registration and each org's legs in flight per
-    process, and writes audit rows. Each test starts with none, and the rows go nowhere
-    unless the test captures `broker._emit` itself. Set by hand, not through
-    `monkeypatch`, which would then undo the test's settings after their check."""
+    """The live broker keeps a breaker per registration, each org's and registration's
+    legs in flight and a result cache per process, whose weight bound follows the
+    process's memory share, and writes audit rows. Each test starts with none, and the
+    rows go nowhere unless the test captures `broker._emit` itself. Set by hand, not
+    through `monkeypatch`, which would then undo the test's settings after their check."""
     from server.live.app import broker
 
     async def no_rows(*args: Any, **kwargs: Any) -> None:
         return None
 
+    def reset() -> None:
+        broker._BREAKERS.clear()
+        broker._CAPS = broker._Caps()
+        broker._CACHE.clear()
+        broker._CACHE.maxweight = 0
+        broker.memory_share.cache_clear()
+
     emit = broker._emit
-    broker._BREAKERS.clear()
-    broker._CAPS = broker._Caps()
+    reset()
     broker._emit = no_rows  # type: ignore[assignment]
     yield
     broker._emit = emit  # type: ignore[method-assign]
-    broker._BREAKERS.clear()
-    broker._CAPS = broker._Caps()
+    reset()
 
 
 @pytest.fixture(autouse=True)

@@ -183,7 +183,7 @@ one token, have a budget each.
 | ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
 | a sync turn, every kind's, a transcript backfill and a store check  | `sync`, principal `sync` (`backfill`, `store_check`), until the pass's end (a store check: its slice's)                         |
 | `knowledge.source.add`, `update`, `check`, `rotate` and `set_rules` | `live`, the caller, within each probe's bound; `add` draws on the id it gives the source, a dry run on the name it checks       |
-| a live search and the revalidation of its hits                      | `live`, the caller, until the search's deadline                                                                                 |
+| a live leg and the revalidation of its hits                         | `live`, the caller's principal set, until the leg's deadline (the [live broker](live-broker.md#upstream-budget))                |
 | `knowledge.source.push.configure` / a drive channel's renewal       | `live`, the caller / `sync`, principal `push`, within `LOOM_KNOWLEDGE_SOURCE_PUSH_PROVIDER_TIMEOUT_S`, a cleanup within its own |
 | `erasure.speaker_preview`'s chat lookups                            | `live`, the caller, on the source with the lowest id holding the token                                                          |
 
@@ -243,6 +243,7 @@ Each is live: a draw reads it, so a change applies at the next draw
   `denial`.
 - `server/knowledge/app/source_draw.py`: `key_parts`, `sync_scope`, `live_scope`,
   `adding_scope`.
+- `server/live/app/broker.py`: `budget_prefix`, `budget_scope`.
 - `schemas/pg_migrations/106_upstream_budgets.sql`,
   `schemas/migrations/269_upstream_budgets_km.sql`.
 

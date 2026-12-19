@@ -3,8 +3,11 @@
 A live leg is one read of a registered upstream at request time, such as a connected
 source's native search ([live-source search](live-source-search.md)). Every leg runs
 through one broker, `server/live/app/broker.py`, which gives it a deadline, a breaker, a
-share of its org's legs in flight, a span and one audit row. A leg's failure is its own
-result: the broker raises nothing to its caller but the caller's own cancellation.
+share of its org's and its registration's legs in flight, its credential's upstream
+budget, a span and one audit row; it answers repeated calls from a cache, shares one
+upstream call among identical legs and runs a leg once more after a transient failure. A
+leg's failure is its own result: the broker raises nothing to its caller but the caller's
+own cancellation.
 
 ## A run
 
@@ -20,19 +23,26 @@ monotonic deadline and the caller's reach:
    `not_found`.
 2. **Start together.** The admitted legs are started in one event-loop turn, so their
    starts differ by less than 50 ms.
-3. **Take a slot.** Each leg takes a slot of its org's share in this process (below). A
-   leg over the share waits in arrival order and reads `skipped: budget` once less than
+3. **Read the cache.** A leg whose operation has a cache time answers from this
+   process's cache when the same call, by the same principal set, was read within the
+   leg's serve bound ([cache](#cache)). Identical legs that miss share one upstream call
+   ([shared calls](#shared-calls)).
+4. **Take a slot.** Each leg takes a slot of its org's share and of its registration's
+   `max_in_flight` in this process ([in-flight shares](#in-flight-shares)). A leg over
+   either waits in arrival order and reads `skipped: budget` once less than
    `live_leg_min_ms` (200 ms) would be left. The wait is a wait on the org's other
    upstream calls, so the request's latency budget leaves it out, as it does the calls
    themselves. Up to `ORG_FLOOR` (4) legs of one request never wait for each other; past
    the process's share, its further legs wait for its own slots.
-4. **Ask the breaker.** The registration's breaker in this process refuses a leg while
+5. **Ask the breaker.** The registration's breaker in this process refuses a leg while
    open: `unavailable: breaker_open`, with the cooldown left as `retry_after_s`.
-5. **Run.** A leg with less than `live_leg_min_ms` left is not started
-   (`cut_off: deadline`). Otherwise its runner runs inside a span and under its deadline.
-6. **Judge.** One rule (`outcomes.breaker_verdict`) judges every final outcome, returned
+6. **Run.** A leg with less than `live_leg_min_ms` left is not started
+   (`cut_off: deadline`). Otherwise its runner runs inside a span, under its deadline and
+   inside its credential's [upstream budget](#upstream-budget), and runs once more after
+   a transient failure ([retry](#retry)).
+7. **Judge.** One rule (`outcomes.breaker_verdict`) judges every final outcome, returned
    or raised, for the breaker.
-7. **Record.** The results, in the order of the legs, join the request's record of live
+8. **Record.** The results, in the order of the legs, join the request's record of live
    legs (`broker.request_legs()`), each leaves one audit row, and each counts once in the
    metrics unless it ran under [private work](#private-work).
 
@@ -70,8 +80,80 @@ once, and 4 from 8 processes on. The deployment then runs at most the larger of 
 `min(cap, 4) × processes` legs of one org at once; raise the cap with the process count for
 a full fan-out on every process.
 
+A registration's `max_in_flight` (4 unless it declares another) caps its legs in each
+process, and is never divided among processes: a deployment of N processes runs up to N ×
+`max_in_flight` legs of one registration at once, and the registration's upstream budget,
+which every process shares, bounds the calls they send. A leg waits while either its org
+or its registration is full; a waiter of a full org or registration never holds back one
+of another.
+
 The shares are counted per process, with no coordination between processes: a slot is
 taken and freed on one event loop.
+
+## Upstream budget
+
+Every upstream call a leg's runner sends draws on its credential's
+[upstream budget](upstream-budgets.md) first. The broker opens the budget's scope around
+the leg's attempts (`budget_scope`): the `live` class, the caller's principal set as the
+principal (`service` for Loom's own legs), the leg's deadline as the scope's, and 5
+seconds at most of waiting out one refusal. A source's native search draws on the budget
+its sync turns draw on, its account connection's or its own (`source_draw.key_parts`);
+any other leg draws on its registration's id as the credential and its engine as the
+upstream (`budget_prefix`). The renewal of a search's hits opens the same scope.
+
+- A budget that refuses past the wait reads `rate_limited`, and nothing is sent. So does
+  an upstream's own rate limit, which its client reports to the budget, pausing it for
+  every process. `retry_after_s` holds the whole seconds until the budget lets its next
+  call out.
+- A budget store that does not answer reads `unavailable`, and nothing is sent: a call
+  nobody accounts for fails closed.
+- The breaker records neither: they say nothing of the upstream's health.
+
+## Cache
+
+Each process keeps the results of operation legs (`op`, `sql`, `promql`) whose operation
+sets a cache time (`cache_ttl_s`), in the bounded cache `live.results`. A result is kept
+under the call and its reader: the org, the registration's id, credential generation and
+active spec, the operation, the digest of its parameters, the columns and row bound asked
+for, and the caller's principal set. A rotation or a new spec misses, a narrower result
+never answers a wider call, and a result read for one principal set never answers
+another. Search legs, which their hits' renewal keeps current, and Loom's own legs are not
+cached.
+
+A kept result answers a leg while its age, counted from before the call it came from, is
+within the leg's serve bound, the lowest of:
+
+- the operation's `cache_ttl_s`;
+- the registration's `permission_lag_s` (60 s unless it declares another), so a cached
+  answer outlives an access the upstream withdrew by no more than the registration
+  allows;
+- the request's `max_age_s`, whose 0 always reads the upstream;
+- `live_cache_ttl_max_s` (300 s; 0 caches nothing).
+
+Only a `searched` result of at most 8 MiB of row JSON is kept. The cache holds at most
+`live_cache_max_entries` (10,000) results and an eighth of the process's memory share,
+counted at 8 bytes per byte of row JSON, between 32 and 256 MiB: the container's memory
+limit over its web processes, or half of it on chDB, whose engine shares the process; 256
+MiB when no limit can be read. The least recently used result leaves first. A leg
+answered from the cache takes no slot, asks no breaker, draws nothing, reads
+`from_cache: true` in its audit row and counts no upstream call.
+
+## Shared calls
+
+Legs of the same cache key that miss share one upstream call in this process. The first
+makes it, under its own deadline, and stores its result; a later one waits for it until
+its own cut at most, never cancels it, and answers with its result and no upstream call
+of its own. When the shared call was cut at a deadline shorter than the later leg's, and
+`live_leg_min_ms` is left, the later leg makes its own call.
+
+## Retry
+
+A runner's failure it marks transient (`LegFailure(transient=True)`), or a dropped
+connection, runs the leg once more while `live_leg_min_ms` is left, with
+`LegContext.attempt` 1 and a new nonce, in the same slot, breaker probe and budget scope;
+the retry draws on the budget again. A second failure, a failure the runner does not mark
+transient, a rate limit and a cut at the deadline are not retried. The breaker judges the
+final outcome only.
 
 ## Breakers
 
@@ -206,7 +288,8 @@ carry a credential, and a person removes a source.
 ## Metrics
 
 `loom.live.legs` {`kind`, `state`, `reason`}, `loom.live.leg_duration` (s) {`kind`,
-`state`} and `loom.live.breaker_transitions` {`kind`, `state`}; `reason` is a coverage or
+`state`}, `loom.live.breaker_transitions` {`kind`, `state`} and `loom.live.cache`
+{`outcome`: `hit`, `miss`, `shared`, `stored`}; `reason` is a coverage or
 refusal reason, empty for none and `other` for anything else, so every attribute is a
 closed set ([telemetry](../features/observability/telemetry.md#live-legs)). The alerts
 `LoomLiveLegFailing`, `LoomLiveCeilingHits` and `LoomLiveBreakerOpen` read them
@@ -227,3 +310,7 @@ lost their old upper bounds; raise one past an old bound only after every replic
 this build, since an older replica refuses the value. A `search.query` request's
 `live_deadline_ms` is named in `ignored_args` by a build that does not know it
 ([rolling upgrades](rolling-upgrades.md)).
+The cache, the shared calls and the per-registration limit live in each process and
+start empty, so builds side by side share none of them; the upstream budget is the
+deployment's, and every build that draws on it shares it. A leg's `retry_after_s` is a new
+optional field that a build before it leaves out.

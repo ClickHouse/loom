@@ -29,6 +29,7 @@ from server.core.upstream_budget import BudgetKey, Declared
 
 # not a setting: a wait that would leave less than this before the deadline is not waited
 SEND_MARGIN_S = 0.05
+LIVE_WAIT_S = 5.0  # not a setting: a live call waits out one refusal this long at most
 LIMIT_MEMO_S = 60.0  # not a setting: an unchanged header limit is reported at most once a minute
 LIMIT_MEMO_MAX = 256  # not a setting: bounds the memo of reported limits
 

@@ -822,6 +822,7 @@ Every attribute is a closed set; no metric names a registration, which the `live
 | `loom.live.legs`                | counter   | live legs, by `kind` (the registration's engine), `state` (`searched`, `partial`, `cut_off`, `rate_limited`, `unavailable`, `skipped`, `refused`, `not_found`) and `reason` (a coverage reason or a refusal reason, empty for none, `other` for any other) |
 | `loom.live.leg_duration`        | histogram | seconds from the start of a broker run to the leg's end, by `kind` and `state`                                                                                                                                                                             |
 | `loom.live.breaker_transitions` | counter   | a live registration's breaker changing state in one process, by `kind` and the `state` it moved to (`open`, `half_open`, `closed`); openings past a few in 15 minutes raise `LoomLiveBreakerOpen`                                                          |
+| `loom.live.cache`               | counter   | a live leg's use of the process's result cache, by `outcome`: `hit` (answered from a stored result), `miss` (made the upstream call), `shared` (answered by an identical leg's call in flight), `stored` (a result kept for later legs)                    |
 
 ### Backlogs and process state
 

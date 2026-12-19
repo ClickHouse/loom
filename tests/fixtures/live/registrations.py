@@ -29,6 +29,10 @@ def registration(
     credential_mode: CredentialMode = "service",
     state: str = "ready",
     max_execution_s: float = 60.0,
+    max_in_flight: int = 4,
+    permission_lag_s: float = 60.0,
+    generation: int = 1,
+    active_spec: str = "spec-1",
 ) -> Registration:
     return Registration(
         org=org,
@@ -37,19 +41,27 @@ def registration(
         source_id=f"src-{namespace}-{name}",
         engine=engine,
         credential_mode=credential_mode,
-        generation=1,
-        limits=Limits(max_execution_s=max_execution_s),
+        generation=generation,
+        limits=Limits(
+            max_execution_s=max_execution_s,
+            max_in_flight=max_in_flight,
+            permission_lag_s=permission_lag_s,
+        ),
+        active_spec=active_spec,
         state=state,  # type: ignore[arg-type]
     )
 
 
-def operation(op_id: str = "recent", *, audience: tuple[str, ...] = ()) -> Operation:
+def operation(
+    op_id: str = "recent", *, audience: tuple[str, ...] = (), cache_ttl_s: float | None = None
+) -> Operation:
     return Operation(
         id=op_id,
         kind="query",
         title="Recent rows",
         description="The newest rows.",
         audience=audience,
+        cache_ttl_s=cache_ttl_s,
     )
 
 
@@ -60,6 +72,9 @@ def leg(
     leg_id: str | None = None,
     op: Operation | None = None,
     params: Mapping[str, Any] | None = None,
+    fields: tuple[str, ...] | None = None,
+    max_rows: int | None = None,
+    max_age_s: float | None = None,
 ) -> Leg:
     return Leg(
         id=leg_id or f"live:{reg.source_name}",
@@ -69,6 +84,9 @@ def leg(
         operation=op,
         params=params or {},
         query=None if op is not None else "question",
+        fields=fields,
+        max_rows=max_rows,
+        cache_ttl_s=max_age_s,
     )
 
 

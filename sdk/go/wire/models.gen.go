@@ -11806,6 +11806,7 @@ type LegCoverage struct {
 	Reason         Optional[string]      `json:"reason,omitempty"`
 	Hits           Optional[int64]       `json:"hits,omitempty"`
 	Ms             Optional[int64]       `json:"ms,omitempty"`
+	RetryAfterS    Optional[float64]     `json:"retry_after_s,omitempty"`
 	Namespaces     Optional[[]string]    `json:"namespaces,omitempty"`
 	NamespacesMore Optional[int64]       `json:"namespaces_more,omitempty"`
 	HeldBack       Optional[HeldBack]    `json:"held_back,omitempty"`

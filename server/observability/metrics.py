@@ -130,6 +130,7 @@ _knowledge_windows: Any = None
 _live_legs: Any = None
 _live_leg_duration: Any = None
 _live_breaker_transitions: Any = None
+_live_cache: Any = None
 
 # The buckets of `loom.mcp.listing_tokens`, from 1,000 to 80,000 tokens: a curated roster
 # lists a few thousand, the whole surface tens of thousands.
@@ -878,7 +879,7 @@ def _init_live_instruments(meter: Any) -> None:
     kind), `state` the leg's or breaker's state, `reason` the leg's from a closed set:
     never a registration, a source name or an org. A leg or transition under private
     work, such as a connected source's search, is not counted (`public_only`)."""
-    global _live_legs, _live_leg_duration, _live_breaker_transitions
+    global _live_legs, _live_leg_duration, _live_breaker_transitions, _live_cache
     _live_legs = meter.create_counter(
         name="loom.live.legs",
         description="Live legs the broker ran, by kind, final state and reason",
@@ -895,6 +896,16 @@ def _init_live_instruments(meter: Any) -> None:
     _live_breaker_transitions = meter.create_counter(
         name="loom.live.breaker_transitions",
         description="Live breaker transitions in a process, by kind and the state entered",
+        unit="1",
+    )
+    # A low share of hits beside misses says the operations' cache times, or the
+    # registrations' permission lag, are shorter than the reads' repeat interval.
+    _live_cache = meter.create_counter(
+        name="loom.live.cache",
+        description=(
+            "Live legs looked up in a process's result cache, by outcome: hit, miss, shared"
+            " (served by an identical leg in flight) or stored"
+        ),
         unit="1",
     )
 
@@ -1578,6 +1589,18 @@ def record_live_breaker_transition(*, kind: str, state: str) -> None:
         return
     try:
         _live_breaker_transitions.add(1, attributes={"kind": kind, "state": state})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_live_cache(*, outcome: str) -> None:
+    """One tick of `loom.live.cache`: `hit`, `miss`, `shared` or `stored`. Never
+    raises."""
+    if _live_cache is None:
+        return
+    try:
+        _live_cache.add(1, attributes={"outcome": outcome})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

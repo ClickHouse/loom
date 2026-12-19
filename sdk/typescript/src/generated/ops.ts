@@ -4282,6 +4282,7 @@ export interface LegCoverage {
   reason?: string | null;
   hits?: number | null;
   ms?: number | null;
+  retry_after_s?: number | null;
   namespaces?: string[] | null;
   namespaces_more?: number | null;
   held_back?: HeldBack | null;
