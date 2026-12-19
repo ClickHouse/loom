@@ -1,7 +1,7 @@
 """The source's core: the admission gate every read passes (kill switch,
-configuration, contract, restricted classification), the privacy and
-repository predicates, and the one bounded, cached read (`_rows`) with
-the process-wide cache behind it. Every reader family subclasses
+configuration, contract, restricted classification, declared audience), each
+table's scope clause (`server/tracker/domain/scope.py`), and the one bounded,
+cached read (`_rows`) with the process-wide cache behind it. Every reader family subclasses
 `SourceBase`. What admission and the read need from outside the store (the
 source registry's refresh, the credential and client, the contract check,
 the directory's classification) comes through a `SourceGate`, installed
@@ -15,17 +15,27 @@ import json
 import logging
 import time
 from collections.abc import Iterable
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from server.core.errors import caller_text
 from server.core.ttl_cache import TtlCache
 from server.settings import settings
+from server.tracker.domain import sources as _sources
 from server.tracker.domain.contract import ContractFailed
-from server.tracker.domain.errors import TrackerUnavailable
+from server.tracker.domain.errors import AudienceRequired, TrackerUnavailable
+from server.tracker.domain.relation_names import RelationNames
+from server.tracker.domain.scope import CONTAINER_TABLES, ScopeClause, bugs_scope, scope_sql
 from server.tracker.store.source import contract_reports
-from server.tracker.store.source.sql import KIND_TABLES, RESTRICTED_TABLES
+from server.tracker.store.source.sql import KIND_TABLES
+
+if TYPE_CHECKING:
+    from server.tracker.domain.namespaces import TrackerNamespace
 
 log = logging.getLogger(__name__)
+
+# Where a namespace admin declares or widens a restricted namespace's audience. The
+# refusals reach agents: they name this place, never the op.
+_AUDIENCE_PLACE = "the dashboard's Trackers list on the Repositories page (Edit audience)"
 
 # A read's rows by source, read and arguments, kept the TTL from its read's start.
 _cache: TtlCache[str, list[dict[str, Any]]] = TtlCache(
@@ -35,6 +45,11 @@ _cache: TtlCache[str, list[dict[str, Any]]] = TtlCache(
 
 def reset_cache_for_tests() -> None:
     _cache.clear()
+
+
+async def no_rows() -> list[dict[str, Any]]:
+    """The answer of a read skipped beside others that run (`asyncio.gather`)."""
+    return []
 
 
 class SourceGate(Protocol):
@@ -50,6 +65,8 @@ class SourceGate(Protocol):
     async def ensure_contract(self, cfg: Any) -> None: ...
 
     async def is_restricted(self, org: str, namespace: str) -> bool: ...
+
+    async def relations(self, org: str, namespace: str) -> RelationNames: ...
 
     async def query_rows(
         self,
@@ -89,6 +106,10 @@ class SourceBase:
         self.cfg = tracker_namespace(org, namespace)
         # the source's database; an unknown namespace never reads
         self.db = self.cfg.database if self.cfg is not None else ""
+        # the namespace's relation registry, read once per request (`_relation_names`);
+        # the lock makes readers gathered on one source share that read
+        self._names: RelationNames | None = None
+        self._names_lock = asyncio.Lock()
 
     # -- guards ----------------------------------------------------------------
 
@@ -154,6 +175,32 @@ class SourceBase:
                 raise TrackerUnavailable(
                     f"{self.namespace} is configured restricted but its directory row is not"
                 )
+        self._require_audience()
+
+    def _require_audience(self) -> None:
+        """A restricted namespace serves nothing until a namespace admin declares
+        its audience. The text reaches agents: it names where a person declares it."""
+        assert self.cfg is not None
+        if self.cfg.restricted and not self.cfg.audience_declared:
+            _sources._warn_once(
+                f"audience:{self.org}/{self.namespace}",
+                f"tracker namespace {self.namespace} is restricted and declares no audience; "
+                "it serves nothing",
+            )
+            raise AudienceRequired(
+                ["audience"],
+                f"{self.namespace} is a restricted tracker namespace with no audience; it serves "
+                f"nothing until a namespace admin declares one in {_AUDIENCE_PLACE}",
+            )
+
+    def _unreached(self, what: str, lacking: list[str]) -> AudienceRequired:
+        """The refusal of a read the declared audience does not reach (`lacking` names its
+        tables), with where a namespace admin widens it."""
+        return AudienceRequired(
+            lacking,
+            f"{self.namespace}'s audience does not reach {what}; a namespace admin widens it "
+            f"in {_AUDIENCE_PLACE}",
+        )
 
     async def _admit_contract(self) -> None:
         """The source serves only while its schema meets the
@@ -170,16 +217,119 @@ class SourceBase:
             log.warning("tracker: the contract check failed: %s: %s", type(e).__name__, e)
             raise TrackerUnavailable(f"contract check: {caller_text(e)}") from e
 
-    def _privacy(self) -> str:
-        """The privacy predicate: standard namespaces never see a private row
-        whatever the credential's policy says; restricted ones read their
-        repositories only. An unconfigured namespace has no predicate to
-        build — `TrackerUnavailable`, the same answer `_admit` gives."""
+    async def _relation_names(self) -> RelationNames:
+        """The namespace's relation names, read once per instance (a request), after
+        admission, so a namespace that may not read never reads its registry. Readers
+        gathered on one instance wait for the first read. Fails closed: an unread
+        registry makes the read unavailable, never unfiltered."""
+        async with self._names_lock:
+            if self._names is None:
+                await self._admit()
+                self._names = await self._read_relation_names()
+            return self._names
+
+    async def _read_relation_names(self) -> RelationNames:
+        try:
+            return await _the_gate().relations(self.org, self.namespace)
+        except TrackerUnavailable:
+            raise
+        except Exception as e:
+            # an unread registry refuses the read: an unfiltered one would widen it
+            log.warning("tracker: the relation registry read failed: %s: %s", type(e).__name__, e)
+            raise TrackerUnavailable(f"relation registry unavailable: {caller_text(e)}") from e
+
+    async def _spellings(self, *names: str) -> list[str]:
+        """The stored spellings of the relation `names`, sorted; [] when the registry
+        maps none, and the reader then skips its statement."""
+        return (await self._relation_names()).spellings(*names)
+
+    async def _relation_arrays(self, *names: str) -> tuple[list[str], list[str]]:
+        """The stored spellings of the relation `names`, every relation's when none is
+        named, sorted, and the relation name of each in the same order: an edge read's
+        filter and its `transform` arrays. Both are empty when the registry spells none,
+        and the reader then skips its statement."""
+        registry = await self._relation_names()
+        spellings = registry.spellings(*names) if names else registry.every()
+        return spellings, registry.names(spellings)
+
+    def _cfg(self) -> TrackerNamespace:
+        """The namespace's configuration, once it may read at all. An unconfigured
+        namespace has no predicate to build — `TrackerUnavailable`, the same answer
+        `_admit` gives — and a restricted one without an audience none either."""
         if self.cfg is None:
             raise TrackerUnavailable(
                 f"{self.org}/{self.namespace} is not a configured tracker namespace"
             )
-        return "is_private = 0 AND " if not self.cfg.restricted else ""
+        self._require_audience()
+        return self.cfg
+
+    def _item_scope(self, alias: str = "") -> str:
+        """The item tables' clause, with a trailing " AND ": the namespace's
+        repositories, and their private rows only where the audience reaches."""
+        return scope_sql(self._cfg(), "github_issues", alias=alias).sql + " AND "
+
+    def _reached_ids(self, *tables: str) -> str:
+        """A subquery of the ids among `{ids}` whose rows the namespace reads, each looked up
+        by its key among `{refs}`. A graph read derives its own ends locally: this keeps it
+        from reading the edges of a row outside the scope."""
+        scope = self._item_scope()
+        return " UNION ALL ".join(
+            f"SELECT id FROM {self.db}.{table} FINAL WHERE {scope}"
+            "source_id IN {refs:Array(String)} AND id IN {ids:Array(UUID)}"
+            for table in tables
+        )
+
+    def _readable_ids(self, *tables: str) -> str:
+        """A subquery of the ids of every row of `tables` the namespace reads. A read that
+        counts edges counts only those whose other end is one of them: an edge to a row out
+        of scope changes nothing it answers. It scans the tables under the scope, so only
+        pass-time reads use it."""
+        scope = self._item_scope()
+        return " UNION ALL ".join(
+            f"SELECT id FROM {self.db}.{table} FINAL WHERE {scope}1" for table in tables
+        )
+
+    async def _audience_column(self, table: str) -> bool:
+        """Whether the source holds a real `audience` column on `table`, from its contract
+        report. A clause is built before its read's first statement, so admission runs
+        here first: its contract check caches the report, which a cold replica does not
+        hold yet, and without it no audience value would be read."""
+        await self._admit()
+        rep = contract_reports.cached(self._cfg().credential)
+        return rep is not None and rep.has_column(table, "audience")
+
+    async def _restricted_clause(self, table: str, alias: str, what: str) -> ScopeClause:
+        self._require_restricted(what or table)
+        column = await self._audience_column(table)
+        return scope_sql(self._cfg(), table, alias=alias, audience_column=column)
+
+    async def _restricted_scope(self, table: str, *, alias: str = "", what: str = "") -> str:
+        """A restricted-only table's clause; a standard namespace is refused first, naming
+        `what` (the table when not given), and a table the audience does not reach raises
+        `AudienceRequired`."""
+        clause = await self._restricted_clause(table, alias, what)
+        if not clause.admits:
+            raise self._unreached(table, list(clause.lacking))
+        return clause.sql
+
+    async def _restricted_scope_or_none(
+        self, table: str, *, alias: str = "", what: str = ""
+    ) -> str | None:
+        """`_restricted_scope` for one part of a larger read: None leaves the part out."""
+        clause = await self._restricted_clause(table, alias, what)
+        return clause.sql if clause.admits else None
+
+    async def _bugs_scope(self) -> str:
+        column = await self._audience_column("qa_bugs")
+        return bugs_scope(self._cfg(), audience_column=column).sql
+
+    def _scope_params(self) -> dict[str, list[str]]:
+        cfg = self._cfg()
+        return {
+            "scope_repos": list(cfg.repos),
+            "scope_containers": list(cfg.aud_containers),
+            "scope_values": list(cfg.aud_values),
+        }
 
     def repos(self) -> list[str]:
         if self.cfg is None:
@@ -201,11 +351,7 @@ class SourceBase:
         return max(1, min(int(days or 90), 3650))
 
     def _trunk_pr_pred(self) -> str:
-        return (
-            f"{self._privacy()}is_merged = 1 AND is_backport_pr = 0"
-            " AND is_cherrypick_pr = 0"
-            " AND splitByChar('#', source_id)[1] IN {repos:Array(String)}"
-        )
+        return f"{self._item_scope()}is_merged = 1 AND is_backport_pr = 0 AND is_cherrypick_pr = 0"
 
     # -- bounded, cached read -------------------------------------------------
 
@@ -234,8 +380,11 @@ class SourceBase:
         report = contract_reports.cached(self.cfg.credential)
         if report is not None:
             sql = report.rewrite(sql, self.db)
+        # the scope values the statement binds; the digest keys them in the cache
+        scope = {k: v for k, v in self._scope_params().items() if "{" + k + ":" in sql}
+        params = {**params, **scope}
         args = json.dumps(cache_key, sort_keys=True, default=str)
-        key = f"{self.org}|{self.namespace}|{tag}|{args}"
+        key = f"{self.org}|{self.namespace}|{self.cfg.scope_key}|{tag}|{args}"
         hit = _cache.get(key)
         if hit is not None:
             return hit
@@ -282,28 +431,33 @@ class SourceBase:
         the edge types name — an id lookup is a scan (ids are not in any sort
         key), so every table left out is a scan saved. Unknown or empty types
         fall back to issues and PRs; restricted tables only on a restricted
-        namespace."""
+        namespace, and only those its audience reaches. Each leg carries its
+        table's scope clause, so a far end outside the namespace resolves to
+        nothing."""
         assert self.cfg is not None
         tables = {KIND_TABLES[k] for k in kinds if k in KIND_TABLES} or {
             "github_issues",
             "github_prs",
         }
         if not self.cfg.restricted:
-            tables -= RESTRICTED_TABLES
+            tables -= CONTAINER_TABLES
         if not ids or not tables:
             return []
-        priv = self._privacy()
         parts = []
         for table in sorted(tables):
             kind = next(k for k, t in KIND_TABLES.items() if t == table)
-            where = (
-                f"{priv}id IN {{ids:Array(UUID)}}"
-                if table in ("github_issues", "github_prs")
-                else "id IN {ids:Array(UUID)}"
-            )
+            if table in CONTAINER_TABLES:
+                clause = await self._restricted_scope_or_none(table)
+                if clause is None:
+                    continue
+                where = f"{clause} AND id IN {{ids:Array(UUID)}}"
+            else:
+                where = f"{self._item_scope()}id IN {{ids:Array(UUID)}}"
             parts.append(
                 f"SELECT {cols}, '{kind}' AS kind FROM {self.db}.{table} FINAL WHERE {where}"
             )
+        if not parts:
+            return []
         return await self._rows(
             tag, " UNION ALL ".join(parts), {"ids": ids}, cache_key=[tag, ids], budget_ms=budget_ms
         )

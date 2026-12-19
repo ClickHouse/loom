@@ -205,7 +205,7 @@ List skills: the ones the caller's namespaces hold, then the ones built into the
 | `skills` | `list[SkillRow]` | The page's skills: a namespace's first (the addressed namespace, then the others in the fan-out's order, each by name), the built-in ones last; empty with `count_only`. |
 | `total` | `int` | How many skills the caller may see match `kind`, `state`, `open_draft_only` and `query`, over every page. |
 | `next_cursor` | `str` | Pass as `cursor` for the next page; empty on the last page and with `count_only`. |
-| `namespaces_skipped` | `list[str]` | The caller's namespaces the fan-out's cap left unread. |
+| `coverage` | `Coverage \| None` | What the list read: one `skills` leg, partly searched with the readable namespaces the fan-out's cap left unread, and one sentence. |
 | `namespaces_not_listed` | `list[str]` | The namespaces read here whose published skills no context pack lists to the caller: the caller may read them and has not taken them up. |
 
 ## `skill.save`

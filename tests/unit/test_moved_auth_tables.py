@@ -284,6 +284,43 @@ MOVED: dict[str, dict[str, str]] = {
         "server/erasure/store/census.py:<module>": "classification",
         "server/erasure/store/org_scope.py:<module>": "classification",
     },
+    "runtime_overrides": {
+        # TABLE, which only the ClickHouse statements and the copy load.
+        "server/core/runtime_overrides.py:<module>": "ch_only",
+        "server/core/runtime_overrides.py:_write": "pg:server.core.pg_overrides.write",
+        "server/core/runtime_overrides.py:load": "pg:server.core.pg_overrides.rows",
+        "server/core/runtime_overrides.py:copy_step": "copy",
+        "server/erasure/store/census.py:<module>": "classification",
+        "server/erasure/store/org_scope.py:<module>": "classification",
+    },
+    "provider_configuration": {
+        "server/insights/store/provider_configuration.py:<module>": "ch_only",
+        "server/insights/store/provider_configuration.py:configurations": (
+            "pg:server.insights.store.pg_provider_configuration.rows"
+        ),
+        "server/insights/store/provider_configuration.py:write_configuration": (
+            "pg:server.insights.store.pg_provider_configuration.write"
+        ),
+        # The copy's source, which the migration fence admits the files on before it copies.
+        "server/insights/store/provider_configuration.py:clickhouse_configurations": "copy",
+        "server/insights/store/provider_configuration.py:copy_step": "copy",
+        # SEALED's entries, which `reseal_all` skips under Postgres, where PG_SEALED's are
+        # resealed by `reseal_postgres`.
+        "server/cli/secrets.py:<module>": "ch_only",
+        "server/erasure/store/census.py:<module>": "classification",
+        "server/erasure/store/org_scope.py:<module>": "classification",
+    },
+    "org_model_calls": {
+        "server/identity/store/model_calls.py:insert_row": "pg:server.core.pg_model_calls.write",
+        "server/identity/store/model_calls.py:get": "pg:server.core.pg_model_calls.row",
+        "server/identity/store/model_calls.py:copy_step": "copy",
+        "server/llm/customer.py:_read": "pg:server.core.pg_model_calls.switched_off",
+        "server/memory/app/extraction_queue.py:drop_waiting": (
+            "pg:server.core.pg_model_calls.long_off"
+        ),
+        "server/erasure/store/census.py:<module>": "classification",
+        "server/erasure/store/org_scope.py:<module>": "classification",
+    },
 }
 
 

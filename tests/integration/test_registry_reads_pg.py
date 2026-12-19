@@ -32,7 +32,16 @@ from server.auth import (
     sso_links,
 )
 from server.cli import hygiene
-from server.core import ch, grant_cache, pg, pg_generations, pg_listen, pg_mirrors, pg_registry
+from server.core import (
+    ch,
+    grant_cache,
+    pg,
+    pg_generations,
+    pg_grants,
+    pg_listen,
+    pg_mirrors,
+    pg_registry,
+)
 from server.core.errors import NotFoundError, ValidationError
 from server.core.grant_cache import NAMESPACES
 from server.identity.api.models import NamespaceJoinInput, NamespaceListInput
@@ -210,14 +219,9 @@ async def test_each_read_answers_from_the_head(dsn: str) -> None:
 
 @pytest.fixture
 def clickhouse_beside(monkeypatch: pytest.MonkeyPatch) -> None:
-    """ClickHouse as the reads beside the head see it: the caller holds a grant on alice
-    and bob, and no other row is stored."""
+    """ClickHouse as the reads beside the head see it: no row is stored."""
 
     async def query_all(client: Any, sql: str, *args: Any, **kwargs: Any) -> list[Any]:
-        if "SELECT namespace, role, granted_at" in sql:
-            return [
-                {"namespace": n, "role": "viewer", "granted_at": None} for n in ("alice", "bob")
-            ]
         return []
 
     async def query_one(client: Any, sql: str, *args: Any, **kwargs: Any) -> None:
@@ -248,6 +252,10 @@ def clickhouse_beside(monkeypatch: pytest.MonkeyPatch) -> None:
 async def test_the_reads_beside_other_stores_answer_from_the_head(
     dsn: str, clickhouse_beside: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # The caller's grants are Postgres heads under the authority, as the registry is.
+    await pg_grants.write(
+        [{"org": ORG, "namespace": n, "subject": "ann", "role": "viewer"} for n in ("alice", "bob")]
+    )
     summary = await me_routes.me_sharing_summary(cast(Request, None))
     shown = cast(list[dict[str, Any]], summary["namespaces"])
     assert {r["namespace"]: r["visibility"] for r in shown} == {

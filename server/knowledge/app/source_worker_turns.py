@@ -62,7 +62,7 @@ from typing import Any, NamedTuple
 
 from server.auth import agents, authz
 from server.auth.context import current_auth, current_caller
-from server.core import leases
+from server.core import leases, source_context
 from server.core.ch import own_write_reads, sequential_reads
 from server.core.datetimes import utc_now
 from server.core.errors import (
@@ -380,6 +380,7 @@ async def handle_knowledge_source_worker_claim(
         # turn starts, and is the one the answer is built from.
         started = await _under_lease(found, claim, claimable, waiting)
         if started is not None:
+            source_context.note(src.source_id)
             return _claimed(started[0], claim, now, *started[1:])
         # No longer due, and nobody was told this claim: a request cancelled here still
         # gives the lease back.
@@ -546,6 +547,7 @@ async def current(
         # The state decides, not the lease row: a release that failed leaves the row
         # until it lapses, and a turn that ended lists and uploads nothing.
         if ended_ok:
+            source_context.note(src.source_id)
             return Turn(src, config, holder, None, stored)
         raise _lost()
     try:
@@ -555,6 +557,8 @@ async def current(
         raise _lost() from None
     if row is None or row.holder != holder or row.stale:
         raise _lost()
+    # The call's ledger row books to the source whose turn it proved.
+    source_context.note(src.source_id)
     return Turn(src, config, holder, row.acquired_at, stored)
 
 
@@ -1077,6 +1081,7 @@ async def handle_knowledge_source_worker_put(
                 commit_guard=functools.partial(_commit_guard, turn),
                 duplicate_hints=False,  # no caller reads a sync write's answer
                 review_route="knowledge.source.worker.put",
+                embed_path="worker_put",
             )
     except ModelCallDeferred:
         raise  # the gateway asked for a wait: the worker retries the put

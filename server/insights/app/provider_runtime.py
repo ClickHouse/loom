@@ -22,7 +22,7 @@ from server.insights.domain.provider_setup import (
     llm_setup_settings,
     pending_configuration,
 )
-from server.insights.store.provider_configuration import configurations
+from server.insights.store.provider_configuration import configurations, generation
 from server.llm import client as llm_client
 from server.settings import settings
 
@@ -374,13 +374,21 @@ def _refuse(setup: ProviderSetupInput, hold: bool, config_id: str) -> bool:
 
 
 async def refresh_loop() -> None:
-    """Every web/worker process sees committed key and model rotations."""
+    """Every web/worker process sees committed key and model rotations. Under Postgres a
+    pass reads the `providers` generation and the rows only once it moved; the rows held
+    are applied and coordinated every pass all the same, since a setup held back or a
+    drain still running is retried at the next one."""
     set_query_tag("boot.provider_configuration_refresh")
+    held: tuple[int | None, list[dict[str, Any]]] | None = None
     while True:
         await asyncio.sleep(3)
         try:
-            # One read a pass: every process runs it every few seconds.
-            rows = await configurations()
+            # The generation before the rows: a write between the two is read next pass.
+            # ClickHouse-only keeps none and reads the rows every pass.
+            seen = await generation()
+            if held is None or seen is None or held[0] != seen:
+                held = (seen, await configurations())
+            rows = held[1]
             await load_active_configuration(rows)
             from server.insights.app.provider_coordinator import coordinate_once
 

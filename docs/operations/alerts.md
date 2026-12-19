@@ -87,6 +87,23 @@ ledger: back up `loom_telemetry` first or lose the older minutes, and expect the
 minutes to read empty for the 12 hours it runs
 ([the SLI rollup's database](../architecture/clickhouse.md)).
 
+## LoomReadAuditBehind
+
+A process's read batch lost read receipt rows in the last 10 minutes
+(`loom.read_batch.dropped_rows` rose for `loom.read_receipts` or
+`loom.read_receipts_private`), or a receipt row has waited over a minute in a batch that
+sends every half second (`loom.read_batch.queue_age_s`). The reads were answered; the
+record of which revision of which item each one served has a gap. A batch drops rows past
+10,000 queued rows, and an insert that fails is not sent again, so a store that is slow or
+refusing inserts loses rows instead of slowing reads
+([read receipts](../architecture/read-receipts.md#cost)).
+
+First step: the server log's `read_receipts` lines (`rows dropped past the queue bound`,
+`insert failed`) on the alert's processes, then the receipt tables' `INSERT`s in
+`system.query_log` for their errors and durations. A refusing insert names its cause (a
+column a migration has not added, a full disk); a slow one points at the ClickHouse server
+that ran it. Rows already lost do not come back.
+
 ## LoomLatencyBudgetFastBurn
 
 Over the last hour and the last 5 minutes, more than 14.4% of one SLO class's `ok` requests
@@ -365,22 +382,43 @@ First step: the `code_ingest` worker's log for a failing heal.
 re-ingests them ([repairs](code-index-operations.md#repairs)). Heals that succeed and
 still fall behind need a larger `LOOM_CODE_RECONCILE_HEAL_PER_PASS`.
 
-## LoomVectorIndexCacheTooSmall
+## LoomVectorIndexBudget
 
-A vector index build failed with `cache_too_small`: the graphs of the ready indexes and
-this one would fill more than 80% of ClickHouse's `vector_similarity_index_cache_size`,
-and a graph the cache cannot hold is loaded again by every read. `index` names the index
-table: for `chunk_vectors` the document namespace's searches rank by the exact scan
-meanwhile, correct and slower; no memory search reads `memory_vectors`. The worker takes
-the check again on each pass and builds the index once it fits, so the alert holds while
-the cache stays too small.
+For 15 minutes a vector index build has been `held`, or the loaded bytes of the graphs
+already counted (`loom.vector_index.budget_used_bytes`) have passed the vector index
+memory budget (`loom.vector_index.budget_bytes`). A build is held once it has filled
+its index and its graphs would pass `vector_index_memory_budget_bytes` (unset: 80% of
+each replica's `vector_similarity_index_cache_size`) or, for its org,
+`vector_index_memory_org_share_max` of it: a graph the cache cannot keep is loaded again
+by every read. The held namespace's searches rank by the exact scan meanwhile, correct
+and slower; writers keep copying into its index, and each pass checks it again, so the
+build goes on once there is room and a build slot is free. An index that has been ready
+keeps serving past the budget, and only new builds are held.
 
-First step: the build row in the index's state table carries both figures, `graph_bytes`
-and `cache_bytes`: `loom.memory_vector_state` in ClickHouse, and
+First step: the held builds' rows in the index's state table name the setting under
+`limit`, and every row its graph's `graph_bytes` and whether they were `observed` or
+modelled (`loaded_by`): `loom.memory_vector_state` in ClickHouse, and
 `loom.chunk_vector_state` in Postgres under the Postgres authority or in ClickHouse
-otherwise. Raise `vector_similarity_index_cache_size` on every replica
-([document vector index](deployment.md#document-vector-index)); a document namespace set
-back to `brute_force` gives its graph's room to the others.
+otherwise. `loom knowledge vector-search status --namespace NS` prints the same for a
+document namespace. Raise the setting the row names, or the cache on every replica
+([document vector index](deployment.md#document-vector-index)), or set a namespace
+back to `brute_force` to give its graph's room to the others.
+
+## LoomVectorBuildsQueued
+
+For 6 hours at least one vector index build has been `queued` for a build slot at every
+evaluation: one build that waited all that time, or a queue that moves but never
+empties. At most `vector_index_builds_in_flight` builds of an index that has never been
+ready run at once, and at most `vector_index_builds_in_flight_per_org` of one org, and
+the oldest queued build takes the next free slot. The queued namespaces' searches rank
+by the exact scan meanwhile. A queue that does not move is builds in flight that do not
+finish; one that moves without emptying is bounds too low for the namespaces that ask
+for an index.
+
+First step: the `building` rows of the state tables, by org, and their `phase`: a build
+that stays in one phase, or whose `knowledge_vector_index` or `memory_vector_index`
+worker fails its passes, holds its slot. Raise the bound the queued rows name under
+`limit` once the builds in flight move.
 
 ## LoomDocumentIndexCacheMisses
 
@@ -664,6 +702,28 @@ First step: the process's `a task event became visible` warning, which names the
 inbox, task and seq of each such event, then the standby's replication lag
 (`pg_stat_replication`).
 
+## LoomQuotaNear
+
+At least one org has held 80% or more of its `memories` or `documents` limit for 15
+minutes (gauge `loom.quota.orgs_near`, by `unit`). The limits hold under the Postgres
+memory authority only, and the `org_usage_recount` worker counts the orgs near one every
+5 minutes; the gauge counts orgs and never names one. At its limit an org's new memories or
+documents answer 409 `QUOTA_EXCEEDED`, and at its documents limit its connected sources hold
+new files back, while revisions, deletes and erasures still go through
+([org quotas](../architecture/org-quotas.md)).
+
+First steps:
+
+1. Find the orgs: the Orgs page shows each org's limits beside its usage, with "near
+   limit" or "at limit" after the figure, or run
+   `loom call /v1/admin/tenant_quota.list orgs:='["<org>"]'`. A member of the org sees a
+   `quota` entry in `ops.incidents`, with the share it holds.
+2. Raise the org's limit (Set limit… on Orgs, or
+   `loom call /v1/admin/tenant_quota.set org=<org> unit=documents limit:=<n>`), or ask the
+   org to delete what it no longer needs.
+3. The alert resolves once no org is near a limit at the next count. A process whose
+   worker moved stops reporting its count an hour after its last pass.
+
 ## LoomSearchWaitDeadline
 
 Reads that found earlier writes not yet in ClickHouse waited past
@@ -858,6 +918,57 @@ First step: the `ok` request rows of the alert's window in `loom.agent_events`, 
 `operation` and `transport`: the route that wrote them is one that authorizes outside
 `gates.authorize` and must record its admission (`request_work`'s `admitted`) as the op gate
 does.
+
+## LoomLiveLegFailing
+
+More than a quarter of one engine kind's live legs over 15 minutes, with at least 20 legs,
+end `unavailable: upstream_error`: the upstream the registrations of that kind read
+answers with errors, or cannot be reached. The live metrics count only legs run outside
+private work; a connected source's search runs under it and leaves only audit rows that
+name the source, with no outcome
+([live broker](../architecture/live-broker.md#private-work)).
+
+First step: list the failing legs with `audit.list` for `event_type` `live.leg`; each row
+names the registration (`source_id`, `source_name`), its state and reason, and the request.
+The `live.breaker` rows of the same registrations show which breakers opened. A
+registration whose credential was revoked, or whose upstream moved, fails every leg until
+its owner fixes it; an upstream that is down recovers on its own, and the breakers keep
+each process to one probe per cooldown (`live_breaker_cooldown_s`) meanwhile.
+
+## LoomLiveCeilingHits
+
+More than a fifth of all live legs run outside private work over an hour end `cut_off`
+for one reason, with at least 20 of them. The alert's `reason` names the bound:
+
+- `deadline`: the legs ran out of time before their upstream answered: a slow upstream,
+  or a deadline set too short for it. A leg's deadline is the earlier of its
+  registration's `max_execution_s` and the request's live time: `search.query`'s
+  `live_deadline_ms`, else `knowledge_live_search_timeout_s`, and never more than
+  `knowledge_live_search_timeout_max_s`.
+- `bytes`, `rows`, `hits` or `series`: the engine stopped the leg at its own bound on one
+  leg's answer and served what it read up to there. No setting moves that bound: narrower
+  calls stay under it.
+
+A search's hit budget (the smaller of the request's `top_k` and
+`knowledge_live_search_max_hits`) is shared out once the legs have ended, so the hits it
+leaves out raise no `cut_off` here.
+
+First step: compare the `elapsed_ms` of the `live.leg` audit rows with the deadline in
+force. Raise a limit only after every replica runs a build that accepts the new value.
+
+## LoomLiveBreakerOpen
+
+Live breakers of one engine kind opened at least 3 times in 15 minutes, counted outside
+private work only, as the leg metrics are. Each process keeps its own breaker per
+registration: it opens after `live_breaker_failures` failures in a row, refuses that
+registration's legs (`unavailable: breaker_open`) for `live_breaker_cooldown_s`, then
+lets one probe through. A registration that stays down opens again after each cooldown,
+in each process.
+
+First step: list the `live.breaker` audit rows (`audit.list` with `event_type`
+`live.breaker`); each names the registration and its `from` and `to` states. Then read
+that registration's `live.leg` rows, as for
+[LoomLiveLegFailing](#loomlivelegfailing).
 
 ## Related
 

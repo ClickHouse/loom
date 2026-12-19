@@ -44,6 +44,8 @@ knowledge_source_worker_claim = Operation(
     required_role=Role.WRITER,
     row_scoped=True,
     retains_no_payload=True,
+    # The answer stays out of every store, the idempotency cache's included.
+    replays=False,
     criticality="background",
 )
 # The audit row names the source, the caller, the outcome and how many copies were
@@ -84,6 +86,8 @@ knowledge_source_worker_put = Operation(
     idempotent=False,
     required_role=Role.WRITER,
     retains_no_payload=True,
+    # The answer stays out of every store, the idempotency cache's included.
+    replays=False,
     criticality="background",
 )
 

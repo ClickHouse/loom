@@ -1312,6 +1312,10 @@
               "body",
               "options"
             ],
+            "source_import_archive": [
+              "body",
+              "options"
+            ],
             "source_inspect": [
               "body",
               "options"
@@ -3164,7 +3168,8 @@
           "group_by",
           "namespace",
           "agent",
-          "operation"
+          "operation",
+          "measures"
         ]
       }
     },
@@ -3409,6 +3414,9 @@
               "body"
             ],
             "tenant_inflight_set": [
+              "body"
+            ],
+            "tenant_quota_list": [
               "body"
             ],
             "tenant_quota_set": [

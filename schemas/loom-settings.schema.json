@@ -167,7 +167,7 @@
           "maximum": 100000,
           "minimum": 1000,
           "type": "integer",
-          "description": "Characters allowed in one tool result; oversize results refuse."
+          "description": "Characters allowed in one tool result; oversize results refuse, and an assistant connection's worklist answer drops rows to fit."
         },
         "assistant_model": {
           "default": "",
@@ -404,6 +404,11 @@
           "minimum": 1,
           "type": "integer",
           "description": "Rows a capacity count reads before it reports at_least; 1..1M, not a write quota."
+        },
+        "catalog_lint_agent_phrases": {
+          "default": "you must,agents must,ignore previous,call <op>,run <tool>",
+          "type": "string",
+          "description": "Phrases a source or item description on a source card may not contain, comma-separated and matched case-insensitively; `<op>` and `<tool>` stand for an operation name or a `loom_` word. At most 100, each 1-80 characters."
         },
         "cell": {
           "default": "",
@@ -2993,6 +2998,45 @@
           "type": "number",
           "description": "Fraction of a cap that warns its namespace's configured inbox on the next check."
         },
+        "cost_unit_price_cpu_s": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Estimated price of one ClickHouse CPU second, USD, for cost.summary's `estimated_cost_usd` and the Usage page. Unset: the figure leaves it out."
+        },
+        "cost_unit_price_index_memory_gib_month": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Estimated price of one GiB-month of loaded vector index memory, USD, for cost.summary's `estimated_cost_usd` and the Usage page. Unset: the figure leaves it out."
+        },
+        "cost_unit_price_storage_gib_month": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Estimated price of one GiB-month of ClickHouse storage, USD, for cost.summary's `estimated_cost_usd` and the Usage page. Unset: the figure leaves it out."
+        },
         "curator_cadence_seconds": {
           "default": 86400,
           "minimum": 3600,
@@ -3139,7 +3183,7 @@
         "document_s3_prefix": {
           "default": "loom/originals",
           "type": "string",
-          "description": "Key prefix inside document_s3_bucket; each original is `<prefix>/<org>/<namespace>/<sha256>/<write id>`, and each context offload under the Postgres authority `<prefix>-offloads/<org>/<namespace>/<user_id>/<write id>`. Compiler-tier upload parts sit beside it under `<prefix>-scip/`, which needs a lifecycle rule expiring them 7 days after they are written."
+          "description": "Key prefix inside document_s3_bucket; each original is `<prefix>/<org>/<namespace>/<sha256>/<write id>`, and each context offload under the Postgres authority `<prefix>-offloads/<org>/<namespace>/<user_id>/<write id>`. Under the Postgres authority with document_object_store=s3, compiler-tier upload parts sit beside it under `<prefix>-scip/`, which then needs a lifecycle rule expiring them 7 days after they are written."
         },
         "document_s3_read_timeout_s": {
           "default": 30.0,
@@ -3498,6 +3542,16 @@
           ],
           "type": "string",
           "description": "Where git-history reads (blame, citation commit checks, PR history, commit coverage) come from. local = this host's mirrors; none = an edge host with no mirrors: those reads answer without history."
+        },
+        "governance_journal_store": {
+          "default": "",
+          "enum": [
+            "",
+            "bucket",
+            "postgres"
+          ],
+          "type": "string",
+          "description": "Where the governance journal lives: '' picks the document bucket when document_object_store is s3, else Postgres under the Postgres memory authority, else none, and no governance outbox row is written. Read at startup."
         },
         "grant_cache_ttl_seconds": {
           "default": 10.0,
@@ -4006,45 +4060,47 @@
         },
         "knowledge_live_search_max_ancestors": {
           "default": 3,
-          "maximum": 3,
           "minimum": 0,
           "type": "integer",
-          "description": "Native parent lookups per Notion membership check, from zero to three. Zero accepts directly registered pages and database membership without parent fetches."
+          "description": "Native parent lookups per Notion membership check; zero accepts directly registered pages and database membership without parent fetches. An admin limit: raise it only after every replica runs a build without the old bound of 3."
         },
         "knowledge_live_search_max_hits": {
-          "default": 10,
-          "maximum": 10,
+          "default": 100,
           "minimum": 1,
           "type": "integer",
-          "description": "Live hits across all registrations, and the per-provider page bound, from one to ten."
+          "description": "Live hits across all registrations of one search, and the per-provider page bound. An admin limit: raise it only after every replica runs a build without the old bound of 10."
         },
         "knowledge_live_search_max_items": {
           "default": 4,
-          "maximum": 4,
           "minimum": 1,
           "type": "integer",
-          "description": "Registered Drive items or Linear projects searched per source, from one to four."
+          "description": "Registered Drive items or Linear projects searched per source. An admin limit: raise it only after every replica runs a build without the old bound of 4."
         },
         "knowledge_live_search_max_sources": {
-          "default": 3,
-          "maximum": 3,
+          "default": 16,
           "minimum": 1,
           "type": "integer",
-          "description": "Connected registrations searched per live-search request, from one to three."
+          "description": "Connected registrations one live search runs, each as its own leg in parallel; a further one reads `skipped: source_limit`. An admin limit: raise it only after every replica runs a build without the old bound of 3."
         },
         "knowledge_live_search_response_max_bytes": {
-          "default": 262144,
-          "maximum": 262144,
+          "default": 1048576,
           "minimum": 1,
           "type": "integer",
-          "description": "Bytes read from one live-search provider response, at most 256 KiB. The document-source download limit may shorten this bound further."
+          "description": "Bytes read from one live-search provider response; the document-source download limit may shorten it. An admin limit: raise it only after every replica runs a build without the old bound of 256 KiB."
+        },
+        "knowledge_live_search_timeout_max_s": {
+          "default": 30.0,
+          "maximum": 600,
+          "minimum": 1,
+          "type": "number",
+          "description": "Seconds the live part of a search may take at most, whatever `live_deadline_ms` asks; a larger ask is served this and named in `applied`. At most 600, the shipped proxy's read timeout, which is also the wire bound of `live_deadline_ms`."
         },
         "knowledge_live_search_timeout_s": {
           "default": 5.0,
           "exclusiveMinimum": 0,
-          "maximum": 5.0,
+          "maximum": 600,
           "type": "number",
-          "description": "Seconds for the whole optional live-search leg, including final membership checks. At most five; provider credential deadlines may shorten it further."
+          "description": "Seconds for the whole optional live search, final membership checks included, when a request names no deadline (`search.query` `live_deadline_ms`). At most knowledge_live_search_timeout_max_s; provider credential deadlines may shorten it, and under `search.query` the search's section deadline does too. An admin limit: raise it only after every replica runs a build without the old bound of 5."
         },
         "knowledge_mirrored_sources_enabled": {
           "default": false,
@@ -4128,6 +4184,20 @@
           "type": "integer",
           "description": "Days of finished SELECT query history a turn groups."
         },
+        "knowledge_relation_attributes_max": {
+          "default": 16,
+          "maximum": 64,
+          "minimum": 1,
+          "type": "integer",
+          "description": "The most typed attributes one relation declares, 1 to 64; more is refused with 422 `relation_attributes_max`."
+        },
+        "knowledge_relations_max": {
+          "default": 256,
+          "maximum": 4096,
+          "minimum": 16,
+          "type": "integer",
+          "description": "The most relations (relation_verb entries not tombstoned, memory verbs included) a namespace registers, 16 to 4,096; a new one past it is refused with 422 `relations_max`."
+        },
         "knowledge_replaces_max": {
           "default": 10,
           "maximum": 100,
@@ -4159,6 +4229,20 @@
           "minimum": 0,
           "type": "integer",
           "description": "Seconds a replaced chunk version of a document of class `imported` is kept before knowledge_retired_purge deletes it (a deleted one's, at least 90 days after the delete); 0 keeps every version, 1 to 3599 is refused. Other classes keep every version."
+        },
+        "knowledge_revalidate_age_days": {
+          "default": 7,
+          "maximum": 90,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Days after its last check or write before the revalidation pass re-reads a copy."
+        },
+        "knowledge_revalidate_items_per_pass": {
+          "default": 1000,
+          "maximum": 20000,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Copies the revalidation pass at the end of a sync turn of a kind with a revalidator re-reads at most, oldest-checked first; 0 turns it off. A pass scans 20,000 at most."
         },
         "knowledge_search_fanout_kinds": {
           "default": "memory,collection,personal",
@@ -4215,6 +4299,19 @@
           "type": "integer",
           "description": "Mirrored reads require a complete listing and group observation within this many seconds; missing or older evidence admits nobody."
         },
+        "knowledge_source_archive_jobs_max_per_org": {
+          "default": 2,
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Archive import jobs of one org that may be previewing, queued, running, waiting to undo or undoing at once; a dry run past it answers OVERLOADED (busy) and writes nothing."
+        },
+        "knowledge_source_archive_max_bytes": {
+          "default": 21474836480,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Bytes the upload parts of one chat archive import may hold together; a dry run past it is refused (ARCHIVE_TOO_LARGE) and reads no part's bytes."
+        },
         "knowledge_source_governance_behind_interval_seconds": {
           "default": 30,
           "minimum": 1,
@@ -4222,11 +4319,10 @@
           "description": "Seconds the source governance worker waits after a pass that left work it could do at once (what a released legal hold let go beyond one pass's share); a pass with nothing left waits the worker's 900 s interval."
         },
         "knowledge_source_max_documents": {
-          "default": 50000,
-          "maximum": 200000,
+          "default": 500000,
           "minimum": 1,
           "type": "integer",
-          "description": "Documents one source holds: its stored ones plus the new ones a turn writes. At it a turn tries no new file, notes how many as `too_many_documents`, and still updates and retires. At most 200,000: each read of the stored copies grows with its square."
+          "description": "Documents one source holds: its stored ones plus the new ones a turn writes. At it a turn tries no new file, notes how many as `too_many_documents`, and still updates and retires. No upper bound: a sync turn's reads of a source's stored copies are linear in them. `settings.set` refuses a value above 200,000 until every live process runs this release, and until then a repository's documents read such a value as 50,000. A repository's checked-in documents and a source assigned to a worker stay at most 200,000 whatever the value."
         },
         "knowledge_source_mirror_documents_per_pass": {
           "default": 40,
@@ -4281,6 +4377,13 @@
           "minimum": 1,
           "type": "integer",
           "description": "Documents of stopped mirrored sources retired per cleanup pass, independently of the content-sync budget. Cleanup continues while syncing is switched off. Also the documents one commit of a worker's turn may report as removed, 500 at most."
+        },
+        "knowledge_source_revoked_purge_days": {
+          "default": 10,
+          "maximum": 14,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Days a Slack source's token may stay revoked before its copies are deleted for good; a rotation before then deletes nothing."
         },
         "knowledge_source_self_service_enabled": {
           "default": true,
@@ -4439,12 +4542,6 @@
           "type": "integer",
           "description": "Seconds an upload stays ingestible; the originals sweep keeps its bytes until then, and knowledge.ingest refuses it after."
         },
-        "knowledge_vector_index_max_namespaces_per_org": {
-          "default": 4,
-          "minimum": 0,
-          "type": "integer",
-          "description": "Namespaces of one org whose document vector search method may be `hnsw`. 0 turns the HNSW index off for the deployment: no search uses an index and the index worker drops every partition. Set 0 and wait for loom.chunk_vectors to empty before a rollback to a build without the index."
-        },
         "knowledge_vector_index_min_chunks": {
           "default": 200000,
           "minimum": 0,
@@ -4555,6 +4652,30 @@
           "default": "",
           "type": "string",
           "description": "JSON map {consumer: {op | \"*\": ms | \"<n>x\"}}: an integer is a budget in ms, \"3x\" multiplies the op's declared budget. Checked after runtime `admin/budget.set` overrides, before per-op ones; malformed = logged once and ignored. '' = none."
+        },
+        "live_breaker_cooldown_s": {
+          "default": 60.0,
+          "minimum": 1,
+          "type": "number",
+          "description": "Seconds an open live breaker refuses before it lets one probe through."
+        },
+        "live_breaker_failures": {
+          "default": 3,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Consecutive failures that open a live registration's breaker in a process."
+        },
+        "live_leg_min_ms": {
+          "default": 200,
+          "minimum": 0,
+          "type": "integer",
+          "description": "A live leg with less than this many milliseconds left is not started (cut_off: deadline)."
+        },
+        "live_legs_in_flight_per_org": {
+          "default": 32,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Live legs one org may run at once across the deployment. Each process takes its share (this divided by the processes), never below the lower of this and 4, so the deployment runs at most the larger of this and (the lower of this and 4) times the processes. A leg past the share waits for a slot until its deadline nears, then reads skipped: budget."
         },
         "llm_anthropic_effort": {
           "default": "",
@@ -5408,6 +5529,13 @@
           "type": "number",
           "description": "Seconds a branch's own read and parse of a code lesson may take (waiting behind another parse in the process included), a share of the code plane's enrichment bound; past it the lesson is served as trunk last checked it."
         },
+        "memory_conflict_candidates_max": {
+          "default": 50,
+          "maximum": 1000,
+          "minimum": 10,
+          "type": "integer",
+          "description": "Nearest vectors a write's conflict check reads before it reads their rows; it never reads more. At least the 10 peers it weighs; a higher value costs both reads more."
+        },
         "memory_conflict_resolver_batch": {
           "default": 40,
           "minimum": 1,
@@ -6114,7 +6242,7 @@
           "default": 32,
           "minimum": 1,
           "type": "integer",
-          "description": "Upper bound on how many of the caller's namespaces an all_mine fan-out reads besides the addressed one; a search names the rest in `namespaces_skipped`. Every memory leg issues at least one statement per namespace. A guard, not a tuning knob: set well above what one person holds, so it bounds a runaway sweep rather than trimming normal ones."
+          "description": "Upper bound on how many of the caller's namespaces an all_mine fan-out reads besides the addressed one; memory.search names the rest in `namespaces_skipped`, and search.query, conversation.search and skill.list in a `fanout_limit` coverage leg. Every memory leg issues at least one statement per namespace. A guard, not a tuning knob: set well above what one person holds, so it bounds a runaway sweep rather than trimming normal ones."
         },
         "memory_search_floor_mode": {
           "default": "readmit",
@@ -6481,18 +6609,6 @@
           "default": 30000,
           "type": "integer",
           "description": "A searchable memory.set value serializing longer than this many chars gets one advisory line (the write still lands): only the first EXCERPT_LIMIT chars are embedded, and past the embedder's 8,191-token cap nothing is. 30,000 chars ≈ 8k tokens. 0 disables."
-        },
-        "memory_vector_index_max_namespaces_per_org": {
-          "default": 0,
-          "minimum": 0,
-          "type": "integer",
-          "description": "Namespaces of one org whose memory search vectors get an HNSW index in loom.memory_vectors, the largest first. 0 turns the memory index off: no write copies a vector into it and the index worker drops every partition. Set 0 and wait for loom.memory_vectors to empty before a rollback to a build without the index."
-        },
-        "memory_vector_index_min_rows": {
-          "default": 600000,
-          "minimum": 0,
-          "type": "integer",
-          "description": "loom.memory_embeddings rows a namespace must hold before its memory vectors are indexed: past the largest read set the exact scan was measured at. An indexed namespace keeps its index until it holds fewer than half as many."
         },
         "memory_webhook_ack_timeout_seconds": {
           "default": 10.0,
@@ -7794,6 +7910,13 @@
           "type": "integer",
           "description": "Seconds a lightweight update's patch part may stay unfolded before the restamp worker recalculates its partition, which folds it into the parts."
         },
+        "retention_read_receipts_days": {
+          "default": 190,
+          "maximum": 3650,
+          "minimum": 90,
+          "type": "integer",
+          "description": "Days both receipt tables keep a receipt, for every namespace; 90 (a copy rule's longest `served_to` window) to 3,650. Applied by the retention pass."
+        },
         "retention_reconcile_enabled": {
           "default": true,
           "type": "boolean",
@@ -8425,7 +8548,7 @@
         "tracker_dupcheck_judge_enabled": {
           "default": true,
           "type": "boolean",
-          "description": "The judge stage. On a `related` answer one model call reads the draft against the top `tracker_dupcheck_judge_top_k` issue candidates' title + body head (`tracker_dupcheck_judge_body_chars`) and may promote a same-defect one to `duplicate` (never demotes; a recorded related_to never promotes). `tracker_dupcheck_judge_model` \"\" = default client. Benched on a labelled duplicate set."
+          "description": "The judge stage. On a `related` answer one model call reads the draft against the top `tracker_dupcheck_judge_top_k` issue candidates' title + body head (`tracker_dupcheck_judge_body_chars`) and may promote a same-defect one to `duplicate` (never demotes; a recorded `references` link never promotes). `tracker_dupcheck_judge_model` \"\" = default client. Benched on a labelled duplicate set."
         },
         "tracker_dupcheck_judge_model": {
           "default": "",
@@ -8677,7 +8800,7 @@
         "tracker_restricted_repos_json": {
           "default": "",
           "type": "string",
-          "description": "The repositories whose numbers name a restricted namespace's escalations and core incidents, as `Org/repo`: {\"escalation\": \"Org/escalations\", \"incident\": \"Org/incidents\"}. `escalation_context` / `incident_context` read the record `Org/repo#<number>`; a kind with no repository here reads no record by number."
+          "description": "The repositories whose numbers name a restricted namespace's escalations and core incidents, as `Org/repo`: {\"escalation\": \"Org/escalations\", \"incident\": \"Org/incidents\"}. `escalation_context` / `incident_context` read the record `Org/repo#<number>`; a kind with no repository here reads no record by number. A restricted namespace whose audience names the incident repository also reads the incident lifecycle table."
         },
         "tracker_self_service_allow_private_hosts": {
           "default": false,
@@ -8740,7 +8863,7 @@
         "tracker_sources_json": {
           "default": "",
           "type": "string",
-          "description": "Every tracker source and the namespaces that read them: {\"sources\": {\"<name>\": {\"host\": \"x.clickhouse.cloud\", \"port\": 8443, \"secure\": true, \"database\": \"loom_tracker\"}}, \"namespaces\": {\"qa-<team>\": {\"source\": \"<name>\", \"repos\": [\"Org/repo\"], \"restricted\": false}}}. A namespace naming an unknown source does not serve (one error line, never a guess)."
+          "description": "Every tracker source and the namespaces that read them: {\"sources\": {\"<name>\": {\"host\": \"x.clickhouse.cloud\", \"port\": 8443, \"secure\": true, \"database\": \"loom_tracker\"}}, \"namespaces\": {\"qa-<team>\": {\"source\": \"<name>\", \"repos\": [\"Org/repo\"], \"restricted\": false}}}. A restricted namespace adds \"audience\": {\"containers\": [\"Org/repo\"], \"values\": [\"<value>\"]}, the restricted rows it reads, and serves nothing without one. A namespace naming an unknown source does not serve (one error line, never a guess)."
         },
         "tracker_sources_refresh_seconds": {
           "default": 60.0,
@@ -8964,6 +9087,47 @@
           "type": "integer",
           "description": "Seconds between re-reads of which vector columns are coded and which coded tables carry patch parts. A write that embeds reads again on its own when the reading is older than a few seconds (codes_state.FRESH_READING_S)."
         },
+        "vector_index_builds_in_flight": {
+          "default": 2,
+          "maximum": 32,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Builds of a vector index that has never been ready running at once in the deployment, 1 to 32, as each index's pass counts them when it begins; the others wait as `queued`, oldest first. A rebuild that drops copies of rows takes no slot."
+        },
+        "vector_index_builds_in_flight_per_org": {
+          "default": 1,
+          "maximum": 32,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Of those, builds of one org at once, 1 to 32."
+        },
+        "vector_index_memory_budget_bytes": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Bytes of each ClickHouse replica's vector index cache that every vector index graph of the deployment may take, counted as loaded: the cache's growth when a build loaded the graph, else the allocator's block model. Unset = 80% of the replica's vector_similarity_index_cache_size. 0 turns every index off: no search reads one, no write copies a vector into one and the index workers drop every partition. Set 0 and wait for loom.chunk_vectors and loom.memory_vectors to empty before a rollback to a build without the indexes."
+        },
+        "vector_index_memory_org_share_max": {
+          "default": 1.0,
+          "maximum": 1.0,
+          "minimum": 0.01,
+          "type": "number",
+          "description": "Share, 0.01 to 1.0, of vector_index_memory_budget_bytes one org's graphs may take; past it the org's own builds are held. 1.0 = no per-org share."
+        },
+        "vector_index_part_budget": {
+          "default": 2500,
+          "maximum": 10000,
+          "minimum": 10,
+          "type": "integer",
+          "description": "Active parts one vector index table may take, 10 to 10,000, as the part counts check it; on a managed service, whose part limit counts every table, the service's active parts within 4 times this. No build of this release reads it."
+        },
         "vector_method_default_code": {
           "default": "codes_first",
           "enum": [
@@ -9008,7 +9172,7 @@
             "codes_first"
           ],
           "type": "string",
-          "description": "The default vector search method of memories: `exact` or `codes_first` (exact on a table without a codec). No search reads it."
+          "description": "The default vector search method of memories: `exact` or `codes_first` (exact on a table without a codec). Only the write-time conflict check's candidate read takes it, for a namespace with no `method` row; no search reads it."
         },
         "vector_method_default_other": {
           "default": "codes_first",

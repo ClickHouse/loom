@@ -181,10 +181,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         w.sent("insert change")
         w.changes += rows
 
-    async def plan_items(org: str, ns: str, tag: str, **kw: Any) -> list[Item]:
+    async def plan_items(org: str, ns: str, tag: str, **kw: Any) -> tuple[list[Item], int]:
         w.sent("plan items")
         cutoff = kw["cutoff"]
-        return [i for i in w.items if i.item_time is None or i.item_time < cutoff]
+        past = [i for i in w.items if i.item_time is not None and i.item_time < cutoff]
+        return past, sum(i.item_time is None for i in w.items)
 
     async def plan_threads(org: str, ns: str, tag: str, **kw: Any) -> list[Thread]:
         w.sent("plan threads")

@@ -44,7 +44,12 @@ _SOURCE_CONTROLS = (
     "owner's source does not carry, and the namespace erasure deletes them"
 )
 
+_GOVERNANCE_OUTBOX = (
+    "one record per removal: ids, offsets and hashes, no content; no read serves a "
+    "namespace's rows from it, so a later owner of the name inherits nothing"
+)
 EXEMPT: dict[str, str] = {
+    "loom.governance_outbox": _GOVERNANCE_OUTBOX,
     "loom.memory_refusals": "hash-only refusal policy intentionally survives namespace reuse; no content or outside target",
     "loom.namespaces": "the registry row, which every path reads before the check",
     "loom.namespace_invites": "made only on an active name, whose registry row keeps it",
@@ -55,6 +60,12 @@ EXEMPT: dict[str, str] = {
         "removal records: an address, its hash and a cause, no content; a record acts only "
         "on the doc_ids it removed, and a later owner's documents carry new ones"
     ),
+    "loom.knowledge_source_archive_imports": (
+        "a source's archive import jobs and the decisions on them: ids, counts, part hashes "
+        "and the deciding principals, no content; a job acts only for the source id it was "
+        "written for, which a later owner's source does not carry, and the namespace "
+        "erasure deletes them"
+    ),
     "loom.knowledge_source_controls": _SOURCE_CONTROLS,
     "loom.knowledge_source_changes": _SOURCE_CONTROLS,
     "loom.knowledge_source_kept_items": _SOURCE_CONTROLS,
@@ -63,6 +74,11 @@ EXEMPT: dict[str, str] = {
         "participant or a document's title; a rule applies only to the source id it was "
         "written for, which a later owner's source does not carry, and the namespace "
         "erasure deletes them"
+    ),
+    "loom.knowledge_source_cards": (
+        "an admin's description and tags of a source or a repository document set; a "
+        "source's card counts only for the source id it was written for, which a later "
+        "owner's source does not carry, and the namespace erasure deletes them"
     ),
     "loom.legal_holds": (
         "a matter and its targets, no document text; a namespace with an active hold is "
@@ -180,6 +196,7 @@ EXEMPT: dict[str, str] = {
 }
 
 PG_EXEMPT: dict[str, str] = {
+    "loom.governance_outbox": _GOVERNANCE_OUTBOX,
     "loom.cursors": (
         "a document source's sync state (stamps, statuses, counters, upstream ids) and the "
         "boot copy's record under org ''; each row names the registry source id it was "

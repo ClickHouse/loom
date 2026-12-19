@@ -22,13 +22,13 @@ summary sentence, and how `render_next` renders a continuation for each transpor
 
 An `applied` entry:
 
-| Field       | Meaning                                                       |
-| ----------- | ------------------------------------------------------------- |
-| `field`     | The input field.                                              |
-| `requested` | The value the request sent.                                   |
-| `served`    | The value the read used.                                      |
-| `setting`   | The setting that bounded it, when one did.                    |
-| `reason`    | Why it was served differently, as a code, such as `no_query`. |
+| Field       | Meaning                                                                                                               |
+| ----------- | --------------------------------------------------------------------------------------------------------------------- |
+| `field`     | The input field.                                                                                                      |
+| `requested` | The value the request sent.                                                                                           |
+| `served`    | The value the read used.                                                                                              |
+| `setting`   | The setting that bounded it, when one did, by its settings field name, such as `knowledge_live_search_timeout_max_s`. |
+| `reason`    | Why it was served differently, as a code, such as `no_query`.                                                         |
 
 `cut`:
 
@@ -68,19 +68,19 @@ never named, and an item whose access list excludes the caller is counted nowher
 
 ### Legs
 
-| Field                        | Meaning                                                                                           |
-| ---------------------------- | ------------------------------------------------------------------------------------------------- |
-| `leg`                        | `memory`, `knowledge`, `profile`, `conversations`, `tracker`, `catalog`, `live` or `live:<name>`. |
-| `state`                      | The leg state below.                                                                              |
-| `reason`                     | A leg reason below, or the error code of a leg that failed.                                       |
-| `hits`                       | Hits the leg returned, when it reports them.                                                      |
-| `ms`                         | Milliseconds the leg took.                                                                        |
-| `namespaces`                 | The readable namespaces a fan-out or scope limit concerns.                                        |
-| `namespaces_more`            | How many more names the summary view left out of `namespaces`.                                    |
-| `held_back`                  | `{count, reason}`: hits held back behind a leading answer.                                        |
-| `vector`                     | `{namespace, method, skipped}` per namespace: the vector index method used, or why it was not.    |
-| `rerank`                     | `{endpoint, state, reason}`: the second-stage reranker, `applied` or `skipped`.                   |
-| `lexical`, `literal`, `tier` | How the leg's word, literal and tiered reads ran.                                                 |
+| Field                        | Meaning                                                                                                     |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `leg`                        | `memory`, `knowledge`, `profile`, `conversations`, `tracker`, `catalog`, `skills`, `live` or `live:<name>`. |
+| `state`                      | The leg state below.                                                                                        |
+| `reason`                     | A leg reason below, or the error code of a leg that failed.                                                 |
+| `hits`                       | Hits the leg returned, when it reports them.                                                                |
+| `ms`                         | Milliseconds the leg took.                                                                                  |
+| `namespaces`                 | The readable namespaces a fan-out or scope limit concerns.                                                  |
+| `namespaces_more`            | How many more names the summary view left out of `namespaces`.                                              |
+| `held_back`                  | `{count, reason}`: hits held back behind a leading answer.                                                  |
+| `vector`                     | `{namespace, method, skipped}` per namespace: the vector index method used, or why it was not.              |
+| `rerank`                     | `{endpoint, state, reason}`: the second-stage reranker, `applied` or `skipped`.                             |
+| `lexical`, `literal`, `tier` | How the leg's word, literal and tiered reads ran.                                                           |
 
 A leg or a source leaves out its null fields. The documents leg's `lexical` is `capped`
 when its keyword ranking read a sample of a namespace's chunks
@@ -115,10 +115,42 @@ when its keyword ranking read a sample of a namespace's chunks
 | `not_configured`          | The leg is not configured.                                          | no      |
 | `sources_unread`          | Source states could not be read.                                    | no      |
 | `lexical_capped`          | Very common words were ranked over a sample of the chunks.          | no      |
+| `owner`                   | The live source is another person's connected account.              | yes     |
+| `kind`                    | The live source's kind is not searched live.                        | no      |
+| `budget`                  | The org ran too many live legs at once.                             | no      |
+| `source_limit`            | The live source is past the limit of sources one search reads.      | no      |
+| `registration_refused`    | The live registration failed its checks.                            | no      |
+| `reach_unverified`        | The caller's access to the live source could not be verified.       | no      |
+| `upstream_error`          | The live source answered with an error.                             | no      |
+| `mapping_changed`         | The live source's tool changed and needs approval.                  | no      |
 
 A leg `skipped` for a reason that narrows was left out by the request: it is listed, but
 not selected, so it never makes the answer incomplete. A corpus the request did not ask
 for is not listed.
+
+| `held_back` reason      | Hits held back because                             |
+| ----------------------- | -------------------------------------------------- |
+| `home_fact_leads`       | a fact of the addressed namespace leads the answer |
+| `tracker_verdict_leads` | a duplicate-check verdict leads the answer         |
+| `loom_output`           | they quote Loom's own earlier output               |
+| `below_precision_floor` | they rank below the memory precision floor         |
+
+A leg's `held_back` counts every hit it held back, under the reason that led; the
+answer's `trimmed` counts the same hits, `below_floor` for those under the precision
+floor and `answer_first` for the rest.
+
+These reads list one leg per corpus:
+
+| Read                  | Legs                                                                               | States and reasons                                                                                                                                                                                                                                                                                                                                                                                 |
+| --------------------- | ---------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `search.query`        | `memory`, `knowledge`, `profile`, `conversations`, `tracker`, `live`, those it ran | `partial` with `fanout_limit` (or `scope_ceiling` on memory) and the names left unread, or with `timeout` on `live` when its own bound left sources unasked; `cut_off` with `deadline` when the search's deadline stopped the leg, `timeout` when its own bound did; `unavailable` with the error code; `skipped` with `filtered_out`, `identity`, `no_query`, `not_permitted` or `not_configured` |
+| `conversation.search` | `conversations`                                                                    | `searched`, or `partial` with `fanout_limit` and the names left unread                                                                                                                                                                                                                                                                                                                             |
+| `skill.list`          | `skills`                                                                           | `searched`, or `partial` with `fanout_limit` and the names left unread                                                                                                                                                                                                                                                                                                                             |
+
+`search.query` lists the tracker leg only to a caller who reads a tracker namespace, or
+skipped under `reviewed_only` or a token scoped below the namespace, which run no tracker
+discovery; it lists the live leg only when the request asks for live sources ([unified
+search](../features/unified-search.md#sections-the-deadline-and-coverage)).
 
 ### Sources
 
@@ -165,25 +197,29 @@ options: 3 held back by a leading answer. An empty result is not evidence of abs
 
 A block in which no selected leg was searched or partly searched opens with "Searched
 nothing.", and one in which some were partly searched and none whole opens with its
-"Partly searched" clause. A clause of sources lists at most five names per state, then
-"and N more". The last sentence ends every answer that is empty or not complete.
+"Partly searched" clause. Beside the `live` leg, a live source that was searched is
+named only as "live sources"; one that was not is named on its own. A clause of sources
+lists at most five names per state, then "and N more". The last sentence ends every
+answer that is empty or not complete.
 
 ## Summary view
 
 The summary view cuts a block until its JSON fits 1,000 characters or no cut is left. It
-lists only the sources that are not current and counts the rest in `sources_current`, and
-drops the `vector` entries that used the configured method and were not skipped. While the
-block is too long it then cuts, in order: each leg's `namespaces` to one name, `sources`
-to five and then one, each source to `name`, `kind` and `state`, each `vector` list to its
-skipped entries, each leg to `leg`, `state`, `reason` and its names, and finally every
-remaining name, counting what it cut in `namespaces_more` and `sources_more`. The full
-view lists everything.
+lists only the sources that are not current and counts the rest in `sources_current`,
+lists a live source's leg (`live:<name>`) only when it was not searched, since the `live`
+leg's state and hits stand for the others, and drops the `vector` entries that used the
+configured method and were not skipped. While the block is too long it then cuts, in
+order: each leg's `namespaces` to one name, `sources` to five and then one, each source to
+`name`, `kind` and `state`, each `vector` list to its skipped entries, each leg to `leg`,
+`state`, `reason` and its names, and finally every remaining name, counting what it cut
+in `namespaces_more` and `sources_more`. The full view lists everything.
 
 The bound holds for eight legs over 100 sources, three of them not current, where the
 memory, document and conversation legs each stop at the fan-out limit over 200
-namespaces and the other five legs were searched. No cut drops a leg or shortens the
-summary, which names every leg and up to five sources per state that is not current, so
-more legs, legs that were not searched or long source names can keep a block above 1,000
+namespaces and the other five legs were searched, and for a search whose 16 live sources
+were all searched. No cut drops a leg or shortens the summary, which names every leg but
+the live sources searched and up to five sources per state that is not current, so more
+legs, legs that were not searched or long source names can keep a block above 1,000
 characters.
 
 ## Continuation

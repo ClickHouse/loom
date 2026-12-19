@@ -242,6 +242,36 @@ The same migration drops the word columns and text indexes migration 185 added t
 `memory_embeddings` (`content_excerpt_cased`, `content_excerpt_plain`), which no release
 reads.
 
+## Memory search's text indexes
+
+Migration 275 adds a text index on each of the lowercase, stem and lemma excerpt columns
+of `loom.memory_embeddings` (`content_excerpt_text`, `content_excerpt_stem_text`,
+`content_excerpt_lemma_text`), which `memory.search`'s lexical pool reads
+([text indexes](../architecture/clickhouse.md#text-indexes-and-lexical-search)). It changes
+metadata only: inserts and merges build the indexes into every new part, whichever build
+writes it. Parts written before it stay without them until they are built, out of band, a
+partition at a time, all three in one mutation per partition; until then the pool reads
+those parts whole, and the `memory_text_indexes` check of `ops.health` warns with the
+count of those parts per index and this command:
+
+```bash
+python -P -m scripts.ops.materialize_partitions --table memory_embeddings \
+  --index content_excerpt_text --index content_excerpt_stem_text \
+  --index content_excerpt_lemma_text --yes
+```
+
+Each build reads the partition's three excerpt columns once and writes only the index
+files.
+
+## The conflict check's vector method
+
+A write's conflict check reads its candidate vectors on the namespace's memory vector
+method: the namespace's memory `method` row, or `LOOM_VECTOR_METHOD_DEFAULT_MEMORY` where
+it has none. No other read takes that method or that setting. On `exact`, every write
+reads its candidates at full precision, which on a large namespace costs several times
+the CPU of a codes-first read. An install that set the setting to `exact` sets it to
+`codes_first` before the upgrade unless it wants that cost on every write.
+
 ## Session search's word indexes and statistics
 
 Two migrations add what `conversation.search` ranks words with
@@ -386,6 +416,21 @@ newer replicas write under `report` or `enforce`
 ([rolling upgrades](../architecture/rolling-upgrades.md), rule 491). A rollback below
 migration 274 turns the check off on the rolled-back replicas, which ignore the stored
 setting; any replica of the newer release still running raises `egress_pending`.
+
+## Tracker audiences
+
+A restricted tracker namespace reads only the private rows its declared audience reaches,
+and nothing without one ([public and private](../features/tracker/record-contract.md#public-and-private)).
+Before upgrading, add an `audience` to each restricted namespace of
+`LOOM_TRACKER_SOURCES_JSON`; until then the namespace serves nothing: `tracker.answer`
+sections answer `not_provided` with `lacking: ["audience"]`, every other read answers as
+for a source that cannot serve (`tracker_unavailable: true` on `tracker.item`), and
+`loom tracker-contract-check` exits 1 naming it. No migration is involved. During the
+rollout an older replica still serves restricted namespaces without an audience, and a
+newer one serves only declared audiences. For a registered source, a namespace admin
+declares the audience (`tracker.source.set_audience`) once every replica runs the new
+release: an older replica that rewrites the source's row (a rotate or a mapping change)
+drops the audience, and the namespace then serves nothing until it is declared again.
 
 ## The speaker erasure request
 
@@ -900,6 +945,53 @@ Upgrading to the first release after 1.4 does not roll: it is
     rollout drops a document's `check: false`: once every process runs the new build, set
     it again with `knowledge.update_metadata` on the documents that need it
     ([rolling upgrades](../architecture/rolling-upgrades.md), rule 279).
+26. Moving to a build with the vector index memory budget: the settings
+    `knowledge_vector_index_max_namespaces_per_org`,
+    `memory_vector_index_max_namespaces_per_org` and `memory_vector_index_min_rows` are
+    gone, and an override of one is logged and ignored. A cap of 0 turned its index off.
+    A deployment that kept the document index off with
+    `knowledge_vector_index_max_namespaces_per_org: 0` sets
+    `vector_index_memory_budget_bytes` to 0 in its configuration before the upgrade,
+    which turns both indexes off (the build before logs and ignores the key); otherwise
+    the new build builds every document namespace whose method row says `hnsw`, while the
+    build before copies no vector into that index and drops it again. The memory cap was
+    0 by default, so by default the memory index built nothing: a deployment that kept
+    only the memory index off leaves the budget alone and runs the `brute_force`
+    statement below. One budget,
+    `vector_index_memory_budget_bytes` (unset: 80% of each replica's
+    `vector_similarity_index_cache_size`), bounds every graph of both indexes, counted at
+    its loaded bytes, which are larger than the bytes on disk the build before counted.
+    Indexes that are ready keep serving, but a build that fit before may now be `held`
+    until there is room: read `loom.vector_index.budget_used_bytes` against
+    `loom.vector_index.budget_bytes` after the first pass, and raise the budget or the
+    cache, or set a namespace to `brute_force`. At most two builds of an index that has
+    never been ready run at once, one per org (`vector_index_builds_in_flight` and
+    `vector_index_builds_in_flight_per_org`); the others wait `queued`. The memory index
+    no longer picks its namespaces: those it indexed keep their index, and no other is
+    indexed. Set the new settings on a replica of the new build: the build before
+    refuses a setting it does not know
+    ([rolling upgrades](../architecture/rolling-upgrades.md), rule 507).
+
+    A memory cap of 0 left the method rows of the namespaces it had indexed at `hnsw`:
+    the new build builds them again, and their graphs take room in the budget though no
+    search reads the memory index. To keep the document index on and the memory index
+    off, write `brute_force` over every memory method row, before the upgrade while the
+    memory cap is 0, or once no process runs the build before (which writes method rows
+    while its cap is above 0; the new build writes none):
+
+    ```sql
+    INSERT INTO loom.memory_vector_state
+        (org, namespace, slot, value, detail, actor, written_at)
+    SELECT org, namespace, 'method', 'brute_force', '{}', 'operator',
+           greatest(now64(3), written_at + toIntervalMillisecond(1))
+    FROM loom.memory_vector_state FINAL
+    WHERE slot = 'method' AND value = 'hnsw'
+    ```
+
+    Each row is newer than the one it replaces. Once every writer and search has read
+    them, the `memory_vector_index` worker drops each memory index, as for a document
+    namespace set to `brute_force`; `SELECT count() FROM loom.memory_vectors` then
+    answers 0.
 
 While a migration applies, the old build keeps serving: every migration is additive.
 The rules that let the two builds serve side by side are in
@@ -943,13 +1035,54 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    its first copy, its log naming the row's org, and nothing serves until the row is
    corrected: correct it before step 3.
 
-   Under the Postgres authority with `LOOM_DOCUMENT_OBJECT_STORE=s3`, give the server's
+   Under the Postgres authority with `LOOM_DOCUMENT_S3_BUCKET` set, give the server's
    credentials `s3:PutObject`, `s3:GetObject`, `s3:DeleteObject` and `s3:ListBucket` on
-   `<document_s3_prefix>-offloads/` too, beside `<document_s3_prefix>/`: the new build keeps
-   context offloads' bytes there
-   ([where originals are stored](../features/knowledge.md#where-originals-are-stored)).
-   Without them every `context.offload` answers 503, and every user or namespace erasure,
-   org deletion and `loom cell prepare` fails.
+   `<document_s3_prefix>-offloads/` and `<document_s3_prefix>-scip/` too, beside
+   `<document_s3_prefix>/`: with `LOOM_DOCUMENT_OBJECT_STORE=s3` the new build keeps context
+   offloads' bytes and compiler-tier upload parts there ([where originals are
+   stored](../features/knowledge.md#where-originals-are-stored)), and with either store it
+   lists and deletes under both roots. Without them every user or namespace erasure, org
+   deletion and `loom cell prepare` fails, and with `s3` every `context.offload` answers 503
+   and a compiler-tier upload fails.
+
+   With cells, a 1.4 router refused only two cells' prefixes that nest in a bucket of the
+   same name, and the new build's cells also write under `<prefix>-scip/` and
+   `<prefix>-offloads/`. List the pairs that then share objects, against the router's
+   database:
+
+   ```sql
+   SELECT a.cell, a.is_first, a.state, a.placed, a.bucket_prefix,
+          b.cell, b.is_first, b.state, b.placed, b.bucket_prefix
+   FROM loom_router.cells a
+   JOIN loom_router.cells b ON a.bucket = b.bucket AND a.cell <> b.cell
+   CROSS JOIN unnest(ARRAY['-scip', '-offloads']) AS s(suffix)
+   WHERE a.bucket <> ''
+     AND (a.bucket_prefix = b.bucket_prefix || s.suffix
+          OR starts_with(a.bucket_prefix, b.bucket_prefix || s.suffix || '/'))
+   ```
+
+   The two cells of a pair then share a root, where one of them can delete the other's
+   objects as its own. While a later cell (`is_first` false) of a pair is `attaching` with
+   no placement (`placed` 0), back that cell out ([fenced state
+   cleanup](cell-control.md#clear-a-registered-unattached-cells-state), then
+   `loom cell remove --cell <cell>`) and prepare it again under a prefix the query then no
+   longer lists. Any other pair has no fix, since a cell's prefix never changes after
+   prepare: keep that router and its cells on 1.4.
+
+   Deployments in one bucket that no one router compares (two without a router, cells of two
+   routers, or a cell and a deployment outside its router) pair the same way when one's
+   prefix equals, or lies under, the other's `<prefix>-scip` or `<prefix>-offloads`, unless
+   both run ClickHouse-only, which lists and writes neither root until it moves to the
+   Postgres authority. Which of the two can then delete the other's objects depends on the
+   case and on each one's document store; treat every such pair as sharing objects, though
+   not every one does. Check those by hand. Back out a later cell of such a pair that is
+   still `attaching` with no placement, as above, and prepare it again under a prefix that
+   pairs with no other deployment (a first cell's prefix holds its deployment's objects,
+   which a new prefix does not move). Otherwise, keep the deployment whose `<prefix>-scip`
+   or `<prefix>-offloads` holds the other's prefix on 1.4, and for a cell its router and
+   that router's cells. The other may upgrade: 1.4 writes nothing under either root, so the
+   new build's sweeps, erasures and lifecycle rules find nothing of the deployment kept on
+   1.4 there.
 
 2. Pause the scheduled jobs and maintenance commands that run `loom` (cron jobs, CI,
    scripts), and keep the old image from starting again.
@@ -1106,10 +1239,11 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    The full stop publishes nothing: keep `LOOM_JWT_SECRET` as it is, run no
    `loom deployment publish`, and on Helm leave `mustMatchChange.publish` unchanged. Under
    the Postgres authority `loom secrets reseal` (with `--dry-run` and `--check`) refuses
-   until the first boot, or `loom migrate`, has copied the signing keys and the sessions'
-   refresh grants, and `loom signing-key record-root` until it has copied the signing keys,
-   so a publish run before that fails. Publish a root change with a later upgrade, once the
-   new build serves ([the root secret](./deployment.md#identity-and-authentication)).
+   until the first boot, or `loom migrate`, has copied the signing keys, the sessions'
+   refresh grants and the model provider configurations, and `loom signing-key record-root`
+   until it has copied the signing keys, so a publish run before that fails. Publish a root
+   change with a later upgrade, once the new build serves ([the root
+   secret](./deployment.md#identity-and-authentication)).
    - **Helm**: `helm upgrade` with the new `image.tag`, `--wait` and a `--timeout` above the
      startup budget (15 minutes) plus `minReadySeconds` (the grace period, with
      `postgres.connectionBudget` set), and never with `--atomic` or a deploy tool's
@@ -1483,19 +1617,20 @@ From the first release after 1.4 back to 1.4, roll back as
 [the full stop](#the-full-stop-from-14) says: restore the backup taken during the stop.
 
 Redeploy the previous image; with the pair, `./redeploy.sh --rollback`. Before rolling
-back to a build without the document vector index, turn the index off and wait until
-its table is empty: an erasure that build runs does not reach the index's rows. Set
-`knowledge_vector_index_max_namespaces_per_org` to `0` (`loom settings set`, or
-`LOOM_KNOWLEDGE_VECTOR_INDEX_MAX_NAMESPACES_PER_ORG=0` and a restart), then run
-`SELECT count() FROM loom.chunk_vectors` until it answers 0; the index build drops each
-index about 90 seconds after it reads the setting, and needs the `knowledge_vector_index`
-worker running. The chosen methods stay stored, and each index is built again once the
-newer build serves alone and the setting is raised
-([rolling upgrades](../architecture/rolling-upgrades.md), rule 141). The memory vector
-index takes the same step before a rollback to a build without it: set
-`memory_vector_index_max_namespaces_per_org` to `0`, then run
-`SELECT count() FROM loom.memory_vectors` until it answers 0, with the
-`memory_vector_index` worker running (rule 173). Before rolling back to a build without
+back to a build without the document vector index, turn the indexes off and wait until
+their tables are empty: an erasure that build runs does not reach the index's rows. Set
+`vector_index_memory_budget_bytes` to `0` (`loom settings set`, or
+`LOOM_VECTOR_INDEX_MEMORY_BUDGET_BYTES=0` and a restart), then run
+`SELECT count() FROM loom.chunk_vectors` and `SELECT count() FROM loom.memory_vectors`
+until both answer 0; the index builds drop each index about 90 seconds after they read
+the setting, and need the `knowledge_vector_index` and `memory_vector_index` workers
+running. The chosen methods stay stored, and each index is built again once the newer
+build serves alone and the budget is unset
+([rolling upgrades](../architecture/rolling-upgrades.md), rules 141 and 173). A rollback
+to a build that has the indexes but not the memory budget needs no step: that build
+reads its own namespace caps, ignores the budget's settings, and begins every `queued`
+or `held` build again under its cache check (rule 507). A build held under the budget
+may then be built, or fail for the cache, there. Before rolling back to a build without
 `LOOM_RETENTION_MEMORY_USAGE_EVENTS_DAYS` while it is above 0, set it to 0 on every
 running process and wait until the table carries no TTL (rule 231):
 
@@ -1610,11 +1745,13 @@ applies within `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS` and which wins over a re
 environment) and run
 `TRUNCATE TABLE <LOOM_CH_DATABASE>.read_receipts SETTINGS max_table_size_to_drop = 0`
 (`loom.read_receipts` by default; without the setting ClickHouse refuses to truncate a
-table above its `max_table_size_to_drop`, 50 GB by default), then run it again once
-every process of the newer build has exited, the send bound (80 s by default) has passed
-since the last one exited and the check above finds no insert into the table, for the
-rows written in between. That build's erasure has no step for the table
-([read receipts](../architecture/read-receipts.md#rolling-upgrades), rule 75).
+table above its `max_table_size_to_drop`, 50 GB by default) and the same for
+`read_receipts_private`, then run both again once every process of the newer build has
+exited, the send bound (80 s by default) has passed since the last one exited and the
+check above finds no insert into either table, for the rows written in between. An
+older build's erasure has no step for the tables, or none for the private one and its
+person and audience columns
+([read receipts](../architecture/read-receipts.md#rolling-upgrades), rules 75 and 478).
 Once the newer build serves alone again, `loom settings reset read_receipts_enabled` turns
 receipts back on.
 Before rolling back to a build without knowledge reports, delete the rows of

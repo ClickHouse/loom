@@ -173,6 +173,8 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "UNKNOWN_BRANCH": NotFound,  # a 404 with no SDK class: mapped by status
     "NAMESPACE_NOT_FOUND": NotFound,  # a 404 with no SDK class: mapped by status
     "PRECONDITION_FAILED": PreconditionFailed,
+    # a keyed memory update resent with another body, refused from the revision it wrote
+    "IDEMPOTENT_CONFLICT": IdempotentConflict,
     "LOCKED": Locked,
     # Document drafts: two 409s the SDK maps by code, told apart by `.code`.
     "DRAFT_LIMIT": PreconditionFailed,
@@ -203,6 +205,7 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "OVERRIDE_NOT_STORED": LoomError,  # a 409 refusal by ClickHouse: no precondition, not retried
     "ENTRY_LEASE_NOT_HELD": PreconditionFailed,  # the uploading pass no longer holds its entry
     "SOURCE_REPLACED": PreconditionFailed,  # a 409 with no SDK class: mapped by status
+    "IMPORT_IN_PROGRESS": PreconditionFailed,  # a 409 with no SDK class: mapped by status
     # An assignment and an agent's share refuse each other: 409s mapped by status.
     "SOURCE_WORKER_NAMESPACE_SHARED": PreconditionFailed,
     "NAMESPACE_HOLDS_ASSIGNED_SOURCE": PreconditionFailed,
@@ -294,7 +297,7 @@ def test_every_server_error_maps_to_its_documented_sdk_class() -> None:
 
 
 def test_a_key_still_running_is_retryable_after_its_retry_after() -> None:
-    """The transport's answers, which no server error class raises."""
+    """The transport's answers for a key still running or sent with another body."""
     e = from_response(
         {"detail": {"code": "IDEMPOTENT_IN_PROGRESS", "message": "m", "in_progress": True}},
         503,

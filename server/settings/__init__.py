@@ -37,6 +37,7 @@ from server.settings.catalog import (
     ErasureSettings,
     ExtractionSettings,
     KnowledgeSettings,
+    LiveSettings,
     McpSettings,
     MemoryAskSettings,
     MemorySearchSettings,
@@ -74,6 +75,9 @@ DOCUMENT_UPLOAD_BUDGET_S = 300  # not a setting: a bound the min-age floor relie
 COPY_MAX_AGE_SETTING = "knowledge_source_worker_copy_max_age_seconds"
 COPY_WITHHOLD_SETTING = "knowledge_source_worker_copy_withhold_seconds"
 FULL_SYNC_INTERVAL_SETTING = "knowledge_source_sync_full_interval_seconds"
+# The name of a source's document bound, whose override above what an older build reads
+# waits for the fleet (`server.insights.app.setting_gates`).
+MAX_DOCUMENTS_SETTING = "knowledge_source_max_documents"
 
 # The setting whose `enforce` waits for every live process to run the outbound host check
 # (`server.insights.app.setting_gates`).
@@ -111,6 +115,15 @@ ENDPOINT_SETTINGS = frozenset(
         "langfuse_url",
     }
 )
+
+# The names of the settings that hold or queue a vector index build or bound its parts,
+# as `server.core.vectors.index.budget` answers with them: a `build` row's `limit`, the
+# status's `budget_limit`.
+VECTOR_BUDGET_SETTING = "vector_index_memory_budget_bytes"
+VECTOR_ORG_SHARE_SETTING = "vector_index_memory_org_share_max"
+VECTOR_BUILDS_SETTING = "vector_index_builds_in_flight"
+VECTOR_ORG_BUILDS_SETTING = "vector_index_builds_in_flight_per_org"
+VECTOR_PART_BUDGET_SETTING = "vector_index_part_budget"
 
 # What `storage=chdb` (Loom Lite) changes from the server's defaults (`_lite_defaults`).
 LITE_DEFAULTS: dict[str, Any] = {
@@ -172,6 +185,7 @@ class Settings(
     ObservabilitySettings,
     MemorySettings,
     KnowledgeSettings,
+    LiveSettings,
     TaskSettings,
     NamespaceSettings,
     ErasureSettings,
@@ -480,8 +494,14 @@ __all__ = [
     "ENDPOINT_SETTINGS",
     "EndUserIssuer",
     "FULL_SYNC_INTERVAL_SETTING",
+    "MAX_DOCUMENTS_SETTING",
     "OUTBOUND_HOSTS_MODE_SETTING",
     "Settings",
+    "VECTOR_BUDGET_SETTING",
+    "VECTOR_BUILDS_SETTING",
+    "VECTOR_ORG_BUILDS_SETTING",
+    "VECTOR_ORG_SHARE_SETTING",
+    "VECTOR_PART_BUDGET_SETTING",
     "is_builtin_cohere",
     "log_unknown_env_keys",
     "settings",

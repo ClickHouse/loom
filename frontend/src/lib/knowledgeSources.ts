@@ -32,7 +32,7 @@ export interface KnowledgeSourceSync {
   requested_at: string;
   /** When the worker last finished a turn on the source; "" = never. */
   last_synced_at: string;
-  /** ok · failed · rate_limited · credential_invalid · provider_removed ·
+  /** ok · failed · rate_limited · credential_invalid · credential_revoked · provider_removed ·
    *  upstream_budget_unavailable; "" = never run. A source assigned to a worker subject also
    *  answers importing · needs_reconnect · blocked · revoked. */
   status: string;
@@ -90,6 +90,12 @@ export interface KnowledgeSourceSync {
   slack_reply_edits_reflected_at?: string;
   /** Slack only: the same for threads quiet for more than 7 days. */
   slack_old_reply_edits_reflected_at?: string;
+  /** Slack only: since when every turn found the token revoked; "" while it is not.
+   *  Absent from an older server. */
+  revoked_since?: string;
+  /** With `revoked_since`: when the source's copies are deleted for good unless the token
+   *  is rotated first; "" otherwise. Absent from an older server. */
+  revoked_purge_at?: string;
   documents_seen: number;
   changed: number;
   removed: number;
@@ -360,6 +366,12 @@ export interface KnowledgeSource {
   /** Whether decisions are mined from the source's documents; false on a mirrored or
    *  assigned source, which is never mined. Absent from an older server. */
   mine_decisions?: boolean;
+  /** A shared source of a native kind's options, to a caller shown its items; null for a
+   *  source that takes none, absent from an older server. */
+  kind_options?: KnowledgeSourceKindOptions | null;
+  /** The document item types the stored author-tag choice covers; null when
+   *  `kind_options` is. */
+  author_tag_types?: string[] | null;
   /** How the source is read: indexed, a rolling window, a cache or live; a server without
    *  the field sends none. */
   mode?: string;
@@ -403,6 +415,40 @@ export const MINE_DECISIONS_LABEL = "Mine decisions from these documents";
 /** What the switch does, under it. */
 export const MINE_DECISIONS_HELP =
   "Off: the documents are still copied and searched, and no decision is saved from them. Decisions already saved stay.";
+
+/** A shared source of a native kind's options; each null takes the kind's default. */
+export interface KnowledgeSourceKindOptions {
+  /** Whether the source's documents are to be tagged `author:<name>`: the stored choice. */
+  author_tags?: boolean | null;
+}
+
+/** The author-tag choice on the add form and the item editor: `default` sends nothing and
+ *  the kind's default applies. */
+export type AuthorTagsChoice = "default" | "on" | "off";
+export const AUTHOR_TAGS_LABEL = "Author tags";
+export const AUTHOR_TAGS_HELP =
+  "On: each document is to be tagged author:<name>, the person who created it. Loom stores the choice; no sync writes the tag. Kind default: no author tag.";
+const AUTHOR_TAGS_CHOICES: readonly { value: AuthorTagsChoice; label: string }[] = [
+  { value: "default", label: "Kind default" },
+  { value: "on", label: "On" },
+  { value: "off", label: "Off" },
+];
+
+/** The choices offered: a stored value cannot be set back to the kind's default (an
+ *  update keeps what it does not send), so only a source with none offers it. */
+export function authorTagsChoices(stored: AuthorTagsChoice = "default") {
+  return AUTHOR_TAGS_CHOICES.filter((c) => c.value !== "default" || stored === "default");
+}
+
+export function authorTagsChoice(options: KnowledgeSourceKindOptions | null | undefined): AuthorTagsChoice {
+  const stored = options?.author_tags;
+  return stored === true ? "on" : stored === false ? "off" : "default";
+}
+
+/** The `kind_options` a choice sends: none for the kind's default. */
+export function authorTagsBody(choice: AuthorTagsChoice): { kind_options?: { author_tags: boolean } } {
+  return choice === "default" ? {} : { kind_options: { author_tags: choice === "on" } };
+}
 
 /** Whether a source has a mining switch: a shared source its namespace reads, on a server
  *  that states the value. A mirrored or assigned source is never mined. */
@@ -1716,6 +1762,19 @@ export function syncBadge(
         tone: "warn",
         tip: "Loom could not check the upstream's rate limit, so it sent nothing; the next pass tries again.",
       };
+    case "credential_revoked": {
+      // Both times come with the status: the deletion date is derived from the first.
+      const since = listTimeTitle(sync.revoked_since);
+      const purge = listTimeTitle(sync.revoked_purge_at);
+      const due = parseChTime(sync.revoked_purge_at);
+      // Once the time has passed a rotation no longer saves the copies: it lets Loom read again.
+      const tip = !(since && purge)
+        ? "Slack revoked this source's token. Rotate it, or Loom deletes the source's copies."
+        : due && due.getTime() <= now
+          ? `Slack revoked this source's token on ${since}. Loom has been deleting the source's copies since ${purge}; rotate it to read the source again.`
+          : `Slack revoked this source's token on ${since}. Rotate it before ${purge}, or Loom deletes the source's copies then.`;
+      return { text: "Credential revoked", tone: "danger", tip };
+    }
     case "credential_invalid":
       return {
         text: "Credential refused",
@@ -1881,6 +1940,8 @@ export interface SourceForm {
   mineDecisions: boolean;
   /** Shared credential only: the repository its documents describe (`repoValue`); "" none. */
   repo: string;
+  /** Shared credential only: whether its documents are to be tagged `author:<name>`. */
+  authorTags: AuthorTagsChoice;
   /** recording: whether citations carry each meeting's Zoom share link; on for a new source. */
   recordingLinks: boolean;
   /** Shared credential on a kind that takes retention (`RETENTION_KINDS`): Delete
@@ -1920,6 +1981,7 @@ export function emptySourceForm(): SourceForm {
     credential: "",
     mineDecisions: true,
     repo: "",
+    authorTags: "default",
     recordingLinks: true,
     retentionOn: false,
     retentionDays: "30",
@@ -2232,6 +2294,7 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
       members_notified: f.membersNotified,
       ...(f.mineDecisions ? {} : { mine_decisions: false }),
       ...(f.repo ? { repo: f.repo } : {}),
+      ...authorTagsBody(f.authorTags),
       dry_run: dryRun,
     };
   return {
@@ -2249,6 +2312,7 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
           credential: f.credential.trim(),
           ...(f.mineDecisions ? {} : { mine_decisions: false }),
           ...(f.repo ? { repo: f.repo } : {}),
+          ...authorTagsBody(f.authorTags),
           ...(retention ? { retention } : {}),
         }),
     ...(f.kind === "recording" ? { recording_links: f.recordingLinks } : {}),
@@ -2259,11 +2323,12 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
 /** A fingerprint of everything the check read: Add stays off until the form it would
  *  send is the one that passed. */
 export function sourceFormFingerprint(f: SourceForm): string {
-  // Neither the statement nor the links switch is what was checked: changing them keeps
-  // the check.
+  // Neither the statement, the links switch nor the author tags are what was checked:
+  // changing them keeps the check.
   const {
     members_notified: _,
     recording_links: __,
+    kind_options: ___,
     ...checked
   } = sourceAddBody("", "", f, true) as Record<string, unknown>;
   return JSON.stringify(checked);
@@ -2495,6 +2560,7 @@ export const SOURCE_FIELD_LABELS: Readonly<Record<string, string>> = {
   mine_decisions: MINE_DECISIONS_LABEL,
   backfill_days: "the days of earlier threads to read",
   include: "the file kinds to pull",
+  kind_options: "the author tags",
 };
 
 /** An add's words: it sends the mining switch only to turn mining off. */
@@ -2510,6 +2576,7 @@ export const SOURCE_ADD_LABELS: Readonly<Record<string, string>> = {
 export const SOURCE_FIELD_THEN: Readonly<Partial<Record<string, string>>> = {
   recording_links: "Turn recording links on once every replica runs this build.",
   retention: "Open Privacy and retention… after the upgrade.",
+  kind_options: "Set the author tags in Edit items after the upgrade.",
 };
 
 /** The keys every add carries, which any server reads: where the source goes, its name and

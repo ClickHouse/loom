@@ -249,18 +249,20 @@ async def test_a_live_hit_writes_no_read_receipt(search):
 
 
 @pytest.mark.parametrize("served", [True, False])
-async def test_a_served_selection_writes_no_read_receipt_for_its_stored_hits(
+async def test_a_served_selection_writes_its_stored_hits_receipts_to_the_private_store(
     search, monkeypatch, served
 ):
-    """A selection that passes the gates marks the request, and a marked request records
-    no receipt, for a stored hit either. A refused gate marks nothing: the stored hit is
-    receipted as it is without a selection."""
-    queued = []
+    """A selection that passes the gates marks the request, and a marked request writes
+    its receipts, a stored hit's included, to the private store only. A refused gate marks
+    nothing: the stored hit is receipted in the ordinary store as it is without a
+    selection."""
+    ordinary, private = [], []
     monkeypatch.setattr(read_receipts.settings, "read_receipts_enabled", True)
     monkeypatch.setattr(
-        instances, "live_rows", lambda: [{"schema_version": receipt_store.MIGRATION}]
+        instances, "live_rows", lambda: [{"schema_version": receipt_store.MIGRATION_V2}]
     )
-    monkeypatch.setattr(read_receipts.RECEIPTS, "enqueue", queued.extend)
+    monkeypatch.setattr(read_receipts.RECEIPTS, "enqueue", ordinary.extend)
+    monkeypatch.setattr(read_receipts.PRIVATE, "enqueue", private.extend)
     stored = _SearchHit(
         source_uri="doc://a",
         chunk_idx=0,
@@ -284,9 +286,9 @@ async def test_a_served_selection_writes_no_read_receipt_for_its_stored_hits(
         )
         assert request_work.mirror_marked() is served
     assert len(output.results) == 1 and output.live is not None
-    assert [(row["item_key"], row["version"]) for row in queued] == (
-        [] if served else [("doc://a", 3)]
-    )
+    receipted = [("doc://a", 3)]
+    assert [(row["item_key"], row["version"]) for row in private] == (receipted if served else [])
+    assert [(row["item_key"], row["version"]) for row in ordinary] == ([] if served else receipted)
 
 
 async def test_no_live_section_without_a_selection(search, monkeypatch):

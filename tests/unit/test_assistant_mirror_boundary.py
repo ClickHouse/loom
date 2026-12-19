@@ -225,12 +225,13 @@ async def test_mcp_success_unwrapping_keeps_the_mark(monkeypatch, name, marked):
 
     from server.operations.registry import OPERATIONS_BY_NAME
     from server.transport import mcp_outcome, post_rows
+    from tests.unit._search_plan import searched
 
     op = OPERATIONS_BY_NAME[name]
     result = (
         op.output_model(found=True, source_uri="example", content="private")
         if name == "knowledge.get"
-        else op.output_model()
+        else op.output_model(coverage=searched("memory"))
     )
     rows = []
 

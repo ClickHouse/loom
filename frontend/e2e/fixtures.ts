@@ -30,6 +30,16 @@ export async function pickOption(scope: Page | Locator, name: string | RegExp, v
   await page.locator(`[cui-select-item][data-value="${value}"]`).click();
 }
 
+/** Resolves once the element's own animations end. Click UI's dialog opens with a 150 ms
+ *  scale, so a size read during it is short of the drawn one. Radix makes the dialog the
+ *  top layer, the one Escape closes, a render after the focus enters it: the wait covers
+ *  that render because the animation outlasts it, which reduced motion would not. */
+export async function settled(l: Locator): Promise<void> {
+  await l.evaluate(async (el) => {
+    await Promise.allSettled(el.getAnimations().map((a) => a.finished));
+  });
+}
+
 /** The locator's bounding box; an element with no box fails the test by name
  *  instead of a TypeError on `null`. */
 export async function boxOf(l: Locator): Promise<NonNullable<Awaited<ReturnType<Locator["boundingBox"]>>>> {
@@ -1238,8 +1248,8 @@ const INCIDENT_ROWS = [
     top_function: "src/Storages/MergeTree/MergeTreeData.cpp",
   },
 ];
-// The `duplicates` template's rows for 119601: 116490 and 116481 are `related_to`
-// (direction "out": the seed relates to them), not `duplicate_of` — the picture must say
+// The `duplicates` template's rows for 119601: 116490 and 116481 are `references`
+// (direction "out": the seed references them), not `duplicate_of` — the picture must say
 // so.
 const DUPLICATE_ROWS: Record<number, Record<string, unknown>[]> = {
   119601: [
@@ -1254,7 +1264,7 @@ const DUPLICATE_ROWS: Record<number, Record<string, unknown>[]> = {
       closed_at: null,
       open: true,
       has_test: null,
-      rel_type: "related_to",
+      rel_type: "references",
       direction: "out",
       state_reason: "",
     },
@@ -1269,7 +1279,7 @@ const DUPLICATE_ROWS: Record<number, Record<string, unknown>[]> = {
       closed_at: null,
       open: true,
       has_test: null,
-      rel_type: "related_to",
+      rel_type: "references",
       direction: "out",
       state_reason: "",
     },

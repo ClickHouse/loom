@@ -10,6 +10,7 @@ export const LEG_WORDS: Readonly<Record<string, string>> = {
   conversations: "conversations",
   tracker: "issues and releases",
   catalog: "the catalogue",
+  skills: "skills",
   live: "live sources",
 };
 
@@ -43,6 +44,14 @@ export const REASON_WORDS: Readonly<Record<string, string>> = {
   not_configured: "not configured",
   sources_unread: "source states could not be read",
   lexical_capped: "very common words ranked over a sample",
+  budget: "too many live calls at once",
+  registration_refused: "its checks failed",
+  reach_unverified: "access could not be verified",
+  upstream_error: "the source answered with an error",
+  mapping_changed: "its tool changed and needs approval",
+  owner: "another person's connected account",
+  kind: "its kind is not searched live",
+  source_limit: "past the live source limit",
 };
 
 // A leg skipped for one of these reasons was narrowed away by the request.
@@ -52,6 +61,7 @@ export const NARROWING_REASONS: ReadonlySet<string> = new Set([
   "no_query",
   "not_at_record_time",
   "order_recent",
+  "owner",
 ]);
 
 // The one wording of the absence rule.

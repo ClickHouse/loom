@@ -27,6 +27,7 @@ or credential-shaped strings.
 | `instruction_restatement_pairs.json`        | `test_instruction_lines.py`              | labelled input corpus | list   | Pairs of a rule (`memory`) and an instruction-file line (`line`), labelled `exact`, `paraphrase`, `contradiction` or `unrelated`, 50 of each. The line side of the paraphrase and contradiction pairs is real text from this repository's `AGENTS.md` and `.claude/rules/*.md`; an exact pair changes only case, punctuation, a list bullet or allowlisted words; a contradiction adds a word the allowlist does not hold. The lexical restatement check must hold every exact pair and no other; `scripts/instruction_close_gate.py` runs the embedding half on the same pairs. Hand-written; add pairs, never relabel one. |
 | `knowledge_source_lists_ch_statements.json` | `test_knowledge_source_lists_ch_path.py` | golden output         | object | The ClickHouse statements each store function of the document sources' retirement queue and exclusion lists sends under the ClickHouse authority, per function (`kind`, SQL, table, parameters, inserted rows), from before those rows had a Postgres twin: the twin must not move a byte of them. Regenerate with `python -m tests.unit.test_knowledge_source_lists_ch_path --capture` only when one of those statements changes on purpose.                                                                                                                                                                                |
 | `knowledge_sources_ch_statements.json`      | `test_knowledge_sources_ch_path.py`      | golden output         | object | The ClickHouse statements each store function of the document-source registry, push setup and mirrors sends under the ClickHouse authority, per function (`kind`, SQL, table, parameters, inserted rows), from before those tables had a Postgres twin: the twin must not move a byte of them. Regenerate with `python -m tests.unit.test_knowledge_sources_ch_path --capture` only when one of those statements changes on purpose.                                                                                                                                                                                         |
+| `record_schemas_ch_statements.json`         | `test_record_schemas_ch_path.py`         | golden output         | object | The ClickHouse statements the record schemas' paths send under the ClickHouse authority, per call (`kind`, SQL, table, parameters, inserted rows): every `memory_schema.*` handler, the schema reads of a record write and of a kind's first use, and the instance export's count of the schemas it leaves behind, from before those tables had a Postgres twin: the twin must not move a byte of them. Regenerate with `python -m tests.unit.test_record_schemas_ch_path --capture` only when one of those statements changes on purpose.                                                                                   |
 
 ## The knowledge extraction corpus
 
@@ -61,3 +62,12 @@ the suggestions the validator keeps (`expect.kept`, in order) and leaves out, co
 reply and expectation is written by hand from the relation table and the bounds in
 `server/memory/domain/link_suggestions.py`, with no generator and no model call. Add a case for a new rule; change an
 expectation only with the rule it pins.
+
+## Native source answers
+
+`native/<kind>/` holds upstream answers for the native source kinds' tests, synthetic and secret-free.
+`native/slack/messages.json`, read by `test_slack_render.py`, holds one chat message per shape a renderer must handle:
+a client message whose block repeats its text, a link preview, a bot's alert carried only by an attachment, a fallback
+that repeats the text, rich text lists, a quote and code, and a section beside preformatted code. Each message is
+written by hand in the store's message format with invented ids, names and links; add a message for a new shape rather
+than changing one a test pins.

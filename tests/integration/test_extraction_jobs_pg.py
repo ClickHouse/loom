@@ -26,7 +26,7 @@ from uuid import UUID
 
 import pytest
 
-from server.core import jobs, mode_steps, org_registry, pg
+from server.core import jobs, mode_steps, org_registry, pg, pg_model_calls
 from server.core.ch import get_client
 from server.core.errors import ValidationError
 from server.erasure.app import replay
@@ -354,13 +354,13 @@ async def test_a_request_of_an_org_long_switched_off_is_dropped_and_its_owner_re
     recorded = _recorded_drops(monkeypatch)
     switched: list[bool] = [True]
 
-    async def _off_since(ch: Any, orgs: frozenset[str], days: int) -> list[str]:
-        return sorted(orgs) if switched[0] else []
+    async def _long_off(days: int) -> list[str]:
+        return [ORG] if switched[0] else []
 
     async def _off(org: str) -> bool:
         return switched[0]
 
-    monkeypatch.setattr(q, "_switched_off_since", _off_since)
+    monkeypatch.setattr(pg_model_calls, "long_off", _long_off)
     monkeypatch.setattr(customer, "switched_off", _off)
     queue_id, fresh = await _enqueue(), await _enqueue()
     await _age([queue_id], "4 days")
