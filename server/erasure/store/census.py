@@ -79,7 +79,11 @@ from server.erasure.store.predicates import (
     session_pred,
 )
 from server.erasure.store.provider_copies import copy_residue
-from server.erasure.store.steps_memory import SESSION_OUTCOME_TABLES, TERM_AGGREGATE_TABLES
+from server.erasure.store.steps_memory import (
+    SESSION_OUTCOME_TABLES,
+    TERM_AGGREGATE_TABLES,
+    catalog_rows_without_bytes,
+)
 from server.erasure.store.steps_pg import (
     GOVERNANCE_OUTBOX_REASON,
     PG_CENSUS,
@@ -1715,6 +1719,7 @@ async def residue_census(
                 held_documents=held,
                 held_namespaces=held_ns,
                 held_originals=originals,
+                gone_originals=await _gone_originals(org, scope_type, held_ns, ch=ch),
             )
         )
         if scope_type != "session":
@@ -1736,6 +1741,22 @@ async def _pg_held(
     if not pg.enabled() or scope_type == "session":
         return [], [], []
     return await steps_held.held_addresses(org, scope_type, scope_value, spellings=spellings, ch=ch)
+
+
+async def _gone_originals(
+    org: str, scope_type: str, held_ns: Sequence[str], *, ch: _CHClient | None
+) -> list[tuple[str, str]]:
+    """The originals (namespace, sha) of a namespace scope's held namespaces that hold a
+    catalog row and no bytes: the walk its `pg_document_catalog.delete` deletes those
+    rows by (`steps_memory.catalog_rows_without_bytes`), so the census counts no row
+    the step keeps. None for another scope, and none with no held namespace."""
+    if scope_type != "namespace" or not held_ns:
+        return []
+    return [
+        (ns, sha)
+        async for ns, gone in catalog_rows_without_bytes(org, held_ns, ch=ch)
+        for sha, _ in gone
+    ]
 
 
 async def table_residue(
@@ -1939,6 +1960,7 @@ async def evidence_census(
                 held_documents=held,
                 held_namespaces=held_ns,
                 held_originals=originals,
+                gone_originals=await _gone_originals(org, scope_type, held_ns, ch=ch),
             )
         )
         if scope_type != "session":  # a pre-copy holds nothing of a session

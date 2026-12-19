@@ -1420,6 +1420,38 @@ async def test_a_postgres_restore_replay_beside_a_hold_erases_no_bytes_and_keeps
     assert set(await _protectors(org, "knowledge_heads")) == {kept}
 
 
+async def test_a_postgres_restore_replay_of_a_namespace_erasure_beside_a_hold_deletes_the_rows_of_the_originals_it_erased(
+    control_plane_url: str, mint_test_token: Any, stores: Any, ch_client: Any
+) -> None:
+    """The replay of a namespace erasure after a Postgres restore, beside a legal hold,
+    deletes the restored catalog row and upload record of the original the erasure
+    erased, whose bytes ClickHouse does not hold, with the restored head of its
+    document. The held document keeps its head, and its original keeps its bytes, its
+    catalog row and the upload record."""
+    from tests.integration.test_erasure_legal_holds import _HeldAndFree
+
+    w = _HeldAndFree(control_plane_url, mint_test_token, "restorepgns")
+    org = w.org
+    tables = (*_PG_TABLES, *_ORIGINAL_TABLES)
+    copy = await _copy_authority_rows(org, tables)
+    point = datetime.now(UTC)
+    w.erase()
+    assert (await _originals(ch_client, org))["bytes"] == {w.kept}
+
+    await _put_back(org, copy, tables)
+    restored = await _originals(ch_client, org)
+    assert restored["catalog"] == {w.kept, w.erased}
+    assert restored["records"] == {(w.user, *w.kept), (w.user, *w.erased)}
+    assert set(await _protectors(org, "knowledge_heads")) == {w.held, w.free}
+
+    assert await reconciled_live("postgres", point, apply=True, ch=stores) == 0
+    after = await _originals(ch_client, org)
+    assert after["bytes"] == {w.kept}
+    assert after["catalog"] == {w.kept}
+    assert after["records"] == {(w.user, *w.kept)}
+    assert set(await _protectors(org, "knowledge_heads")) == {w.held}
+
+
 def _twin_rows(ch_sync: Any, org: str) -> set[tuple[Any, ...]]:
     """The org's refusal rows in ClickHouse's twin, each by its Postgres key."""
     rows = ch_sync.query(

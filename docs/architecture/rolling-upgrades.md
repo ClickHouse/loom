@@ -11052,6 +11052,21 @@ in ClickHouse as before.
      `tests/integration/test_document_drafts.py` check N's side; the mixed-version gate
      does not check this rule.
 
+536. **A namespace erasure beside a legal hold deletes the Postgres rows of the originals
+     it erased** (`pg_document_catalog.delete` under the Postgres authority; no migration,
+     no stored form, no step name): in a held namespace of a namespace erasure's scope
+     N's step deletes the catalog row of each original whose bytes are gone and the
+     upload records whose original has no catalog row, and N's census counts those rows
+     there. A replay after a Postgres restore runs the same step. An erasure an N-1
+     replica ran beside a hold fails N's census when it is verified again
+     (`loom erasure-re-verify`), and passes when resumed (`--resume`). Both builds store
+     rows of one form, and a rollback needs no step.
+     `tests/unit/test_document_catalog_pg.py`,
+     `tests/integration/test_erasure_legal_holds.py`,
+     `tests/integration/test_document_catalog_pg.py` and
+     `tests/integration/test_restore_reconcile.py` check N's side; the mixed-version gate
+     does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

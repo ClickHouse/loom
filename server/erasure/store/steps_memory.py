@@ -10,7 +10,7 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import Awaitable, Callable, Collection, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Sequence
 from datetime import datetime
 from functools import partial
 from itertools import groupby
@@ -2415,6 +2415,86 @@ async def delete_document_blobs_by_namespace(
     return await delete_scoped(
         "loom.document_blobs", org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
     )
+
+
+# Of the hashes bound, those no bytes row of the namespace holds (`location` ''): the
+# difference is ClickHouse's. The hashes are one page's part, in order, and its first
+# and last bound the read to that part of the table's key.
+_NO_BYTES_ROW = (
+    "SELECT sha FROM (SELECT arrayJoin({shas:Array(String)}) AS sha)"
+    " WHERE sha NOT IN (SELECT toString(sha256) FROM loom.document_blobs"
+    " WHERE org = {org:String} AND namespace = {ns:String}"
+    " AND sha256 >= {first:String} AND sha256 <= {last:String} AND location = '')"
+)
+
+
+async def _without_bytes(
+    org: str, namespace: str, page: Sequence[pg_steps.CatalogRow], bucket: str, ch: _CHClient
+) -> list[tuple[str, str]]:
+    """The rows of one page of a namespace's catalog whose bytes are gone, as (hash,
+    location): a row with no location that no bytes row of loom.document_blobs holds,
+    and a row whose object the listing of its original's prefix does not hold. A row
+    naming an object outside the configured bucket and prefix, or any object with no
+    bucket configured, is not one: nothing shows its bytes are gone."""
+    gone: list[tuple[str, str]] = []
+    for part in chunks(sorted(row.sha for row in page if not row.location)):
+        rows = await ch.query_all(
+            _NO_BYTES_ROW,
+            params={"org": org, "ns": namespace, "shas": part, "first": part[0], "last": part[-1]},
+        )
+        gone += [(str(r["sha"]), "") for r in rows]
+    located = [row for row in page if row.under_root] if bucket else []
+    if located:
+        _, listed = await _listed(org, [(namespace, row.sha) for row in located], bucket)
+        for row, keys in zip(located, listed, strict=True):
+            if object_store.Location.parse(row.location).key not in keys:
+                gone.append((row.sha, row.location))
+    return gone
+
+
+async def catalog_rows_without_bytes(
+    org: str, namespaces: Sequence[str], *, ch: _CHClient | None = None
+) -> AsyncIterator[tuple[str, list[tuple[str, str]]]]:
+    """Under the Postgres authority, the catalog rows of `namespaces` whose bytes are
+    gone (`_without_bytes`): each namespace's catalog in hash order, a page of
+    `pg_erasure_page_rows` at a time, as (namespace, the page's rows as (hash,
+    location)). One walk for the namespace's step, which deletes the rows of a page
+    before it asks for the next, and for its census, which counts them. Read
+    sequentially consistent: a replica behind a bytes row would name an original that
+    is stored. A failed read or listing raises, with nothing of its page answered."""
+    ch = ch or _default_client()
+    bucket = settings.document_s3_bucket
+    root = object_store.Location(bucket, object_store.root_prefix()).uri()
+    limit = settings.pg_erasure_page_rows
+    for namespace in namespaces:
+        after = ""
+        while True:
+            page = await pg_steps.catalog_page(org, namespace, after, limit, root)
+            if not page:
+                break
+            with sequential_reads():
+                gone = await _without_bytes(org, namespace, page, bucket, ch)
+            if gone:
+                yield namespace, gone
+            if len(page) < limit:
+                break
+            after = page[-1].sha
+
+
+async def delete_catalog_rows_without_bytes(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Beside a legal hold, the catalog rows of the scope's held namespaces
+    (`steps_pg.held_namespaces_in`) whose bytes are gone: `documents.tombstone` erased
+    those originals, and the documents that named them are deleted, so the stores are
+    what says which they are. An original whose bytes stay keeps its row. Nothing with
+    no hold, where `pg_document_catalog.delete` deletes every row of the scope. The rows
+    deleted."""
+    held = pg_steps.held_namespaces_in(namespaces_of(namespace))
+    n = 0
+    async for ns, gone in catalog_rows_without_bytes(org, held, ch=ch):
+        n += await pg_steps.delete_catalog_rows_as_read(org, ns, gone)
+    return n
 
 
 async def delete_blob_uploads_by_namespace(

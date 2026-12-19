@@ -20,6 +20,7 @@ import asyncio
 import base64
 import contextlib
 import hashlib
+import json
 import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
@@ -151,15 +152,16 @@ async def _leg(org: str, ns: str) -> int:
     return released.finished
 
 
-async def _census(org: str, scope_type: str, scope: str) -> dict[str, int]:
+async def _census(org: str, scope_type: str, scope: str | list[str]) -> dict[str, int]:
     """The scope's census once more, less `loom.read_receipts`: the test's own reads since
-    the erasure wrote receipts in the namespace."""
+    the erasure wrote receipts in the namespace. A list of namespaces is one namespace
+    scope."""
     from server.erasure.app import saga_steps
     from server.erasure.store import census
 
     async with stores():
         spellings = (
-            await saga_steps.folded_spellings(org, scope) if scope_type == "user_id" else None
+            await saga_steps.folded_spellings(org, str(scope)) if scope_type == "user_id" else None
         )
         out = await census.residue_census(org, scope_type, scope, spellings=spellings)
     out.pop("loom.read_receipts", None)
@@ -1262,3 +1264,182 @@ async def test_a_users_originals_past_one_filter_go_before_the_documents_that_na
     assert not w.api.live(w.twice) and not w.api.live(w.second)
     assert await records(w.org) == sorted([*w.records(), of_shared])
     assert await originals(w.org) == w.stored(_bytes_of(shared))
+
+
+async def _pg_catalog(org: str) -> list[tuple[str, str]]:
+    """The org's catalog rows under the Postgres authority, the rows of
+    `loom.document_catalog`: (namespace, sha256)."""
+    async with stores():
+        found = await pg.fetch(
+            "SELECT namespace, sha256 FROM loom.document_catalog "
+            "WHERE org = $1 ORDER BY namespace, sha256",
+            org,
+        )
+    return [(str(r["namespace"]), str(r["sha256"])) for r in found]
+
+
+class _HeldAndFree:
+    """A namespace where one end user uploaded two documents, each with an original of
+    its own, and hold H-1 keeps the first."""
+
+    def __init__(self, url: str, mint: Any, prefix: str) -> None:
+        self.org, tag = unique_org(prefix), uuid.uuid4().hex[:6]
+        self.ns, self.user = f"ehn-{tag}", f"u-{tag}"
+        self.held, self.free = f"doc://held-{tag}.md", f"doc://free-{tag}.md"
+        self.author = _uploader(url, mint, self.org, self.ns, self.user)
+        for uri in (self.held, self.free):
+            self.author.add(uri, original=_bytes_of(uri))
+        self.kept = (self.ns, _sha(_bytes_of(self.held)))
+        self.erased = (self.ns, _sha(_bytes_of(self.free)))
+        self.api = _admin(url, mint, self.org, self.ns)
+        assert _place(self.api, self.held) == "H-1"
+
+    def records(self, *originals: tuple[str, str]) -> list[tuple[str, str, str]]:
+        """The user's upload records of `originals` (namespace, sha256)."""
+        return sorted((self.user, *pair) for pair in originals)
+
+    def erase(self, scope_type: str = "namespace", scope_value: str = "") -> dict[str, Any]:
+        out = self.api.ok(
+            "erasure.request",
+            scope_type=scope_type,
+            scope_value=scope_value or self.ns,
+            requester="ops",
+        )
+        assert out["status"] == "completed", out
+        return out
+
+
+async def _original_rows_counted(org: str, scope: str | list[str]) -> dict[str, int]:
+    """What a namespace scope's census, read again, counts in the two Postgres tables of
+    the originals. The erasure's own answer carries its whole census: a request of the
+    test that ran past its latency budget files an event in the namespace after it."""
+    tables = ("pg:loom.document_catalog", "pg:loom.document_uploaders")
+    census = await _census(org, "namespace", scope)
+    return {table: census[table] for table in tables if census[table]}
+
+
+async def _namespace_step(org: str, ns: str, name: str) -> None:
+    """The step `name` of the namespace's erasure, in this process, beside the holds as
+    the saga runs it."""
+    from server.erasure.app import saga_steps
+
+    run = dict(saga_steps.NAMESPACE_STEPS)[name]
+    async with stores():
+        await saga_steps.beside_holds(org, "namespace", ns, lambda: run(org, ns))
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("scope_type", ["namespace", "namespace_list"])
+async def test_under_postgres_a_namespace_erasure_beside_a_hold_deletes_the_rows_of_the_originals_it_erased(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any, scope_type: str
+) -> None:
+    """An end user uploaded two documents and a hold keeps one. The namespace's erasure,
+    alone or in a list with a namespace no hold reaches, erases the other document's
+    original whole: its bytes, its catalog row and the user's upload record. The held
+    original keeps all three, and the census passes. Once the hold is released the
+    release leg erases the held original the same way, and the census passes again with
+    no row of the namespace in either table."""
+    pg.enabled() or pytest.skip("the catalog and the upload records are Postgres rows there")
+    w = _HeldAndFree(control_plane_url, mint_test_token, "eraseheldns")
+    originals = _ch_originals(ch_client)
+    scope: str | list[str] = w.ns
+    if scope_type == "namespace_list":
+        beside, open_doc = f"{w.ns}-open", w.free.replace("free", "open")
+        _uploader(control_plane_url, mint_test_token, w.org, beside, w.user).add(
+            open_doc, original=_bytes_of(open_doc)
+        )
+        scope = [w.ns, beside]
+        assert len(await _pg_catalog(w.org)) == 3
+    else:
+        assert await _pg_catalog(w.org) == sorted([w.kept, w.erased])
+        assert await _pg_upload_records(w.org) == w.records(w.kept, w.erased)
+
+    out = w.erase(scope_type, json.dumps(scope) if isinstance(scope, list) else scope)
+    status = w.api.ok("erasure.status", erasure_id=out["erasure_id"])
+    assert status["held_skipped"] == 1
+    assert w.api.live(w.held) and not w.api.live(w.free)
+    assert await originals(w.org) == [w.kept[1]]
+    assert await _pg_catalog(w.org) == [w.kept]
+    assert await _pg_upload_records(w.org) == w.records(w.kept)
+    assert _left(out["census"]) == {}
+    assert await _original_rows_counted(w.org, scope) == {}
+
+    _release(w.api, "H-1")
+    assert await _leg(w.org, w.ns) == 1
+    assert await originals(w.org) == []
+    assert await _pg_catalog(w.org) == []
+    assert await _pg_upload_records(w.org) == []
+    assert await _original_rows_counted(w.org, scope) == {}
+
+
+async def _original_rows(org: str, sha: str) -> dict[str, list[Any]]:
+    """The catalog row and the upload records of one original, whole."""
+    async with stores():
+        return {
+            table: await pg.fetch(f"SELECT * FROM {table} WHERE org = $1 AND sha256 = $2", org, sha)
+            for table in ("loom.document_catalog", "loom.document_uploaders")
+        }
+
+
+async def _store_rows(rows: dict[str, list[Any]]) -> None:
+    """Rows `_original_rows` read, stored again as they were."""
+    async with stores():
+        for table, found in rows.items():
+            for row in found:
+                cols = list(row.keys())
+                marks = ", ".join(f"${n}" for n in range(1, len(cols) + 1))
+                await pg.execute(
+                    f"INSERT INTO {table} ({', '.join(cols)}) VALUES ({marks})", *row.values()
+                )
+
+
+@pytest.mark.slow
+async def test_under_postgres_a_namespace_census_counts_the_rows_of_an_original_whose_bytes_are_gone(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """After a namespace's erasure beside a hold, the catalog row and the upload record
+    of the original it erased are stored again, with no bytes. The census counts one row
+    of each table in the held namespace, both owned by `pg_document_catalog.delete`, and
+    that step run again, as a resume runs it, deletes them: the census passes, and the
+    held original keeps its rows."""
+    pg.enabled() or pytest.skip("the catalog and the upload records are Postgres rows there")
+    from server.erasure.store import census
+
+    w = _HeldAndFree(control_plane_url, mint_test_token, "eraseheldcen")
+    rows = await _original_rows(w.org, w.erased[1])
+    assert [len(found) for found in rows.values()] == [1, 1]
+    out = w.erase()
+    assert _left(out["census"]) == {}
+
+    await _store_rows(rows)
+    counted = await _original_rows_counted(w.org, w.ns)
+    assert counted == {"pg:loom.document_catalog": 1, "pg:loom.document_uploaders": 1}
+    assert census.steps_to_reopen(counted, "namespace") == {"pg_document_catalog.delete"}
+
+    await _namespace_step(w.org, w.ns, "pg_document_catalog.delete")
+    assert await _pg_catalog(w.org) == [w.kept]
+    assert await _pg_upload_records(w.org) == w.records(w.kept)
+    assert await _original_rows_counted(w.org, w.ns) == {}
+
+
+@pytest.mark.slow
+async def test_under_postgres_a_namespace_erasure_keeps_the_rows_of_an_original_whose_bytes_it_keeps(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any
+) -> None:
+    """A hold keeps one document of a namespace where the user also wrote a document
+    twice, each time with other bytes. No head names the first bytes, so the erasure
+    keeps them, and with them their catalog row and the user's upload record; the
+    original the second version named goes whole, and the census passes."""
+    pg.enabled() or pytest.skip("the catalog and the upload records are Postgres rows there")
+    w = _HeldAndFree(control_plane_url, mint_test_token, "eraseheldkeep")
+    rewritten = f"Second bytes of {w.free}".encode()
+    _write_again(w.author, w.free, rewritten)
+    unnamed = w.erased  # the bytes of the first version, which no head names
+    assert await _pg_catalog(w.org) == sorted([w.kept, unnamed, (w.ns, _sha(rewritten))])
+
+    out = w.erase()
+    assert not w.api.live(w.free)
+    assert await _ch_originals(ch_client)(w.org) == sorted([w.kept[1], unnamed[1]])
+    assert await _pg_catalog(w.org) == sorted([w.kept, unnamed])
+    assert await _pg_upload_records(w.org) == w.records(w.kept, unnamed)
+    assert _left(out["census"]) == {}

@@ -704,3 +704,72 @@ async def test_a_restore_reads_the_rows_holding_bytes_and_the_bytes_still_held(c
     assert [(o, ns, e.sha) for o, ns, e in rest if o == org] == [(org, NS, kept)]
     keys = [(org, "other", freed), (org, NS, kept)]
     assert await blobs.bytes_held(keys, ch=ch) == {(org, NS, kept)}
+
+
+async def test_a_namespaces_step_beside_a_hold_deletes_the_rows_of_originals_whose_bytes_are_gone(
+    ch: Any,
+) -> None:
+    """A held namespace holds an original whose bytes row stands, one whose bytes row is
+    deleted, one whose catalog row names an object while no bucket is configured, and an
+    upload record with no catalog row; a second namespace of the scope has no hold. The
+    census counts, in the held namespace, the catalog row whose bytes are gone with its
+    upload record and the record with no catalog row. Beside the hold the namespace's
+    step deletes those and every row of the other namespace, keeps the rows of the two
+    other originals, and the census then counts nothing. The delete of a row read with
+    no location leaves a row that names an object since."""
+    from server.core import ch_params
+    from server.erasure.app.saga_steps import NAMESPACE_STEPS
+    from server.erasure.domain.held_scope import HeldScope
+    from server.erasure.store import census, mutations
+
+    org, scope = unique_org("catalog-pg"), [NS, "open"]
+    kept = await blobs.put(org, NS, b"kept", uploader="ana", ch=ch)
+    gone = await blobs.put(org, NS, b"gone", uploader="ana", ch=ch)
+    moved = await blobs.put(org, NS, b"moved", uploader="ana", ch=ch)
+    free = await blobs.put(org, "open", b"free", uploader="ana", ch=ch)
+    await ch.execute(
+        "DELETE FROM loom.document_blobs WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND sha256 IN {shas:Array(String)}",
+        params={"org": org, "ns": NS, "shas": [gone, moved]},
+    )
+    loc = f"s3://b/documents/{org}/{NS}/{moved}/w"
+    await pg.execute(
+        "UPDATE loom.document_catalog SET location = $3 WHERE org = $1 AND sha256 = $2",
+        org,
+        moved,
+        loc,
+    )
+    await pg_blobs.record_upload(org, NS, "f" * 64, "bo", "")
+
+    # The page read: hash order, past a hash, and whether a location lies under a root.
+    first = await steps_pg.catalog_page(org, NS, "", 2, "s3://b/documents/")
+    assert [row.sha for row in first] == sorted([kept, gone, moved])[:2]
+    rest = await steps_pg.catalog_page(org, NS, first[-1].sha, 2, "s3://b/documents/")
+    page = {row.sha: row for row in [*first, *rest]}
+    assert sorted(page) == sorted([kept, gone, moved])
+    assert page[moved] == steps_pg.CatalogRow(moved, loc, True)
+    assert page[kept] == steps_pg.CatalogRow(kept, "", False)
+    elsewhere = await steps_pg.catalog_page(org, NS, "", 10, "s3://b/former/")
+    assert not any(row.under_root for row in elsewhere)
+
+    async def counted() -> tuple[int, int]:
+        found = await census._gone_originals(org, "namespace", [NS], ch=ch)
+        residue = await steps_pg.pg_residue(
+            org, "namespace", scope, held_namespaces=[NS], gone_originals=found
+        )
+        return residue["pg:loom.document_catalog"], residue["pg:loom.document_uploaders"]
+
+    # Outside the hold a row of each table; inside, `gone`'s two and the lone record.
+    assert await counted() == (2, 3)
+    assert await steps_pg.delete_catalog_rows_as_read(org, NS, [(moved, "")]) == 0
+
+    beside = HeldScope(namespaces=(NS,)).exclusion(ch_params.chunks)
+    with mutations.doc_filter_scope(beside):
+        await dict(NAMESPACE_STEPS)["pg_document_catalog.delete"](org, scope)
+
+    assert await _catalog(org) == sorted([(NS, kept, 4, ""), (NS, moved, 5, loc)])
+    assert await _uploaders(org) == sorted([("ana", NS, kept, ""), ("ana", NS, moved, "")])
+    assert await counted() == (0, 0)
+    # The step erases no bytes: the rows `documents.tombstone` did not delete stand.
+    stored = [(r["namespace"], str(r["sha"])) for r in await _bytes_rows(ch, org)]
+    assert stored == sorted([(NS, kept), ("open", free)])

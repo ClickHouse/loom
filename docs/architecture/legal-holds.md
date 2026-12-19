@@ -447,7 +447,22 @@ which also holds the originals of the held heads not yet published. The ClickHou
 of `loom.blob_uploads` reads the stored versions alone: under the Postgres authority a
 `loom.blob_uploads` row of an original only a head not yet published names is counted
 until the head is published. A namespace's erasure keeps every original of a held
-namespace but those an erasable head names and no held head does.
+namespace but those an erasable head names and no held head does. Under the Postgres
+authority its `pg_document_catalog.delete` then deletes, in a held namespace, the catalog
+row of each original whose bytes are gone and the upload records whose original has no
+catalog row. The documents that named an erased original are deleted by then, so the
+step reads the stores, a page of the namespace's catalog at a time: for the rows with no
+location one ClickHouse statement answers which of them `loom.document_blobs` holds no
+bytes row of, and for a row naming an object the step lists the original's prefix in the
+bucket. An original whose bytes stay keeps its catalog row and its upload records: one a
+held document names, and one no head names. A row naming an object outside the
+configured bucket and prefix, or any object while no bucket is configured, stays and is
+not counted, since nothing shows its bytes are gone. The census of a namespace scope
+counts the same rows in a held namespace, by the walk the step deletes by: the catalog
+rows whose bytes are gone with their upload records, and the upload records with no
+catalog row. The census fails an erasure while it counts such a row, and resuming the
+erasure runs the step, which deletes it. A replay after a Postgres restore runs the same
+step on the restored rows, under the filter by address.
 
 **Links.** A link row (`loom.document_links`, `loom.document_link_targets`) belongs to the
 page that declares it. A held page of the scope keeps its edges, and an edge of another

@@ -872,6 +872,19 @@ async def _step_erase_blobs_by_ns(org: str, namespace: _NS) -> int:
     return n
 
 
+async def _step_delete_pg_document_catalog_by_ns(org: str, namespace: _NS) -> int:
+    """The Postgres rows of the namespaces' originals, after `documents.tombstone`
+    erased their bytes. Beside a legal hold, first the catalog rows of each held
+    namespace's originals whose bytes are gone: those the erasure erased, read from the
+    stores, since the documents that named them are deleted. Then the rows outside the
+    held namespaces and, inside them, the upload records whose original has no catalog
+    row. An original whose bytes stay, as one a held document names, keeps its catalog
+    row and its upload records. A replay after a Postgres restore runs the same step
+    on the restored rows, under the filter by address."""
+    gone = await memory_steps.delete_catalog_rows_without_bytes(org, namespace)
+    return gone + await pg_steps.delete_pg_document_catalog_by_namespace(org, namespace)
+
+
 _INDEX_RESET_ACTOR = "process:erasure"
 
 
@@ -1594,7 +1607,7 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     ("pg_vector_state.delete", pg_steps.delete_pg_vector_state_by_namespace),
     ("memory_vectors.drop", _step_drop_memory_vectors_by_ns),
     ("documents.tombstone", _step_delete_documents_by_ns),
-    ("pg_document_catalog.delete", pg_steps.delete_pg_document_catalog_by_namespace),
+    ("pg_document_catalog.delete", _step_delete_pg_document_catalog_by_ns),
     ("document_drafts.delete", _step_delete_document_drafts_by_ns),
     ("living_documents.delete", _step_delete_living_documents_by_ns),
     ("legal_holds.release_erased", _step_release_erased),

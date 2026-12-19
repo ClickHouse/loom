@@ -430,6 +430,7 @@ async def _document_steps(ch: RecordingCH, user: bool, scope: Any) -> None:
     from server.erasure.store import steps_discussion_turns as turns
     from server.erasure.store import steps_living_documents as living
     from server.erasure.store import steps_memory as memory
+    from server.erasure.store.steps_pg import CatalogRow
 
     if user:
         steps: list[Any] = [
@@ -452,6 +453,11 @@ async def _document_steps(ch: RecordingCH, user: bool, scope: Any) -> None:
             functools.partial(memory.delete_document_blobs_by_namespace, ORG, scope),
             functools.partial(memory.stamp_blobs_erased, ORG, scope),
             functools.partial(memory.delete_blob_uploads_by_namespace, ORG, scope),
+            # A page of a held namespace's catalog, which Postgres holds: one row with
+            # no location, so the read of the hashes no bytes row holds renders.
+            functools.partial(
+                memory._without_bytes, ORG, "n", [CatalogRow("a" * 64, "", False)], ""
+            ),
             functools.partial(memory.delete_ingestions_by_namespace, ORG, scope),
             functools.partial(memory.delete_documents_by_namespace, ORG, scope),
             functools.partial(living.resting_pages_by_namespace, ORG, scope),

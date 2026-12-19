@@ -315,15 +315,18 @@ def _beside_holds(scope_type: str, name: str, step: Any, erasure_id: str) -> Any
     documents are held: it leaves out the held documents the erasure waits on.
     `beside_holds` past one filter runs a page of the scope's addresses in ClickHouse
     that no hold covers, and a completed erasure left none, so no page would reach the
-    restored heads of a held namespace. A catalog row of a held namespace stays
-    whole: the originals only an erased document named are read from ClickHouse rows
-    the erasure removed. So does an upload record of a held namespace in a namespace
-    erasure's replay; a user's stays where a held document names its original, which
-    the filter carries, and goes otherwise, as in the erasure's own run. Under this
-    filter a user's catalog step erases no original in ClickHouse, which holds what
-    the user wrote after the erasure. `chunk_vectors.drop` reads the held namespaces
-    itself, as in the saga. Unreadable holds or wait rows fail the step before any of
-    its statements."""
+    restored heads of a held namespace. In a namespace erasure's replay the catalog
+    step deletes, in a held namespace, the restored catalog row of each original whose
+    bytes are gone and the upload records whose original then has no catalog row, as
+    the erasure's own run does: it reads which those are from the stores, since the
+    documents that named them are deleted. An original whose bytes stay keeps its
+    restored rows. In a user erasure's replay a catalog row of a held namespace
+    stays, and an upload record of the user's stays where a held document names its
+    original, which the filter carries, and goes otherwise, as in the erasure's own
+    run. Under this filter a user's catalog step erases no original in ClickHouse,
+    which holds what the user wrote after the erasure. `chunk_vectors.drop` reads the
+    held namespaces itself, as in the saga. Unreadable holds or wait rows fail the step
+    before any of its statements."""
     if name not in DOCUMENT_STEPS - {"chunk_vectors.drop"}:
         return step
     kind = "user_id" if scope_type == "user_id" else "namespace"
