@@ -32,8 +32,9 @@ _REVIEWED: dict[str, dict[str, str]] = {
     "loom.runtime_overrides": {"value": "a rate limit or latency budget as JSON numbers"},
     "loom.frontend_assets": {"body": "the dashboard's own built JS, CSS and fonts"},
     "loom.governance_outbox": {
-        "body": "canonical JSON of ids, org-salted person hashes, offsets and replay values; "
-        "`governance_journal.canonical` refuses a content key at any depth"
+        "body": "ids, versions, filters and org-salted person hashes, and an erasure's scope "
+        "or a blacklist pattern as given up to 4 KB (`text_field`), kept to replay the removal; "
+        "`canonical` refuses a document-text key"
     },
     "loom.categories": {"summary": "operator-authored taxonomy text"},
     "loom.code_backport_gaps": {"reason": "a backport verdict over public PRs"},
