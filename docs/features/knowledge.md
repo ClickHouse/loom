@@ -1285,8 +1285,9 @@ handbook: reader options: sitemap_path=/sitemap.xml, max_pages=5000, delay_ms=20
 
 On the dashboard, **Edit assignment** words them under who syncs the source: where
 Markdown sources are read from, whether one redirect on the site is followed and whether
-a leading note is removed. Before a sync reports them it says that they are shown after
-the first sync, for a reader that reports them.
+a leading note is removed, then every other option the reader reported as
+`name: value`. Before a sync reports them it says that they are shown after the first
+sync, for a reader that reports them.
 
 #### Searching one source and reading a copy by its id
 

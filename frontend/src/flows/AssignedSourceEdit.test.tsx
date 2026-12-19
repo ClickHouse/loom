@@ -168,8 +168,9 @@ describe("AssignedSourceEditDialog", () => {
   });
 
   // Fails when the options a sitemap worker reported are not shown read-only under the
-  // reader, each as its sentence, or when a report that sets none of them reads as one
-  // that was never made.
+  // reader, each as its sentence, when an option without a sentence, another reader's
+  // included, is not listed as reported, or when a report that names an option reads
+  // as one that names none, or as one that was never made.
   it("shows the reader options the worker reported", async () => {
     const options = {
       sitemap_path: "/sitemap.xml",
@@ -187,6 +188,7 @@ describe("AssignedSourceEditDialog", () => {
       "Markdown sources: by suffix (.md).",
       "Redirects: one hop on the same site.",
       "Leading note removed.",
+      "Other options: sitemap_path: /sitemap.xml, max_pages: 1000, delay_ms: 200, path_tag_segments: 0.",
     ])
       expect(screen.getByText(line)).toBeInTheDocument();
     expect(screen.queryByText(/^Reader options: shown after the first sync/)).toBeNull();
@@ -214,6 +216,21 @@ describe("AssignedSourceEditDialog", () => {
       drop_leading_blockquote_prefix: false,
     };
     serve({ inspect: () => ({ ...DETAIL, reader_options: unset }) });
+    open();
+    await documents();
+    expect(screen.getByText(/^Other options: sitemap_path: \/sitemap.xml,/)).toBeInTheDocument();
+    expect(screen.queryByText(/^Markdown sources|^Redirects|^Leading note/)).toBeNull();
+    expect(screen.queryByText("Reader options: none set.")).toBeNull();
+    cleanup();
+
+    const another = { depth: 2, scope: { kind: "space", key: "ENG" }, archived: false };
+    serve({ inspect: () => ({ ...DETAIL, reader_options: another }) });
+    open();
+    await documents();
+    expect(screen.getByText("Other options: depth: 2, scope: space (ENG).")).toBeInTheDocument();
+    cleanup();
+
+    serve({ inspect: () => ({ ...DETAIL, reader_options: {} }) });
     open();
     await documents();
     expect(screen.getByText("Reader options: none set.")).toBeInTheDocument();

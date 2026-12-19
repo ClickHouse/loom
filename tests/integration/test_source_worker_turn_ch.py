@@ -39,25 +39,34 @@ def _assigned(
     org and the worker subject's token. The org is named to `worker_source_org`, which
     removes the assignment's registry row when the test ends."""
     org = worker_source_org(unique_org(label))
+    _assign_notes(base, mint_test_token, ch_client, org, WORKER, HOME)
+    return org, mint_test_token(org=org, namespaces=[HOME], roles=["writer"], subject=WORKER)
+
+
+def _assign_notes(
+    base: str, mint_test_token: Any, ch_client: Any, org: str, worker: str, namespace: str
+) -> None:
+    """`namespace` of `org`, the home of the agent whose subject is `worker`, holding the
+    source `notes` assigned to that agent."""
     seed_namespaces(
         ch_client,
-        [{"org": org, "namespace": HOME, "owner_email": WORKER, "tags": ["machine:fleet"]}],
+        [{"org": org, "namespace": namespace, "owner_email": worker, "tags": ["machine:fleet"]}],
     )
     ch_client.insert(
         "loom.namespace_grants",
-        [[org, HOME, WORKER, "admin", WORKER, 1]],
+        [[org, namespace, worker, "admin", worker, 1]],
         column_names=["org", "namespace", "subject", "role", "granted_by", "version"],
     )
-    host = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
+    host = mint_test_token(org=org, namespaces=[namespace], roles=["admin"], subject=HOST)
     made = _post(
         base,
         host,
         "knowledge.source.worker_assign",
         {
             "org": org,
-            "namespace": HOME,
+            "namespace": namespace,
             "name": "notes",
-            "worker_subject": WORKER,
+            "worker_subject": worker,
             "reader": "pages",
             "ref": "notes-1",
             "generation": 1,
@@ -67,7 +76,6 @@ def _assigned(
         },
     )
     assert made.status_code == 200, made.text[:300]
-    return org, mint_test_token(org=org, namespaces=[HOME], roles=["writer"], subject=WORKER)
 
 
 def _claimed(base: str, worker: str, org: str) -> dict[str, Any]:
@@ -259,8 +267,8 @@ def test_the_readers_report_of_a_done_commit_is_shown_to_every_viewer(
 ) -> None:
     """Fails when the reader's options and counts a turn's last commit sent are not what
     `knowledge.source.list` and `inspect` show a viewer, when an earlier commit of the
-    turn stores them, or when a commit over their bound or one that names the source in
-    another namespace writes anything."""
+    turn stores them, or when a commit over their bound, or one that names the source of
+    the same name in another namespace, writes anything."""
     org, worker = _assigned(
         control_plane_url, mint_test_token, ch_client, worker_source_org, "worker-report"
     )
@@ -296,12 +304,26 @@ def test_the_readers_report_of_a_done_commit_is_shown_to_every_viewer(
     refused = _post(control_plane_url, worker, commit, {**last, "reader_options": over})
     assert refused.status_code == 422, refused.text[:300]
     assert "x" * 200 not in refused.text
-    # The worker subject also writes another namespace, which holds no source of the name.
-    wider = mint_test_token(org=org, namespaces=[HOME, "fleet-x"], roles=["writer"], subject=WORKER)
-    elsewhere = _post(control_plane_url, wider, commit, {**last, **report, "namespace": "fleet-x"})
+    # Another agent's home holds a source of the same name, and the worker subject's token
+    # also writes there: the claim of this one is refused for it.
+    other = "fleet-x"
+    _assign_notes(control_plane_url, mint_test_token, ch_client, org, "sa:fleet:x", other)
+    wider = mint_test_token(org=org, namespaces=[HOME, other], roles=["writer"], subject=WORKER)
+    elsewhere = _post(control_plane_url, wider, commit, {**last, **report, "namespace": other})
     assert elsewhere.status_code == 409, elsewhere.text[:300]
     assert elsewhere.json()["detail"]["code"] == "CLAIM_LOST"
     assert _shown(control_plane_url, viewer, org)["status"] == ""
+    onlooker = mint_test_token(org=org, namespaces=[other], roles=["viewer"], subject="vera")
+    untouched = _post(
+        control_plane_url, onlooker, "knowledge.source.list", {"org": org, "namespace": other}
+    )
+    assert untouched.status_code == 200, untouched.text[:300]
+    (held,) = untouched.json()["sources"]
+    assert (held["reader_options"], held["sync"]["status"], held["sync"]["reader_stats"]) == (
+        None,
+        "",
+        {},
+    )
 
     ended = _post(control_plane_url, worker, commit, {**last, **report})
     assert ended.status_code == 200, ended.text[:300]

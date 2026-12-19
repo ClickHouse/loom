@@ -111,8 +111,8 @@ Resolver = Callable[[str], Awaitable[_Address | None]]
 class _MarkdownAlternate(Strict):
     """Where a page's Markdown source is read: the page's path with `suffix` appended,
     or `root_document` for a path that ends in `/`. `llms_txt` also reads the Markdown
-    index at `index_path` once a turn, which changes no path read, and counts its links
-    to other origins."""
+    index at `index_path` once a turn: a page whose source by that rule the index does
+    not link, but whose source in the other form it does, is read from the linked one."""
 
     mode: Literal["suffix", "llms_txt"]
     suffix: Annotated[str, Field(min_length=1, max_length=16, pattern=r"^\.[a-z0-9]+$")] = ".md"
@@ -455,10 +455,14 @@ class _Answer:
     body: bytes = b""
     cut: bool = False
 
-    def refuse(self) -> None:
-        """Raise for an answer that ends the turn: the origin asks for a wait, or fails."""
+    def pace(self) -> None:
+        """Raise for an answer that asks for a wait, which ends the turn."""
         if self.status == 429 or (self.status == 503 and "retry-after" in self.headers):
             raise ReaderError("rate_limited")
+
+    def refuse(self) -> None:
+        """Raise for an answer that ends the turn: the origin asks for a wait, or fails."""
+        self.pace()
         if self.status >= 500:
             raise ReaderError("upstream_unavailable")
 
@@ -504,6 +508,14 @@ class _Origin:
             return None
         path = url.raw_path.decode("ascii")
         return path if _is_path(path) else None
+
+    def foreign(self, link: str) -> bool:
+        """Whether `link` is an https link to another host or port than this origin's."""
+        try:
+            url = httpx.URL(link.strip())
+        except httpx.InvalidURL:
+            return False
+        return url.scheme == "https" and (url.host, url.port) != (self._url.host, self._url.port)
 
     async def get(
         self,
@@ -612,10 +624,11 @@ class SitemapReader:
         # Whether this reader's listing read the sitemap: without it a not-found
         # answer may be a lost origin.
         self._readable = False
-        # Whether this turn read the Markdown index, or found it not to read.
-        self._indexed = False
-        # The listed pages this turn followed a redirect of.
-        self._redirected: set[str] = set()
+        # The Markdown sources the index links, once this turn read it or found it
+        # not to read.
+        self._linked: set[str] | None = None
+        # The path each listed page this turn followed a redirect of moved to.
+        self._moved: dict[str, str] = {}
         self._counts = dict.fromkeys(COUNTERS, 0)
 
     def options(self) -> dict[str, Any]:
@@ -646,10 +659,10 @@ class SitemapReader:
         """Whether `fetch` may answer a page under the path it redirected to."""
         return self._config.follow_redirects == "same_origin"
 
-    def may_have_moved(self, document_id: str) -> bool:
-        """Whether this turn followed a redirect of the page `document_id`: a fetch of
-        it that failed may have failed at the path it moved to."""
-        return document_id in self._redirected
+    def moved_to(self, document_id: str) -> str | None:
+        """The path this turn followed a redirect of the page `document_id` to, also
+        when the page failed there; None when no redirect of it was followed."""
+        return self._moved.get(document_id)
 
     async def _robots(self, deadline: float) -> list[_Rule]:
         """The origin's rules for this reader, read once a turn. A `robots.txt` that
@@ -799,7 +812,7 @@ class SitemapReader:
             and self._config.follow_redirects == "same_origin"
         ):
             path = await self._target(document_id, read, deadline)
-            self._redirected.add(document_id)
+            self._moved[document_id] = path
             # The same pinned address as every request of the turn.
             read = await self._read(path, deadline)
             if isinstance(read, _Answer) and read.status in REDIRECT_STATUSES:
@@ -860,12 +873,20 @@ class SitemapReader:
         to read. A page with a query has none, and so has one whose source the origin's
         rules disallow, answers anything but uncompressed Markdown within the page
         bound, or redirects: a source is never followed, and its absence removes
-        nothing."""
+        nothing. In `llms_txt` mode a page whose source the index links only in the
+        other form is read from that one."""
         if "?" in page:
             return None
-        if alternate.mode == "llms_txt" and not self._indexed:
-            await self._index(alternate.index_path, deadline)
-        path = page + (alternate.root_document if page.endswith("/") else alternate.suffix)
+        in_dir = page.endswith("/")
+        path = page + (alternate.root_document if in_dir else alternate.suffix)
+        if alternate.mode == "llms_txt":
+            if self._linked is None:
+                self._linked = await self._index(alternate, deadline)
+            # Many sites serve one page at `/a` and `/a/`, and link its source in either
+            # form: `/a.md` or `/a/index.md`.
+            other = page[:-1] + alternate.suffix if in_dir else f"{page}/{alternate.root_document}"
+            if path not in self._linked and other in self._linked:
+                path = other
         if not _is_path(path) or not robots_allows(await self._robots(deadline), path):
             return None
         try:
@@ -892,16 +913,17 @@ class SitemapReader:
             return None
         return _markdown_title(text), text
 
-    async def _index(self, index_path: str, deadline: float) -> None:
-        """Read the Markdown index at `index_path`, up to MAX_INDEX_BYTES, and count its
-        links to another origin. A source the index links on the origin is at the path
-        the suffix rule gives its page, so the index changes no path read. An index that
-        is not found, is compressed or that the origin's rules disallow is counted
-        unread."""
-        self._indexed = True
+    async def _index(self, alternate: _MarkdownAlternate, deadline: float) -> set[str]:
+        """The paths of the Markdown sources that the index at `alternate.index_path`
+        links on the origin, read up to MAX_INDEX_BYTES: those ending in the suffix or
+        in `/` and the root document, `max_pages` at most. A link to another https
+        origin is counted. An index that is not found, fails, is compressed or that the
+        origin's rules disallow is counted unread and links nothing; only a wait the
+        origin asks for ends the turn, since the index decides no page's presence."""
+        index_path = alternate.index_path
         if not robots_allows(await self._robots(deadline), index_path):
             self._count("index_unread")
-            return
+            return set()
         body = bytearray()
 
         def keep(chunk: bytes) -> bool:
@@ -921,15 +943,23 @@ class SitemapReader:
             if error.code != "protocol":
                 raise
             self._count("index_unread")
-            return
-        answer.refuse()
+            return set()
+        answer.pace()
         if answer.status != 200:
             self._count("index_unread")
-            return
+            return set()
         base = self._origin.origin + index_path
+        ends = (alternate.suffix, "/" + alternate.root_document)
+        linked: set[str] = set()
         for target in _LINK_RE.findall(body.decode("utf-8", "replace")):
-            if self._origin.path_of(urljoin(base, target)) is None:
-                self._count("index_foreign")
+            link = urljoin(base, target)
+            path = self._origin.path_of(link)
+            if path is None:
+                if self._origin.foreign(link):
+                    self._count("index_foreign")
+            elif path.endswith(ends) and len(linked) < self._config.max_pages:
+                linked.add(path)
+        return linked
 
     async def _target(self, page: str, answer: _Answer, deadline: float) -> str:
         """The path the redirect `answer` of `page` names. A redirect without a

@@ -388,7 +388,7 @@ HTML: code blocks, tables and headings as their author wrote them. With
 
 | Key             | Value                                                                                                                                                    |
 | --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `mode`          | `suffix`, or `llms_txt` to read the site's index as well, which changes no path read (below). Required.                                                  |
+| `mode`          | `suffix`, or `llms_txt` to read the site's index as well, which picks the form of a page's source (below). Required.                                     |
 | `suffix`        | Added to a page's path to name its source: `/guide/install` reads `/guide/install.md`. A `.` and up to 15 lower-case letters or digits. Default `.md`.   |
 | `root_document` | Added to a path that ends in `/`: `/docs/` reads `/docs/index.md`. Up to 64 letters, digits, `.`, `_` or `-`, not starting with `.`. Default `index.md`. |
 | `index_path`    | The index `llms_txt` reads. Default `/llms.txt`.                                                                                                         |
@@ -404,14 +404,18 @@ HTML: code blocks, tables and headings as their author wrote them. With
   without the option. A page with a query has no source, and a source `robots.txt`
   disallows is not requested. A 429, a 503 with `Retry-After` or another 5xx ends the
   turn, as for a page.
-- **`llms_txt` reads the index once a turn**, up to 1,000,000 bytes, and counts its
-  Markdown links to another origin, a relative link read against `index_path`. An index
-  that is not found, is compressed or that `robots.txt` disallows is counted as not
-  read; a 429 or a 5xx ends the turn, as for a sitemap file.
-- **The index changes no path.** A source the index links on the origin is at the path
-  the `suffix` rule gives its page, so each page's source is read from that path in
-  both modes, and the index lists no page: the sitemap does. What `llms_txt` adds is
-  one request a turn and its two counts.
+- **`llms_txt` reads the index once a turn**, up to 1,000,000 bytes, for its Markdown
+  links on the origin, a relative link read against `index_path`, and counts its links
+  to another `https` origin. An index that is not found, fails, is compressed or that
+  `robots.txt` disallows is counted as not read, and every page's source is then named
+  by the `suffix` rule. Only a 429 or a 503 with `Retry-After` ends the turn: the index
+  decides no page.
+- **The index picks the form of a source.** Many sites serve a page at `/guide` and at
+  `/guide/`, and publish its source as `/guide.md` or as `/guide/index.md`. A page whose
+  source by the `suffix` rule the index does not link, but whose source in the other
+  form it does, is read from the linked one: `/guide/` from `/guide.md`, `/guide` from
+  `/guide/index.md`. Every other page is read as in `suffix` mode, and the index lists
+  no page: the sitemap does.
 - **A copy changes with its page.** A page with a `<lastmod>` is not read again until
   that changes, in a full listing too. On a source that already holds copies, such a
   page keeps its HTML conversion until its next change.
@@ -435,12 +439,16 @@ then holds no copy, so each turn requests it, follows the redirect and compares 
 revision with the stored copy. A sitemap that names the new path in place of the old
 one saves those requests.
 
-Only a page's fetch tells where it moved. A full listing in which a listed page's fetch
-was skipped as `over_cap` or `over_budget`, or failed after its redirect was followed,
-may not know every path the source holds a copy for, so it retires a copy at a path the
-sitemap does not name only when that path answers 404 or 410. A page that fails without
-a redirect, such as a PDF or a dead link, moved nowhere: a listing in which no fetch was
-skipped and none failed after a redirect retires each such copy, as without the option.
+Only a page's fetch tells where it moved. A page that fails at the path its redirect
+names, such as a PDF or a page that is not found, still names that path, and a full
+listing keeps the copy there. A full listing in which a listed page's fetch was skipped
+as `over_cap` or `over_budget` may not know every path the source holds a copy for, so
+it retires a copy at a path the sitemap does not name only when that path answers 404
+or 410: one or two requests a copy. A turn whose time ends before it asked about every
+such copy keeps the rest and still completes its listing, so the source is not due
+again before its next full listing, which asks again; the worker's log line for the
+turn counts the copies kept. A listing in which no fetch was skipped retires each copy
+the sitemap does not name, as without the option.
 
 A page with a `<lastmod>` is not read again until that changes, in a full listing too.
 A copy stored at the listed path before the option was set stays until the page's next
@@ -471,17 +479,17 @@ The options are `sitemap_path`, `max_pages`, `delay_ms`, `path_tag_segments`,
 `drop_leading_blockquote_prefix` as `true` or `false`: the prefix lists and the note's
 text stay in the profile. A counter is reported when the turn counted it:
 
-| Counter                          | Counts                                                                                                                               |
-| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `markdown_stored`                | Pages stored from their Markdown source.                                                                                             |
-| `markdown_fallback`              | Pages read as HTML because their Markdown source was not read.                                                                       |
-| `index_foreign`                  | Links of the index to another origin, which are not used.                                                                            |
-| `index_unread`                   | An index that was not read: `robots.txt` disallows it, it answered a redirect or a 4xx other than 429, or its answer was compressed. |
-| `redirects_followed`             | Redirects followed: the path each named was requested.                                                                               |
-| `redirects_refused_other_origin` | Redirects to another origin.                                                                                                         |
-| `redirects_refused_excluded`     | Redirects to a path that the prefixes or `robots.txt` leave out.                                                                     |
-| `redirects_refused_second_hop`   | Redirects whose target redirected again.                                                                                             |
-| `leading_notes_stripped`         | Pages whose leading note was removed.                                                                                                |
+| Counter                          | Counts                                                                                                                           |
+| -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `markdown_stored`                | Pages stored from their Markdown source.                                                                                         |
+| `markdown_fallback`              | Pages read as HTML because their Markdown source was not read.                                                                   |
+| `index_foreign`                  | Links of the index to another `https` origin, which are not used.                                                                |
+| `index_unread`                   | An index that was not read: `robots.txt` disallows it, it answered anything but 200 that asks for no wait, or it was compressed. |
+| `redirects_followed`             | Redirects followed: the path each named was requested.                                                                           |
+| `redirects_refused_other_origin` | Redirects to another origin.                                                                                                     |
+| `redirects_refused_excluded`     | Redirects to a path that the prefixes or `robots.txt` leave out.                                                                 |
+| `redirects_refused_second_hop`   | Redirects whose target redirected again.                                                                                         |
+| `leading_notes_stripped`         | Pages whose leading note was removed.                                                                                            |
 
 ### The reader's network rules
 
@@ -538,15 +546,16 @@ does not hold.
 
 ### What ends a turn and what is counted
 
-| At the origin                                                                         | Result                                                          |
-| ------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
-| 429, or 503 with `Retry-After`                                                        | The turn ends `failed` with `rate_limited`.                     |
-| 500 from `robots.txt` or a sitemap file, another 5xx, or a connection that fails      | The turn ends `failed` with `upstream_unavailable`.             |
-| No sitemap at `sitemap_path`                                                          | Every turn ends `failed` with `upstream_unavailable`.           |
-| A `sitemap_path` that `robots.txt` disallows                                          | Every turn ends `failed` with `protocol`.                       |
-| A page that answers 500, a redirect the reader does not follow, or is not `text/html` | The page is counted in `sync.unconverted` and the turn goes on. |
-| A page over `max_page_bytes`                                                          | The page is counted in `sync.unconverted_reasons.too_large`.    |
-| A file of a sitemap index that is not found                                           | The other files are listed, and the listing retires nothing.    |
+| At the origin                                                                                             | Result                                                                                        |
+| --------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| 429, or 503 with `Retry-After`                                                                            | The turn ends `failed` with `rate_limited`.                                                   |
+| 500 from `robots.txt` or a sitemap file, another 5xx but the Markdown index's, or a connection that fails | The turn ends `failed` with `upstream_unavailable`.                                           |
+| A Markdown index that is not found or fails                                                               | The index is counted in `index_unread`, and each page's source is named by the `suffix` rule. |
+| No sitemap at `sitemap_path`                                                                              | Every turn ends `failed` with `upstream_unavailable`.                                         |
+| A `sitemap_path` that `robots.txt` disallows                                                              | Every turn ends `failed` with `protocol`.                                                     |
+| A page that answers 500, a redirect the reader does not follow, or is not `text/html`                     | The page is counted in `sync.unconverted` and the turn goes on.                               |
+| A page over `max_page_bytes`                                                                              | The page is counted in `sync.unconverted_reasons.too_large`.                                  |
+| A file of a sitemap index that is not found                                                               | The other files are listed, and the listing retires nothing.                                  |
 
 A turn that failed retires no copy. It is retried from the committed checkpoint, after
 six hours at the default full-listing interval.

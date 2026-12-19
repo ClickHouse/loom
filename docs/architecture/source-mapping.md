@@ -282,14 +282,18 @@ Markdown `Accept`, of the page's path with `root_document` or `suffix` added. A 
 a Markdown media type within `max_page_bytes` is the document, its text as sent and its
 title the first level-one heading outside a fence; every other answer that does not end
 the turn, a 500, a redirect and a compressed answer included, leaves the page to be
-read. In `llms_txt` mode the index is read once a turn for its counts only: no page is
-listed from it and no path read changes. Then one GET of the page. With
-`follow_redirects: same_origin`, a 301, 302, 303, 307 or 308 whose `Location` resolves
-to a path of the origin that the profile's prefixes and `robots.txt` admit is read as a
-listed page is, its Markdown source first, at the same pinned address; the document's id
-and link are that path. The reader is then a `FollowsMoves`: `follows_moves` answers
-true, and `may_have_moved` answers true for a page whose redirect the turn followed. A
-redirect to another origin, to a path not admitted, or to a second redirect refuses with
+read. In `llms_txt` mode the index is read once a turn, for the sources it links on the
+origin: a page whose source in its own form the index does not link, but whose source
+in the other form it does (`<page>/<root_document>` for a page that does not end in
+`/`, `<page><suffix>` without the closing `/` for one that does), reads that one. No
+page is listed from the index, and an index that is not found or fails, a 5xx included,
+links nothing. Then one GET of the page. With `follow_redirects: same_origin`, a 301,
+302, 303, 307 or 308 whose `Location` resolves to a path of the origin that the
+profile's prefixes and `robots.txt` admit is read as a listed page is, its Markdown
+source first, at the same pinned address; the document's id and link are that path. The
+reader is then a `FollowsMoves`: `follows_moves` answers true, and `moved_to` answers
+the path a page's followed redirect named, also when the page failed there. A redirect
+to another origin, to a path not admitted, or to a second redirect refuses with
 `protocol`, as does every redirect under `never`. A status other
 than 200, a 500 included, a body that is not `text/html` and a `Content-Type` character
 set other than UTF-8, US-ASCII, ISO-8859-1 or Windows-1252 refuse with `protocol`; a
@@ -306,8 +310,8 @@ characters: none at the profile's default of 0.
 
 **Report.** `options` answers the profile's options a person reads on the source, the
 prefix lists and the note's text left out, and `counters` the turn's counts above 0:
-Markdown sources stored and fallen back from, index links to another origin and an
-index not read, and redirects followed and refused by cause. A reader with both
+Markdown sources stored and fallen back from, index links to another `https` origin and
+an index not read, and redirects followed and refused by cause. A reader with both
 methods is a `ReportsOptions`, and the engine sends what they answer with the turn's
 last commit.
 
@@ -317,8 +321,9 @@ after it. A reader that listed nothing, any other status and every failure answe
 `unknown`, and a 200 answers `present`.
 
 **Failures.** A 429, or a 503 with `Retry-After`, raises `rate_limited`. Any other 5xx
-but a page's 500, a connection that fails, a name that resolves to no public address
-and a sitemap path that serves no sitemap raise `upstream_unavailable`. A page's 500
+but a page's or a Markdown source's 500 and any of the index's, a connection that fails,
+a name that resolves to no public address and a sitemap path that serves no sitemap
+raise `upstream_unavailable`. A page's 500
 is that page's failure: `fetch` raises `protocol`, which the engine counts against the
 page, so a page that fails on every turn does not hold the pages after it. A sitemap
 with a document type declaration or an entity declaration, and a `robots.txt` that
@@ -501,19 +506,21 @@ A turn, in order:
 
 The engine reports a removal only for a copy the source holds, and only on evidence:
 
-| Observation | Evidence                                                                                                                                                                     |
-| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `gone`      | A page's `gone` list names the id, its fetch failed with `protocol` and `removed` answered so, or its fetch answered the document under another id that the source now holds |
-| `denied`    | Its fetch failed with `denied`                                                                                                                                               |
-| `absent`    | A listing that this turn read whole, of a `listed` source in a `full` turn, did not name the id                                                                              |
+| Observation | Evidence                                                                                                                                                                                                                                                                                   |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `gone`      | A page's `gone` list names the id, its fetch failed with `protocol` and `removed` answered so, its fetch answered the document under another id that the source now holds, or `removed` answered so for a copy a full listing did not name while a moved document's id was unknown (below) |
+| `denied`    | Its fetch failed with `denied`                                                                                                                                                                                                                                                             |
+| `absent`    | A listing that this turn read whole, of a `listed` source in a `full` turn, did not name the id                                                                                                                                                                                            |
 
 A reader that is a `FollowsMoves`, and whose `follows_moves` answers true, may fetch a
 listed document under an id the listing does not name, and only that fetch tells which.
-When such a turn skipped a listed document's fetch at the cap or the budget, or the
-fetch failed and `may_have_moved` answers true for the document, the engine asks
-`removed` about each copy the listing did not name, one at a time, and reports `absent`
-only for those it answers `gone`. A fetch that failed before any move leaves the
-absence check as it is.
+A fetch that failed after the move still names it through `moved_to`, and the absence
+check counts that id as listed. When such a turn skipped a listed document's fetch at
+the cap or the budget, the listing is no evidence about a copy it did not name: the
+engine asks `removed` about each, one at a time, reports `gone` for those it answers so,
+40 a commit, and reports none `absent`. At the turn's deadline it stops asking and keeps
+the rest, and the turn still ends with `listing: complete`, so the source is not due
+again at once to ask the same questions; the turn's log line counts the copies kept.
 
 A listing is read whole when one call of `list_since` read it from its start to its
 end, its last page is `complete` and it named at least one document. A time-out, a

@@ -2723,10 +2723,22 @@ export function isWorkerSource(s: Pick<KnowledgeSource, "kind">): boolean {
   return s.kind === "mcp";
 }
 
-/** An assigned source's reader options as sentences: the ones its worker's profile sets
- *  that change what is stored. A worker whose reader reports them sends them with each
- *  sync, so a source no sync has reported them for says when they appear, and for which
- *  readers. */
+/** The reader options a sentence of `readerOptionLines` words; it lists any other as sent. */
+const WORDED_READER_OPTIONS = new Set(["markdown_alternate", "follow_redirects", "drop_leading_blockquote_prefix"]);
+
+/** A reported option's value as `readerOptionLines` lists it: one level of values as its
+ *  first value with the rest in parentheses, as the CLI prints it. */
+function readerOptionValue(value: ReaderOptionLeaf | Record<string, ReaderOptionLeaf>): string {
+  if (typeof value !== "object") return String(value);
+  const [head = "", ...rest] = Object.values(value).map(String);
+  return rest.length ? `${head} (${rest.join(", ")})` : head;
+}
+
+/** An assigned source's reader options as sentences: the sitemap's Markdown sources,
+ *  redirects and leading note when its worker's profile sets them, then every other
+ *  option the reader reported as `name: value`, as any reader may report its own. A
+ *  worker whose reader reports them sends them with each sync, so a source no sync has
+ *  reported them for says when they appear, and for which readers. */
 export function readerOptionLines(options: ReaderOptions | null | undefined): string[] {
   if (!options) return ["Reader options: shown after the first sync, for a reader that reports them."];
   const lines: string[] = [];
@@ -2741,6 +2753,12 @@ export function readerOptionLines(options: ReaderOptions | null | undefined): st
   }
   if (options.follow_redirects === "same_origin") lines.push("Redirects: one hop on the same site.");
   if (options.drop_leading_blockquote_prefix === true) lines.push("Leading note removed.");
+  const others = Object.entries(options).flatMap(([name, value]) =>
+    WORDED_READER_OPTIONS.has(name) || value === null || value === false
+      ? []
+      : [`${name}: ${readerOptionValue(value)}`],
+  );
+  if (others.length) lines.push(`Other options: ${others.join(", ")}.`);
   return lines.length ? lines : ["Reader options: none set."];
 }
 
