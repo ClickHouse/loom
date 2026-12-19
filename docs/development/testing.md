@@ -527,9 +527,10 @@ between files.
 
 `.github/workflows/ci.yml` runs on every pull request into `main` or a `release/X.Y` line
 and on pushes to either, with Python 3.12 (`sdk-python-package` adds other versions) and
-Node 22. A newer push to a pull request cancels that pull request's running workflow; every
-push to `main` or a release line runs to completion in its own concurrency group, so a
-failure on one merge commit is never hidden by the next. Every action is pinned to a full
+Node 22. A newer push to a pull request cancels that pull request's running workflow. On
+`main` or a release line one run goes at a time and runs to completion, and the newest
+waiting push replaces an older waiting one, so CI keeps pace with the merge rate and a
+failure names the merges since the last finished run. Every action is pinned to a full
 commit SHA (its version in a comment), and the workflow grants its jobs read-only
 repository access (`permissions: contents: read`).
 

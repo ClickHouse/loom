@@ -13,11 +13,13 @@ on:
         required: true
         type: string
 
-# A new push to a pull request cancels its superseded run. Every push (to main
-# or a release/X.Y line) runs to completion in its own group, so a failure on
-# one merge commit is never hidden by the next one.
+# A new push to a pull request cancels its superseded run. On main or a
+# release/X.Y line one run goes at a time and runs to completion, and the newest
+# waiting push replaces an older waiting one: a run per merge commit queues
+# faster than runners finish them, so a failure names the merges since the last
+# finished run instead. A dispatched run checks its own commit.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Every job only reads the repository; none needs a write scope.
