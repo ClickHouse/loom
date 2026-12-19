@@ -1173,10 +1173,9 @@ owed rows, that name the user from before a completed erasure's census and rewri
 them, the heads and owed rows first, as the step does. When `loom reconcile` runs a
 completed user erasure again after a Postgres restore, it runs the Postgres side of the
 rewrite alone: `<erased>` stands in for a name set up to the second the erasure
-completed in, in the restored heads and owed rows but those of a held document with a
-row of the user in ClickHouse (one the erasure skipped keeps the name until its release)
-and of a held head the erasure waits on that a delivery still owes, and a name set after
-that second stays.
+completed in, in the restored heads and owed rows but those of a held document the
+erasure waits on (one it skipped keeps the name until its release), and a name set
+after that second stays.
 
 **What a person reviews.** Every lister reads the effective-open drafts in one
 statement (`document_drafts.open_rows`: no text, oldest first, at most 1,000 a read) for

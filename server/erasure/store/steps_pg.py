@@ -106,11 +106,11 @@ from server.core import (
     pg_registry,
     usage_counts,
 )
-from server.core.ch_params import chunks
-from server.core.datetimes import to_naive_utc
+from server.core.ch_params import chunks, none_of
+from server.core.datetimes import as_aware_utc, to_naive_utc
 from server.core.grant_sql import LIVE_GRANT
 from server.core.principals import personal_name
-from server.erasure.domain.held_scope import DocFilter
+from server.erasure.domain.held_scope import HELD_PARAMS, DocFilter
 from server.erasure.domain.scopes import ERASED, PERSON_COLUMNS, parse_session_scope
 from server.erasure.store.mutations import current_doc_filter, doc_filter_sql
 from server.erasure.store.predicates import (
@@ -780,8 +780,8 @@ async def _erase_knowledge_once(
         else:
             where, arg, scoped = "org = $1 AND user_id = $2", user_id, None
             await _lock_user_knowledge(conn, org, user_id)
-        # The legal-hold filter of the step: held documents keep their heads, deliveries
-        # and dataset rows, and no fence names their ids.
+        # The legal-hold filter of the step: the documents it keeps keep their heads,
+        # deliveries and dataset rows, and no fence names their ids.
         f = current_doc_filter()
         kept, held_args = _pg_doc_filter(f)
         all_args: list[Any] = [org, arg, *held_args]
@@ -910,13 +910,15 @@ async def held_unpublished_heads(
     prefixes: Sequence[str],
     *,
     spellings: Sequence[str] = (),
+    committed_before: datetime | None = None,
 ) -> list[dict[str, Any]]:
     """Heads of `namespaces` that a delivery still owes ClickHouse, tagged with one of
     `tags`, at one of `uris` or at an address under one of `prefixes` (a repository's
     document set): (namespace, source_uri, tags, blob_path, artifact_sha256). A held
     document committed here whose loom.documents row is not published yet is among them.
     With `spellings`, only the heads those users wrote or that name one of them in
-    `PERSON_COLUMNS`, as a user's document steps reach them."""
+    `PERSON_COLUMNS`, as a user's document steps reach them. With `committed_before`
+    (UTC), only the heads committed before it."""
     if not pg.enabled() or pg.unstorable(org):
         return []
     names = [n for n in namespaces if not pg.unstorable(n)]
@@ -927,6 +929,9 @@ async def held_unpublished_heads(
     if spellings:
         mine = f" AND (lower(h.user_id) = ANY($6::text[]) OR {_pg_document_person('$6')})"
         args.append([s for s in spellings if not pg.unstorable(s)])
+    if committed_before is not None:
+        args.append(as_aware_utc(committed_before))
+        mine += f" AND h.committed_at < ${len(args)}"
     rows = await pg.fetch(
         "SELECT h.namespace, h.source_uri, "
         "ARRAY(SELECT jsonb_array_elements_text(COALESCE(h.row->'tags', '[]'::jsonb))) AS tags, "
@@ -962,7 +967,9 @@ async def documents_in_clickhouse(
     holds, merged-away ones aside, page by page along the table's key (each namespace
     by source URI), each read sequentially consistent: a version another replica
     acknowledged is among them. A user's scope first reads the namespaces holding the
-    user's rows. Under a legal-hold filter, a held document's ids are not among them.
+    user's rows. Under a legal-hold filter, the ids of a document it keeps are not among
+    them: an `exclude` filter with hashes binds them (`doc_filter_sql`), and one by
+    address, which has none (`HeldScope.by_address`), has its addresses left out here.
     """
     from server.core.ch import get_client, sequential_reads
 
@@ -981,6 +988,7 @@ async def documents_in_clickhouse(
         names = [str(r["namespace"]) for r in rows]
     held, held_params = doc_filter_sql("loom.documents")
     for ns in names:
+        kept_sql, kept_params, kept = _kept_by_address(ns)
         params: dict[str, Any] = {
             "org": org,
             "ns": ns,
@@ -989,12 +997,14 @@ async def documents_in_clickhouse(
             "uri": "",
             "id": "",
             **held_params,
+            **kept_params,
         }
         while True:
             with sequential_reads():
                 rows = await ch.query_all(
                     "SELECT DISTINCT source_uri, toString(doc_id) AS id FROM loom.documents "
-                    f"WHERE org = {{org:String}} AND namespace = {{ns:String}}{mine}{held} "
+                    f"WHERE org = {{org:String}} AND namespace = {{ns:String}}{mine}{held}"
+                    f"{kept_sql} "
                     # The plain bound is what the key analysis uses (it skips the
                     # granules before it); the tuple orders ids within a source.
                     "AND source_uri >= {uri:String} "
@@ -1003,11 +1013,30 @@ async def documents_in_clickhouse(
                     params=params,
                 )
             page = [(str(r["source_uri"]), str(r["id"])) for r in rows]
-            if page:
-                yield [(ns, doc_id) for _, doc_id in page]
+            if found := [(ns, doc_id) for uri, doc_id in page if uri not in kept]:
+                yield found
             if len(page) < size:
                 break
             params["uri"], params["id"] = page[-1]
+
+
+def _kept_by_address(namespace: str) -> tuple[str, dict[str, Any], frozenset[str]]:
+    """How the evidence read of `namespace` leaves out the addresses the current filter
+    keeps by address (an `exclude` filter with no hash, `HeldScope.by_address`): the
+    fragment (leading ` AND`) and parameters that leave them out in the statement, with
+    no address left for the reader, where they fit HELD_PARAMS parameters, as a
+    document statement's filter does; past that no fragment, and the addresses for the
+    reader to drop from each page. ('', {}, no address) under any other filter."""
+    f = current_doc_filter()
+    if f is None or f.mode != "exclude" or f.doc_keys:
+        return "", {}, frozenset()
+    uris = sorted({uri for ns, uri in f.docs if ns == namespace})
+    if not uris:
+        return "", {}, frozenset()
+    term, bound = none_of("source_uri", uris, "kept")
+    if len(bound) > HELD_PARAMS:
+        return "", {}, frozenset(uris)
+    return f" AND {term}", bound, frozenset()
 
 
 async def _keep_evidence(conn: Any, org: str, gone: list[tuple[str, str]], quiet_s: float) -> None:

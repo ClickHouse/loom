@@ -11,7 +11,6 @@ import logging
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
-from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -759,15 +758,14 @@ async def held_by_address(
     a user's (`scope_type` "user_id") or a namespace scope's ("namespace"). A caller
     reads it once and hands it to every statement it runs for one step, so each leaves
     out the same documents. None with no held namespace, and without the Postgres
-    authority, where no such statement runs and no hold is read. The held documents are
-    `held_scope`'s: those with a ClickHouse row of the scope (a document a completed
-    erasure skipped keeps its rows), whatever the wait rows say, and of the held heads
-    that only a delivery still owes, those the erasure waits on: a `waiting` row of it
-    names their address (`hold_waits.waiting_addresses`, one read, and none for a scope
-    with no such head). Such a head the erasure does not wait on is left to the
-    statement, as a document outside the holds. HoldsUnreadable when the holds or the
-    wait rows cannot be read. `spellings`: the user's, when the caller read them. `ch`:
-    the client the reads go through."""
+    authority, where no such statement runs and no hold is read. It keeps the held
+    addresses of the scope (`held_scope`) that a `waiting` row of the erasure names
+    (`hold_waits.waiting_addresses`, one read), and no other: the erasure records a wait
+    for each held document it skips, so a held address with no such row holds no
+    document it kept, and the head there is left to the statement, as a document
+    outside the holds. HoldsUnreadable when the holds or the wait rows cannot be read.
+    `spellings`: the user's, when the caller read them. `ch`: the client the reads go
+    through."""
     if not pg.enabled():
         return None
     holders = await held_steps.scope_holders(org, scope_type, scope, ch=ch)
@@ -785,37 +783,12 @@ async def held_by_address(
         holders=holders,
         ch=ch,
     )
-    by_address = held.by_address()
-    if not held.unpublished:
-        return by_address
+    addresses = [(ns, uri) for ns, uri, _ in held.docs]
     try:
-        waited = await wait_store.waiting_addresses(org, erasure_id, held.unpublished, ch=ch)
+        waited = await wait_store.waiting_addresses(org, erasure_id, addresses, ch=ch)
     except Exception as e:  # an unread wait row may be the erasure's: its head stays held
         raise HoldsUnreadable(type(e).__name__) from e
-    left = set(held.unpublished) - waited
-    return replace(by_address, docs=tuple(d for d in by_address.docs if d not in left))
-
-
-async def beside_holds_by_address(
-    org: str,
-    scope_type: str,
-    scope: str | Sequence[str],
-    run: Callable[[], Awaitable[int]],
-    *,
-    erasure_id: str,
-) -> int:
-    """Run a document step whose statements are all Postgres's so that it skips the
-    documents a legal hold covers, by address (`held_by_address`, for the erasure
-    `erasure_id`), for the replay of a completed erasure after a Postgres restore
-    (`replay.replay`): once, however many documents are held. `beside_holds` past one
-    filter runs a page of the scope's addresses in ClickHouse that no hold covers, and a
-    completed erasure left none, so no page would reach the restored heads of a held
-    namespace. A catalog row or upload record of a held namespace stays whole: the
-    originals only an erased document named are read from ClickHouse rows the erasure
-    removed. HoldsUnreadable, before any statement, when the holds or the wait rows
-    cannot be read."""
-    with doc_filter_scope(await held_by_address(org, scope_type, scope, erasure_id=erasure_id)):
-        return await run()
+    return held.by_address(waited)
 
 
 async def scrub_pg_document_people_beside_holds(
@@ -1111,12 +1084,14 @@ async def record_held_waits(
     scope: str | Sequence[str],
     *,
     erasure_id: str,
-    user_id: str = "",
+    committed_before: datetime | None = None,
 ) -> int:
     """The `erasure_hold_waits.record` step: one wait row per held document of the scope
     that still holds a row in it, with the holds covering it, so the release leg finishes
     the erasure for it once they are released. A `waiting` row is written again above its
-    version, and a `done` row stays done. The rows written."""
+    version, and a `done` row stays done. `committed_before`: a replay's bound, the
+    second after the one its erasure completed in; a held head a delivery still owes is
+    recorded only when committed before it (`held_scope`). The rows written."""
     from server.erasure.app import hold_waits
     from server.knowledge.app import legal_holds
 
@@ -1125,9 +1100,16 @@ async def record_held_waits(
     holders = await held_steps.scope_holders(org, kind, scope)
     if not holders[0]:
         return 0
+    user_id = str(scope) if user else ""
     spellings = await folded_spellings(org, user_id) if user else []
     held = await held_steps.held_scope(
-        org, kind, scope, user_id=user_id, spellings=spellings, holders=holders
+        org,
+        kind,
+        scope,
+        user_id=user_id,
+        spellings=spellings,
+        holders=holders,
+        committed_before=committed_before,
     )
     written = 0
     for ns in held.namespaces:

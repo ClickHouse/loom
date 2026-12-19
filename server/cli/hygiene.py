@@ -964,8 +964,7 @@ async def _document_people_left(
     a head still naming the user would carry the name into the next version written from
     it. ClickHouse's count leaves out every document a hold covers, and its rewrite runs
     through `beside_holds`. The Postgres count and rewrite leave out, by address, the
-    held documents with a ClickHouse row of the user and the held heads this saga waits
-    on that a delivery still owes (`held_by_address`, read once for the count, the
+    held documents this saga waits on (`held_by_address`, read once for the count, the
     rewrite and the recount). The line's `rewrote` adds ClickHouse's versions and the
     values rewritten in Postgres, one per person column of a head or owed row, so it can
     be larger than the count. How many are left; 0 for a namespace, whose documents are

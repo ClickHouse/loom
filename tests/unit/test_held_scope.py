@@ -76,24 +76,30 @@ def test_lists_past_held_params_fall_back_to_outside() -> None:
     assert out.predicate("pending") == ("", {})
 
 
-def test_by_address_leaves_out_every_held_document_past_what_one_exclusion_fits() -> None:
+def test_by_address_leaves_out_every_waited_held_document_past_what_one_exclusion_fits() -> None:
     """Fails when the filter by address stops at what one ClickHouse filter binds, names
-    a document that is not held, or holds keys a ClickHouse statement would read: a
-    Postgres statement under it leaves out exactly the held addresses, as two arrays."""
+    a document that is not held or a held one that is not waited on, or holds keys a
+    ClickHouse statement would read: a Postgres statement under it leaves out exactly
+    the held addresses waited on, in the held order, as two arrays."""
     from server.erasure.store import steps_pg
 
     docs = tuple(("legal", f"doc://{i}", "") for i in range(HELD_PARAMS + 2))
+    addresses = [(ns, uri) for ns, uri, _ in docs]
     many = HeldScope(namespaces=("legal",), docs=docs, doc_keys=tuple(range(len(docs))))
     assert many.exclusion(_one_each) is None
-    f = many.by_address()
-    assert f == DocFilter(
-        mode="exclude", docs=tuple((ns, uri) for ns, uri, _ in docs), namespaces=("legal",)
-    )
+    f = many.by_address({*addresses, ("legal", "doc://not-held")})
+    assert f == DocFilter(mode="exclude", docs=tuple(addresses), namespaces=("legal",))
     sql, args = steps_pg._pg_doc_filter(f)
     assert sql == (
         " AND NOT (namespace, source_uri) IN (SELECT * FROM unnest($3::text[], $4::text[]))"
     )
-    assert list(zip(*args, strict=True)) == [(ns, uri) for ns, uri, _ in docs]
+    assert list(zip(*args, strict=True)) == addresses
+    # Waited on in part, in any order, and not at all: the held namespaces stay named.
+    some = many.by_address({addresses[3], addresses[0]})
+    assert some == DocFilter(
+        mode="exclude", docs=(addresses[0], addresses[3]), namespaces=("legal",)
+    )
+    assert many.by_address(set()) == DocFilter(mode="exclude", namespaces=("legal",))
 
 
 def test_include_keeps_to_what_it_names() -> None:

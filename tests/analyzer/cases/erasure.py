@@ -249,6 +249,15 @@ async def _census_and_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         ORG, None if by_user else names, "alice" if by_user else None, ch=ch
     ):
         pass
+    if not by_user:
+        # As a replay after a Postgres restore reads it, under the filter by address:
+        # the statement of a namespace leaves out the addresses the filter keeps.
+        from server.erasure.domain.held_scope import DocFilter
+
+        kept = DocFilter(mode="exclude", docs=tuple((ns, "doc://held") for ns in names))
+        with erasure_mutations.doc_filter_scope(kept):
+            async for _ in steps_pg.documents_in_clickhouse(ORG, names, None, ch=ch):
+                pass
     await steps_graph.count_orphan_row_links(ORG, scope_type, scope_value, verified_at=cut, ch=ch)
     await steps_graph.delete_orphan_row_links(ORG, scope_type, scope_value, verified_at=cut, ch=ch)
     # The receipt step as a re-verify of a completed erasure bounds it, and its count.

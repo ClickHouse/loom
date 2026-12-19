@@ -1036,8 +1036,7 @@ failed ones from their checkpoint (`--skip-external` for a `namespace_list` saga
 external step keeps failing). A user erasure abandoned at `document_people.scrub` has
 not rewritten every name or passed its census: `--resume` runs the steps its fresh
 count reopens (`documents.tombstone` for the documents that still name the user), then
-the name rewrite, the record of held documents if no attempt checkpointed it, and the
-census.
+the name rewrite, the record of held documents, and the census.
 `--completed-since <ISO timestamp>` re-checks the completed
 sagas verified since then instead of the failed ones: the erasures a previous build ran
 during an upgrade, and any erasure whose census a read receipt landed after. With

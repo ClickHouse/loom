@@ -15,7 +15,7 @@ documents once their holds are released). docs/architecture/legal-holds.md,
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -118,9 +118,6 @@ class HeldScope:
     # (mirror, namespace) of each mirror of `namespaces`, which its namespace's holds keep
     mirrors: tuple[tuple[str, str], ...] = ()
     docs: tuple[tuple[str, str, str], ...] = ()  # (namespace, source_uri, source_name)
-    # (namespace, source_uri) of the `docs` that only a head not published yet lists:
-    # ClickHouse holds no held row of the scope there. No filter carries them.
-    unpublished: tuple[tuple[str, str], ...] = ()
     doc_keys: tuple[int, ...] = ()  # cityHash64(namespace, source_uri) of `docs`, read with them
     version_ids: tuple[int, ...] = ()  # chunk versions of the held documents
     blobs: tuple[tuple[str, str], ...] = ()  # originals the held heads name
@@ -159,14 +156,17 @@ class HeldScope:
             namespaces=self.namespaces,
         )
 
-    def by_address(self) -> DocFilter:
-        """The `exclude` filter of the held documents by address alone, however many
-        they are, for a Postgres statement: it binds the addresses as two arrays of any
-        length. The filter holds no key, chunk version or original, so a ClickHouse
-        statement under it would skip no held document."""
+    def by_address(self, waited: Collection[tuple[str, str]]) -> DocFilter:
+        """The `exclude` filter, by address alone, of the held documents at the
+        addresses `waited` (the ones an erasure waits on), however many they are, for a
+        Postgres statement: it binds the addresses as two arrays of any length. The
+        filter holds no key, chunk version or original, so a ClickHouse statement on
+        documents takes no predicate from it, and one on originals leaves out the held
+        namespaces: the read of a scope's document ids under it leaves its addresses
+        out itself (`steps_pg.documents_in_clickhouse`)."""
         return DocFilter(
             mode="exclude",
-            docs=tuple((ns, uri) for ns, uri, _ in self.docs),
+            docs=tuple((ns, uri) for ns, uri, _ in self.docs if (ns, uri) in waited),
             namespaces=self.namespaces,
         )
 

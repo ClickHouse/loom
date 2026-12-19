@@ -1099,10 +1099,8 @@ async def _beside_holds_by_user(
 async def _record_waits(
     org: str, scope_type: str, scope: str | Sequence[str], row: RequestRow
 ) -> int:
-    erasure_id = str(row.get("id") or "")
     stored = str(row.get("scope_type") or scope_type)
-    user_id = str(scope) if scope_type == "user_id" else ""
-    return await record_held_waits(org, stored, scope, erasure_id=erasure_id, user_id=user_id)
+    return await record_held_waits(org, stored, scope, erasure_id=str(row.get("id") or ""))
 
 
 async def _saga_namespace(
