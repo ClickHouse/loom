@@ -277,13 +277,23 @@ def test_the_sync_block_shows_the_turn_without_its_cursor() -> None:
     listed = _ended({}, listing="complete")
     shown = schedule.shown(listed, version=VERSION, interval=INTERVAL, now=NOW)
     assert shown["last_full_at"] == listed["last_full_at"] != ""
-    # A state no reader reported counts in, or one whose counts do not read, shows none.
+    # A state no reader reported counts in, or one whose counts do not read, shows none:
+    # a count that does not read is left out, never shown as 0.
     assert shown["reader_stats"] == {}
-    for stored in ("2", ["markdown_fallback"], {"markdown_fallback": "2"}):
+    for stored in (
+        "2",
+        ["markdown_fallback"],
+        {"markdown_fallback": "2"},
+        {"markdown_fallback": True},
+        {"markdown_fallback": -1},
+    ):
         unread = schedule.shown(
             {"reader_stats": stored}, version=VERSION, interval=INTERVAL, now=NOW
         )
-        assert unread["reader_stats"] in ({}, {"markdown_fallback": 0})
+        assert unread["reader_stats"] == {}
+    mixed = {"reader_stats": {"markdown_fallback": "2", "redirects_followed": 3}}
+    shown = schedule.shown(mixed, version=VERSION, interval=INTERVAL, now=NOW)
+    assert shown["reader_stats"] == {"redirects_followed": 3}
 
 
 @pytest.mark.parametrize(

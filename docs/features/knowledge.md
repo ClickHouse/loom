@@ -1262,8 +1262,9 @@ reports: `reader_options`, the options its profile sets, and `reader_stats`, wha
 counted during the turn. `knowledge.source.list` and `inspect` answer the first as the
 source's `reader_options`, null until a turn reports it, and the second as
 `sync.reader_stats`. An earlier commit of the turn stores neither, and a reader that
-reports nothing sends neither. The [sitemap reader](../guides/document-worker-as-a-service.md#the-readers-report)
-reports both.
+reports nothing sends neither. The
+[sitemap reader](../guides/document-worker-as-a-service.md#the-readers-report) reports
+both.
 
 Loom stores them as the worker sent them, within bounds: at most 16 keys a map, each a
 lower-case letter and then up to 39 lower-case letters, digits or `_`. A count is a
@@ -1284,7 +1285,8 @@ handbook: reader options: sitemap_path=/sitemap.xml, max_pages=5000, delay_ms=20
 
 On the dashboard, **Edit assignment** words them under who syncs the source: where
 Markdown sources are read from, whether one redirect on the site is followed and whether
-a leading note is removed, or that they are shown after the first sync.
+a leading note is removed. Before a sync reports them it says that they are shown after
+the first sync, for a reader that reports them.
 
 #### Searching one source and reading a copy by its id
 

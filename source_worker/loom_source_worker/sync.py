@@ -10,6 +10,8 @@ stops anywhere is resumed by the next claim from the last committed checkpoint.
 A claim names the documents on the source's exclusion list. The turn drops them from
 each page of the listing before anything else, so one costs no fetch and no upload and
 is in no count and no observation. The list is that claim's: the next turn reads its own.
+A listed document that moved to an excluded id is not uploaded either, and its listed
+copy is retired as for any move.
 """
 
 from __future__ import annotations
@@ -26,7 +28,15 @@ from typing import Any, NamedTuple
 
 from .loom_client import ClaimLost, LoomError, LoomOps, OpsUnavailable, RateLimited
 from .sync_binding import SyncBackend, SyncBinding
-from .sync_types import Listed, Page, ReaderError, ReportsOptions, SourceReader, SyncDocument
+from .sync_types import (
+    FollowsMoves,
+    Listed,
+    Page,
+    ReaderError,
+    ReportsOptions,
+    SourceReader,
+    SyncDocument,
+)
 
 log = logging.getLogger(__name__)
 
@@ -261,6 +271,10 @@ class _Turn:
         self._whole: dict[str, _Copy] | None = None
         # The bound reader, when it reports its options and counts.
         self._reports: ReportsOptions | None = None
+        # Whether the bound reader may fetch a listed document under another id, and
+        # whether a listed document went unfetched or its fetch failed: the id it may
+        # have moved to is then unknown, and a copy there must not read as absent.
+        self._moves = self._unvouched = False
 
     def _report(
         self, outcome: str, listing: str = "", error: str = "", retry_after_s: int = 0
@@ -280,6 +294,7 @@ class _Turn:
         try:
             reader = await self._backend.bind(self._binding)
             self._reports = reader if isinstance(reader, ReportsOptions) else None
+            self._moves = isinstance(reader, FollowsMoves) and reader.follows_moves()
             listing = await self._sync(reader)
         except ClaimLost:
             return self._report("lost")
@@ -465,20 +480,24 @@ class _Turn:
             return "partial"
         # Absence is evidence only after a full listing that the reader read whole, and
         # that named every document of the scope and at least one. Finding it reads
-        # every copy the source holds, once; a turn whose time ends inside that read
-        # reports none.
+        # every copy the source holds, once. When a listed document went unfetched and
+        # may have moved to an id the listing does not name, the reader is asked about
+        # each such copy as well. A turn whose time ends inside either reports none.
         if self._full and complete and self._binding.selection == "listed" and seen:
             try:
                 copies = await self._stored()
+                # An excluded document was dropped from the listing, so the listing is
+                # no evidence about it.
+                unnamed = [
+                    held
+                    for held in sorted(copies)
+                    if held not in seen and held not in self._excluded
+                ]
+                if self._moves and self._unvouched:
+                    unnamed = await self._gone(reader, unnamed)
             except _Spent:
                 return "partial"
-            # An excluded document was dropped from the listing, so the listing is no
-            # evidence about it.
-            absent = [
-                (held, "absent")
-                for held in sorted(copies)
-                if held not in seen and held not in self._excluded
-            ]
+            absent = [(held, "absent") for held in unnamed]
             # Declared on every commit from here on, the last one included: one commit
             # carries OBSERVATIONS_PER_COMMIT at most and cannot show the turn's size.
             self._counts["absent"] = len(absent)
@@ -492,6 +511,26 @@ class _Turn:
                 )
         return "complete"
 
+    async def _gone(self, reader: SourceReader, ids: list[str]) -> list[str]:
+        """The ids of `ids` the reader answers gone, asked one at a time, or `_Spent` at
+        the turn's deadline. A listed document this turn did not fetch may have moved
+        to any of them, so only the upstream's own answer is evidence."""
+        gone = []
+        for one in ids:
+            if self._now() >= self._deadline:
+                raise _Spent
+            if await reader.removed(one, deadline=self._deadline) == "gone":
+                gone.append(one)
+        return gone
+
+    def _unsent(self, held: _Copy | None) -> bool:
+        """Whether a document whose stored copy is `held` gets no put this turn, which
+        counts it: it has no copy, and the turn sends no new address or no put."""
+        if held is not None or not (self._over_budget or self._at_cap):
+            return False
+        self._counts["over_budget" if self._over_budget else "over_cap"] += 1
+        return True
+
     async def _document(
         self, reader: SourceReader, item: Listed, held: _Copy | None
     ) -> tuple[str, str]:
@@ -502,9 +541,9 @@ class _Turn:
         if held and held.searchable and item.revision and held.revision == item.revision:
             counts["unchanged"] += 1
             return "", ""
-        if held is None and (self._over_budget or self._at_cap):
+        if self._unsent(held):
             # Nothing to compare or retire, and its put would not be sent.
-            counts["over_budget" if self._over_budget else "over_cap"] += 1
+            self._unvouched = True
             return "", ""
         if self._puts >= self._limits.documents_per_turn or self._now() >= self._deadline:
             raise _Spent
@@ -513,6 +552,7 @@ class _Turn:
         except ReaderError as e:
             if e.code not in _ONE_DOCUMENT:
                 raise
+            self._unvouched = True
             if e.code == "too_large":
                 counts["too_large"] += 1
                 return "", ""
@@ -529,10 +569,16 @@ class _Turn:
         # The upstream moved the document to another id. Its upload is compared with the
         # copy at that id, never the one at the listed id, so an unchanged page is not
         # sent again each turn. Once the moved one is held the listed copy is retired:
-        # the upstream's own answer is that the document lives elsewhere.
+        # the upstream's own answer is that the document lives elsewhere. When a person
+        # excluded the id it moved to, nothing is uploaded and the listed copy is
+        # retired at once: the document stays out where it lives now.
+        if document.id in self._excluded:
+            return ("gone" if held else ""), document.id
         at_moved = None
         if 0 < len(document.id) <= _ID_CHARS:
             at_moved = (await self._stored([document.id])).get(document.id)
+        if self._unsent(at_moved):
+            return "", document.id
         stored = await self._put(document, at_moved)
         return ("gone" if held and stored else ""), document.id
 

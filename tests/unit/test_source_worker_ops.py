@@ -24,6 +24,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import pydantic
 import pytest
 
 from server.auth import authz, service_accounts
@@ -1385,8 +1386,6 @@ def test_list_and_inspect_show_every_viewer_the_turns_state(
 def test_a_commit_refuses_what_is_not_a_commit(world: _World) -> None:
     """Fails when an oversized checkpoint, an unknown error code or a negative count is
     stored instead of refused."""
-    import pydantic
-
     world.assign()
     claim = _claim().claim
     assert _commit(claim).status == "ok"
@@ -1463,8 +1462,6 @@ def test_reader_reports_past_their_bounds_are_refused(world: _World) -> None:
     """Fails when options over 4,096 bytes as JSON, more than 16 keys, a key that is no
     lower-case name, a value nested twice or a negative count is stored instead of
     refused, or when a refusal echoes what was sent."""
-    import pydantic
-
     world.assign()
     claim = _claim().claim
     writes = world.state_writes
@@ -2161,8 +2158,6 @@ def test_a_link_that_is_not_https_is_refused(world: _World, library: _Library) -
 def test_a_refused_put_echoes_no_payload(world: _World, library: _Library) -> None:
     """Fails when a refusal of an upload, by the handler or by the wire model, carries the
     document's text, title, link, id or claim, or the op keeps its arguments."""
-    import pydantic
-
     world.assign()
     claim = _claim().claim
     secrets = ("quay", "Tide tables", "pages.example.com", "page-secret", claim)

@@ -2724,18 +2724,19 @@ export function isWorkerSource(s: Pick<KnowledgeSource, "kind">): boolean {
 }
 
 /** An assigned source's reader options as sentences: the ones its worker's profile sets
- *  that change what is stored. Its worker reports them with each sync, so a source no sync
- *  has reported them for says when they appear. */
+ *  that change what is stored. A worker whose reader reports them sends them with each
+ *  sync, so a source no sync has reported them for says when they appear, and for which
+ *  readers. */
 export function readerOptionLines(options: ReaderOptions | null | undefined): string[] {
-  if (!options) return ["Reader options: shown after the first sync."];
+  if (!options) return ["Reader options: shown after the first sync, for a reader that reports them."];
   const lines: string[] = [];
   const alternate = options.markdown_alternate;
   if (alternate && typeof alternate === "object") {
-    const suffix = `by suffix (${String(alternate.suffix ?? "")})`;
+    const suffix = `Markdown sources: by suffix (${String(alternate.suffix ?? "")})`;
     lines.push(
       alternate.mode === "llms_txt"
-        ? `Markdown alternates: from ${String(alternate.index_path ?? "")}, else ${suffix}.`
-        : `Markdown alternates: ${suffix}.`,
+        ? `${suffix}, with the index ${String(alternate.index_path ?? "")} read.`
+        : `${suffix}.`,
     );
   }
   if (options.follow_redirects === "same_origin") lines.push("Redirects: one hop on the same site.");
@@ -3393,7 +3394,7 @@ export const ASSIGN_WORDS = {
   workerSubjectNote: "The subject of the agent that reads the source. It cannot be your own.",
   reader: "Reader",
   readerNote:
-    "The reader the host uses for this connection, as the host names it. The reader's options are set in the worker's profile and appear on the source after its first sync.",
+    "The reader the host uses for this connection, as the host names it. Its options are set in the worker's profile; a reader that reports them shows them on the source after its first sync.",
   host: "From the host",
   hostNote: "Copy these three values from the host that runs the worker. Loom refuses a turn whose values differ.",
   ref: "Connection reference",

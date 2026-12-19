@@ -388,7 +388,7 @@ HTML: code blocks, tables and headings as their author wrote them. With
 
 | Key             | Value                                                                                                                                                    |
 | --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `mode`          | `suffix`, or `llms_txt` to read the site's index first. Required.                                                                                        |
+| `mode`          | `suffix`, or `llms_txt` to read the site's index as well, which changes no path read (below). Required.                                                  |
 | `suffix`        | Added to a page's path to name its source: `/guide/install` reads `/guide/install.md`. A `.` and up to 15 lower-case letters or digits. Default `.md`.   |
 | `root_document` | Added to a path that ends in `/`: `/docs/` reads `/docs/index.md`. Up to 64 letters, digits, `.`, `_` or `-`, not starting with `.`. Default `index.md`. |
 | `index_path`    | The index `llms_txt` reads. Default `/llms.txt`.                                                                                                         |
@@ -399,19 +399,26 @@ HTML: code blocks, tables and headings as their author wrote them. With
   the page's id, link, revision and tags, and as its title the first level-one heading
   outside a fenced code block, else the page's path.
 - **Any other answer reads the page.** A source that is not found, redirects, answers
-  500 or another media type, is over `max_page_bytes` or names a character set the
-  reader does not decode leaves the page to be read as HTML, as without the option.
-  A page with a query has no source, and a source `robots.txt` disallows is not
-  requested. A 429, a 503 with `Retry-After` or another 5xx ends the turn, as for a
-  page.
+  500 or another media type, is compressed, is over `max_page_bytes` or names a
+  character set the reader does not decode leaves the page to be read as HTML, as
+  without the option. A page with a query has no source, and a source `robots.txt`
+  disallows is not requested. A 429, a 503 with `Retry-After` or another 5xx ends the
+  turn, as for a page.
 - **`llms_txt` reads the index once a turn**, up to 1,000,000 bytes. Each Markdown link
   to a path on the origin names a source: a path that ends in `/` and `root_document`
   is the source of that directory's page, and one that ends in `suffix` the source of
-  the page without it. A relative link is read against `index_path`. The first link of a page wins, a link to another
-  origin is not used, and the index maps `max_pages` pages at most. A page the index
-  does not name takes the `suffix` rule. An index that is not found, or that
-  `robots.txt` disallows, maps no page; a 429 or a 5xx ends the turn, as for a sitemap
-  file. The index lists no page: the sitemap does.
+  the page without it. A relative link is read against `index_path`. The first link of
+  a page wins, a link to another origin is not used, and the index maps `max_pages`
+  pages at most. A page the index does not name takes the `suffix` rule. An index that
+  is not found, is compressed or that `robots.txt` disallows maps no page; a 429 or a
+  5xx ends the turn, as for a sitemap file. The index lists no page: the sitemap does.
+- **The index changes no path.** A path the index maps a page to is the one the
+  `suffix` rule gives that page, so each page's source is read from the same path in
+  both modes. What `llms_txt` adds is one request a turn and the counts of index links
+  to another origin and of an index that was not read.
+- **A copy changes with its page.** A page with a `<lastmod>` is not read again until
+  that changes, in a full listing too. On a source that already holds copies, such a
+  page keeps its HTML conversion until its next change.
 
 ### A page that moved
 
@@ -423,9 +430,22 @@ page in `sync.unconverted`, as every redirect does under `never`.
 
 The page is stored under the path it was read at, linked there. Once that copy is
 stored, or was already current, the copy at the listed path is retired, so a search
-finds the page once. The listed path then holds no copy, so each turn requests it,
-follows the redirect and compares the revision with the stored copy. A sitemap that
-names the new path in place of the old one saves those requests.
+finds the page once. When the path the page moved to is on the source's
+[exclusion list](../features/knowledge.md#excluding-documents-from-a-source), nothing
+is uploaded and the copy at the listed path is retired all the same. The listed path
+then holds no copy, so each turn requests it, follows the redirect and compares the
+revision with the stored copy. A sitemap that names the new path in place of the old
+one saves those requests.
+
+Only a page's fetch tells where it moved. A full listing in which a listed page's fetch
+failed, or was skipped as `over_cap` or `over_budget`, may not know every path the
+source holds a copy for, so it retires a copy at a path the sitemap does not name only
+when that path answers 404 or 410. A listing in which no page's fetch failed or was
+skipped retires each such copy, as without the option.
+
+A page with a `<lastmod>` is not read again until that changes, in a full listing too.
+A copy stored at the listed path before the option was set stays until the page's next
+change.
 
 ### A leading note
 
@@ -437,29 +457,32 @@ first line starts with `>` and, after `>` and one optional space, with the prefi
 lines up to the next blank line, and the blank lines after them, are removed; every
 other byte is kept, and a quote further down is never touched. The rule applies to a
 Markdown source and to a page read as HTML alike, and a page without a `<lastmod>`
-takes its revision from the text without the note.
+takes its revision from the text without the note. A page with a `<lastmod>` is not
+read again until that changes, in a full listing too: on a source that already holds
+copies, a copy loses its note with its page's next change.
 
 ### The reader's report
 
-The last commit of each turn that reads the source reports the reader's options and what it counted, which
-`knowledge.source.list` and `inspect` show as the source's `reader_options` and
-`sync.reader_stats` ([the reader's report](../features/knowledge.md#the-readers-report)).
+The last commit of each turn that reads the source reports the reader's options and
+what it counted, which `knowledge.source.list` and `inspect` show as the source's
+`reader_options` and `sync.reader_stats`
+([the reader's report](../features/knowledge.md#the-readers-report)).
 The options are `sitemap_path`, `max_pages`, `delay_ms`, `path_tag_segments`,
 `follow_redirects`, `markdown_alternate`, without `index_path` in `suffix` mode, and
 `drop_leading_blockquote_prefix` as `true` or `false`: the prefix lists and the note's
 text stay in the profile. A counter is reported when the turn counted it:
 
-| Counter                          | Counts                                                                                                    |
-| -------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `markdown_stored`                | Pages stored from their Markdown source.                                                                  |
-| `markdown_fallback`              | Pages read as HTML because their Markdown source was not read.                                            |
-| `index_foreign`                  | Links of the index to another origin, which are not used.                                                 |
-| `index_unread`                   | An index that was not read: `robots.txt` disallows it, or it answered a redirect or a 4xx other than 429. |
-| `redirects_followed`             | Redirects followed: the path each named was requested.                                                    |
-| `redirects_refused_other_origin` | Redirects to another origin.                                                                              |
-| `redirects_refused_excluded`     | Redirects to a path that the prefixes or `robots.txt` leave out.                                          |
-| `redirects_refused_second_hop`   | Redirects whose target redirected again.                                                                  |
-| `leading_notes_stripped`         | Pages whose leading note was removed.                                                                     |
+| Counter                          | Counts                                                                                                                               |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `markdown_stored`                | Pages stored from their Markdown source.                                                                                             |
+| `markdown_fallback`              | Pages read as HTML because their Markdown source was not read.                                                                       |
+| `index_foreign`                  | Links of the index to another origin, which are not used.                                                                            |
+| `index_unread`                   | An index that was not read: `robots.txt` disallows it, it answered a redirect or a 4xx other than 429, or its answer was compressed. |
+| `redirects_followed`             | Redirects followed: the path each named was requested.                                                                               |
+| `redirects_refused_other_origin` | Redirects to another origin.                                                                                                         |
+| `redirects_refused_excluded`     | Redirects to a path that the prefixes or `robots.txt` leave out.                                                                     |
+| `redirects_refused_second_hop`   | Redirects whose target redirected again.                                                                                             |
+| `leading_notes_stripped`         | Pages whose leading note was removed.                                                                                                |
 
 ### The reader's network rules
 

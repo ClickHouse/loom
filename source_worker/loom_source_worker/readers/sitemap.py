@@ -109,9 +109,10 @@ Resolver = Callable[[str], Awaitable[_Address | None]]
 
 
 class _MarkdownAlternate(Strict):
-    """Where a page's Markdown source is read. `suffix`: the page's path with `suffix`
-    appended, or `root_document` for a path that ends in `/`. `llms_txt`: the source the
-    Markdown index at `index_path` links for the page, else the suffix rule."""
+    """Where a page's Markdown source is read: the page's path with `suffix` appended,
+    or `root_document` for a path that ends in `/`. `llms_txt` also reads the Markdown
+    index at `index_path` and takes the source it links for a page, which is at that
+    same path: the index changes no path read, and counts links to other origins."""
 
     mode: Literal["suffix", "llms_txt"]
     suffix: Annotated[str, Field(min_length=1, max_length=16, pattern=r"^\.[a-z0-9]+$")] = ".md"
@@ -639,6 +640,10 @@ class SitemapReader:
         """The turn's counts that are above 0."""
         return {name: count for name, count in self._counts.items() if count}
 
+    def follows_moves(self) -> bool:
+        """Whether `fetch` may answer a page under the path it redirected to."""
+        return self._config.follow_redirects == "same_origin"
+
     async def _robots(self, deadline: float) -> list[_Rule]:
         """The origin's rules for this reader, read once a turn. A `robots.txt` that
         is not found sets none; one that cannot be read ends the turn."""
@@ -821,8 +826,9 @@ class SitemapReader:
     ) -> tuple[str, str] | None:
         """The title and text of the Markdown source of `page`; None when it has none
         to read. A page with a query has none, and so has one whose source the origin's
-        rules disallow, answers anything but Markdown within the page bound, or
-        redirects: a source is never followed, and its absence removes nothing."""
+        rules disallow, answers anything but uncompressed Markdown within the page
+        bound, or redirects: a source is never followed, and its absence removes
+        nothing."""
         if "?" in page:
             return None
         path = None
@@ -832,13 +838,19 @@ class SitemapReader:
             path = page + (alternate.root_document if page.endswith("/") else alternate.suffix)
         if not _is_path(path) or not robots_allows(await self._robots(deadline), path):
             return None
-        answer = await self._origin.get(
-            path,
-            limit=self._config.max_page_bytes,
-            deadline=deadline,
-            media_types=MARKDOWN_TYPES,
-            accept=_MARKDOWN_ACCEPT,
-        )
+        try:
+            answer = await self._origin.get(
+                path,
+                limit=self._config.max_page_bytes,
+                deadline=deadline,
+                media_types=MARKDOWN_TYPES,
+                accept=_MARKDOWN_ACCEPT,
+            )
+        except ReaderError as error:
+            # A compressed source is not read, so the page is.
+            if error.code != "protocol":
+                raise
+            return None
         # As for a page: its own 500 leaves the turn going.
         if answer.status != 500:
             answer.refuse()
@@ -855,8 +867,8 @@ class SitemapReader:
         turn up to MAX_INDEX_BYTES: a link to a path ending in `/` and the root
         document is the source of that directory's page, and one ending in the suffix
         the source of the page without it. The first link of a page wins, and
-        `max_pages` pages are kept. An index that is not read, or that the origin's
-        rules disallow, links none."""
+        `max_pages` pages are kept. An index that is not read, as when it is not
+        found, is compressed or the origin's rules disallow it, links none."""
         if self._indexed is not None:
             return self._indexed
         self._indexed = {}
@@ -869,13 +881,20 @@ class SitemapReader:
             body.extend(chunk)
             return True
 
-        answer = await self._origin.get(
-            alternate.index_path,
-            limit=MAX_INDEX_BYTES,
-            deadline=deadline,
-            accept=_MARKDOWN_ACCEPT,
-            feed=keep,
-        )
+        try:
+            answer = await self._origin.get(
+                alternate.index_path,
+                limit=MAX_INDEX_BYTES,
+                deadline=deadline,
+                accept=_MARKDOWN_ACCEPT,
+                feed=keep,
+            )
+        except ReaderError as error:
+            # A compressed index is not read, as one that is not found.
+            if error.code != "protocol":
+                raise
+            self._count("index_unread")
+            return self._indexed
         answer.refuse()
         if answer.status != 200:
             self._count("index_unread")

@@ -23,7 +23,13 @@ from loom_source_worker.readers import sitemap
 from loom_source_worker.readers.sitemap import AGENT, SitemapSite, robots_allows, robots_rules
 from loom_source_worker.service_backend import Profile, ServiceBackend, parse_profile
 from loom_source_worker.sync import SyncLimits, TurnReport, run_turn
-from loom_source_worker.sync_types import Page, ReaderError, ReportsOptions, SourceReader
+from loom_source_worker.sync_types import (
+    FollowsMoves,
+    Page,
+    ReaderError,
+    ReportsOptions,
+    SourceReader,
+)
 from site_fakes import BINDING, ORIGIN, PIN, Site, index, page, profile, urlset
 from turn_fakes import Loom
 
@@ -1329,6 +1335,54 @@ async def test_a_markdown_source_keeps_the_readers_bounds(monkeypatch: pytest.Mo
     await reader.fetch("/p1", deadline=_soon())
     assert (await reader.fetch("/p3", deadline=_soon())).text == "# 3\n"
     assert reader._indexed == {"/p1": "/p1.md"}  # type: ignore[attr-defined]
+
+
+async def test_a_compressed_markdown_source_or_index_reads_the_page() -> None:
+    """Fails when a Markdown source answered compressed fails its page instead of
+    leaving it to be read as HTML, when a compressed index fails a page, is read, or is
+    not counted unread, or when either body is read at all."""
+    site = Site({"/guide": page("G", "<p>g</p>")})
+    answer, read = _streamed(
+        [b"# G\n"], {"content-type": "text/markdown", "content-encoding": "gzip"}
+    )
+    site.answers["/guide.md"] = [answer]
+    reader = site.reader(_alternates())
+    assert (await reader.fetch("/guide", deadline=_soon())).text == "g"
+    assert _reports(reader).counters() == {"markdown_fallback": 1} and read == []
+
+    site = Site({"/a.md": b"# A\n", "/b.md": b"# B\n"})
+    answer, read = _streamed([b"- [A](/a.md)\n"], {"content-encoding": "gzip"})
+    site.answers["/llms.txt"] = [answer]
+    reader = site.reader(profile(markdown_alternate={"mode": "llms_txt"}))
+    assert (await reader.fetch("/a", deadline=_soon())).text == "# A\n"
+    assert (await reader.fetch("/b", deadline=_soon())).text == "# B\n"
+    assert _reports(reader).counters() == {"markdown_stored": 2, "index_unread": 1}
+    assert site.paths().count("/llms.txt") == 1 and read == []
+
+
+async def test_a_full_listing_keeps_the_copy_a_page_moved_to_when_its_fetch_fails() -> None:
+    """Fails when a full listing reports absent the copy at the path a listed page
+    redirects to while that page's fetch failed, when such a turn keeps a copy the
+    sitemap no longer names whose page the origin answers not found, or when a profile
+    that follows no redirect says its reader may move a page."""
+    site = Site({"/sitemap.xml": urlset("/old")})
+    site.redirects = {"/old": "/new"}
+    # `/new` answers no HTML, to the fetch and to the check that follows the listing.
+    site.answers["/new"] = [
+        httpx.Response(200, content=b"%PDF-1.7", headers={"content-type": "application/pdf"})
+        for _ in range(2)
+    ]
+    loom = _Held()
+    loom.copies = {"/new": "2026-01-01", "/removed": "2026-01-01"}
+
+    report = await _turn(loom, site, profile(follow_redirects="same_origin"))
+
+    assert (report.error, report.listing) == ("", "complete")
+    assert loom.retired == ["/removed"] and list(loom.copies) == ["/new"]
+    assert (report.counts["absent"], report.counts["failed"]) == (1, 1)
+    for held, moves in ((profile(follow_redirects="same_origin"), True), (profile(), False)):
+        reader = site.reader(held)
+        assert isinstance(reader, FollowsMoves) and reader.follows_moves() is moves
 
 
 async def test_a_profile_without_the_options_sends_todays_requests() -> None:

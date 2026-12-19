@@ -184,12 +184,12 @@ describe("AssignedSourceEditDialog", () => {
     open();
     await documents();
     for (const line of [
-      "Markdown alternates: by suffix (.md).",
+      "Markdown sources: by suffix (.md).",
       "Redirects: one hop on the same site.",
       "Leading note removed.",
     ])
       expect(screen.getByText(line)).toBeInTheDocument();
-    expect(screen.queryByText("Reader options: shown after the first sync.")).toBeNull();
+    expect(screen.queryByText(/^Reader options: shown after the first sync/)).toBeNull();
     // Read-only: the dialog sends back the assignment, and no option is a field.
     expect(screen.queryByRole("textbox", { name: /markdown|redirect/i })).toBeNull();
     cleanup();
@@ -203,7 +203,7 @@ describe("AssignedSourceEditDialog", () => {
     });
     open();
     await documents();
-    expect(screen.getByText("Markdown alternates: from /llms.txt, else by suffix (.md).")).toBeInTheDocument();
+    expect(screen.getByText("Markdown sources: by suffix (.md), with the index /llms.txt read.")).toBeInTheDocument();
     expect(screen.queryByText("Redirects: one hop on the same site.")).toBeNull();
     cleanup();
 
@@ -237,8 +237,10 @@ describe("AssignedSourceEditDialog", () => {
     expect(sent(INSPECT)).toEqual([{ ...NS, name: "notes" }]);
     expect(screen.getByText("Synced by sa:fleet:scout with the reader wiki_pages.")).toBeInTheDocument();
     expect(screen.getByText("Selection: documents named one by one.")).toBeInTheDocument();
-    // No sync has reported the reader's options yet.
-    expect(screen.getByText("Reader options: shown after the first sync.")).toBeInTheDocument();
+    // No sync has reported the reader's options, and this reader may never report them.
+    expect(
+      screen.getByText("Reader options: shown after the first sync, for a reader that reports them."),
+    ).toBeInTheDocument();
     // Nothing differs from what was read: there is nothing to review.
     expect(button("Review")).toBeDisabled();
     expect(button("Save")).toBeDisabled();

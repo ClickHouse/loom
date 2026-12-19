@@ -454,11 +454,16 @@ def reader_options(detail: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def reader_stats(detail: dict[str, Any]) -> dict[str, int]:
-    """The counts the source's reader reported with the last turn that sent them."""
+    """The counts the source's reader reported with the last turn that sent them; one
+    that is no whole number of 0 or more is left out, never shown as 0."""
     counts = detail.get("reader_stats")
     if not isinstance(counts, dict):
         return {}
-    return {name: _number(count) for name, count in counts.items() if isinstance(name, str)}
+    return {
+        name: count
+        for name, count in counts.items()
+        if isinstance(name, str) and type(count) is int and count >= 0
+    }
 
 
 __all__ = [

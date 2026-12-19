@@ -247,11 +247,11 @@ channel refused for its size
 
 ## The sitemap reader
 
-`SitemapReader` reads a public documentation site: the listing is the site's sitemap,
-a document is one HTML page or its Markdown source, and the reach is one `https` origin. It needs no mapping
-and no `ToolCaller`. `SitemapSite` is its reader class in the service worker's
-`READERS`, under the name `sitemap`: it admits a profile and answers a new
-`SitemapReader` for each turn. The profile's keys, the network rules and what the
+`SitemapReader` reads a public documentation site: the listing is the site's sitemap, a
+document is one HTML page or its Markdown source, and the reach is one `https` origin.
+It needs no mapping and no `ToolCaller`. `SitemapSite` is its reader class in the
+service worker's `READERS`, under the name `sitemap`: it admits a profile and answers a
+new `SitemapReader` for each turn. The profile's keys, the network rules and what the
 reader does not read are in the
 [guide](../guides/document-worker-as-a-service.md#a-public-documentation-site-from-its-sitemap).
 
@@ -281,26 +281,28 @@ is always empty.
 Markdown `Accept`, of the path the index maps the page to in `llms_txt` mode, else the
 page's path with `root_document` or `suffix` added. A 200 in a Markdown media type
 within `max_page_bytes` is the document, its text as sent and its title the first
-level-one heading outside a fence; every other answer that does not end the turn, a
-500 and a redirect included, leaves the page to be read. The index is read once a turn,
-and its links map paths only: no page is listed from it. Then one GET of the page. With
-`follow_redirects: same_origin`, a 301, 302, 303, 307 or 308 whose `Location` resolves
-to a path of the origin that the profile's prefixes and `robots.txt` admit is fetched
-once more, at the same pinned address; the document's id and link are that path. A
-redirect to another origin, to a path not admitted, or to a second redirect refuses with
-`protocol`, as does every redirect under `never`. A status other than 200, a 500
-included, a body that is not `text/html` and a `Content-Type` character set other than
-UTF-8, US-ASCII, ISO-8859-1 or Windows-1252 refuse with `protocol`; a body over
-`max_page_bytes` refuses with `too_large`. `to_markdown` gives the title and the text.
-With `drop_leading_blockquote_prefix`, a quoted block at the top of either text, after
-blank lines and one level-one heading, whose first line starts with the prefix is
-removed with the blank lines after it, before the revision is taken.
-A list item is indented by the lists around it, eight levels at most, so the text
-stays within a small multiple of the page's size. The revision is the listed
-`<lastmod>`, and the SHA-256 of the text when the listing gave none. The document's
-media type is `text/markdown`. Its tags are `path:<segment>` for each of the first
-`path_tag_segments` segments of its path, in lower case, without a segment whose tag
-would be over 64 characters: none at the profile's default of 0.
+level-one heading outside a fence; every other answer that does not end the turn, a 500,
+a redirect and a compressed answer included, leaves the page to be read. The index is
+read once a turn, and its links map paths only: no page is listed from it, and a path it
+maps is the one the suffix rule gives, so it changes no path read and adds only its
+counts. Then one GET of the page. With `follow_redirects: same_origin`, a 301, 302, 303,
+307 or 308 whose `Location` resolves to a path of the origin that the profile's prefixes
+and `robots.txt` admit is fetched once more, at the same pinned address; the document's
+id and link are that path, and the reader is a `FollowsMoves` whose `follows_moves`
+answers true. A redirect to another origin, to a path not admitted, or to a second
+redirect refuses with `protocol`, as does every redirect under `never`. A status other
+than 200, a 500 included, a body that is not `text/html` and a `Content-Type` character
+set other than UTF-8, US-ASCII, ISO-8859-1 or Windows-1252 refuse with `protocol`; a
+body over `max_page_bytes` refuses with `too_large`. `to_markdown` gives the title and
+the text. With `drop_leading_blockquote_prefix`, a quoted block at the top of either
+text, after blank lines and one level-one heading, whose first line starts with the
+prefix is removed with the blank lines after it, before the revision is taken. A list
+item is indented by the lists around it, eight levels at most, so the text stays within
+a small multiple of the page's size. The revision is the listed `<lastmod>`, and the
+SHA-256 of the text when the listing gave none. The document's media type is
+`text/markdown`. Its tags are `path:<segment>` for each of the first `path_tag_segments`
+segments of its path, in lower case, without a segment whose tag would be over 64
+characters: none at the profile's default of 0.
 
 **Report.** `options` answers the profile's options a person reads on the source, the
 prefix lists and the note's text left out, and `counters` the turn's counts above 0:
@@ -473,13 +475,14 @@ A turn, in order:
    revision. A document the reader fetched under another id, a page that redirected, is
    compared with the copy at that id and never with the listed id's; once the source
    holds it at its revision, the listed id's copy is reported `gone`, and the full
-   listing's absence check counts the new id as listed. A text over 64 KiB is sent as one gzip member. A `put` declares the
-   document's `mime_type`, `text/plain` unless the reader set `text/markdown`, and
-   carries the document's `tags`. A `put` the server refuses for the one document, as
-   for a tag it does not store, is counted `failed`. Before each `put` the engine
-   asks `backend.still_bound`; `false` ends the turn with `reconnect_required`. After
-   each page, one `commit` carries the next `seq`, the page's checkpoint and the counts
-   so far.
+   listing's absence check counts the new id as listed. A new id on the exclusion list
+   is not uploaded, and the listed id's copy is reported `gone` at once. A text over
+   64 KiB is sent as one gzip member. A `put` declares the document's `mime_type`,
+   `text/plain` unless the reader set `text/markdown`, and carries the document's
+   `tags`. A `put` the server refuses for the one document, as for a tag it does not
+   store, is counted `failed`. Before each `put` the engine asks `backend.still_bound`;
+   `false` ends the turn with `reconnect_required`. After each page, one `commit`
+   carries the next `seq`, the page's checkpoint and the counts so far.
 5. **Bounds.** The turn stops reading after `SyncLimits.documents_per_turn` uploads (40),
    or 30 seconds before the claim ends. The page that was cut is not committed, so the
    next turn lists it again, and the turn ends with `listing: partial`. A reader that
@@ -503,6 +506,12 @@ The engine reports a removal only for a copy the source holds, and only on evide
 | `gone`      | A page's `gone` list names the id, its fetch failed with `protocol` and `removed` answered so, or its fetch answered the document under another id that the source now holds |
 | `denied`    | Its fetch failed with `denied`                                                                                                                                               |
 | `absent`    | A listing that this turn read whole, of a `listed` source in a `full` turn, did not name the id                                                                              |
+
+A reader that is a `FollowsMoves`, and whose `follows_moves` answers true, may fetch a
+listed document under an id the listing does not name, and only that fetch tells which.
+When such a turn skipped a listed document's fetch at the cap or the budget, or the
+fetch failed, the engine asks `removed` about each copy the listing did not name, one
+at a time, and reports `absent` only for those it answers `gone`.
 
 A listing is read whole when one call of `list_since` read it from its start to its
 end, its last page is `complete` and it named at least one document. A time-out, a

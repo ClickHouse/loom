@@ -106,7 +106,13 @@ class SourceReader(Protocol):
         self, checkpoint: str | None, *, full: bool, deadline: float
     ) -> AsyncIterator[Page]: ...
 
-    async def fetch(self, document_id: str, *, deadline: float) -> SyncDocument: ...
+    async def fetch(self, document_id: str, *, deadline: float) -> SyncDocument:
+        """The document `document_id`. One answered under another id moved there: the
+        engine compares it with the copy at that id, and once the source holds it
+        reports the copy at `document_id` gone. A reader answers the id it was asked
+        for unless the upstream itself says the document lives elsewhere, and one that
+        may answer another id is a `FollowsMoves`."""
+        ...
 
     async def removed(
         self, document_id: str, *, deadline: float
@@ -122,3 +128,14 @@ class ReportsOptions(Protocol):
     def options(self) -> dict[str, Any]: ...
 
     def counters(self) -> dict[str, int]: ...
+
+
+@runtime_checkable
+class FollowsMoves(Protocol):
+    """A reader whose `fetch` may answer a document under another id than the one it
+    was listed at, when `follows_moves` answers True. A listing names where a document
+    was, so the id it moved to is known only from its fetch: on a turn that skipped a
+    listed document's fetch, or whose fetch failed, a copy the full listing does not
+    name is reported absent only when `removed` answers it gone."""
+
+    def follows_moves(self) -> bool: ...

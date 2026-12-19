@@ -1531,11 +1531,13 @@ async def test_a_put_a_suite_holds_is_counted_and_the_turn_goes_on() -> None:
 
 class _Reporting(_Upstream):
     """`_Upstream` that reports its options and counts, and that fetches each document
-    `moved` names under the id it moved to, as a reader that follows a redirect."""
+    `moved` names under the id it moved to, as a reader that follows a redirect.
+    `follows` is what it answers `follows_moves` with."""
 
     def __init__(self, documents: dict[str, str]) -> None:
         super().__init__(documents)
         self.moved: dict[str, str] = {}
+        self.follows = True
         # The revision a moved document is fetched at, by the id it moved to.
         self.revisions_moved: dict[str, str] = {}
         self.followed = 0
@@ -1545,6 +1547,9 @@ class _Reporting(_Upstream):
 
     def counters(self) -> dict[str, int]:
         return {"redirects_followed": self.followed} if self.followed else {}
+
+    def follows_moves(self) -> bool:
+        return self.follows
 
     async def fetch(self, document_id: str, *, deadline: float) -> SyncDocument:
         document = await super().fetch(document_id, deadline=deadline)
@@ -1606,6 +1611,73 @@ async def test_the_copy_at_the_listed_id_stays_until_the_moved_document_is_held(
     server.over_budget = False
     await _turn(server, upstream)
     assert server.observed() == [("old", "gone")] and sorted(server.copies) == ["new"]
+
+
+async def test_a_copy_a_listed_document_may_have_moved_to_needs_the_readers_gone() -> None:
+    """Fails when a full listing reports absent the copy at the id a listed document
+    moved to while that document's fetch failed or was skipped at the cap, when such a
+    turn reports absent a copy the reader does not answer gone or leaves one it does,
+    or when a reader that never moves a document has its copies confirmed one by one."""
+    for skipped in (False, True):
+        upstream = _Reporting({"fresh": "text fresh", "old": "text moved"})
+        server = _Server()
+        upstream.moved, upstream.gone = {"old": "new"}, {"removed"}
+        server.hold("new", upstream.revision("old"), "text moved")
+        server.hold("removed", "r-1", "text removed")
+        server.hold("delisted", "r-2", "text delisted")
+        if skipped:
+            # `fresh` answers over_cap, so `old`, which holds no copy, is not fetched.
+            server.cap = len(server.copies)
+        else:
+            upstream.fails = {"old": "protocol"}
+
+        report = await _turn(server, upstream)
+
+        assert ("old" in upstream.fetched) is not skipped
+        assert upstream.asked == ["delisted", "new", "removed"]
+        assert server.observed() == [("removed", "absent")]
+        assert {"delisted", "new"} <= server.copies.keys() and "removed" not in server.copies
+        assert report.counts["absent"] == 1
+        assert (report.listing, report.error) == ("complete", "")
+
+    upstream, server = _Reporting({"old": "text moved"}), _Server()
+    upstream.fails, upstream.follows = {"old": "protocol"}, False
+    server.hold("new", "r-1", "text moved")
+
+    await _turn(server, upstream)
+
+    assert upstream.asked == [] and server.observed() == [("new", "absent")]
+
+
+async def test_a_document_moved_to_an_excluded_id_is_not_uploaded() -> None:
+    """Fails when a document that moved to an id on the source's exclusion list is
+    uploaded, counted or looked up, or when the copy at its listed id stays."""
+    upstream, server = _Reporting({"a": "text a", "old": "text moved"}), _Server()
+    upstream.moved = {"old": "new"}
+    server.excluded = ["new"]
+    server.hold("old", "r-before", "text before the move")
+
+    report = await _turn(server, upstream)
+
+    assert [put["document_id"] for put in server.sent("put")] == ["a"]
+    assert ["new"] not in [ask.get("document_ids") for ask in server.sent("stored")]
+    assert server.observed() == [("old", "gone")] and sorted(server.copies) == ["a"]
+    assert report.counts == {**_NO_COUNTS, "listed": 2, "uploaded": 1}
+
+
+async def test_a_moved_document_without_a_copy_is_not_sent_past_the_cap() -> None:
+    """Fails when, after a put answered over_cap, a document that moved to an id the
+    source holds no copy of is sent, or when the copy at its listed id is retired."""
+    upstream, server = _Reporting({"fresh": "text fresh", "old": "text moved"}), _Server()
+    upstream.moved = {"old": "new"}
+    server.hold("old", "r-before", "text before the move")
+    server.cap = 1
+
+    report = await _turn(server, upstream)
+
+    assert [put["document_id"] for put in server.sent("put")] == ["fresh"]
+    assert report.counts == {**_NO_COUNTS, "listed": 2, "over_cap": 2}
+    assert server.observed() == [] and sorted(server.copies) == ["old"]
 
 
 async def test_the_last_commit_carries_what_the_reader_reports() -> None:
