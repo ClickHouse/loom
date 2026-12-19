@@ -34,6 +34,8 @@ from server.core.logging_config import log_value
 log = logging.getLogger(__name__)
 
 TABLE = "loom.namespace_grants"
+# The upgrade's one-time step that fills the head (`copy_step`).
+STEP = "head_copied:namespace_grants"
 
 # Every column of the ClickHouse table, in its order; the Postgres table has the same ones
 # (tests/unit/test_pg_grants.py checks both).
@@ -162,9 +164,11 @@ async def granted_namespaces(org: str, subjects: Sequence[str]) -> list[str]:
 async def subject_held(org: str, lowered: str) -> bool:
     """Whether a row of `org`, of any status, is written under `lowered` (a lower-cased
     spelling) in any case, folded as `str.lower()` folds it, a non-ASCII letter included
-    (`folded_or_wide`)."""
+    (`folded_or_wide`). Refuses until the head's copy has passed: a command run beside a
+    booting server would miss a grant not copied yet."""
     from server.core.pg_registry import folded_or_wide
 
+    await mode_steps.ready(STEP)
     found = await pg.fetch_rows(
         "SELECT subject FROM loom.namespace_grants WHERE org = $1"
         f" AND {folded_or_wide('subject', '$2')}",

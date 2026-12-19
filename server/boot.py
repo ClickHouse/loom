@@ -676,11 +676,6 @@ def _copy_code_repos(ch: Any, unfinished: Unfinished) -> Step:
     return pg_code_repos.copy_step(ch, org_deletions.past_batches)
 
 
-# The grants' rows into their Postgres head (`server.core.pg_grants`), which leaves the
-# ClickHouse rows frozen.
-COPY_GRANTS = "head_copied:namespace_grants"
-
-
 def _copy_grants(ch: Any, unfinished: Unfinished) -> Step:
     """None is left out: an erasure saga still open runs its grant steps on the head."""
     from server.core import pg_grants
@@ -885,7 +880,9 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
     # Every namespace's and embedding space's calibration; the ClickHouse tables are kept.
     "table_copied:namespace_calibration_result": _namespace_calibrations,
     "table_copied:embedder_calibration": _embedder_calibrations,
-    COPY_GRANTS: _copy_grants,
+    # The grants' rows into their Postgres head (`server.core.pg_grants.STEP`), which leaves
+    # the ClickHouse rows frozen.
+    "head_copied:namespace_grants": _copy_grants,
     COPY_GROUPS: _copy_groups,
     COPY_COLLECTIONS: _copy_collections,
     COPY_OVERRIDES: _copy_overrides,

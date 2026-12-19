@@ -304,7 +304,7 @@ async def held_by_loom_principal(org: str, email: str, *, ch: object | None = No
     other replicas' writes; under the Postgres authority the grants and the accounts with
     their links are read from their heads first (`pg_grants.subject_held`,
     `_account_held`), and the statement reads the ledger alone. Raises when any of it
-    cannot be read, or before the links' copy has passed."""
+    cannot be read, or before the grants' or the links' copy has passed."""
     from server.core import pg, pg_grants
     from server.core.ch import class_timeout_s, get_client, own_write_reads, statement_timeout
     from server.core.event_source import ALL_EVENTS

@@ -23,7 +23,7 @@ from typing import Any
 import pytest
 
 from server.auth import aliases, org_connections, pg_sso_links, sso_links
-from server.core import grant_cache, mode_steps, pg
+from server.core import grant_cache, mode_steps, pg, pg_grants
 from server.core.ch import query_tag
 from server.settings import settings
 from tests.integration._pg_database import own_database
@@ -81,6 +81,14 @@ async def _boot(ch: Any) -> int:
     """The copy as a boot runs it, under the tag the run's moved-table check exempts."""
     with query_tag(f"boot.{sso_links.STEP}"):
         return await mode_steps.run_once(sso_links.STEP, sso_links.copy_step(ch))
+
+
+async def _grants_copied(admin: Any) -> None:
+    """The grants' copy recorded as passed, as the boot records it after the links': the
+    speaker check reads their head too, and no test here has a grant to copy."""
+    await admin.execute(
+        "INSERT INTO loom.mode_step_passes (step, passed_at) VALUES ($1, now())", pg_grants.STEP
+    )
 
 
 async def _account(
@@ -162,8 +170,12 @@ async def test_the_copy_moves_every_link_but_one_postgres_cannot_store(
     await ch.insert("loom.sso_links", rows, settings={"async_insert": 0})
     with pytest.raises(mode_steps.StepOpen, match=sso_links.STEP):
         await sso_links.linked(bob)
+    # A speaker census in a command refuses until both copies have passed.
+    with pytest.raises(mode_steps.StepOpen, match=pg_grants.STEP):
+        await aliases.held_by_loom_principal(org, bob)
+    await _grants_copied(admin)
     with pytest.raises(mode_steps.StepOpen, match=sso_links.STEP):
-        await aliases.held_by_loom_principal(org, bob)  # a speaker census in a command
+        await aliases.held_by_loom_principal(org, bob)
     assert await _boot(ch) >= 2
     stored = await admin.fetch(
         "SELECT * FROM loom.sso_links WHERE org = $1 ORDER BY namespace", org
@@ -268,6 +280,7 @@ async def test_a_link_and_an_unlink_write_postgres_alone_and_verify_the_email(
 
     monkeypatch.setattr(org_connections, "closed_orgs", none_closed)
     await _boot(ch)
+    await _grants_copied(admin)
     u = uuid.uuid4().hex[:8]
     org = unique_org("sso-link")
     eve = f"eve-{u}@x.io"
