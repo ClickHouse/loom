@@ -185,6 +185,20 @@ def _no_speaker_suppressions() -> Iterator[None]:
     speaker_entries.active_entries, speaker_entries.entry_ids = real  # type: ignore[assignment]
 
 
+@pytest.fixture
+def seed_relations(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every namespace's relation registry is the seed vocabulary, with no read: for a
+    test whose tracker reads pass the real source gate, which reads the registry before
+    an edge statement."""
+    from server.identity.app import namespace_ontology
+    from server.identity.domain import relations
+
+    async def seed(org: str, namespace: str) -> relations.RelationIndex:
+        return relations.index(())
+
+    monkeypatch.setattr(namespace_ontology, "load_relations", seed)
+
+
 @pytest.fixture(autouse=True)
 def _no_vector_index_state() -> Iterator[None]:
     """A knowledge write asks which namespaces have a vector index, and the answer is

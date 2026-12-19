@@ -34,6 +34,8 @@ from tests.unit.test_code_review_brief_sections import (
     _tracker_not_bound,
 )
 
+pytestmark = pytest.mark.usefixtures("seed_relations")
+
 NOW = datetime(2026, 9, 16, 12, 0, 0)
 
 
@@ -383,16 +385,22 @@ async def test_tracker_reader_carries_the_privacy_predicate_and_the_label_rule(
         "is_private = 0 AND splitByChar('#', source_id)[1] IN {scope_repos:Array(String)} "
         "AND is_merged = 1"
     ) in sql and "is_backport_pr = 0" in sql
-    assert "rel_type = 'reverts'" in sql and "rel_type = 'caused_by'" in sql
-    # an edge labels a PR only from a row the namespace reads
+    # an edge labels a PR only from a row the namespace reads, under the relation's spellings
     flat = " ".join(sql.split())
     for rel, table in (("reverts", "github_prs"), ("caused_by", "github_issues")):
         assert (
-            f"rel_type = '{rel}' AND from_id IN (SELECT id FROM qa_intelligence.{table} FINAL "
+            f"rel_type IN {{{rel}:Array(String)}} AND from_id IN "
+            f"(SELECT id FROM qa_intelligence.{table} FINAL "
             "WHERE is_private = 0 AND splitByChar('#', source_id)[1] IN {scope_repos:Array(String)}"
         ) in flat, rel
     assert "FINAL" in sql and "PREWHERE" not in sql and "ORDER BY closed_at" in sql
-    assert params == {"months": 12, "scope_repos": ["ClickHouse/ClickHouse"], "limit": 20000}
+    assert params == {
+        "months": 12,
+        "scope_repos": ["ClickHouse/ClickHouse"],
+        "limit": 20000,
+        "reverts": ["reverts"],
+        "caused_by": ["caused_by"],
+    }
     assert kw.get("max_execution_s") == pytest.approx(6.0)  # the scan budget, not the point read's
     assert [(r["pr_number"], r["label"], r["reverted"], r["caused"]) for r in rows] == [
         (1, 1, 1, 0),

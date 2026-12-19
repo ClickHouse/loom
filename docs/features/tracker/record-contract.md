@@ -295,12 +295,20 @@ A source without these does not serve.
 
 **`edges`**: links between items.
 
-| Column                 | Family   | Meaning                                                                                                                   |
-| ---------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `from_id`, `to_id`     | UUID     | item ids as above                                                                                                         |
-| `from_type`, `to_type` | String   | `github_issue`, `github_pr`, `github_issue_private`, `github_pr_private`, `core_incident`, `support_case`                 |
-| `rel_type`             | String   | `fixes`, `related_to`, `duplicate_of`, `caused_by`, `backports` (from the backport PR to the PR it repeats), `reverts`, … |
-| `created_at`           | DateTime |                                                                                                                           |
+| Column                 | Family   | Meaning                                                                                                                                                       |
+| ---------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `from_id`, `to_id`     | UUID     | item ids as above                                                                                                                                             |
+| `from_type`, `to_type` | String   | `github_issue`, `github_pr`, `github_issue_private`, `github_pr_private`, `core_incident`, `support_case`                                                     |
+| `rel_type`             | String   | `fixes`, `references`, `duplicate_of`, `caused_by`, `backport_of` (from the backport PR to the PR it repeats), `reverts`, or an alias the namespace registers |
+| `created_at`           | DateTime |                                                                                                                                                               |
+
+Each `rel_type` value is a relation of the namespace's relation registry
+(`namespace.register_ontology`, [relation registry](../../architecture/links.md#relation-registry)):
+its name or one of its aliases, such as `related_to` for `references` or `backports` for
+`backport_of`. Loom answers the relation's name whichever spelling the view writes, and
+rows of one relation between the same two items are one link. A spelling that no
+relation in the registry maps to is not served, and neither is an inverse such as
+`fixed_by`: write the edge from the PR to the issue as `fixes`.
 
 Loom derives an item's `id` locally and joins `edges` on it, so a view must produce exactly
 that value. ClickHouse has no `uuid5()`; the `loom_uuid5` function `tracker.contract`

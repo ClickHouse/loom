@@ -7694,7 +7694,7 @@ class TrackerSettings(BaseModel):
     # The judge stage. On a `related` answer one model call reads
     # the draft against the top `tracker_dupcheck_judge_top_k` issue candidates' title +
     # body head (`tracker_dupcheck_judge_body_chars`) and may promote a same-defect one to
-    # `duplicate` (never demotes; a recorded related_to never promotes).
+    # `duplicate` (never demotes; a recorded `references` link never promotes).
     # `tracker_dupcheck_judge_model` "" = default client.
     # Benched on a labelled duplicate set.
     tracker_dupcheck_judge_enabled: bool = True

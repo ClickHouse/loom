@@ -17,6 +17,8 @@ from server.settings import settings
 from server.tracker.domain.errors import AudienceRequired
 from tests.unit._tracker_config import tracker_credentials_json, tracker_sources_json
 
+pytestmark = pytest.mark.usefixtures("seed_relations")
+
 ORG, PUB, PRIV = "clickhouse", "tracker-clickhouse", "tracker-example-private"
 REPO, PREPO = "ClickHouse/ClickHouse", "ClickHouse/example-private"
 INC = "acme/core-incidents#2124"

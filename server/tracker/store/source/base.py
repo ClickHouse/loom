@@ -23,6 +23,7 @@ from server.settings import settings
 from server.tracker.domain import sources as _sources
 from server.tracker.domain.contract import ContractFailed
 from server.tracker.domain.errors import AudienceRequired, TrackerUnavailable
+from server.tracker.domain.relation_names import RelationNames
 from server.tracker.domain.scope import CONTAINER_TABLES, ScopeClause, bugs_scope, scope_sql
 from server.tracker.store.source import contract_reports
 from server.tracker.store.source.sql import KIND_TABLES
@@ -46,6 +47,11 @@ def reset_cache_for_tests() -> None:
     _cache.clear()
 
 
+async def no_rows() -> list[dict[str, Any]]:
+    """The answer of a read skipped beside others that run (`asyncio.gather`)."""
+    return []
+
+
 class SourceGate(Protocol):
     """What a read needs from outside the store. `query_rows` raises
     `TrackerUnavailable` when the client cannot serve (breaker open,
@@ -59,6 +65,8 @@ class SourceGate(Protocol):
     async def ensure_contract(self, cfg: Any) -> None: ...
 
     async def is_restricted(self, org: str, namespace: str) -> bool: ...
+
+    async def relations(self, org: str, namespace: str) -> RelationNames: ...
 
     async def query_rows(
         self,
@@ -98,6 +106,8 @@ class SourceBase:
         self.cfg = tracker_namespace(org, namespace)
         # the source's database; an unknown namespace never reads
         self.db = self.cfg.database if self.cfg is not None else ""
+        # the namespace's relation registry, read once per request (`_relation_names`)
+        self._names: RelationNames | None = None
 
     # -- guards ----------------------------------------------------------------
 
@@ -204,6 +214,29 @@ class SourceBase:
         except Exception as e:
             log.warning("tracker: the contract check failed: %s: %s", type(e).__name__, e)
             raise TrackerUnavailable(f"contract check: {caller_text(e)}") from e
+
+    async def _relation_names(self) -> RelationNames:
+        """The namespace's relation names, read once per instance (a request), after
+        admission, so a namespace that may not read never reads its registry. Fails
+        closed: an unread registry makes the read unavailable, never unfiltered."""
+        if self._names is None:
+            await self._admit()
+            try:
+                self._names = await _the_gate().relations(self.org, self.namespace)
+            except TrackerUnavailable:
+                raise
+            except Exception as e:
+                # an unread registry refuses the read: an unfiltered one would widen it
+                log.warning(
+                    "tracker: the relation registry read failed: %s: %s", type(e).__name__, e
+                )
+                raise TrackerUnavailable(f"relation registry unavailable: {caller_text(e)}") from e
+        return self._names
+
+    async def _spellings(self, *names: str) -> list[str]:
+        """The stored spellings of the relation `names`, sorted; [] when the registry
+        maps none, and the reader then skips its statement."""
+        return (await self._relation_names()).spellings(*names)
 
     def _cfg(self) -> TrackerNamespace:
         """The namespace's configuration, once it may read at all. An unconfigured

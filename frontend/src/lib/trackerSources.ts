@@ -823,7 +823,7 @@ export const ROLE_FIELDS: Record<LogicalTable, FieldSpec[]> = {
   edges: [
     { key: "from_ref", label: "From", hint: "the change's 'Org/repo#number'", core: true, kind: "ref" },
     { key: "to_ref", label: "To", hint: "the item's 'Org/repo#number'", core: true, kind: "ref" },
-    { key: "rel_type", label: "Relation", hint: "fixes / duplicate_of / related_to …", core: true, kind: "type" },
+    { key: "rel_type", label: "Relation", hint: "fixes / duplicate_of / references …", core: true, kind: "type" },
     { key: "from_type", label: "From kind", hint: "github_pr / github_issue …", core: true, kind: "type" },
     { key: "to_type", label: "To kind", hint: "", core: true, kind: "type" },
     { key: "created_at", label: "When", hint: "" },

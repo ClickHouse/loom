@@ -12,7 +12,7 @@ from typing import Any
 from server.tracker.domain.columns import INSTANCES
 from server.tracker.domain.errors import NotProvided
 from server.tracker.domain.scope import restricted_repo
-from server.tracker.store.source.base import SourceBase
+from server.tracker.store.source.base import SourceBase, no_rows
 from server.tracker.store.source.rows import doc_row, str_list, upstream_dt
 from server.tracker.store.source.sql import KIND_TABLES, all_tokens, text_match, text_tokens
 
@@ -31,10 +31,6 @@ _RCA_COLS = (
     " rca_affected_versions, rca_same_root_cause, rca_duplicates_of,"
     " substring(rca_notes, 1, 600) AS rca_notes"
 )
-
-
-async def _no_rows() -> list[dict[str, Any]]:
-    return []
 
 
 def _instances_view(inst: dict[str, Any]) -> dict[str, Any]:
@@ -314,6 +310,12 @@ class RestrictedReads(SourceBase):
         )
         if not head:
             return {}
+        # every relation the registry spells, each answered by its name; rows of
+        # one relation and other end are one link, so the limit counts links
+        names = await self._relation_names()
+        spellings = names.every()
+        relations = names.names(spellings)
+        edge_limit = max(1, min(int(limit) * 3, 120))
         # an optional table: a source without it, or not known to have it,
         # names no instance
         has_mentions = not await self.lacking(("rel_instance_mentions",), unknown_lacks=True)
@@ -327,21 +329,29 @@ class RestrictedReads(SourceBase):
                 cache_key=["mentions", doc_id],
             )
             if has_mentions
-            else _no_rows()
+            else no_rows()
         )
-        linked, mentions = await asyncio.gather(
+        edges_read = (
             self._rows(
                 "doc_edges",
-                f"""SELECT e.rel_type AS rel_type,
+                f"""SELECT transform(e.rel_type, {{spellings:Array(String)}},
+                                     {{names:Array(String)}}, '') AS relation,
                            if(e.from_id = {{id:UUID}}, 'out', 'in') AS direction,
                            if(e.from_id = {{id:UUID}}, e.to_type, e.from_type) AS other_type,
                            if(e.from_id = {{id:UUID}}, e.to_id, e.from_id) AS other_id
                     FROM {self.db}.edges AS e
-                    WHERE e.from_id = {{id:UUID}} OR e.to_id = {{id:UUID}}
+                    WHERE (e.from_id = {{id:UUID}} OR e.to_id = {{id:UUID}})
+                      AND e.rel_type IN {{spellings:Array(String)}}
+                    GROUP BY relation, direction, other_type, other_id
                     LIMIT {{limit:UInt32}}""",
-                {"id": doc_id, "limit": max(1, min(int(limit) * 3, 120))},
-                cache_key=["edges", doc_id],
-            ),
+                {"id": doc_id, "spellings": spellings, "names": relations, "limit": edge_limit},
+                cache_key=["edges", doc_id, edge_limit, spellings, relations],
+            )
+            if spellings
+            else no_rows()
+        )
+        linked, mentions = await asyncio.gather(
+            edges_read,
             mentions_read,
         )
         doc = head[0]
@@ -358,7 +368,7 @@ class RestrictedReads(SourceBase):
                 continue
             links.append(
                 {
-                    "rel_type": str(e.get("rel_type") or ""),
+                    "rel_type": str(e.get("relation") or ""),
                     "direction": str(e.get("direction") or ""),
                     "kind": str(other.get("kind") or e.get("other_type") or ""),
                     "source_id": str(other.get("source_id") or ""),
@@ -444,7 +454,7 @@ class RestrictedReads(SourceBase):
                 cache_key=["cases", toks, days, lim],
             )
             if scopes["escalations"]
-            else _no_rows(),
+            else no_rows(),
             self._rows(
                 "customer_instances",
                 f"""SELECT count() AS instances, countIf(state = 'running') AS running,
@@ -458,7 +468,7 @@ class RestrictedReads(SourceBase):
                 cache_key=["instances", toks],
             )
             if scopes["instances"]
-            else _no_rows(),
+            else no_rows(),
             self._rows(
                 "customer_incidents",
                 f"""SELECT incident_id, title, status, created_at, resolved_at, url
@@ -470,7 +480,7 @@ class RestrictedReads(SourceBase):
                 cache_key=["cust_inc", toks, days, lim],
             )
             if scopes["incidents"]
-            else _no_rows(),
+            else no_rows(),
         )
         out: dict[str, Any] = {
             "org_name": org_name,
