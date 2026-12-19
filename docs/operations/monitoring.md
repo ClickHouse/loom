@@ -233,8 +233,11 @@ refused.
 `sources` lists the org's own
 [document sources](../features/knowledge.md#syncing-a-source) whose last sync turn
 failed: `failing`, how many, and `sample`, at most 5 of them (`{namespace, name,
-status}`), the latest failure first, with `status` `failed`, `rate_limited` or
-`credential_invalid`. It counts only the sources every reader of their namespace sees,
+status}`), the latest failure first, with `status` `failed`, `rate_limited`,
+`credential_invalid` or `credential_revoked` (a Slack token refused as revoked for a day,
+whose copies are deleted once
+[the admin-set period](../guides/slack-channels.md#when-the-token-is-revoked) has run).
+It counts only the sources every reader of their namespace sees,
 never a mirrored or a person's connected one. It is read under the same rule as the
 request counts, and `sources.read` answers in the same words; it is also `unread` when
 the caller's collection grants could not be read within

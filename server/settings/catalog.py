@@ -2835,6 +2835,11 @@ def _retired_purge_window(seconds: int) -> int:
 # document's stored edges, so a lowered setting never hides an edge stored under a higher one.
 DERIVED_FROM_CEILING: Final = 1_000
 REPLACES_CEILING: Final = 100
+# The most relations a namespace may ever register: knowledge_relations_max's ceiling.
+RELATIONS_CEILING: Final = 4_096
+# The most typed attributes one relation may ever declare: the wire bound of `attributes`
+# and knowledge_relation_attributes_max's ceiling.
+RELATION_ATTRIBUTES_CEILING: Final = 64
 
 
 class KnowledgeSettings(BaseModel):
@@ -3334,6 +3339,9 @@ class KnowledgeSettings(BaseModel):
     # The share of a namespace's daily LLM cost cap the sync may spend mining changed
     # documents for decisions, counted over its own calls; the rest stays for requests.
     knowledge_source_sync_cap_share: Annotated[float, LIVE] = Field(default=0.25, gt=0.0, le=1.0)
+    # Days a Slack source's token may stay revoked before its copies are deleted for good;
+    # a rotation before then deletes nothing.
+    knowledge_source_revoked_purge_days: Annotated[int, LIVE] = Field(default=10, ge=1, le=14)
 
     # ---- links and relations ----
     # The most `derived_from` sources one document write names (knowledge.add, upsert, a
@@ -3346,6 +3354,14 @@ class KnowledgeSettings(BaseModel):
     # update_metadata), 1 to 100; more is refused with 422 `replaces_limit`. Frontmatter
     # `replaces` and `supersedes` entries past it are stored, not linked, with a warning.
     knowledge_replaces_max: Annotated[int, LIVE] = Field(default=10, ge=1, le=REPLACES_CEILING)
+    # The most relations (relation_verb entries not tombstoned, memory verbs included) a
+    # namespace registers, 16 to 4,096; a new one past it is refused with 422 `relations_max`.
+    knowledge_relations_max: Annotated[int, LIVE] = Field(default=256, ge=16, le=RELATIONS_CEILING)
+    # The most typed attributes one relation declares, 1 to 64; more is refused with 422
+    # `relation_attributes_max`.
+    knowledge_relation_attributes_max: Annotated[int, LIVE] = Field(
+        default=16, ge=1, le=RELATION_ATTRIBUTES_CEILING
+    )
 
     def document_extractor_routes(self) -> dict[str, str]:
         """The operator's per-format extractor URLs, format or media type → URL;

@@ -9141,8 +9141,9 @@ in ClickHouse as before.
      and `tests/integration/test_calibration_pg.py` checks them on a live Postgres;
      `tests/unit/test_moved_auth_tables.py` and the Postgres-mode integration runs
      (`tests/integration/_moved_tables.py`) check that under the Postgres authority no
-     server statement but the copy's and org deletion's names the ClickHouse tables. The
-     mixed-version gate does not check this rule.
+     server statement but the copy's, org deletion's and the erasure reclaim pass's
+     `APPLY DELETED MASK` names the ClickHouse tables. The mixed-version gate does not check
+     this rule.
 
 447. **A narrowed call is told a per-call hint only when its scope completes on every
      operation the hint points at, and a brief names a key only while a live row holds
@@ -10490,7 +10491,6 @@ in ClickHouse as before.
      the orgs they remove. `tests/unit/test_governance_journal_record.py` and
      `tests/unit/test_quorum_writes.py` check N's side; the mixed-version gate does not
      check this rule.
-
 510. **Archive import jobs, the hold on their parts and the absence guard** (migration
      `280_knowledge_source_archive_imports.sql`): N creates
      `loom.knowledge_source_archive_imports`, which N-1 never reads. N's originals sweep
@@ -10510,6 +10510,24 @@ in ClickHouse as before.
      deciding principals' names, no memory content
      ([document sources](document-sources.md#archive-import)). The mixed-version gate does
      not check this rule.
+511. **A Slack token that stays revoked** (`282_revoked_purge_gate.sql`, no statement):
+     N removes the copies of a Slack source whose token stayed revoked past
+     `knowledge_source_revoked_purge_days` as privacy removals with the cause
+     `credential_revoked`, a value N-1's `knowledge.restore` cannot answer (its
+     `purge_cause` does not list it). N writes the cause only once `machines.fleet_at`
+     says every live process runs the gate; until then a due purge removes nothing and the
+     clock keeps running. The status `credential_revoked` and the sync-state keys
+     `revoked_since` and `revoked_purged_at` need no gate: N-1 counts the
+     status as failing, its dashboard shows its default badge, its `_tally` counts the
+     turn as failed rather than refused (a metric only), and its `_write_state` keeps the
+     keys it does not know. A turn N-1 runs on the source ends `credential_invalid` and
+     neither clears nor moves the clock. The answer fields `sync.revoked_since` and
+     `sync.revoked_purge_at` are additive. A rollback leaves the records N wrote: N-1's
+     release leg has no evaluator for the cause and keeps a deferred one, and its
+     `knowledge.restore` of an address purged with the cause answers an error until N
+     serves again.
+     `tests/unit/test_source_revocation.py` checks the gate, and the mixed-version gate
+     does not check this rule.
 
 511. **A source's document bound above 200,000** (`281_source_max_documents_gate.sql`,
      no statement). In N `LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS` has no upper bound and
@@ -10539,8 +10557,28 @@ in ClickHouse as before.
      since N-1 ignores it. `tests/unit/test_knowledge_source_copy_reads.py` and
      `tests/unit/test_repo_documents.py` check N's side; the mixed-version gate does not
      check this rule.
+513. **Relation fields of the namespace ontology wait for the whole fleet** (migration
+     283, seven columns of `loom.namespace_ontology` with defaults; no `rmt_carry`): N-1
+     reads and writes the table as before, and its insert leaves the new columns at their
+     defaults. N's `namespace.register_ontology` that sends a relation field (`inverse`,
+     `direction`, `authority_class`, `from_types`, `to_types`, `attributes` or `aliases`)
+     answers 503 `OVERLOADED` (`reason: "rollout_incomplete"`, `retry_after_s` 30;
+     nothing was written) until `machines.fleet_at(RELATION_REGISTRY_MIGRATION)` says
+     every live replica runs the migration; a registration without one is served, and
+     carries the stored relation fields, so it is safe from an older client after the
+     gate too. Once the gate passes no N-1 writes, so no carry of the columns is needed.
+     N-1 names a relation field in `ignored_args` and stores the entry without it, and
+     answers no `previous` or `entry`, which an SDK of N decodes as null; N-1 lists the
+     namespace's entries alone, without the seed relations or `origin`. A rollback leaves
+     the columns, which N-1 never reads, and a registration by N-1 of an entry N gave
+     relation fields writes them back to their defaults, so a relation of a seed name
+     follows the seed again and any other loses its fields until N registers them again.
+     `tests/unit/test_namespace_ontology.py` checks N's gate; the mixed-version gate
+     checks that N-1 names `inverse` in `ignored_args` and stores none, that N refuses it
+     with a 503, a 30-second retry and reason `rollout_incomplete` while N-1 serves, and
+     that N registers an entry without relation fields meanwhile.
 
-512. **A call names a namespace of at most 128 characters and an org of at most 2,048
+514. **A call names a namespace of at most 128 characters and an org of at most 2,048
      bytes** (no migration, no stored form): while both builds serve, an N-1 server
      admits a call that names a longer one and stores rows under it. N refuses a longer
      namespace in `namespace`, `from_namespace`, `to_namespace` or `target_namespace` and

@@ -11483,6 +11483,60 @@ def test_tune_apply_from_another_principal_is_refused_and_writes_nothing(
     assert (applied["status"], applied["revision"]) == ("applied", 1)
 
 
+def test_relations_of_another_org_answer_as_a_missing_namespace(
+    control_plane_url, mint_test_token
+) -> None:
+    """An admin of another organization who registers or lists a namespace's ontology is
+    answered as for a namespace that does not exist, and its own registration of a seed
+    relation in a namespace of the same name never reaches the first organization's
+    registry. Fails when either answer differs from the missing namespace's, names the
+    first organization's relation, or when the first organization's list changes."""
+    tag = uuid.uuid4().hex[:6]
+    org_a, org_b, ns = unique_org("relations-leak"), unique_org("relations-leak-x"), f"rel-{tag}"
+    admin_a = mint_test_token(org=org_a, namespaces=[ns], roles=["admin"], subject=f"ada-{tag}")
+    admin_b = mint_test_token(org=org_b, namespaces=[ns], roles=["admin"], subject=f"bo-{tag}")
+    spelling = f"shuts_{tag}"
+    closes = {"kind": "relation_verb", "name": "closes", "inverse": "closed_by"}
+    r = _post(
+        control_plane_url,
+        admin_a,
+        "namespace.register_ontology",
+        {"org": org_a, "namespace": ns, **closes, "aliases": [spelling]},
+    )
+    assert r.status_code == 200, r.text[:300]
+
+    def answer(namespace: str, op: str, body: dict[str, Any]) -> tuple[int, Any, Any]:
+        r = _post(control_plane_url, admin_b, op, {"org": org_a, "namespace": namespace, **body})
+        assert spelling not in r.text and "closed_by" not in r.text, (op, r.text[:300])
+        detail = r.json().get("detail") or {}
+        return r.status_code, detail.get("code"), detail.get("reason")
+
+    for op, body in (
+        ("namespace.register_ontology", {**closes, "inverse": "shut_by"}),
+        ("namespace.list_ontology", {"status": None}),
+    ):
+        real, missing = answer(ns, op, body), answer(f"missing-{tag}", op, body)
+        assert real == missing and real[0] in (403, 404), (op, real, missing)
+
+    fixes = {"kind": "relation_verb", "name": "fixes", "inverse": "fixed_by"}
+    r = _post(
+        control_plane_url,
+        admin_b,
+        "namespace.register_ontology",
+        {"org": org_b, "namespace": ns, **fixes, "aliases": [f"repairs_{tag}"]},
+    )
+    assert r.status_code == 200, r.text[:300]
+    r = _post(
+        control_plane_url,
+        admin_a,
+        "namespace.list_ontology",
+        {"org": org_a, "namespace": ns, "kind": "relation_verb", "status": None},
+    )
+    listed = {e["name"]: e for e in r.json()["entries"]}
+    assert (listed["fixes"]["origin"], listed["fixes"]["aliases"]) == ("seed", [])
+    assert listed["closes"]["inverse"] == "closed_by" and listed["closes"]["aliases"] == [spelling]
+
+
 # memory.record.query and memory.definitions.list at another time read the version
 # histories of typed records and of shared copies. The gate that answers a caller with no
 # time field answers the same caller with one: the same status and refusal, and for a

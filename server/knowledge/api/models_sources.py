@@ -586,13 +586,14 @@ class KnowledgeSourceSync(BaseModel):
     # When the worker last finished a sync pass on the source, ISO UTC; '' = never.
     last_synced_at: str = ""
     # How that sync pass ended: ok, failed, rate_limited, credential_invalid,
-    # upstream_budget_unavailable (the budget store did not answer, so nothing was sent;
-    # the next pass retries), or blocked while Loom cannot read what governs the source's
-    # documents (nothing is fetched, written or deleted until it can); for a source
-    # assigned to a worker subject ok, importing (the listing goes on in the next sync
-    # pass), failed (retried by itself), needs_reconnect or blocked (a person must act,
-    # then ask for a sync) or revoked (access was withdrawn at the provider: assign the
-    # source again); '' = never run.
+    # credential_revoked (a Slack token refused as revoked for a day: see
+    # `revoked_purge_at`), upstream_budget_unavailable (the budget store did not answer,
+    # so nothing was sent; the next pass retries), or blocked while Loom cannot read what
+    # governs the source's documents (nothing is fetched, written or deleted until it
+    # can); for a source assigned to a worker subject ok, importing (the listing goes on
+    # in the next sync pass), failed (retried by itself), needs_reconnect or blocked (a
+    # person must act, then ask for a sync) or revoked (access was withdrawn at the
+    # provider: assign the source again); '' = never run.
     status: str = ""
     # Why the source is `blocked`: retention_unreadable, exclusion_rules_unreadable,
     # holds_unreadable or suppression_unreadable for a source whose copies live in the
@@ -695,6 +696,18 @@ class KnowledgeSourceSync(BaseModel):
         default="",
         description="Slack only: the same for threads with no message in the last 7 days; "
         "usually 7 days or more behind now.",
+    )
+    revoked_since: str = Field(
+        default="",
+        description="Slack only: since when every sync pass found the source's token "
+        "revoked, ISO UTC; the status reads credential_revoked once that is a day ago. "
+        "Empty while the token is not refused as revoked, and after a rotation.",
+    )
+    revoked_purge_at: str = Field(
+        default="",
+        description="With `revoked_since`: when the source's copies are deleted for good "
+        "unless the token is rotated first, `revoked_since` plus "
+        "LOOM_KNOWLEDGE_SOURCE_REVOKED_PURGE_DAYS, ISO UTC. Empty otherwise.",
     )
     # Files the sync pass's listing returned (every file on a full listing, else those
     # changed since the last complete one).

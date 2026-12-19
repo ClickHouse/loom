@@ -9136,7 +9136,7 @@ export interface KnowledgeRestoreOutput {
   restored: boolean;
   reason?: "" | "not_found" | "live" | "revision_mismatch" | "not_restorable" | "expired" | "purged" | "moved";
   moved_to?: string;
-  purge_cause?: "" | "retention" | "store_deleted" | "rule" | "channel_change" | "optout" | "erasure";
+  purge_cause?: "" | "retention" | "store_deleted" | "rule" | "channel_change" | "optout" | "erasure" | "credential_revoked";
   purged_at?: string | null;
   doc_id?: string;
   revision?: number | null;
@@ -9671,6 +9671,10 @@ export interface KnowledgeSourceSync {
   slack_reply_edits_reflected_at?: string;
   /** Slack only: the same for threads with no message in the last 7 days; usually 7 days or more behind now. */
   slack_old_reply_edits_reflected_at?: string;
+  /** Slack only: since when every sync pass found the source's token revoked, ISO UTC; the status reads credential_revoked once that is a day ago. Empty while the to */
+  revoked_since?: string;
+  /** With `revoked_since`: when the source's copies are deleted for good unless the token is rotated first, `revoked_since` plus LOOM_KNOWLEDGE_SOURCE_REVOKED_PURGE_ */
+  revoked_purge_at?: string;
   documents_seen?: number;
   changed?: number;
   removed?: number;
@@ -16414,6 +16418,7 @@ export interface NamespaceListOntologyInput {
   namespace: string;
   kind?: "entity_type" | "relation_verb" | "attribute" | null;
   status?: "accepted" | "pending" | "tombstoned" | null;
+  origin?: "seed" | "namespace" | null;
 }
 
 export interface OntologyEntry {
@@ -16424,6 +16429,21 @@ export interface OntologyEntry {
   cardinality?: string;
   created_by: string;
   updated_at: string; // date-time
+  inverse?: string;
+  direction?: string;
+  authority_class?: string;
+  from_types?: string[];
+  to_types?: string[];
+  attributes?: RelationAttribute[];
+  aliases?: string[];
+  origin?: "seed" | "namespace";
+}
+
+export interface RelationAttribute {
+  name: string;
+  type: string;
+  enum?: string[];
+  required?: boolean;
 }
 
 export interface NamespaceListOntologyOutput {
@@ -16538,6 +16558,13 @@ export interface NamespaceRegisterCategoryOutput {
   written?: boolean | null;
 }
 
+export interface RelationAttributeIn {
+  name: string;
+  type: "keyword" | "enum" | "number" | "datetime" | "boolean" | "address";
+  enum?: string[];
+  required?: boolean;
+}
+
 export interface NamespaceRegisterOntologyInput {
   org: string;
   namespace: string;
@@ -16546,6 +16573,13 @@ export interface NamespaceRegisterOntologyInput {
   description?: string;
   status?: "accepted" | "pending" | "tombstoned";
   cardinality?: "" | "one" | "many";
+  inverse?: string | null;
+  direction?: string | null;
+  authority_class?: "" | "strong" | "lead" | null;
+  from_types?: string[] | null;
+  to_types?: string[] | null;
+  attributes?: RelationAttributeIn[] | null;
+  aliases?: string[] | null;
 }
 
 export interface NamespaceRegisterOntologyOutput {
@@ -16555,6 +16589,8 @@ export interface NamespaceRegisterOntologyOutput {
   kind: string;
   name: string;
   status: string;
+  previous?: OntologyEntry | null;
+  entry?: OntologyEntry | null;
 }
 
 export interface NamespaceSnapshotOutput {

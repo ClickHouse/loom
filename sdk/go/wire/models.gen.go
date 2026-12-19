@@ -10815,6 +10815,8 @@ type KnowledgeSourceSync struct {
 	SlackChangesReflectedAt       *string               `json:"slack_changes_reflected_at,omitempty"`
 	SlackReplyEditsReflectedAt    *string               `json:"slack_reply_edits_reflected_at,omitempty"`
 	SlackOldReplyEditsReflectedAt *string               `json:"slack_old_reply_edits_reflected_at,omitempty"`
+	RevokedSince                  *string               `json:"revoked_since,omitempty"`
+	RevokedPurgeAt                *string               `json:"revoked_purge_at,omitempty"`
 	DocumentsSeen                 *int64                `json:"documents_seen,omitempty"`
 	Changed                       *int64                `json:"changed,omitempty"`
 	Removed                       *int64                `json:"removed,omitempty"`
@@ -16114,6 +16116,7 @@ type NamespaceListOntologyInput struct {
 	Namespace string           `json:"namespace"`
 	Kind      Optional[string] `json:"kind,omitempty"`
 	Status    Optional[string] `json:"status,omitempty"`
+	Origin    Optional[string] `json:"origin,omitempty"`
 }
 
 // NamespaceListOntologyOutput is the response from namespace.list_ontology.
@@ -16230,27 +16233,36 @@ type NamespaceRegisterInput struct {
 
 // NamespaceRegisterOntologyInput is the request to namespace.register_ontology.
 type NamespaceRegisterOntologyInput struct {
-	Org         string  `json:"org"`
-	Namespace   string  `json:"namespace"`
-	Kind        string  `json:"kind"`
-	Name        string  `json:"name"`
-	Description *string `json:"description,omitempty"`
-	Status      *string `json:"status,omitempty"`
-	Cardinality *string `json:"cardinality,omitempty"`
+	Org            string                          `json:"org"`
+	Namespace      string                          `json:"namespace"`
+	Kind           string                          `json:"kind"`
+	Name           string                          `json:"name"`
+	Description    *string                         `json:"description,omitempty"`
+	Status         *string                         `json:"status,omitempty"`
+	Cardinality    *string                         `json:"cardinality,omitempty"`
+	Inverse        Optional[string]                `json:"inverse,omitempty"`
+	Direction      Optional[string]                `json:"direction,omitempty"`
+	AuthorityClass Optional[string]                `json:"authority_class,omitempty"`
+	FromTypes      Optional[[]string]              `json:"from_types,omitempty"`
+	ToTypes        Optional[[]string]              `json:"to_types,omitempty"`
+	Attributes     Optional[[]RelationAttributeIn] `json:"attributes,omitempty"`
+	Aliases        Optional[[]string]              `json:"aliases,omitempty"`
 }
 
 // NamespaceRegisterOntologyOutput is the response from namespace.register_ontology.
 type NamespaceRegisterOntologyOutput struct {
-	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored    *bool              `json:"mirrored,omitempty"`
-	Degraded    *[]string          `json:"degraded,omitempty"`
-	Registered  bool               `json:"registered"`
-	Org         string             `json:"org"`
-	Namespace   string             `json:"namespace"`
-	Kind        string             `json:"kind"`
-	Name        string             `json:"name"`
-	Status      string             `json:"status"`
+	IgnoredArgs *[]string               `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string      `json:"did_you_mean,omitempty"`
+	Mirrored    *bool                   `json:"mirrored,omitempty"`
+	Degraded    *[]string               `json:"degraded,omitempty"`
+	Registered  bool                    `json:"registered"`
+	Org         string                  `json:"org"`
+	Namespace   string                  `json:"namespace"`
+	Kind        string                  `json:"kind"`
+	Name        string                  `json:"name"`
+	Status      string                  `json:"status"`
+	Previous    Optional[OntologyEntry] `json:"previous,omitempty"`
+	Entry       Optional[OntologyEntry] `json:"entry,omitempty"`
 }
 
 // NamespaceRegisterOutput is the response from namespace.register.
@@ -16670,13 +16682,21 @@ type ObserveRecordOutput struct {
 
 // OntologyEntry is a model used by Loom operations.
 type OntologyEntry struct {
-	Kind        string  `json:"kind"`
-	Name        string  `json:"name"`
-	Status      string  `json:"status"`
-	Description string  `json:"description"`
-	Cardinality *string `json:"cardinality,omitempty"`
-	CreatedBy   string  `json:"created_by"`
-	UpdatedAt   string  `json:"updated_at"`
+	Kind           string               `json:"kind"`
+	Name           string               `json:"name"`
+	Status         string               `json:"status"`
+	Description    string               `json:"description"`
+	Cardinality    *string              `json:"cardinality,omitempty"`
+	CreatedBy      string               `json:"created_by"`
+	UpdatedAt      string               `json:"updated_at"`
+	Inverse        *string              `json:"inverse,omitempty"`
+	Direction      *string              `json:"direction,omitempty"`
+	AuthorityClass *string              `json:"authority_class,omitempty"`
+	FromTypes      *[]string            `json:"from_types,omitempty"`
+	ToTypes        *[]string            `json:"to_types,omitempty"`
+	Attributes     *[]RelationAttribute `json:"attributes,omitempty"`
+	Aliases        *[]string            `json:"aliases,omitempty"`
+	Origin         *string              `json:"origin,omitempty"`
 }
 
 // OpCapability is a model used by Loom operations.
@@ -18799,6 +18819,22 @@ type RelatedGrepEvidence struct {
 	DefinitionsNote    *string                       `json:"definitions_note,omitempty"`
 	Truncated          *bool                         `json:"truncated,omitempty"`
 	Dependencies       *[]GrepDependency             `json:"dependencies,omitempty"`
+}
+
+// RelationAttribute is a model used by Loom operations.
+type RelationAttribute struct {
+	Name     string    `json:"name"`
+	Type     string    `json:"type"`
+	Enum     *[]string `json:"enum,omitempty"`
+	Required *bool     `json:"required,omitempty"`
+}
+
+// RelationAttributeIn is a model used by Loom operations.
+type RelationAttributeIn struct {
+	Name     string    `json:"name"`
+	Type     string    `json:"type"`
+	Enum     *[]string `json:"enum,omitempty"`
+	Required *bool     `json:"required,omitempty"`
 }
 
 // RemovalEffect is a model used by Loom operations.

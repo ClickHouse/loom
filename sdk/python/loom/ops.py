@@ -20394,7 +20394,16 @@ class KnowledgeRestoreOutput(TypedDict, total=False):
     ]
     moved_to: NotRequired[str]
     purge_cause: NotRequired[
-        Literal["", "retention", "store_deleted", "rule", "channel_change", "optout", "erasure"]
+        Literal[
+            "",
+            "retention",
+            "store_deleted",
+            "rule",
+            "channel_change",
+            "optout",
+            "erasure",
+            "credential_revoked",
+        ]
     ]
     purged_at: NotRequired[Optional[str]]
     doc_id: NotRequired[str]
@@ -21155,6 +21164,8 @@ class KnowledgeSourceSync(TypedDict, total=False):
     slack_changes_reflected_at: NotRequired[str]
     slack_reply_edits_reflected_at: NotRequired[str]
     slack_old_reply_edits_reflected_at: NotRequired[str]
+    revoked_since: NotRequired[str]
+    revoked_purge_at: NotRequired[str]
     documents_seen: NotRequired[int]
     changed: NotRequired[int]
     removed: NotRequired[int]
@@ -30262,6 +30273,7 @@ class NamespaceListOntologyInput(TypedDict, total=False):
     namespace: Required[str]
     kind: NotRequired[Optional[Literal["entity_type", "relation_verb", "attribute"]]]
     status: NotRequired[Optional[Literal["accepted", "pending", "tombstoned"]]]
+    origin: NotRequired[Optional[Literal["seed", "namespace"]]]
 
 
 class NamespaceListOntologyBody(TypedDict, total=False):
@@ -30269,6 +30281,7 @@ class NamespaceListOntologyBody(TypedDict, total=False):
     namespace: NotRequired[str]
     kind: NotRequired[Optional[Literal["entity_type", "relation_verb", "attribute"]]]
     status: NotRequired[Optional[Literal["accepted", "pending", "tombstoned"]]]
+    origin: NotRequired[Optional[Literal["seed", "namespace"]]]
 
 
 class NamespaceListOntologyOutput(TypedDict, total=False):
@@ -30285,6 +30298,21 @@ class OntologyEntry(TypedDict, total=False):
     cardinality: NotRequired[str]
     created_by: Required[str]
     updated_at: Required[str]  # date-time as ISO-8601 text
+    inverse: NotRequired[str]
+    direction: NotRequired[str]
+    authority_class: NotRequired[str]
+    from_types: NotRequired[list[str]]
+    to_types: NotRequired[list[str]]
+    attributes: NotRequired[list["RelationAttribute"]]
+    aliases: NotRequired[list[str]]
+    origin: NotRequired[Literal["seed", "namespace"]]
+
+
+class RelationAttribute(TypedDict, total=False):
+    name: Required[str]
+    type: Required[str]
+    enum: NotRequired[list[str]]
+    required: NotRequired[bool]
 
 
 class NamespaceMarkSeenInput(TypedDict, total=False):
@@ -30484,6 +30512,20 @@ class NamespaceRegisterOntologyInput(TypedDict, total=False):
     description: NotRequired[str]
     status: NotRequired[Literal["accepted", "pending", "tombstoned"]]
     cardinality: NotRequired[Literal["", "one", "many"]]
+    inverse: NotRequired[Optional[str]]
+    direction: NotRequired[Optional[str]]
+    authority_class: NotRequired[Optional[Literal["", "strong", "lead"]]]
+    from_types: NotRequired[Optional[list[str]]]
+    to_types: NotRequired[Optional[list[str]]]
+    attributes: NotRequired[Optional[list["RelationAttributeIn"]]]
+    aliases: NotRequired[Optional[list[str]]]
+
+
+class RelationAttributeIn(TypedDict, total=False):
+    name: Required[str]
+    type: Required[Literal["keyword", "enum", "number", "datetime", "boolean", "address"]]
+    enum: NotRequired[list[str]]
+    required: NotRequired[bool]
 
 
 class NamespaceRegisterOntologyBody(TypedDict, total=False):
@@ -30496,6 +30538,13 @@ class NamespaceRegisterOntologyBody(TypedDict, total=False):
     description: NotRequired[str]
     status: NotRequired[Literal["accepted", "pending", "tombstoned"]]
     cardinality: NotRequired[Literal["", "one", "many"]]
+    inverse: NotRequired[Optional[str]]
+    direction: NotRequired[Optional[str]]
+    authority_class: NotRequired[Optional[Literal["", "strong", "lead"]]]
+    from_types: NotRequired[Optional[list[str]]]
+    to_types: NotRequired[Optional[list[str]]]
+    attributes: NotRequired[Optional[list["RelationAttributeIn"]]]
+    aliases: NotRequired[Optional[list[str]]]
 
 
 class NamespaceRegisterOntologyOutput(TypedDict, total=False):
@@ -30505,6 +30554,8 @@ class NamespaceRegisterOntologyOutput(TypedDict, total=False):
     kind: Required[str]
     name: Required[str]
     status: Required[str]
+    previous: NotRequired[Optional["OntologyEntry"]]
+    entry: NotRequired[Optional["OntologyEntry"]]
 
 
 class NamespaceRestoreInput(TypedDict, total=False):

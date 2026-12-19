@@ -378,8 +378,11 @@ def test_list_and_inspect_return_config_and_sync_never_the_credential(
     assigned_only |= {"copies_withheld_at", "copies_delete_at", "copies_withheld"}
     assigned_only |= {"verified_gap_seconds", "outside_bound"}
     assigned_only |= {"last_full_at", "absent_held", "copies"}
-    assert set(sync) == set(domain.SYNC_FIELDS) | assigned_only and sync["pending_extract"] == 1
-    assert not any(sync[field] for field in assigned_only)
+    # Derived from the setting when shown, never stored; empty with no revoked token.
+    derived = {"revoked_purge_at"}
+    shown = set(domain.SYNC_FIELDS) | assigned_only | derived
+    assert set(sync) == shown and sync["pending_extract"] == 1
+    assert not any(sync[field] for field in assigned_only | derived)
     # A source that is not assigned is in none of the list's counts.
     assert listed.copy_counts.model_dump() == {
         "expired_sources_week": 0,
