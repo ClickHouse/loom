@@ -40,8 +40,8 @@ mapping is `server/tracker/domain/mapping.py`, and the columns read per table ar
    reader's own rights, and every read would fail with `ACCESS_DENIED`; the registration
    check catches this and names the fix. A source outside ClickHouse can sit behind a
    `PostgreSQL`, `MySQL` or `S3` engine table. `tracker.contract` returns every table and
-   column with what it holds and a blank view template per table, including a
-   `loom_uuid5(name)` SQL function for the item `id`.
+   column with what it holds and a blank view template per table, including the
+   `loom_item_id(family, key)` and `loom_uuid5(name)` SQL functions for the ids.
 
 3. **Register the source.** Any signed-in member of the org can, from the dashboard's
    _Add a tracker_ flow ([tracker overview](overview.md#adding-a-tracker-from-the-dashboard))
@@ -265,46 +265,46 @@ A source without these does not serve.
 
 **`github_issues`**: one row per issue.
 
-| Column                                                                                       | Family        | Meaning                                                                                                                 |
-| -------------------------------------------------------------------------------------------- | ------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `id`                                                                                         | UUID          | `uuid5(NAMESPACE_DNS, 'github_issue:' \|\| source_id)` (`github_issue_private:` for private rows); the key `edges` uses |
-| `source_id`                                                                                  | String        | `Org/repo#number`; the repository must be one the tracker namespace lists                                               |
-| `number`                                                                                     | UInt          | the issue number                                                                                                        |
-| `url`, `title`, `body`, `author`                                                             | String        | a link a person can open; the title every search reads; the text the duplicate check reads; who opened it               |
-| `labels`, `assignees`                                                                        | Array(String) |                                                                                                                         |
-| `primary_component`, `severity_level`                                                        | String        | the team's taxonomy; `''` when none                                                                                     |
-| `state_reason`                                                                               | String        | `completed`, `not_planned`, `duplicate` or `''`                                                                         |
-| `affected_versions`, `fix_versions`                                                          | Array(String) | versions the issue affects; versions that carry the fix                                                                 |
-| `is_flaky_test`, `is_crash_ci`, `is_performance`                                             | UInt          | 0/1 flags; `0` when unknown                                                                                             |
-| `has_test`                                                                                   | UInt          | a linked test exists; NULL when unknown                                                                                 |
-| `error_code`                                                                                 | UInt          | the server error code the report names; `0` when none                                                                   |
-| `is_private`                                                                                 | UInt          | `1` for a private-repository row                                                                                        |
-| `created_at`, `updated_at`, `closed_at`                                                      | DateTime      | `closed_at` is epoch 0 while open                                                                                       |
-| `triage_bisect_outcome`, `triage_introduced_commit`, `triage_component`, `triage_confidence` | String        | a triage bot's verdict; served as `''` when the tracker has none                                                        |
-| `triage_reproduces_on`, `triage_clean_on`                                                    | Array(String) | likewise, served as `[]`                                                                                                |
+| Column                                                                                       | Family        | Meaning                                                                                                            |
+| -------------------------------------------------------------------------------------------- | ------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `id`                                                                                         | UUID          | `loom_item_id('issue', key)`, the key `upstream_id` when the view has it, else `source_id` ([item ids](#item-ids)) |
+| `source_id`                                                                                  | String        | `Org/repo#number`; the repository must be one the tracker namespace lists                                          |
+| `number`                                                                                     | UInt          | the issue number                                                                                                   |
+| `url`, `title`, `body`, `author`                                                             | String        | a link a person can open; the title every search reads; the text the duplicate check reads; who opened it          |
+| `labels`, `assignees`                                                                        | Array(String) |                                                                                                                    |
+| `primary_component`, `severity_level`                                                        | String        | the team's taxonomy; `''` when none                                                                                |
+| `state_reason`                                                                               | String        | `completed`, `not_planned`, `duplicate` or `''`                                                                    |
+| `affected_versions`, `fix_versions`                                                          | Array(String) | versions the issue affects; versions that carry the fix                                                            |
+| `is_flaky_test`, `is_crash_ci`, `is_performance`                                             | UInt          | 0/1 flags; `0` when unknown                                                                                        |
+| `has_test`                                                                                   | UInt          | a linked test exists; NULL when unknown                                                                            |
+| `error_code`                                                                                 | UInt          | the server error code the report names; `0` when none                                                              |
+| `is_private`                                                                                 | UInt          | `1` for a private-repository row                                                                                   |
+| `created_at`, `updated_at`, `closed_at`                                                      | DateTime      | `closed_at` is epoch 0 while open                                                                                  |
+| `triage_bisect_outcome`, `triage_introduced_commit`, `triage_component`, `triage_confidence` | String        | a triage bot's verdict; served as `''` when the tracker has none                                                   |
+| `triage_reproduces_on`, `triage_clean_on`                                                    | Array(String) | likewise, served as `[]`                                                                                           |
 
 **`github_prs`**: one row per pull request.
 
-| Column                                                                                       | Family        | Meaning                                                                    |
-| -------------------------------------------------------------------------------------------- | ------------- | -------------------------------------------------------------------------- |
-| `id`                                                                                         | UUID          | `uuid5(NAMESPACE_DNS, 'github_pr:' \|\| source_id)` (`github_pr_private:`) |
-| `source_id`, `number`, `url`, `title`, `body`, `author`                                      | as above      |                                                                            |
-| `pr_number`                                                                                  | UInt          | equal to `number`                                                          |
-| `primary_component`, `severity_level`, `is_private`, `created_at`, `updated_at`, `closed_at` | as above      |                                                                            |
-| `state`                                                                                      | String        | `open`, `closed` or `merged`                                               |
-| `is_merged`, `has_test`, `review_requests_test`                                              | UInt          |                                                                            |
-| `test_types`, `reviewers`, `src_components`                                                  | Array(String) |                                                                            |
-| `ci_result`, `changelog_category`, `minor_version`, `base_branch`                            | String        |                                                                            |
-| `is_backport_pr`, `is_cherrypick_pr`, `is_sync_pr`                                           | UInt          | derivative PRs, left out of activity reads                                 |
-| `upstream_pr_number`                                                                         | UInt          | the PR a backport repeats; `0` when none                                   |
-| `additions`, `deletions`, `time_to_merge_days`                                               | UInt          |                                                                            |
+| Column                                                                                       | Family        | Meaning                                                |
+| -------------------------------------------------------------------------------------------- | ------------- | ------------------------------------------------------ |
+| `id`                                                                                         | UUID          | `loom_item_id('change', key)`, the key as for an issue |
+| `source_id`, `number`, `url`, `title`, `body`, `author`                                      | as above      |                                                        |
+| `pr_number`                                                                                  | UInt          | equal to `number`                                      |
+| `primary_component`, `severity_level`, `is_private`, `created_at`, `updated_at`, `closed_at` | as above      |                                                        |
+| `state`                                                                                      | String        | `open`, `closed` or `merged`                           |
+| `is_merged`, `has_test`, `review_requests_test`                                              | UInt          |                                                        |
+| `test_types`, `reviewers`, `src_components`                                                  | Array(String) |                                                        |
+| `ci_result`, `changelog_category`, `minor_version`, `base_branch`                            | String        |                                                        |
+| `is_backport_pr`, `is_cherrypick_pr`, `is_sync_pr`                                           | UInt          | derivative PRs, left out of activity reads             |
+| `upstream_pr_number`                                                                         | UInt          | the PR a backport repeats; `0` when none               |
+| `additions`, `deletions`, `time_to_merge_days`                                               | UInt          |                                                        |
 
 **`edges`**: links between items.
 
 | Column                 | Family   | Meaning                                                                                                                                                       |
 | ---------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `from_id`, `to_id`     | UUID     | item ids as above                                                                                                                                             |
-| `from_type`, `to_type` | String   | `github_issue`, `github_pr`, `github_issue_private`, `github_pr_private`, `core_incident`, `support_case`                                                     |
+| `from_id`, `to_id`     | UUID     | the end's id over its `source_id`: `loom_item_id` for an issue or pull request, `uuid5(NAMESPACE_DNS, type \|\| ':' \|\| source_id)` otherwise                |
+| `from_type`, `to_type` | String   | `github_issue`, `github_pr`, `core_incident`, `support_case`                                                                                                  |
 | `rel_type`             | String   | `fixes`, `references`, `duplicate_of`, `caused_by`, `backport_of` (from the backport PR to the PR it repeats), `reverts`, or an alias the namespace registers |
 | `created_at`           | DateTime |                                                                                                                                                               |
 
@@ -318,23 +318,30 @@ view writes `fixes`, not `Fixes` or `fixed-by`. A spelling that no accepted or r
 relation in the registry maps to is not served, and neither is an inverse such as
 `fixed_by`: write the edge from the PR to the issue as `fixes`.
 
-A view writes an item's `id` in the form above, the one writers give an edge's ends,
-because the far end of an edge resolves by row id; [item ids](#item-ids) lists every form a
-reader binds. ClickHouse has no `uuid5()`; the `loom_uuid5` function `tracker.contract`
-returns is the RFC 4122 version-5 construction in SQL, equal to Python's `uuid.uuid5`.
+A view writes an item's `id` with the template's expression and an edge's ends by the
+ends' `source_id`, since an edge carries no upstream id; [item ids](#item-ids) lists every
+form a reader binds. ClickHouse has no `uuid5()`; the `loom_item_id` and `loom_uuid5`
+functions `tracker.contract` returns are the RFC 4122 version-5 construction in SQL, equal
+to Python's `uuid.uuid5` over the item namespace and the DNS one.
 
 ### Item ids
+
+An issue's or pull request's id is `uuid5(TRACKER_ITEM_NS, 'issue:' || key)` (`'change:'`
+for a pull request), whose key is `upstream_id` when the source has it ([feature
+columns](#feature-columns)) and `source_id` otherwise. `TRACKER_ITEM_NS` is
+`uuid5(NAMESPACE_URL, 'loom:tracker-item')`, `09891ca3-7e00-51e5-a5cc-5cdee0d90e71`, and no
+visibility enters the id, so an item made private or public keeps it, and an item moved to
+another repository keeps it when its `upstream_id` does. A mapped source, the
+[GitHub](github-feed.md) and [Linear](linear-feed.md) feeds and the view templates derive
+it so. A source without `upstream_id` gets a new id with a move, and `item_aliases` keeps
+its edges.
 
 An edge row keeps the id its writer gave each end, so Loom reads an item's edges under
 every id an edge row may name it by:
 
 - the row's `id`;
-- the stable id, `uuid5(TRACKER_ITEM_NS, 'issue:' || key)` (`'change:'` for a pull
-  request), whose key is `upstream_id` when the source has it ([feature
-  columns](#feature-columns)) and `source_id` otherwise; `TRACKER_ITEM_NS` is
-  `uuid5(NAMESPACE_URL, 'loom:tracker-item')`, `09891ca3-7e00-51e5-a5cc-5cdee0d90e71`,
-  and no visibility enters the id;
-- the stable id over `source_id`;
+- the stable id;
+- the stable id over `source_id`, the form an edge end names the item by;
 - the older ids, `uuid5(NAMESPACE_DNS, 'github_issue:' || source_id)` and its
   `github_issue_private:` twin (`github_pr` for a pull request);
 - the stable and older ids of each earlier `source_id` `item_aliases` lists for a moved
@@ -345,12 +352,19 @@ the greatest `source_id`), and none of an item's when a current issue or pull re
 holds it, in the namespace's scope or not: a repository renamed and its name reused keeps
 each item's edges its own.
 
-The other end of an edge resolves to an item row in the namespace's scope by its `id`, or
-through `item_aliases` when it names an earlier `source_id` of an item, by the same rule;
-an end that resolves to nothing is dropped with its edge. A link held under two ids of an
-item is answered once. An end written under the other visibility form of a current row
-(while the item was private, read now that it is public) resolves to nothing, and [the
-check](#checking-a-source) counts it as dangling.
+The other end of an edge resolves to an item row in the namespace's scope by its `id` or,
+where the row's id follows `upstream_id`, by its stable id over `source_id`, or through
+`item_aliases` when it names an earlier `source_id` of an item, by the same rule; an end
+that resolves to nothing is dropped with its edge. A link held under two ids of an item is
+answered once.
+
+A view that still writes the older ids is read as before: its rows and its edges hold the
+same form. An end written under the other visibility form of a current row (while the
+item was private, read now that it is public) resolves to nothing, and [the
+check](#checking-a-source) counts it as dangling. A view moves to the stable id by
+replacing its `id` expression and its edges' end expressions with the template's; do it
+once every replica runs a release that derives ids from `upstream_id`
+([upgrades](../../operations/upgrades.md#tracker-item-ids)).
 
 ### Optional tables
 
@@ -661,11 +675,12 @@ logical column, an expression over that table's columns:
 - `source` is `db.table`, or `table` in the tracker's database. `final: true` reads the
   table with `FINAL` (proposed for Replacing, Collapsing, Aggregating and Summing
   engines).
-- Loom derives each item's `id` from the mapped `source_id`, and an edge's `from_id` /
-  `to_id` from the mapped `from_ref` / `to_ref` (`Org/repo#number`). They are never mapped.
-- `tracker.source.add` and `tracker.source.set_mapping` refuse a mapping that names the
-  `item_aliases` table or an `upstream_id` column (`BAD_MAPPING`), and the proposed
-  mapping leaves them out. A source provides them through its own views.
+- Loom derives each issue's and pull request's `id` from the mapped `upstream_id`, else
+  the mapped `source_id` ([item ids](#item-ids)), each incident's and case's from its
+  `source_id`, and an edge's `from_id` / `to_id` from the mapped `from_ref` / `to_ref`
+  (`Org/repo#number`), a `_private` suffix of its type dropped. They are never mapped.
+  Map `upstream_id` to an item's own key that a move keeps, and `item_aliases` where the
+  tracker records the moves of items without one.
 - Each mapped table needs its core columns: `github_issues` `source_id`, `number`,
   `title`, `created_at`; `github_prs` `source_id`, `pr_number`, `title`, `created_at`;
   `edges` `from_ref`, `to_ref`, `from_type`, `to_type`, `rel_type`; `core_incidents`

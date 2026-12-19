@@ -179,7 +179,7 @@ async def test_new_restricted_readers_refuse_standard_and_keep_their_shapes(monk
     assert params["names"] == ["duplicate_of", "references", "references"]
     # the side of an edge is the one naming a form of the issue's row
     assert "from_id IN {ids:Array(UUID)} AS from_ours" in sql
-    assert "if(from_ours, 'out', 'in')" in sql and "id IN (SELECT other_id FROM linked)" in sql
+    assert "if(from_ours, 'out', 'in')" in sql and "f IN (SELECT other_id FROM linked)" in sql
     # a source whose restricted tables carry the audience column
     reports.mark_for_tests("qa", rc.diff("qa", "qa_intelligence", _full_schema()))
     r = src.TrackerSource(ORG, PRIV)

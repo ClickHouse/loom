@@ -145,9 +145,10 @@ and then refuses the turn. Contract views also require a recent successful visib
 observation, expiring after a bounded interval if the scheduler stops. Each item and
 comment publication stores the observation's privacy classification in the same row as
 its content. Views use the most restrictive classification from the repository, item
-and stored comments for both `is_private` and the contract UUID. A replica that learns
-new content before repository metadata therefore cannot label a private publication
-public. The standard tracker's existing predicate excludes those rows. Restricted
+and stored comments for `is_private`. A replica that learns new content before
+repository metadata therefore cannot label a private publication public. No
+classification enters the contract UUID: it follows the item's upstream id, else its
+`source_id` ([Item ids](#item-ids)), so a change of visibility keeps it. The standard tracker's existing predicate excludes those rows. Restricted
 namespaces retain their live direct-grant check. Visibility is a polling observation,
 not an instant permission mirror.
 A validated identity mismatch or private observation can hide the current record even
@@ -176,6 +177,17 @@ renames. Provider fetches happen outside that lease; initialization, configurati
 publication share it so concurrent first-time identity observations cannot bypass
 serialization. An uncertain database write retains its claim through the bounded server
 send window. Record erasure requires the team to stop all writers first.
+
+## Item ids
+
+An item row stores the provider's own id of the item as `upstream_id`: GitHub's
+`node_id`, which a transfer to another repository and a change of visibility keep, and
+the Linear issue's id, which a move to another team keeps. The item views derive the
+contract UUID as `item_ids.item_id` over `upstream_id`, else `source_id`, so a
+transferred or moved item's new row has the id of its old one and Loom's links to the
+item hold. A row stored before its record held the column reads `''` there and keeps the
+`source_id` form until a scan fetches the item again. The record's `edges` view is
+empty, so no edge end needs another form.
 
 ## Providers
 
@@ -417,19 +429,23 @@ The owner row carries the record's schema version. Version 2 marks a record that
 token, which an [application key](#application-key) syncs. Version 4 marks a record
 that has `feed_documents` and the `documents` view. Version 5 marks a record that has
 `feed_filters`. Version 6 marks a record whose documents are composed by the issue
-composer and whose ignore lists may hold comment logins. A build reads every version
-from 1 to its own and refuses a record ahead of it.
+composer and whose ignore lists may hold comment logins. Version 7 marks a record whose
+item tables hold `upstream_id` and whose item views derive ids from it. A build reads
+every version from 1 to its own and refuses a record ahead of it.
 
-Rerunning `init` upgrades an older record: it creates every missing table and view
-first and then writes the owner row of the current version, 6. An upgrade from a
+Rerunning `init` upgrades an older record: it creates every missing table and view,
+adds `upstream_id` to the item tables, replaces the item views, and then writes the
+owner row of the current version, 7. The writer therefore needs `ALTER ADD COLUMN` and
+`DROP VIEW` on the record, which `CREATE OR REPLACE VIEW` asks for. An upgrade from a
 version below 6 first writes every repository row of the organization again with its
 `documents` cursor at 0, so the next `sync` of each repository composes its documents
 again with the head lines, the hygiene and the repository tag. A cut upgrade therefore
 leaves the older marker and the next `init` repeats it. Configuration writes a
 repository with no sealed token only into a record of version 3 or later, a
 publication composes documents only in a record of version 4 or later, the composer
-reads the ignore lists only in a record of version 5 or later, and comment logins only
-in a record of version 6.
+reads the ignore lists only in a record of version 5 or later, comment logins only in a
+record of version 6 or later, and a publication writes `upstream_id` only in a record of
+version 7.
 
 A feed job one version behind refuses a newer record at its first read, before any
 request and any write. It therefore never takes a repository with no sealed token for
@@ -440,9 +456,11 @@ repositories' visibility expires after the bounded interval until the job runs t
 current build, so every scheduled feed job is upgraded before `init` is rerun. An
 older record keeps working under the current build: a version-2 record with sealed
 tokens, a version-3 record without documents, and a version-4 record whose documents
-hold every issue and whose `ignore` command is refused until `init` is rerun, and a
+hold every issue and whose `ignore` command is refused until `init` is rerun, a
 version-5 record whose `ignore` command refuses a comment login with `record predates
-comment ignore lists; rerun init`.
+comment ignore lists; rerun init`, and a version-6 record whose items are published
+without `upstream_id`, their ids in the earlier `source_id` form, until `init` is
+rerun.
 
 ## Validation and rollout
 
@@ -493,8 +511,9 @@ registered trackers are unchanged until an operator initializes and schedules a 
 - Repository identity, visibility and revision checks precede content publication;
   control reads include acknowledged record writes on the supported storage topology.
 - Content and its privacy classification share one raw row version. Contract privacy
-  and UUIDs include every stored component's classification, even when tables lag
-  independently.
+  includes every stored component's classification, even when tables lag
+  independently. A contract UUID follows the item's upstream id, else its `source_id`,
+  and no classification.
 - A private-to-public transition resets stream cursors before public publication, so retries
   replay retained content without dropping its private classification prematurely.
 - The record-wide writer lease covers publication and checkpoint writes. An uncertain

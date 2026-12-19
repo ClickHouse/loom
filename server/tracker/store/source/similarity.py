@@ -437,16 +437,20 @@ class SimilarReads(SourceBase):
             return []
         lim = max(1, min(int(limit), 2000))
         priv = self._item_scope()
+        # each issue under every form an edge end names it by; a target matched under two
+        # forms is one target
+        forms = self._end_forms("github_issues")
         sql = f"""
             SELECT d.source_id AS dup, d.created_at AS dup_created,
                    groupArray(t.source_id) AS targets
-            FROM (SELECT id, source_id, created_at FROM {self.db}.github_issues FINAL
-                  WHERE {priv}state_reason = 'duplicate') AS d
+            FROM (SELECT f AS end_id, source_id, created_at FROM {self.db}.github_issues FINAL
+                  ARRAY JOIN {forms} AS f WHERE {priv}state_reason = 'duplicate') AS d
             JOIN {self.db}.edges AS e
-              ON (e.from_id = d.id OR e.to_id = d.id) AND e.rel_type IN {{refs:Array(String)}}
-            JOIN (SELECT id, source_id, created_at FROM {self.db}.github_issues FINAL
-                  WHERE {priv}1) AS t
-              ON t.id = if(e.from_id = d.id, e.to_id, e.from_id)
+              ON (e.from_id = d.end_id OR e.to_id = d.end_id)
+             AND e.rel_type IN {{refs:Array(String)}}
+            JOIN (SELECT f AS end_id, source_id, created_at FROM {self.db}.github_issues FINAL
+                  ARRAY JOIN {forms} AS f WHERE {priv}1) AS t
+              ON t.end_id = if(e.from_id = d.end_id, e.to_id, e.from_id)
             WHERE t.created_at < d.created_at
             GROUP BY dup, dup_created
             ORDER BY dup_created DESC
@@ -497,15 +501,19 @@ class SimilarReads(SourceBase):
         lim = max(1, min(int(limit), 5000))
         readable = self._readable_ids("github_issues", "github_prs")
         # every candidate is readable, so an edge to a readable item is one whose
-        # two ends are: one edge read, and the readable ids built once for it
+        # two ends are: one edge read, and the readable ids built once for it; a
+        # candidate is matched under every form an edge end names it by
+        linked_ends = (
+            f"SELECT arrayJoin([from_id, to_id]) FROM {self.db}.edges"
+            " WHERE rel_type IN {linked:Array(String)}"
+            f" AND from_id IN ({readable}) AND to_id IN ({readable})"
+        )
         sql = f"""
             SELECT source_id, created_at
             FROM {self.db}.github_issues FINAL
             WHERE {self._item_scope()}state_reason IN ('completed', 'not planned')
               AND created_at >= {{since:DateTime64(3)}} AND created_at <= {{until:DateTime64(3)}}
-              AND id NOT IN (SELECT arrayJoin([from_id, to_id]) FROM {self.db}.edges
-                             WHERE rel_type IN {{linked:Array(String)}}
-                               AND from_id IN ({readable}) AND to_id IN ({readable}))
+              AND NOT ({self._end_in("github_issues", linked_ends)})
             ORDER BY cityHash64(source_id, {{seed:UInt64}})
             LIMIT {{limit:UInt32}}
         """

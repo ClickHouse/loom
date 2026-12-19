@@ -18,10 +18,13 @@ schema has, a literal, or one of a few forms (`concat`, `coalesce`, `eq`,
 backquoted and literals quoted. Reads still run with the tracker's read-only
 credential.
 
-What loom decides, not the mapping: an item's `id` is always
-`uuid5(NAMESPACE_DNS, "<kind>:<source_id>")`, the form an edge row names its
-ends by, since a far end resolves by row id; so it is rendered from the mapped
-`source_id`, and an edge's `from_id` / `to_id` from its ends' mapped references.
+What loom decides, not the mapping: an issue's or PR's `id` is
+`item_id(family, upstream_id or source_id)` (`item_ids.py`), so a visibility change
+or a move keeps it, and an edge end's id is that formula over the end's mapped
+reference (its `source_id`), the `_private` suffix of its type dropped. Readers match
+an end against every form in `id_forms` from our side, and against an item row's `id`
+and its `source_id` form from the far side (`SourceBase._end_forms`). An incident's or
+a case's `id` is `uuid5(NAMESPACE_DNS, "<kind>:<source_id>")`.
 """
 
 from __future__ import annotations
@@ -34,6 +37,7 @@ from typing import Any
 from server.tracker.domain.columns import INSTANCES
 from server.tracker.domain.contract import concrete_type, default_expr, family_ok, uuid5_sql
 from server.tracker.domain.current import retired_from_state
+from server.tracker.domain.item_ids import FAMILY_OF_TABLE, end_id_sql, item_id_sql
 
 MAPPING_VERSION = 1
 
@@ -257,23 +261,6 @@ def parse(raw: Any) -> SourceMapping | None:
     return SourceMapping(tables=tables, version=version)
 
 
-def deferred(mapping: SourceMapping) -> list[str]:
-    """The tables and columns of `mapping` a submitted one may not name
-    (`columns.MAPPING_DEFERRED_TABLES` and `MAPPING_DEFERRED_COLUMNS`), as
-    `table` or `table.column`."""
-    from server.tracker.domain.columns import MAPPING_DEFERRED_COLUMNS, MAPPING_DEFERRED_TABLES
-
-    return sorted(
-        [t for t in mapping.tables if t in MAPPING_DEFERRED_TABLES]
-        + [
-            f"{t}.{c}"
-            for t, tmap in mapping.tables.items()
-            for c in tmap.columns
-            if c in MAPPING_DEFERRED_COLUMNS
-        ]
-    )
-
-
 def final_for_engine(engine: str) -> bool:
     """Whether reads of a table with this engine should dedupe with FINAL."""
     e = engine or ""
@@ -360,20 +347,23 @@ def table_sql(logical: str, tmap: TableMap, database: str, live: Live, *, final:
     parts: list[str] = []
     for col, want in COLUMNS_READ[logical].items():
         if col == "id" and logical in DERIVED_IDS:
-            kind, twin = DERIVED_IDS[logical]
             ref = _column_sql(logical, "source_id", "String", tmap, cols)
-            prefix = (
-                f"if({_column_sql(logical, 'is_private', 'UInt', tmap, cols)} = 1, "
-                f"'{kind}_private:', '{kind}:')"
-                if twin
-                else f"'{kind}:'"
-            )
-            parts.append(f"{uuid5_sql(f'concat({prefix}, {ref})')} AS `id`")
+            family = FAMILY_OF_TABLE.get(logical)
+            if family is None:
+                expr = uuid5_sql(f"concat('{DERIVED_IDS[logical]}:', {ref})")
+            else:
+                # '' when unmapped: the id follows source_id
+                up = _column_sql(logical, "upstream_id", "String", tmap, cols)
+                expr = item_id_sql(family, f"if({up} != '', {up}, {ref})")
+            parts.append(f"{expr} AS `id`")
         elif logical == "edges" and col in ("from_id", "to_id"):
             end = col.split("_")[0]
             typ = _column_sql(logical, f"{end}_type", "String", tmap, cols)
             ref = _column_sql(logical, f"{end}_ref", "String", tmap, cols)
-            parts.append(f"{uuid5_sql(f'concat({typ}, {chr(39)}:{chr(39)}, {ref})')} AS `{col}`")
+            parts.append(f"{end_id_sql(typ, ref)} AS `{col}`")
+        elif logical == "edges" and col in ("from_type", "to_type"):
+            typ = _column_sql(logical, col, "String", tmap, cols)
+            parts.append(f"replaceRegexpOne({typ}, '_private$', '') AS `{col}`")
         else:
             parts.append(f"{_column_sql(logical, col, want, tmap, cols)} AS `{col}`")
     fin = " FINAL" if final and tmap.final else ""

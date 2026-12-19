@@ -941,29 +941,24 @@ _MAPPED_ISSUES = {
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("extra", "named"),
+    "extra",
     [
-        ({"item_aliases": {"source": "loom_qa.moves", "columns": {}}}, "item_aliases"),
-        (
-            {
-                "github_issues": {
-                    **_MAPPED_ISSUES,
-                    "columns": {**_MAPPED_ISSUES["columns"], "upstream_id": "node_id"},
-                }
-            },
-            "github_issues.upstream_id",
-        ),
+        {"item_aliases": {"source": "loom_qa.moves", "columns": {}}},
+        {
+            "github_issues": {
+                **_MAPPED_ISSUES,
+                "columns": {**_MAPPED_ISSUES["columns"], "upstream_id": "node_id"},
+            }
+        },
     ],
     ids=["item_aliases", "upstream_id"],
 )
-async def test_a_submitted_mapping_may_not_name_what_the_previous_release_refuses(
-    _cfg, monkeypatch, extra, named
+async def test_a_submitted_mapping_may_name_item_aliases_and_upstream_ids(
+    _cfg, monkeypatch, extra
 ) -> None:
-    """A replica of the previous release refuses a stored mapping that names the
-    `item_aliases` table or an `upstream_id` column, and fails the source: add and
-    set_mapping refuse one before anything is written, and no proposal names them. A
-    stored one, such as an operator's source entry, is read: rotate checks the new
-    credential through it and keeps it."""
+    """A mapping may name the `item_aliases` table and an item's `upstream_id`, which its
+    id follows: add and set_mapping check it through the probe like any other and store
+    it."""
     from server.tracker.api.models import TrackerSourceSetMappingInput
     from server.tracker.app.sources import handle_tracker_source_set_mapping
     from server.tracker.domain import mapping as m
@@ -971,37 +966,25 @@ async def test_a_submitted_mapping_may_not_name_what_the_previous_release_refuse
 
     ch = _cfg
     raw = {"tables": {"github_issues": _MAPPED_ISSUES, **extra}}
-    with pytest.raises(ValidationError) as ei:
-        await handle_tracker_source_add(_add_input(mapping=raw))
-    assert ei.value.to_detail()["code"] == "BAD_MAPPING" and named in str(ei.value)
-    assert not ch.inserted.get("loom.qa_sources")
-    await handle_tracker_source_add(_add_input())
-    rows = len(ch.inserted["loom.qa_sources"])
-    with pytest.raises(ValidationError) as ei:
-        await handle_tracker_source_set_mapping(
-            TrackerSourceSetMappingInput(org=ORG, name="clickstack", mapping=raw)
-        )
-    assert ei.value.to_detail()["code"] == "BAD_MAPPING" and named in str(ei.value)
-    assert len(ch.inserted["loom.qa_sources"]) == rows
-    assert "upstream_id" not in mappable_columns("github_issues")
-    assert "upstream_id" not in mappable_columns("github_prs")
-    assert m.deferred(m.parse(raw)) == [named]
     stored = m.parse(raw).to_json()
-    ch.inserted["loom.qa_sources"][-1]["mapping_json"] = stored
-    seen: dict[str, Any] = {}
+    seen: list[Any] = []
     real_probe = sources_app._probe_or_refuse
 
     async def spy(**kw: Any) -> Any:
-        seen.update(kw)
+        seen.append(kw["mapping"])
         return await real_probe(**{**kw, "mapping": None})
 
     monkeypatch.setattr(sources_app, "_probe_or_refuse", spy)
-    await handle_tracker_source_rotate(
-        TrackerSourceRotateInput(org=ORG, name="clickstack", user="loom_ro2", password="n3w")
+    await handle_tracker_source_add(_add_input(mapping=raw))
+    assert seen[-1].to_json() == stored
+    assert ch.inserted["loom.qa_sources"][-1]["mapping_json"] == stored
+    await handle_tracker_source_set_mapping(
+        TrackerSourceSetMappingInput(org=ORG, name="clickstack", mapping=raw)
     )
-    assert seen["mapping"].to_json() == stored
-    after = ch.inserted["loom.qa_sources"][-1]
-    assert after["mapping_json"] == stored and after["user"] == "loom_ro2"
+    assert seen[-1].to_json() == stored
+    assert ch.inserted["loom.qa_sources"][-1]["mapping_json"] == stored
+    assert "upstream_id" in mappable_columns("github_issues")
+    assert "upstream_id" in mappable_columns("github_prs")
 
 
 @pytest.mark.asyncio

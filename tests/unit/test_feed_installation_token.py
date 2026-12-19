@@ -403,11 +403,11 @@ async def test_a_record_ahead_of_the_build_is_refused(env):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("version", [1, 2, 3, 4, 5, 6])
+@pytest.mark.parametrize("version", [1, 2, 3, 4, 5, 6, 7])
 async def test_initialize_upgrades_a_version_2_record(env, monkeypatch, version):
     """Fails when `init` leaves an older record's version, writes the marker before a
     table, or rewrites a record that is current."""
-    assert app.SCHEMA_VERSION == 6
+    assert app.SCHEMA_VERSION == 7
     env.version = version
     events = []
 
@@ -429,10 +429,10 @@ async def test_initialize_upgrades_a_version_2_record(env, monkeypatch, version)
     monkeypatch.setattr(app.store, "owner", lambda ch: _owner(env))
     monkeypatch.setattr(app.store, "repositories", AsyncMock(return_value=[]))
     await app.initialize(ch, "team", OWNER)
-    marker = ("feed_owner", 6)
-    assert events.count(marker) == int(version != 6)
-    assert env.version == 6 and await app.require_owner(ch, "team", OWNER) == 6
-    if version != 6:
+    marker = ("feed_owner", 7)
+    assert events.count(marker) == int(version != 7)
+    assert env.version == 7 and await app.require_owner(ch, "team", OWNER) == 7
+    if version != 7:
         assert events[-1] == marker and len(events) == len(app.store.statements()) + 1
 
 

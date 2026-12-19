@@ -815,11 +815,12 @@ IDENTITY_COLUMNS: frozenset[str] = frozenset(
 )
 
 
-# A view writes an item's id as uuid5(NAMESPACE_DNS, "<kind>:<source_id>"), the form
-# an edge row names its ends by; the forms a reader accepts are `item_ids.py`'s.
 # ClickHouse has no uuid5(); this is the RFC 4122 v5 construction in SQL (SHA-1 of
 # namespace bytes + name, version and variant bits set), checked equal to Python's
-# uuid.uuid5 on ClickHouse 26.5.
+# uuid.uuid5 on ClickHouse 26.5. The DNS namespace serves the older item id formula and
+# the ids of the types that are not issues or PRs; an issue's or PR's id is
+# `item_ids.item_id`, over its own namespace, and the forms a reader accepts are
+# `item_ids.py`'s.
 _NAMESPACE_DNS_HEX = "6ba7b8109dad11d180b400c04fd430c8"
 
 
@@ -840,25 +841,62 @@ def uuid5_digest_sql(h: str) -> str:
     )
 
 
-# the kinds an item table's rows are, public and private (`item_ids.legacy_ids`)
-_ITEM_KIND = {"github_issues": "github_issue", "github_prs": "github_pr"}
-
-
 UUID5_FUNCTION = "loom_uuid5"
 
 
 def uuid5_function_sql() -> str:
-    """The one-time SQL function a team's views call for ids (idempotent)."""
+    """The one-time SQL function a team's views call for the ids of the types that are not
+    issues or PRs (idempotent)."""
     return f"CREATE FUNCTION IF NOT EXISTS {UUID5_FUNCTION} AS (name) -> {uuid5_sql('name')};"
 
 
-def derived_id_sql(table: str) -> str | None:
-    """`id` for an item table, from the view's own `source_id` and
-    `is_private` (aliases in the same SELECT); None for other tables."""
-    kind = _ITEM_KIND.get(table)
-    if kind is None:
+def derived_id_sql(table: str, *, upstream: bool) -> str | None:
+    """`id` for an item table, from the view's own `upstream_id` when it has one
+    (`upstream`), else its `source_id` (aliases in the same SELECT); None for other
+    tables."""
+    from server.tracker.domain.item_ids import FAMILY_OF_TABLE, ITEM_ID_FUNCTION
+
+    family = FAMILY_OF_TABLE.get(table)
+    if family is None:
         return None
-    return f"{UUID5_FUNCTION}(concat(if(is_private = 1, '{kind}_private:', '{kind}:'), source_id))"
+    key = "if(upstream_id != '', upstream_id, source_id)" if upstream else "source_id"
+    return f"{ITEM_ID_FUNCTION}('{family}', {key})"
+
+
+def _end_id_template(end: str) -> str:
+    """An edge end's `id` in a view template, from its type and the `<end>_source_id`
+    placeholder the view's author replaces: the item id over `source_id` for an issue or
+    PR, the older formula for every other type (`item_ids.end_id_sql`)."""
+    from server.tracker.domain.item_ids import ITEM_ID_FUNCTION, LEGACY_KIND
+
+    typ, ref = f"{end}_type", f"<{end}_source_id>"
+    issue, pr = LEGACY_KIND["issue"], LEGACY_KIND["change"]
+    return (
+        f"if({typ} IN ('{issue}', '{pr}'), "
+        f"{ITEM_ID_FUNCTION}(if({typ} = '{issue}', 'issue', 'change'), {ref}), "
+        f"{UUID5_FUNCTION}(concat({typ}, ':', {ref})))"
+    )
+
+
+def _functions_header(body: str) -> str:
+    """The statements that create the id functions a view template's `body` calls, under a
+    line that says why; '' when it calls none."""
+    from server.tracker.domain.item_ids import ITEM_ID_FUNCTION, item_id_function_sql
+
+    called = [
+        (name, sql)
+        for name, sql in (
+            (ITEM_ID_FUNCTION, item_id_function_sql()),
+            (UUID5_FUNCTION, uuid5_function_sql()),
+        )
+        if f"{name}(" in body
+    ]
+    if not called:
+        return ""
+    names = " and ".join(name for name, _ in called)
+    verb = "makes" if len(called) == 1 else "make"
+    statements = "\n".join(sql for _, sql in called)
+    return f"-- ids: loom derives them locally; {names} {verb} the same ones\n{statements}\n\n"
 
 
 def concrete_type(family: str) -> str:
@@ -901,7 +939,8 @@ CONTRACT_RELATIONS: tuple[str, ...] = (
 # beside the column before anyone connects, so the view's author knows what
 # to map. A column without a note is self-explanatory from its name.
 COLUMN_NOTES: dict[str, str] = {
-    "id": "derived from source_id — the template's expression is exact; keep it",
+    "id": "derived from upstream_id when the view has it, else source_id; the template's "
+    "expression is exact, keep it",
     "source_id": "'Org/repo#number' — the repository must be one the tracker lists",
     "number": "the issue or PR number",
     "pr_number": "the PR number (= number)",
@@ -934,7 +973,7 @@ COLUMN_NOTES: dict[str, str] = {
     "from_id": "the item an edge starts at — the template derives it from that item's "
     "'Org/repo#number'",
     "to_id": "the item an edge ends at — derived the same way",
-    "from_type": "github_issue / github_pr / core_incident / support_case (+ _private)",
+    "from_type": "github_issue / github_pr / core_incident / support_case",
     "to_type": "as from_type",
     "rel_type": " / ".join(CONTRACT_RELATIONS) + ", or an alias the namespace registers",
 }
@@ -1011,6 +1050,13 @@ def view_templates(
         if want is None:
             continue
         have = (rep.described if described is None else described).get(table) or {}
+        # a view that holds `upstream_id` keeps it, and its ids follow it
+        stable = FEATURES["stable_ids"].get(table, {})
+        upstream = bool(stable) and all(
+            c in have and family_ok(f, have[c]) for c, f in stable.items()
+        )
+        if upstream:
+            want = {**want, **stable}
         covered = rep.projection(table)
         items: list[tuple[str, str]] = []  # (expression, comment)
         for col, fam in want.items():
@@ -1025,20 +1071,15 @@ def view_templates(
                         f"is {have[col]}, the contract reads {fam}",
                     )
                 )
-            elif col == "id" and derived_id_sql(table):
-                # Derived from source_id — exactly what loom computes
-                items.append(
-                    (
-                        f"{derived_id_sql(table)} AS id",
-                        "derived from source_id and is_private — keep as is",
-                    )
-                )
+            elif col == "id" and (derived := derived_id_sql(table, upstream=upstream)):
+                # exactly what loom computes
+                key = "upstream_id, else source_id" if upstream else "source_id"
+                items.append((f"{derived} AS id", f"derived from {key} — keep as is"))
             elif table == "edges" and col in ("from_id", "to_id"):
                 end = col.split("_")[0]
-                expr = f"{UUID5_FUNCTION}(concat({end}_type, ':', <{end}_source_id>))"
                 items.append(
                     (
-                        f"{expr} AS {col}",
+                        f"{_end_id_template(end)} AS {col}",
                         f"MUST map: replace <{end}_source_id> with the {end} item's "
                         "'Org/repo#number'",
                     )
@@ -1059,14 +1100,8 @@ def view_templates(
         # DEFINER — the view reads with its creator's rights, so
         # loom's read-only user needs SELECT on the view only; a plain view reads
         # with the reader's rights and every read through it is ACCESS_DENIED
-        uses_fn = UUID5_FUNCTION in body
         out[table] = (
-            (
-                f"-- ids: loom derives uuid5 ids locally; this function makes the same ones\n"
-                f"{uuid5_function_sql()}\n\n"
-                if uses_fn
-                else ""
-            )
+            _functions_header(body)
             + f"-- <your_table>: the table the record lives in, never {rep.database}.{table}\n"
             f"CREATE OR REPLACE VIEW {rep.database}.{table}\n"
             "DEFINER = CURRENT_USER SQL SECURITY DEFINER AS\n"

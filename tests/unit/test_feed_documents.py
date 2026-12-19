@@ -248,7 +248,7 @@ def test_the_tracker_views_are_unchanged():
     assert len(views) == 3
     # The contract views a tracker source reads: the documents change none of them.
     assert hashlib.sha256("\n".join(views).encode()).hexdigest() == (
-        "e25191da44ea6d41efce34a3a4bd10703de44e3c88cedad1185ba7d808ea2de5"
+        "66e58ac1b7301761d70e939899972459b7056ab09c4648d20296c7bf11c50b3f"
     )
     assert set(store.VIEWS) == {"github_issues", "github_prs", "edges", "documents"}
 
@@ -294,8 +294,8 @@ async def test_initialize_creates_the_table_before_the_marker(monkeypatch, versi
     # Every repository's rebuild starts again before the marker: a cut upgrade leaves the
     # older marker, so the next init repeats both.
     restarted = rows[0] | {"cursors": json.dumps({"documents": 0, "items": "x"})}
-    assert table < view < events.index(restarted) < events.index(6) == len(events) - 1
-    assert app.SCHEMA_VERSION == 6 and stored["version"] == 6
+    assert table < view < events.index(restarted) < events.index(7) == len(events) - 1
+    assert app.SCHEMA_VERSION == 7 and stored["version"] == 7
 
 
 @pytest.mark.asyncio

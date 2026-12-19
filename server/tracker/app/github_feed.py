@@ -29,10 +29,12 @@ TURN_TIMEOUT_S = 120  # not a setting: execution ceiling for one operator CLI tu
 # Version 4 adds feed_documents and the documents view.
 # Version 5 adds feed_filters, the ignore lists the composer applies.
 # Version 6 adds comment ignore lists and the shared composer's documents.
-SCHEMA_VERSION = 6
+# Version 7 adds `upstream_id` to the item tables, and the item views derive ids from it.
+SCHEMA_VERSION = 7
 _DOCUMENTS_VERSION = 4
 _FILTERS_VERSION = 5
 _COMMENT_FILTERS_VERSION = 6
+_UPSTREAM_ID_VERSION = 7
 # not a setting: the issues one read and one insert compose; the rebuild cursor moves by it.
 DOCUMENT_BATCH = 500
 # not a setting: the repository rows one read of a list change takes.
@@ -486,6 +488,11 @@ async def _publish(
         for table, items in tables.items():
             # Readers can learn this table's part before repository metadata.
             stamped = [item | {"is_private": int(proof.private)} for item in items]
+            if version < _UPSTREAM_ID_VERSION:
+                # An older record's item tables have no `upstream_id` until `init` adds it,
+                # and its views derive ids from `source_id` until then.
+                for item in stamped:
+                    item.pop("upstream_id", None)
             await store.put_items(
                 ch, table, stamped, identity(row["org"], spec.actor), row["repository"]
             )

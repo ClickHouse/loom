@@ -23,6 +23,8 @@ import server.tracker.app.onboarding as ob
 from server.core.errors import ValidationError
 from server.tracker.app.sources import handle_tracker_source_add
 from server.tracker.domain import contract as rc
+from server.tracker.domain.item_ids import item_id
+from tests.unit.clickhouse_local import CLICKHOUSE, run
 from tests.unit.test_tracker_source_add import (  # noqa: F401 — _cfg is the autouse fixture
     RO_GRANTS,
     _add_input,
@@ -135,13 +137,50 @@ def test_templates_are_definer_views_with_derived_ids() -> None:
     for table, sql in t.items():
         assert "DEFINER = CURRENT_USER SQL SECURITY DEFINER AS" in sql, table
     issues = t["github_issues"]
-    assert issues.startswith("-- ids: loom derives uuid5 ids locally")
+    assert issues.startswith("-- ids: loom derives them locally; loom_item_id makes the same ones")
+    # no visibility enters an item's id: a private row is the public row's item
+    assert "loom_item_id('issue', source_id) AS id," in issues and "'_private" not in issues
+    assert "loom_item_id('change', source_id) AS id," in t["github_prs"]
     assert (
-        "loom_uuid5(concat(if(is_private = 1, 'github_issue_private:', 'github_issue:'), source_id)) AS id,"
-        in issues
+        "if(from_type IN ('github_issue', 'github_pr'), loom_item_id(if(from_type = "
+        "'github_issue', 'issue', 'change'), <from_source_id>), "
+        "loom_uuid5(concat(from_type, ':', <from_source_id>))) AS from_id,"
+    ) in t["edges"]
+    # only the tables that carry ids declare the functions they call
+    assert "loom_uuid5" not in issues and "CREATE FUNCTION" not in t["checks"]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("upstream", [False, True])
+def test_an_item_template_runs_and_derives_the_id_loom_does(upstream: bool) -> None:
+    """The issue template, run as written over a team's table, gives the id loom derives:
+    from `upstream_id` when the table holds it, which the view keeps, else `source_id`."""
+    issues = {
+        "source_id": "String",
+        "number": "UInt64",
+        "url": "String",
+        "title": "String",
+        "body": "String",
+        "created_at": "DateTime64(3)",
+        **({"upstream_id": "String"} if upstream else {}),
+    }
+    rep = rc.diff("s", "loom_tracker", {**_full_schema(), "github_issues": issues})
+    sql = rc.view_templates(rep)["github_issues"].replace("<your_table>", "loom_tracker.raw")
+    assert ("upstream_id," in sql) is upstream
+    columns = ", ".join(f"{name} {kind}" for name, kind in issues.items())
+    values = "'acme/widgets#7', 7, '', '', '', now64(3)" + (", 'U7'" if upstream else "")
+    rows = run(
+        [
+            "CREATE DATABASE loom_tracker",
+            f"CREATE TABLE loom_tracker.raw ({columns}) ENGINE = Memory",
+            f"INSERT INTO loom_tracker.raw SELECT {values}",
+            *(s for s in sql.rstrip().rstrip(";").split(";\n") if s.strip()),
+        ],
+        "SELECT toString(id) AS id, is_private FROM loom_tracker.github_issues",
     )
-    assert "loom_uuid5(concat(from_type, ':', <from_source_id>)) AS from_id," in t["edges"]
-    assert "loom_uuid5" not in t["checks"]  # only the tables that carry ids declare the function
+    assert rows == [
+        {"id": str(item_id("issue", "U7" if upstream else "acme/widgets#7")), "is_private": 0}
+    ]
 
 
 def test_every_template_still_separates_columns_before_the_comment() -> None:

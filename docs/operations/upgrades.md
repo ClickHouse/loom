@@ -472,6 +472,29 @@ org the tracker sources name, the operator's and the self-service ones. They rea
 self-service sources from the deployment's ClickHouse, `loom tracker-contract-check`
 included, which checks them with the operator's.
 
+## Tracker item ids
+
+An issue's or pull request's id follows the source's `upstream_id`, else its `source_id`,
+with no visibility in it ([item ids](../features/tracker/record-contract.md#item-ids)): a
+mapped source and the tracker feeds derive it so, and an edge end is the id over the end's
+`source_id`. No migration is involved. Upgrade in this order:
+
+1. Run a release whose `tracker.source.check` reports `id_basis` on every replica first.
+   Such a replica reads an item's edges under every form of its id, the `source_id` form
+   included; an older one reads them under the earlier formula alone and drops the links
+   of a mapped source or an upgraded feed record.
+2. Roll out this release. During the rollout each replica derives a mapped source's ids
+   in its own process, so a replica of either release reads a mapped source whole.
+3. For each [feed record](../features/tracker/github-feed.md#item-ids), grant the writer `DROP VIEW` and `ALTER ADD COLUMN` on the record's database, then,
+   once every scheduled feed job runs this release, run `loom tracker-feed init` once with
+   the record's usual flags. Until then `sync` writes items without their upstream id, and
+   their ids keep the earlier `source_id` form. A feed job of the earlier release refuses
+   the upgraded record.
+4. A team whose own views write the earlier id formula may move them to the templates
+   `tracker.contract` returns only once every replica runs this release: an earlier
+   replica resolves an edge's far end by row id, and drops it when the row's id follows
+   `upstream_id`.
+
 ## The speaker erasure request
 
 `erasure.request` with `scope_type` `speaker` (the speaker erasure) changes in a later minor

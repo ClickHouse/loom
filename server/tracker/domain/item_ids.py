@@ -2,11 +2,15 @@
 
 An item's id is uuid5 over a fixed Loom namespace and `<family>:<upstream key>`, the key
 being the source's stable `upstream_id` where it has one, else `source_id`; no visibility
-enters it. Writers still emit the older forms, uuid5 over the DNS namespace and
-`<kind>:<source_id>` with a `_private` kind for a private row, and an edge row keeps the
-form its writer emitted. So a reader binds every form of an item: its row id, the stable
-id, the `source_id` form, both older forms, and the forms of each earlier `source_id` a
-moved item had (`item_aliases`).
+enters it. A mapped source, the feed's views and the view templates (`loom_item_id`)
+derive it so. An edge row names its ends by `source_id` and carries no upstream id, so an
+issue or PR end is the id over its `source_id`, and a reader that compares an item row
+with an edge end compares every form `end_forms_sql` gives. A team's own views may still
+write the older forms, uuid5 over the DNS namespace and `<kind>:<source_id>` with a
+`_private` kind for a private row, and an edge row keeps the form its writer emitted. So
+a reader binds every form of an item: its row id, the stable id, the `source_id` form,
+both older forms, and the forms of each earlier `source_id` a moved item had
+(`item_aliases`).
 """
 
 from __future__ import annotations
@@ -25,9 +29,11 @@ TRACKER_ITEM_NS: Final = UUID("09891ca3-7e00-51e5-a5cc-5cdee0d90e71")
 Family = Literal["issue", "change"]
 FAMILY_OF_TABLE: Final[dict[str, Family]] = {"github_issues": "issue", "github_prs": "change"}
 # each family's edge type, which its older ids are derived from
-LEGACY_KIND: Final[dict[Family, str]] = {f: DERIVED_IDS[t][0] for t, f in FAMILY_OF_TABLE.items()}
+LEGACY_KIND: Final[dict[Family, str]] = {f: DERIVED_IDS[t] for t, f in FAMILY_OF_TABLE.items()}
 # The earlier `source_id`s read per moved item.
 EARLIER_MAX: Final = 8  # not a setting: an edges read binds up to 4 + 3 x 8 forms per ref
+# The SQL function a team's views derive item ids with (`item_id_function_sql`).
+ITEM_ID_FUNCTION: Final = "loom_item_id"
 
 
 def item_id(family: Family, upstream_key: str) -> UUID:
@@ -37,6 +43,51 @@ def item_id(family: Family, upstream_key: str) -> UUID:
 def item_id_sql(family: Family, key_expr: str) -> str:
     """`item_id` in ClickHouse, over the String expression `key_expr`."""
     return uuid5_sql(f"concat('{family}:', {key_expr})", namespace_hex=TRACKER_ITEM_NS.hex)
+
+
+def item_id_function_sql() -> str:
+    """The one-time SQL function a team's views call for item ids (idempotent):
+    `loom_item_id(family, key)` is `item_id(family, key)`."""
+    body = uuid5_sql("concat(family, ':', key)", namespace_hex=TRACKER_ITEM_NS.hex)
+    return f"CREATE FUNCTION IF NOT EXISTS {ITEM_ID_FUNCTION} AS (family, key) -> {body};"
+
+
+def end_id_sql(type_expr: str, ref_expr: str) -> str:
+    """An edge end's id from its type and its `source_id`: the id over `source_id` for an
+    issue or PR type, with or without the `_private` suffix, and the older formula for
+    every other type."""
+    base = f"replaceRegexpOne({type_expr}, '_private$', '')"
+    items = "".join(
+        f"{base} = '{kind}', {item_id_sql(family, ref_expr)}, "
+        for family, kind in LEGACY_KIND.items()
+    )
+    other = f"concat({type_expr}, ':', {ref_expr})"
+    return f"multiIf({items}{uuid5_sql(other)})"
+
+
+def _source_form_sql(table: str, *, upstream: bool) -> str | None:
+    """The id over `source_id` of a row of `table`, where it may differ from the row's
+    `id`: an issue or PR table whose ids may follow `upstream_id`."""
+    family = FAMILY_OF_TABLE.get(table)
+    if family is None or not upstream:
+        return None
+    return item_id_sql(family, "source_id")
+
+
+def end_forms_sql(table: str, *, upstream: bool) -> str:
+    """The edge-end forms a row of `table` answers to, an `Array(UUID)` expression: its
+    `id`, and the id over its `source_id` for an issue or PR table whose ids may follow
+    `upstream_id` (`upstream`)."""
+    form = _source_form_sql(table, upstream=upstream)
+    return "[id]" if form is None else f"arrayDistinct([id, {form}])"
+
+
+def end_in_sql(table: str, subquery: str, *, upstream: bool) -> str:
+    """Whether a row of `table` is an edge end among the ids `subquery` selects, over the
+    forms `end_forms_sql` gives; ClickHouse builds the subquery's set once."""
+    form = _source_form_sql(table, upstream=upstream)
+    match = f"id IN ({subquery})"
+    return match if form is None else f"({match} OR {form} IN ({subquery}))"
 
 
 def legacy_id(kind: str, source_id: str) -> UUID:
@@ -93,12 +144,17 @@ def id_forms(
 __all__ = [
     "EARLIER_MAX",
     "FAMILY_OF_TABLE",
+    "ITEM_ID_FUNCTION",
     "LEGACY_KIND",
     "TRACKER_ITEM_NS",
     "Family",
+    "end_forms_sql",
+    "end_id_sql",
+    "end_in_sql",
     "forms_sql",
     "id_forms",
     "item_id",
+    "item_id_function_sql",
     "item_id_sql",
     "legacy_id",
     "legacy_ids",

@@ -22,10 +22,14 @@ IDENTITY = {name: "team" if name == "org" else "-" for name in store.IDENTITY}
 
 
 @pytest.mark.parametrize("table", ["github_issues", "github_prs"])
-def test_a_feed_table_and_view_name_no_upstream_id(table):
-    """An existing feed table has no `upstream_id`, so neither its DDL nor its view names it."""
-    assert "upstream_id" not in store.item_columns(table)
-    assert "upstream_id" not in store.item_view(table)
+def test_a_feed_table_holds_upstream_id_and_its_view_derives_the_id_from_it(table):
+    """The id follows `upstream_id`, else `source_id`, and never the visibility, so a
+    visibility change or a move keeps it; the view is replaced, so `init` updates it."""
+    assert store.item_columns(table)["upstream_id"] == "String"
+    view = store.item_view(table)
+    assert view.startswith(f"CREATE OR REPLACE VIEW {table} ")
+    assert "if(i.upstream_id != '', i.upstream_id, i.source_id)" in view
+    assert "'_private'" not in view
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="no clickhouse binary")

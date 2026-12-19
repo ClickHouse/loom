@@ -175,7 +175,7 @@ def test_the_filter_table_is_keyed_by_kind_and_value_and_created_before_the_view
     views = [i for i, s in enumerate(statements) if s.startswith("CREATE VIEW")]
     assert statements.index(table) < min(views)
     assert "feed_filters" in store.TABLES and app._FILTERS_VERSION == 5
-    assert app.SCHEMA_VERSION == app._COMMENT_FILTERS_VERSION == 6
+    assert app._COMMENT_FILTERS_VERSION == 6 and app.SCHEMA_VERSION == 7
 
 
 async def test_the_list_reads_filter_on_the_sort_key_and_name_no_body():
@@ -631,12 +631,12 @@ async def test_the_ignore_command_refuses_what_it_cannot_apply(memory, monkeypat
         "labels": {"b": {"documents_hidden": 0}},
         "logins": {"c": {"documents_hidden": 0}, "d": {"documents_hidden": 0}},
         "comment_logins": {},
-        "schema_version": 6,
+        "schema_version": 7,
     }
     # The three lists share the bound.
     with pytest.raises(domain.FeedInputError, match="hold at most 3 values"):
         await _ignore(comment_login=["e"])
-    memory.version = 7
+    memory.version = app.SCHEMA_VERSION + 1
     with pytest.raises(domain.FeedInputError, match="another deployment or schema"):
         await _ignore(label=["e"])
 
@@ -741,7 +741,7 @@ async def test_removing_a_filter_brings_the_issue_back_after_the_rebuild(local, 
         "labels": {"spam": {"documents_hidden": 1}},
         "logins": {},
         "comment_logins": {},
-        "schema_version": 6,
+        "schema_version": 7,
     }
     # The change wrote no document: the rows wait for the rebuild its cursor asks for.
     assert await local.query_all(VIEW) == first
@@ -841,7 +841,7 @@ async def test_a_comment_login_hides_its_issue_comments_and_keeps_its_issues(loc
         "ghost": {"comments_hidden": 0},
         "release-bot": {"comments_hidden": 1},
     }
-    assert (report["logins"], report["schema_version"]) == ({}, 6)
+    assert (report["logins"], report["schema_version"]) == ({}, 7)
     await _rebuild(local)
     documents = await local.query_all(VIEW)
     assert [row["deleted"] for row in documents] == [0, 0]
@@ -1025,7 +1025,7 @@ def test_no_flag_prints_both_lists_with_their_counts(
         "labels": {"spam": {"documents_hidden": 2}, "wontfix": {"documents_hidden": 1}},
         "logins": {"ghost": {"documents_hidden": 0}, "release-bot": {"documents_hidden": 2}},
         "comment_logins": {},
-        "schema_version": 6,
+        "schema_version": 7,
     }
     # Reading the lists wrote nothing: no list row and no cursor.
     assert asyncio.run(_versions(record)) == before

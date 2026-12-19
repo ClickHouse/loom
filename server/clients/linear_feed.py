@@ -33,7 +33,7 @@ query FeedIssues($team: ID!, $since: DateTimeOrDuration!, $until: DateTimeOrDura
   issues(filter: { team: { id: { eq: $team } }, updatedAt: { gte: $since, lte: $until } },
          orderBy: updatedAt, first: $first, after: $after, includeArchived: true) {
     nodes {
-      number title description priority createdAt updatedAt completedAt canceledAt trashed
+      id number title description priority createdAt updatedAt completedAt canceledAt trashed
       team { id }
       state { type }
       creator { displayName }

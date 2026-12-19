@@ -6,6 +6,7 @@ dropped with its edge, uncounted. One link held under two forms is answered once
 from __future__ import annotations
 
 import importlib
+import re
 from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID
@@ -16,14 +17,18 @@ from server.tracker.domain import contract as rc
 from server.tracker.domain.item_ids import EARLIER_MAX, id_forms, item_id, legacy_id, legacy_ids
 from server.tracker.store.source import TrackerSource, base, reset_cache_for_tests
 from server.tracker.store.source import contract_reports as reports
+from server.tracker.store.source.source_health import _matched_sql
 from tests.unit._tracker_statements import (
+    CALLS,
     ESCALATIONS,
     ORG,
     REPO,
     SOURCE,
     T0,
     T1,
+    Captured,
     RecordingGate,
+    capture,
     configure,
 )
 from tests.unit.test_tracker_sources import _full_schema
@@ -127,11 +132,23 @@ class Tracker:
                 for sid, i in reached.items()
                 if sid in params["refs"] and f"'{_FAMILY[i['kind']]}' AS family" in sql
             ]
-        key, values = ("sid", params["cur"]) if "{cur:" in sql else ("id", params["ids"])
+        rows = [i for i in reached.values() if f".{_TABLE[i['kind']]} " in sql]
+        if "{cur:" in sql:
+            return [
+                {"id": i["id"], "source_id": i["sid"], "kind": i["kind"]}
+                for i in rows
+                if i["sid"] in params["cur"]
+            ]
+        # by every form the statement reads a row under: its id, and its source_id form
+        # where its ids may follow `upstream_id`, each found under the form matched
+        both = "arrayDistinct([id, " in sql
         return [
-            {"id": i["id"], "source_id": i["sid"], "kind": i["kind"]}
-            for i in reached.values()
-            if i[key] in values and f".{_TABLE[i['kind']]} " in sql
+            {"id": i["id"], "end_id": form, "source_id": i["sid"], "kind": i["kind"]}
+            for i in rows
+            for form in dict.fromkeys(
+                [i["id"], *([str(item_id(_FAMILY[i["kind"]], i["sid"]))] if both else [])]
+            )
+            if form in params["ids"]
         ]
 
 
@@ -458,3 +475,81 @@ async def test_on_ids_in_the_older_forms_the_answer_is_the_one_before(monkeypatc
 def test_the_ids_derived_from_a_ref_alone_are_gone(module: str, name: str) -> None:
     with pytest.raises(AttributeError):
         getattr(importlib.import_module(module), name)
+
+
+# an issue's or PR's id over its `source_id`, as `item_ids.end_forms_sql` renders it
+_SOURCE_FORM = re.compile(r"concat\('(issue|change):', source_id\)")
+_FAMILY_OF = {"github_issues": "issue", "github_prs": "change"}
+# the readers that compare an issue or PR row with an edge end
+_END_READERS = {
+    "duplicate_gold",
+    "duplicate_negatives",
+    "duplicates_of",
+    "edges_from",
+    "escalation_context",
+    "fix_prs_of_issue",
+    "fix_prs_of_issues",
+    "merged_pr_outcomes",
+    "release_blockers_with_fixes",
+}
+
+
+def _without_upstream_ids() -> dict[str, dict[str, str]]:
+    described = _full_schema()
+    for table in _FAMILY_OF:
+        described[table] = {c: f for c, f in described[table].items() if c != "upstream_id"}
+    return described
+
+
+async def _every_statement(monkeypatch) -> list[tuple[str, Captured]]:
+    """Every statement each reader sends, on a standard and a restricted namespace."""
+    out = []
+    for ns in (NS, CASES_NS):
+        for reader, call in CALLS:
+            sent, _ = await capture(monkeypatch, ns, reader, restricted={CASES_NS}, call=call)
+            out += [(reader, statement) for statement in sent]
+    return out
+
+
+def _item_tables(sql: str) -> set[str]:
+    return set(re.findall(r"\bloom\.(github_issues|github_prs)\b", sql)) & set(_FAMILY_OF)
+
+
+async def test_every_comparison_of_an_item_row_with_an_edge_end_reads_its_source_id_form(
+    monkeypatch,
+) -> None:
+    """An edge row names its ends by `source_id`, and a row whose id follows `upstream_id`
+    holds another id: every statement that compares an issue or PR row with an edge end,
+    or resolves a far end by id, compares the row's `source_id` form too. A statement that
+    compares a row's `id` alone fails here."""
+    compared: set[str] = set()
+    for reader, statement in await _every_statement(monkeypatch):
+        sql = statement.sql
+        if not (".edges" in sql or " AS end_id" in sql) or not _item_tables(sql):
+            continue
+        compared.add(reader)
+        forms = set(_SOURCE_FORM.findall(sql))
+        assert {_FAMILY_OF[t] for t in _item_tables(sql)} <= forms, (reader, sql)
+    assert compared == _END_READERS
+
+
+async def test_without_upstream_ids_no_statement_reads_a_source_id_form(monkeypatch) -> None:
+    """A source whose issues and PRs hold no `upstream_id` has ids that follow `source_id`:
+    its row's `id` is the form an edge names it by, and no statement computes another."""
+    reports.mark_for_tests(SOURCE, rc.diff(SOURCE, "loom", _without_upstream_ids()))
+    for reader, statement in await _every_statement(monkeypatch):
+        assert not _SOURCE_FORM.search(statement.sql), reader
+
+
+def test_with_no_report_yet_a_row_is_compared_under_both_forms() -> None:
+    reports.reset_for_tests()
+    source = TrackerSource(ORG, NS)
+    assert _SOURCE_FORM.search(source._end_forms("github_issues"))
+    assert source._end_forms("support_cases") == "[id]"
+
+
+def test_the_dangling_edge_sample_matches_an_item_row_under_its_source_id_form() -> None:
+    with_ids = _matched_sql(rc.diff(SOURCE, "loom", _full_schema()), "loom")
+    assert set(_SOURCE_FORM.findall(with_ids)) == {"issue", "change"}
+    without = _matched_sql(rc.diff(SOURCE, "loom", _without_upstream_ids()), "loom")
+    assert not _SOURCE_FORM.search(without)

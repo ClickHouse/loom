@@ -271,9 +271,9 @@ class PrReads(SourceBase):
         with the flags that tell the trunk fix from its derivatives. The issue's
         row is read by key under the scope, with every id an edge may name it by;
         then one statement: the edge range (`rel_type` leads the sort key) feeds a
-        keyed-by-id read of the PR rows; a PR's id is not in its sort key, so the
-        read is a scan of two narrow columns and gets the text budget, not the
-        300 ms point-read budget."""
+        read of the PR rows by every form an edge end names each by; a PR's id is not
+        in its sort key, so the read is a scan of two narrow columns and gets the text
+        budget, not the 300 ms point-read budget."""
         from server.tracker.domain.namespaces import ref_of
 
         repos = self.repos()
@@ -287,14 +287,15 @@ class PrReads(SourceBase):
         ids = sorted(await self._our_items(refs, tables=("github_issues",)))
         if not ids:
             return []
+        fixing = (
+            f"SELECT from_id FROM {self.db}.edges"
+            " WHERE rel_type IN {fixes:Array(String)} AND to_id IN {ids:Array(UUID)}"
+        )
         sql = f"""
             SELECT source_id, pr_number, title, url, base_branch, minor_version, is_merged,
                    is_backport_pr, is_cherrypick_pr, closed_at
             FROM {self.db}.github_prs FINAL
-            WHERE {self._item_scope()}id IN (
-                SELECT from_id FROM {self.db}.edges
-                WHERE rel_type IN {{fixes:Array(String)}} AND to_id IN {{ids:Array(UUID)}}
-            )
+            WHERE {self._item_scope()}{self._end_in("github_prs", fixing)}
             ORDER BY is_merged DESC, is_backport_pr, pr_number DESC
             LIMIT 32
         """
@@ -331,7 +332,8 @@ class PrReads(SourceBase):
         in one statement. `issues` are (repo, number); a repo the namespace
         does not index is dropped. The edge's issue end (`to_id`) comes back
         with each PR row so the rows map to their issue: the issue rows are read
-        by key under the scope first, with every id an edge may name each by."""
+        by key under the scope first, with every id an edge may name each by, and a
+        PR row joins its edge under every form an edge end names it by."""
         from server.tracker.domain.namespaces import ref_of
 
         repos = set(self.repos())
@@ -366,11 +368,12 @@ class PrReads(SourceBase):
                    p.is_backport_pr AS is_backport_pr, p.closed_at AS merged_at
             FROM ({fix_edges}) AS e
             INNER JOIN (
-                SELECT id, pr_number, title, state, base_branch, minor_version, is_merged,
-                       is_backport_pr, closed_at
+                SELECT f AS end_id, pr_number, title, state, base_branch, minor_version,
+                       is_merged, is_backport_pr, closed_at
                 FROM {self.db}.github_prs FINAL
-                WHERE {self._item_scope()}id IN (SELECT from_id FROM ({fix_edges}))
-            ) AS p ON p.id = e.from_id
+                ARRAY JOIN {self._end_forms("github_prs")} AS f
+                WHERE {self._item_scope()}f IN (SELECT from_id FROM ({fix_edges}))
+            ) AS p ON p.end_id = e.from_id
             ORDER BY p.is_merged DESC, p.is_backport_pr, p.pr_number DESC
             LIMIT 256
         """

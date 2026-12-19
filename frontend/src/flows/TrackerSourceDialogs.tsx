@@ -882,9 +882,10 @@ function ViewsStep({ org, database }: { org: string; database: string }) {
             ))}
             <p className="text-xs text-text-muted">
               The templates create <span className="font-mono">DEFINER</span> views (they read with your rights, so
-              Loom's user needs access to the views only) and a <span className="font-mono">loom_uuid5</span> function
-              that makes each item's <span className="font-mono">id</span> from its{" "}
-              <span className="font-mono">source_id</span> — the same id Loom computes. Keep both.
+              Loom's user needs access to the views only) and the <span className="font-mono">loom_item_id</span> and{" "}
+              <span className="font-mono">loom_uuid5</span> functions that make each row's{" "}
+              <span className="font-mono">id</span> from its <span className="font-mono">upstream_id</span> or{" "}
+              <span className="font-mono">source_id</span> — the same id Loom computes. Keep them.
             </p>
           </section>
           <section aria-label="Read-only user" className="space-y-2">

@@ -313,9 +313,10 @@ class ItemReads(SourceBase):
             return []
         priv = self._item_scope()
         # `ids` is every form of the row in scope `number` names, an issue or a PR; the
-        # side an edge is ours on is the one naming one of them. Rows of one relation and
-        # other end are one link, and an issue linked under two of our forms is answered
-        # once, so the limit counts issues
+        # side an edge is ours on is the one naming one of them, and the other end matches
+        # an issue row under every form it answers to. Rows of one relation and other end
+        # are one link, and an issue linked under two of our forms is answered once, so the
+        # limit counts issues
         sql = f"""
             WITH linked AS (
                 SELECT transform(rel_type, {{spellings:Array(String)}}, {{names:Array(String)}},
@@ -333,10 +334,12 @@ class ItemReads(SourceBase):
                    i.primary_component AS primary_component, i.created_at AS created_at,
                    i.closed_at AS closed_at, i.state_reason AS state_reason
             FROM linked AS l
-            INNER JOIN (SELECT id, source_id, url, title, severity_level, primary_component,
-                               created_at, closed_at, state_reason
+            INNER JOIN (SELECT f AS end_id, source_id, url, title, severity_level,
+                               primary_component, created_at, closed_at, state_reason
                         FROM {self.db}.github_issues FINAL
-                        WHERE {priv}id IN (SELECT other_id FROM linked)) AS i ON i.id = l.other_id
+                        ARRAY JOIN {self._end_forms("github_issues")} AS f
+                        WHERE {priv}f IN (SELECT other_id FROM linked)) AS i
+              ON i.end_id = l.other_id
             ORDER BY rel_type = {{duplicate:String}} DESC, created_at DESC
             LIMIT 1 BY rel_type, direction, source_id
             LIMIT {{limit:UInt32}}
@@ -492,8 +495,9 @@ class ItemReads(SourceBase):
             return []
         lacking = await self._parts_lacking("release_blockers")
         # the blockers' issue rows by key, which give every id an edge may name each by;
-        # then their `fixes` edges joined to the fixing PRs, whose ids are not in their sort
-        # key: a scan of two narrow columns, under the text budget as `fix_prs_of_issues`
+        # then their `fixes` edges joined to the fixing PRs under every form an edge end
+        # names each by, whose ids are not in their sort key: a scan of two narrow columns,
+        # under the text budget as `fix_prs_of_issues`
         issues = await self._item_rows(
             "blocker_issues",
             sids,
@@ -515,10 +519,11 @@ class ItemReads(SourceBase):
                            p.is_merged AS is_merged, p.minor_version AS minor_version
                     FROM ({fixes}) AS e
                     INNER JOIN (
-                        SELECT id, source_id, is_merged, minor_version
+                        SELECT f AS end_id, source_id, is_merged, minor_version
                         FROM {self.db}.github_prs FINAL
-                        WHERE {self._item_scope()}id IN (SELECT from_id FROM ({fixes}))
-                    ) AS p ON p.id = e.from_id
+                        ARRAY JOIN {self._end_forms("github_prs")} AS f
+                        WHERE {self._item_scope()}f IN (SELECT from_id FROM ({fixes}))
+                    ) AS p ON p.end_id = e.from_id
                     LIMIT 1000""",
                 {"fixes": fix_spellings, "ids": ids},
                 cache_key=[ids, fix_spellings],

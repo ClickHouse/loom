@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from typing import Any, Final
 
 from server.tracker.domain.contract import ContractReport
-from server.tracker.domain.item_ids import FAMILY_OF_TABLE, forms_sql
+from server.tracker.domain.item_ids import FAMILY_OF_TABLE, end_forms_sql, forms_sql
 from server.tracker.domain.scope import CONTAINER_TABLES, ITEM_TABLES
 from server.tracker.store.source import qa_intel
 from server.tracker.store.source.sql import KIND_TABLES, held_refs
@@ -82,11 +82,14 @@ def _end_reason(kind: str) -> str:
 
 
 def _matched_sql(report: ContractReport, database: str) -> str:
-    """The ids among `{ids}` that name a row of a table an edge type names, or an earlier
-    form of a moved item (`item_aliases`) that no current item row holds (`held_refs`), as
-    a read resolves them, across every row: no namespace scope."""
+    """The ids among `{ids}` that name a row of a table an edge type names, under every
+    form an edge end names the row by (`item_ids.end_forms_sql`), or an earlier form of a
+    moved item (`item_aliases`) that no current item row holds (`held_refs`), as a read
+    resolves them, across every row: no namespace scope."""
     legs = [
-        f"SELECT id FROM {database}.{table} WHERE id IN {{ids:Array(UUID)}}"
+        f"SELECT f AS id FROM {database}.{table}"
+        f" ARRAY JOIN {end_forms_sql(table, upstream=report.has_column(table, 'upstream_id'))}"
+        " AS f WHERE f IN {ids:Array(UUID)}"
         for table in sorted(set(KIND_TABLES.values()))
         if report.provides(table) and report.has_column(table, "id")
     ]
