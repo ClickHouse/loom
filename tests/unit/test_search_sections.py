@@ -18,7 +18,7 @@ from typing import Any
 
 import pytest
 
-from server.core import request_work
+from server.core import cut_deadline, request_work
 from server.core.errors import BackendUnavailableError, ValidationError
 from server.core.read_envelope import Coverage, LegCoverage, fanout_coverage, finish_coverage
 from server.memory.api.models_loom_search import SearchInput
@@ -493,6 +493,28 @@ async def test_a_finished_mirrored_knowledge_search_outlasts_a_section_cut_at_th
     assert _legs(cov)["memory"] == ("cut_off", "deadline") and cancelled == ["memory"]
     assert _legs(cov)["knowledge"] == ("searched", None)
     assert payload["knowledge"] == {"results": []}
+
+
+async def test_a_last_step_reads_the_section_deadline_as_its_cut() -> None:
+    """Fails when `finish_section` runs its step without the deadline it cuts it at
+    (`cut_deadline`), so a wait in the step that can fail open, the local reranker's for
+    its slot, would run to the cut and lose the section's hits."""
+    seen: list[float] = []
+
+    async def step() -> SectionResult:
+        seen.append(cut_deadline.left_s())
+        return SectionResult(
+            "knowledge", {"results": []}, LegCoverage(leg="knowledge", state="searched")
+        )
+
+    first = SectionResult(
+        "knowledge", {"results": []}, LegCoverage(leg="knowledge", state="searched")
+    )
+    deadline = _At(5)
+    finished = await sections.finish_section(first, step, deadline)
+    assert finished.leg.state == "searched"
+    assert len(seen) == 1 and 0 < seen[0] <= 5
+    assert cut_deadline.left_s() == math.inf  # the caller's own context carries none
 
 
 async def test_a_tracker_section_cut_at_the_deadline_claims_no_duplicate_check(

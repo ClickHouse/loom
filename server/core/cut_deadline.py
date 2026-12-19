@@ -3,7 +3,9 @@
 `search.query` cancels a section still running at its deadline, and the section then
 serves none of its hits. A wait inside that can fail open instead (the local reranker's
 wait for its inference slot) reads `left_s` and ends first, so the task answers with what
-it has. The tasks started inside `cut_by` carry it in their context; outside, nothing cuts.
+it has. The tasks started inside `cut_by` carry it in their context; outside, `left_s()` is
+`math.inf`, though another bound (a code.search stage deadline, a caller's timeout) may
+still cancel the task.
 """
 
 from __future__ import annotations
@@ -18,8 +20,8 @@ _left: ContextVar[Callable[[], float] | None] = ContextVar("loom_cut_left", defa
 
 @contextmanager
 def cut_by(left: Callable[[], float]) -> Iterator[None]:
-    """The tasks started inside are cancelled once `left()`, seconds read again on every
-    call, reaches 0."""
+    """Declares that the caller cancels the tasks started inside once `left()`, seconds
+    read again on every call, reaches 0; it cancels nothing itself."""
     token = _left.set(left)
     try:
         yield

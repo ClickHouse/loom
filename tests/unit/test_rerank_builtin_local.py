@@ -11,6 +11,7 @@ import sys
 import threading
 import time
 import types
+import weakref
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -281,7 +282,8 @@ class _StubCrossEncoder:
 @pytest.fixture
 def stub_model(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> type[_StubCrossEncoder]:
     """A stub `fastembed.rerank.cross_encoder` module, pinned files that need no fetch, and
-    no reranker cached from another test."""
+    no reranker, slot or estimate kept from another test: a worker's tests share one event
+    loop, and with it one `_Turns`."""
     _StubCrossEncoder.made, _StubCrossEncoder.calls = [], []
     _StubCrossEncoder.fail, _StubCrossEncoder.hold = None, None
     _StubCrossEncoder.delay_s = 0.0
@@ -298,6 +300,7 @@ def stub_model(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> type[_StubCro
     )
     monkeypatch.setattr(local_rerank, "onnx_threads", lambda: 3)
     monkeypatch.setattr(local_rerank, "_RERANKERS", {})
+    monkeypatch.setattr(local_rerank, "_TURNS", weakref.WeakKeyDictionary())
     monkeypatch.setattr(R, "_LOCAL_LOAD_FAILED_LOGGED", R.LogOnce())
     monkeypatch.setattr(R, "_LOCAL_UNSERVED_LOGGED", R.LogOnce())
     return _StubCrossEncoder

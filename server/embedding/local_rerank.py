@@ -122,18 +122,18 @@ class LocalReranker:
 
     def model(self) -> _CrossEncoder:
         """The loaded model. Raises Unready while its load runs, starting the load when
-        none ran or the last one failed LOAD_RETRY_S ago or more, and with the load's
-        error until then."""
+        none ran, the last one was cancelled, or it failed LOAD_RETRY_S ago or more, and
+        with the load's error until then."""
         if self._model is not None:
             return self._model
         task = self._loading
         if task is not None and task.done():
-            cause = None if task.cancelled() else task.exception()
-            if cause is None and not task.cancelled():
-                self._model = task.result()
-                return self._model
-            if cause is not None and time.monotonic() - self._failed_at < LOAD_RETRY_S:
-                raise Unready(self.alias, cause)
+            if not task.cancelled():
+                if (cause := task.exception()) is None:
+                    self._model = task.result()
+                    return self._model
+                if time.monotonic() - self._failed_at < LOAD_RETRY_S:
+                    raise Unready(self.alias, cause)
             task = None
         if task is None:
             task = self._loading = detached_task(
