@@ -609,6 +609,28 @@ async def test_an_unknown_repository_is_refused_without_a_part_of_its_user_info(
 
 
 @pytest.mark.parametrize(
+    "path",
+    [
+        "/srv/git/acme/nothing.git",
+        "file:///srv/git/acme/nothing.git",
+        "C:/Users/ci/acme/nothing",
+    ],
+)
+async def test_an_unknown_repository_named_by_a_path_on_the_machine_is_refused_unnamed(
+    world: _World, reads: list[bool], path: str
+) -> None:
+    """Fails when the refusal names a reference that is a path on the machine, plain, as
+    a `file` URL or with a drive letter: it then holds a folder of the path."""
+    with pytest.raises(ValidationError) as refused:
+        await h.handle_collection_document_rules_set(_set(document_repo=path))
+    assert refused.value.message == (
+        "document_repo: the repository named is unknown to this server, or you cannot read it"
+    )
+    assert not any(part in str(refused.value.to_detail()) for part in ("srv", "Users", "acme"))
+    assert world.written == []
+
+
+@pytest.mark.parametrize(
     "sent",
     [
         "https://git.example/acme/nothing.git?name=value",
