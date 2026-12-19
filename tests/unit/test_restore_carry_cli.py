@@ -2277,16 +2277,10 @@ def test_the_copy_s_heads_read_tells_what_each_holds_beside_its_value() -> None:
             0,
             "skipped: the copy does not hold the version",
         ),
-        # A redaction an earlier entry ran scrubbed this version as one of its copies: its
-        # row ends it.
-        (
-            [{"redacted_at": None}],
-            False,
-            True,
-            False,
-            0,
-            "skipped: scrubbed with an earlier entry's redaction",
-        ),
+        # A mark on one physical row of a version the copy's history serves unmarked, a
+        # marked row followed by an unmarked copy of it: `find_history_target` prefers the
+        # marked row, and no earlier entry of this run scrubbed it, so it is scrubbed.
+        ([{"redacted_at": None}], False, True, False, 0, "issued"),
         ([{"redacted_at": None}], False, True, True, 0, "issued"),
         ([{"redacted_at": None}], True, True, True, 0, "issued"),
         # The store's head serves the version's text: the copy's head keeps it, and the
@@ -4002,10 +3996,11 @@ def test_a_redaction_that_failed_is_run_again_though_a_later_version_of_its_memo
 def test_a_version_a_failed_call_marked_is_ended_and_the_call_runs_again(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """v4's call marks its copy v5 and fails before the derived rows. v5's row ends it,
-    and a second apply runs v4 again, which reaches v5's rows again. Only a mark this
-    run's own calls returned is this run's: the first apply's is later than the second's
-    clock here, as on a host whose clock is behind."""
+    """v4's call marks its copy v5 and fails before the derived rows: v5 is scrubbed by
+    its own call, since only a version a call of this run returned is ended by it, and a
+    second apply runs v4 again. Only a mark this run's own calls returned is this run's:
+    the first apply's is later than the second's clock here, as on a host whose clock is
+    behind."""
     mid = _redaction(AFTER)["memory_id"]
     marks = _Marks((mid, 4), (mid, 5))
     marks.scrubs[(mid, 4)] = [(mid, 5)]
@@ -4015,9 +4010,9 @@ def test_a_version_a_failed_call_marked_is_ended_and_the_call_runs_again(
     assert marks.apply(path, ch) == 1
     out = capsys.readouterr().out
     assert f"v4 at {_iso(AFTER)}: failed: RuntimeError" in out
-    assert f"v5 at {_iso(AFTER)}: {restore_carry.SCRUBBED_WITH}\n" in out
+    assert f"v5 at {_iso(AFTER)}: issued\n" in out
     assert marks.apply(path, ch) == 0
-    assert marks.calls == [(mid, 4), (mid, 4)]
+    assert marks.calls == [(mid, 4), (mid, 5), (mid, 4)]
     out = capsys.readouterr().out
     assert f"v4 at {_iso(AFTER)}: issued\n" in out
     assert f"v5 at {_iso(AFTER)}: skipped: redacted in the copy\n" in out

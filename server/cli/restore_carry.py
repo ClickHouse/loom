@@ -2671,11 +2671,13 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
     if not run.apply:
         run.redactions.add(_call(e))
         return WOULD
-    # Read again: a redaction an earlier entry ran scrubbed its copies on the key too.
+    # Read again: a redaction an earlier entry ran scrubbed its copies on the key too. The
+    # read prefers any marked row of the version, and the copy can hold one beside the
+    # unmarked row its history serves, so only this run's own call ends the version here.
     target = await memory_repo.find_history_target(org, memory_id, version, ch=run.ch)
     if target is None:
         return "skipped: the copy does not hold the version"
-    if target.redacted_at is not None and not again:  # since the batch's read
+    if target.redacted_at is not None and not again and (org, memory_id, version) in run.scrubbed:
         return await _scrubbed_with_earlier(e)
     reason, _, by = str(e["redaction_reason"]).rpartition("|")
     out, copies = await redact_version_with_copies(

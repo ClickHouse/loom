@@ -1305,13 +1305,14 @@ finishes it, the vectors of a summary the delete tombstoned included. While an e
 sweep fails, each run finishes the sweep's other tombstones again, and lists each as
 issued. Its deletes and redactions announce no webhook event: receivers heard of each when
 the store made it. A completed erasure run again announces `memory.erased` under its first
-event id, which a receiver drops as a repeat. A version an earlier entry's redaction
-marked, a copy on its key or a profile version built from its memory, gets its own
-`memory.redact` row too. It prints one line per entry from twice the write limit and the
-clocks' skew before the point, and one for each earlier entry it issues, does not carry or
-that fails, with a count of the rest; a pattern is named by its id, never its text. It
-exits 1 when one failed, after running the rest; run again, it issues only what the copy
-still lacks. The erasure's receipt, from `erasure.status` of the same id, is then a census
+event id, which a receiver drops as a repeat. A version an earlier entry's redaction in
+the same run scrubbed, a copy on its key or a profile version built from its memory, gets
+its own `memory.redact` row too; one marked otherwise, by a failed call or on one stored
+row beside an unmarked one, is scrubbed by its own entry. It prints one line per entry
+from twice the write limit and the clocks' skew before the point, and one for each earlier
+entry it issues, does not carry or that fails, with a count of the rest; a pattern is
+named by its id, never its text. It exits 1 when one failed, after running the rest; run
+again, it issues only what the copy still lacks. The erasure's receipt, from `erasure.status` of the same id, is then a census
 of the restored copy.
 
 The file does not carry knowledge document deletes, `loom.shared` rows, blacklist
