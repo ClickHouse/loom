@@ -184,6 +184,7 @@ CACHE_NAMES = frozenset(
         "live.registration_heads",
         "live.registration_pins",
         "live.registration_rows",
+        "live.results",
         "llm.gateway_held",
         "llm.identity",
         "llm.posture_logged",
@@ -256,6 +257,7 @@ OWN_SETTING_CAPS = frozenset(
         "code.corpus_df",
         "embedding.vectors",
         "knowledge.query_history_breakers",
+        "live.results",
         "memory.admission_vectors",
         "memory.scan_counts",
     }

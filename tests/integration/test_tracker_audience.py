@@ -59,11 +59,11 @@ async def test_disjoint_audiences_read_disjoint_rows(tracker_contract_db) -> Non
     assert {f"{INCIDENTS}#7", "acme/widgets#1", "acme/widgets#2"} <= widgets
     assert {f"{CASES}#5", "acme/billing#21", "acme/billing#22"} <= billing
     assert not widgets & billing
-    # the instance carries the billing audience's value; widgets declares no value
-    exposure = await _source(db, db.billing).version_exposure(db.org, db.billing, version="26.3")
+    # the instances carry the billing audience's value; widgets declares no value
+    exposure = await _source(db, db.billing).version_exposure(db.org, db.billing, version="3.4")
     assert exposure["instances"] == 1
     with pytest.raises(AudienceRequired) as refused:
-        await _source(db, db.widgets).version_exposure(db.org, db.widgets, version="26.3")
+        await _source(db, db.widgets).version_exposure(db.org, db.widgets, version="3.4")
     assert refused.value.lacking == [f"audience:{INSTANCES}"]
 
 

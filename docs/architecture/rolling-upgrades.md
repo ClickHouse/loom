@@ -2036,7 +2036,12 @@ in ClickHouse as before.
      `ALTER TABLE loom.documents MATERIALIZE COLUMN source_link, MATERIALIZE COLUMN dated_at`:
      each is a mutation that rewrites the column in every part, and nothing requires
      it. After a rollback N-1 keeps the columns and the stored keys and reads neither.
-     `tests/unit/test_document_dated_at.py` runs the migration's statements over rows
+     Migration 293 parses the date at millisecond precision in the range check: at
+     second precision ClickHouse 26.8 reads a date before 1970 as 1970-01-01 and the
+     check passes it. A changed expression rewrites no part, so a row stored under the
+     old one whose `source_modified_at` is before 1970 may keep the date 1970-01-01
+     until the same `MATERIALIZE COLUMN dated_at` rewrites it.
+     `tests/unit/test_document_dated_at.py` runs the migrations' statements over rows
      written before and after them; the mixed-version gate does not check this rule.
 
 107. **A replacing bulk load** (`replace` on `knowledge.bulk_add`, `unchanged` on its

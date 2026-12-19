@@ -424,6 +424,7 @@ class _Src:
             "component_risk_latest": {
                 "MergeTree": {
                     "component": "MergeTree",
+                    "snapshot_date": "2026-09-15",
                     "total_bugs": 40,
                     "open_bugs": 3,
                     "gap_ratio": 0.2,

@@ -352,7 +352,7 @@ def test_the_journal_files() -> None:
         "290_live_sources.sql",
         "291_gdrive_formats_gate.sql",
         "292_document_removal_mechanism.sql",
-        "293_control_state.sql",
+        "293_dated_at_before_1970.sql",
     ]
 
 

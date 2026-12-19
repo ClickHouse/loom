@@ -378,12 +378,9 @@ def warn_body_pools(memory: float | None = None) -> bool:
     what a handler builds from a body is not counted. True when it warned."""
     from server.core import admission, web_workers
 
-    if memory is None:
-        memory = web_workers.memory_limit()
-    if settings.storage == "chdb":
-        share = memory / 2
-    else:
-        share = memory / max(1, settings.web_workers)
+    share = web_workers.process_share(
+        memory, chdb=settings.storage == "chdb", workers=settings.web_workers
+    )
     pools = admission.limit(admission.BODY_BYTES) + admission.limit(admission.UPLOAD_BYTES)
     if pools <= share / 2:
         return False

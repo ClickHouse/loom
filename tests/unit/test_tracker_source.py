@@ -350,9 +350,15 @@ async def test_flaky_and_component_reads_scope_to_the_namespace_repos(monkeypatc
     sql, params, _ = up.calls[-1]
     assert "closed_at <= toDateTime64(0, 3)" in sql and params["component"] == "MergeTree"
     risk = await s.component_risk_latest(ORG, PUB, ["MergeTree"])
-    assert risk == {} and "LIMIT 1 BY component" in up.calls[-1][0]
+    # each named component's latest snapshot in the window, the names bound before it; one
+    # without a current row has what the read counted alone
+    sql, params, _ = up.calls[-1]
+    assert "AND component IN {comps:Array(String)} GROUP BY component" in sql
+    assert risk == {"MergeTree": {"counted": {"latest_per": "component", "window_days": 7}}}
+    assert params["comps"] == ["MergeTree"] and params["cur_window"] == 7
     rel = await s.release_items(ORG, PUB, "26.3")
-    assert rel == [] and up.calls[-1][1] == {"v": "26.3", "repos": [REPO]}
+    assert up.calls[-1][1] == {"v": "26.3", "repos": [REPO], "cur_window": 365}
+    assert [r["item_kind"] for r in rel] == ["health"] and "snapshot_date" not in rel[0]
 
 
 def test_pr_row_shape_matches_the_facts_contract() -> None:

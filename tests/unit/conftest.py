@@ -118,23 +118,36 @@ def _no_search_scope_state() -> Iterator[None]:
 
 @pytest.fixture(autouse=True)
 def _no_live_broker_state() -> Iterator[None]:
-    """The live broker keeps a breaker per registration and each org's legs in flight per
-    process, and writes audit rows. Each test starts with none, and the rows go nowhere
-    unless the test captures `broker._emit` itself. Set by hand, not through
+    """The live broker keeps a breaker per registration, each org's and registration's
+    legs in flight, a result cache, whose weight bound follows the process's memory
+    share, and the upstream calls identical legs share per process, and writes audit
+    rows. Each test starts with none, and the rows go nowhere unless the test captures
+    `broker._emit` itself. A shared call runs on after the legs that waited for it end,
+    and the tests share one event loop: one left running is cancelled, so a later test
+    neither joins it nor finds its result in the cache. Set by hand, not through
     `monkeypatch`, which would then undo the test's settings after their check."""
     from server.live.app import broker
 
     async def no_rows(*args: Any, **kwargs: Any) -> None:
         return None
 
+    def reset() -> None:
+        broker._BREAKERS.clear()
+        broker._CAPS = broker._Caps()
+        broker._CACHE.clear()
+        broker._CACHE.maxweight = 0
+        broker.memory_share.cache_clear()
+        for call in broker._FLIGHTS._running.values():
+            call.cancel()
+        broker._FLIGHTS._running.clear()
+        broker._FLIGHTS._began.clear()
+
     emit = broker._emit
-    broker._BREAKERS.clear()
-    broker._CAPS = broker._Caps()
+    reset()
     broker._emit = no_rows  # type: ignore[assignment]
     yield
     broker._emit = emit  # type: ignore[method-assign]
-    broker._BREAKERS.clear()
-    broker._CAPS = broker._Caps()
+    reset()
 
 
 @pytest.fixture(autouse=True)

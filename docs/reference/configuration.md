@@ -1275,6 +1275,8 @@ The live broker: legs read from upstreams at request time.
 | `LOOM_LIVE_LEG_MIN_MS` | `int` | `200` | live | A live leg with less than this many milliseconds left is not started (cut_off: deadline). |
 | `LOOM_LIVE_SOURCES_MAX_PER_NAMESPACE` | `int` | `50` | live | Most live sources one namespace may hold; another add is refused. |
 | `LOOM_LIVE_PRIVATE_HOSTS` | `str` | `''` |  | Comma-separated hostnames or IP literals, no port, that a live source may reach on a loopback or private address (never a link-local or instance-metadata address). |
+| `LOOM_LIVE_CACHE_TTL_MAX_S` | `float` | `300.0` | live | Seconds a live result may be served from a process's cache at most; an operation's cache time, the registration's permission lag and a request's max_age_s only shorten it. 0 caches nothing. |
+| `LOOM_LIVE_CACHE_MAX_ENTRIES` | `int` | `10000` | live | Live results one process keeps cached at most; the least recently used leaves first. |
 
 ## Mcp
 

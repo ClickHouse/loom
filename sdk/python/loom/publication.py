@@ -213,8 +213,9 @@ class Publication:
         return await self.write("knowledge.add", body, part=source_uri if part is None else part)
 
     async def write(self, op: str, body: Mapping[str, Any], *, part: str) -> PartResult:
-        """Write one part through `op`, an idempotent op that is not read-only, in the
-        publication's namespace. A document op's body gets the tag `publication:<id>`.
+        """Write one part through `op`, an idempotent op that is not read-only and whose
+        keyed answer the server replays, in the publication's namespace. A document op's
+        body gets the tag `publication:<id>`.
 
         Raises `ValueError` before anything is sent for another op, a body the Agent
         would write an open run's id into (name its `run_id`), a part name that is empty
@@ -226,8 +227,12 @@ class Publication:
         from loom.ops import spec  # generated; imported lazily to keep import time low
 
         s = spec(op)
-        if s is None or not s.idempotent or s.read_only:
-            raise ValueError(f"{op}: a publication part goes through an idempotent write op")
+        # A resend of a part must be answered with its first answer, which an op of kind
+        # `idempotent, no replay` does not keep.
+        if s is None or not s.idempotent or s.read_only or not s.replays:
+            raise ValueError(
+                f"{op}: a publication part goes through an idempotent write op the server replays"
+            )
         if stamps_run(op_path(op), body, ambient=self.agent.ambient_run is not None):
             raise ValueError(
                 f"{op}: the Agent writes the open run's id into this body, and a re-run gets "
