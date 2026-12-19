@@ -2856,8 +2856,10 @@ each file whose rows the window moved. A batch's move writes the watermark's det
 JSON object of the batch's ID (`batch`), the digest of the parts it applied (`digest`),
 its base where that is a full commit id (`base`) and, for a late batch, that later commit
 (`past`) and the base the detail it replaced recorded for that commit's build
-(`past_base`). A native pass's move records no base, so a late batch past it marks the
-window. Where no mirror here holds both commits,
+(`past_base`). A move records a base only for a build that listed every file of its tier
+its window moved: none for a batch whose delta skipped a file, a Go batch, which holds one
+module's files while a module the producer could not build is in no batch, or a native
+pass, so a late batch past one of those marks the window. Where no mirror here holds both commits,
 nothing orders them, and batches apply in upload order; where a read of the mirror fails,
 the batch stays pending (`waits for its tier` in the log) for a pass whose read works, and
 under the Postgres authority its job runs again (`runs again later`), up to its cap.

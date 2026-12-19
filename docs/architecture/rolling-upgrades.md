@@ -11341,8 +11341,8 @@ in ClickHouse as before.
      its commit each one whose bytes the window from its commit to the later one changed,
      and with `window:` and that window each other one a change of a `build_input` file in
      it, or for TypeScript an `index` file it added or deleted, can reach, where N-1 marks
-     none. N records in the move's detail the base the batch's build ran from (`base`)
-     and, on a late move, the base the replaced detail recorded for the later commit's
+     none. N records in the move's detail the base the batch's build ran from (`base`),
+     but for a build that skipped a file or a Go batch, and, on a late move, the base the replaced detail recorded for the later commit's
      build (`past_base`); N-1 reads neither key and writes neither, nor does an N native
      pass. Where the later build ran from the late batch's commit, the N late batch marks
      none of its window, and the next N batch after that move counts only the changes

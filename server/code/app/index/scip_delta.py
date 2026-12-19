@@ -806,8 +806,9 @@ async def later_build_base(repo: CodeRepo, org: str, ns: str, tier: str, later: 
     (`moved_bases_of`): `later` is the later commit a late batch's move kept beside the
     commit it moved to, with the base it kept, or the commit the watermark holds, whose
     batch's move named its own (`watermark_past`). '' where the detail names none, as a
-    native pass's move and an earlier release's batch write none: the window from a late
-    batch's commit to `later` then reads as no build's."""
+    native pass's move, an earlier release's batch, a batch that skipped a file and a Go
+    batch write none (`scip_apply._listed_base`): the window from a late batch's commit to
+    `later` then reads as no build's."""
     from server.code.domain.index.compiler_tiers import moved_bases_of, moved_detail_of
 
     with own_write_reads():

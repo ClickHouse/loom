@@ -488,6 +488,16 @@ async def _apply_claimed(
     )
 
 
+def _listed_base(delta: ScipDelta, tier: str) -> str:
+    """The base a batch's move records (`moved_detail`): its delta's, the base of a build
+    that listed every file of its tier its window moved, which a late batch of that base
+    reads as its window's build (`scip_delta.later_build_base`). '' for a delta that skipped
+    a file, of any tier, whose rows its build vouched for none of, and for a Go batch: the
+    producer uploads one per module (`run_go_monorepo_delta.sh`), and a module it could not
+    build is in no batch, so a batch's base says nothing of the other modules."""
+    return "" if tier == "go" or delta.skipped_files else delta.base
+
+
 def _batch_of(job: jobs.Job) -> PendingScipBatch:
     """A claimed job's batch as the ClickHouse authority's pick returns one, for the
     apply both authorities share (`_apply_held`): uploaded when its job was created."""
@@ -575,8 +585,9 @@ async def _apply_held(
     its commit (`later_build_base`, `apply_delta`'s `late`), and its move takes the
     watermark back to its commit, from which the tier's next build applies them again,
     keeping that later commit and the base its build ran from (`moved_detail`), so another
-    batch of its commit, or a run of this one whose move landed, is late too. Every move
-    records the batch's own base there, which a late batch past it reads.
+    batch of its commit, or a run of this one whose move landed, is late too. A move records
+    the batch's own base there where its build listed every file its window moved
+    (`_listed_base`), which a late batch past it reads.
     Before its first row the batch names itself under `applying_key`: a native pass that
     claims the rows while it is still pending, its apply cut or its move held, builds
     nothing past its rows (`entry_lock.BatchPending`); the key holds its commit and its
@@ -650,7 +661,7 @@ async def _apply_held(
                         str(batch["batch_id"]),
                         digest,
                         later,
-                        base=delta.base,
+                        base=_listed_base(delta, tier),
                         past_base=later_base,
                     )
                     published = await _publish(

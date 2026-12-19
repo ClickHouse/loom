@@ -262,3 +262,23 @@ def test_a_move_s_detail_records_each_base_that_is_a_full_commit_id() -> None:
     assert moved_bases_of(moved_detail("b1", "d1", base="a" * 7)) == ("", "")
     for detail in ("b1", "", '{"batch": "b1", "digest": "d1"}', None):
         assert moved_bases_of(detail) == ("", "")
+
+
+@pytest.mark.parametrize(
+    ("tier", "skipped", "recorded"),
+    [("typescript", [], True), ("typescript", ["web/x.ts"], False), ("go", [], False)],
+    ids=["listed", "skipped", "go"],
+)
+def test_a_move_records_a_base_only_for_a_build_that_listed_every_file_its_window_moved(
+    tier: str, skipped: list[str], recorded: bool
+) -> None:
+    """A batch whose delta skipped a file, of any tier, vouched for none of its rows, and a
+    Go batch holds one module's files: neither move records its base, so a late batch of
+    that base reads its window as no build's."""
+    from server.code.app.index.scip_delta import ScipDelta
+    from server.code.workers.scip_apply import _listed_base
+
+    base = "a" * 40
+    delta = ScipDelta(commit="b" * 40, base=base, skipped_files=skipped)
+    detail = moved_detail("b1", "d1", base=_listed_base(delta, tier))
+    assert moved_bases_of(detail) == ((base if recorded else ""), "")

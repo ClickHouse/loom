@@ -104,10 +104,12 @@ def moved_detail(
     sent under the ID do not match (`scip_apply._moved`, `CodeRepo._unmoved_applies`), and
     for a late batch `past`, the later commit whose build it moved the watermark back from:
     a later batch of a commit that one follows is late too (`scip_delta.watermark_past`).
-    It also holds `base`, the commit the batch's build ran from, and for a late batch
-    `past_base`, the one the build of `past` ran from, each where it is a full commit id
-    (`moved_bases_of`): a build from a late batch's commit to the later one covered exactly
-    the window between (`scip_delta.later_build_base`)."""
+    It also holds `base`, the commit the batch's build ran from, where that build listed
+    every file of its tier its window moved, so none for a delta that skipped a file or for
+    a Go batch, one module's (`scip_apply._listed_base`), and for a late batch `past_base`,
+    the one the replaced detail held for the build of `past`, each where it is a full commit
+    id (`moved_bases_of`): a build from a late batch's commit to the later one covered
+    exactly the window between (`scip_delta.later_build_base`)."""
     held = {"batch": batch_id, "digest": digest}
     if past:
         held["past"] = past
