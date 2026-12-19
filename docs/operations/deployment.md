@@ -955,8 +955,8 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
   search has named. Measured on one machine, a process's resident memory grew by about
   140 MB when `minilm-l6` loaded (210 MB for `minilm-l12`) and peaked about 55 MB higher
   while it scored 30 candidates of 300 to 800 characters one at a time, as a process with
-  up to six threads does; with more threads it scores them eight at a time, which peaked
-  up to 440 MB higher on text dense in tokens. ONNX Runtime keeps that working memory.
+  up to six threads does; with more threads it scores them four at a time, which peaked
+  about 230 MB higher on text dense in tokens. ONNX Runtime keeps that working memory.
   Multiply by `LOOM_WEB_WORKERS` and the aliases in use. A process runs one
   inference at a time over the first 30 candidates, on its share of the CPUs (the CPUs
   divided by `LOOM_WEB_WORKERS`), and lets one more search wait for it; a search that

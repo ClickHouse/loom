@@ -25,7 +25,7 @@ from collections.abc import Iterable
 from typing import Protocol
 
 from server.core import cut_deadline, request_work
-from server.core.background import detached_task
+from server.core.background import detached_task, retrieve_task
 from server.core.slots import loop_value
 from server.embedding import local_models
 from server.embedding.local import onnx_threads
@@ -55,15 +55,20 @@ _RECHECK_S = 0.25
 # Runtime's working memory: for 30 passages of 800 characters from a page with tables,
 # `minilm-l6` took 7.9 s on one thread in one batch rather than 3.6 s one pair at a time,
 # and one batch peaked 1.6 GB above the loaded model, against 55 MB one pair at a time and
-# 440 MB eight at a time. One pair at a time cost prose at most 5% up to six threads and 9
-# to 15% at seven; above six, batches of eight kept prose within a few percent of one batch.
+# 230 MB four at a time. One pair at a time cost prose at most 5% up to six threads and 9
+# to 15% at seven. Above six, batches of four cost prose -4% to +34% against one batch (at
+# most 25 ms, at 32 threads), took dense text 28 to 48% less time, and beat batches of eight
+# on dense text at half their memory.
 ONE_PAIR_MAX_THREADS = 6
-MANY_THREADS_BATCH = 8
+MANY_THREADS_BATCH = 4
 # not a setting: the characters a pair's fixed cost in a run is worth, counted per pair in
 # the rate estimate (`_Turns.rate`). One pair at a time, a run cost `minilm-l6` about 6 ms
 # beyond its text on one thread and 2.4 ms on four, about 100 characters' worth; counting
-# text alone, one short passage recorded 1.5 to 1.8 times the rate of 30 long ones, which
-# would make a long search that waits busy too soon.
+# text alone, one short passage of prose recorded 1.5 to 1.8 times the rate of 30 long ones
+# (1.0 to 1.2 on a page with tables), which would make a long search that waits busy too
+# soon. Calibrated one pair at a time: batches of four share part of that cost, so above
+# six threads one short passage's rate priced 30 long ones of prose at up to 1.6 times their
+# time, an estimate under a second at those speeds.
 PAIR_CHARS = 100
 
 
@@ -166,9 +171,7 @@ class LocalReranker:
             task = self._loading = detached_task(
                 self._load_off_loop(), name=f"local-reranker-load:{self.alias}"
             )
-            # read when it ends, so a failure no caller asks about again is not reported
-            # as never retrieved
-            task.add_done_callback(lambda t: t.cancelled() or t.exception())
+            task.add_done_callback(retrieve_task)
         raise Unready(self.alias)
 
     async def scores(self, query: str, passages: list[str], budget_s: float) -> list[float]:

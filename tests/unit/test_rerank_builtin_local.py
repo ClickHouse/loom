@@ -759,9 +759,9 @@ async def test_an_inference_that_fails_after_its_caller_left_is_logged_once(
     ]
 
 
-@pytest.mark.parametrize(("threads", "batch"), [(1, 1), (6, 1), (7, 8)])
+@pytest.mark.parametrize(("threads", "batch"), [(1, 1), (6, 1), (7, 4)])
 @pytest.mark.asyncio
-async def test_on_few_threads_each_pair_runs_alone_and_scores_keep_input_order(
+async def test_the_batch_size_follows_the_threads_and_scores_keep_input_order(
     stub_model: type[_StubCrossEncoder],
     monkeypatch: pytest.MonkeyPatch,
     threads: int,
@@ -794,6 +794,35 @@ async def test_the_rate_counts_a_pairs_fixed_cost_beside_its_text(
         len("q") + len("a 1") + local_rerank.PAIR_CHARS
     )
     assert 0.1 <= priced <= took
+
+
+@pytest.mark.asyncio
+async def test_a_short_inferences_rate_leaves_a_long_waiter_the_time_to_run(
+    stub_model: type[_StubCrossEncoder],
+) -> None:
+    """A pair costs about PAIR_CHARS characters' worth beyond its text, so the rate of one
+    short passage over its text alone prices 30 long ones about 20 times too high, past a
+    budget they fit in: with PAIR_CHARS counted, a long search that waits after a short one
+    still runs. The holder fails, so it records no rate of its own."""
+    await _loaded()
+    reranker = local_rerank.reranker("minilm-l6")
+    turns = local_rerank._turns()
+    stub_model.delay_s = 0.05
+    await reranker.scores("q", ["a 1"], 5)  # the short inference sets the rate
+    stub_model.delay_s = 0.0
+    stub_model.hold = threading.Event()
+    stub_model.fail = RuntimeError("onnx failed")  # the holder's, raised once the gate opens
+    holder = asyncio.create_task(reranker.scores("q", ["h 1"], 30))
+    await _until(lambda: len(stub_model.calls) == 2)
+    stub_model.fail = None
+    long = [f"{'x' * 296} {i}" for i in range(30)]
+    waiter = asyncio.create_task(reranker.scores("q", long, 30))
+    await _until(lambda: turns.waiting == 1)
+    stub_model.hold.set()
+    assert await waiter == [float(i) for i in range(30)]
+    with pytest.raises(RuntimeError, match="onnx failed"):
+        await holder
+    assert len(stub_model.calls) == 3
 
 
 @pytest.mark.asyncio
