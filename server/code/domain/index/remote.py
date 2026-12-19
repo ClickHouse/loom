@@ -382,22 +382,22 @@ OptionalRepoReference = Annotated[str | None, READ_REFERENCE]
 # A host in brackets, after what a login that holds an `@` leaves before it: read whole,
 # with the `:` it holds.
 _BRACKETED = re.compile(r"(?:[^@/:\[]*@)*\[[^\]/?#@]*\]")
+# What a path on the machine starts with, after the remote-helper prefixes (`_address`):
+# `file://` in any letter case, `/`, `./`, `../`, or one letter followed by `:` and a
+# `/` or a `\`. A `~` starts none: git does not expand it, and an owner can start with it.
+_LOCAL_PATH = re.compile(r"file://|/|\.\.?/|[a-z]:[\\/]", re.IGNORECASE)
 
 
-def remote_parts(remote: str) -> list[str]:
-    """The path parts of a remote or a `host/owner/name` reference as `without_user_info`
-    reads it, lower-cased, with the remote-helper prefixes it starts with, the scheme,
-    the login of `login@host:path`, a port and `.git` dropped. The prefixes name the
-    program git hands the address to, and the address names the repository. A port
-    stands after the host of a URL with a scheme, of a `host:port/path` written with
-    none, and of a value with no scheme whose text before the `@` holds a `:`; in
-    `login@host:path` the digits after the `:` are a part of the path, as git reads
-    them. A host written in brackets is one part, with the `:` it holds. The first part
-    is read after its last `@`: a host holds no `@`, so what stands before it is a
-    login. Where nothing follows that `@` the first part is the empty text, so no
-    later part stands in the host's place."""
-    read = _HELPERS.sub("", without_user_info(remote or ""), count=1)
-    u, schemes = re.subn(r"^[a-z+]+://", "", read, flags=re.I)
+def _address(remote: str) -> str:
+    """A remote or a reference as `without_user_info` reads it, without the
+    remote-helper prefixes it starts with."""
+    return _HELPERS.sub("", without_user_info(remote or ""), count=1)
+
+
+def _parts(address: str) -> list[str]:
+    """The reduction `remote_parts` describes, of an address (`_address`), so a caller
+    that judges the address first reads the value once."""
+    u, schemes = re.subn(r"^[a-z+]+://", "", address, flags=re.I)
     login = re.match(r"[^@/]+@", u)
     if login:
         u = u[login.end() :]
@@ -412,6 +412,23 @@ def remote_parts(remote: str) -> list[str]:
     if parts:
         parts[0] = parts[0].rpartition("@")[2]
     return parts
+
+
+def remote_parts(remote: str) -> list[str]:
+    """The path parts of a remote or a `host/owner/name` reference as `without_user_info`
+    reads it, lower-cased, with the remote-helper prefixes it starts with, the scheme,
+    the login of `login@host:path`, a port and `.git` dropped. The prefixes name the
+    program git hands the address to, and the address names the repository. A port
+    stands after the host of a URL with a scheme, of a `host:port/path` written with
+    none, and of a value with no scheme whose text before the `@` holds a `:`; in
+    `login@host:path` the digits after the `:` are a part of the path, as git reads
+    them. A host written in brackets is one part, with the `:` it holds. The first part
+    is read after its last `@`: a host holds no `@`, so what stands before it is a
+    login. Where nothing follows that `@` the first part is the empty text, so no
+    later part stands in the host's place. A path on the machine is reduced to its
+    folders, which name a registry entry whose remote is one: a reference has the parts
+    `identity_parts` gives it."""
+    return _parts(_address(remote))
 
 
 def host_owner_name(remote: str) -> str:
@@ -435,14 +452,19 @@ def identity_parts(ref: str) -> list[str]:
     """The parts (`remote_parts`) of a reference that has a repository identity: what a
     request, a document, a command or a checkout names, never a registry entry. The
     host part is read after its last `@` (`remote_parts`), so it holds none. [] for a
-    reference with no identity: one with an empty host, or with an `@`, a `?` or a `#`
-    in any part, the first three or one past them. The reader cuts a user info only
-    where it knows its end, so the text before an `@` that is left can be a part of
-    one, and a query or a fragment is no part of a repository's name. The Python SDK
+    reference with no identity: a path on the machine (`_LOCAL_PATH`), one with an empty
+    host, or one with an `@`, a `?`, a `#` or a `\\` in any part, the first three or one
+    past them. The folders of a path are no host, owner or name, and a `\\` stands
+    between them where the reduction splits at `/` alone. The reader cuts a user info
+    only where it knows its end, so the text before an `@` that is left can be a part
+    of one, and a query or a fragment is no part of a repository's name. The Python SDK
     (`_identity_parts` in loom/_checkout.py) holds the same rule. The reference is
-    reduced once and its parts are scanned once."""
-    parts = remote_parts(ref)
-    if not parts or not parts[0] or any(c in part for part in parts for c in "@?#"):
+    read and reduced once and its parts are scanned once."""
+    address = _address(ref)
+    if _LOCAL_PATH.match(address):
+        return []
+    parts = _parts(address)
+    if not parts or not parts[0] or any(c in part for part in parts for c in "@?#\\"):
         return []
     return parts
 

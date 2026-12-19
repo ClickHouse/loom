@@ -140,8 +140,15 @@ const REDUCED_BRACKETED = /^(?:[^@/:[]*@)*\[[^\]/?#@]*\]/;
 // the end of the value or before a line feed that ends it: the server's `$`
 // takes a final line feed too.
 const REDUCED_SUFFIX = /\.g[i\u0130\u0131]t(?=\n?$)/i;
+// What a path on the machine starts with, after the remote-helper prefixes
+// (`address`): `file://` in any letter case, `/`, `./`, `../`, or one letter
+// followed by `:` and a `/` or a `\`. The letters are the reader's (`LETTER`)
+// and the `i` of `file` is spelled as `REDUCED_SUFFIX` spells its own, so the
+// server's case-insensitive pattern and this one take the same values. A `~`
+// starts none: git does not expand it, and an owner can start with it.
+const LOCAL_PATH = new RegExp(`^(?:f[i\\u0130\\u0131]le://|/|\\.\\.?/|[${LETTER}]:[\\\\/])`, "i");
 // The characters no part of a reduction with a repository identity holds.
-const NO_IDENTITY = /[@?#]/;
+const NO_IDENTITY = /[@?#\\]/;
 // The characters that render as nothing, as the body of a character class
 // for a pattern with the `u` flag.
 const classRange = ([a, b]) => `\\u{${a.toString(16)}}-\\u{${b.toString(16)}}`;
@@ -214,6 +221,19 @@ export function readReference(value) {
   return read;
 }
 
+/** A repository reference as `readReference` reads it, without the
+ *  remote-helper prefixes it starts with. */
+function address(reference) {
+  return readReference(reference).replace(REDUCED_HELPERS, "");
+}
+
+/** Whether a repository reference is a path on the machine (`LOCAL_PATH`),
+ *  whose folders name no repository: the test `identityParts` makes before it
+ *  reduces a reference. */
+export function onTheMachine(reference) {
+  return LOCAL_PATH.test(address(reference));
+}
+
 /** The parts of a repository reference that has a repository identity, by the
  *  server's rule (`identity_parts` in server/code/domain/index/remote.py):
  *  the value `readReference` reads, lower-cased, with the remote-helper
@@ -226,15 +246,18 @@ export function readReference(value) {
  *  part of the path, as git reads them. A host written in brackets is one
  *  part, with the `:` it holds. The host part is read after its last `@`: a
  *  host holds no `@`, so what stands before it is a login. [] for a
- *  reference with no identity: one with an empty host, or with an `@`, a
- *  `?` or a `#` in any part, the first three or one past them. The reader
- *  cuts a user info only where it knows its end, so the text before an `@`
- *  that is left can be a part of one, and a query or a fragment is no part
- *  of a repository's name. tests/fixtures/repo_reference_rows.json holds
- *  this rule, the server's and the Python SDK's to one section of
- *  references. */
+ *  reference with no identity: a path on the machine (`LOCAL_PATH`), one
+ *  with an empty host, or one with an `@`, a `?`, a `#` or a `\` in any
+ *  part, the first three or one past them. The folders of a path are no
+ *  host, owner or name, and a `\` stands between them where the reduction
+ *  splits at `/` alone. The reader cuts a user info only where it knows its
+ *  end, so the text before an `@` that is left can be a part of one, and a
+ *  query or a fragment is no part of a repository's name.
+ *  tests/fixtures/repo_reference_rows.json holds this rule, the server's
+ *  and the Python SDK's to one section of references. */
 export function identityParts(remoteUrl) {
-  const read = readReference(remoteUrl).replace(REDUCED_HELPERS, "");
+  const read = address(remoteUrl);
+  if (LOCAL_PATH.test(read)) return [];
   const schemed = REDUCED_SCHEME.test(read);
   let u = read.replace(REDUCED_SCHEME, "");
   const login = u.match(REDUCED_LOGIN);

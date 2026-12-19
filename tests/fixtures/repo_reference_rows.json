@@ -62,7 +62,7 @@
     ["\u212a-proto://ci:made-up@git.example/acme/api", "\u212a-proto://git.example/acme/api"],
     ["https://a:b@c:d@e:f/g@h", "https://h"]
   ],
-  "identities_about": "A reference and the host/owner/name it names, the empty text for one that names none: one whose reduction holds an @, a ? or a # in any part once the host part is read after its last @, one with an empty host, or one with fewer than three parts. The remote-helper prefixes a reference starts with are no part of its reduction, and a host written in brackets is one part with the : it holds. The server (identity_parts in server/code/domain/index/remote.py), the Python SDK (canonical_remote in loom/_checkout.py) and the coding-agent plugins (identityParts in integrations/claude-code-plugin/lib/code-shunt.mjs) each reduce every row as it says. A row is [reference, host/owner/name]; every character outside printable ASCII is written as an escape.",
+  "identities_about": "A reference and the host/owner/name it names, the empty text for one that names none: a path on the machine (after its remote-helper prefixes the reference starts with file:// in any letter case, /, ./, ../, or one letter followed by : and a / or a \\), one whose reduction holds an @, a ?, a # or a \\ in any part once the host part is read after its last @, one with an empty host, or one with fewer than three parts. The remote-helper prefixes a reference starts with are no part of its reduction, and a host written in brackets is one part with the : it holds. The server (identity_parts in server/code/domain/index/remote.py), the Python SDK (canonical_remote in loom/_checkout.py) and the coding-agent plugins (identityParts in integrations/claude-code-plugin/lib/code-shunt.mjs) each reduce every row as it says. A row is [reference, host/owner/name]; every character outside printable ASCII is written as an escape.",
   "identities": [
     ["https://git.example/acme/api.git", "git.example/acme/api"],
     ["https://ci:made-up@git.example/acme/api.git", "git.example/acme/api"],
@@ -127,6 +127,21 @@
     ["/srv/git/team@corp/api.git", ""],
     ["ci@@/acme/api", ""],
     ["acme/api", ""],
-    ["acme/api@v2", ""]
+    ["acme/api@v2", ""],
+    ["c:acme/api", "c/acme/api"],
+    ["https://git.example/~acme/api.git", "git.example/~acme/api"],
+    ["/srv/git/acme/api.git", ""],
+    ["file:///srv/git/acme/api.git", ""],
+    ["FILE:///srv/git/acme/api.git", ""],
+    ["../acme/api.git", ""],
+    ["./git/acme/api", ""],
+    ["C:/Users/ci/acme/api", ""],
+    ["//corp/acme/api", ""],
+    ["git.example/acme/api\\1234", ""],
+    ["C:\\Users\\ci@corp/acme/api", ""],
+    ["f\u0131le:///srv/git/acme/api.git", ""],
+    ["\u017f:/srv/acme/api", ""],
+    ["helper::/srv/git/acme/api.git", ""],
+    ["helper::file:///srv/git/acme/api.git", ""]
   ]
 }

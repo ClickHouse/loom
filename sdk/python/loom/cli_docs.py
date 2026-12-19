@@ -932,8 +932,9 @@ def need_terminal(cmd: str) -> int:
 def sent_reference(ref: str, *, cmd: str) -> str:
     """`ref` as a command sends and prints it (`_checkout.repo_reference`): its host and
     path, the `host/owner/name` with any part after it, else the value itself, which
-    holds none of `://`, `@`, `?` and `#`; '' for none. A reference that names no
-    repository ends the command with the line that holds none of it."""
+    holds none of `://`, `@`, `?`, `#` and `\\` and is no path on the machine; '' for
+    none. A reference that names no repository ends the command with the line that
+    holds none of it."""
     try:
         return _checkout.repo_reference(ref)
     except ValueError:

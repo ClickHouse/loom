@@ -789,8 +789,8 @@ class VisibleTo(BaseModel):
     # `you`; `namespace_readers`, the readers of the namespace `name`; `repo_maintainers`
     # or `repo_readers`, the maintainers (admin on its code namespace) or every reader of
     # the code index of the repository `name` (owner/name, or its id when the run gave no
-    # name or the name holds an `@`, a `?` or a `#`), who see the run's presence when the
-    # code index holds the repository.
+    # name or the name holds an `@`, a `?`, a `#` or a `\`), who see the run's presence
+    # when the code index holds the repository.
     kind: VisibleKind
     # The namespace or the repository; "" for `you`.
     name: str = ""
@@ -1012,7 +1012,7 @@ class RunStateView(BaseModel):
     # Since when the state holds, ISO UTC.
     state_since: str = ""
     # The repository as owner/name, for display; "" when none was reported or the name
-    # holds an `@`, a `?` or a `#`.
+    # holds an `@`, a `?`, a `#` or a `\`.
     repo: str = ""
     # The repository's 10-hex id; "" when the reference named none Loom can identify.
     repo_id: str = ""
@@ -1203,7 +1203,7 @@ class ActiveRun(BaseModel):
     # The principal whose run it is: the first to begin it.
     actor: str
     # The repository as owner/name; "" when none was reported or the name holds an `@`, a
-    # `?` or a `#`.
+    # `?`, a `#` or a `\`.
     repo: str
     # The repository's 10-hex id; "" when the reference named none Loom can identify.
     repo_id: str

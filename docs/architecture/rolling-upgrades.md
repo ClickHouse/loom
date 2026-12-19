@@ -11045,6 +11045,44 @@ in ClickHouse as before.
      side, and `integrations/claude-code-plugin/tests/repo-identity.test.mjs` the
      plugins; the mixed-version gate does not check this rule.
 
+530. **A path on the machine names no repository** (no migration, no stored form): N
+     derives no `host/owner/name`, no id and no name from a repository reference that
+     is a path on the machine, or whose reduction holds a `\` in a part. A path on the
+     machine starts, after any remote-helper prefix, with `/`, `./`, `../`, `file://` in
+     any letter case, or one letter followed by `:` and a `/` or a `\`:
+     `/srv/git/acme/api.git`, `file:///srv/git/acme/api.git` and `C:\Users\ci\acme\api`
+     name none. N-1, the build before this rule, reduces such a reference as it reduces
+     a host and a path. Every other reference reduces alike on both builds. So does the
+     remote of a registry entry, a path on the machine included: the code registry
+     stores an entry's remote, and no entry changes its id, its tag or its key. An
+     operation that is sent such a path resolves it on N by the name the code index
+     holds, as both builds resolve an `owner/name`. The Python SDK and the coding-agent
+     plugins reduce by N's rule from the release and the plugin version that carry it.
+     A client without the rule sends the folders of a path already reduced, which no
+     build can tell from a host and a path: the server's part of the rule is for a path
+     sent as written and for `loom ingest-transcript` and `loom import-native-memory`.
+     A memory, a run, a legal hold and an instruction ref keep what they stored. A
+     capture by a client with the rule, in a checkout whose remote is such a path,
+     carries its `project:` tag and no `repo:` tag, as one captured in a checkout
+     before it had a remote: a read that filters by the repository tag does not find
+     it, and every other read does. `LOOM_REPO_REMOTE` set to an address of the
+     repository tags such a checkout by it. A `repo:<id>` and an `X-Loom-Repo` are
+     taken as sent on both builds, so a plugin without the rule works against N as it
+     does against N-1. A legal hold on `repository:<path>` is stored by a replica of
+     N-1 and refused by one of N, and so is a `memory.instructions_sync` whose `repo`
+     is such a path, until every replica runs N; a hold N-1 stored keeps holding the
+     rows under the id it stored. A run begun with such a path as its `repo`, for a
+     repository the registry does not name for the caller, takes an id and a name from
+     it on N-1 and none on N, and keeps what its begin stored. N answers a run's stored
+     repository name that holds a `\` as an empty text, where N-1 answers the name. No
+     fleet gate, and no stored row is rewritten. After a rollback N-1 derives its own
+     values again, and a memory captured by a plugin with the rule keeps its
+     `project:` tag alone. `tests/unit/test_checkout.py`,
+     `tests/unit/test_code_remote_spec.py`, `tests/unit/test_repo_ref.py` and
+     `tests/unit/test_doctor_client_registration.py` check N's side, and
+     `integrations/claude-code-plugin/tests/repo-identity.test.mjs` the plugins; the
+     mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

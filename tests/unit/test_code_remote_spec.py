@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from server.code.app.repos import repo_slug
 from server.code.domain.index.remote import (
     host_owner_name,
     identity_parts,
@@ -242,6 +243,18 @@ def test_an_entry_whose_remote_is_a_path_is_read_after_the_at_sign_of_its_first_
     assert host_owner_name(remote) == "corp/acme/api"
 
 
+def test_an_entry_whose_remote_is_a_path_on_the_machine_keeps_its_name_and_its_tag() -> None:
+    """Fails when the registry's reduction of an entry's remote takes the rule of a
+    reference: an entry whose `git_remote` is a mirror on the machine keeps the
+    host/owner/name, the tag and the name its folders give, where a reference written as
+    that path names no repository."""
+    remote = "/srv/git/acme/api.git"
+    assert host_owner_name(remote) == "srv/git/acme"
+    assert repo_tag(remote) == "repo:9fd9c0b1a4"
+    assert repo_slug(remote) == "acme/api"
+    assert identity_parts(remote) == [] and reference_tag(remote) == ""
+
+
 @pytest.mark.parametrize(
     ("ref", "shown"),
     [
@@ -271,6 +284,8 @@ def test_an_entry_whose_remote_is_a_path_is_read_after_the_at_sign_of_its_first_
         ("https://git.example/acme/api.git?name=value", ""),
         ("https://git.example/acme/api.git#name=value", ""),
         ("acme/api?name=value", ""),
+        # a `file` URL is a path on the machine: its folders name nothing
+        ("file:///srv/git/acme/api.git", ""),
     ],
 )
 def test_a_written_ref_keeps_no_scheme_or_user_info(ref: str, shown: str) -> None:
@@ -278,8 +293,8 @@ def test_a_written_ref_keeps_no_scheme_or_user_info(ref: str, shown: str) -> Non
     owner/name, when its user info holds an `@` or a raw `/`, behind a remote-helper
     prefix, and after a character that renders as nothing; one whose reduction holds an
     `@`, in a part it shows or past them, is not named, nor is one that holds a `?` or
-    a `#`. An `@` in the host part is read as the end of a login, and a remote-helper
-    prefix is no part of the name."""
+    a `#`, nor a `file` URL. An `@` in the host part is read as the end of a login, and
+    a remote-helper prefix is no part of the name."""
     assert written_ref(ref) == shown
 
 

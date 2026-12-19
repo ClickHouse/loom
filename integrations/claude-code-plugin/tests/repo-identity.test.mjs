@@ -426,14 +426,16 @@ test("a checkout whose remote has no repository identity carries no repo tag and
   }
 });
 
-// A local path written with backslashes, plain and as a file URL. The `/` is the
-// one separator of the reduction, so the path after a drive letter is one part.
+// A path on the machine written with backslashes, plain and as a file URL.
 const BACKSLASH_PATHS = ["C:\\repo\\app", "file://C:\\repo\\app", "file:///C:\\repo\\app"];
-// A local path written with `/`, plain and as a file URL.
+// A path on the machine written with `/`, plain and as a file URL.
 const SLASH_PATHS = ["/srv/repo/app", "file:///srv/repo/app"];
 
-test("a local path written with backslashes is no candidate, as an origin or as the configured repository", () => {
-  for (const local of BACKSLASH_PATHS) {
+test("a path on the machine is no candidate, as an origin or as the configured repository", () => {
+  for (const local of [...BACKSLASH_PATHS, ...SLASH_PATHS]) {
+    // Its folders are no host, owner or name: it has no identity and no owner/name.
+    assert.equal(repoIdentity(local), null, local);
+    assert.equal(repoSlug(local), "", local);
     const root = tmpRepo(local);
     assert.deepEqual(checkoutRemotes(root, {}), [], local);
     assert.deepEqual(checkoutRemotes(null, { LOOM_CODE_REPO: local }), [], local);
@@ -446,20 +448,40 @@ test("a local path written with backslashes is no candidate, as an origin or as 
       local,
     );
   }
+  assert.equal(repoIdentity("/srv/git/acme/api.git"), null);
   // A configured name of one part that holds a backslash is none either.
   assert.deepEqual(checkoutRemotes(null, { LOOM_CODE_REPO: "repo\\app" }), []);
-  // A local path written with `/` is named by the last two parts of its reduction.
-  for (const local of SLASH_PATHS) {
-    assert.deepEqual(
-      checkoutRemotes(tmpRepo(local), {}),
-      [{ slug: "repo/app", stated: "repo/app", via: "origin", name: "repo/app", at: "" }],
-      local,
-    );
-    assert.deepEqual(
-      checkoutRemotes(null, { LOOM_CODE_REPO: local }),
-      [{ slug: "repo/app", stated: "repo/app", via: "configured", name: "repo/app" }],
-      local,
-    );
+});
+
+test("a checkout whose origin is a path on the machine carries its project tag alone and sends no repository", () => {
+  const saved = { ...process.env };
+  process.env.LOOM_API_KEY = "";
+  delete process.env.LOOM_PROJECT_SCOPE;
+  delete process.env.LOOM_REPO_REMOTE;
+  try {
+    for (const local of ["/srv/git/acme/api.git", "C:\\Users\\ci\\acme\\api"]) {
+      const scope = resolveScope(tmpRepo(local));
+      assert.equal(scope.repo, null, local);
+      assert.deepEqual(scope.tags, [`project:${scope.project}`], local);
+      const { header, run, intent, obs, line, notice } = carried(scope);
+      assert.deepEqual(header, {}, local);
+      assert.equal(run.repo, "", local);
+      assert.equal("repo_id" in run.metadata, false, local);
+      assert.equal("repo_slug" in run.metadata, false, local);
+      assert.equal("repo" in intent, false, local);
+      assert.equal("repo_id" in obs.metadata, false, local);
+      assert.equal("repo_slug" in obs.metadata, false, local);
+      assert.deepEqual([line, notice], ["", null], local);
+      // Nothing sent holds a folder of the path; the checkout's own folder is no part of it.
+      const sent = JSON.stringify([header, run, intent, obs]).replaceAll(scope.project, "");
+      assert.doesNotMatch(sent, /srv|acme|Users/i, local);
+    }
+    // `LOOM_REPO_REMOTE` names the repository of such a checkout.
+    process.env.LOOM_REPO_REMOTE = "https://git.example/acme/api.git";
+    assert.deepEqual(resolveScope(tmpRepo("/srv/git/acme/api.git")).repo, NAMED);
+  } finally {
+    for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+    Object.assign(process.env, saved);
   }
 });
 
@@ -469,7 +491,7 @@ const LOGIN_OR_SECRET = /made|ci[:@/[%]|first\.last|acme@|git@/;
 test("no field of a candidate holds a login or a part of a secret, for an origin and for a configured repository", () => {
   // References the reader takes as written, a login before the host included:
   // every row of the shared section that has an identity, references whose
-  // path has one part or none, and local paths.
+  // path has one part or none, and paths on the machine.
   const named = IDENTITIES.filter(([, text]) => text).map(([reference]) => reference);
   const short = [
     "ci:made-up@git.example/api",
@@ -500,8 +522,8 @@ test("no field of a candidate holds a login or a part of a secret, for an origin
     }
   }
   // Each is a candidate as a configured repository, and all but a bare host as an
-  // origin; a local path written with backslashes is neither.
-  assert.equal(candidates, 2 * (named.length + short.length + SLASH_PATHS.length) - 1);
+  // origin; a path on the machine is neither.
+  assert.equal(candidates, 2 * (named.length + short.length) - 1);
   // A login before a host and a name: the candidate is named by the host and the name.
   assert.deepEqual(checkoutRemotes(tmpRepo("ci:made-up@git.example/api"), {}), [
     { slug: "git.example/api", stated: "git.example/api", via: "origin", name: "git.example/api", at: "" },

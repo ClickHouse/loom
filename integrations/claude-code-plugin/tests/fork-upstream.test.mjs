@@ -192,13 +192,16 @@ test("the lookup names a remote on github.com with its host and any other by own
     // a trailing slash names the same repository
     "https://github.com/someone/a9.git/",
   ];
+  // A `file` URL is a path on the machine, whatever its folders are named: it
+  // is stated for no candidate.
+  const onTheMachine = "file:///github.com/someone/b5";
   const elsewhere = [
     "git@git.internal.example:someone/b0.git",
     "https://gitlab.com/someone/b1",
     "https://github.com.internal.example/someone/b2",
     "https://github.com@git.internal.example/someone/b3",
     "https://github.com/group/someone/b4",
-    "file:///github.com/someone/b5",
+    onTheMachine,
     "github.com/someone/b6",
     "https://ssh.github.com.internal.example/someone/b7",
     "git@gist.github.com:someone/b8.git",
@@ -218,7 +221,7 @@ test("the lookup names a remote on github.com with its host and any other by own
   // `git remote` lists by name, so the candidates are compared in sorted order
   assert.deepEqual(stated.sort(), [
     ...onGitHub.map((_, i) => `github.com/someone/a${i}`),
-    ...elsewhere.map((_, i) => `someone/b${i}`),
+    ...elsewhere.flatMap((url, i) => (url === onTheMachine ? [] : [`someone/b${i}`])),
   ]);
   assert.equal(
     checkoutRemotes(dir, { LOOM_CODE_REPO: "ClickHouse/ClickHouse" }).at(-1).stated,
@@ -354,7 +357,14 @@ test("outside a git checkout, a named repository stands in for the remotes", asy
     scopeKey(null, { LOOM_CODE_REPO: "https://ci:made-up@git.example/Acme/Api.git" }),
     "code-repo:https://git.example/acme/api.git",
   );
-  for (const unnamed of ["acme/api@v2", "git.example/acme/api?name=made-up", "ci:made/up@git.example/acme/api"]) {
+  for (const unnamed of [
+    "acme/api@v2",
+    "git.example/acme/api?name=made-up",
+    "ci:made/up@git.example/acme/api",
+    // a path on the machine, written with `\` or with `/`
+    "C:\\Users\\ci\\acme\\api",
+    "/srv/git/acme/api.git",
+  ]) {
     assert.equal(scopeKey(null, { LOOM_CODE_REPO: unnamed }), null, unnamed);
     assert.equal(scopeKey("/some/checkout", { LOOM_CODE_REPO: unnamed }), "/some/checkout", unnamed);
   }
@@ -373,15 +383,17 @@ test("outside a git checkout, a named repository stands in for the remotes", asy
   const none = server([]);
   assert.equal((await resolveIndexedRepo(null, { env: NO_OVERRIDE, token: "t", post: none.post, tmp })).indexed, false);
   assert.equal(none.calls.length, 0);
-  // nor for a named value with no repository identity: nothing is asked and no file is kept
-  const unnamed = { LOOM_CODE_REPO: "git.example/acme/api?name=made-up" };
-  const kept = fs.mkdtempSync(path.join(os.tmpdir(), "loom-unnamed-cache-"));
-  const asked = { env: unnamed, token: "t", post: none.post, tmp: kept };
-  assert.equal((await resolveIndexedRepo(null, asked)).indexed, false);
-  const looked = await lookupIndexedRepo(null, asked);
-  assert.deepEqual([looked.remotes, looked.entry.indexed], [[], false]);
-  assert.equal(none.calls.length, 0);
-  assert.deepEqual(fs.readdirSync(kept), []);
+  // nor for a named value with no repository identity, a path on the machine
+  // included: nothing is asked and no file is kept
+  for (const value of ["git.example/acme/api?name=made-up", "C:\\Users\\ci\\acme\\api", "/srv/git/acme/api.git"]) {
+    const kept = fs.mkdtempSync(path.join(os.tmpdir(), "loom-unnamed-cache-"));
+    const asked = { env: { LOOM_CODE_REPO: value }, token: "t", post: none.post, tmp: kept };
+    assert.equal((await resolveIndexedRepo(null, asked)).indexed, false, value);
+    const looked = await lookupIndexedRepo(null, asked);
+    assert.deepEqual([looked.remotes, looked.entry.indexed], [[], false], value);
+    assert.equal(none.calls.length, 0, value);
+    assert.deepEqual(fs.readdirSync(kept), [], value);
+  }
 });
 
 test("inside an indexed checkout, the checkout's own index wins over LOOM_CODE_REPO", async () => {
@@ -807,7 +819,6 @@ test("only a hit on the origin remote's own repository is the checkout's own ind
       NO_OVERRIDE,
       "origin",
     ],
-    ["a remote that names no host", [["origin", "../ClickHouse/ClickHouse"]], [CH], NO_OVERRIDE, "origin"],
   ];
   for (const [name, remotes, rows, env, via] of others) {
     const entry = await lookup(remotes, rows, env);
@@ -816,6 +827,10 @@ test("only a hit on the origin remote's own repository is the checkout's own ind
     assert.equal(entry.own, false, name);
     assert.equal(ownIndexed(entry), false, name);
   }
+  // A relative origin is a path on the machine: it is no candidate, so the
+  // entry of that name is not indexed by it.
+  const relative = await lookup([["origin", "../ClickHouse/ClickHouse"]], [CH]);
+  assert.deepEqual([relative.indexed, ownIndexed(relative)], [false, false]);
   for (const none of [null, undefined, {}, { indexed: false }, { indexed: true }, { indexed: false, own: true }]) {
     assert.equal(ownIndexed(none), false, JSON.stringify(none));
   }

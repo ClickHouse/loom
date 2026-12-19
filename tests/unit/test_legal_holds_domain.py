@@ -130,7 +130,8 @@ def test_a_repository_is_named_by_its_tag_its_id_or_its_remote() -> None:
         [("repository", f"repo:{RID}"), ("repository", RID), ("repository", f" {REMOTE} ")]
     )
     assert [t.key() for t in got] == [f"repository:{RID}"]
-    for bad in ("repo:xyz", "not a repository", "  "):
+    # A path on the machine names no repository: its folders are no host, owner or name.
+    for bad in ("repo:xyz", "not a repository", "  ", "/srv/git/acme/api.git"):
         with pytest.raises(ValidationError):
             normalized_targets([("repository", bad)])
 

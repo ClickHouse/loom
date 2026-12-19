@@ -688,9 +688,10 @@ export function resolveProject(cwd, { top } = {}) {
 // case are dropped; ssh `host:owner/name` and https `host/owner/name` agree.
 // The remote is reduced by the server's rule for a reference (`identityParts`
 // in lib/code-shunt.mjs): read without the user info of a URL, and with no
-// identity when a part of its reduction holds an `@`, a `?` or a `#`. The
-// string the id is a digest of, the slug and `host/owner/name` hold none of
-// the three, so the id is the one the server derives from the same remote.
+// identity when it is a path on the machine or a part of its reduction holds
+// an `@`, a `?`, a `#` or a `\`. The string the id is a digest of, the slug and
+// `host/owner/name` hold none of the four, so the id is the one the server
+// derives from the same remote.
 
 /** {id, slug, canonical} for a git remote URL read as a repository reference:
  *  `host/owner/name`, the first three of its `identityParts`, and the id, 10

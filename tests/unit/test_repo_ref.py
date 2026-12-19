@@ -94,6 +94,23 @@ def test_a_reference_with_a_query_or_a_fragment_names_no_id_and_no_name(ref: str
 
 @pytest.mark.parametrize(
     "ref",
+    [
+        "/srv/git/acme/api.git",
+        "file:///srv/git/acme/api.git",
+        "C:\\Users\\ci\\acme\\api",
+        "git.example/acme/api\\1234",
+    ],
+    ids=["path", "file-url", "drive-path", "backslash-in-the-name"],
+)
+def test_a_path_on_the_machine_or_a_backslash_names_no_id_and_no_name(ref: str) -> None:
+    """Fails when an id or a name is derived from a reference that is a path on the
+    machine, whose folders are no host, owner or name, or from one whose reduction holds
+    a `\\` in any part: a run takes no repository from either."""
+    assert parse(ref) == NO_REPO
+
+
+@pytest.mark.parametrize(
+    "ref",
     ["made-up@git.example/acme/api", "first.last@corp.example@git.example:acme/api.git"],
     ids=["login-no-scheme", "at-in-login"],
 )
@@ -136,6 +153,7 @@ def test_digits_after_the_colon_of_login_at_host_are_the_owner_a_run_stores() ->
         ("made-up@git.example/acme", ""),
         ("acme/api?name=made-up", ""),
         ("acme/api#made-up", ""),
+        ("c/\\users\\ci\\acme\\api", ""),
         ("acme/api", "acme/api"),
         ("", ""),
         (None, ""),
@@ -144,8 +162,8 @@ def test_digits_after_the_colon_of_login_at_host_are_the_owner_a_run_stores() ->
 def test_a_stored_name_with_an_at_sign_a_query_or_a_fragment_is_answered_empty(
     stored: str | None, shown: str
 ) -> None:
-    """Fails when a stored name that holds an `@`, a `?` or a `#` is answered or copied
-    into a link."""
+    """Fails when a stored name that holds an `@`, a `?`, a `#` or a `\\` is answered or
+    copied into a link."""
     assert run_repo_name(stored) == shown
 
 
@@ -252,6 +270,32 @@ async def test_a_reference_that_names_no_id_is_resolved_by_the_registrys_name(
     ref = "ci:made/up/more@git.example/acme/api"
     assert await repo_ref_app.resolve("o", ref) == RepoRef("f838eeb29e", "acme/api")
     assert await repo_ref_app.resolve("o", "ci:made/up/more@git.example/acme/other") == NO_REPO
+    readable.clear()
+    assert await repo_ref_app.resolve("o", ref) == NO_REPO
+
+
+@pytest.mark.asyncio
+async def test_a_path_on_the_machine_is_resolved_by_the_registrys_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an entry of the registry whose remote is a path on the machine loses
+    the id its remote derives, or when a reference written as that path, which names
+    nothing by itself, is not resolved as an owner/name is: the registry's repository
+    of that name gives the id and the name to a caller who reads it, and nothing to one
+    who does not. The registry here is the real resolver over one entry."""
+    mirror = code_registry_fake.entry("code-api", "acme/api", "/srv/git/acme/api.git", org="o")
+    code_registry_fake.configure(monkeypatch, mirror)
+    readable = {"code-api"}
+
+    async def readable_repo_namespace(org: str, code_namespace: str) -> str:
+        return code_namespace if code_namespace in readable else ""
+
+    monkeypatch.setattr(repo_ref_app, "readable_repo_namespace", readable_repo_namespace)
+    assert list(repo_scope.repositories_by_id("o")) == ["9fd9c0b1a4"]
+    ref = "/srv/git/acme/api.git"
+    assert parse(ref) == NO_REPO
+    assert await repo_ref_app.resolve("o", ref) == RepoRef("9fd9c0b1a4", "acme/api")
+    assert await repo_ref_app.resolve("o", "/srv/git/acme/other.git") == NO_REPO
     readable.clear()
     assert await repo_ref_app.resolve("o", ref) == NO_REPO
 

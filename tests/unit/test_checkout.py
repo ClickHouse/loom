@@ -14,6 +14,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -128,9 +129,23 @@ _TABLE = json.loads(_ROWS.read_text(encoding="utf-8"))
 TYPED: list[tuple[str, str]] = [(typed, read) for typed, read in _TABLE["rows"]]
 # A reference and the host/owner/name it names, '' for one that names none.
 IDENTITIES: list[tuple[str, str]] = [(ref, named) for ref, named in _TABLE["identities"]]
+
+
+def _path_or_backslash(ref: str) -> bool:
+    """Whether a reference is a path on the machine or holds a `\\`. A path on the
+    machine starts, after the remote-helper prefixes the reference starts with, with
+    `/`, `./`, `../`, `file://` in any letter case, or one letter followed by `:` and a
+    `/` or a `\\`."""
+    address = re.sub(r"^(?:[a-z0-9+.-]+::)*", "", ref, flags=re.IGNORECASE)
+    starts = re.match(r"file://|/|\.\.?/|[a-z]:[\\/]", address, re.IGNORECASE)
+    return "\\" in ref or starts is not None
+
+
 # The references of the table that name none and are no plain owner/name or namespace.
 UNNAMED = [
-    ref for ref, named in IDENTITIES if not named and any(c in ref for c in ("://", "@", "?", "#"))
+    ref
+    for ref, named in IDENTITIES
+    if not named and (any(c in ref for c in ("://", "@", "?", "#")) or _path_or_backslash(ref))
 ]
 
 
@@ -169,11 +184,11 @@ def test_a_reference_names_one_host_owner_name_on_the_server_and_in_the_sdk(
     ref: str, named: str
 ) -> None:
     """Fails when the server or the SDK reduces a reference to another host/owner/name
-    than its row: a reduction with an `@`, a `?` or a `#` in any part names none, the
-    host part is read after its last `@`, an empty host names none, the remote-helper
-    prefixes a reference starts with are no part of the reduction, and a host written in
-    brackets is one part with the `:` it holds. The id is 10 hex of sha256 over that
-    text, and '' where there is none."""
+    than its row: a path on the machine names none, a reduction with an `@`, a `?`, a
+    `#` or a `\\` in any part names none, the host part is read after its last `@`, an
+    empty host names none, the remote-helper prefixes a reference starts with are no
+    part of the reduction, and a host written in brackets is one part with the `:` it
+    holds. The id is 10 hex of sha256 over that text, and '' where there is none."""
     assert _server_reduction(ref) == named == _checkout.canonical_remote(ref)
     tag = "repo:" + hashlib.sha256(named.encode()).hexdigest()[:10] if named else ""
     assert reference_tag(ref) == tag
@@ -183,16 +198,31 @@ def test_a_reference_names_one_host_owner_name_on_the_server_and_in_the_sdk(
 @pytest.mark.parametrize("ref", UNNAMED)
 def test_a_reference_that_names_no_host_owner_name_is_not_sent(ref: str) -> None:
     """Fails when `--repo` sends a value that names no host/owner/name and holds `://`,
-    an `@`, a `?` or a `#`, or when an owner/name is read from it."""
+    an `@`, a `?`, a `#` or a `\\` or is a path on the machine, or when an owner/name is
+    read from it."""
     with pytest.raises(ValueError, match="--repo names no repository"):
         _checkout.repo_reference(ref)
+    assert _checkout.owner_name(ref) == ""
+
+
+@pytest.mark.parametrize("ref", ["C:\\Users\\ci\\acme\\api", "/srv/api.git", "/acme/api"])
+def test_a_path_on_the_machine_with_no_host_owner_name_is_not_sent(ref: str) -> None:
+    """Fails when `--repo` sends a path on the machine whose reduction has fewer than
+    three parts, written with `\\` or with `/`, or when an owner/name is read from its
+    folders."""
+    with pytest.raises(ValueError, match="--repo names no repository") as refused:
+        _checkout.repo_reference(ref)
+    assert not any(part in str(refused.value) for part in ("Users", "srv", "acme"))
     assert _checkout.owner_name(ref) == ""
 
 
 def _offered(ref: str) -> bool:
     """Whether a reference is a form the refusal of `--repo` offers: a `repo:<id>`, a
     code namespace, an owner/name or a host/owner/name with no `@`, `?` or `#`, or a URL
-    of a host, an owner and a name with none of the three after the host."""
+    of a host, an owner and a name with none of the three after the host. A path on the
+    machine and a value with a `\\` are none of them."""
+    if _path_or_backslash(ref):
+        return False
     if not any(c in ref for c in ("://", "@", "?", "#")):
         return True
     _, scheme, rest = ref.partition("://")
@@ -473,11 +503,17 @@ def test_the_remote_find_reads_holds_no_user_info(tmp_path: Path) -> None:
     assert found is not None and "made-up" not in found.remote
 
 
-def test_a_checkout_whose_origin_names_no_host_owner_name_has_no_remote(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "origin", ["ci:made/up/more@git.example/acme/api", "/srv/git/acme/api.git"]
+)
+def test_a_checkout_whose_origin_names_no_host_owner_name_has_no_remote(
+    tmp_path: Path, origin: str
+) -> None:
     """Fails when `find` reads a remote from an origin whose reduction holds an `@` in a
-    part: the checkout is read as one with no origin that names a repository."""
+    part, or from one that is a path on the machine: the checkout is read as one with no
+    origin that names a repository."""
     work = _repo(tmp_path)
-    git(work, "remote", "set-url", "origin", "ci:made/up/more@git.example/acme/api")
+    git(work, "remote", "set-url", "origin", origin)
     found = _checkout.find(str(work))
     assert found is not None and found.remote == ""
 

@@ -660,14 +660,18 @@ def test_status_line_draws_a_429_wait_at_once(env: Env, monkeypatch: pytest.Monk
 # ---- apply, re-import, undo --------------------------------------------------------------
 
 
+@pytest.mark.parametrize(
+    "remote", ["ci:made/up/more@git.example/acme/api", "/srv/git/acme/api.git"]
+)
 def test_a_remote_that_names_no_repository_tags_the_notes_by_their_project(
-    env: Env, monkeypatch: pytest.MonkeyPatch
+    env: Env, monkeypatch: pytest.MonkeyPatch, remote: str
 ) -> None:
     """Fails when a project's notes are tagged `repo:<id>` for a remote that reduces
-    with an `@` in a part: such a remote names no host/owner/name, so the tag is the
-    checkout's `project:<name>`, as without a remote."""
+    with an `@` in a part, or is a path on the machine: such a remote names no
+    host/owner/name, so the tag is the checkout's `project:<name>`, as without a
+    remote."""
     monkeypatch.delenv("LOOM_PROJECT_NAME", raising=False)
-    monkeypatch.setenv("LOOM_REPO_REMOTE", "ci:made/up/more@git.example/acme/api")
+    monkeypatch.setenv("LOOM_REPO_REMOTE", remote)
     assert inm.project_scope(env.project, ME) == (env.scope, f"project:{env.project.name}")
 
 

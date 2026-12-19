@@ -62,7 +62,9 @@ end of this section are the exceptions. The plugin sends:
 - the repository's identity. The last two parts of each git remote's reduction to host
   and path go to `code.repos` to find its code index: the owner and the name, after the
   host for a remote on github.com, or the host and the name where the path has one
-  part. A local path written with backslashes sends nothing.
+  part. A remote that is a path on the machine, written with `/` or with `\`, sends
+  nothing: `LOOM_REPO_REMOTE` names the repository of such a checkout and the configured
+  repository (`LOOM_CODE_REPO`, `code_repo`) its code index.
   [The MCP entry](#the-mcp-entry-and-its-header-helper) says which of them the server
   names to GitHub. The owner and name of the matched remote go with every
   observation, run record and session brief; the branch and `HEAD` commit go with each
@@ -72,8 +74,9 @@ end of this section are the exceptions. The plugin sends:
   [Loom reads a repository reference](../code-index/repositories.md#how-loom-reads-a-repository-reference),
   so none of the user info it holds is sent, stored or shown. One longer than 1,024
   characters once read (its user info is not counted) names no repository, and neither
-  does one with no repository identity by that rule (an `@`, a `?` or a `#` in a part of
-  its reduction to host and path): no part of such a remote is sent, stored or shown, and
+  does one with no repository identity by that rule (a path on the machine, or an `@`, a
+  `?`, a `#` or a `\` in a part of its reduction to host and path): no part of such a
+  remote is sent, stored or shown, and
   the checkout carries no `repo:` tag. At most
   eight repositories of a checkout go to `code.repos`: `origin`, `upstream` and the
   configured one, then the other remotes in `git remote` order;
@@ -1362,7 +1365,8 @@ overrides the remote), and the file-context hook asks by the checkout's `repo:` 
 override's alone when it is set) and not by the project tag, so two clones of different
 repositories with the same directory name, or with one `LOOM_PROJECT_NAME`, do not share
 file memory. The id is the one the server derives from the same remote. A remote with no
-repository identity by that rule, an `@`, a `?` or a `#` in a part of its reduction to
+repository identity by that rule, a path on the machine (`/srv/git/acme/api.git`) or an
+`@`, a `?`, a `#` or a `\` in a part of its reduction to
 host and path (`https://host/owner/name@v2`, `https://host/owner/name.git?ref=main`), names
 no repository: the rows of its checkout carry no `repo:` tag, its requests carry
 no `X-Loom-Repo`, its run begins with an empty `repo` and states its intent with none, and

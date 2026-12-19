@@ -175,17 +175,19 @@ def test_an_origin_with_a_path_of_two_parts_or_no_scheme_keeps_its_slug(tmp_path
         "https://made/up@git.example/acme/api.git",
         "https://git.example/acme/api@v2.git",
         "/srv/git/team@corp/api.git",
+        "/srv/git/acme/api.git",
+        "C:\\Users\\ci\\acme\\api",
         "https://git.example",
     ],
 )
 def test_an_origin_that_names_no_repository_is_not_sent_or_printed(
     tmp_path: Path, url: str
 ) -> None:
-    """Fails when the doctor, in a checkout whose origin has no repository identity (an
-    `@`, a `?` or a `#` in a part of its reduction) or names a host alone, reads a slug
-    from it, asks `code.repos` with a credential of the machine, or prints a
-    `client:code-access` line other than the fixed one, which holds no part of the
-    origin."""
+    """Fails when the doctor, in a checkout whose origin has no repository identity (a
+    path on the machine, or an `@`, a `?`, a `#` or a `\\` in a part of its reduction)
+    or names a host alone, reads a slug from it, asks `code.repos` with a credential of
+    the machine, or prints a `client:code-access` line other than the fixed one, which
+    holds no part of the origin."""
     read = dc._checkout_slug(_checkout(tmp_path, url))
     assert read is None
     sent: list[dict[str, Any]] = []

@@ -180,8 +180,8 @@ PR_LINES: Final[dict[str, str]] = {
     ),
     "helper_older_server": "loom-pr-decisions needs a newer Loom server (decision.pr_block).",
     # The helper's words for the CLI's line (`REPO_NOT_NAMED` in loom/cli_pr_decisions.py)
-    # for a `--repo` that names no repository and holds `://`, an `@`, a `?` or a `#`: it
-    # holds no part of the value.
+    # for a `--repo` that names no repository and holds `://`, an `@`, a `?`, a `#` or a
+    # `\`, or is a path on the machine: it holds no part of the value.
     "helper_repo_not_named": (
         "--repo names no repository: pass a host/owner/name with no @, ? or #, or a URL of "
         "a host, an owner and a name with no @, ? or # after the host; loom-pr-decisions "

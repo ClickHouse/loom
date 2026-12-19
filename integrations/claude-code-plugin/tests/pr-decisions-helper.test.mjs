@@ -677,8 +677,9 @@ test("the could-not-run rows exit 2: another repository, gh missing, an older se
   ]);
   const [, , err] = await helper(dir, ["42", "--repo", "https://sam:tok@github.com/acme"]);
   assert.ok(!err.join("").includes("tok"));
-  // A --repo that names no repository and holds `://`, an `@`, a `?` or a `#` is not
-  // printed: the line names what --repo takes, and nothing is asked of gh or the server.
+  // A --repo that names no repository and holds `://`, an `@`, a `?`, a `#` or a `\`,
+  // or is a path on the machine, is not printed: the line names what --repo takes, and
+  // nothing is asked of gh or the server.
   for (const unnamed of [
     "ci:made-up@git.example/api",
     "ci:made/up/more@git.example/acme/api",
@@ -686,6 +687,9 @@ test("the could-not-run rows exit 2: another repository, gh missing, an older se
     "git.example/acme/api#made-up",
     "https://ci:made-up@git.example/api",
     "acme/api@v2",
+    "/srv/git/acme/api.git",
+    "C:\\Users\\ci\\acme\\api",
+    "git.example/acme/api\\1234",
   ]) {
     const gh = stubGh();
     const post = stubPost(answer());

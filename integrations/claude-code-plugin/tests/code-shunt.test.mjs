@@ -61,7 +61,8 @@ const PREFIXES = ["src/", "base/", "programs/", "tests/", "ci/"];
 test("repoSlug normalises remote shapes", () => {
   assert.equal(repoSlug("https://github.com/ClickHouse/ClickHouse.git"), "clickhouse/clickhouse");
   assert.equal(repoSlug("git@github.com:ClickHouse/ClickHouse.git"), "clickhouse/clickhouse");
-  assert.equal(repoSlug("/srv/app/var/code_repos/clickhouse.git"), "code_repos/clickhouse");
+  // A path on the machine names no owner and name: its folders are neither.
+  assert.equal(repoSlug("/srv/app/var/code_repos/clickhouse.git"), "");
   assert.equal(repoSlug(""), "");
 });
 
@@ -76,7 +77,7 @@ test("repoSlug reads a remote that ends in a slash as the repository it names wi
   ]) {
     assert.equal(repoSlug(url), "clickhouse/clickhouse", url);
   }
-  assert.equal(repoSlug("/srv/app/var/code_repos/clickhouse.git/"), "code_repos/clickhouse");
+  assert.equal(repoSlug("/srv/app/var/code_repos/clickhouse.git/"), "");
   // the shapes without a slash keep their value
   assert.equal(repoSlug("https://github.com/ClickHouse/ClickHouse"), "clickhouse/clickhouse");
   assert.equal(repoSlug("ssh://git@git.example.com:7999/Team/App.git"), "team/app");

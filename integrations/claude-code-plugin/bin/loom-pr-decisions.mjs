@@ -30,7 +30,7 @@ import { randomBytes } from "node:crypto";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
-import { withoutUserInfo } from "../lib/code-shunt.mjs";
+import { onTheMachine, withoutUserInfo } from "../lib/code-shunt.mjs";
 import {
   git,
   gitToplevel,
@@ -109,11 +109,12 @@ function checkoutOf(cwd) {
 }
 
 /** Whether `repo`, a --repo value, names no host/owner/name (`repoIdentity`) and holds
- *  `://`, an `@`, a `?` or a `#`: no line prints a part of such a value, as
- *  `loom pr decisions` prints none. Its user info can be a credential, and a query or a
- *  fragment is no part of a repository's name. */
+ *  `://`, an `@`, a `?`, a `#` or a `\`, or is a path on the machine (`onTheMachine`):
+ *  no line prints a part of such a value, as `loom pr decisions` prints none. Its user
+ *  info can be a credential, a query or a fragment is no part of a repository's name,
+ *  and the folders of a path name no repository. */
 function unnamed(repo) {
-  return !repoIdentity(repo) && /:\/\/|[@?#]/.test(repo);
+  return !repoIdentity(repo) && (/:\/\/|[@?#\\]/.test(repo) || onTheMachine(repo));
 }
 
 /** The repository to act on, host/owner/name, and how a line names it when the helper
