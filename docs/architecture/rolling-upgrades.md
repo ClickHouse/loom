@@ -2015,11 +2015,12 @@ in ClickHouse as before.
      `ALTER TABLE loom.chunks MATERIALIZE COLUMN dated_at` and
      `ALTER TABLE loom.documents MATERIALIZE COLUMN source_link, MATERIALIZE COLUMN dated_at`:
      each is a mutation that rewrites the column in every part, and nothing requires
-     it. Migration 290 parses the date at millisecond precision in the range check: at
+     it. Migration 291 parses the date at millisecond precision in the range check: at
      second precision ClickHouse 26.8 reads a date before 1970 as 1970-01-01 and the
-     check passes it. A new expression rewrites no part, so a row stored under the old
-     one keeps its date until the same `MATERIALIZE COLUMN dated_at` rewrites it. After
-     a rollback N-1 keeps the columns and the stored keys and reads neither.
+     check passes it. A new expression rewrites no part: a deployment that wrote
+     documents on ClickHouse 26.8 before migration 291 keeps 1970-01-01 as the date of
+     such a row until the same `MATERIALIZE COLUMN dated_at` rewrites it. On a later
+     release the stored value is already the write time. After a rollback N-1 keeps the columns and the stored keys and reads neither.
      `tests/unit/test_document_dated_at.py` runs the migrations' statements over rows
      written before and after them; the mixed-version gate does not check this rule.
 
@@ -10803,6 +10804,27 @@ in ClickHouse as before.
      `tests/unit/test_list_receipts.py`, `tests/unit/test_source_copy_receipts.py` and
      `tests/unit/test_live_receipts.py` check N's side; the mixed-version gate does not
      check this rule.
+
+525. **Live source registrations** (`loom.live_sources` and `loom.live_specs`, migration
+     `290_live_sources.sql`): N-1 answers `live.source.add`, `.rotate`, `.remove` and
+     `.list` as unknown operations and reads and writes nothing in either table. Its
+     namespace erasure has no `live_sources.delete` step, and its in-use check of a
+     namespace name does not read `loom.live_sources`. So while any live replica's schema
+     version is below 290, or no heartbeat has been read, N refuses an add, a rotate and
+     an applied remove with 503 `OVERLOADED` (reason `rollout_incomplete`,
+     `retry_after_s: 30`) and writes nothing (`registrations.require_fleet`). An add and a
+     rotate read the fleet before their checklist and again under the namespace's claim;
+     a remove reads it before it takes the claim. A dry-run remove and `live.source.list`
+     are served, over an empty table. No row exists before the fleet is on N, so a roll
+     forward leaves nothing for N-1's erasure to miss. After a rollback the rows stay
+     stored, their credentials sealed, and nothing reads them. A namespace erasure N-1
+     runs leaves the namespace's registrations (host, login, sealed credential), and N-1
+     lets the deleted name be created again while they remain, so once N serves the new
+     owner's namespace holds them: request the erasure again once N serves alone, before
+     the name is reused ([live broker](live-broker.md#rolling-upgrades), the
+     [rollback note](../operations/upgrades.md#rollback)).
+     `tests/unit/test_live_sources.py` checks the refusal; the mixed-version gate does
+     not check this rule.
 
 ## What checks them
 

@@ -142,6 +142,30 @@ async def test_search_and_list_keep_the_documents_dated_inside_the_range(
         assert await _listed(c, org, **empty) == set()
 
 
+@pytest.mark.oldest_clickhouse
+@pytest.mark.asyncio
+async def test_a_metadata_date_before_1970_is_filtered_by_the_write_time(
+    control_plane_url: str,
+) -> None:
+    """Fails when a document whose metadata names a date before 1970, or the zero time,
+    is dated 1970-01-01 instead of its write time: at second precision ClickHouse 26.8
+    parses such a date as the epoch, which the range check passes. A date inside
+    `metadata` is stored unchecked, so only `dated_at` reads it."""
+    org = unique_org("date-filters")
+    old = {
+        "zero": "0001-01-01T00:00:00+00:00",
+        "last-second": "1969-12-31T23:59:59+00:00",
+        "half-second": "1969-12-31T23:59:59.500000+00:00",
+    }
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=60) as c:
+        written = {"since": (datetime.now(UTC) - timedelta(seconds=5)).isoformat()}
+        await _write(
+            c, org, [_entry(uri, metadata={"source_modified_at": at}) for uri, at in old.items()]
+        )
+        assert await _listed(c, org, **written) == set(old)
+        assert _uris(await _search(c, org, top_k=20, **written)) == set(old)
+
+
 @pytest.mark.asyncio
 async def test_until_before_since_and_a_bound_without_an_offset_are_refused(
     control_plane_url: str,

@@ -289,6 +289,10 @@ module ClickHouse
         "learnings.list" => OpSpec.new("learnings.list", "learnings", "list", true, true, "viewer", "experimental", %w[org namespace status limit source_kind].freeze, %w[org namespace].freeze),
         "learnings.quality" => OpSpec.new("learnings.quality", "learnings", "quality", true, true, "viewer", "experimental", %w[org namespace source_kind].freeze, %w[org].freeze),
         "learnings.review" => OpSpec.new("learnings.review", "learnings", "review", true, false, "admin", "experimental", %w[org namespace candidate_id decision reason value destination approver approved_sha256].freeze, %w[org namespace candidate_id decision].freeze),
+        "live.source.add" => OpSpec.new("live.source.add", "live", "source_add", false, false, "admin", "experimental", %w[org namespace name engine credential_mode host port secure database login credential objects replica_hosts cluster_reads limits attested_objects value_columns required_filters].freeze, %w[org namespace name].freeze),
+        "live.source.list" => OpSpec.new("live.source.list", "live", "source_list", true, true, "viewer", "experimental", %w[fields org namespace limit].freeze, %w[org namespace].freeze),
+        "live.source.remove" => OpSpec.new("live.source.remove", "live", "source_remove", false, false, "admin", "experimental", %w[org namespace name apply].freeze, %w[org namespace name].freeze),
+        "live.source.rotate" => OpSpec.new("live.source.rotate", "live", "source_rotate", false, false, "admin", "experimental", %w[org namespace name credential login].freeze, %w[org namespace name credential].freeze),
         "memory.agents_list" => OpSpec.new("memory.agents_list", "memory", "agents_list", true, true, "viewer", "stable", %w[org namespace agent user_id session_id run_id].freeze, %w[org namespace].freeze),
         "memory.aggregate" => OpSpec.new("memory.aggregate", "memory", "aggregate", true, true, "viewer", "experimental", %w[org namespace agent user_id session_id run_id agg_func agg_field group_by filter limit].freeze, %w[org namespace agent].freeze),
         "memory.amend" => OpSpec.new("memory.amend", "memory", "amend", false, false, "writer", "experimental", %w[org namespace memory_key value valid_from valid_to agent user_id session_id reason source_trace if_match_sha256].freeze, %w[org namespace memory_key value valid_from valid_to].freeze),
@@ -2598,6 +2602,37 @@ module ClickHouse
         end
       end
 
+      # The `live.*` operations.
+      class LiveOps < OpGroup
+        # `live.source.add` (admin, experimental).
+        # Register a ClickHouse database for live reads, or re-add one to change it. Loom
+        # Required: org, namespace, name.
+        def source_add(body = nil, request_options: nil, **fields)
+          call_op("live.source.add", body, fields, request_options)
+        end
+
+        # `live.source.list` (viewer, read-only, experimental).
+        # List the namespace's live sources. Connection details and checks are shown to
+        # Required: org, namespace.
+        def source_list(body = nil, request_options: nil, **fields)
+          call_op("live.source.list", body, fields, request_options)
+        end
+
+        # `live.source.remove` (admin, experimental).
+        # Remove a live source and its stored credential; without `apply`, say what would be
+        # Required: org, namespace, name.
+        def source_remove(body = nil, request_options: nil, **fields)
+          call_op("live.source.remove", body, fields, request_options)
+        end
+
+        # `live.source.rotate` (admin, experimental).
+        # Replace a live source's credential. Loom checks the login with the new credential
+        # Required: org, namespace, name, credential.
+        def source_rotate(body = nil, request_options: nil, **fields)
+          call_op("live.source.rotate", body, fields, request_options)
+        end
+      end
+
       # The `memory.*` operations.
       class MemoryOps < OpGroup
         # `memory.agents_list` (viewer, read-only).
@@ -4511,6 +4546,7 @@ module ClickHouse
         "instance" => InstanceOps,
         "knowledge" => KnowledgeOps,
         "learnings" => LearningsOps,
+        "live" => LiveOps,
         "memory" => MemoryOps,
         "memory_schema" => MemorySchemaOps,
         "mentor" => MentorOps,
@@ -4653,6 +4689,10 @@ module ClickHouse
 
         def learnings
           op_group("learnings")
+        end
+
+        def live
+          op_group("live")
         end
 
         def memory

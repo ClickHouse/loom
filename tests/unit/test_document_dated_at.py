@@ -16,7 +16,7 @@ from tests.unit.clickhouse_local import CLICKHOUSE, migration, run
 pytestmark = pytest.mark.skipif(not CLICKHOUSE, reason="clickhouse binary not installed")
 
 # The columns, then the range check that also holds on ClickHouse 26.8.
-MIGRATIONS = ("142_document_source_columns.sql", "290_dated_at_before_1970.sql")
+MIGRATIONS = ("142_document_source_columns.sql", "291_dated_at_before_1970.sql")
 WRITTEN = "2024-01-02 03:04:05"
 LINK = "https://pages.example.com/page-1?tab=2"
 
@@ -44,6 +44,7 @@ CASES: dict[str, tuple[Any, str, str]] = {
     "not-text": ({"source_modified_at": {"at": 1}}, WRITTEN, ""),
     "year-0001": ({"source_modified_at": "0001-01-01T00:00:00+00:00"}, WRITTEN, ""),
     "year-1969": ({"source_modified_at": "1969-12-31T23:59:59+00:00"}, WRITTEN, ""),
+    "fraction-1969": ({"source_modified_at": "1969-12-31T23:59:59.500000+00:00"}, WRITTEN, ""),
     "year-2100": ({"source_modified_at": "2100-01-01T00:00:00+00:00"}, WRITTEN, ""),
     "year-2101": ({"source_modified_at": "2101-06-01T00:00:00+00:00"}, WRITTEN, ""),
     "year-9999": ({"source_modified_at": "9999-12-31T23:59:59+00:00"}, WRITTEN, ""),

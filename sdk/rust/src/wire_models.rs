@@ -1151,6 +1151,22 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &["namespace", "org"],
         &[],
     ),
+    ("live.source.add", false, false, &["namespace", "org"], &[]),
+    (
+        "live.source.rotate",
+        false,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
+    (
+        "live.source.remove",
+        false,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
+    ("live.source.list", true, true, &["namespace", "org"], &[]),
     ("help.search", true, true, &["org"], &[]),
     ("help.get", true, true, &["org"], &[]),
     (
@@ -56512,6 +56528,959 @@ impl LearningsReviewInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<LearningsReviewOutput>, crate::CallFailure> {
         client.call("learnings.review", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum LiveSourceRowCheckState {
+    #[serde(rename = "pending")]
+    Pending,
+    #[serde(rename = "ready")]
+    Ready,
+    #[serde(rename = "refused")]
+    Refused,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct LiveCheckItem {
+    pub item: Integer,
+    pub code: String,
+    pub ok: bool,
+    pub sentence: String,
+    #[serde(default = "default_live_check_item_statement")]
+    pub statement: String,
+    #[serde(default = "default_live_check_item_operation")]
+    pub operation: String,
+    #[serde(default = "default_live_check_item_subject")]
+    pub subject: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct LiveLimits {
+    #[serde(default = "default_live_limits_estimate_max_rows")]
+    pub estimate_max_rows: Integer,
+    #[serde(default = "default_live_limits_max_execution_s")]
+    pub max_execution_s: f64,
+    #[serde(default = "default_live_limits_max_range_s")]
+    pub max_range_s: f64,
+    #[serde(default = "default_live_limits_min_step_s")]
+    pub min_step_s: f64,
+    #[serde(default = "default_live_limits_max_points_per_series")]
+    pub max_points_per_series: Integer,
+    #[serde(default = "default_live_limits_max_series")]
+    pub max_series: Integer,
+    #[serde(default = "default_live_limits_max_in_flight")]
+    pub max_in_flight: Integer,
+    #[serde(default = "default_live_limits_permission_lag_s")]
+    pub permission_lag_s: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct LiveSourceRow {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub name: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub source_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub engine: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub credential_mode: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub generation: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub check_state: Option<LiveSourceRowCheckState>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub checked_at: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub check_ok_at: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub objects: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub cluster_reads: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub active_spec: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub pending_spec: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub checks: Option<Option<Vec<LiveCheckItem>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub host: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub login: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub port: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub secure: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub database: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub replica_hosts: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub limits: Option<Option<LiveLimits>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub attested_objects: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub value_columns: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub required_filters: Option<Option<std::collections::HashMap<String, String>>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum LiveSourceAddInputEngine {
+    #[serde(rename = "clickhouse")]
+    Clickhouse,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum LiveSourceAddInputCredentialMode {
+    #[serde(rename = "service")]
+    Service,
+    #[serde(rename = "connected")]
+    Connected,
+    #[serde(rename = "obo")]
+    Obo,
+    #[serde(rename = "none")]
+    None,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct LiveSourceAddInputLiveLimits {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub estimate_max_rows: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub max_execution_s: Option<f64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub max_range_s: Option<f64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub min_step_s: Option<f64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub max_points_per_series: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub max_series: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub max_in_flight: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub permission_lag_s: Option<f64>,
+}
+impl Default for LiveSourceAddInputLiveLimits {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl LiveSourceAddInputLiveLimits {
+    pub fn new() -> Self {
+        Self {
+            estimate_max_rows: None,
+            max_execution_s: None,
+            max_range_s: None,
+            min_step_s: None,
+            max_points_per_series: None,
+            max_series: None,
+            max_in_flight: None,
+            permission_lag_s: None,
+        }
+    }
+    pub fn estimate_max_rows(mut self, estimate_max_rows: impl Into<Integer>) -> Self {
+        self.estimate_max_rows = Some(estimate_max_rows.into());
+        self
+    }
+    pub fn max_execution_s(mut self, max_execution_s: f64) -> Self {
+        self.max_execution_s = Some(max_execution_s);
+        self
+    }
+    pub fn max_range_s(mut self, max_range_s: f64) -> Self {
+        self.max_range_s = Some(max_range_s);
+        self
+    }
+    pub fn min_step_s(mut self, min_step_s: f64) -> Self {
+        self.min_step_s = Some(min_step_s);
+        self
+    }
+    pub fn max_points_per_series(mut self, max_points_per_series: impl Into<Integer>) -> Self {
+        self.max_points_per_series = Some(max_points_per_series.into());
+        self
+    }
+    pub fn max_series(mut self, max_series: impl Into<Integer>) -> Self {
+        self.max_series = Some(max_series.into());
+        self
+    }
+    pub fn max_in_flight(mut self, max_in_flight: impl Into<Integer>) -> Self {
+        self.max_in_flight = Some(max_in_flight.into());
+        self
+    }
+    pub fn permission_lag_s(mut self, permission_lag_s: f64) -> Self {
+        self.permission_lag_s = Some(permission_lag_s);
+        self
+    }
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct LiveSourceAddInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub name: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub engine: Option<LiveSourceAddInputEngine>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub credential_mode: Option<LiveSourceAddInputCredentialMode>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub host: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub port: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub secure: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub database: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub login: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub credential: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub objects: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub replica_hosts: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub cluster_reads: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub limits: Option<LiveSourceAddInputLiveLimits>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub attested_objects: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub value_columns: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub required_filters: Option<Option<std::collections::HashMap<String, String>>>,
+}
+impl std::fmt::Debug for LiveSourceAddInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LiveSourceAddInput")
+            .field("org", &self.org)
+            .field("namespace", &self.namespace)
+            .field("name", &self.name)
+            .field("engine", &self.engine)
+            .field("credential_mode", &self.credential_mode)
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("secure", &self.secure)
+            .field("database", &self.database)
+            .field("login", &self.login)
+            .field("objects", &self.objects)
+            .field("replica_hosts", &self.replica_hosts)
+            .field("cluster_reads", &self.cluster_reads)
+            .field("limits", &self.limits)
+            .field("attested_objects", &self.attested_objects)
+            .field("value_columns", &self.value_columns)
+            .field("required_filters", &self.required_filters)
+            .finish_non_exhaustive()
+    }
+}
+impl LiveSourceAddInput {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            name: name.into(),
+            engine: None,
+            credential_mode: None,
+            host: None,
+            port: None,
+            secure: None,
+            database: None,
+            login: None,
+            credential: None,
+            objects: None,
+            replica_hosts: None,
+            cluster_reads: None,
+            limits: None,
+            attested_objects: None,
+            value_columns: None,
+            required_filters: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn engine(mut self, engine: LiveSourceAddInputEngine) -> Self {
+        self.engine = Some(engine);
+        self
+    }
+    pub fn credential_mode(mut self, credential_mode: LiveSourceAddInputCredentialMode) -> Self {
+        self.credential_mode = Some(credential_mode);
+        self
+    }
+    pub fn host(mut self, host: impl Into<String>) -> Self {
+        self.host = Some(Some(host.into()));
+        self
+    }
+    pub fn host_null(mut self) -> Self {
+        self.host = Some(None);
+        self
+    }
+    pub fn port(mut self, port: impl Into<Integer>) -> Self {
+        self.port = Some(Some(port.into()));
+        self
+    }
+    pub fn port_null(mut self) -> Self {
+        self.port = Some(None);
+        self
+    }
+    pub fn secure(mut self, secure: bool) -> Self {
+        self.secure = Some(secure);
+        self
+    }
+    pub fn database(mut self, database: impl Into<String>) -> Self {
+        self.database = Some(Some(database.into()));
+        self
+    }
+    pub fn database_null(mut self) -> Self {
+        self.database = Some(None);
+        self
+    }
+    pub fn login(mut self, login: impl Into<String>) -> Self {
+        self.login = Some(Some(login.into()));
+        self
+    }
+    pub fn login_null(mut self) -> Self {
+        self.login = Some(None);
+        self
+    }
+    pub fn credential(mut self, credential: impl Into<String>) -> Self {
+        self.credential = Some(Some(credential.into()));
+        self
+    }
+    pub fn credential_null(mut self) -> Self {
+        self.credential = Some(None);
+        self
+    }
+    pub fn objects(mut self, objects: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.objects = Some(objects.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn replica_hosts(
+        mut self,
+        replica_hosts: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.replica_hosts = Some(replica_hosts.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn cluster_reads(mut self, cluster_reads: bool) -> Self {
+        self.cluster_reads = Some(cluster_reads);
+        self
+    }
+    pub fn limits(mut self, limits: LiveSourceAddInputLiveLimits) -> Self {
+        self.limits = Some(limits);
+        self
+    }
+    pub fn attested_objects(
+        mut self,
+        attested_objects: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.attested_objects = Some(Some(attested_objects.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn attested_objects_null(mut self) -> Self {
+        self.attested_objects = Some(None);
+        self
+    }
+    pub fn value_columns(
+        mut self,
+        value_columns: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.value_columns = Some(Some(value_columns.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn value_columns_null(mut self) -> Self {
+        self.value_columns = Some(None);
+        self
+    }
+    pub fn required_filters(
+        mut self,
+        required_filters: std::collections::HashMap<String, String>,
+    ) -> Self {
+        self.required_filters = Some(Some(required_filters));
+        self
+    }
+    pub fn required_filters_null(mut self) -> Self {
+        self.required_filters = Some(None);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<LiveSourceRow>, crate::CallFailure> {
+        client.call("live.source.add", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum LiveSourceListOutputLiveSourceRowCheckState {
+    #[serde(rename = "pending")]
+    Pending,
+    #[serde(rename = "ready")]
+    Ready,
+    #[serde(rename = "refused")]
+    Refused,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct LiveSourceListOutputLiveSourceRow {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub name: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub source_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub engine: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub credential_mode: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub generation: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub check_state: Option<LiveSourceListOutputLiveSourceRowCheckState>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub checked_at: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub check_ok_at: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub objects: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub cluster_reads: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub active_spec: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub pending_spec: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub checks: Option<Option<Vec<LiveCheckItem>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub host: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub login: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub port: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub secure: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub database: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub replica_hosts: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub limits: Option<Option<LiveLimits>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub attested_objects: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub value_columns: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub required_filters: Option<Option<std::collections::HashMap<String, String>>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct LiveSourceListOutput {
+    #[serde(default = "default_live_source_list_output_sources")]
+    pub sources: Vec<LiveSourceListOutputLiveSourceRow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct LiveSourceListInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub fields: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub limit: Option<Integer>,
+}
+impl Default for LiveSourceListInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl LiveSourceListInput {
+    pub fn new() -> Self {
+        Self {
+            fields: None,
+            org: None,
+            namespace: None,
+            limit: None,
+        }
+    }
+    pub fn fields(mut self, fields: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.fields = Some(Some(fields.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn fields_null(mut self) -> Self {
+        self.fields = Some(None);
+        self
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
+        self.limit = Some(limit.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<LiveSourceListOutput>, crate::CallFailure> {
+        client.call("live.source.list", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct LiveSourceRemoveOutput {
+    pub removed: bool,
+    pub dry_run: bool,
+    pub name: String,
+    #[serde(default = "default_live_source_remove_output_operations")]
+    pub operations: Integer,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct LiveSourceRemoveInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub name: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub apply: Option<bool>,
+}
+impl LiveSourceRemoveInput {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            name: name.into(),
+            apply: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn apply(mut self, apply: bool) -> Self {
+        self.apply = Some(apply);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<LiveSourceRemoveOutput>, crate::CallFailure> {
+        client.call("live.source.remove", &self, options).await
+    }
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct LiveSourceRotateInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub name: String,
+    pub credential: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub login: Option<Option<String>>,
+}
+impl std::fmt::Debug for LiveSourceRotateInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LiveSourceRotateInput")
+            .field("org", &self.org)
+            .field("namespace", &self.namespace)
+            .field("name", &self.name)
+            .field("login", &self.login)
+            .finish_non_exhaustive()
+    }
+}
+impl LiveSourceRotateInput {
+    pub fn new(name: impl Into<String>, credential: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            name: name.into(),
+            credential: credential.into(),
+            login: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn login(mut self, login: impl Into<String>) -> Self {
+        self.login = Some(Some(login.into()));
+        self
+    }
+    pub fn login_null(mut self) -> Self {
+        self.login = Some(None);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<LiveSourceRow>, crate::CallFailure> {
+        client.call("live.source.rotate", &self, options).await
     }
 }
 
@@ -113395,6 +114364,45 @@ fn default_learnings_review_output_knowledge_source_uri() -> String {
 }
 fn default_learnings_review_output_report_id() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_live_check_item_statement() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_live_check_item_operation() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_live_check_item_subject() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_live_limits_estimate_max_rows() -> Integer {
+    serde_json::from_str("1000000000").expect("schema default")
+}
+fn default_live_limits_max_execution_s() -> f64 {
+    serde_json::from_str("60.0").expect("schema default")
+}
+fn default_live_limits_max_range_s() -> f64 {
+    serde_json::from_str("604800.0").expect("schema default")
+}
+fn default_live_limits_min_step_s() -> f64 {
+    serde_json::from_str("15.0").expect("schema default")
+}
+fn default_live_limits_max_points_per_series() -> Integer {
+    serde_json::from_str("11000").expect("schema default")
+}
+fn default_live_limits_max_series() -> Integer {
+    serde_json::from_str("500").expect("schema default")
+}
+fn default_live_limits_max_in_flight() -> Integer {
+    serde_json::from_str("4").expect("schema default")
+}
+fn default_live_limits_permission_lag_s() -> f64 {
+    serde_json::from_str("60.0").expect("schema default")
+}
+fn default_live_source_list_output_sources() -> Vec<LiveSourceListOutputLiveSourceRow> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_live_source_remove_output_operations() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_aggregate_row_group() -> std::collections::HashMap<String, String> {
     serde_json::from_str("{}").expect("schema default")

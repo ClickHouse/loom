@@ -321,6 +321,25 @@ def test_the_cut_reason_follows_the_ended_turn(listing: str, error: str, expecte
     assert schedule.shown(after, version=VERSION, interval=INTERVAL, now=NOW)["cut_reason"] == ""
 
 
+def test_a_cut_absence_check_shows_until_another_turn_ends() -> None:
+    """Fails when a turn whose time cut its absence check shows no reason, when the turn
+    after it keeps the word, or when a stamp a later turn did not clear, as a build
+    without the key leaves it, still shows the word after that turn ended."""
+
+    def word(detail: dict[str, Any]) -> str:
+        return str(
+            schedule.shown(detail, version=VERSION, interval=INTERVAL, now=NOW)["cut_reason"]
+        )
+
+    cut = _ended({}, absence_cut=True)
+    assert (word(cut), cut["absence_cut_at"]) == ("absence_check", cut["turn_ended_at"])
+    later = NOW + timedelta(seconds=INTERVAL)
+    after = _ended(cut, now=later)
+    assert word(after) == "" and "absence_cut_at" not in after
+    # A build that does not write the key ends the next turn: only the stamp moves.
+    assert word({**cut, "turn_ended_at": _iso(later)}) == ""
+
+
 DAY = schedule.SILENT_SECONDS
 BOUND = 7 * DAY
 

@@ -1,5 +1,5 @@
 -- `dated_at` (142_document_source_columns.sql) reads a source date before 1970 as the
--- row's `ingested_at`. Its range check now parses at millisecond precision: at second
+-- row's `ingested_at`. Its range check parses at millisecond precision: at second
 -- precision ClickHouse 26.8 parses such a date as 1970-01-01 00:00:00, which the check
 -- passes. A new expression is a metadata change: a row stored before it keeps its value
 -- until `MATERIALIZE COLUMN dated_at` rewrites it.

@@ -449,7 +449,8 @@ def test_list_names_each_held_retirement_on_stderr(
 ) -> None:
     """Fails when a source whose sync pass held a retirement is not named with its two
     counts and the command that accepts it, when a source that holds none or an answer
-    without the fields is named, or when stdout is no longer the op's answer."""
+    without the fields is named, when stdout is no longer the op's answer, or when the
+    line does not say that the last turn's time cut its absence check."""
     held = {"name": "wiki notes", "sync": {"status": "ok", "absent_held": 500, "copies": 1000}}
     fine = {"name": "decks", "sync": {"status": "ok", "absent_held": 0, "copies": 0}}
     answer = {"sources": [held, fine, {"name": "older", "sync": {"status": "ok"}}]}
@@ -471,6 +472,16 @@ def test_list_names_each_held_retirement_on_stderr(
     printed = capsys.readouterr()
     assert json.loads(printed.out) == answer | {"mirrored": True}
     assert printed.err.splitlines() == [line]
+    # A turn whose time cut its absence check used any acceptance it started with.
+    held["sync"] |= {"cut_reason": "absence_check"}
+    _answers(monkeypatch, 200, answer)
+    assert _run(["list", "--namespace", "team docs", "--org", "acme"]) == 0
+    cut = line.replace(
+        "retired. ",
+        "retired. The last turn ran out of time before it checked them, so an acceptance it "
+        "started with retired nothing. ",
+    )
+    assert capsys.readouterr().err.splitlines() == [cut]
 
 
 def test_sync_now_against_a_server_without_the_field_prints_the_next_pass(
