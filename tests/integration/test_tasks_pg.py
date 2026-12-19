@@ -334,7 +334,7 @@ async def test_two_creates_under_one_key_store_one_task(dsn: str) -> None:
         stored = await pg_tasks.fetch_task_by_key(ORG, "work", "alice@example.com", key)
         assert stored is not None and stored == next(t for t in got if t is not None)
     # Another poster's same key is its own task.
-    assert await _create_retrying(idempotency_key="k-0", from_subject="bob@example.com") is not None
+    assert await _create(idempotency_key="k-0", from_subject="bob@example.com") is not None
     count = await pg.fetchval("SELECT count(*) FROM loom.tasks WHERE org = $1", ORG)
     assert count == 11
 

@@ -3,8 +3,9 @@
 `REPORTS` names each report with the arguments it is called with, `CLOCK_FIELDS` the
 fields of its answer that hold a clock reading, `UNSTABLE` the counters that move with
 no write to the namespace, and `answered` reads a report until it answers 200, waiting
-out the two refusals an authority that is behind or away answers. `sets_ledgered` waits
-for the event ledger to hold the writes the audit's summary counts.
+out the two refusals an authority that is behind or away answers, and the grant map's
+refusal of grants it could not read from it. `sets_ledgered` waits for the event ledger
+to hold the writes the audit's summary counts.
 """
 
 from __future__ import annotations
@@ -43,9 +44,7 @@ UNSTABLE: dict[str, tuple[str, tuple[str, ...]]] = {
     "namespace.audit": ("summary", ("ledger_calls", "written_in_window"))
 }
 # The refusals of an authority that is behind or does not answer: sent again.
-# A report's grant read is the authority's too: with its sessions cut, the grant map
-# refuses with its own retryable code (`grant_cache._load`).
-RETRYABLE = frozenset({"POSTGRES_UNAVAILABLE", "PROJECTION_BEHIND", "BACKEND_UNAVAILABLE"})
+RETRYABLE = frozenset({"POSTGRES_UNAVAILABLE", "PROJECTION_BEHIND"})
 # How long a report may keep refusing before the test fails.
 ANSWER_WITHIN_S = 30.0
 
@@ -75,7 +74,10 @@ def refusal(r: httpx.Response) -> str:
     """The code of a 503 that is sent again; fails on any other status or code."""
     detail = r.json().get("detail") if r.status_code == 503 else None
     code = detail.get("code") if isinstance(detail, dict) else None
-    assert code in RETRYABLE, (r.status_code, r.text[:500])
+    # The caller's grants are read from the authority too, and the grant map refuses an
+    # unread one with its own retryable code (`grant_cache._load`).
+    grants = code == "BACKEND_UNAVAILABLE" and detail.get("operation") == "grant_map"
+    assert code in RETRYABLE or grants, (r.status_code, r.text[:500])
     return str(code)
 
 
