@@ -2604,6 +2604,33 @@ class ExternalCHClient(CHClient):
         self._client = client
 
 
+class AnalystCHClient(CHClient):
+    """The client of the compute insights.query runs on when LOOM_CH_ANALYST_HOST names
+    one: the deployment's database and access entities on other replicas. Statements run
+    as the analyst (`as_analyst`); the connection's own user only opens the driver."""
+
+    def __init__(self, host: str) -> None:
+        super().__init__()
+        serving = connection_kwargs()
+        # The serving client's name with a suffix: system.query_log tells the two apart.
+        self._analyst_connection = {
+            **serving,
+            "host": host,
+            "client_name": f"{serving['client_name']} analyst",
+        }
+        self._slots = TenantPool(lambda: int(settings.ch_analysis_max_concurrent))
+        self._share_slots = None
+
+    async def connect(self) -> None:
+        # No schema or vector probe: the serving client ran them against the same storage.
+        self._client = await _make_driver(
+            self._analyst_connection,
+            connector_limit=int(settings.ch_analysis_max_concurrent) + 1,
+        )
+        self._connection_config = self._analyst_connection
+        self._disconnecting = False
+
+
 def describe_cache_clear() -> None:
     """Forget every cached column type. A test hook: nothing in the server
     calls it, so a column added under a running process reaches that table's
@@ -2618,3 +2645,28 @@ _ch = CHClient()
 
 def get_client() -> CHClient:
     return _ch
+
+
+_analyst: AnalystCHClient | None = None
+
+
+async def analyst_client() -> CHClient:
+    """The analyst compute's client, connected on first use; the serving client when
+    LOOM_CH_ANALYST_HOST is empty. A failed connect raises: insights.query never falls
+    back to the serving compute, whose load the separate compute keeps off."""
+    global _analyst
+    if not settings.ch_analyst_host:
+        return _ch
+    if _analyst is None:
+        _analyst = AnalystCHClient(settings.ch_analyst_host)
+    if not _analyst.connected:
+        async with _analyst._reconnect_lock:
+            if not _analyst.connected:
+                await _analyst.connect()
+    return _analyst
+
+
+async def disconnect_analyst_client() -> None:
+    """Close the analyst compute's client at shutdown, when one was connected."""
+    if _analyst is not None and _analyst.connected:
+        await _analyst.disconnect()

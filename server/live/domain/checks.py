@@ -1,11 +1,12 @@
 """The checks a registration passes before it serves: each item's fixed words, the results
 a checklist run gives, and the state they put the registration in.
 
-A ClickHouse registration's items are numbered 1 to 11 in the order they run: the host
+A ClickHouse registration's items are numbered 1 to 12 in the order they run: the host
 (1), TLS (2) and the login (3) before anything is read, the user's read-only posture and
-its objects next (4 to 10), and the approved operations' golden parameters (11) last. A
-refusal names each failing item in a fixed sentence, never the target's own text, and
-gives the statement the owner runs to fix it.
+its objects next (4 to 10), the operator's live settings profile when one is named (11),
+and the approved operations' golden parameters (12) last. A refusal names each failing
+item in a fixed sentence, never the target's own text, and gives the statement the owner
+runs to fix it.
 
 The read-only items judge the user by what the server itself answers: a trial statement
 that sets a limit past its pinned value must be refused by the server, and its `SETTINGS`
@@ -35,6 +36,7 @@ CheckCode = Literal[
     "quota",
     "sent_settings",
     "objects",
+    "profile",
     "golden",
 ]
 
@@ -52,7 +54,7 @@ _DETAIL = "{detail}"
 @dataclass(frozen=True, slots=True)
 class CheckItem:
     code: CheckCode
-    # The item's number in the checklist, 1 to 11.
+    # The item's number in the checklist, 1 to 12.
     number: int
     # What a passing item says.
     title: str
@@ -128,8 +130,16 @@ CHECK_ITEMS: Final[Mapping[str, CheckItem]] = {
             "GRANT SELECT ON <db>.<table> TO <login>",
         ),
         CheckItem(
-            "golden",
+            "profile",
             11,
+            "The user has the live settings profile enabled",
+            "The user does not have the settings profile {detail} enabled (LOOM_CH_PROFILE_LIVE).",
+            # `profile_result` fills in the profile's name.
+            "INHERIT '<profile>' in the user's settings profile",
+        ),
+        CheckItem(
+            "golden",
+            12,
             "Every approved operation returns its declared columns",
             "An approved operation does not return its declared columns.",
         ),
@@ -139,12 +149,12 @@ CHECK_ITEMS: Final[Mapping[str, CheckItem]] = {
 
 @dataclass(frozen=True, slots=True)
 class CheckResult:
-    # A `CheckCode`; check 11 is "golden".
+    # A `CheckCode`; check 12 is "golden".
     code: str
     ok: bool
     # Fixed words only, never the target's text.
     detail: str = ""
-    # Check 11: the operation that failed.
+    # Check 12: the operation that failed.
     operation: str = ""
     # What failed, at most 512 characters; never a secret or the target's text.
     subject: str = ""
@@ -159,18 +169,35 @@ def result(code: CheckCode, ok: bool, **kw: Any) -> CheckResult:
     return CheckResult(code, ok, item=CHECK_ITEMS[code].number, **kw)
 
 
+def _stored(d: Mapping[str, Any]) -> CheckResult:
+    """One stored result. A known code takes its item's number, whatever number it was
+    stored under, so merged results keep item order."""
+    code = str(d["code"])
+    known = CHECK_ITEMS.get(code)
+    return CheckResult(
+        code,
+        bool(d["ok"]),
+        operation=str(d.get("operation", "")),
+        subject=str(d.get("subject", "")),
+        item=known.number if known else int(d.get("item", 0)),
+    )
+
+
 def results_of(check_items: str) -> list[CheckResult]:
     """The results a stored `check_items` value holds."""
-    return [
-        CheckResult(
-            str(d["code"]),
-            bool(d["ok"]),
-            operation=str(d.get("operation", "")),
-            subject=str(d.get("subject", "")),
-            item=int(d.get("item", 0)),
-        )
-        for d in json.loads(check_items or "[]")
-    ]
+    return [_stored(d) for d in json.loads(check_items or "[]")]
+
+
+_PROFILE = "<profile>"
+
+
+def profile_result(name: str, held: bool) -> CheckResult:
+    """Item 11 for the operator's live profile `name`: its refusal and fix name it, a plain
+    identifier (LOOM_CH_PROFILE_LIVE's pattern)."""
+    if held:
+        return result("profile", True)
+    fix = CHECK_ITEMS["profile"].fix.replace(_PROFILE, name)
+    return result("profile", False, detail=name, fix=fix)
 
 
 def merge(old: Sequence[CheckResult], new: Sequence[CheckResult]) -> list[CheckResult]:
@@ -230,7 +257,7 @@ def items_of(results: Sequence[CheckResult], *, login: str = "") -> list[dict[st
     ]
 
 
-# ---- the read-only items (4 to 10)
+# ---- the read-only items (4 to 11)
 
 # The access types a live source's user may hold: those that read and list its objects.
 # A dictionary, a temporary table or a table function reads more than the allowed objects.

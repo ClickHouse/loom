@@ -917,6 +917,11 @@ class AuthSettings(BaseModel):
 _DATABASE_NAME = r"^[A-Za-z_][A-Za-z0-9_-]*$"
 # Databases a ClickHouse server or other applications on it own.
 _SHARED_DATABASES = frozenset({"default", "system", "information_schema"})
+# The settings profiles Loom writes itself: the analyst's two and the SQL surface's two
+# (server.insights.domain.analysis and .sql_surface, which settings may not import).
+LOOM_PROFILES = frozenset(
+    {"loom_analyst", "loom_analyst_caps", "loom_sql_surface", "loom_sql_surface_views"}
+)
 
 
 class ClickHouseSettings(BaseModel):
@@ -1082,6 +1087,18 @@ class ClickHouseSettings(BaseModel):
     # Seconds between two probes of the analyst user in each web process; a problem
     # an admin fixes, or a repair a write makes, shows within one interval.
     ch_analysis_probe_interval_s: Annotated[float, LIVE] = Field(default=60.0, ge=5, le=3600)
+    # Settings profile, created by the operator in ClickHouse, that the loom_analyst profile
+    # and the SQL surface's profiles inherit before Loom's own pins and caps, which win over
+    # it: a workload, priority or thread setting for insights.query and SQL users. Empty =
+    # none. A profile ClickHouse does not have keeps insights.query unavailable, naming it.
+    ch_profile_analyst: Annotated[str, Field(pattern=r"^[A-Za-z0-9_]{0,64}$")] = ""
+    # Host of the ClickHouse compute insights.query and its probe run on: another compute
+    # group or replica set over the same storage and access entities. Port, TLS and
+    # database are LOOM_CH_PORT, LOOM_CH_SECURE and LOOM_CH_DATABASE. Empty = LOOM_CH_HOST.
+    ch_analyst_host: str = ""
+    # Settings profile the ClickHouse user of a live ClickHouse registration must have
+    # enabled; a registration whose user lacks it is refused, naming it. Empty = none.
+    ch_profile_live: Annotated[str, Field(pattern=r"^[A-Za-z0-9_]{0,64}$")] = ""
 
     # --- traffic classes ---
     # JSON map {traffic class: ClickHouse settings} applied by
@@ -1140,6 +1157,17 @@ class ClickHouseSettings(BaseModel):
     # Seconds the schema status (applied against shipped migrations) is cached for the
     # health probe.
     schema_status_ttl_s: Annotated[float, LIVE] = Field(default=60.0, gt=0)
+
+    @field_validator("ch_profile_analyst", "ch_profile_live")
+    @classmethod
+    def _check_operator_profile(cls, v: str, info: ValidationInfo) -> str:
+        """An operator profile Loom also writes would inherit itself or Loom's pins."""
+        if v in LOOM_PROFILES:
+            raise ValueError(
+                f"{info.field_name} names a settings profile Loom writes; name the "
+                "operator's own profile"
+            )
+        return v
 
     @model_validator(mode="after")
     def _check_databases(self) -> ClickHouseSettings:

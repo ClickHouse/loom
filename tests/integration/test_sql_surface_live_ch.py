@@ -837,6 +837,34 @@ async def test_a_read_over_the_profiles_row_cap_is_refused(
         raw.close()
 
 
+async def test_a_sql_user_runs_under_the_operator_profile_and_the_pins_win(
+    ch: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both profiles inherit LOOM_CH_PROFILE_ANALYST's profile first: its priority reaches
+    the user, and the profiles' own caps and pins win over its threads."""
+    raw = ch_client_from_env()
+    org, user = unique_org("sqlprofile"), _name("lead")
+    scope, work = Scope(org, ("ns",)), f"sql_work_{uuid.uuid4().hex[:10]}"
+    raw.command(f"CREATE SETTINGS PROFILE {work} SETTINGS priority = 7, max_threads = 64")
+    monkeypatch.setattr(settings, "ch_profile_analyst", work)
+    made = await sql_access.grant(user, scope, login_check=_login_check, views=("runs",), ch=ch)
+    try:
+        assert made.password
+        read = (
+            f"SELECT has(enabledProfiles(), '{work}'), getSetting('priority'), "
+            "getSetting('max_threads'), getSetting('readonly')"
+        )
+        [found] = _rows(_as(user, made.password), read)
+        assert [int(v) for v in found] == [1, 7, settings.ch_analysis_max_threads, 1]
+    finally:
+        # The next grant writes both profiles back without the operator's.
+        monkeypatch.undo()
+        await sql_access.grant(user, scope, login_check=_login_check, ch=ch)
+        await sql_access.revoke(user, ch=ch)
+        raw.command(f"DROP SETTINGS PROFILE IF EXISTS {work}")
+        raw.close()
+
+
 async def test_a_rescope_to_runs_refuses_the_next_memories_statement(ch: Any) -> None:
     """A user that held five views reads the memories view on an open connection;
     after `--views runs` its next statement there is refused."""

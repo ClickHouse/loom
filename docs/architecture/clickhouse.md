@@ -3065,6 +3065,20 @@ background work a filesystem-cache bypass. They apply only to `SELECT`/`WITH` an
 change the rows returned. A statement of a coordination session carries none of them: a
 proof a `bench` or `background` caller starts is not queued behind production reads.
 
+**Analyst work apart.** The traffic classes rank Loom's own statements; analyst statements
+(`insights.query` and the SQL surface) are kept apart by ClickHouse itself.
+`LOOM_CH_PROFILE_ANALYST` names an operator's settings profile, with a `workload` and a
+`priority`, that the analyst's and the SQL surface's profiles inherit first, so the
+scheduler ranks those statements under the operator's workload while Loom's pins and caps,
+written after it, keep their values. `LOOM_CH_ANALYST_HOST` moves every statement run as
+the analyst to a second compute that shares the serving one's storage and access entities:
+its own client (`AnalystCHClient` in `server/core/ch.py`), its own slots sized by
+`LOOM_CH_ANALYSIS_MAX_CONCURRENT`, and its own client name in `system.query_log`'s user
+agent. The entity writes, which need access management, stay on the serving client. A live
+ClickHouse registration ([live broker](live-broker.md)) holds a profile of the same kind:
+with `LOOM_CH_PROFILE_LIVE` set, its checklist refuses a user that does not have that
+profile enabled.
+
 **Schema guard.** A server built from a branch can be migrations ahead of the database.
 A statement naming a table a pending migration would
 create is refused in the client with `SchemaPendingError`; the ledger row says which table

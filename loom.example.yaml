@@ -238,6 +238,24 @@ settings:
   # admin fixes, or a repair a write makes, shows within one interval. [live]
   # ch_analysis_probe_interval_s: 60.0
 
+  # Settings profile, created by the operator in ClickHouse, that the loom_analyst
+  # profile and the SQL surface's profiles inherit before Loom's own pins and caps,
+  # which win over it: a workload, priority or thread setting for insights.query and SQL
+  # users. Empty = none. A profile ClickHouse does not have keeps insights.query
+  # unavailable, naming it. [restart]
+  # ch_profile_analyst: ""
+
+  # Host of the ClickHouse compute insights.query and its probe run on: another compute
+  # group or replica set over the same storage and access entities. Port, TLS and
+  # database are LOOM_CH_PORT, LOOM_CH_SECURE and LOOM_CH_DATABASE. Empty =
+  # LOOM_CH_HOST. [restart]
+  # ch_analyst_host: ""
+
+  # Settings profile the ClickHouse user of a live ClickHouse registration must have
+  # enabled; a registration whose user lacks it is refused, naming it. Empty = none.
+  # [restart]
+  # ch_profile_live: ""
+
   # --- traffic classes ---
 
   # JSON map {traffic class: ClickHouse settings} applied by

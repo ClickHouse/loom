@@ -206,10 +206,11 @@ async def own_pg_stores(pg: Any) -> None:
         )
 
 
-def _insert_keys(ch: Any, keys: str) -> None:
+def _insert_keys(ch: Any, keys: str, *, vectors: bool = True) -> None:
     """Insert the keys of `keys` (`_key_cte`): every version into `loom.memory`, which its
     views `memory_versions_mv` and `memory_code_link_queue_mv` copy (the table's own part
-    keeps each key's head alone), and the head's vectors into `loom.memory_embeddings`."""
+    keeps each key's head alone), and, with `vectors`, the head's vectors into
+    `loom.memory_embeddings`."""
     ch.command(
         f"""
         INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,
@@ -224,6 +225,8 @@ def _insert_keys(ch: Any, keys: str) -> None:
         """,
         settings={"max_insert_threads": 8, "max_threads": 16},
     )
+    if not vectors:
+        return
     # The head's vectors; one row per key (the sort key holds no version).
     ch.command(
         f"""
@@ -246,9 +249,10 @@ def _insert_keys(ch: Any, keys: str) -> None:
     )
 
 
-def load_ch(args: argparse.Namespace, ch: Any = None) -> None:
+def load_ch(args: argparse.Namespace, ch: Any = None, *, vectors: bool = True) -> None:
     """Load `args.rows` keys. `ch`: the client of a ClickHouse the caller started, in
-    place of the one the env file names."""
+    place of the one the env file names. `vectors=False` loads the versions alone, for a
+    run that reads no memory vector."""
     ch = ch or ch_client(_env(args.env))
     own_stores(ch)
     batch = args.batch
@@ -266,7 +270,7 @@ def load_ch(args: argparse.Namespace, ch: Any = None) -> None:
             args.users,
             args.versions,
         )
-        _insert_keys(ch, keys)
+        _insert_keys(ch, keys, vectors=vectors)
         done = start + count - args.offset
         rate = done / (time.monotonic() - t0)
         print(f"loaded {done:,}/{args.rows:,} keys ({rate:,.0f}/s)", flush=True)

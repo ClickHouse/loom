@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from server.core.sql_literal import sql_string
+from server.insights.domain.analysis import inherit_settings
 
 # What a grant that names no view gives a new SQL user.
 EARLIER_VIEWS: tuple[str, ...] = (
@@ -253,10 +254,12 @@ class Caps:
     max_concurrent: int
 
 
-def profile_sql(caps: Caps) -> list[str]:
-    """The two profiles a SQL user of the surface may carry, with the same settings."""
+def profile_sql(caps: Caps, inherit: str = "") -> list[str]:
+    """The two profiles a SQL user of the surface may carry, with the same settings: the
+    operator's profile `inherit` ('' for none) first, so the pins and caps win over it."""
     settings = ", ".join(
         [
+            *inherit_settings(inherit),
             *PINNED,
             f"max_execution_time = {caps.max_execution_s:g}",
             f"max_rows_to_read = {caps.max_rows_to_read}",

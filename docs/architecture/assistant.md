@@ -522,6 +522,16 @@ keeps:
   access management also writes them alone when the stored ones differ from its
   settings and the stored version is not newer than its own; nothing else does. Their
   own profile and digest keep them out of the version. They are read at boot, not live.
+- **The operator's profile first.** With `LOOM_CH_PROFILE_ANALYST` set, the main
+  profile's settings start with `INHERIT` of the operator's profile, so its workload,
+  priority and other settings apply and every pin and cap Loom writes after it wins. The
+  name is a setting, not part of the version: a write at the same version repairs a
+  profile written without it, and the probe reads the analyst's enabled profiles and
+  finds a missing one, which a write repairs. A profile that does not exist in
+  ClickHouse fails the write with code 180, named as the setting's profile; a pin in the
+  operator's profile that conflicts with Loom's (a `CONST` it cannot override) fails the
+  write too, and analysis stays unavailable until the operator's profile changes. Every
+  replica must hold the same value, or each repairs the profile to its own.
 - **No granted table without its policy.** By default ClickHouse lets a user with no
   policy on a table read every row of it, so each policy is replaced in place, every
   other user's before the analyst's, before any grant is given; then every grant and
@@ -665,6 +675,15 @@ can hold that many times the replica count; with the defaults (8 for the user, 2
 org) an org holds half the share on two replicas and all of it on four, and a deployment
 with more replicas lowers the per-org setting or raises the user's.
 
+The analyst's statements share the serving compute unless `LOOM_CH_ANALYST_HOST` names
+another: then every statement run as the analyst, the probe's and each `insights.query`
+statement, goes to that host over a client of its own sized by the analyst user's
+concurrency cap, while the entity writes and every other read and write stay on
+`LOOM_CH_HOST`. The host must share storage and access entities with the serving one (a
+second compute group on the same service), since the entities are written there once and
+the analyst reads the same tables. A host that does not answer leaves analysis
+unavailable; Loom never falls back to the serving compute.
+
 Each call writes one `agent_events` row with its row count and latency (identifier keys
 in `server/observability/event_args.py`) and the statement's digest and length. The
 `sql` argument joins the ledger's text keys, which record a digest, never the text; a
@@ -790,6 +809,11 @@ verified. Keep mirrored-source creation unavailable until all serving builds and
 consumers enforce its publication boundaries. Do not restart a retired runtime to
 roll back: its durable queues may execute work. The [cutover procedure](../operations/assistant.md#retention-and-cutover)
 requires an approved maintenance window and a separately reviewed rollback plan.
+
+The analyst's main profile is at version 11, whose statements start with the operator's
+profile. A build at version 10 never writes over it, so during the roll the inherited
+profile stays in force, and that build's `insights.query` statements run on the serving
+compute until it is replaced, since it does not read `LOOM_CH_ANALYST_HOST`.
 
 ## Source entry points
 

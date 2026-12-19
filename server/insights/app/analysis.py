@@ -238,6 +238,7 @@ def entity_statements(
         granted,
         roles,
         event_columns=MASKED_EVENT_COLUMNS,
+        inherit=settings.ch_profile_analyst,
     )
 
 
@@ -561,7 +562,7 @@ def shown_cause(e: BaseException) -> tuple[str, str]:
     code = error_code(e)
     if code is None:
         return error_kind(e), ""
-    return boundary.error_cause(code, error_name(e), str(e))
+    return boundary.error_cause(code, error_name(e), str(e), profile=settings.ch_profile_analyst)
 
 
 def _set_problem(problem: str, detail: str = "", fix: str = "") -> None:
@@ -608,6 +609,11 @@ async def _probe() -> tuple[str, bool, str]:
     if await store.own_version(_names(), password=_password(), extra={}) > boundary.ENTITY_VERSION:
         # The key canary stays mandatory; the newer build owns its changed catalog and grants.
         return "", False, ""
+    wanted = settings.ch_profile_analyst
+    if wanted and wanted not in await store.own_profiles(password=_password(), extra={}):
+        # Written without it: by a replica with another value, or by `loom ch-setup` run
+        # where it is unset. A write repairs it.
+        return "insights.query does not run under LOOM_CH_PROFILE_ANALYST", True, ""
 
     def reserved() -> dict[str, Any]:
         # One query id per statement: a statement still running past its

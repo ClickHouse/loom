@@ -270,6 +270,9 @@ Caps and pacing for insights.query. The statement caps are pinned as a MAX in th
 | `LOOM_CH_ANALYSIS_MAX_THREADS` | `int` | `4` |  | Threads one statement may use (pinned as a MAX, so a statement cannot take the host). |
 | `LOOM_CH_ANALYSIS_MAX_CONCURRENT_PER_ORG` | `int` | `2` |  | Statements one org runs at once on one replica; past it a call answers RATE_LIMITED. |
 | `LOOM_CH_ANALYSIS_PROBE_INTERVAL_S` | `float` | `60.0` | live | Seconds between two probes of the analyst user in each web process; a problem an admin fixes, or a repair a write makes, shows within one interval. |
+| `LOOM_CH_PROFILE_ANALYST` | `str` | `''` |  | Settings profile, created by the operator in ClickHouse, that the loom_analyst profile and the SQL surface's profiles inherit before Loom's own pins and caps, which win over it: a workload, priority or thread setting for insights.query and SQL users. Empty = none. A profile ClickHouse does not have keeps insights.query unavailable, naming it. |
+| `LOOM_CH_ANALYST_HOST` | `str` | `''` |  | Host of the ClickHouse compute insights.query and its probe run on: another compute group or replica set over the same storage and access entities. Port, TLS and database are LOOM_CH_PORT, LOOM_CH_SECURE and LOOM_CH_DATABASE. Empty = LOOM_CH_HOST. |
+| `LOOM_CH_PROFILE_LIVE` | `str` | `''` |  | Settings profile the ClickHouse user of a live ClickHouse registration must have enabled; a registration whose user lacks it is refused, naming it. Empty = none. |
 
 ### Traffic classes
 

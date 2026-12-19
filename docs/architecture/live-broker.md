@@ -382,6 +382,10 @@ and stores nothing when a check fails:
    users' rows is 0 whenever nobody else runs a statement. The objects are read at most
    `limits.max_in_flight` at once, and their description is stored in `objects_json`,
    bounded at 2 MiB, with a row count only for an attested object.
+5. **Live profile** (item 11), when `ch_profile_live` names an operator's settings
+   profile: `enabledProfiles()` of the login, which counts inherited profiles, holds it.
+   The profile carries the operator's workload, priority or thread settings for live
+   reads, which run on the registration's own host, never on Loom's serving compute.
 
 Every statement on a target is read raw (`server/live/store/remote_clickhouse.py`) and
 parsed on the event loop: the driver's own query path parses in the loop's default

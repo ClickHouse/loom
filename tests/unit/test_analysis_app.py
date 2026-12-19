@@ -1345,3 +1345,118 @@ def test_guarded_apply_cannot_draw_without_access_management(
     with pytest.raises(app.SetupRefused, match="set to a user with access management"):
         asyncio.run(app.rewrite())
     assert drew == []
+
+
+def test_a_missing_operator_profile_keeps_insights_query_unavailable(
+    monkeypatch: pytest.MonkeyPatch, ready: None
+) -> None:
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "ch_profile_analyst", "analyst_work")
+    _provisioning(monkeypatch, stored=None, caps="", foreign=[])
+    sent: list[list[str]] = []
+
+    async def refused(statements: list[str], **_: Any) -> None:
+        sent.append(statements)
+        raise RuntimeError(
+            "Code: 180. DB::Exception: There is no profile `analyst_work` in user directories. "
+            "(THERE_IS_NO_PROFILE)"
+        )
+
+    monkeypatch.setattr(app.store, "write_entities", refused)
+    assert asyncio.run(app.provision()) is False
+    assert sent[0][0].startswith(
+        f"CREATE SETTINGS PROFILE IF NOT EXISTS `{boundary.ANALYST_USER}` "
+        "SETTINGS INHERIT 'analyst_work', "
+    )
+    ready_now, problem, _ = app.analysis_state()
+    assert ready_now is False
+    assert problem.endswith(
+        "the settings profile named by LOOM_CH_PROFILE_ANALYST does not exist in ClickHouse"
+    )
+    with pytest.raises(AnalysisUnavailableError):
+        asyncio.run(app.handle_insights_query(_query()))
+
+
+@pytest.mark.parametrize(
+    ("profiles", "problem"),
+    [
+        # Written without the inheritance: a write puts it in.
+        ({"loom_analyst", "loom_analyst_caps"}, "does not run under LOOM_CH_PROFILE_ANALYST"),
+        # Held: the probe goes on to the grants.
+        ({"loom_analyst", "loom_analyst_caps", "analyst_work"}, "lacks its grants on"),
+    ],
+)
+def test_the_probe_reads_the_operator_profile_among_the_analysts_profiles(
+    monkeypatch: pytest.MonkeyPatch, ready: None, profiles: set[str], problem: str
+) -> None:
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "ch_profile_analyst", "analyst_work")
+    monkeypatch.setattr(app, "_canary_refusal", _returns(("", "")))
+    monkeypatch.setattr(app.store, "own_profiles", _returns(frozenset(profiles)))
+    monkeypatch.setattr(
+        app.store, "run_statement", _failing("Code: 497. DB::Exception: Not enough privileges")
+    )
+    found, repairable, _ = asyncio.run(app._probe())
+    assert problem in found
+    assert repairable
+
+
+class _Driver:
+    def __init__(self) -> None:
+        self.closed = False
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+def test_a_named_analyst_host_gets_a_client_of_its_own(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.core import ch
+    from server.settings import settings
+
+    opened: list[dict[str, Any]] = []
+    driver = _Driver()
+
+    async def make_driver(configuration: dict[str, Any], **_: Any) -> _Driver:
+        opened.append(configuration)
+        return driver
+
+    monkeypatch.setattr(ch, "_make_driver", make_driver)
+    monkeypatch.setattr(ch, "_analyst", None)
+    assert asyncio.run(app.store._analyst_client()) is ch.get_client()
+    monkeypatch.setattr(settings, "ch_analyst_host", "analyst.example.com")
+    client = asyncio.run(app.store._analyst_client())
+    assert isinstance(client, ch.AnalystCHClient)
+    # One connect, to the named host, under a name system.query_log tells apart.
+    assert asyncio.run(app.store._analyst_client()) is client
+    [connection] = opened
+    assert connection["host"] == "analyst.example.com"
+    assert connection["client_name"].endswith(" analyst")
+    asyncio.run(ch.disconnect_analyst_client())
+    assert driver.closed and not client.connected
+
+
+def test_an_unreachable_analyst_host_raises_and_never_falls_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from clickhouse_connect.driver.exceptions import OperationalError
+
+    from server.core import ch
+    from server.settings import settings
+
+    class _Serving:
+        async def query_columns(self, *_: Any, **__: Any) -> Any:
+            pytest.fail("an analyst statement reached the serving compute")
+
+    async def refused(*_: Any, **__: Any) -> Any:
+        raise OperationalError("Error HTTPConnectionPool: connection refused")
+
+    monkeypatch.setattr(settings, "ch_analyst_host", "analyst.example.com")
+    monkeypatch.setattr(ch, "_analyst", None)
+    monkeypatch.setattr(ch, "_ch", _Serving())
+    monkeypatch.setattr(ch, "_make_driver", refused)
+    with pytest.raises(OperationalError):
+        asyncio.run(app.store.run_statement("SELECT 1", password="pw", extra={}))
+    # No answer about the analyst: the replica answers OVERLOADED until a probe runs.
+    assert app._no_answer(OperationalError("connection refused"))

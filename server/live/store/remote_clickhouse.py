@@ -23,7 +23,7 @@ CREDENTIAL_PURPOSE: Final = "live_sources.credential"
 # not a setting: a protocol bound, alike on every deployment
 _CONNECT_TIMEOUT_S: Final = 10.0
 
-# ---- the read-only checks' statements (items 4 to 10), each one bounded read
+# ---- the read-only checks' statements (items 4 to 11), each one bounded read
 
 # The user's own mode: `readonly` 1 or 2, and no DDL.
 MODE_SQL: Final = "SELECT getSetting('readonly') AS readonly, getSetting('allow_ddl') AS allow_ddl"
@@ -42,6 +42,9 @@ QUOTA_SQL: Final = (
     "SELECT quota_name, max_queries, max_query_selects, max_read_rows, max_read_bytes, "
     "max_execution_time FROM system.quota_usage LIMIT 100"
 )
+# Whether the user has a settings profile enabled, inherited ones included
+# (`currentProfiles()` leaves those out).
+PROFILE_SQL: Final = "SELECT has(enabledProfiles(), {name:String}) AS held"
 # One allowed object, its two names bound as identifiers.
 OBJECT_SQL: Final = "SELECT * FROM {db:Identifier}.{t:Identifier} LIMIT 0"
 # not a setting: the columns one checklist describes, at most

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import random
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -438,3 +439,95 @@ def test_a_corpus_chunk_holds_its_corpus_row() -> None:
     assert [(r["n"], r["text"], r["vec"]) for r in rows] == [
         (n, f"row {n}", [n, 1]) for n in range(5, 15)
     ]
+
+
+def test_the_analyst_leg_needs_both_computes_and_a_separate_one(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Any
+) -> None:
+    from bench import documents_scale_analyst as analyst
+
+    monkeypatch.setattr(ds, "registered_workers", lambda base_url, headers=None: set())
+    result: dict[str, Any] = {"legs": {}}
+    assert ds.run_legs(_run(), ["analyst-isolation"], str(tmp_path / "r.json"), result) == 0
+    assert "needs --serving-ch-url and --analyst-ch-url" in capsys.readouterr().out
+    # A server that runs insights.query on its serving compute measures no separation.
+    listed = {"settings": [{"name": "ch_analyst_host", "value": ""}]}
+
+    def post(url: str, **_kw: Any) -> httpx.Response:
+        return httpx.Response(200, json=listed, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(analyst.httpx, "post", post)
+    both = replace(_run(), serving_ch=(_Store({}),), analyst_ch=(_Store({}),))
+    assert "ch_analyst_host is empty" in analyst.not_built(both)
+
+
+def test_the_analyst_leg_holds_the_knowledge_leg_to_its_bars() -> None:
+    from bench import documents_scale_analyst as analyst
+
+    def at(p95: float, p99: float, failed: dict[str, int] | None = None) -> dict[str, Any]:
+        return {"p95_ms": p95, "p99_ms": p99, "failed": failed or {}}
+
+    assert analyst.misses(1.0, at(1500, 3000)) == []
+    assert analyst.misses(10.0, at(1501, 3001, {"503:overloaded": 1})) == [
+        "at 10 a second: p95 1501 ms is over 1,500 ms",
+        "at 10 a second: p99 3001 ms is over 3,000 ms",
+        "at 10 a second: searches failed: {'503:overloaded': 1}",
+    ]
+
+
+class _Log:
+    """A replica's system.query_log: `value` for every read, flushes recorded."""
+
+    def __init__(self, value: float) -> None:
+        self.value = value
+        self.commands: list[str] = []
+        self.reads: list[dict[str, Any]] = []
+
+    def query(self, sql: str, parameters: dict[str, Any] | None = None) -> _Result:
+        self.reads.append(parameters or {})
+        return _Result([(self.value,)])
+
+    def command(self, sql: str, **_kw: Any) -> None:
+        self.commands.append(sql)
+
+
+def test_the_analyst_compute_is_read_on_every_replica() -> None:
+    from bench import documents_scale_analyst as analyst
+
+    replicas = (_Log(40_000), _Log(30_000))
+    # 70 s of statements over a 10 s window: seven running at once on average.
+    assert analyst.busy_share(replicas, 100.0, 110.0) == 7.0
+    assert all(r.commands == ["SYSTEM FLUSH LOGS query_log"] for r in replicas)
+    assert replicas[0].reads[0]["u"] == "loom_analyst"
+    assert analyst.serving_statements((_Log(0), _Log(2)), 100.0) == 2
+
+
+@pytest.mark.parametrize(
+    ("busy", "leaked", "verdict"),
+    [
+        (7.2, 0, {"misses": []}),
+        (7.2, 3, {"misses": ["3 analyst statements ran on the serving compute"]}),
+        (7.1, 0, {"not_built": "analyst load did not saturate (7.1 of 8)"}),
+    ],
+)
+def test_the_analyst_leg_needs_a_saturating_load_and_no_serving_statement(
+    monkeypatch: pytest.MonkeyPatch, busy: float, leaked: int, verdict: dict[str, Any]
+) -> None:
+    from bench import documents_scale_analyst as analyst
+
+    held = {"ch_analysis_max_concurrent_per_org": "2", "ch_analysis_max_concurrent": "8"}
+    loops: list[tuple[str, str]] = []
+    monkeypatch.setattr(analyst, "not_built", lambda run: "")
+    monkeypatch.setattr(analyst, "seed", lambda run: [("scale-z0", "ns0"), ("scale-z1", "ns0")])
+    monkeypatch.setattr(analyst, "_setting", lambda run, name: held[name])
+    monkeypatch.setattr(analyst, "_loop", lambda run, org, ns, stop, answers: loops.append(org))
+    measured = {"p95_ms": 10, "p99_ms": 20, "failed": {}}
+    monkeypatch.setattr(ds, "measure_case", lambda run, case, rate: measured)
+    monkeypatch.setattr(analyst, "busy_share", lambda clients, since, until: busy)
+    monkeypatch.setattr(analyst, "serving_statements", lambda clients, since: leaked)
+    kept: list[dict[str, Any]] = []
+    row = analyst.analyst_isolation(_run(), kept.append)
+    assert sorted(loops) == ["scale-z0", "scale-z0", "scale-z1", "scale-z1"]
+    assert len(row["baseline"]) == len(row["rates"]) == len(ds.RATES)
+    assert row["analyst"]["threads"] == 4
+    assert {k: row[k] for k in verdict} == verdict
