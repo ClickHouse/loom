@@ -187,6 +187,7 @@
     {"leg": "conversations", "state": "unavailable", "reason": null, "phrase": "conversations (unavailable)"},
     {"leg": "tracker", "state": "unavailable", "reason": null, "phrase": "issues and releases (unavailable)"},
     {"leg": "catalog", "state": "unavailable", "reason": null, "phrase": "the catalogue (unavailable)"},
+    {"leg": "skills", "state": "unavailable", "reason": null, "phrase": "skills (unavailable)"},
     {"leg": "live", "state": "unavailable", "reason": null, "phrase": "live sources (unavailable)"},
     {"leg": "live:team-wiki", "state": "unavailable", "reason": null, "phrase": "live source team-wiki (unavailable)"},
     {"leg": "unlisted-leg", "state": "unavailable", "reason": null, "phrase": "unlisted-leg (unavailable)"}

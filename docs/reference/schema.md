@@ -382,7 +382,8 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 | `qa_test_daily` | `ReplacingMergeTree(version)` | `(org, qa_namespace, test_name, day)` |  |  |  |
 | `query_history_sources` | `ReplacingMergeTree(version)` | `(org, namespace, name)` |  |  |  |
 | `query_nodes` | `AggregatingMergeTree` | `(org, namespace, query_hash)` |  |  |  |
-| `read_receipts` | `MergeTree` | `(org, namespace, kind, item_key, ts)` | `toYYYYMM(ts)` | `ts + toIntervalDay(190)` | 3 skip index (bloom_filter, minmax) |
+| `read_receipts` | `MergeTree` | `(org, namespace, kind, item_key, ts)` | `toYYYYMM(ts)` |  | 9 skip index (bloom_filter, minmax) |
+| `read_receipts_private` | `MergeTree` | `(org, namespace, ts, item_key)` | `toYYYYMM(ts)` |  | 9 skip index (bloom_filter) |
 | `retention_backfills` | `ReplacingMergeTree(updated_at)` | `(table_name, stamp)` |  |  |  |
 | `retention_restamps` | `ReplacingMergeTree(updated_at)` | `(org, namespace, table_name)` |  |  |  |
 | `retention_tables` | `ReplacingMergeTree(updated_at)` | `table_name` |  |  |  |

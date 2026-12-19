@@ -9,7 +9,7 @@ fall back to an explicit `subject` in the input body.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -144,10 +144,15 @@ def set_current_auth(auth: AuthInfo | None) -> None:
     set_quota_key(quota_key_for(auth))
 
 
-# The fan-out the current principal resolved (`server.auth.fanout`), kept for
-# the rest of its request: MCP resolves it to address an unaddressed search,
-# and the search handler reads it again. Binding a principal clears it.
-fanout_memo: ContextVar[Fanout | None] = ContextVar("loom_fanout", default=None)
+# The fan-outs the current principal resolved (`server.auth.fanout`), by org, cap
+# and kinds, kept for the rest of its request: MCP resolves one to address an
+# unaddressed search, and the search's plan and sections read it again beside the
+# knowledge fan-out.
+# Each read sets a new mapping, so a task's reads stay its own. Binding a
+# principal clears it.
+fanout_memo: ContextVar[Mapping[tuple[str, int, str | None], Fanout] | None] = ContextVar(
+    "loom_fanout", default=None
+)
 
 # A delegated token's creator grants, (org, namespace, creator) -> role, read
 # once per request by `authz._check_delegated`. Binding a principal resets it.

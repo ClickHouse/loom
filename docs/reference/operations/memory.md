@@ -113,7 +113,7 @@ Append distinct episodic occurrences atomically on the Postgres authority.
 | `value_updates_linked` | `int` | Older rows marked superseded by a value update in this batch. |
 | `rejected_pinned` | `list[str]` | Keys not inserted because they are too close to a pinned row. |
 | `duplicates` | `list[str]` | Keys inserted as `status=duplicate`: the same fact as a live row in other words. |
-| `conflicted` | `list[str]` | Keys inserted and cross-linked as `status=conflicted` with the rows they contradict. |
+| `conflicted` | `list[str]` | Keys inserted and cross-linked with the rows they contradict: stored as `status=conflicted`, or, under the namespace's review rule, as a proposal that records those rows. |
 | `unchecked` | `int` | Entries past bulk_conflict_check_max_entries, written without a check. |
 | `retyped` | `list[str]` | Entries declared procedural whose value is not a procedure body, stored as semantic tagged retyped_from:procedural. |
 | `identity_duplicates` | `dict[str, str]` | Entries not written because a live row in the same identity already carries the same content: entry key -> the keeper's key. |
@@ -481,7 +481,7 @@ Insert many memory entries in one batched CH insert.
 | `value_updates_linked` | `int` | Older rows marked superseded by a value update in this batch. |
 | `rejected_pinned` | `list[str]` | Keys not inserted because they are too close to a pinned row. |
 | `duplicates` | `list[str]` | Keys inserted as `status=duplicate`: the same fact as a live row in other words. |
-| `conflicted` | `list[str]` | Keys inserted and cross-linked as `status=conflicted` with the rows they contradict. |
+| `conflicted` | `list[str]` | Keys inserted and cross-linked with the rows they contradict: stored as `status=conflicted`, or, under the namespace's review rule, as a proposal that records those rows. |
 | `unchecked` | `int` | Entries past bulk_conflict_check_max_entries, written without a check. |
 | `retyped` | `list[str]` | Entries declared procedural whose value is not a procedure body, stored as semantic tagged retyped_from:procedural. |
 | `identity_duplicates` | `dict[str, str]` | Entries not written because a live row in the same identity already carries the same content: entry key -> the keeper's key. |

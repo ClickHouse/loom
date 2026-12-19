@@ -722,15 +722,15 @@ so a deployment that never does needs none of this. ClickHouse loads an index's 
 graph to search it, and builds graphs on its own thread pool. Both are server settings
 of ClickHouse (`config.xml`), not of Loom:
 
-| ClickHouse server setting                            | Default | What to give it                                                                                                                                                              |
-| ---------------------------------------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `vector_similarity_index_cache_size`                 | 5 GiB   | Room for every graph that is served. Loom fills at most 80% of it, refuses `hnsw` for a namespace whose graph would not fit, and stops serving an index that no longer fits. |
-| `max_build_vector_similarity_index_thread_pool_size` | 16      | The threads that build graphs during merges. More threads shorten a build and take CPU from queries while it runs.                                                           |
+| ClickHouse server setting                            | Default | What to give it                                                                                                                                                                                 |
+| ---------------------------------------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `vector_similarity_index_cache_size`                 | 5 GiB   | Room for every graph that is served. The vector index memory budget is 80% of it unless set; Loom refuses `hnsw` for a namespace whose graph would not fit and holds a build that grew past it. |
+| `max_build_vector_similarity_index_thread_pool_size` | 16      | The threads that build graphs during merges. More threads shorten a build and take CPU from queries while it runs.                                                                              |
 
-`knowledge.vector_search_status` answers the bytes one namespace's graph takes
-(`memory_bytes`, and `estimate.memory_bytes` before it is built). The memory is the
-ClickHouse server's: size its memory limit for the cache beside what queries use. Read
-both with:
+`knowledge.vector_search_status` answers the bytes one namespace's graphs take loaded
+(`memory_bytes`, `observed` or from the block model, and `estimate.memory_bytes` before
+it is built). The memory is the ClickHouse server's: size its memory limit for the cache
+beside what queries use. Read both with:
 
 ```sql
 SELECT name, value FROM system.server_settings
@@ -738,9 +738,13 @@ WHERE name IN ('vector_similarity_index_cache_size',
                'max_build_vector_similarity_index_thread_pool_size')
 ```
 
-`LOOM_KNOWLEDGE_VECTOR_INDEX_MAX_NAMESPACES_PER_ORG` (4) caps the indexed namespaces of
-one org, and `0` turns the index off for the deployment: no server writes or reads an
-index and the index build drops every index's storage.
+`LOOM_VECTOR_INDEX_MEMORY_BUDGET_BYTES` (unset: 80% of the cache) bounds the loaded bytes
+of every graph of the deployment, and `0` turns every index off: no server writes or
+reads an index and the index builds drop every index's storage.
+`LOOM_VECTOR_INDEX_MEMORY_ORG_SHARE_MAX` (1.0) bounds one org's share of it, and
+`LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT` (2) and `LOOM_VECTOR_INDEX_BUILDS_IN_FLIGHT_PER_ORG`
+(1) the builds running at once ([the memory
+budget](../features/document-vector-search.md#the-vector-index-memory-budget)).
 `LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS` (200,000) is the size a namespace needs before
 its administrator may set `hnsw`. The index needs the `knowledge_vector_index` worker,
 and `hnsw` is refused while a replica runs a ClickHouse release older than 26.8.66.20,
@@ -756,8 +760,8 @@ build `ready`) and run document searches over them that reach every replica: (c)
 misses of those searches on each replica that holds graph parts, so on a cell with no ready
 document index, or with such a replica that has no read since its start or in the window,
 the run exits 2, which says only that the cell cannot be measured yet. Run the whole check
-on a cell whose memory index is on, after a day of traffic, before setting
-`LOOM_MEMORY_VECTOR_INDEX_MAX_NAMESPACES_PER_ORG` above 0 on other cells. Like the recall
+on a cell whose memory index is on, after a day of traffic, before setting memory
+namespaces to `hnsw` on other cells. Like the recall
 tool above, it runs from a clone at the deployed version with the deployment's `LOOM_*`
 environment and sends only reads. It reads each system table on every replica of
 `LOOM_CH_CLUSTER`, and every replica must answer; a server that does not know the cluster is
@@ -768,12 +772,12 @@ uv run python -P -m scripts.gates.p1h_check --documents
 uv run python -P -m scripts.gates.p1h_check --prometheus <url> --prometheus-job <job>
 ```
 
-| Check                                      | What it reads                                                                                                                                                                                                                                                 | Pass line                                                                                                                           |
-| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| (a) ready indexes a build pass covers      | the age of each `ready` build row in `loom.memory_vector_state`, leaving out the orgs the build refuses (suspended or deleting), and each `memory_vector_index` pass in `loom.worker_status`, beside the count of indexed namespaces                          | every ready stamp within 600 s, and no pass cut at the worker's 420 s deadline                                                      |
-| (b) merge cost                             | the CPU of each merge of `loom.memory_vectors` in `system.part_log`, beside each replica's `max_build_vector_similarity_index_thread_pool_size`; recorded with it, the new parts each writer's inserts made and the index inserts that failed                 | each merge into 51,100 rows or more within 25% of 19.64 CPU-s × (rows / 51,100) ^ 1.22-1.33, the cost measured on 3,072-dim vectors |
-| (c) cache fit                              | each replica's `vector_similarity_index_cache_size`, `VectorSimilarityIndexCacheBytes` and start (`uptime()`), the `VectorSimilarityIndexCacheMisses` of document searches and of the memory build's statements, and the builds failed with `cache_too_small` | no replica misses more than once per graph part since its start, and no `cache_too_small` build                                     |
-| (d) the window after an erasure or a purge | the time from each indexed namespace's newest erasure reset or purge request in the window to the ready row of the build that answered it, `loom.vector_index.builds` by reason from Prometheus, and the build's and the merges' CPU                          | none: recorded                                                                                                                      |
+| Check                                      | What it reads                                                                                                                                                                                                                                              | Pass line                                                                                                                           |
+| ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| (a) ready indexes a build pass covers      | the age of each `ready` build row in `loom.memory_vector_state`, leaving out the orgs the build refuses (suspended or deleting), and each `memory_vector_index` pass in `loom.worker_status`, beside the count of indexed namespaces                       | every ready stamp within 600 s, and no pass cut at the worker's 420 s deadline                                                      |
+| (b) merge cost                             | the CPU of each merge of `loom.memory_vectors` in `system.part_log`, beside each replica's `max_build_vector_similarity_index_thread_pool_size`; recorded with it, the new parts each writer's inserts made and the index inserts that failed              | each merge into 51,100 rows or more within 25% of 19.64 CPU-s × (rows / 51,100) ^ 1.22-1.33, the cost measured on 3,072-dim vectors |
+| (c) cache fit                              | each replica's `vector_similarity_index_cache_size`, `VectorSimilarityIndexCacheBytes` and start (`uptime()`), the `VectorSimilarityIndexCacheMisses` of document searches and of the memory build's statements, and the builds held for the memory budget | no replica misses more than once per graph part since its start, and no held build                                                  |
+| (d) the window after an erasure or a purge | the time from each indexed namespace's newest erasure reset or purge request in the window to the ready row of the build that answered it, `loom.vector_index.builds` by reason from Prometheus, and the build's and the merges' CPU                       | none: recorded                                                                                                                      |
 
 `--documents` runs (c) over `loom.chunk_vectors` alone. A replica that keeps its graphs
 misses once on each part whose graph it loads, so (c) bounds its misses by the graph parts
@@ -781,15 +785,15 @@ it holds plus the parts with a graph that the window's part events name; one who
 drops graphs misses again on every read. A start empties a replica's cache, so (c) counts
 each replica's reads from its start, and says so for one that started within the window; a
 replica that holds graph parts and has no read since its start or in the window leaves (c)
-not measured. The bytes each cache holds are printed, not judged: a loaded graph weighs more
-than its bytes on disk, and an outdated part's graph stays held until ClickHouse removes the
-part. The build's `cache_too_small` check counts the bytes on disk, so it can call ready a
-graph the cache cannot hold: (c) then fails on its misses, and the cell needs a larger
-`vector_similarity_index_cache_size`. Under the Postgres authority, each failed index insert
-in (b) left a delivery owed to the delivery worker. In (d), the build that answers an
-erasure begins within 900 s of it (two passes to the worker's deadline and an interval), and
-the one that answers a purge within an audit period more; when the newest build began later
-than that, the window's end is reported as unknown.
+not measured. The bytes each cache holds are printed, not judged: an outdated part's graph
+stays held until ClickHouse removes the part. The budget counts each graph at its loaded
+bytes; a cache shared with other indexes, or a budget set above the cache, can still drop
+graphs: (c) then fails on its misses, and the cell needs a larger
+`vector_similarity_index_cache_size` or a smaller budget. Under the Postgres authority,
+each failed index insert in (b) left a delivery owed to the delivery worker. In (d), the
+build that answers an erasure begins within 900 s of it (two passes to the worker's
+deadline and an interval), and the one that answers a purge within an audit period more;
+when the newest build began later than that, the window's end is reported as unknown.
 
 The logs are read over the last 24 hours (`--hours`). The tool exits 0 when every check
 passed or was recorded, 1 when one failed, and 2 when one could not be measured: nothing to

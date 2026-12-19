@@ -85,6 +85,8 @@ IDENTIFIER_KEYS: frozenset[str] = frozenset(
         "definitions_partial",
         "source_uri",
         "source",
+        # The registered source a request proved or a sync turn ran for: an id.
+        "source_id",
         "subject",
         "entity",
         "category",
@@ -97,6 +99,10 @@ IDENTIFIER_KEYS: frozenset[str] = frozenset(
         "outcome",
         "kind",
         "scope",
+        # search.query: the corpora a call selected and how much of its coverage block it
+        # asked for, so the share of narrowed searches is one GROUP BY away.
+        "sections",
+        "coverage",
         "search_mode",
         # knowledge.search: whether its literal matched as a whole identifier; never the
         # literal itself.
@@ -381,6 +387,8 @@ UNPLACED_ROW_KEYS: frozenset[str] = frozenset(
         "status",
         "decision",
         "outcome",
+        "sections",
+        "coverage",
         "search_mode",
         "contains_whole",
         "read_scope",

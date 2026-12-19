@@ -194,6 +194,13 @@ write that stored the row:
   meantime is never written over: the job ends with no map and publishes nothing again.
   Uploads have no backfill, so this retry is their only one.
 
+The map a write stores also shapes its windows: each window holds whole turns and its
+context ends with the speakers it holds
+([turn-snapped windows](chunking.md#turn-snapped-windows)). A write of a head's own text
+reads the head's map once, before the source's claim, and plans its windows by it; under
+the claim it stores that map, and reads the head's again only when another write moved
+the head since.
+
 A map write that fails never fails the stored document: it is counted `deferred` on
 `loom.knowledge.turn_map.writes` and logged, and the document reads `section` until it is
 written again or, for a Zoom or Drive source's transcript, the backfill maps it. Only a
@@ -351,6 +358,10 @@ imported document no longer serves, before their chunks: every revision below th
 its document row holds, and that one too when the row is a delete past the restore
 window. It judges them on the row its own read found, so a revision written since, or
 a deleted one that can still be restored, keeps its map.
+
+A chunk's speakers line holds only the labels its text already shows, never an email. A
+speaker erasure rewrites the document with a map without the person, so no window of the
+version it writes names them, and the versions below it are purged with their chunks.
 
 ## Rolling upgrade
 

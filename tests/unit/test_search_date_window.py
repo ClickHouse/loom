@@ -428,13 +428,13 @@ async def test_search_query_passes_the_window_to_memory_knowledge_and_repo_decis
 
     monkeypatch.setattr("server.memory.app.search.handle_memory_search", decision_search)
     monkeypatch.setattr(fanout, "memory_with_repo_decisions", memory_leg)
-    monkeypatch.setattr(fanout, "_prepare_knowledge", knowledge)
+    monkeypatch.setattr("server.memory.app.loom_search.plan._prepare_knowledge", knowledge)
     monkeypatch.setattr(fanout, "search_profile", nothing)
     monkeypatch.setattr(fanout, "_conversation_leg", nothing)
     monkeypatch.setattr(fanout, "tracker_leg", nothing)
     monkeypatch.setattr("server.auth.fanout.namespaces_to_search", scope)
-    monkeypatch.setattr(loom_handler, "repo_namespace_in_scope", nothing)
-    monkeypatch.setattr(loom_handler, "prepare_tracker_search", nothing)
+    monkeypatch.setattr("server.memory.app.loom_search.plan.repo_namespace_in_scope", nothing)
+    monkeypatch.setattr("server.memory.app.loom_search.plan.prepare_tracker_search", nothing)
     monkeypatch.setattr("server.observability.capture_consent.narrow_to", nothing)
     window = {"since": LAST_MONDAY, "until": YESTERDAY}
     with pytest.raises(_Stop):

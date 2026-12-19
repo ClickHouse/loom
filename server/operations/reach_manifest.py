@@ -384,6 +384,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "cost.agent_summary": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "cost.budget_status": (
@@ -393,6 +394,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "cost.record_turns": (
         "sdk_method",
+        "sdk_example",
         "plugin_hook",
     ),
     "cost.summary": (

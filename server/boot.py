@@ -684,6 +684,26 @@ def _copy_grants(ch: Any, unfinished: Unfinished) -> Step:
     return pg_grants.copy_step(ch)
 
 
+# The groups' and the collection tree's rows into their Postgres heads
+# (`server.core.pg_groups`), each leaving its ClickHouse rows frozen.
+COPY_GROUPS = "head_copied:principal_groups"
+COPY_COLLECTIONS = "head_copied:collections"
+
+
+def _copy_groups(ch: Any, unfinished: Unfinished) -> Step:
+    """None is left out: an erasure saga still open runs its group steps on the head."""
+    from server.core import pg_groups
+
+    return pg_groups.groups_copy_step(ch)
+
+
+def _copy_collections(ch: Any, unfinished: Unfinished) -> Step:
+    """None is left out: an erasure saga still open runs its tree steps on the head."""
+    from server.core import pg_groups
+
+    return pg_groups.collections_copy_step(ch)
+
+
 # The source registry's steps copy the rows of unfinished erasures too, and leave out the
 # orgs whose deletion has passed its Postgres batches (`server.knowledge.app.sources_boot`).
 def _knowledge_sources(ch: Any, unfinished: Unfinished) -> Step:
@@ -807,6 +827,8 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
     "table_copied:namespace_calibration_result": _namespace_calibrations,
     "table_copied:embedder_calibration": _embedder_calibrations,
     COPY_GRANTS: _copy_grants,
+    COPY_GROUPS: _copy_groups,
+    COPY_COLLECTIONS: _copy_collections,
     # Each source name's, push setup's, mirror's and exclusion list's newest row and each
     # pending retirement; the ClickHouse rows stay.
     "heads_copied:knowledge_sources": _knowledge_sources,

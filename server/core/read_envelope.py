@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from datetime import datetime
 from typing import Any, Final, Literal, get_args
 
@@ -49,6 +49,11 @@ LegState = Literal[
 NARROWING_REASONS: Final[frozenset[str]] = frozenset(
     {"filtered_out", "no_query", "not_at_record_time", "identity", "order_recent"}
 )
+# A leg in one of these states served its read, `partial` with a part left unread.
+SERVED_STATES: Final[frozenset[str]] = frozenset({"searched", "partial"})
+# A leg partly searched for one of these reasons names, in `namespaces`, the readable
+# namespaces a limit left unread.
+UNREAD_REASONS: Final[frozenset[str]] = frozenset({"fanout_limit", "scope_ceiling"})
 SourceState = Literal["current", "behind", "not_syncing", "paused", "unknown"]
 WithheldReason = Literal[
     "unverified_copy",
@@ -82,6 +87,7 @@ LEG_WORDS: Final = {
     "conversations": "conversations",
     "tracker": "issues and releases",
     "catalog": "the catalogue",
+    "skills": "skills",
     "live": "live sources",
 }
 LIVE_LEG_WORDS: Final = "live source"
@@ -435,6 +441,29 @@ def finish_coverage(
     return out
 
 
+def fanout_leg(
+    leg: str, unread: Sequence[str], *, reason: str = "fanout_limit", hits: int | None = None
+) -> LegCoverage:
+    """Leg `leg` of a read over the caller's namespaces: searched, or partly searched
+    when a limit (`reason`, one of `UNREAD_REASONS`) left the readable `unread` names
+    out. `hits` counts what the answer holds, when the leg reports it."""
+    if unread:
+        return LegCoverage(leg=leg, state="partial", reason=reason, hits=hits, namespaces=[*unread])
+    return LegCoverage(leg=leg, state="searched", hits=hits)
+
+
+def fanout_coverage(
+    leg: str, *, unread: Sequence[str], hits: int, view: CoverageView = "summary"
+) -> Coverage:
+    """The finished coverage (`view`) of a read with one leg over the caller's
+    namespaces (`fanout_leg`, cut by the fan-out's limit). `hits` counts what the answer
+    holds."""
+    one = fanout_leg(leg, unread, hits=hits)
+    return finish_coverage(
+        Coverage(complete=True, legs=[one], summary=""), empty=hits == 0, view=view
+    )
+
+
 def _summary_view(cov: Coverage, vector_method: str | None) -> None:
     if cov.sources:
         current = sum(s.state == "current" for s in cov.sources)
@@ -548,7 +577,7 @@ def _legs_clauses(legs: list[LegCoverage]) -> list[str]:
     missed = [
         leg_phrase(leg.leg, leg.state, leg.reason)
         for leg in selected
-        if leg.state not in ("searched", "partial")
+        if leg.state not in SERVED_STATES
     ]
     narrowed = [leg_phrase(leg.leg, None, leg.reason) for leg in legs if _narrowed(leg)]
     if searched:

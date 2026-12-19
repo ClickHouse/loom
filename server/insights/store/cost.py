@@ -122,6 +122,43 @@ _ANONYMOUS = ", ".join(f"'{v}'" for v in ANONYMOUS_IDS)
 _TURN_KEY_SQL: Final[dict[str, str]] = {
     d: f"if({d} IN ({_ANONYMOUS}), '', {d})" for d in ("prompt_id", "run_id", "session_id")
 }
+# The turn ledger's computed dimensions: `day` is the turn's date, and `prompt_id` groups
+# under `turn_prompt` with the undeclared ids folded, an alias that does not shadow the column.
+_AGENT_DIM_SQL: Final = {
+    "day": "toDate(turn_at) AS day",
+    "prompt_id": f"{_TURN_KEY_SQL['prompt_id']} AS turn_prompt",
+}
+_AGENT_DIM_GROUP: Final = {"prompt_id": "turn_prompt"}
+
+# The scan's expression of each dimension other than `day` that is not its own column.
+_SCAN_DIM_SQL: Final = {
+    "source": "args['source_id'] AS source",
+    "idp_group": "g.idp_group AS idp_group",
+}
+
+# Each of the org's identity-provider groups, `group:<id>`, by member subject, as grants
+# read them (`server.auth.sharing`): the membership at read time, since no history is
+# kept. A caller in no group reads ''.
+GROUP_JOIN: Final = """
+    LEFT JOIN (
+        SELECT arrayJoin(members) AS member, concat('group:', group_id) AS idp_group
+        FROM loom.principal_groups FINAL
+        WHERE org = {org:String} AND NOT deleted
+    ) AS g ON g.member = e.subject
+"""
+
+
+def select_dims(dims: Iterable[str]) -> str:
+    """`dims` as a SELECT list, each under its own name: `day` read as the date of `ts`,
+    a scan's `source` and `idp_group` as `_SCAN_DIM_SQL` reads them, any other its
+    column."""
+    return ", ".join("toDate(ts) AS day" if d == "day" else _SCAN_DIM_SQL.get(d, d) for d in dims)
+
+
+def scan_source(dims: Sequence[str]) -> str:
+    """Both ledger streams as `e`, with the group membership when `idp_group` is grouped."""
+    return f"{ALL_EVENTS} AS e" + (GROUP_JOIN if "idp_group" in dims else "")
+
 
 # The optional equality filters of a summary: (column, bound parameter).
 _SUMMARY_FILTERS = (
@@ -149,7 +186,14 @@ TURN_USAGE_COLUMNS = (
     "cost_usd",
     "priced",
     "turn_at",
+    "prompt_id",
+    "reasoning_tokens",
 )
+
+
+def namespace_scope(namespace: str) -> tuple[str, dict[str, Any]]:
+    """The scope fragment, and its parameters, of a summary of one namespace."""
+    return " AND namespace = {ns:String}", {"ns": namespace}
 
 
 def summary_where(
@@ -157,34 +201,22 @@ def summary_where(
     from_date: date,
     to_date: date,
     *,
-    namespace: str | None,
     scope_where: str,
     scope_params: dict[str, Any],
     filters: dict[str, str | None],
 ) -> tuple[str, dict[str, Any]]:
     """The predicate every summary statement shares, after `org` and the date
-    window: the namespace when one is named, else the caller's scope; then each
+    window: the scope (`namespace_scope`, or the caller's org-wide one), then each
     set equality filter (`agent`, `operation`, `user_id`, `traffic_class`,
     `instance_label`)."""
-    where = ""
-    params: dict[str, Any] = {"org": org, "from_d": from_date, "to_d": to_date}
-    if namespace:
-        where += " AND namespace = {ns:String}"
-        params["ns"] = namespace
-    else:
-        where += scope_where
-        params.update(scope_params)
+    where = scope_where
+    params: dict[str, Any] = {"org": org, "from_d": from_date, "to_d": to_date, **scope_params}
     for column, name in _SUMMARY_FILTERS:
         value = filters.get(column)
         if value is not None:
             where += f" AND {column} = {{{name}:String}}"
             params[name] = value
     return where, params
-
-
-def _select_dims(dims: Iterable[str], *, ts: str = "ts") -> str:
-    """`dims` as a SELECT list, `day` read as the date of `ts`."""
-    return ", ".join(f"toDate({ts}) AS day" if d == "day" else d for d in dims)
 
 
 def _unpriced(include_marked: bool) -> str:
@@ -228,7 +260,7 @@ async def summary_rows(
         return list(await ch.query_all(sql, params=params))
     group_by_sql = ", ".join(dims)
     # per-event rows: plain sum/count/quantiles; `day = toDate(ts)` keeps day grouping
-    select_dims_scan = _select_dims(dims)
+    select_dims_scan = select_dims(dims)
     base_select = (
         "sum(upstream_cost_usd)                          AS cost_usd, "
         "sum(toUInt64(input_tokens) + toUInt64(output_tokens)) AS tokens, "
@@ -242,7 +274,7 @@ async def summary_rows(
     )
     sql = f"""
         SELECT {select_dims_scan + (", " if select_dims_scan else "")}{base_select}
-        FROM {ALL_EVENTS}
+        FROM {scan_source(dims)}
         WHERE org = {{org:String}}
           AND toDate(ts) BETWEEN {{from_d:Date}} AND {{to_d:Date}}
           {"" if include_marked else "AND mirror_marked = 0"}
@@ -320,7 +352,7 @@ def _model_scan_sql(
     `primary_ops`, `primary_errors` and `primary_unpriced_ops` count each op once, under
     its first entry, the costliest; `response_tokens` and the cache columns count each
     op's there too."""
-    inner_dims = _select_dims(d for d in dims if d != "model")
+    inner_dims = select_dims([d for d in dims if d != "model"])
     outer_dims = ", ".join("tupleElement(e, 'model') AS model" if d == "model" else d for d in dims)
     selected = (
         f"{outer_dims}, "
@@ -347,7 +379,7 @@ def _model_scan_sql(
                    embedding_tokens, response_tokens, unpriced_calls,
                    empty(cost_by_model) AS legacy,
                    {MODEL_ENTRY_SQL} AS entries{", args" if include_cache else ""}
-            FROM {ALL_EVENTS}
+            FROM {scan_source(dims)}
             WHERE org = {{org:String}}
               AND toDate(ts) BETWEEN {{from_d:Date}} AND {{to_d:Date}}
               {"" if include_marked else "AND mirror_marked = 0"}
@@ -449,7 +481,7 @@ def _month_before(month: date) -> date:
 def _rollup_summary_sql(
     where: str, *, dims: Sequence[str], include_marked: bool, unpriced_marked: bool
 ) -> str:
-    select_dims = ", ".join(dims)
+    dims_sql = ", ".join(dims)
     marked_cost = " + sumMerge(marked_cost_usd_state)" if include_marked else ""
     marked_tokens = " + sumMerge(marked_tokens_state)" if include_marked else ""
     marked_embed = " + sumMerge(marked_embed_tokens_state)" if include_marked else ""
@@ -470,7 +502,7 @@ def _rollup_summary_sql(
     # carries its own and the same LIMIT bounds both.
     group_by = ", ".join([*dims, "is_mark", "mark_month"])
     return f"""
-        SELECT {select_dims + (", " if select_dims else "")}{base_select},
+        SELECT {dims_sql + (", " if dims_sql else "")}{base_select},
                org = '' AS is_mark,
                if(org = '', day, toDate(0)) AS mark_month,
                max(ingested_hwm) AS mark,
@@ -513,7 +545,7 @@ def _unpriced_leg(where: str, *, dims: Sequence[str], unpriced_marked: bool) -> 
     unpriced; each other key of the grain is a constant, set outside the filter, where its
     alias would shadow the column the filter reads."""
     keys = ", ".join(d if d in dims else f"{unset} AS {d}" for d, unset in _UNGROUPED.items())
-    inner_dims = _select_dims(dims)
+    inner_dims = select_dims(dims)
     return f"""
         SELECT org, {keys}, {_NO_STATES},
                toDateTime64(0, 3) AS ingested_hwm, toDateTime64(0, 3) AS ts_hwm, unpriced
@@ -679,7 +711,8 @@ async def agent_summary_rows(
     consumer: str | None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """The turn ledger grouped by `dims` (FINAL), at most 5000 rows by cost."""
+    """The turn ledger grouped by `dims` (FINAL), at most 5000 rows by cost; grouped by
+    `prompt_id`, a row names its prompt as `turn_prompt`."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "from_d": from_date, "to_d": to_date}
     where = ""
@@ -695,10 +728,10 @@ async def agent_summary_rows(
     if consumer is not None:
         where += " AND consumer = {consumer:String}"
         params["consumer"] = consumer
-    select_dims = _select_dims(dims, ts="turn_at")
-    group_by = ", ".join(dims)
+    dims_sql = ", ".join(_AGENT_DIM_SQL.get(d, d) for d in dims)
+    group_by = ", ".join(_AGENT_DIM_GROUP.get(d, d) for d in dims)
     sql = f"""
-        SELECT {select_dims + (", " if select_dims else "")}
+        SELECT {dims_sql + (", " if dims_sql else "")}
                count()                                   AS turns,
                uniqExact(session_id)                     AS sessions,
                sum(toUInt64(input_tokens))               AS input_tokens,
@@ -706,6 +739,7 @@ async def agent_summary_rows(
                sum(toUInt64(cache_creation_5m_tokens) + toUInt64(cache_creation_1h_tokens))
                                                          AS cache_write_tokens,
                sum(toUInt64(output_tokens))              AS output_tokens,
+               sum(toUInt64(reasoning_tokens))           AS reasoning_tokens,
                sum(cost_usd)                             AS cost_usd,
                countIf(priced = false)                   AS unpriced_turns
         FROM loom.agent_turn_usage FINAL
