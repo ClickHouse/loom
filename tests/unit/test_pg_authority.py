@@ -239,6 +239,13 @@ def test_distances_mark_missing_and_mismatched_vectors() -> None:
     assert d[2] == 2.0 and d[3] == 2.0
 
 
+async def _nothing_staged(
+    org: str, ns: str, revisions: list[dict[str, Any]], model: str
+) -> list[list[float] | None]:
+    """`pg_memory.staged_vectors` with no stage row: every row is measured on ClickHouse."""
+    return [None] * len(revisions)
+
+
 def _row(key: str, mt: str = "semantic", version: int = 1, **kw: object) -> dict[str, object]:
     return {
         "org": "o",
@@ -337,6 +344,7 @@ async def test_a_batch_gap_measures_only_its_possible_peers_on_clickhouses_copy(
         return {ident: vector for ident in idents}
 
     monkeypatch.setattr(pg_memory, "revisions_since", _since)
+    monkeypatch.setattr(pg_memory, "staged_vectors", _nothing_staged)
     monkeypatch.setattr(pg_admission, "wait_searchable", _searchable)
     monkeypatch.setattr(embeddings, "live_vectors", _vectors)
     monkeypatch.setattr("server.embedding.get_embedder", lambda: SimpleNamespace(model_name="m"))
@@ -6682,6 +6690,10 @@ async def test_a_gap_is_measured_by_the_embedders_own_model(
 
     asked: list[str] = []
 
+    async def _staged(org: str, ns: str, revisions: Any, model: str) -> list[None]:
+        asked.append(f"stage:{model}")
+        return [None] * len(revisions)
+
     async def _vectors(org: str, ns: str, idents: Any, *, model: str) -> dict[Any, Any]:
         asked.append(model)
         return {}
@@ -6689,22 +6701,15 @@ async def test_a_gap_is_measured_by_the_embedders_own_model(
     async def _searchable(*_: Any, **__: Any) -> None:
         return None
 
+    monkeypatch.setattr(pg_memory, "staged_vectors", _staged)
     monkeypatch.setattr(embeddings, "live_vectors", _vectors)
     monkeypatch.setattr(pg_admission, "wait_searchable", _searchable)
     monkeypatch.setattr(
         "server.embedding.get_embedder", lambda: SimpleNamespace(model_name="model-now")
     )
-    row = {
-        "org": "o",
-        "namespace": "n",
-        "agent": "a",
-        "user_id": "u",
-        "session_id": "-",
-        "memory_key": "k",
-        "seq": 1,
-    }
+    row = _row("k", seq=1)
     assert await pg_admission._measure("o", "n", 1, [row], gap=[row], deadline=0.0) == [None]
-    assert asked == ["model-now"]
+    assert asked == ["stage:model-now", "model-now"]
 
 
 @pytest.mark.usefixtures("no_blacklisted_values")
@@ -10372,6 +10377,7 @@ def _gap_publication(
 
     monkeypatch.setattr(pg_memory, "revisions_since", _since)
     monkeypatch.setattr(pg_memory, "search_backlog", _backlog)
+    monkeypatch.setattr(pg_memory, "staged_vectors", _nothing_staged)
     monkeypatch.setattr(pg_delivery, "deliver_namespace", _deliver)
     monkeypatch.setattr(embeddings, "live_vectors", _vectors)
     monkeypatch.setattr("server.embedding.get_embedder", lambda: SimpleNamespace(model_name="m"))
@@ -10472,6 +10478,187 @@ async def test_an_absorb_waits_for_every_gap_revision_of_a_key_it_measures(
     assert [r["memory_key"] for r in peers] == ["near"]
     assert peers[0]["dist"] == pytest.approx(0.0)
     assert helped == [[11, 12]]
+
+
+def _staging(
+    monkeypatch: pytest.MonkeyPatch, staged: dict[str, list[float]]
+) -> list[list[tuple[str, int]]]:
+    """A stage holding `staged[key]` for the revision a measure asks for of each key named
+    there. Returns the (key, version) of the revisions each stage read asked for."""
+    reads: list[list[tuple[str, int]]] = []
+
+    async def _staged(org: str, ns: str, revisions: Any, model: str) -> list[list[float] | None]:
+        reads.append([(str(r["memory_key"]), int(r["version"])) for r in revisions])
+        return [staged.get(str(r["memory_key"])) for r in revisions]
+
+    monkeypatch.setattr(pg_memory, "staged_vectors", _staged)
+    return reads
+
+
+def _clickhouse_reads(
+    monkeypatch: pytest.MonkeyPatch, vector: list[float] | None
+) -> list[list[str]]:
+    """ClickHouse holding `vector` as each key's live vector (None: no live vector). Returns
+    the keys each read asked for."""
+    from server.memory.store import embeddings
+
+    asked: list[list[str]] = []
+
+    async def _vectors(org: str, ns: str, idents: Any, *, model: str) -> dict[Any, Any]:
+        asked.append(sorted(key for *_, key in idents))
+        return {} if vector is None else {ident: vector for ident in idents}
+
+    monkeypatch.setattr(embeddings, "live_vectors", _vectors)
+    return asked
+
+
+async def test_gap_rows_another_process_staged_are_measured_without_waiting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Gap rows another process committed, their documents not yet in ClickHouse, are
+    measured on the vectors their commits staged: nothing is waited for and ClickHouse is
+    not read. The absorb joins the near row and leaves out the far one, and a batch starts
+    over for the near row and clears a gap of the far one."""
+    near, far = _gap_peer("near", seq=11), _gap_peer("far", seq=12)
+    gap = [near, far]
+    helped = _gap_publication(monkeypatch, gap, {11, 12}, lands_on_help=None, vector=list)
+    reads = _staging(monkeypatch, {"near": [1.0, 0.0], "far": [0.0, 1.0]})
+    asked = _clickhouse_reads(monkeypatch, [1.0, 0.0])
+
+    out = await _absorb_gap(time.monotonic() + 0.5)
+    assert out is not None
+    generations, peers = out
+    assert generations == {("o", "n"): 12}
+    assert [r["memory_key"] for r in peers] == ["near"]
+    assert peers[0]["dist"] == pytest.approx(0.0)
+    assert reads == [[("near", 1), ("far", 1)]]
+
+    entry = pg_admission.BatchEntry("semantic", "mine", [1.0, 0.0], 0.3, EVERYWHERE_KEY)
+
+    async def clear() -> dict[tuple[str, str], int] | None:
+        return await pg_admission.gap_is_clear(
+            captured={("o", "n"): 10},
+            moved={("o", "n"): 12},
+            org="o",
+            namespace="n",
+            entries=[entry],
+            peer_ids=set(),
+            user_id="-",
+            deadline=time.monotonic() + 0.5,
+        )
+
+    assert await clear() is None
+    gap.remove(near)
+    assert await clear() == {("o", "n"): 12}
+    assert helped == [] and asked == []
+
+
+async def test_a_gap_row_no_longer_staged_is_read_from_clickhouse_and_one_in_neither_waited_for(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A row with no stage row left is published, since its delivery deleted the stage row:
+    ClickHouse's copy is read for it with no wait. A row in neither, its stage lost (a crash
+    empties the table) and its document unpublished, is waited for as before; the staged
+    row is never read from ClickHouse nor published by the wait."""
+    staged = _gap_peer("staged", seq=11)
+    published = _gap_peer("published", seq=12)
+    lost = _gap_peer("lost", seq=13)
+    unpublished = {11}
+    gap = [staged, published]
+    helped = _gap_publication(monkeypatch, gap, unpublished, lands_on_help=1, vector=list)
+    _staging(monkeypatch, {"staged": [1.0, 0.0]})
+    asked = _clickhouse_reads(monkeypatch, [0.0, 1.0])
+
+    measured = await pg_admission._measure(
+        "o", "n", 12, gap, gap=gap, deadline=time.monotonic() + 2
+    )
+    assert measured == [[1.0, 0.0], [0.0, 1.0]]
+    assert helped == [] and asked == [["published"]]
+
+    gap.append(lost)
+    unpublished.add(13)
+    measured = await pg_admission._measure(
+        "o", "n", 13, gap, gap=gap, deadline=time.monotonic() + 2
+    )
+    assert measured == [[1.0, 0.0], [0.0, 1.0], [0.0, 1.0]]
+    assert helped == [[12, 13]]  # the unstaged keys' revisions, published by the help pass
+    assert asked[-1] == ["lost", "published"]
+    assert unpublished == {11}
+
+
+async def test_a_key_is_looked_up_on_the_stage_at_its_newest_gap_revision(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The stage is read at each key's newest gap revision, whose search document is the one
+    ClickHouse ends with: an unpin of a revised row is looked up at the unpin, which serves
+    the revision's staged vectors, also when the earlier row is the one measured (a batch
+    measures every row that could be a peer). A key whose newest gap revision is a delete
+    serves no document: it is not looked up, and is measured on ClickHouse once published."""
+    revised = _gap_peer("near", version=2, pinned=1, seq=11)
+    unpinned = _gap_peer("near", version=3, memory_id=revised["memory_id"], pinned=0, seq=12)
+    gap = [revised, unpinned]
+    helped = _gap_publication(monkeypatch, gap, {11, 12}, lands_on_help=None, vector=list)
+    reads = _staging(monkeypatch, {"near": [1.0, 0.0]})
+    asked = _clickhouse_reads(monkeypatch, None)
+
+    for rows in ([unpinned], [revised, unpinned], [revised]):
+        measured = await pg_admission._measure(
+            "o", "n", 12, rows, gap=gap, deadline=time.monotonic() + 2
+        )
+        assert measured == [[1.0, 0.0]] * len(rows)
+    assert reads == [[("near", 3)]] * 3
+    assert helped == [] and asked == []
+
+    kept = _gap_peer("gone", seq=13)
+    deleted = _gap_peer(
+        "gone", version=2, memory_id=kept["memory_id"], tombstoned_at=datetime(2026, 1, 1), seq=14
+    )
+    gap[:] = [kept, deleted]
+    measured = await pg_admission._measure(
+        "o", "n", 14, [kept], gap=gap, deadline=time.monotonic() + 2
+    )
+    assert measured == [None]
+    assert reads[-1] == [] and asked == [["gone"]]
+
+
+async def test_staged_vectors_serve_only_their_writers_vectors_of_the_embedders_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A stage row serves a revision only when it holds a vector its writer staged under the
+    revision's identity and the embedder's model: a lane sends any other as a stub. An
+    earlier version may serve a later one only by a real content hash."""
+    sha = "a" * 64
+    keys = ("own", "moved", "old-model", "stub", "unhashed")
+    revisions = [_row(k, version=3, content_sha256=sha) for k in keys]
+    revisions[-1]["content_sha256"] = ""
+    vector = pg_memory.bfloat16_bytes([1.0, 0.5])
+    found = [
+        {"agent": "a", "user_id": "u", "session_id": "s", "embedding_model": "m"},
+        {"agent": "a", "user_id": "bob", "session_id": "s", "embedding_model": "m"},
+        {"agent": "a", "user_id": "u", "session_id": "s", "embedding_model": "old"},
+        {"agent": "a", "user_id": "u", "session_id": "s", "embedding_model": "m"},
+        {"agent": "a", "user_id": "u", "session_id": "s", "embedding_model": "m"},
+    ]
+    sent: list[tuple[Any, ...]] = []
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        sent.append(args)
+        return [
+            {**f, "i": i, "embedding": b"" if i == 4 else vector}
+            for i, f in enumerate(found, start=1)
+        ]
+
+    monkeypatch.setattr(pg, "fetch", fetch)
+    staged = await pg_memory.staged_vectors("o", "n", revisions, "m")
+    assert staged == [[1.0, 0.5], None, None, None, [1.0, 0.5]]
+    ((org, ns, ids, versions, lowest, hashes),) = sent
+    assert (org, ns) == ("o", "n")
+    assert [str(i) for i in ids] == [r["memory_id"] for r in revisions]
+    assert versions == [3] * 5
+    assert lowest == [0, 0, 0, 0, 3]  # a placeholder hash is served by its own version alone
+    assert hashes == [sha] * 4 + [""]
+    assert await pg_memory.staged_vectors("o", "n", [], "m") == []
+    assert len(sent) == 1
 
 
 @pytest.mark.parametrize(
