@@ -2515,9 +2515,14 @@ of its key in the same bulk write: a smaller request checks it, and a value past
 budget alone must be shortened. The Python SDK sends the coalesced sets refused this way
 again, in order, in batches the size of what the last request checked. Matching writes get
 422 `BLACKLISTED` on `memory.set` and the other write paths before anything is stored;
-`sweep=true` tombstones existing matches. Replicas invalidate their pattern caches from a
-one-row version watermark in `loom.blacklist_version`, checked every
-`LOOM_BLACKLIST_VERSION_CHECK_INTERVAL_SECONDS` (2 s).
+`sweep=true` tombstones existing matches. Under ClickHouse-only, replicas invalidate their
+pattern caches from a one-row version watermark in `loom.blacklist_version`, checked every
+`LOOM_BLACKLIST_VERSION_CHECK_INTERVAL_SECONDS` (2 s). Under the Postgres authority a change
+bumps its org's blacklist cache generation with its policy generation in one transaction
+and fails when its notice cannot be sent, and `LOOM_BLACKLIST_CACHE_TTL_SECONDS` (300 s)
+bounds how long a replica can miss one.
+[Refusal](../features/memory/conflicts-and-refusal.md#refusal-the-blacklist) says when each
+replica sees a change and which failures delay it.
 
 ## Prompt safety
 

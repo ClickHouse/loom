@@ -233,6 +233,14 @@ operation.
   or cancels one, with `loom call knowledge.source.import_archive`; `knowledge.source.inspect`
   shows the source's jobs to its namespace's admins. Not served over MCP: a person decides
   what history a source takes in.
+- `knowledge.source.list` ([reference](../reference/operations/knowledge.md#knowledgesourcelist)):
+  in the dashboard, the Sources section of the Documents page; `loom knowledge source list`, or
+  `loom call knowledge.source.list`; over MCP through `loom_op`. An assigned source's entry
+  carries the options its reader reported as `reader_options`
+  ([the reader's report](#the-readers-report)).
+- `knowledge.source.inspect` ([reference](../reference/operations/knowledge.md#knowledgesourceinspect)):
+  in the dashboard, a source's row opens its details, and **Edit assignment** reads an
+  assigned source; `loom call knowledge.source.inspect`; over MCP through `loom_op`.
 
 ## Document sources
 
@@ -1207,7 +1215,9 @@ the setting at 1 holds nothing.
 
 Every full turn whose listing completes and names at least one document decides again,
 so a listing that recovers clears `sync.absent_held` by itself, and one that comes back
-empty leaves it. A full listing that ends in a turn that resumed it also clears the
+empty leaves it. A turn whose time ended while its worker checked which copies the
+listing no longer names (`absence_cut` on its last commit) decides nothing: it keeps
+the count. A full listing that ends in a turn that resumed it also clears the
 count without comparing the copies; the next full turn that lists the source from its
 start holds again when the listing is still short. When the documents did leave the
 source, the subject that assigned it, or a platform admin, accepts the loss:
@@ -1219,7 +1229,13 @@ loom knowledge source sync-now --namespace team-docs --name handbook --accept-ab
 `accept_absent` on `knowledge.source.sync_now` asks for a full turn and replaces a
 request that waits. The one turn that starts with it retires every copy its listing no
 longer names, whatever share of the source they are; the turn after it is held to the
-share again. Anyone else who sends it, a namespace administrator included, is answered
+share again. A turn that starts with it and ends with `absence_cut` retires nothing and
+answers it all the same, as any turn whose listing completes: `sync.requested_at` is
+empty again, `sync.absent_held` and `sync.copies` keep their counts, the `HELD` line
+below is still printed, and the next turn waits the source's interval. Send it again
+for a turn that has the time to finish the check
+([a page that moved](../guides/document-worker-as-a-service.md#a-page-that-moved)).
+Anyone else who sends it, a namespace administrator included, is answered
 `SOURCE_MANAGED_BY_REGISTRANT` (403). `loom knowledge source list` prints its JSON
 answer, and one line per held source on standard error:
 
@@ -1246,6 +1262,40 @@ An assigned source's `sync.status` says who acts next:
 or is paused. `sync.cut_reason` is `reader_bound` after a listing that stopped part-way,
 `rate_limited` after a turn that failed on a rate limit, and empty otherwise
 ([which bound cut a turn](../architecture/document-sources.md#which-bound-cut-a-turn)).
+
+#### The reader's report
+
+The last commit of a turn, the one with `done`, may carry what the worker's reader
+reports: `reader_options`, the options its profile sets, and `reader_stats`, what it
+counted during the turn. `knowledge.source.list` and `inspect` answer the first as the
+source's `reader_options`, null until a turn reports it, and the second as
+`sync.reader_stats`. An earlier commit of the turn stores neither, and a reader that
+reports nothing sends neither. The
+[sitemap reader](../guides/document-worker-as-a-service.md#the-readers-report) reports
+both.
+
+Loom stores them as the worker sent them, within bounds: at most 16 keys a map, each a
+lower-case letter and then up to 39 lower-case letters, digits or `_`. A count is a
+whole number of 0 or more. An option is null, a boolean, a whole number from 0 to
+10,000,000, a text of at most 200 characters, or a map of those without null, and
+`reader_options` holds at most 4,096 bytes of JSON. A commit over a bound answers 422
+and records nothing. A `done` commit without one of them keeps what an earlier turn
+sent. A server that does not read the fields records the rest of the commit and names
+them in `ignored_args`.
+
+`loom knowledge source list` prints one line per assigned source that reported its
+options, on standard error after its JSON answer. A nested option prints as its first
+value with the rest in parentheses, and an option that is off is left out:
+
+```text
+handbook: reader options: sitemap_path=/sitemap.xml, max_pages=5000, delay_ms=200, path_tag_segments=1, follow_redirects=same_origin, markdown_alternate=suffix (.md, index.md)
+```
+
+On the dashboard, **Edit assignment** words them under who syncs the source: where
+Markdown sources are read from, whether one redirect on the site is followed and whether
+a leading note is removed, then every other option the reader reported as
+`name: value`. Before a sync reports them it says that they are shown after the first
+sync, for a reader that reports them.
 
 #### Searching one source and reading a copy by its id
 

@@ -545,8 +545,8 @@ TABLE_MODULES: dict[str, str] = {
     # given revision, and its text names the table for that row.
     "server/knowledge/domain/serving.py": "text",
     "server/knowledge/domain/vector_index.py": "text",
-    # An archive import's undo pages the live copies its job wrote, under the source's
-    # key range, to remove them.
+    # `import_copies` pages the live copies one import job wrote, under the source's key
+    # range of the documents table.
     "server/knowledge/store/archive_imports.py": "retirement and sync",
     "server/knowledge/store/blobs.py": "writer",
     # A worker source's card check asks which of the hosts it names its copies' links

@@ -675,8 +675,10 @@ that turn. The state row keeps `absent_held` and `copies`, which `knowledge.sour
 shows in `sync` beside `last_full_at`. Each commit that carries an `absent` observation
 writes both again. The last commit of a turn that carried none sets them to zero when
 its listing is the evidence an `absent` observation needs: full, complete, without an
-error and naming at least one document. So a listing that recovers clears the hold, and
-one that comes back empty leaves it. A full listing that reaches its end in a call that
+error and naming at least one document, and the commit carries no `absence_cut`, which
+says that the turn's time ended inside the worker's absence check
+([source mapping](source-mapping.md#the-engines-turn)). So a listing that recovers
+clears the hold, and one that comes back empty leaves it. A full listing that reaches its end in a call that
 resumed it from a checkpoint clears it too: the engine takes such a listing as no
 evidence of absence and reports none, and its last commit meets the same conditions. No
 copy is retired, and the next full turn that reads the listing from its start holds

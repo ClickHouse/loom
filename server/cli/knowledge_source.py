@@ -1225,6 +1225,32 @@ def _paused_lines(out: dict[str, Any]) -> list[str]:
     return _source_lines(out, lines_of)
 
 
+def _reader_option_lines(out: dict[str, Any]) -> list[str]:
+    """For each listed source whose worker reported its reader's options: each option
+    that is set, a nested one as its first value with the rest in parentheses. An
+    answer without the field, an older server's, names none."""
+
+    def shown(value: Any) -> str:
+        if isinstance(value, dict):
+            head, *rest = [shown(one) for one in value.values()] or [""]
+            return f"{head} ({', '.join(rest)})" if rest else head
+        return json.dumps(value) if isinstance(value, bool) else str(value)
+
+    def lines_of(source: dict[str, Any], sync: dict[str, Any]) -> list[str]:
+        options = source.get("reader_options")
+        if not isinstance(options, dict):
+            return []
+        name = _one_line(str(source.get("name") or ""))
+        words = [
+            f"{key}={shown(value)}"
+            for key, value in options.items()
+            if value is not None and value is not False
+        ]
+        return [_one_line(f"{name}: reader options: {', '.join(words) or 'none set'}")]
+
+    return _source_lines(out, lines_of)
+
+
 def _utc_minute(raw: Any) -> str:
     """An ISO time of an answer as `2026-12-13 15:05 UTC`; as sent when it does not read."""
     try:
@@ -1297,6 +1323,7 @@ def _cmd_list(args: argparse.Namespace) -> int:
             + _slack_lines(args, out)
             + _revoked_lines(args, out)
             + _paused_lines(out)
+            + _reader_option_lines(out)
             + _governance_lines(args, out)
         )
 

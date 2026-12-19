@@ -227,8 +227,8 @@ class SourceBase:
         tables), with where a namespace admin widens it."""
         return AudienceRequired(
             lacking,
-            f"{self.namespace}'s audience does not reach {what}; a namespace admin widens it "
-            f"in {_AUDIENCE_PLACE}",
+            f"the audience of {quoted_name(self.namespace)} does not reach {what}; a namespace "
+            f"admin widens it in {_AUDIENCE_PLACE}",
         )
 
     async def _admit_contract(self) -> None:
