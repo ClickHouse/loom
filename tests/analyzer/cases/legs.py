@@ -6,6 +6,7 @@ leg's stages, the lexical union fallback, the key-match arm, graph / triple
 
 from __future__ import annotations
 
+import itertools
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -96,12 +97,17 @@ def _leg_input(c: dict[str, Any]) -> Any:
     from types import SimpleNamespace
 
     every = c.get("tags") == "every"
+    tags: list[str] = []
+    if every:
+        tags = ["kind:lesson", "kind:fact"]
+    elif c.get("tags"):
+        tags = ["kind:lesson"]
     return SimpleNamespace(
         org=ORG,
         namespace=NS,
         agent=AGENT if c.get("agent") else "*",
         run_id="r" if c.get("run_id") else "",
-        tags=["kind:lesson", "kind:fact"] if every else ["kind:lesson"] if c.get("tags") else [],
+        tags=tags,
         tags_soft=False,
         tags_every=every,
         exclude_tags=["wip"] if every else [],
@@ -410,9 +416,7 @@ async def _past_time_search(ch: RecordingCH, scope: Any, record_ns: int, *, narr
         if narrowed
         else (None,)
     )
-    for served, tag_filter in (
-        (s, t) for s in (("active", "conflicted"), None) for t in tag_filters
-    ):
+    for served, tag_filter in itertools.product((("active", "conflicted"), None), tag_filters):
         search = past_time_search.SearchSet(
             query=past_time.ScopeQuery(
                 org=ORG,
