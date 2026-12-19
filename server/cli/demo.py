@@ -73,6 +73,19 @@ _sleep = time.sleep
 _monotonic = time.monotonic
 
 
+def _http_summary(op: str, status: int) -> str:
+    if status == 0:
+        return f"{op}: no usable response — check --base-url and that the server is running."
+    if status == 401:
+        return (
+            f"{op}: HTTP 401 — this server wants a token. Set LOOM_API_KEY or save one to "
+            "~/.loom/token (`loom up` prints one when auth is on)."
+        )
+    if status == 403:
+        return f"{op}: HTTP 403 — the token has no writer role on this namespace."
+    return f"{op}: HTTP {status}"
+
+
 def _explain_http(op: str, status: int, body: dict[str, Any], base_url: str) -> str:
     detail = body.get("detail") or body.get("error") or body.get("message") or ""
     if isinstance(detail, dict):
@@ -83,14 +96,7 @@ def _explain_http(op: str, status: int, body: dict[str, Any], base_url: str) -> 
         # A transport's reason is given only beside an address shown as given.
         reason = detail if shown == base_url else REASON_NOT_SHOWN
         return f"{op}: cannot reach {shown} ({reason}) — is the stack up? `loom up` boots it."
-    if status == 401:
-        return (
-            f"{op}: HTTP 401 — this server wants a token. Set LOOM_API_KEY or save one to "
-            f"~/.loom/token (`loom up` prints one when auth is on). {detail}"
-        )
-    if status == 403:
-        return f"{op}: HTTP 403 — the token has no writer role on this namespace. {detail}"
-    return f"{op}: HTTP {status} {detail}".rstrip()
+    return f"{_http_summary(op, status)} {detail}".rstrip()
 
 
 # ---- token + identity -----------------------------------------------------------
@@ -114,7 +120,8 @@ def resolve_identity(args: argparse.Namespace, token: str, base_url: str) -> tup
     if answered and switches:
         org = answered
     if status not in (200, 403, 404):
-        return org, "", _explain_http(route, status, answer, base_url)
+        # The identity response or transport error can quote the authenticated request.
+        return org, "", _http_summary(route, status)
     if args.namespace:
         return org, args.namespace, ""
     if status != 200:

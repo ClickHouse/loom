@@ -122,6 +122,7 @@ def reach(
     headless: bool = False,
     unreadable: bool = False,
     default: bool | None = True,
+    reader: str = "",
     **verdicts: bool | None,
 ) -> ScriptedReach:
     return ScriptedReach(
@@ -130,6 +131,7 @@ def reach(
         principal=f"p-{subject}",
         headless=headless,
         unreadable=unreadable,
+        reader=reader,
         verdicts=dict(verdicts),
         default=default,
     )

@@ -13545,6 +13545,11 @@ class Coverage(TypedDict, total=False):
     gaps: NotRequired[list["Gap"]]
     facet_counts_scope: NotRequired[Optional[str]]
     delegation: NotRequired[Optional[str]]
+    connect_to_read: NotRequired[list["SourceNote"]]
+    source_withheld: NotRequired[list["SourceNote"]]
+    rechecked: NotRequired[Optional[int]]
+    recheck_unavailable: NotRequired[list[str]]
+    source_notes_more: NotRequired[Optional[int]]
     summary: Required[str]
     clock: NotRequired[Optional[Literal["record", "world", "both"]]]
     known_as_of: NotRequired[Optional[str]]
@@ -13654,6 +13659,14 @@ class Gap(TypedDict, total=False):
         ]
     ]
     count: NotRequired[Optional[int]]
+
+
+class SourceNote(TypedDict, total=False):
+    "A source in scope that served the caller nothing, by its name alone."
+
+    name: Required[str]
+    namespace: Required[str]
+    link: NotRequired[Optional[str]]
 
 
 class KindCoverage(TypedDict, total=False):

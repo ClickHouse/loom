@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterable
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, fields, replace
 from typing import Any
 
 # Every Drive role on the whole file reads it; any other role (`published_reader`, or
@@ -62,6 +62,13 @@ def common(a: AccessList, b: AccessList) -> AccessList:
         domains=tuple(set(a.domains) & set(b.domains)),
         anyone=a.anyone and b.anyone,
     )
+
+
+def owned_by(access: AccessList, owner: str) -> AccessList:
+    """`access` as read through `owner`'s own account: being read by that account proves
+    the owner arm even when the store withholds the share list (`unread`), and the
+    explicit shares read with it remain."""
+    return replace(access if not access.unread else AccessList(), owner=owner)
 
 
 def to_json(access: AccessList) -> str:
@@ -183,5 +190,6 @@ __all__ = [
     "common",
     "from_drive_permissions",
     "from_json",
+    "owned_by",
     "to_json",
 ]
