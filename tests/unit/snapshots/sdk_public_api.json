@@ -1703,6 +1703,10 @@
               "body",
               "options"
             ],
+            "held_status": [
+              "body",
+              "options"
+            ],
             "history": [
               "body",
               "options"
