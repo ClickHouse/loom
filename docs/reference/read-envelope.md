@@ -123,6 +123,7 @@ leaves the leg `partial` with `lexical_capped`); it is absent when no keyword ra
 | `scope_ceiling`           | The scope is past its limit.                                        | no      |
 | `not_configured`          | The leg is not configured.                                          | no      |
 | `sources_unread`          | Source states could not be read.                                    | no      |
+| `cards_unread`            | Source cards could not be read.                                     | no      |
 | `lexical_capped`          | Very common words were ranked over a sample of the chunks.          | no      |
 | `owner`                   | The live source is another person's connected account.              | yes     |
 | `kind`                    | The live source's kind is not searched live.                        | no      |

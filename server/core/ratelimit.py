@@ -124,6 +124,7 @@ _EXACT_KEY_READS: frozenset[str] = frozenset(
 # before each save leaves the bucket the assignment itself draws on full.
 _KNOWLEDGE_READS: frozenset[str] = frozenset(
     {
+        "knowledge.catalog",
         "knowledge.corrections.get",
         "knowledge.corrections.list",
         "knowledge.covering",

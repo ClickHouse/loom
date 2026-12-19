@@ -107,6 +107,34 @@ Soft-delete multiple documents by source_uri, in one commit.
 | `deleted` | `list[_KnowledgeBulkDeleteResult]` | One result per input URI, in input order, with its tombstoned chunk count (0 if none). |
 | `total_chunks_tombstoned` | `int` | Sum of each source's count, a source named twice counted once (`deleted` repeats it). |
 
+## `knowledge.catalog`
+
+Each source's card in the namespaces you read: what it holds, its items, how it is read and how current it is.
+
+`POST /v1/knowledge.catalog` · MCP `loom_knowledge_catalog` · role `viewer` · read · stable
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace to read. |
+| `namespaces` | `list[str]` | *(computed)* | More namespaces to read, at most 20; one you cannot read is left out. |
+| `sources` | `list[str]` | *(computed)* | Source names to keep, at most 200; [] keeps every source. |
+| `kinds` | `list[str]` | *(computed)* | Source kinds to keep, such as slack; [] keeps every kind. |
+| `fields` | `list[Literal['items', 'mode', 'capabilities', 'clocks', 'data_sets', 'card_lint', 'lifecycle', 'pending_notice', 'rate', 'cost_30d', 'contract', 'progress', 'probe', 'mode_advice']]` | *(computed)* | Optional card parts to fill; [] fills every part, and a part left out is not read. |
+| `include_items` | `bool` | `True` | Whether each card lists its items; true by default. |
+| `lint` | `bool` | `False` | Namespace admins only: add the stored card's lint findings to each card. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `coverage` | `Coverage \| None` |  |
+| `applied` | `list[Applied]` | Request options served differently from how they were asked. |
+| `truncated` | `bool` |  |
+| `cut` | `Cut \| None` |  |
+| `ignored_args` | `list[str] \| None` | Request fields this server does not read. |
+| `namespaces_unread_count` | `int \| None` | How many namespaces the caller may read that the read did not. |
+| `set_changed` | `bool \| None` | True when the set a continuation reads changed since its first page. |
+| `sources` | `list[CatalogCard]` | One card a source, in namespace and name order. |
+
 ## `knowledge.citations.check`
 
 Check, without a model, whether each quote is in the document revision it cites.
