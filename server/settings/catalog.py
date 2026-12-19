@@ -1760,10 +1760,12 @@ class CodeSettings(BaseModel):
     @classmethod
     def _check_shard_group_namespaces(cls, value: str) -> str:
         groups = json.loads(value or "{}")
-        listed = [n for names in groups.values() for n in names]
-        ok = all(isinstance(names, list) for names in groups.values())
-        if not ok or len(listed) != len(set(listed)):
-            raise ValueError("each shard group lists code namespaces, each in one group only")
+        lists = list(groups.values())
+        if not all(isinstance(x, list) and all(isinstance(n, str) and n for n in x) for x in lists):
+            raise ValueError("a shard group lists code namespaces: non-empty strings")
+        listed = [n for names in lists for n in names]
+        if len(listed) != len(set(listed)):
+            raise ValueError("a code namespace is listed twice in the shard groups")
         if not all(re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,31}", g) for g in groups):
             raise ValueError("a shard group is 1 to 32 lower-case letters, digits, '.', '_' or '-'")
         return value

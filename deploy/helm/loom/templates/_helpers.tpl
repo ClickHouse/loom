@@ -425,8 +425,13 @@ namespaces it runs. */}}
 {{- define "loom.workerSets" -}}
 {{- $w := .Values.workers -}}
 {{- $out := list (dict "name" "" "replicaCount" $w.replicaCount "resources" $w.resources "path" "workers.resources" "claim" ($w.claim | default dict) "env" dict) -}}
+{{- if and $w.groups ($w.claim | default dict).existingClaim }}{{ fail "workers.groups needs a claim per pod: unset workers.claim.existingClaim" }}{{ end -}}
+{{- $seen := dict -}}
 {{- range $i, $g := ($w.groups | default list) -}}
-{{- $out = append $out (dict "name" (required "workers.groups[].name is required" $g.name) "replicaCount" (default 1 $g.replicaCount) "resources" ($g.resources | default $w.resources) "path" (printf "workers.groups[%d].resources" $i) "claim" (merge (dict) ($g.claim | default dict) ($w.claim | default dict)) "env" ($g.env | default dict)) -}}
+{{- $name := toString $g.name -}}
+{{- if or (hasKey $seen $name) (not (regexMatch "^[a-z0-9]([a-z0-9-]{0,18}[a-z0-9])?$" $name)) }}{{ fail (printf "workers.groups[%d].name %q: each group needs its own name of 1 to 20 lower-case letters, digits and '-'" $i $name) }}{{ end -}}
+{{- $_ := set $seen $name true -}}
+{{- $out = append $out (dict "name" $name "repos" ($g.repos | default list) "replicaCount" (default 1 $g.replicaCount) "resources" ($g.resources | default $w.resources) "path" (printf "workers.groups[%d].resources" $i) "claim" (merge (dict) ($g.claim | default dict) ($w.claim | default dict)) "env" ($g.env | default dict)) -}}
 {{- end -}}
 {{- toJson $out -}}
 {{- end }}
@@ -434,7 +439,7 @@ namespaces it runs. */}}
 {{/* `LOOM_CODE_SHARD_GROUP_NAMESPACES`: each group's `repos`, as a JSON object. */}}
 {{- define "loom.shardGroupNamespaces" -}}
 {{- $out := dict -}}
-{{- range .Values.workers.groups }}{{ $_ := set $out .name (.repos | default list) }}{{ end -}}
+{{- range include "loom.workerSets" . | fromJsonArray | rest }}{{ $_ := set $out .name .repos }}{{ end -}}
 {{- toJson $out -}}
 {{- end }}
 
@@ -525,7 +530,8 @@ while minReadySeconds is their grace period (docs/operations/postgres.md#connect
 (`old`), plus the pods outside their current ReplicaSet or terminating (`extra`); an
 ended pod holds none. The workers StatefulSet surges no pod, so its pods are never
 extra: its peak is per ordinal, over `keep` ordinals, and `leftover` sums those past
-`keep` (docs/operations/postgres.md#connection-budget). The `web*` values are the live web
+`keep`, and what a workers group's live pods hold past `workersGroups`
+(docs/operations/postgres.md#connection-budget). The `web*` values are the live web
 Deployment's: its figure, the pods and pod figure it records ("" when none), its replicas
 and its pods' grace period. */}}
 {{- define "loom.pgLive" -}}
@@ -567,6 +573,12 @@ and its pods' grace period. */}}
 {{- if $figure }}{{ $stsPod = int $figure }}{{ else }}{{ $bare = printf "StatefulSet %s" $sts }}{{ end }}
 {{- end -}}
 {{- $keep := max $stsReplicas (ternary (int .Values.workers.replicaCount) 0 .Values.workers.enabled) -}}
+{{- $planned := dict -}}
+{{- range $g := ternary (include "loom.workerSets" . | fromJsonArray | rest) list .Values.workers.enabled }}
+{{- range $n := until (int $g.replicaCount) }}
+{{- $_ := set $planned (printf "%s-%d" (include "loom.suffixed" (dict "root" $ "suffix" (printf "workers-%s" $g.name) "max" 52)) $n) (int (include "loom.pgFigures" $ | fromYaml).workersPod) }}
+{{- end }}
+{{- end }}
 {{- range dig "items" (list) (lookup "v1" "Pod" $ns "" | default dict) }}
 {{- $labels := dig "metadata" "labels" dict . }}
 {{- $component := dig "app.kubernetes.io/component" "" $labels }}
@@ -578,6 +590,8 @@ and its pods' grace period. */}}
 {{- if and (eq $component "workers") (not $hash) (regexMatch "^[0-9]+$" $ordinal) }}
 {{- if $figure }}{{ $stsPod = max $stsPod (int $figure) }}{{ else }}{{ $bare = printf "Pod %s" .metadata.name }}{{ end }}
 {{- if ge (atoi $ordinal) (int $keep) }}{{ $leftover = add $leftover (int $figure) }}{{ end }}
+{{- else if hasKey $labels "loom.clickhouse.com/workers-group" }}
+{{- $leftover = add $leftover (max 0 (sub (int $figure) (int (get $planned .metadata.name | default 0)))) }}
 {{- else if and $hash (or (dig "metadata" "deletionTimestamp" "" .) (ne $hash (get $current $component | default "-"))) }}
 {{- if $figure }}{{ $extra = add $extra (int $figure) }}{{ else }}{{ $bare = printf "Pod %s" .metadata.name }}{{ end }}
 {{- end }}
@@ -1033,13 +1047,13 @@ for the workers. */}}
 {{- $serves := .serves -}}
 {{- $ := .root -}}
 {{- /* `group`: a workers set of `loom.workerSets`: the shard group it serves, its env and its
-replicas. A name the chart sets in `loom.config` or here is refused in a group's env. */ -}}
+replicas. A group's env takes the code index's settings, the shard ones excepted. */ -}}
 {{- $group := .group | default dict -}}
 {{- $over := dict -}}
 {{- if $group.name }}
 {{- $_ := set $over "LOOM_CODE_SHARD_GROUP" $group.name }}
 {{- range $k, $v := $group.env }}
-{{- if or (hasKey (fromYaml (include "loom.config" $)) $k) (has $k (list "LOOM_CODE_SHARD_GROUP" "LOOM_SERVES_TRAFFIC" "LOOM_WORKERS_PROCESS" "LOOM_BACKGROUND_WORKERS" "LOOM_TLS_CERT_FILE" "LOOM_TLS_KEY_FILE" "LOOM_TLS_MIN_VERSION")) }}{{ fail (printf "workers.groups[].env.%s is set by the chart" $k) }}{{ end }}
+{{- if or (not (hasPrefix "LOOM_CODE_" $k)) (hasPrefix "LOOM_CODE_SHARD_" $k) (eq $k "LOOM_CODE_REPOS_JSON") }}{{ fail (printf "workers.groups[].env.%s: a group sets LOOM_CODE_* settings only, and neither the shard ones nor the repository list" $k) }}{{ end }}
 {{- $_ := set $over $k (toString $v) }}
 {{- end }}
 {{- end -}}
@@ -1105,7 +1119,7 @@ replicas. A name the chart sets in `loom.config` or here is refused in a group's
     cannot read. */}}
     {{- $settingsFile := dict }}
     {{- $_ := include "loom.settingsFileMap" (list $ $settingsFile) }}
-    {{- $own := or (hasKey $over $formingName) (hasKey $.Values.env $formingName) (hasKey $.Values.secrets.extra $formingName) (hasKey $settingsFile "code_shard_forming_s") }}
+    {{- $own := or (hasKey $.Values.env $formingName) (hasKey $.Values.secrets.extra $formingName) (hasKey $settingsFile "code_shard_forming_s") }}
     {{- range $.Values.extraEnv }}{{ if eq .name $formingName }}{{ $own = true }}{{ end }}{{ end }}
     {{- if not $own }}
     - name: {{ $formingName }}

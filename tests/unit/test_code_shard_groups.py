@@ -170,6 +170,10 @@ async def test_the_release_branch_of_another_group_is_fetched_into_the_trunks_cl
         '{"heavy": ["code-a"], "other": ["code-a"]}',
         '{"Heavy Pods": ["code-a"]}',
         '{"heavy": "code-a"}',
+        '{"heavy": null}',
+        '{"heavy": [["code-a"]]}',
+        '{"heavy": [123]}',
+        '{"heavy": [""]}',
     ],
 )
 def test_a_list_that_places_a_namespace_twice_or_names_a_bad_group_is_refused(raw: str) -> None:
