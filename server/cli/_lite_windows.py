@@ -12,7 +12,7 @@ import time
 import traceback
 from collections import deque
 from collections.abc import Iterator
-from contextlib import ExitStack, contextmanager, redirect_stderr, redirect_stdout
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from pathlib import Path
 from typing import Any
 
@@ -97,7 +97,26 @@ def _created(handle: int | None = None) -> str:
     return str(win32process.GetProcessTimes(handle)["CreationTime"].timestamp())
 
 
-def _terminate_supervisor(state: _State, server_pid: int | None = None) -> None:
+def _logon() -> str:
+    """Distinguish a delayed Startup shortcut from the next sign-in."""
+    import win32api
+    import win32con
+    import win32security
+
+    try:
+        token = win32security.OpenProcessToken(win32api.GetCurrentProcess(), win32con.TOKEN_QUERY)
+        stats = win32security.GetTokenInformation(token, win32security.TokenStatistics)
+        logon = stats["AuthenticationId"]
+        # A logon ID is unique only until the machine restarts.
+        session: object = win32security.LsaGetLogonSessionData(logon)
+        if not isinstance(session, dict) or not session.get("LogonTime"):
+            raise ServiceError("Run Loom Lite as a signed-in Windows user")
+        return f"{logon} {session['LogonTime'].timestamp()}"
+    except win32api.error as exc:
+        raise ServiceError(f"Cannot identify this Windows sign-in: {exc}") from exc
+
+
+def _terminate_supervisor(state: _State) -> None:
     """After the grace period, close the supervisor's pipes by ending it."""
     import win32api
     import win32con
@@ -109,30 +128,16 @@ def _terminate_supervisor(state: _State, server_pid: int | None = None) -> None:
         | win32con.SYNCHRONIZE
     )
     try:
-        with ExitStack() as handles:
-            handle = win32api.OpenProcess(access, False, state.pid)
-            handles.callback(win32api.CloseHandle, handle)
+        handle = win32api.OpenProcess(access, False, state.pid)
+        try:
             # Compare and terminate through the same handle. Windows reuses PIDs.
             if _created(handle) != state.created:
                 raise ServiceError("The supervisor PID now belongs to another process")
-            # The server can still answer health checks after the supervisor's
-            # lock drops. Keep a wait-only handle before closing its pipe.
-            server = None
-            if server_pid is not None and server_pid > 0:
-                try:
-                    server = win32api.OpenProcess(win32con.SYNCHRONIZE, False, server_pid)
-                except win32api.error as exc:
-                    if exc.winerror != 87:  # ERROR_INVALID_PARAMETER means the PID is gone.
-                        raise
-                else:
-                    handles.callback(win32api.CloseHandle, server)
             win32api.TerminateProcess(handle, 1)
             if win32event.WaitForSingleObject(handle, 5000) != win32event.WAIT_OBJECT_0:
                 raise ServiceError("Windows did not finish stopping Loom Lite")
-            if server is not None:
-                result = win32event.WaitForSingleObject(server, int(lite._STOP_S * 1000))
-                if result != win32event.WAIT_OBJECT_0:
-                    raise ServiceError("The server is still stopping. Retry the service command.")
+        finally:
+            win32api.CloseHandle(handle)
     except win32api.error as exc:
         raise ServiceError(f"Cannot stop the Windows supervisor: {exc}") from exc
 
@@ -146,6 +151,7 @@ class WindowsService:
         self.path = root / "windows.json"
         self.pid = root / "supervisor.pid"
         self.request = root / "stop"
+        self.stopped = root / "stopped-logon"
         self._expected: _State | None = None
 
     def definition(self, config: _Config) -> str:
@@ -162,6 +168,16 @@ class WindowsService:
         ):
             raise ValueError("unexpected Windows service command")
         return argv
+
+    def _wait_for_server(self) -> None:
+        # The server can outlive a hung supervisor. Its own lock also protects
+        # later retries if it takes longer to drain than this command waits.
+        deadline = time.monotonic() + lite._STOP_S
+        while (lock := lite._lock(self.path.parent, "server.lock")) is None:
+            if time.monotonic() >= deadline:
+                raise ServiceError("The server is still stopping. Retry the service command.")
+            time.sleep(lite._HEALTH_POLL_S)
+        os.close(lock)
 
     def _clear_markers(self) -> None:
         """Remove stale state while holding the supervisor lock."""
@@ -191,6 +207,7 @@ class WindowsService:
                     self._expected = observed
                 return observed
             try:
+                self._wait_for_server()
                 # Clear crash residue before starting. Otherwise readiness polls
                 # compete with the new supervisor for its lifetime lock.
                 self._clear_markers()
@@ -217,6 +234,7 @@ class WindowsService:
         if lock is None:
             raise ServiceError("Loom Lite is starting or stopping. Retry the service command.")
         try:
+            self._wait_for_server()
             yield
         finally:
             os.close(lock)
@@ -283,22 +301,25 @@ class WindowsService:
 
     def stop(self, state: _State) -> None:
         self._expected = None
+        logon = _logon()
         if not state.pid:
             with self._idle():
+                write_private(self.stopped, logon)
                 self._clear_markers()
                 return
+        write_private(self.stopped, logon)
         write_private(self.request, str(state.pid))
         deadline = time.monotonic() + _TIMEOUT
         while (lock := lite._lock(self.path.parent)) is None:
             if time.monotonic() >= deadline:
-                config = _installed(self)
-                _terminate_supervisor(state, config.server_pid(state.pid) if config else None)
+                _terminate_supervisor(state)
                 lock = lite._lock(self.path.parent)
                 if lock is None:
                     raise ServiceError("Another supervisor is starting. Retry the service command.")
                 break
             time.sleep(lite._HEALTH_POLL_S)
         try:
+            self._wait_for_server()
             # A supervisor that crashed on the way out cannot clear its own PID.
             self._clear_markers()
         finally:
@@ -309,6 +330,7 @@ class WindowsService:
             self.stop(state)
         with self._idle():
             _shortcut(None)
+            self.stopped.unlink(missing_ok=True)
             self._clear_markers()
             self.path.unlink(missing_ok=True)
 
@@ -341,6 +363,10 @@ class WindowsService:
             config = _installed(self, interpreter=Path(sys.executable))
             if config is None:
                 return 1
+            if launch is None and self.stopped.is_file() and self.stopped.read_text() == _logon():
+                return 0
+            self._wait_for_server()
+            self.stopped.unlink(missing_ok=True)
             self.request.unlink(missing_ok=True)
             write_private(self.pid, f"{os.getpid()} {_created()}")
             lite._prepare_data(config.data)

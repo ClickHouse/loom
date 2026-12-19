@@ -272,6 +272,10 @@ jobs:
               raise SystemExit("The Startup shortcut did not complete the failed start")
           PY
           "$lite" service logs | grep 'valid boolean'
+          "$lite" service stop
+          rm "service data/logs/lite.log"
+          python -E -P -m server.cli._lite_windows
+          test ! -e "service data/logs/lite.log"
           "$lite" service uninstall
           trap - EXIT
           "$lite" service status | grep 'not installed'
@@ -281,7 +285,7 @@ jobs:
           python - <<'PY'
           import subprocess
           import sys
-          from server.cli._lite_windows import _terminate_supervisor
+          from server.cli._lite_windows import WindowsService, _terminate_supervisor
           from server.cli.lite_service import ServiceError, _State
 
           sleeper = "from server.cli._lite_windows import _created; import time; print(_created(), flush=True); time.sleep(90)"
@@ -297,11 +301,23 @@ jobs:
                       raise AssertionError("a reused PID was accepted")
                   assert child.poll() is None
                   # The server drains after the supervisor closes its end of the pipe.
-                  drain = "import sys, time; sys.stdin.read(); time.sleep(0.5)"
-                  with subprocess.Popen([sys.executable, "-c", drain], stdin=child.stdout) as server:
+                  drain = """
+          import sys, time
+          from server.cli._lite_windows import WindowsService
+          from server.cli.lite import _lock
+          fd = _lock(WindowsService().path.parent, "server.lock")
+          assert fd is not None
+          print('ready', flush=True)
+          sys.stdin.read()
+          time.sleep(0.5)
+          """
+                  with subprocess.Popen([sys.executable, "-c", drain], stdin=child.stdout,
+                                        stdout=subprocess.PIPE, text=True) as server:
                       try:
-                          _terminate_supervisor(_State(True, child.pid, created=created), server.pid)
-                          assert server.poll() == 0
+                          assert server.stdout.readline().strip() == "ready"
+                          _terminate_supervisor(_State(True, child.pid, created=created))
+                          WindowsService()._wait_for_server()
+                          assert server.wait(timeout=5) == 0
                       finally:
                           if server.poll() is None:
                               server.kill()

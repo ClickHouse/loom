@@ -36,6 +36,15 @@ def _wait_for_stop(target: str) -> None:
 if __name__ == "__main__":
     target = sys.argv.pop(1)
     if target == "server.cli":
+        if sys.argv[1:2] == ["--service-dir"]:
+            from server.cli.lite import _lock
+
+            # The actual server holds this descriptor until process exit, even
+            # if its virtual environment launcher or supervisor exits first.
+            del sys.argv[1]
+            server_lock = _lock(Path(sys.argv.pop(1)), "server.lock")
+            if server_lock is None:
+                raise SystemExit("A Windows Lite server is still running")
         write_private(Path(os.environ["LOOM_CHDB_PATH"]) / "lite.pid", str(os.getpid()))
     threading.Thread(target=_wait_for_stop, args=(target,), daemon=True).start()
     if target == "server.embedding.local_models":

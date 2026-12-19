@@ -8,7 +8,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from unittest.mock import Mock, call
+from unittest.mock import Mock
 
 import pytest
 
@@ -48,6 +48,7 @@ def manager(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> windows.WindowsS
     python.with_name("pythonw.exe").touch()
     monkeypatch.setattr(sys, "executable", str(python))
     monkeypatch.setattr(windows, "_created", lambda handle=None: "100.0")
+    monkeypatch.setattr(windows, "_logon", lambda: "first")
     result = service._manager()
     assert isinstance(result, windows.WindowsService)
     return result
@@ -327,70 +328,103 @@ def test_restart_after_crash_does_not_accept_the_previous_supervisors_pid(
             os.close(fd)
 
 
-@pytest.mark.parametrize("case", ["reused", "no server", "drained", "still stopping"])
+@pytest.mark.parametrize("reused", [False, True])
 def test_stop_escalates_only_for_the_same_hung_supervisor(
     manager: windows.WindowsService,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    case: str,
+    reused: bool,
 ) -> None:
-    config = service._Config(tmp_path, 7777)
-    write_private(manager.path, manager.definition(config))
+    write_private(manager.path, manager.definition(service._Config(tmp_path, 7777)))
     write_private(manager.pid, "123 100.0")
-    if case != "no server":
-        write_private(
-            tmp_path / "lite.json", json.dumps(dict(pid=123, server_pid=456, url=config.url))
-        )
     lock = lite._lock(manager.path.parent)
     assert lock is not None
     locks = [lock]
 
     def terminate(handle: int, code: int) -> None:
         assert handle == 42 and manager.request.read_text() == "123"
-        if case != "no server":
-            api.OpenProcess.assert_called_with(con.SYNCHRONIZE, False, 456)
         os.close(locks.pop())
 
     api = Mock(error=OSError)
-    api.OpenProcess.side_effect = [42, 43]
+    api.OpenProcess.return_value = 42
     api.TerminateProcess.side_effect = terminate
     con = Mock(PROCESS_QUERY_LIMITED_INFORMATION=1, PROCESS_TERMINATE=2, SYNCHRONIZE=4)
     event = Mock(WAIT_OBJECT_0=0)
-    event.WaitForSingleObject.side_effect = [0, 258 if case == "still stopping" else 0]
+    event.WaitForSingleObject.return_value = 0
     monkeypatch.setitem(sys.modules, "win32api", api)
     monkeypatch.setitem(sys.modules, "win32con", con)
     monkeypatch.setitem(sys.modules, "win32event", event)
-    monkeypatch.setattr(
-        windows, "_created", lambda handle: "101.0" if case == "reused" else "100.0"
-    )
+    monkeypatch.setattr(windows, "_created", lambda handle: "101.0" if reused else "100.0")
     monkeypatch.setattr(windows, "_TIMEOUT", 0)
-    launch = Mock()
-    monkeypatch.setattr(manager, "_launch", launch)
     try:
-        if case in {"reused", "still stopping"}:
-            message = "another process" if case == "reused" else "Retry"
-            with pytest.raises(service.ServiceError, match=message):
-                manager.start(manager.state(), "restart")
-            launch.assert_not_called()
-        else:
-            manager.start(manager.state(), "restart")
-            launch.assert_called_once()
-            assert not manager.pid.exists() and not manager.request.exists()
-        if case == "reused":
+        assert service.run(_args("stop", tmp_path, 7777)) == int(reused)
+        api.CloseHandle.assert_called_once_with(42)
+        if reused:
             api.TerminateProcess.assert_not_called()
         else:
             api.TerminateProcess.assert_called_once_with(42, 1)
-        if case in {"drained", "still stopping"}:
-            assert event.WaitForSingleObject.call_args_list == [
-                call(42, 5000),
-                call(43, int(lite._STOP_S * 1000)),
-            ]
-            assert api.CloseHandle.call_args_list == [call(43), call(42)]
-        else:
-            api.CloseHandle.assert_called_once_with(42)
+            assert not manager.pid.exists() and not manager.request.exists()
     finally:
         for fd in locks:
             os.close(fd)
+
+
+@pytest.mark.parametrize("times_out", [False, True])
+def test_restart_and_retries_wait_for_the_server_after_its_supervisor_exits(
+    manager: windows.WindowsService,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    times_out: bool,
+) -> None:
+    config = service._Config(tmp_path / "store", lite._free_port())
+    write_private(manager.path, manager.definition(config))
+    write_private(manager.pid, "123 100.0")
+    supervisor = lite._lock(manager.path.parent)
+    server = lite._lock(manager.path.parent, "server.lock")
+    assert supervisor is not None and server is not None
+    locks = [server, supervisor]
+    launch = Mock()
+    shortcut = Mock()
+    monkeypatch.setattr(manager, "_launch", launch)
+    monkeypatch.setattr(windows, "_shortcut", shortcut)
+    monkeypatch.setattr(windows, "_TIMEOUT", 0)
+    monkeypatch.setattr(lite, "_STOP_S", 0 if times_out else 30)
+    monkeypatch.setattr(windows, "_terminate_supervisor", lambda state: os.close(locks.pop()))
+    monkeypatch.setattr(windows.time, "sleep", lambda seconds: os.close(locks.pop()))
+    try:
+        if times_out:
+            for action in ("restart", "stop", "restart", "uninstall"):
+                assert service.run(_args(action, config.data, config.port)) == 1
+                assert manager.path.exists() and locks == [server]
+                launch.assert_not_called()
+                shortcut.assert_not_called()
+            os.close(locks.pop())
+            assert service.run(_args("stop", config.data, config.port)) == 0
+        else:
+            manager.start(manager.state(), "restart")
+            launch.assert_called_once()
+            assert not locks
+    finally:
+        for fd in locks:
+            os.close(fd)
+
+
+def test_queued_sign_in_honors_stop_until_start_or_next_login(
+    manager: windows.WindowsService, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = service._Config(tmp_path / "store", 7777)
+    write_private(manager.path, manager.definition(config))
+    run = Mock(return_value=0)
+    monkeypatch.setattr(lite, "run", run)
+    assert service.run(_args("stop", config.data, config.port)) == 0
+    assert manager.serve() == 0
+    run.assert_not_called()
+    assert manager.serve(str(tmp_path)) == 0
+    run.assert_called_once()
+    assert service.run(_args("stop", config.data, config.port)) == 0
+    monkeypatch.setattr(windows, "_logon", lambda: "next")
+    assert manager.serve() == 0
+    assert run.call_count == 2
 
 
 def test_stop_during_sign_in_cannot_claim_success_before_the_pid_is_published(

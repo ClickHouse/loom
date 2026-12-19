@@ -191,8 +191,10 @@ definition.
   `~/.loom/service` identifies the sign-in supervisor while it runs. A command
   lock serializes changes to the shortcut and configuration. It is released
   before the readiness check so stop can interrupt startup.
-  Stop writes a request there so a foreground process ignores it. Start or
-  restart the service manually if the supervisor exits before sign-out.
+  Stop writes a request there so a foreground process ignores it. It also
+  records the current sign-in so a queued shortcut cannot undo the stop.
+  An explicit start or the next sign-in clears that record. Start or restart
+  the service manually if the supervisor exits before sign-out.
 - On macOS, launchd loads `~/Library/LaunchAgents/com.clickhouse.loom-lite.plist`
   in the user's graphical login session. It keeps the supervisor running and sends
   both output streams to `logs/lite.log` under the data directory. The children stay
@@ -210,8 +212,8 @@ to return 200. `service status` shows the manager state and server health.
 All three managers allow 35 seconds for the supervisor's 30-second shutdown.
 On Windows, if the supervisor hangs, the command checks its process creation time
 before ending it. The server and extractor drain when their pipes close.
-If `lite.json` names a server for that supervisor, the command waits up to
-30 more seconds for it to exit. If it is still running, restart asks you to retry.
+The server holds its own lock in the service directory until it exits. The
+command waits up to 30 more seconds for that lock. A retry checks it again.
 `service stop` leaves the login entry in place. `service uninstall` removes it and
 keeps the data directory, including `loom.env` and `loom.key`.
 

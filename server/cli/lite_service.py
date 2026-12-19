@@ -57,19 +57,13 @@ class _Config:
     def command(self) -> list[str]:
         return [*_executable(), "--path", str(self.data), "--port", str(self.port)]
 
-    def server_pid(self, pid: int) -> int | None:
+    def health(self, pid: int) -> str | None:
         # A foreground start or a stale file must not make a failed service look ready.
         known = lite._running_file(self.data)
         if not pid or not known or known.get("pid") != pid or known.get("url") != self.url:
             return None
-        return int(known["server_pid"])
-
-    def health(self, pid: int) -> str | None:
-        server_pid = self.server_pid(pid)
-        if server_pid is None:
-            return None
         body = lite._running(self.url)
-        if body and lite._is_process(body, server_pid):
+        if body and lite._is_process(body, known["server_pid"]):
             return str(body["status"])
         return None
 

@@ -606,10 +606,12 @@ def _supervise(
     try:
         if extractor is not None:
             extractor.start()
+        service_stop = getattr(args, "service_stop", None)
         if _WINDOWS:
             (data / "lite.pid").unlink(missing_ok=True)
+            if service_stop is not None:
+                serve[:0] = ["--service-dir", str(service_stop.parent)]
         server = _child("server.cli", serve, env)
-        service_stop = getattr(args, "service_stop", None)
         body = _wait_until_serving(server, url, data, service_stop)
         if body is None:
             return server.returncode or 1
