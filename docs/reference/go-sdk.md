@@ -132,7 +132,7 @@ if errors.As(err, &e) && e.Code == loom.CodeNotApplied {
 
 The default policy permits three ordinary attempts, with jittered backoff starting at 100 ms and capped at 5 seconds. Ordinary retry waits and HTTP 429 waits have separate 15-second total budgets. A 429 does not consume an ordinary attempt. Each 429 wait is at most 5 seconds. These budgets exclude request execution time; a context deadline bounds the whole call.
 
-Failed connections can be retried before a request is sent. After an ambiguous failure, automatic retries are limited to replayable writes such as `Set`. Each such call generates one idempotency key and reuses its body and request ID across attempts. Reads and append operations are not resent after an ambiguous failure by default. `RetryTimeoutAlways` explicitly permits these resends and can duplicate writes.
+Failed connections can be retried before a request is sent. After an ambiguous failure, automatic retries are limited to idempotent operations that are not read-only, such as `Set`. Each such call generates one idempotency key and reuses its body and request ID across attempts. Reads and append operations are not resent after an ambiguous failure by default. `RetryTimeoutAlways` explicitly permits these resends and can duplicate writes.
 
 Start with `loom.DefaultRetryPolicy()` and pass a modified policy in `loom.Config.Retry`, or use `loom.WithRetryPolicy(ctx, policy)` for one call:
 

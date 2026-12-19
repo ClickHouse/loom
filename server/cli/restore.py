@@ -628,11 +628,11 @@ async def _copy_access_heads(ch: Any, steps: list[StepTime]) -> None:
     went back. A Postgres restored to before a head's copy ended copies again the
     ClickHouse rows that copy left, frozen; nothing reads those rows but the copy, so a
     ClickHouse restore leaves them as it finds them."""
-    from server.boot import COPY_COLLECTIONS, COPY_GRANTS, COPY_GROUPS
+    from server.boot import COPY_COLLECTIONS, COPY_GROUPS
     from server.core import mode_steps, pg_grants, pg_groups
 
     copies = {
-        COPY_GRANTS: pg_grants.copy_step(ch),
+        pg_grants.STEP: pg_grants.copy_step(ch),
         COPY_GROUPS: pg_groups.groups_copy_step(ch),
         COPY_COLLECTIONS: pg_groups.collections_copy_step(ch),
     }
