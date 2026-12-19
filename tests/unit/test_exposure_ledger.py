@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -94,13 +95,15 @@ def test_the_row_carries_a_named_agent_as_given(agent):
     assert row["agent"] == agent
 
 
-def test_the_reads_whose_input_declares_no_agent_file_the_dash(monkeypatch):
+def test_the_reads_whose_input_holds_no_agent_file_the_dash(monkeypatch):
     """Fails when the exposure row of `memory.inspect`, `skill.check` or `memory.keys`,
-    whose inputs declare no agent, carries another agent than `-`."""
+    whose inputs declare no agent, or of `memory.changes` sent with no agent or with an
+    empty one, carries another agent than `-`."""
     from server.identity.api.models_skills import SkillMemoryRef
     from server.identity.app import skill_from_memories
     from server.memory.api.models_crud import MemoryKeysInput
     from server.memory.api.models_inspect import MemoryInspectInput
+    from server.memory.api.models_temporal import MemoryChangesInput
     from server.memory.app import inspect as memory_inspect
     from server.memory.app import query
     from server.settings import settings
@@ -120,10 +123,18 @@ def test_the_reads_whose_input_declares_no_agent_file_the_dash(monkeypatch):
     )
     skill_from_memories.note_served("o", [SkillMemoryRef(namespace="n", key="k2")])
     query._record_read_exposure("memory.keys", MemoryKeysInput(org="o", namespace="n"), ["k3"])
+    since = datetime(2030, 1, 1, tzinfo=UTC)
+    for changes in (
+        MemoryChangesInput(org="o", namespace="n", since=since),
+        MemoryChangesInput(org="o", namespace="n", since=since, agent=""),
+    ):
+        query._record_read_exposure("memory.changes", changes, ["k4"])
     assert [(row["operation"], row["agent"]) for row in built] == [
         ("memory.inspect", "-"),
         ("skill.check", "-"),
         ("memory.keys", "-"),
+        ("memory.changes", "-"),
+        ("memory.changes", "-"),
     ]
 
 

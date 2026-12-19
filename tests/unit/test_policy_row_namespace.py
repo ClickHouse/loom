@@ -1400,6 +1400,28 @@ def test_an_mcp_call_judged_in_its_handler_counts_and_reads_under_the_agent_of_i
     assert (breadth["p_agent"], breadth["p_recorded"]) == ("client", ["client"])
 
 
+def test_an_http_call_judged_in_its_handler_and_sent_an_empty_agent_counts_under_the_dash(
+    served: _Served, rules: _Rules, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `memory.get_by_id`, whose handler asks the rules of the row's namespace
+    (`gate_row`), sent over HTTP with an empty agent, is recorded or judged under another
+    agent than the empty one; or when the `breadth_within` leaf keyed by agent counts the
+    exposure rows under another label than `-`, which the row of a read that names no
+    agent carries, or reads the marked calls under another pair than the empty label and
+    `-`."""
+    rules.stored[("o", "n")] = [_rule(_BY_AGENT)]
+    op, body = _by_id(served, monkeypatch, "memory.get_by_id")
+    _is_refusal(served.send("http", op, {**body, "agent": ""}), op, "http")
+    assert served.reached == []
+    (decision,) = rules.decisions
+    row = served.row()
+    filed = (row.agent, row.user_id, row.session_id)
+    assert tuple(decision[k] for k in _LABELS) == filed == ("", "-", "-")
+    assert _event_agents(rules) == [""]
+    (breadth,) = [pin for pin in rules.pins() if "p_recorded" in pin]
+    assert (breadth["p_agent"], breadth["p_recorded"]) == ("-", ["", "-"])
+
+
 @pytest.mark.parametrize("name", sorted(_FAMILIES))
 def test_an_http_call_and_an_mcp_call_that_names_another_agent_keep_the_label_they_send(
     families: _Families, rules: _Rules, name: str

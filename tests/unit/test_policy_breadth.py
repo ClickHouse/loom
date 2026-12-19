@@ -193,29 +193,34 @@ def test_a_pin_by_user_or_session_is_the_label_an_exposure_row_is_filed_under(ex
         assert c is not None and c.params[parameter] == row[column], key
 
 
-# The contexts of a call that names no agent, and the labels a leaf keyed by agent reads
-# the marked calls under: as the transports' gate builds it, with no `exposed_as`, and
-# for a call judged in its handler whose ledger row is filed under an empty agent.
+# The contexts a call that names no agent is judged in, and the labels a leaf keyed by
+# agent reads the marked calls under. The transports' gate hands `-` as exposed and the
+# agent the call's ledger row is filed under: `-` for a call that sent none, the empty
+# one for a call that sent it. A call judged in its handler carries no `exposed_as`.
 _NO_AGENT = {
-    "the gate's": ({"agent": "-", "exposed_as": ("-", "-", "-")}, ["-"]),
-    "its own": ({"agent": "-"}, ["-"]),
-    "judged in its handler": ({"agent": ""}, ["", "-"]),
+    "at the gate, none sent": ({"agent": "-", "exposed_as": ("-", "-", "-")}, ["-"]),
+    "at the gate, an empty one sent": ({"agent": "", "exposed_as": ("-", "-", "-")}, ["", "-"]),
+    "in its handler, none sent": ({"agent": "-"}, ["-"]),
+    "in its handler, an empty one sent": ({"agent": ""}, ["", "-"]),
 }
+# What a filer hands the row builder for a read whose input holds no agent: none
+# (`memory.inspect`, `skill.check`) or an empty one (`_record_read_exposure`).
+_HANDED = {"no agent handed": {}, "an empty agent handed": {"agent": ""}}
 
 
 @pytest.mark.parametrize(("context", "recorded"), _NO_AGENT.values(), ids=_NO_AGENT.keys())
-@pytest.mark.parametrize("named", [{}, {"agent": ""}], ids=["not passed", "empty"])
+@pytest.mark.parametrize("handed", _HANDED.values(), ids=_HANDED.keys())
 def test_a_pin_by_agent_is_the_label_the_row_of_a_read_that_names_no_agent_is_filed_under(
-    named, context, recorded
+    handed, context, recorded
 ):
     """Fails when a breadth leaf keyed by agent counts the exposure rows of a read that
     names no agent under another label than the one the row builder files it under, `-`,
-    in any of the three contexts of such a call; or when it reads the marked calls under
-    another set than that label and the agent the call's ledger row is filed under."""
+    in any context a call that names none is judged in; or when it reads the marked calls
+    under another set than that label and the agent the call's ledger row is filed under."""
     from server.memory.app import exposure_ledger
 
     row = exposure_ledger.build_row(
-        operation="memory.keys", org="acme", namespace="shop", keys=["k"], **named
+        operation="memory.keys", org="acme", namespace="shop", keys=["k"], **handed
     )
     leaf = rules.BreadthWithin(op="breadth_within", within="1h", cmp="gt", value=1, key="agent")
     c = rules.compile_breadth(leaf, _ctx(**context))
@@ -321,7 +326,7 @@ def test_a_pin_by_agent_user_or_session_reads_the_marked_calls_under_both_labels
         c = rules.compile_breadth(leaf, _ctx(**own))
         assert c is not None and c.params["p_recorded"] == [filed[at]] == [c.params[parameter]], key
         # A label sent empty: the count is bound to `-`, which an exposure row holds for an
-        # empty user or session, and the ledger row carries the empty one.
+        # empty agent, user or session, and the ledger row carries the empty one.
         sent_empty = _ctx(agent="", user_id="", session_id="", exposed_as=("-", "-", "-"))
         c = rules.compile_breadth(leaf, sent_empty)
         assert c is not None and (c.params[parameter], c.params["p_recorded"]) == (

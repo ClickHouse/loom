@@ -10961,20 +10961,22 @@ in ClickHouse as before.
 532. **The agent of the exposure row of a read that names none** (no migration, no
      stored form): N files the agent `-` in the exposure row of a read that names no
      agent or whose op takes none (`memory.keys`, `memory.inspect`, `skill.check`,
-     `memory.changes` sent with none), and N-1 files an empty agent; a search that names
-     no agent files `*` on both. A `breadth_within` leaf keyed by agent is bound to `-`
-     for such a call on both builds, so it counts those rows N filed and none of those
-     N-1 filed, which leave its window as time passes (at most
-     `LOOM_POLICY_MAX_WINDOW_SECONDS` after the last N-1 replica stops). For a call
-     judged in its handler whose ledger row is filed under an empty agent, N binds `-`
-     and reads the marked calls under `-` and the empty label (rule 433), and N-1 binds
-     the empty label: N counts the rows N filed and N-1 the rows N-1 filed, and a call
-     is judged by the build of the replica it reaches. `memory.exposure_summary` and
-     `memory.owner_report` list the two labels as two agents while their window holds
-     rows of both builds. Nothing is stored in a new shape (the column already holds
-     `-`, the default agent of `memory.get`), and a rollback needs no step.
-     `tests/unit/test_exposure_ledger.py` and `tests/unit/test_policy_breadth.py` check
-     N's side; the mixed-version gate does not check this rule.
+     `memory.changes` sent with none, and a read other than a search or an ask sent with
+     an empty agent), and N-1 files an empty agent; a search or an ask that names no
+     agent files `*`, and a `memory.get` that names none `-`, on both. A `breadth_within`
+     leaf keyed by agent is bound to `-` for such a call on both builds, so it counts
+     those rows N filed and none of those N-1 filed, which leave its window as time
+     passes (at most `LOOM_POLICY_MAX_WINDOW_SECONDS` after the last N-1 replica stops).
+     For a call judged in its handler whose ledger row is filed under an empty agent, N
+     binds `-` and reads the marked calls under `-` and the empty label (rule 433), and
+     N-1 binds the empty label: N counts the rows N filed and N-1 the rows N-1 filed, and
+     a call is judged by the build of the replica it reaches. `memory.exposure_summary`
+     and `memory.owner_report` list the two labels as two agents while their window
+     holds rows of both builds. Nothing is stored in a new shape (the column already
+     holds `-`, the default agent of `memory.get`), and a rollback needs no step.
+     `tests/unit/test_exposure_ledger.py`, `tests/unit/test_policy_breadth.py` and
+     `tests/unit/test_policy_row_namespace.py` check N's side; the mixed-version gate
+     does not check this rule.
 
 ## What checks them
 
