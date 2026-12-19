@@ -5034,7 +5034,7 @@ in ClickHouse as before.
      reconcile applies on its next cycle, and N-1's update of a source drops its `repo`,
      so N retags its documents without one. A sync turn N-1 serves writes the documents
      it adds or changes with the trunk's tag alone, which N's catalogue leg replaces with
-     the source's `repo:<id>` at the source's next full check (rule 532). An erasure N-1
+     the source's `repo:<id>` at the source's next full check (rule 534). An erasure N-1
      runs leaves the `loom.document_rules` rows in its scope, which hold no document
      text, and a user's name where a repository's documents options record them as a
      setter, until N's `living_documents.delete` step runs for that scope again. A
