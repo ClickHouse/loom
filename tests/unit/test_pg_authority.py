@@ -329,15 +329,15 @@ async def test_a_batch_gap_measures_only_its_possible_peers_on_clickhouses_copy(
     deleted = _row("deleted", version=2, tombstoned_at=datetime(2026, 1, 1), seq=11)
     new = _row("new", seq=12)  # committed by another process: no vector on this one
     measured: list[list[str]] = []
-    waited: list[tuple[int, list[int], float | None]] = []
+    waited: list[tuple[int, int, list[int], float | None]] = []
 
     async def _since(org: str, ns: str, after: int, through: int) -> list[dict[str, Any]]:
         return gap
 
     async def _searchable(
-        org: str, ns: str, through: int, *, seqs: list[int], deadline: float | None
+        org: str, ns: str, through: int, *, owed: int, seqs: list[int], deadline: float | None
     ) -> None:
-        waited.append((through, seqs, deadline))
+        waited.append((through, owed, seqs, deadline))
 
     async def _vectors(org: str, ns: str, idents: Any, *, model: str) -> dict[Any, Any]:
         measured.append(sorted(key for *_, key in idents))
@@ -372,7 +372,8 @@ async def test_a_batch_gap_measures_only_its_possible_peers_on_clickhouses_copy(
     vector = [0.0, 1.0]
     assert await clear(set()) == {("o", "*"): 0, ("o", "n"): 12}
     assert measured == [["new"], ["new"]]
-    assert waited == [(12, [12], 1234.5)] * 2  # the measured row alone, by the batch's deadline
+    # The measured row's search document alone, by the batch's deadline.
+    assert waited == [(12, pg_memory.DOCUMENT, [12], 1234.5)] * 2
 
     # An accept copies the proposal's content, so its key's vector in ClickHouse is the
     # proposal's search document: the wait covers both revisions, though only the accept
@@ -382,7 +383,7 @@ async def test_a_batch_gap_measures_only_its_possible_peers_on_clickhouses_copy(
     gap = [proposal, accept]
     waited.clear()
     assert await clear(set()) == {("o", "*"): 0, ("o", "n"): 12}
-    assert waited == [(12, [11, 12], 1234.5)]
+    assert waited == [(12, pg_memory.DOCUMENT, [11, 12], 1234.5)]
 
 
 def test_a_set_gap_never_clears_a_change_to_one_of_its_peers() -> None:
@@ -10349,12 +10350,14 @@ def _gap_publication(
     unpublished: set[int],
     *,
     lands_on_help: int | None,
-    vector: Callable[[], list[float]],
+    vector: Callable[[], list[float]] | None = None,
+    copies: frozenset[int] = frozenset(),
 ) -> list[object]:
-    """Fakes for an absorb over `gap`: the `unpublished` seqs owe search until the help
-    pass numbered `lands_on_help` (None: never) publishes the ones it is asked for, and
-    ClickHouse holds `vector()` for each key measured. Returns the seqs each help pass
-    was asked for."""
+    """Fakes for an absorb over `gap`: the `unpublished` seqs owe ClickHouse their memory
+    row, audit row and search document, or for those in `copies` (an unpin, a status change)
+    the first two alone, until the help pass numbered `lands_on_help` (None: never)
+    publishes the ones it is asked for; ClickHouse holds `vector()` for each key measured
+    (when given). Returns the seqs each help pass was asked for."""
     from server.memory.app import pg_delivery
     from server.memory.store import embeddings
 
@@ -10363,8 +10366,14 @@ def _gap_publication(
     async def _since(*_a: object) -> list[dict[str, object]]:
         return gap
 
+    def _targets(seq: int) -> int:
+        plain = pg_memory.MEMORY_ROW | pg_memory.AUDIT_ROW
+        return plain if seq in copies else plain | pg_memory.SEARCH_DOC
+
     async def _backlog(org: str, ns: str, through: int, owed: int, *, seqs: Any = None) -> bool:
-        return any(s <= through and (seqs is None or s in seqs) for s in unpublished)
+        return any(
+            s <= through and (seqs is None or s in seqs) and _targets(s) & owed for s in unpublished
+        )
 
     async def _deliver(org: str, ns: str, seqs: Any = None, **_: Any) -> int:
         helped.append(seqs)
@@ -10372,15 +10381,18 @@ def _gap_publication(
             unpublished.difference_update(seqs)
         return 0
 
-    async def _vectors(org: str, ns: str, idents: Any, *, model: str) -> dict[Any, Any]:
-        return {ident: vector() for ident in idents}
-
     monkeypatch.setattr(pg_memory, "revisions_since", _since)
     monkeypatch.setattr(pg_memory, "search_backlog", _backlog)
     monkeypatch.setattr(pg_memory, "staged_vectors", _nothing_staged)
     monkeypatch.setattr(pg_delivery, "deliver_namespace", _deliver)
-    monkeypatch.setattr(embeddings, "live_vectors", _vectors)
     monkeypatch.setattr("server.embedding.get_embedder", lambda: SimpleNamespace(model_name="m"))
+    if vector is not None:
+        held = vector
+
+        async def _vectors(org: str, ns: str, idents: Any, *, model: str) -> dict[Any, Any]:
+            return {ident: held() for ident in idents}
+
+        monkeypatch.setattr(embeddings, "live_vectors", _vectors)
     return helped
 
 
@@ -10521,7 +10533,7 @@ async def test_gap_rows_another_process_staged_are_measured_without_waiting(
     over for the near row and clears a gap of the far one."""
     near, far = _gap_peer("near", seq=11), _gap_peer("far", seq=12)
     gap = [near, far]
-    helped = _gap_publication(monkeypatch, gap, {11, 12}, lands_on_help=None, vector=list)
+    helped = _gap_publication(monkeypatch, gap, {11, 12}, lands_on_help=None)
     reads = _staging(monkeypatch, {"near": [1.0, 0.0], "far": [0.0, 1.0]})
     asked = _clickhouse_reads(monkeypatch, [1.0, 0.0])
 
@@ -10558,14 +10570,15 @@ async def test_a_gap_row_no_longer_staged_is_read_from_clickhouse_and_one_in_nei
 ) -> None:
     """A row with no stage row left is published, since its delivery deleted the stage row:
     ClickHouse's copy is read for it with no wait. A row in neither, its stage lost (a crash
-    empties the table) and its document unpublished, is waited for as before; the staged
-    row is never read from ClickHouse nor published by the wait."""
+    empties the table) and its document unpublished, waits until the help pass publishes it
+    and is read from ClickHouse; the staged row is never read from ClickHouse nor published
+    by the wait."""
     staged = _gap_peer("staged", seq=11)
     published = _gap_peer("published", seq=12)
     lost = _gap_peer("lost", seq=13)
     unpublished = {11}
     gap = [staged, published]
-    helped = _gap_publication(monkeypatch, gap, unpublished, lands_on_help=1, vector=list)
+    helped = _gap_publication(monkeypatch, gap, unpublished, lands_on_help=1)
     _staging(monkeypatch, {"staged": [1.0, 0.0]})
     asked = _clickhouse_reads(monkeypatch, [0.0, 1.0])
 
@@ -10586,19 +10599,57 @@ async def test_a_gap_row_no_longer_staged_is_read_from_clickhouse_and_one_in_nei
     assert unpublished == {11}
 
 
+@pytest.mark.parametrize(
+    ("copy", "last_pinned"),
+    [(12, 0), (11, 1)],
+    ids=["unpin-after-a-new-value", "pin-before-a-new-value"],
+)
+async def test_a_published_key_is_measured_at_once_past_an_unsent_copy(
+    monkeypatch: pytest.MonkeyPatch, copy: int, last_pinned: int
+) -> None:
+    """A copy (a pin, an unpin, a status change) owes ClickHouse its memory row and audit row
+    alone, and the measure reads neither: a key whose document is published, its stage row
+    deleted, is read from ClickHouse at once, with no help pass, whether its newest gap
+    revision or an earlier one is a copy still unsent (seq `copy`)."""
+    pinned = _gap_peer("near", version=2, pinned=1, seq=11)
+    last = _gap_peer("near", version=3, memory_id=pinned["memory_id"], pinned=last_pinned, seq=12)
+    helped = _gap_publication(
+        monkeypatch, [pinned, last], {copy}, lands_on_help=None, copies=frozenset({copy})
+    )
+    reads = _staging(monkeypatch, {})
+    asked = _clickhouse_reads(monkeypatch, [1.0, 0.0])
+
+    out = await _absorb_gap(time.monotonic() + 0.5)
+    assert out is not None
+    assert [r["memory_key"] for r in out[1]] == ["near"]
+    assert reads == [[("near", 3)]]
+    assert helped == [] and asked == [["near"]]
+
+
+@pytest.mark.parametrize(
+    "serves_none",
+    [
+        {"tombstoned_at": datetime(2026, 1, 1)},
+        {"redacted_at": "2026-01-02 03:04:05"},
+        {"sensitivity": "high"},
+    ],
+    ids=["deleted", "redacted", "high"],
+)
 async def test_a_key_is_looked_up_on_the_stage_at_its_newest_gap_revision(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, serves_none: dict[str, object]
 ) -> None:
     """The stage is read at each key's newest gap revision, whose search document is the one
     ClickHouse ends with: an unpin of a revised row is looked up at the unpin, which serves
     the revision's staged vectors, also when the earlier row is the one measured (a batch
-    measures every row that could be a peer). A key whose newest gap revision is a delete
-    serves no document: it is not looked up, and is measured on ClickHouse once published."""
+    measures every row that could be a peer). A key whose newest gap revision is a delete, a
+    redaction (which keeps the content hash) or a 'high' relabel serves no document: it is
+    not looked up, though an earlier revision's vectors are staged, and is measured on
+    ClickHouse once published."""
     revised = _gap_peer("near", version=2, pinned=1, seq=11)
     unpinned = _gap_peer("near", version=3, memory_id=revised["memory_id"], pinned=0, seq=12)
     gap = [revised, unpinned]
-    helped = _gap_publication(monkeypatch, gap, {11, 12}, lands_on_help=None, vector=list)
-    reads = _staging(monkeypatch, {"near": [1.0, 0.0]})
+    helped = _gap_publication(monkeypatch, gap, {11, 12}, lands_on_help=None)
+    reads = _staging(monkeypatch, {"near": [1.0, 0.0], "gone": [1.0, 0.0]})
     asked = _clickhouse_reads(monkeypatch, None)
 
     for rows in ([unpinned], [revised, unpinned], [revised]):
@@ -10610,10 +10661,8 @@ async def test_a_key_is_looked_up_on_the_stage_at_its_newest_gap_revision(
     assert helped == [] and asked == []
 
     kept = _gap_peer("gone", seq=13)
-    deleted = _gap_peer(
-        "gone", version=2, memory_id=kept["memory_id"], tombstoned_at=datetime(2026, 1, 1), seq=14
-    )
-    gap[:] = [kept, deleted]
+    hidden = _gap_peer("gone", version=2, memory_id=kept["memory_id"], seq=14, **serves_none)
+    gap[:] = [kept, hidden]
     measured = await pg_admission._measure(
         "o", "n", 14, [kept], gap=gap, deadline=time.monotonic() + 2
     )

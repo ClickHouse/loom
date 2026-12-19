@@ -272,6 +272,16 @@ async def _gap(
     return None if rows is None else (through, rows)
 
 
+def _newest_by_key(rows: list[dict[str, Any]]) -> dict[KeyInNamespace, dict[str, Any]]:
+    """Each key's newest revision among `rows`."""
+    newest: dict[KeyInNamespace, dict[str, Any]] = {}
+    for r in rows:
+        ident = key_in_namespace(r)
+        if ident not in newest or int(r["version"]) >= int(newest[ident]["version"]):
+            newest[ident] = r
+    return newest
+
+
 async def _measure(
     org: str,
     namespace: str,
@@ -281,38 +291,38 @@ async def _measure(
     gap: list[dict[str, Any]],
     deadline: float,
 ) -> list[list[float] | None]:
-    """The rows' vectors as ClickHouse stores them, the embedder's own model's, once it
-    holds every revision of their keys in the `gap`: those of the search document the newest
-    gap revision of each key serves. A revision that copies its key's content (an unpin, a
-    status change) carries no search document of its own, so the vector is the earlier
-    revision's.
+    """The rows' vectors as ClickHouse stores them, the embedder's own model's: those of the
+    search document the newest revision of each row's key in the `gap` serves. A revision
+    that copies its key's content (an unpin, a status change) carries no search document of
+    its own, so the vector is the earlier revision's.
 
     A key whose document is still staged (`loom.memory_vector_stage`, written by its commit
     and deleted once ClickHouse holds the document) is measured on the stage, with no wait.
-    For the other keys the write waits until ClickHouse holds their gap revisions, which it
-    finds at once for a key published since, then reads ClickHouse's copy. Other keys'
-    revisions are not waited for. ProjectionBehindError when the write's admission
+    For the other keys the write waits until ClickHouse holds what their gap revisions change
+    in its search documents (`pg_memory.DOCUMENT`: a new document, or the retirement of the
+    vectors below one that has none), then reads ClickHouse's copy. A key published since
+    owes none of it, so it is read at once; a copy's memory row is not waited for, and
+    neither are other keys' revisions. ProjectionBehindError when the write's admission
     `deadline` passes first."""
     from server.embedding import get_embedder
 
     model = get_embedder().model_name
-    newest: dict[KeyInNamespace, dict[str, Any]] = {}
-    for g in gap:
-        ident = key_in_namespace(g)
-        if ident not in newest or int(g["version"]) >= int(newest[ident]["version"]):
-            newest[ident] = g
+    newest = _newest_by_key(gap)
     keys = list(dict.fromkeys(key_in_namespace(r) for r in rows))
-    # A delete, a 'high' or a redacted revision serves no document: measured as before.
+    # A delete, a 'high' or a redacted revision serves no document: its key waits for
+    # publication and is read from ClickHouse.
     served = [
         k for k in keys if newest[k].get("tombstoned_at") is None and pg_memory.embedded(newest[k])
     ]
     staged = await pg_memory.staged_vectors(org, namespace, [newest[k] for k in served], model)
     vectors = {k: v for k, v in zip(served, staged, strict=True) if v is not None}
-    unstaged = [k for k in keys if k not in vectors]
+    unstaged = {k for k in keys if k not in vectors}
     if unstaged:
         seqs = [int(g["seq"]) for g in gap if key_in_namespace(g) in unstaged]
-        await wait_searchable(org, namespace, through, seqs=seqs, deadline=deadline)
-        vectors.update(await embeddings.live_vectors(org, namespace, unstaged, model=model))
+        await wait_searchable(
+            org, namespace, through, owed=pg_memory.DOCUMENT, seqs=seqs, deadline=deadline
+        )
+        vectors.update(await embeddings.live_vectors(org, namespace, list(unstaged), model=model))
     return [vectors.get(key_in_namespace(r)) for r in rows]
 
 
@@ -399,11 +409,7 @@ async def absorb(
     if gap is None:
         return None
     through, rows = gap
-    newest: dict[KeyInNamespace, dict[str, Any]] = {}
-    for r in rows:
-        ident = key_in_namespace(r)
-        if ident not in newest or int(r["version"]) >= int(newest[ident]["version"]):
-            newest[ident] = r
+    newest = _newest_by_key(rows)
     # Every peer the gap wrote is replaced by its newest row, a delete, a retirement or
     # an unpin included; only a row that is still a peer joins again.
     kept = [p for p in peers if key_in_namespace(p) not in newest]

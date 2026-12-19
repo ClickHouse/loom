@@ -4831,8 +4831,8 @@ async def test_the_stage_serves_a_revision_its_own_vectors_or_a_newer_copy_its_c
     wanted = [
         revision(1, a),
         revision(2, b),
-        revision(3, a),  # a newer copy of version 1
-        revision(3, b),  # of version 2
+        revision(3, a),  # version 1's content, with no stage row of its own
+        revision(3, b),  # version 2's
         revision(5, a),  # version 4 is of another model: a lane sends it as a stub
         revision(6, ""),
         revision(8, ""),  # a placeholder hash is no proof of one content

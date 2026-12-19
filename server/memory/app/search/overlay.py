@@ -19,10 +19,6 @@ from server.memory.store import pg_memory
 from server.memory.store.rows import KeyInNamespace, key_in_namespace
 from server.settings import settings
 
-# The targets that change what a key's search document is: a new one, or the retirement
-# of the vectors below a revision that has none.
-_DOCUMENT = pg_memory.SEARCH_DOC | pg_memory.OLD_VECTORS
-
 
 async def admit(
     org: str, namespaces: Sequence[str], cap_s: float | None
@@ -78,7 +74,7 @@ def overlay_of(rows: Sequence[pg_memory.GapRow]) -> Overlay:
     documents = []
     replaced = {}
     for key, revisions in by_key.items():
-        owing = [g for g in revisions if g.targets & _DOCUMENT]
+        owing = [g for g in revisions if g.targets & pg_memory.DOCUMENT]
         if not owing:
             continue
         last = max(owing, key=_version)

@@ -125,6 +125,9 @@ AUDIT_ROW = 4
 DECISION_RECORD = 8  # a deleted kind row's record to retire, once its delete is visible
 OLD_VECTORS = 16  # the vectors of the version a revision that is not embedded replaced
 SEARCHED = MEMORY_ROW | SEARCH_DOC  # the targets a search reads
+# The targets that change what a key's search document is: a new one, or the retirement of
+# the vectors below a revision that has none.
+DOCUMENT = SEARCH_DOC | OLD_VECTORS
 
 # A delivery still owed and not parked, on alias `d`: the predicate of the partial index
 # memory_deliveries_owed, which a read can use only when it spells this out.
@@ -5222,7 +5225,7 @@ async def revisions_since(
     return await _gap_rows(pg.fetch, org, namespace, after, through)
 
 
-#  For each revision ($3..$6: memory id, version, the lowest version that may serve it,
+# For each revision ($3..$6: memory id, version, the lowest version that may serve it,
 # content hash), the newest stage row of its memory from that version through its own with
 # its content: its own, or for a newer copy (`newer_copy`: a pin, a touch, a status) the one
 # of the revision whose search document it reuses. One backward probe of the primary key
