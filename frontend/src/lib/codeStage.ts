@@ -33,8 +33,8 @@ function embedPercent(r: CodeRepoSummary, detail: Record<string, unknown> = pars
 }
 
 /** A self-service entry's first index, as one label. indexing → "indexing 1,200 of 52,000
- *  · ~38 min left"; embedding → "embedding 41%"; ready → null (the freshness pill takes
- *  over). */
+ *  · ~38 min left", then "linking 1,200 of 52,000"; embedding → "embedding 41%"; ready →
+ *  null (the freshness pill takes over). */
 export function stageLabel(r: CodeRepoSummary): StageLabel | null {
   const st = r.stage || "";
   if (!st || st === "ready") {
@@ -55,6 +55,17 @@ export function stageLabel(r: CodeRepoSummary): StageLabel | null {
   if (st === "indexing") {
     const done = Number(detail.done ?? 0),
       total = Number(detail.total ?? 0);
+    if (typeof detail.edges_done === "number")
+      return {
+        // past the last file, the files below rewritten Python classes are resolved again
+        label:
+          detail.edges_done < total
+            ? `linking ${fmtInt(detail.edges_done)} of ${fmtInt(total)}`
+            : "linking inherited calls",
+        tone: "warn",
+        title:
+          "Every file is indexed; calls and imports between files are being resolved again. Search works on the index, lexical-only until embeddings finish.",
+      };
     const eta = typeof detail.eta === "string" && detail.eta ? ` · ${detail.eta}` : "";
     const rate = detail.files_per_s ? ` at ${detail.files_per_s} files/s` : "";
     return {

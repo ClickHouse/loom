@@ -505,6 +505,20 @@ record already there. The step reads the change from the rows against that recor
 drops the files it ran over from it; a worker that dies between the writes and the step,
 or a step that fails, leaves them for the next reconciliation.
 
+A first index has no finished name table to resolve against, so it runs no dependents
+step. Once every file is indexed, and before the `git_head` watermark, it resolves the
+edges of every file again (`code/app/index/edge_pass.py`). `loom code backfill` does so in
+one run and the ingest worker in slices, whose position is in `code_index_state`
+(`backfill_edges_owed:index`). Every slice of the worker's first index, of the files and of
+their edges, reads one commit (`backfill_head:index`), which becomes the watermark; the
+commit walk then takes what the branch gained meanwhile. A commit a force-push dropped is
+replaced by the new tip, and the first index starts over from its first file, as it does
+from a cursor no pinned commit names. Rows of files only the dropped tree had stay live
+through that index's edge pass, which can bind to their symbols, until content
+reconciliation retires them and resolves their dependents again. The Python files below a
+class whose bases the pass rewrote are found again in every slice; a slice whose search
+used up the budget it started with still resolves one round of them, so the pass ends.
+
 ### Contract facets
 
 `loom.code_contract_facets` holds the contract facts of a namespace's files: the keys

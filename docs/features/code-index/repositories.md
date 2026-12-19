@@ -59,7 +59,11 @@ assumption. The namespace is `code-<name>` for the default branch,
 The worker clones a bare mirror under `LOOM_CODE_REPOS_ROOT` (default
 `var/code_repos/self`, one per Git repository, shared by its branches). It builds the
 first index `LOOM_CODE_BOOTSTRAP_FILES_PER_PASS` (400) files per pass with a cursor, so a
-restart resumes. `code.repos` reports progress in `stage` and `stage_detail`:
+restart resumes. Once every file is indexed it resolves each file's edges again, at the
+same files per pass, so a call to a file indexed later binds; the entry stays in
+`indexing` until then, with the files resolved so far in `edges_done`. The first index is
+built at the commit the branch was at when it began; commits that land meanwhile are
+indexed right after it. `code.repos` reports progress in `stage` and `stage_detail`:
 
 ```mermaid
 flowchart LR
