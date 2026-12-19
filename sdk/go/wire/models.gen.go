@@ -10555,6 +10555,7 @@ type KnowledgeSourceEntry struct {
 	AccessRule           Optional[KnowledgeSourceAccessRule]  `json:"access_rule,omitempty"`
 	WorkerSubject        *string                              `json:"worker_subject,omitempty"`
 	Reader               *string                              `json:"reader,omitempty"`
+	ReaderOptions        Optional[map[string]json.RawMessage] `json:"reader_options,omitempty"`
 	ManagedBy            *string                              `json:"managed_by,omitempty"`
 	MaxDocuments         *int64                               `json:"max_documents,omitempty"`
 	URIPrefix            *string                              `json:"uri_prefix,omitempty"`
@@ -10674,6 +10675,7 @@ type KnowledgeSourceInspectOutput struct {
 	PermissionEvidence   *string                              `json:"permission_evidence,omitempty"`
 	WorkerSubject        *string                              `json:"worker_subject,omitempty"`
 	Reader               *string                              `json:"reader,omitempty"`
+	ReaderOptions        Optional[map[string]json.RawMessage] `json:"reader_options,omitempty"`
 	ManagedBy            *string                              `json:"managed_by,omitempty"`
 	MaxDocuments         *int64                               `json:"max_documents,omitempty"`
 	URIPrefix            *string                              `json:"uri_prefix,omitempty"`
@@ -10947,6 +10949,7 @@ type KnowledgeSourceSync struct {
 	OutsideBound                  *string               `json:"outside_bound,omitempty"`
 	NextDueAt                     *string               `json:"next_due_at,omitempty"`
 	PausedUntil                   *string               `json:"paused_until,omitempty"`
+	ReaderStats                   *map[string]int64     `json:"reader_stats,omitempty"`
 	SlackChangesReflectedAt       *string               `json:"slack_changes_reflected_at,omitempty"`
 	SlackReplyEditsReflectedAt    *string               `json:"slack_reply_edits_reflected_at,omitempty"`
 	SlackOldReplyEditsReflectedAt *string               `json:"slack_old_reply_edits_reflected_at,omitempty"`
@@ -11174,17 +11177,20 @@ type KnowledgeSourceWorkerClaimOutput struct {
 
 // KnowledgeSourceWorkerCommitInput is the request to knowledge.source.worker.commit.
 type KnowledgeSourceWorkerCommitInput struct {
-	Org          string                              `json:"org"`
-	Namespace    string                              `json:"namespace"`
-	Name         string                              `json:"name"`
-	Claim        string                              `json:"claim"`
-	Seq          int64                               `json:"seq"`
-	Checkpoint   *string                             `json:"checkpoint,omitempty"`
-	Counts       *KnowledgeSourceWorkerCounts        `json:"counts,omitempty"`
-	Done         *bool                               `json:"done,omitempty"`
-	Listing      *string                             `json:"listing,omitempty"`
-	Error        *string                             `json:"error,omitempty"`
-	Observations *[]KnowledgeSourceWorkerObservation `json:"observations,omitempty"`
+	Org           string                               `json:"org"`
+	Namespace     string                               `json:"namespace"`
+	Name          string                               `json:"name"`
+	Claim         string                               `json:"claim"`
+	Seq           int64                                `json:"seq"`
+	Checkpoint    *string                              `json:"checkpoint,omitempty"`
+	Counts        *KnowledgeSourceWorkerCounts         `json:"counts,omitempty"`
+	Done          *bool                                `json:"done,omitempty"`
+	Listing       *string                              `json:"listing,omitempty"`
+	Error         *string                              `json:"error,omitempty"`
+	Observations  *[]KnowledgeSourceWorkerObservation  `json:"observations,omitempty"`
+	AbsenceCut    *bool                                `json:"absence_cut,omitempty"`
+	ReaderOptions Optional[map[string]json.RawMessage] `json:"reader_options,omitempty"`
+	ReaderStats   Optional[map[string]int64]           `json:"reader_stats,omitempty"`
 }
 
 // KnowledgeSourceWorkerCommitOutput is the response from knowledge.source.worker.commit.

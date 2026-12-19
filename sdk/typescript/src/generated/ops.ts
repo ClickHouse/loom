@@ -9820,6 +9820,8 @@ export interface KnowledgeSourceSync {
   next_due_at?: string;
   /** When the last sync pass ended rate_limited: when the source's upstream budget lets the next request out, ISO UTC. Empty otherwise. */
   paused_until?: string;
+  /** Only for a source assigned to a worker subject: what its reader counted in the last sync pass that reported it, by name, such as Markdown fallbacks and redirect */
+  reader_stats?: Record<string, number>;
   /** Slack only: every change Slack's history shows (a message deleted or edited, a thread deleted, a reply added or deleted) made before this time is reflected in L */
   slack_changes_reflected_at?: string;
   /** Slack only: every edit of a reply made before this time, in a thread with a message in the last 7 days, is reflected in Loom, ISO UTC; usually about 20 hours be */
@@ -10002,6 +10004,8 @@ export interface KnowledgeSourceInspectOutput {
   permission_evidence?: string;
   worker_subject?: string;
   reader?: string;
+  /** The reader profile's options as the worker last reported them, on a source assigned to a worker subject; None for every other source, and before the first sync  */
+  reader_options?: Record<string, unknown> | null;
   managed_by?: string;
   max_documents?: number;
   uri_prefix?: string;
@@ -10088,6 +10092,8 @@ export interface KnowledgeSourceEntry {
   access_rule?: KnowledgeSourceAccessRule | null;
   worker_subject?: string;
   reader?: string;
+  /** The reader profile's options as the worker last reported them, on a source assigned to a worker subject; None for every other source, and before the first sync  */
+  reader_options?: Record<string, unknown> | null;
   managed_by?: string;
   max_documents?: number;
   uri_prefix?: string;
@@ -10683,6 +10689,12 @@ export interface KnowledgeSourceWorkerCommitInput {
   error?: string;
   /** Documents the upstream no longer serves, at most the deployment's `LOOM_KNOWLEDGE_SOURCE_RETIRE_DOCUMENTS_PER_PASS` (40) a commit and never more than 500; one t */
   observations?: KnowledgeSourceWorkerObservation[];
+  /** With `done`, `listing: complete` and no `error`, from a turn that reported no copy `absent`: the turn's time ended inside the listing's absence check, so a reti */
+  absence_cut?: boolean;
+  /** With `done`: the reader profile's options as the worker reads them, shown on the source; at most 16 keys of `[a-z][a-z0-9_]`, up to 40 characters, one level of  */
+  reader_options?: Record<string, boolean | number | string | Record<string, boolean | number | string> | null> | null;
+  /** With `done`: the reader's own counts for the turn, such as Markdown fallbacks and redirects followed or refused; None keeps the last turn's. */
+  reader_stats?: Record<string, number> | null;
 }
 
 export interface KnowledgeSourceWorkerCommitOutput {

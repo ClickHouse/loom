@@ -569,10 +569,15 @@ def _sync(src: KnowledgeSource, state: dict[str, str] | None) -> KnowledgeSource
     )
 
 
-def _participants(state: dict[str, str] | None) -> dict[str, Any]:
+def _state_detail(state: Mapping[str, str] | None) -> dict[str, Any]:
+    """The `detail` of a source's stored sync state as a JSON object; {} without one."""
+    return domain.json_object((state or {}).get("detail", ""))
+
+
+def _participants(detail: dict[str, Any]) -> dict[str, Any]:
     """`participants` and `missing_scope` as the source's last sync pass found its
-    credential; none before the first."""
-    found = domain.json_object((state or {}).get("detail", "")).get("participants")
+    credential, from its sync-state `detail`; none before the first."""
+    found = detail.get("participants")
     if not isinstance(found, dict) or found.get("state") not in ("available", "unavailable"):
         return {}
     return {
@@ -626,11 +631,14 @@ def _access_rule(
     )
 
 
-def _assignment(src: KnowledgeSource) -> tuple[dict[str, Any], AssignedSourceConfig | None]:
+def _assignment(
+    src: KnowledgeSource, detail: dict[str, Any]
+) -> tuple[dict[str, Any], AssignedSourceConfig | None]:
     """What list and inspect show every reader of the namespace of a source assigned to
     a worker subject, which holds no private detail (its items, who syncs it, through
-    which reader, who manages it, and the key range its copies are stored under), and
-    the stored assignment. ({}, None) for any other row."""
+    which reader with which options as its sync-state `detail` holds them, who manages
+    it, and the key range its copies are stored under), and the stored assignment. ({},
+    None) for any other row."""
     try:
         config, items = decode_assigned_source(src)
     except AssignedSourceRefused:
@@ -639,6 +647,7 @@ def _assignment(src: KnowledgeSource) -> tuple[dict[str, Any], AssignedSourceCon
         "items": [{"id": item.id} for item in items],
         "worker_subject": src.worker_subject,
         "reader": config.reader,
+        "reader_options": schedule.reader_options(detail),
         "managed_by": src.registrant_subject,
         "max_documents": config.max_documents,
         # The start of every address the worker's upload writes (`assigned_uri`).
@@ -675,21 +684,20 @@ def assigned_interval(config: AssignedSourceConfig) -> int:
 
 
 def _assigned_sync(
-    src: KnowledgeSource, state: dict[str, str] | None, now: datetime
+    src: KnowledgeSource, detail: dict[str, Any], now: datetime
 ) -> KnowledgeSourceSync:
-    """The sync block of a source assigned to a worker subject, shown to every reader of
-    the namespace: its turn's state holds counts, codes and, for a put a required suite
-    holds, the copy's address, the hash of its text and the suite's name; never a
-    document's id, title, link or text. The held puts are listed as a synced source's
-    held files are (`domain.checks_held_shown`, `_held_as_read`). `now` is the one time
-    a request compares every source with. A source whose copies are withheld at `now`
-    with their deletion still ahead answers `copies_withheld` 0, for its caller to set
-    to the copies the source holds."""
+    """The sync block of a source assigned to a worker subject, from its sync-state
+    `detail`, shown to every reader of the namespace: its turn's state holds counts,
+    codes and, for a put a required suite holds, the copy's address, the hash of its
+    text and the suite's name; never a document's id, title, link or text. The held puts
+    are listed as a synced source's held files are (`domain.checks_held_shown`,
+    `_held_as_read`). `now` is the one time a request compares every source with. A
+    source whose copies are withheld at `now` with their deletion still ahead answers
+    `copies_withheld` 0, for its caller to set to the copies the source holds."""
     try:
         config, _items = decode_assigned_source(src)
     except AssignedSourceRefused:
         return KnowledgeSourceSync()
-    detail = domain.json_object((state or {}).get("detail", ""))
     turn = schedule.turn_state(detail)
     created_at = as_aware_utc(src.created_at) or now
     shown = schedule.shown(detail, version=src.version, interval=assigned_interval(config), now=now)
@@ -729,15 +737,17 @@ def _exclusions(
 def _shown_sync(
     src: KnowledgeSource,
     state: dict[str, str] | None,
+    detail: dict[str, Any],
     now: datetime,
     *,
     details: bool,
     excluded: tuple[exclusions.Exclusion, ...] | None,
 ) -> KnowledgeSourceSync:
-    """The sync block list and inspect answer. An assigned source whose exclusion list
-    cannot be read (`excluded` None) is offered to no worker until the list is written
-    again, so its block says `blocked` and names no next turn."""
-    sync = _sync(src, state) if details else _assigned_sync(src, state, now)
+    """The sync block list and inspect answer, from the source's sync `state` and its
+    `detail` as parsed. An assigned source whose exclusion list cannot be read
+    (`excluded` None) is offered to no worker until the list is written again, so its
+    block says `blocked` and names no next turn."""
+    sync = _sync(src, state) if details else _assigned_sync(src, detail, now)
     if excluded is None and domain.is_assigned(src):
         sync.status = schedule.BLOCKED
         sync.reason = exclusions.UNREADABLE
@@ -983,7 +993,8 @@ async def handle_knowledge_source_list(
     )
     for s in found:
         owned, details = await _source_access(s, caller)
-        assigned, assignment = _assignment(s)
+        detail = _state_detail(states.get(s.name))
+        assigned, assignment = _assignment(s, detail)
         registration = await _worker_registration(s, viewer, states.get(s.name))
         excluded = _exclusions(s, lists.get(s.name))
         slack = (
@@ -1006,7 +1017,9 @@ async def handle_knowledge_source_list(
                 config=(domain.id_list_config(s) or {}) if details else {},
                 created_by=s.created_by if details else "",
                 created_at=_iso(s.created_at),
-                sync=_shown_sync(s, states.get(s.name), now, details=details, excluded=excluded),
+                sync=_shown_sync(
+                    s, states.get(s.name), detail, now, details=details, excluded=excluded
+                ),
                 access_rule=_access_rule(
                     s,
                     items_shown=details or bool(assigned),
@@ -1018,7 +1031,7 @@ async def handle_knowledge_source_list(
                 worker=registration.worker,
                 excluded=len(excluded or ()),
                 card=cards.get(s.name),
-                **_participants(states.get(s.name)),
+                **_participants(detail),
                 **slack,
             )
         )
@@ -1155,13 +1168,15 @@ async def handle_knowledge_source_inspect(
         caller = _Caller()
         viewer = _WorkerViewer(caller)
         owned, details = await _source_access(src, caller)
-        assigned, assignment = _assignment(src)
-        # A worker source's state is read for its `sync` or its `worker` block.
+        # A worker source's state is read for its `sync` or its `worker` block, and an
+        # assigned source's for its reader's options.
         states = (
             await store.read_states(src.org, src.namespace, {src.name: src.source_id})
             if details or domain.is_worker_source(src)
             else {}
         )
+        detail = _state_detail(states.get(src.name))
+        assigned, assignment = _assignment(src, detail)
         registration = await _worker_registration(src, viewer, states.get(src.name), resources=True)
         lists = await exclusion_store.read(src.org, src.namespace, [src.name])
         excluded = _exclusions(src, lists.get(src.name))
@@ -1190,7 +1205,7 @@ async def handle_knowledge_source_inspect(
             created_by=src.created_by if details else "",
             created_at=_iso(src.created_at),
             sync=_shown_sync(
-                src, states.get(src.name), utc_now(), details=details, excluded=excluded
+                src, states.get(src.name), detail, utc_now(), details=details, excluded=excluded
             ),
             access_rule=_access_rule(
                 src,
@@ -1204,7 +1219,7 @@ async def handle_knowledge_source_inspect(
             assignment=_own_assignment(src, assignment),
             exclusions=[KnowledgeSourceExclusion(**e._asdict()) for e in excluded or ()],
             card=cards.get(src.name),
-            **_participants(states.get(src.name)),
+            **_participants(detail),
             **slack,
         )
         if output.sync.copies_withheld is not None:

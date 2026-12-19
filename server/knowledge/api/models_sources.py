@@ -698,6 +698,12 @@ class KnowledgeSourceSync(BaseModel):
         description="When the last sync pass ended rate_limited: when the source's upstream "
         "budget lets the next request out, ISO UTC. Empty otherwise.",
     )
+    reader_stats: dict[str, int] = Field(
+        default_factory=dict,
+        description="Only for a source assigned to a worker subject: what its reader counted "
+        "in the last sync pass that reported it, by name, such as Markdown fallbacks and "
+        "redirects followed or refused. Empty for every other source.",
+    )
     slack_changes_reflected_at: str = Field(
         default="",
         description="Slack only: every change Slack's history shows (a message deleted or "
@@ -1001,6 +1007,12 @@ class KnowledgeSourceEntry(BaseModel):
     worker_subject: str = ""
     # The reader an assigned source's worker subject runs; '' for every other source.
     reader: str = ""
+    reader_options: dict[str, Any] | None = Field(
+        default=None,
+        description="The reader profile's options as the worker last reported them, on a "
+        "source assigned to a worker subject; None for every other source, and before the "
+        "first sync pass that reports them.",
+    )
     # The subject that assigned the source, which alone changes it; '' for every other
     # source.
     managed_by: str = ""
@@ -1727,6 +1739,12 @@ class KnowledgeSourceInspectOutput(BaseModel):
     worker_subject: str = ""
     # The reader an assigned source's worker subject runs; '' for every other source.
     reader: str = ""
+    reader_options: dict[str, Any] | None = Field(
+        default=None,
+        description="The reader profile's options as the worker last reported them, on a "
+        "source assigned to a worker subject; None for every other source, and before the "
+        "first sync pass that reports them.",
+    )
     # The subject that assigned the source, which alone changes it; '' for every other
     # source.
     managed_by: str = ""

@@ -49049,6 +49049,8 @@ pub struct KnowledgeSourceSync {
     pub next_due_at: String,
     #[serde(default = "default_knowledge_source_sync_paused_until")]
     pub paused_until: String,
+    #[serde(default = "default_knowledge_source_sync_reader_stats")]
+    pub reader_stats: std::collections::HashMap<String, Integer>,
     #[serde(default = "default_knowledge_source_sync_slack_changes_reflected_at")]
     pub slack_changes_reflected_at: String,
     #[serde(default = "default_knowledge_source_sync_slack_reply_edits_reflected_at")]
@@ -49354,6 +49356,8 @@ pub struct KnowledgeSourceInspectOutput {
     pub worker_subject: String,
     #[serde(default = "default_knowledge_source_inspect_output_reader")]
     pub reader: String,
+    #[serde(default = "default_knowledge_source_inspect_output_reader_options")]
+    pub reader_options: Option<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_knowledge_source_inspect_output_managed_by")]
     pub managed_by: String,
     #[serde(default = "default_knowledge_source_inspect_output_max_documents")]
@@ -49522,6 +49526,8 @@ pub struct KnowledgeSourceEntry {
     pub worker_subject: String,
     #[serde(default = "default_knowledge_source_entry_reader")]
     pub reader: String,
+    #[serde(default = "default_knowledge_source_entry_reader_options")]
+    pub reader_options: Option<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_knowledge_source_entry_managed_by")]
     pub managed_by: String,
     #[serde(default = "default_knowledge_source_entry_max_documents")]
@@ -51382,6 +51388,68 @@ impl KnowledgeSourceWorkerObservation {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum KnowledgeSourceWorkerCommitInputReaderOptionsValue3Value {
+    Variant0(bool),
+    Variant1(Integer),
+    Variant2(String),
+}
+impl<'de> Deserialize<'de> for KnowledgeSourceWorkerCommitInputReaderOptionsValue3Value {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if let Ok(value) = serde_json::from_value::<bool>(value.clone()) {
+            return Ok(Self::Variant0(value));
+        }
+        if let Ok(value) = serde_json::from_value::<Integer>(value.clone()) {
+            return Ok(Self::Variant1(value));
+        }
+        if let Ok(value) = serde_json::from_value::<String>(value.clone()) {
+            return Ok(Self::Variant2(value));
+        }
+        Err(serde::de::Error::custom(
+            "no matching variant for KnowledgeSourceWorkerCommitInputReaderOptionsValue3Value",
+        ))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum KnowledgeSourceWorkerCommitInputReaderOptionsValue {
+    Variant0(bool),
+    Variant1(Integer),
+    Variant2(String),
+    Variant3(
+        std::collections::HashMap<String, KnowledgeSourceWorkerCommitInputReaderOptionsValue3Value>,
+    ),
+}
+impl<'de> Deserialize<'de> for KnowledgeSourceWorkerCommitInputReaderOptionsValue {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if let Ok(value) = serde_json::from_value::<bool>(value.clone()) {
+            return Ok(Self::Variant0(value));
+        }
+        if let Ok(value) = serde_json::from_value::<Integer>(value.clone()) {
+            return Ok(Self::Variant1(value));
+        }
+        if let Ok(value) = serde_json::from_value::<String>(value.clone()) {
+            return Ok(Self::Variant2(value));
+        }
+        if let Ok(value) = serde_json::from_value::<
+            std::collections::HashMap<
+                String,
+                KnowledgeSourceWorkerCommitInputReaderOptionsValue3Value,
+            >,
+        >(value.clone())
+        {
+            return Ok(Self::Variant3(value));
+        }
+        Err(serde::de::Error::custom(
+            "no matching variant for KnowledgeSourceWorkerCommitInputReaderOptionsValue",
+        ))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeSourceWorkerCommitInput {
@@ -51436,6 +51504,31 @@ pub struct KnowledgeSourceWorkerCommitInput {
         deserialize_with = "present_value"
     )]
     pub observations: Option<Vec<KnowledgeSourceWorkerObservation>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub absence_cut: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reader_options: Option<
+        Option<
+            std::collections::HashMap<
+                String,
+                Option<KnowledgeSourceWorkerCommitInputReaderOptionsValue>,
+            >,
+        >,
+    >,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reader_stats: Option<Option<std::collections::HashMap<String, Integer>>>,
 }
 impl KnowledgeSourceWorkerCommitInput {
     pub fn new(name: impl Into<String>, claim: impl Into<String>, seq: impl Into<Integer>) -> Self {
@@ -51451,6 +51544,9 @@ impl KnowledgeSourceWorkerCommitInput {
             listing: None,
             error: None,
             observations: None,
+            absence_cut: None,
+            reader_options: None,
+            reader_stats: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -51483,6 +51579,35 @@ impl KnowledgeSourceWorkerCommitInput {
     }
     pub fn observations(mut self, observations: Vec<KnowledgeSourceWorkerObservation>) -> Self {
         self.observations = Some(observations);
+        self
+    }
+    pub fn absence_cut(mut self, absence_cut: bool) -> Self {
+        self.absence_cut = Some(absence_cut);
+        self
+    }
+    pub fn reader_options(
+        mut self,
+        reader_options: std::collections::HashMap<
+            String,
+            Option<KnowledgeSourceWorkerCommitInputReaderOptionsValue>,
+        >,
+    ) -> Self {
+        self.reader_options = Some(Some(reader_options));
+        self
+    }
+    pub fn reader_options_null(mut self) -> Self {
+        self.reader_options = Some(None);
+        self
+    }
+    pub fn reader_stats(
+        mut self,
+        reader_stats: std::collections::HashMap<String, Integer>,
+    ) -> Self {
+        self.reader_stats = Some(Some(reader_stats));
+        self
+    }
+    pub fn reader_stats_null(mut self) -> Self {
+        self.reader_stats = Some(None);
         self
     }
     pub async fn send(
@@ -111643,6 +111768,9 @@ fn default_knowledge_source_sync_next_due_at() -> String {
 fn default_knowledge_source_sync_paused_until() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_knowledge_source_sync_reader_stats() -> std::collections::HashMap<String, Integer> {
+    serde_json::from_str("{}").expect("schema default")
+}
 fn default_knowledge_source_sync_slack_changes_reflected_at() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -111708,7 +111836,7 @@ fn default_knowledge_source_sync_extract_error() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_inspect_output_sync() -> KnowledgeSourceSync {
-    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"paused_until\":\"\",\"slack_changes_reflected_at\":\"\",\"slack_reply_edits_reflected_at\":\"\",\"slack_old_reply_edits_reflected_at\":\"\",\"revoked_since\":\"\",\"revoked_purge_at\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
+    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"paused_until\":\"\",\"reader_stats\":{},\"slack_changes_reflected_at\":\"\",\"slack_reply_edits_reflected_at\":\"\",\"slack_old_reply_edits_reflected_at\":\"\",\"revoked_since\":\"\",\"revoked_purge_at\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
 }
 fn default_knowledge_source_document_title() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -111748,6 +111876,10 @@ fn default_knowledge_source_inspect_output_worker_subject() -> String {
 }
 fn default_knowledge_source_inspect_output_reader() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_reader_options(
+) -> Option<std::collections::HashMap<String, Value>> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_inspect_output_managed_by() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -112019,7 +112151,7 @@ fn default_knowledge_source_entry_created_at() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_entry_sync() -> KnowledgeSourceSync {
-    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"paused_until\":\"\",\"slack_changes_reflected_at\":\"\",\"slack_reply_edits_reflected_at\":\"\",\"slack_old_reply_edits_reflected_at\":\"\",\"revoked_since\":\"\",\"revoked_purge_at\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
+    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"paused_until\":\"\",\"reader_stats\":{},\"slack_changes_reflected_at\":\"\",\"slack_reply_edits_reflected_at\":\"\",\"slack_old_reply_edits_reflected_at\":\"\",\"revoked_since\":\"\",\"revoked_purge_at\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
 }
 fn default_knowledge_source_entry_access_rule() -> Option<KnowledgeSourceAccessRule> {
     serde_json::from_str("null").expect("schema default")
@@ -112029,6 +112161,10 @@ fn default_knowledge_source_entry_worker_subject() -> String {
 }
 fn default_knowledge_source_entry_reader() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_entry_reader_options(
+) -> Option<std::collections::HashMap<String, Value>> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_entry_managed_by() -> String {
     serde_json::from_str("\"\"").expect("schema default")
