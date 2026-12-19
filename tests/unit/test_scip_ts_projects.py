@@ -2967,6 +2967,13 @@ def test_exports_moved_reads_a_reordered_condition_and_not_a_version_bump(tmp_pa
     assert _MOD.exports_moved(tmp_path, base, changed) is True
 
 
+def _consumer(root: Path) -> None:
+    """`packages/app`, a package whose `tsconfig.json` the workspace rewrite gives the
+    aliases of each other package (`scip_ts_paths.received`)."""
+    _write(root, "packages/app/package.json", json.dumps({"name": "@x/app"}))
+    _write(root, "packages/app/tsconfig.json", json.dumps({"include": ["src"]}))
+
+
 def test_sources_moved_reads_the_file_an_export_takes_at_each_end(tmp_path: Path) -> None:
     """The rewrite maps `./dist/index.js` to the first of `src/index.ts`, `src/index.js`
     and `src/index/index.ts` the package holds, so a window that moves `src/index.ts` to
@@ -2976,6 +2983,7 @@ def test_sources_moved_reads_the_file_an_export_takes_at_each_end(tmp_path: Path
     added without a base. The config check counts a window that moves one where the
     rewrite runs."""
     lib = tmp_path / "packages/lib"
+    _consumer(tmp_path)
     data = {"name": "@x/lib", "exports": {".": "./dist/index.js"}}
     _write(lib, "package.json", json.dumps(data))
     _write(lib, "src/index.ts", "export const b = 1;\n")
@@ -3014,6 +3022,7 @@ def test_sources_moved_reads_the_entries_a_pattern_export_expands_over(tmp_path:
     deletes each file of `a`, moves an alias, and one that adds a file to `a`, which the
     base holds, moves none."""
     lib = tmp_path / "packages/lib"
+    _consumer(tmp_path)
     exports = {"./features/*": "./dist/features/*/index.js"}
     _write(lib, "package.json", json.dumps({"name": "@x/lib", "exports": exports}))
     _write(lib, "src/features/a/index.ts", "export const a = 1;\n")
@@ -3038,6 +3047,7 @@ def test_sources_moved_reads_a_linked_source_as_the_file_it_leads_to(tmp_path: P
     `shared/index.ts` leaves the link leading nowhere, so `./dist/index.js` takes
     `src/index/index.ts` in its place, though the window lists no file of the package."""
     lib = tmp_path / "packages/lib"
+    _consumer(tmp_path)
     data = {"name": "@x/lib", "exports": {".": "./dist/index.js"}}
     _write(lib, "package.json", json.dumps(data))
     _write(tmp_path, "shared/index.ts", "export const b = 1;\n")
@@ -3046,6 +3056,78 @@ def test_sources_moved_reads_a_linked_source_as_the_file_it_leads_to(tmp_path: P
     base = _commit(tmp_path, "base")
     (tmp_path / "shared/index.ts").unlink()
     assert _MOD.sources_moved(tmp_path, base, [], ["shared/index.ts"]) is True
+
+
+def test_sources_moved_reads_a_pattern_export_through_a_linked_source_root(
+    tmp_path: Path,
+) -> None:
+    """`packages/lib/src` may be a link to `shared-src`, so `./features/*` expands over the
+    entries of `shared-src/features`, which the window names by their real paths: adding
+    `shared-src/features/b/index.ts`, or deleting each file of `a`, moves an alias, and
+    adding a file to `a`, which the base holds, moves none."""
+    lib = tmp_path / "packages/lib"
+    _consumer(tmp_path)
+    exports = {"./features/*": "./dist/features/*/index.js"}
+    _write(lib, "package.json", json.dumps({"name": "@x/lib", "exports": exports}))
+    _write(tmp_path, "shared-src/features/a/index.ts", "export const a = 1;\n")
+    (lib / "src").symlink_to("../../shared-src")
+    base = _commit(tmp_path, "base")
+    helper, b = "shared-src/features/a/helper.ts", "shared-src/features/b/index.ts"
+    _write(tmp_path, helper, "export const h = 1;\n")
+    assert _MOD.sources_moved(tmp_path, base, [helper], []) is False
+    _write(tmp_path, b, "export const b = 1;\n")
+    assert _MOD.sources_moved(tmp_path, base, [helper, b], []) is True
+    base = _commit(tmp_path, "b")
+    (tmp_path / helper).unlink()
+    assert _MOD.sources_moved(tmp_path, base, [], [helper]) is False
+    (tmp_path / "shared-src/features/a/index.ts").unlink()
+    (tmp_path / "shared-src/features/a").rmdir()
+    deleted = [helper, "shared-src/features/a/index.ts"]
+    assert _MOD.sources_moved(tmp_path, base, [], deleted) is True
+
+
+def test_sources_moved_reads_only_the_packages_another_config_takes_aliases_of(
+    tmp_path: Path,
+) -> None:
+    """The rewrite gives a config the aliases of each package but the innermost one holding
+    it, so a single package's `./*` export is written into no config: adding `src/new.ts`
+    moves no alias, and the config check does not count it. A member outside the package,
+    which no package holds, takes its aliases."""
+    exports = {"./*": "./dist/*.js"}
+    _write(tmp_path, "package.json", json.dumps({"name": "solo", "exports": exports}))
+    _write(tmp_path, "tsconfig.json", json.dumps({"include": ["src"]}))
+    _write(tmp_path, "src/a.ts", "export const a = 1;\n")
+    base = _commit(tmp_path, "base")
+    _write(tmp_path, "src/new.ts", "export const n = 1;\n")
+    added = ["src/new.ts"]
+    assert _MOD.sources_moved(tmp_path, base, added, []) is False
+    rewrite = ("--workspace-paths", "--base", base)
+    assert _run("has-config", tmp_path, added[0], *rewrite).returncode == 1
+    lib = tmp_path / "packages/lib"
+    _write(lib, "package.json", json.dumps({"name": "@x/lib", "exports": exports}))
+    _write(lib, "src/a.ts", "export const a = 1;\n")
+    base = _commit(tmp_path, "lib")
+    _write(lib, "src/new.ts", "export const n = 1;\n")
+    added = ["packages/lib/src/new.ts"]
+    assert _MOD.sources_moved(tmp_path, base, added, [], ["packages/lib"]) is False
+    assert _MOD.sources_moved(tmp_path, base, added, [], ["tools", "packages/lib"]) is True
+
+
+def test_filter_and_config_check_fail_when_the_base_tree_cannot_be_read(
+    tmp_path: Path,
+) -> None:
+    """`sources_moved` reads the window's base tree to tell an added file from an edited
+    one: where git cannot read it, the filter and the config check exit 2, as a check that
+    answered no would let the pass convert only the files it changed."""
+    _write(tmp_path, "packages/lib/package.json", json.dumps({"name": "@x/lib"}))
+    _write(tmp_path, "packages/lib/src/a.ts", "export const a = 1;\n")
+    _commit(tmp_path, "base")
+    rewrite = ("--workspace-paths", "--base", "0" * 40)
+    changed = "packages/lib/src/a.ts"
+    for cmd, *members in (("filter", "--", "packages/lib"), ("has-config",)):
+        out = _run(cmd, tmp_path, changed, *rewrite, *members)
+        assert out.returncode == 2, (cmd, out.stderr)
+        assert b"ls-tree" in out.stderr, (cmd, out.stderr)
 
 
 def _collapsed(root: Path, member_config: str, base: str, head: str, *others: str) -> str:

@@ -908,11 +908,13 @@ memory the workers process has. The full index of such a tree takes about an hou
   umbrella root): it takes the first file it finds of the forms the export's target can
   have, `src/index.ts` before `src/index/index.ts` for `./dist/index.js`, and expands a
   pattern export over the entries of its target's source root, so moving `src/index.ts`
-  to `src/index/index.ts` moves each other package's imports of that package; a window
-  that adds or deletes only files no export reaches, or reaches after the file it takes,
-  converts the files it changed. Such a rebuild lists as deleted each tracked file it no longer compiles (one
-  a tsconfig's `files` or `include` stopped naming), so its compiler rows are retired
-  before the watermark moves: with no member list any such file, and under an umbrella
+  to `src/index/index.ts` moves each other package's imports of that package. Only a
+  package whose aliases the rewrite writes into another package's or member's config
+  counts, so the one package of a checkout counts for none, and a window that adds or
+  deletes only files no export reaches, or reaches after the file it takes, converts the
+  files it changed. Such a rebuild lists as deleted each tracked file it no longer
+  compiles (one a tsconfig's `files` or `include` stopped naming), so its compiler rows
+  are retired before the watermark moves: with no member list any such file, and under an umbrella
   root one whose owning members (the most specific ones whose directory holds it) all ran
   and none failed, or one no member owns. A file a member that did not run owns keeps its
   rows, except in a rebuild of every member, which the worker applies as a full pass, as

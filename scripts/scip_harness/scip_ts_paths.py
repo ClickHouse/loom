@@ -369,6 +369,16 @@ def _owner(cfg_dir: Path, packages: list[tuple[str, Path, dict[str, Any]]]) -> P
     return max(holders, key=lambda d: len(d.parts), default=None)
 
 
+def received(
+    cfg_dir: Path, packages: list[tuple[str, Path, dict[str, Any]]]
+) -> list[tuple[str, Path, dict[str, Any]]]:
+    """The packages whose exports a config in `cfg_dir` is given aliases for: each but the
+    innermost one holding it (`_owner`). The aliases an alias in effect already matches
+    are left out later, per specifier (`_patch`)."""
+    owner = _owner(cfg_dir, packages)
+    return [p for p in packages if p[1] != owner]
+
+
 def _patch(
     tsconfig: Path, root: Path, packages: list[tuple[str, Path, dict[str, Any]]], dry: bool
 ) -> bool:
@@ -385,8 +395,7 @@ def _patch(
     except ExtendsNotFollowed as err:
         print(f"skip {tsconfig}: extends not followed ({err})", file=sys.stderr)
         return False
-    owner = _owner(cfg_dir, packages)
-    paths = paths_for(cfg_dir, [p for p in packages if p[1] != owner], base_url)
+    paths = paths_for(cfg_dir, received(cfg_dir, packages), base_url)
     # a specifier an alias in effect matches keeps that alias
     paths = {k: v for k, v in paths.items() if not _matched(k, existing or {})}
     if not paths:

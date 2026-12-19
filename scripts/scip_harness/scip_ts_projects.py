@@ -1559,7 +1559,11 @@ def exports_moved(checkout: Path, base: str | None, paths: Iterable[str]) -> boo
 
 
 def sources_moved(
-    checkout: Path, base: str | None, changed: Iterable[str], deleted: Iterable[str]
+    checkout: Path,
+    base: str | None,
+    changed: Iterable[str],
+    deleted: Iterable[str],
+    projects: Iterable[str] = (),
 ) -> bool:
     """Whether a window that changes `changed` and deletes `deleted` moves an alias the
     workspace rewrite writes into the configs of the members (`scip_ts_paths.py`) through
@@ -1569,11 +1573,15 @@ def sources_moved(
     `./dist/index.js`, and a pattern export to each entry of its target's source root
     (`scip_ts_paths.package_sources`), so moving `src/index.ts` to `src/index/index.ts`
     moves the import of each member that names the package, though the window changes
-    none of its files. Each package of the checkout (`workspace_packages`) resolves over
-    the checkout and over the base (`_FilesAtBase`), and the window moves an alias where
-    the two differ. A changed path the base's tree lacks is an added one, and without
-    `base` each changed path is. An edit adds or deletes nothing, and a file no resolution
-    reaches, or one it reaches after the file it takes, moves no alias."""
+    none of its files. Each package of the checkout (`workspace_packages`) that a config
+    the rewrite patches takes aliases of (`scip_ts_paths.received`) resolves over the
+    checkout and over the base (`_FilesAtBase`), and the window moves an alias where the
+    two differ. The rewrite patches the config of each of `projects`, or without them each
+    package's `tsconfig.json`, so a package no other config takes the aliases of, such as
+    the one package of a checkout, moves none. A changed path the base's tree lacks is an
+    added one, and without `base` each changed path is. An edit adds or deletes nothing,
+    and a file no resolution reaches, or one it reaches after the file it takes, moves no
+    alias."""
     deleted = frozenset(map(posix_path, deleted))
     added = _added_at(checkout, base, frozenset(map(posix_path, changed)))
     if not added and not deleted:
@@ -1582,11 +1590,16 @@ def sources_moved(
         sys.path.insert(0, str(_HERE))
     rewrite = importlib.import_module("scip_ts_paths")
     root = checkout.resolve()
+    packages = rewrite.workspace_packages(root)
+    configs = [root / project_scope(project) for project in projects] or [
+        pkg_dir for _name, pkg_dir, _data in packages if (pkg_dir / "tsconfig.json").exists()
+    ]
+    aliased = {pkg[1]: pkg for config in configs for pkg in rewrite.received(config, packages)}
     at_base = _FilesAtBase(root, added, deleted)
     return any(
         rewrite.package_sources(name, pkg_dir, data)
         != rewrite.package_sources(name, pkg_dir, data, at_base)
-        for name, pkg_dir, data in rewrite.workspace_packages(root)
+        for name, pkg_dir, data in aliased.values()
     )
 
 
@@ -1608,9 +1621,11 @@ class _FilesAtBase:
     """The files the workspace rewrite reads a package's sources from
     (`scip_ts_paths.Files`) as a window's base held them: the checkout's files but those
     the window added, and the directories every file below which it added, with each file
-    it deleted and each directory that one lay in. A link that leads to a file the window
-    added or deleted reads as that file; one the window retargets reads as its target at
-    the head."""
+    it deleted and each directory that one lay in. A path reads by each name git can
+    report a change of it under (`_reported_names`): it reads as added or deleted where
+    the window added or deleted it, a link on the way to it or the file it leads to, and a
+    directory reached through a link lists what the window added or deleted below the
+    link's target. A link the window retargets reads as its target at the head."""
 
     def __init__(self, root: Path, added: frozenset[str], deleted: frozenset[str]) -> None:
         self._root = root
@@ -1619,48 +1634,59 @@ class _FilesAtBase:
         self._adding = _directories(added)
         self._held = _directories(deleted)
 
-    def _name(self, path: Path) -> str:
-        return posix_path(os.path.relpath(path, self._root))
+    def _names(self, path: Path) -> set[str]:
+        return _reported_names(path, self._root, self._root)
 
-    def _new(self, path: Path, name: str) -> bool:
-        """Whether the base lacks `name`, a path the checkout holds: one the window added,
-        or a directory every file below which it added, below which it deleted none, and
-        none of whose directories is empty, as git adds no empty one."""
-        if name in self._added:
+    def _own(self, path: Path) -> set[str]:
+        """`path`'s own names in the tree: as the rewrite reaches it, and its real path."""
+        names = {posix_path(os.path.relpath(path, self._root))}
+        real = Path(os.path.realpath(path))
+        if real.is_relative_to(self._root):
+            names.add(real.relative_to(self._root).as_posix())
+        return names
+
+    def _new(self, path: Path) -> bool:
+        """Whether the base lacks `path`, which the checkout holds: one the window added, or
+        a directory every file below which it added, below which it deleted none, and none
+        of whose directories is empty, as git adds no empty one."""
+        if self._names(path) & self._added:
             return True
-        if name not in self._adding or name in self._held:
+        own = self._own(path)
+        if not own & self._adding or own & self._held:
             return False
         for top, dirs, files in os.walk(path):
             if not dirs and not files:
                 return False
-            # a link to a directory is a file to git, and os.walk does not walk into it
+            # git names a file by its real directory, and a link to a directory is a file
+            # to it, which os.walk does not walk into
+            real = Path(os.path.realpath(top))
             leaves = [*files, *(d for d in dirs if os.path.islink(os.path.join(top, d)))]
-            if any(self._name(Path(top, leaf)) not in self._added for leaf in leaves):
+            if any(
+                posix_path(os.path.relpath(real / leaf, self._root)) not in self._added
+                for leaf in leaves
+            ):
                 return False
         return True
 
     def is_file(self, path: Path) -> bool:
-        # a link reads as the file it leads to at the head, which the window may have
-        # added or deleted
-        names = {self._name(path), self._name(Path(os.path.realpath(path)))}
+        names = self._names(path)
         return bool(names & self._deleted) or (path.is_file() and not names & self._added)
 
     def is_dir(self, path: Path) -> bool:
-        name = self._name(path)
-        return name in self._held or (path.is_dir() and not self._new(path, name))
+        return bool(self._own(path) & self._held) or (path.is_dir() and not self._new(path))
 
     def entries(self, directory: Path) -> list[tuple[str, bool]]:
         found = {
-            entry.name: entry.is_file()
+            entry.name: self.is_file(entry)
             for entry in (directory.iterdir() if directory.is_dir() else ())
-            if not self._new(entry, self._name(entry))
+            if not self._new(entry)
         }
-        name = self._name(directory)
-        prefix = "" if name == "." else f"{name}/"
-        for path in self._deleted:
-            if path.startswith(prefix):
-                first, below, _ = path[len(prefix) :].partition("/")
-                found[first] = not below
+        for name in self._own(directory):
+            prefix = "" if name == "." else f"{name}/"
+            for path in self._deleted:
+                if path.startswith(prefix):
+                    first, below, _ = path[len(prefix) :].partition("/")
+                    found[first] = not below
         return sorted(found.items())
 
 
@@ -1913,7 +1939,7 @@ def main(argv: list[str] | None = None) -> int:
                 is_member_config_change(p, projects) or extended.changes(p) for p in changed
             )
             if not counted and args.workspace_paths and args.checkout:
-                counted = sources_moved(args.checkout, args.base, edited, deleted)
+                counted = sources_moved(args.checkout, args.base, edited, deleted, projects)
         except Exception as e:  # noqa: BLE001 — exit 1 would read as "no config changed"
             print(
                 f"has-config: cannot follow the tsconfig extends chains, the package.json"
@@ -1939,7 +1965,7 @@ def main(argv: list[str] | None = None) -> int:
                 changed = _with_links(changed, manifest_links(args.checkout, args.projects))
                 if args.workspace_paths:
                     moved = exports_moved(args.checkout, args.base, changed) or sources_moved(
-                        args.checkout, args.base, edited, deleted
+                        args.checkout, args.base, edited, deleted, args.projects
                     )
         except DiscoveryUnbounded as e:
             print(f"filter: {e}", file=sys.stderr)
