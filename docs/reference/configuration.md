@@ -1892,7 +1892,7 @@ Models: which model does each job.
 | `LOOM_LLM_FALLBACK_MODEL` | `str` | `''` |  | Model to answer with when a client's provider is still unavailable after its retries (429 / 5xx / transport / timeout) or rejected the request (400 / 413 / 422). Counted in `loom.llm.fallback`. 401 / 403 / 404 are configuration and never fall back. "" = fail the op. |
 | `LOOM_EMBEDDING_MODEL` | `str` | `'fake-ngram-3072'` |  | Embeddings for memories, queries and code chunks. fake-ngram-3072 needs no network or key; production uses text-embedding-3-* (OPENAI_API_KEY). Change it together with `embedding_dim`; a new embedding space needs a full re-embed. |
 | `LOOM_LOCAL_EMBEDDING_MODEL_DIR` | `str` | `'var/models'` |  | Where `local` embedding models and `builtin:local` rerankers (under `rerank/`) live (relative: under the working directory), one directory per alias and revision; a missing file is fetched there. The image sets it by env. |
-| `LOOM_LOCAL_RERANKERS` | `str` | `'minilm-l6'` |  | The `builtin:local` aliases this deployment serves, comma-separated (minilm-l6, minilm-l12); a name outside it is refused, and "" turns builtin:local off. |
+| `LOOM_LOCAL_RERANKERS` | `str` | `'jina-v1-tiny'` |  | The `builtin:local` aliases this deployment serves, comma-separated (jina-v1-tiny, jina-v1-turbo); a name outside it is refused, and "" turns builtin:local off. |
 | `LOOM_LOCAL_EMBEDDING_BATCH_SIZE` | `int` | `16` |  | Texts per local ONNX inference batch; smaller values reduce peak memory. Every input is still embedded, in order; this does not limit input count or length. `loom code backfill --embed` embeds one text per inference whatever this says. |
 
 ### Memory
