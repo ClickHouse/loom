@@ -12,7 +12,7 @@ import time
 import traceback
 from collections import deque
 from collections.abc import Iterator
-from contextlib import contextmanager, redirect_stderr, redirect_stdout
+from contextlib import ExitStack, contextmanager, redirect_stderr, redirect_stdout
 from pathlib import Path
 from typing import Any
 
@@ -97,7 +97,7 @@ def _created(handle: int | None = None) -> str:
     return str(win32process.GetProcessTimes(handle)["CreationTime"].timestamp())
 
 
-def _terminate_supervisor(state: _State) -> None:
+def _terminate_supervisor(state: _State, server_pid: int | None = None) -> None:
     """After the grace period, close the supervisor's pipes by ending it."""
     import win32api
     import win32con
@@ -109,16 +109,30 @@ def _terminate_supervisor(state: _State) -> None:
         | win32con.SYNCHRONIZE
     )
     try:
-        handle = win32api.OpenProcess(access, False, state.pid)
-        try:
+        with ExitStack() as handles:
+            handle = win32api.OpenProcess(access, False, state.pid)
+            handles.callback(win32api.CloseHandle, handle)
             # Compare and terminate through the same handle. Windows reuses PIDs.
             if _created(handle) != state.created:
                 raise ServiceError("The supervisor PID now belongs to another process")
+            # The server can still answer health checks after the supervisor's
+            # lock drops. Keep a wait-only handle before closing its pipe.
+            server = None
+            if server_pid is not None and server_pid > 0:
+                try:
+                    server = win32api.OpenProcess(win32con.SYNCHRONIZE, False, server_pid)
+                except win32api.error as exc:
+                    if exc.winerror != 87:  # ERROR_INVALID_PARAMETER means the PID is gone.
+                        raise
+                else:
+                    handles.callback(win32api.CloseHandle, server)
             win32api.TerminateProcess(handle, 1)
             if win32event.WaitForSingleObject(handle, 5000) != win32event.WAIT_OBJECT_0:
                 raise ServiceError("Windows did not finish stopping Loom Lite")
-        finally:
-            win32api.CloseHandle(handle)
+            if server is not None:
+                result = win32event.WaitForSingleObject(server, int(lite._STOP_S * 1000))
+                if result != win32event.WAIT_OBJECT_0:
+                    raise ServiceError("The server is still stopping. Retry the service command.")
     except win32api.error as exc:
         raise ServiceError(f"Cannot stop the Windows supervisor: {exc}") from exc
 
@@ -277,7 +291,8 @@ class WindowsService:
         deadline = time.monotonic() + _TIMEOUT
         while (lock := lite._lock(self.path.parent)) is None:
             if time.monotonic() >= deadline:
-                _terminate_supervisor(state)
+                config = _installed(self)
+                _terminate_supervisor(state, config.server_pid(state.pid) if config else None)
                 lock = lite._lock(self.path.parent)
                 if lock is None:
                     raise ServiceError("Another supervisor is starting. Retry the service command.")

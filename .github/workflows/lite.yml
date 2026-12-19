@@ -296,7 +296,15 @@ jobs:
                   else:
                       raise AssertionError("a reused PID was accepted")
                   assert child.poll() is None
-                  _terminate_supervisor(_State(True, child.pid, created=created))
+                  # The server drains after the supervisor closes its end of the pipe.
+                  drain = "import sys, time; sys.stdin.read(); time.sleep(0.5)"
+                  with subprocess.Popen([sys.executable, "-c", drain], stdin=child.stdout) as server:
+                      try:
+                          _terminate_supervisor(_State(True, child.pid, created=created), server.pid)
+                          assert server.poll() == 0
+                      finally:
+                          if server.poll() is None:
+                              server.kill()
                   assert child.wait(timeout=5) == 1
               finally:
                   if child.poll() is None:

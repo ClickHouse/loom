@@ -210,6 +210,8 @@ to return 200. `service status` shows the manager state and server health.
 All three managers allow 35 seconds for the supervisor's 30-second shutdown.
 On Windows, if the supervisor hangs, the command checks its process creation time
 before ending it. The server and extractor drain when their pipes close.
+If `lite.json` names a server for that supervisor, the command waits up to
+30 more seconds for it to exit. If it is still running, restart asks you to retry.
 `service stop` leaves the login entry in place. `service uninstall` removes it and
 keeps the data directory, including `loom.env` and `loom.key`.
 

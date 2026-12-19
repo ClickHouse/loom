@@ -8,7 +8,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import pytest
 
@@ -327,42 +327,67 @@ def test_restart_after_crash_does_not_accept_the_previous_supervisors_pid(
             os.close(fd)
 
 
-@pytest.mark.parametrize("reused", [False, True])
+@pytest.mark.parametrize("case", ["reused", "no server", "drained", "still stopping"])
 def test_stop_escalates_only_for_the_same_hung_supervisor(
     manager: windows.WindowsService,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    reused: bool,
+    case: str,
 ) -> None:
-    write_private(manager.path, manager.definition(service._Config(tmp_path, 7777)))
+    config = service._Config(tmp_path, 7777)
+    write_private(manager.path, manager.definition(config))
     write_private(manager.pid, "123 100.0")
+    if case != "no server":
+        write_private(
+            tmp_path / "lite.json", json.dumps(dict(pid=123, server_pid=456, url=config.url))
+        )
     lock = lite._lock(manager.path.parent)
     assert lock is not None
     locks = [lock]
 
     def terminate(handle: int, code: int) -> None:
         assert handle == 42 and manager.request.read_text() == "123"
+        if case != "no server":
+            api.OpenProcess.assert_called_with(con.SYNCHRONIZE, False, 456)
         os.close(locks.pop())
 
     api = Mock(error=OSError)
-    api.OpenProcess.return_value = 42
+    api.OpenProcess.side_effect = [42, 43]
     api.TerminateProcess.side_effect = terminate
     con = Mock(PROCESS_QUERY_LIMITED_INFORMATION=1, PROCESS_TERMINATE=2, SYNCHRONIZE=4)
     event = Mock(WAIT_OBJECT_0=0)
-    event.WaitForSingleObject.return_value = 0
+    event.WaitForSingleObject.side_effect = [0, 258 if case == "still stopping" else 0]
     monkeypatch.setitem(sys.modules, "win32api", api)
     monkeypatch.setitem(sys.modules, "win32con", con)
     monkeypatch.setitem(sys.modules, "win32event", event)
-    monkeypatch.setattr(windows, "_created", lambda handle: "101.0" if reused else "100.0")
+    monkeypatch.setattr(
+        windows, "_created", lambda handle: "101.0" if case == "reused" else "100.0"
+    )
     monkeypatch.setattr(windows, "_TIMEOUT", 0)
+    launch = Mock()
+    monkeypatch.setattr(manager, "_launch", launch)
     try:
-        assert service.run(_args("stop", tmp_path, 7777)) == int(reused)
-        api.CloseHandle.assert_called_once_with(42)
-        if reused:
+        if case in {"reused", "still stopping"}:
+            message = "another process" if case == "reused" else "Retry"
+            with pytest.raises(service.ServiceError, match=message):
+                manager.start(manager.state(), "restart")
+            launch.assert_not_called()
+        else:
+            manager.start(manager.state(), "restart")
+            launch.assert_called_once()
+            assert not manager.pid.exists() and not manager.request.exists()
+        if case == "reused":
             api.TerminateProcess.assert_not_called()
         else:
             api.TerminateProcess.assert_called_once_with(42, 1)
-            assert not manager.pid.exists() and not manager.request.exists()
+        if case in {"drained", "still stopping"}:
+            assert event.WaitForSingleObject.call_args_list == [
+                call(42, 5000),
+                call(43, int(lite._STOP_S * 1000)),
+            ]
+            assert api.CloseHandle.call_args_list == [call(43), call(42)]
+        else:
+            api.CloseHandle.assert_called_once_with(42)
     finally:
         for fd in locks:
             os.close(fd)
