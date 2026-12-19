@@ -589,10 +589,12 @@ _LATER_CHECKPOINTS = (
     "AND status = 'completed') GROUP BY id HAVING max(last_checkpoint_at) > {point:DateTime}"
 )
 # Every erasure the copy holds unfinished, whatever its age, with its scope when it is a
-# user's or a namespace's, as a refusal of the record names it (`_uncarried_erasures`).
+# user's, a namespace's or a list of namespaces, which its refusals name
+# (`_uncarried_erasures`).
 _COPY_UNFINISHED = (
     "SELECT toString(id) AS erasure_id, org, scope_type, status, failure_reason, "
-    "if(scope_type IN ('user_id', 'namespace'), scope_value, '') AS scope_value "
+    "if(scope_type IN ('user_id', 'namespace', 'namespace_list'), scope_value, '') "
+    "AS scope_value "
     "FROM loom.erasure_requests FINAL WHERE status != 'completed'"
 )
 # Whether an earlier apply of the record completed an erasure in the copy, its request
@@ -2087,7 +2089,7 @@ async def _unfinished_erasures(path: Path, run: _Apply, named: set[tuple[str, st
         other_org = run.orgs is not None and str(row["org"]) not in run.orgs
         if other_org or str(row["erasure_id"]) in carried:
             continue
-        again += (str(row["org"]), str(row["scope_type"]), str(row["scope_value"])) not in named
+        again += not _refused_scopes(row) & named
         print(
             f"  the copy holds erasure {row['erasure_id']} ({row['org']} "
             f"{row['scope_type']}, {row['status']}), which the record does not carry: "
@@ -2111,6 +2113,21 @@ async def _later_checkpoints(path: Path, run: _Apply) -> list[dict[str, Any]]:
     return later
 
 
+def _refused_scopes(row: dict[str, Any]) -> set[tuple[str, str, str]]:
+    """The scopes a copy's erasure records its refusals under, as `_uncarried_erasures`
+    names them: a list's under each of its namespaces, and none for a session's or a
+    speaker's, which `_COPY_UNFINISHED` reads no value of."""
+    from server.erasure.domain.scopes import parse_namespace_list
+
+    org, kind, value = str(row["org"]), str(row["scope_type"]), str(row["scope_value"])
+    if kind != "namespace_list":
+        return {(org, kind, value)} if value else set()
+    try:
+        return {(org, "namespace", n) for n in parse_namespace_list(value)}
+    except ValueError:  # a list its request could not have stored: counted on its own
+        return set()
+
+
 def _abandoned(row: dict[str, Any]) -> bool:
     """Whether a copy's unfinished erasure was abandoned: it fences no write, and the
     refusal check leaves it out."""
@@ -2132,6 +2149,11 @@ def _to_finish(row: dict[str, Any]) -> str:
         return (
             "a session's erasure fences no write and the session's turns are in the copy: "
             f"send `erasure.request` for the session again ({_SCOPE_OF})"
+        )
+    if row["scope_type"] == "speaker":
+        return (
+            "a speaker's erasure fences no write, and no command runs it again: send "
+            f"`erasure.request` for its scope again ({_SCOPE_OF})"
         )
     if _abandoned(row):
         return (

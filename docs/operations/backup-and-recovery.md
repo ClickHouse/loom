@@ -1255,8 +1255,8 @@ and the clocks' skew before the point. The apply then exits 3: send `erasure.req
 the scope of each one named, as above, to remove them. Its request is older than the
 ledger `erasure.status` reads, and the copy's `loom.erasure_requests` row of the id holds
 the scope. A carried delete in its scope fails until the ledger's TTL drops it, 90 days
-after its request, unless it was abandoned, which the refusal check leaves out: run the
-apply again then. A session's fences no write. A session
+after its request: run the apply again then. An abandoned one, a session's and a speaker's
+fence no write, which the refusal check leaves out. A session
 saga's row older than 6 days is left out, as every reader of the ledger leaves it. A
 session's erasure the apply runs again writes its ledger rows at the apply's time, which a
 later apply of the file reads until the ledger's TTL drops them, 7 days after the apply:

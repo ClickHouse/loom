@@ -1816,12 +1816,20 @@ def test_an_unfinished_erasure_a_line_names_is_counted_once_and_another_orgs_not
     assert "an erasure of the user_id of o at line 2 of" in captured.out
     assert "the copy holds erasure e-open (o user_id, in_progress)" in captured.out
     assert "1 erasures are not carried" in captured.err
-    copy.open[0] |= {"org": "other"}
-    point = {"backup_end": POINT, "apply": False, "ch": copy.ch, "orgs": {"o", "p"}}
-    tmp_path = tmp_path / "again"
-    tmp_path.mkdir()
-    record = _record(tmp_path, _refusal(AFTER))
-    assert asyncio.run(restore_carry.apply_record(record, POINT, **point)) == 0
+    # A list's refusals name each of its namespaces.
+    names = json.dumps({"namespaces": ["n1", "n2"]})
+    copy.open = [{"id": "e-list", "org": "o", "scope_type": "namespace_list", "scope_value": names}]
+    lines = [_refusal(AFTER) | {"scope_kind": "namespace", "scope_value": n} for n in ("n1", "n2")]
+    assert _run(_record(tmp_path, *lines), apply=False, ch=copy.ch) == restore_carry.UNCARRIED_EXIT
+    captured = capsys.readouterr()
+    assert "the copy holds erasure e-list (o namespace_list, in_progress)" in captured.out
+    assert "2 erasures are not carried" in captured.err
+    copy.open = [{"id": "e-open", "org": "other", "scope_type": "user_id", "scope_value": "u1"}]
+    again = tmp_path / "again"
+    again.mkdir()
+    kwargs = {"backup_end": POINT, "apply": False, "ch": copy.ch, "orgs": {"o", "p"}}
+    record = _record(again, _refusal(AFTER))
+    assert asyncio.run(restore_carry.apply_record(record, POINT, **kwargs)) == 0
     assert "e-open" not in capsys.readouterr().out
 
 
@@ -1843,6 +1851,19 @@ def test_an_unfinished_erasure_the_store_finished_after_the_backup_exits_3(
     assert "the copy holds erasure e-open (o user_id, in_progress)" in captured.out
     assert _SEND_AGAIN in captured.out
     assert "1 erasures are not carried" in captured.err
+
+
+def test_an_unfinished_speaker_erasure_of_the_copy_fences_no_write(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The intake wait leaves a speaker's erasure out: no carried delete fails on it."""
+    copy = _Copy(monkeypatch, _copy())
+    copy.open = [{"id": "e-open", "org": "o", "scope_type": "speaker"}]
+    rc = _run(_record(tmp_path, _refusal(AFTER)), apply=False, ch=copy.ch)
+    assert rc == restore_carry.UNCARRIED_EXIT
+    out = capsys.readouterr().out
+    assert "a speaker's erasure fences no write, and no command runs it again: send" in out
+    assert "fails while it runs" not in out
 
 
 def test_an_unfinished_session_erasure_of_the_copy_is_to_send_again(
