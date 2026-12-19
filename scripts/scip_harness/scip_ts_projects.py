@@ -6,9 +6,10 @@ projects, typically with `"files": []` — cannot be indexed as a single
 workspace: scip-typescript loads every referenced project at once and can
 exhaust the heap. This helper expands that root to its member project
 directories or explicit tsconfig files, and on a delta pass keeps only the
-members that contain a changed path. A change to a shared config or lockfile,
-or to an umbrella config the members are read from, falls back to the full
-member set, and so does a TypeScript path that no
+members that contain a changed path, or whose directory a changed `package.json`
+above it is the nearest one to at either end of the window. A change to a shared
+config or lockfile, or to an umbrella config the members are read from, falls back
+to the full member set, and so does a TypeScript path that no
 member owns when the window also selects a member or changes a manifest, a
 lockfile, a tsconfig or a jsconfig. A window whose only changes are such paths
 selects none: the merge keeps a document only from a member that owns it.
@@ -1452,12 +1453,44 @@ def _member_stop_config(project: str) -> str:
     return path if path.endswith(".json") else f"{path.rstrip('/')}/tsconfig.json"
 
 
+def manifests_above(checkout: Path, projects: Iterable[str]) -> frozenset[str]:
+    """The `package.json` files the checkout holds in each of `projects`' directories and
+    in each directory above one but the checkout root, whose own is shared
+    (`is_shared_change`)."""
+    found: set[str] = set()
+    for project in projects:
+        scope = Path(project_scope(project))
+        for directory in (scope, *scope.parents):
+            name = f"{directory.as_posix()}/package.json"
+            if directory != Path(".") and os.path.isfile(checkout / name):
+                found.add(name)
+    return frozenset(found)
+
+
+def _nearest_above(path: str, project: str, manifests: frozenset[str]) -> bool:
+    """Whether `path` is a `package.json` in a directory above `project`'s that is the
+    nearest one to it at the base or at the head: none of `manifests`, those the head holds
+    (`manifests_above`), lies between. TypeScript reads a file's `type`, `imports` and
+    self-named `exports` from its nearest `package.json`. `path` counts where the head
+    lacks it, as the one nearest at the base; one between that the base lacks is the
+    window's too, and the nearest of those selects the member at the head."""
+    path = posix_path(path)
+    scope, directory = Path(project_scope(project)), Path(path).parent
+    if Path(path).name != "package.json" or directory == Path("."):
+        return False
+    if directory not in scope.parents:
+        return False
+    nearer = [scope, *scope.parents[: scope.parents.index(directory)]]
+    return not any(f"{d.as_posix()}/package.json" in manifests for d in nearer)
+
+
 def select_projects_for_delta(
     projects: list[str],
     changed_paths: list[str],
     extended: ExtendedConfigs = _NOTHING_EXTENDED,
     hubs: frozenset[str] = frozenset(),
     missing: frozenset[str] = frozenset(),
+    manifests: frozenset[str] = frozenset(),
 ) -> list[str]:
     """Projects to index for this window. Shared config/lockfile changes, changes to an
     umbrella config the member list is read from (`hubs`, `umbrella_configs`), and changes
@@ -1474,6 +1507,10 @@ def select_projects_for_delta(
     directory: a file there may be either's, and the merge reads a file's document only
     from the members that ran (`rebuilt_by`), so one the changed config dropped would
     keep its rows while a sibling that did not run still owns it.
+
+    A changed `package.json` above a member's directory selects the member where it is
+    the nearest one to that directory at either end of the window (`_nearest_above`,
+    `manifests`), as its own does: it decides the `type` and `imports` of the files there.
 
     A selected member the tree does not hold (`missing`: its config deleted, or never
     there) owns nothing, as the harness assigns ownership, so its files fall to the most
@@ -1499,6 +1536,7 @@ def select_projects_for_delta(
             # a member named by a config file: its own change is its own,
             # whatever the file is named — discovery made it a member
             or posix_path(path) == _member_stop_config(project)
+            or _nearest_above(path, project, manifests)
             for path in changed_paths
         )
     ]
@@ -1683,7 +1721,10 @@ def main(argv: list[str] | None = None) -> int:
             for project in args.projects
             if args.checkout and not _in_tree(args.checkout, project)
         )
-        projects = select_projects_for_delta(list(args.projects), changed, extended, hubs, missing)
+        manifests = manifests_above(args.checkout, args.projects) if args.checkout else frozenset()
+        projects = select_projects_for_delta(
+            list(args.projects), changed, extended, hubs, missing, manifests
+        )
     # One NUL-terminated path per record: a member directory is a path, so a space, a
     # tab or a newline in it is a byte of the name, not a record break. The shell loads
     # the list with `mapfile -t -d ''`.

@@ -577,6 +577,28 @@ def test_member_package_json_still_selects_its_project() -> None:
     assert select_projects_for_delta(projects, ["packages/app/tsconfig.json"]) == ["packages/app"]
 
 
+def test_a_package_json_above_a_member_selects_it_where_it_is_nearest_at_either_end() -> None:
+    """`org/package.json` is the nearest one to the members' directories unless the head
+    holds one nearer (`manifests`). One nearer that the window edits or adds selects the
+    member itself, and so does one it deletes, which was nearest at the base. A manifest
+    beside a member's directory, or one a member's own directory shadows, selects none."""
+    projects = ["org/pkg/app", "org/pkg/web/tsconfig.build.json", "lib"]
+    org = ["org/pkg/app", "org/pkg/web/tsconfig.build.json"]
+    for changed, manifests, selected in (
+        (["org/package.json"], set(), org),
+        (["org/package.json"], {"org/pkg/package.json"}, []),
+        (["org/package.json"], {"org/pkg/app/package.json"}, org[1:]),
+        (["org/pkg/package.json"], {"org/pkg/package.json"}, org),
+        (["org/pkg/package.json"], set(), org),  # deleted
+        (["org/package.json", "org/pkg/package.json"], {"org/pkg/package.json"}, org),
+        (["org/pk/package.json"], set(), []),
+        (["org/pkg/application/package.json"], set(), []),
+        (["lib/package.json"], set(), ["lib"]),
+    ):
+        found = select_projects_for_delta(projects, changed, manifests=frozenset(manifests))
+        assert found == selected, (changed, manifests)
+
+
 def test_root_level_tsconfig_owns_documents_at_the_checkout_root() -> None:
     """Vite/Angular roots use tsconfig.app.json at the checkout root."""
     assert _MOD.project_scope("tsconfig.app.json") == "."
@@ -2852,6 +2874,45 @@ def test_a_member_directory_named_like_a_config_selects_that_member(tmp_path: Pa
     assert projects == ["x.json", "y"]
     _commit(tmp_path, "init")
     assert _selected(tmp_path, projects, "x.json/tsconfig.json") == ["x.json"]
+
+
+def test_a_package_json_above_a_member_selects_the_member_it_scopes(tmp_path: Path) -> None:
+    """TypeScript 5.9.3 reads a file's `type`, `imports` and self-named `exports` from the
+    nearest `package.json` above it: with NodeNext, `pkg/app/a.ts` imports `#shared`
+    through `pkg/package.json`, and retargeting it from `./app/one.js` to `./app/two.js`
+    moves the import (`tsc --traceResolution`). The window selects `pkg/app`, not `lib`,
+    and so does one that deletes the manifest, which was nearest at the base. With a
+    `package.json` of its own in `pkg/app`, the one above it selects none."""
+    node = {"module": "nodenext", "moduleResolution": "nodenext", "noEmit": True}
+    leaf = json.dumps({"compilerOptions": node, "include": ["."]})
+    _write(tmp_path, "package.json", json.dumps({"name": "root", "private": True}))
+    _write(tmp_path, "tsconfig.json", _umbrella("pkg/app", "lib"))
+    for member in ("pkg/app", "lib"):
+        _write(tmp_path, f"{member}/tsconfig.json", leaf)
+    _write(tmp_path, "pkg/app/a.ts", 'import { v } from "#shared";\nexport const w = v;\n')
+    _write(tmp_path, "pkg/app/one.ts", "export const v = 1;\n")
+    _write(tmp_path, "pkg/app/two.ts", 'export const v = "two";\n')
+    _write(tmp_path, "lib/l.ts", "export const l = 1;\n")
+    projects = discover_umbrella_projects(tmp_path)
+    assert projects == ["pkg/app", "lib"]
+
+    def manifest(target: str) -> None:
+        imports = {"#shared": target}
+        _write(tmp_path, "pkg/package.json", json.dumps({"type": "module", "imports": imports}))
+
+    manifest("./app/one.js")
+    base = _commit(tmp_path, "base")
+    manifest("./app/two.js")
+    head = _commit(tmp_path, "head")
+    assert _selected(tmp_path, projects, "pkg/package.json", base=base) == ["pkg/app"]
+    (tmp_path / "pkg/package.json").unlink()
+    _commit(tmp_path, "delete")
+    assert _selected(tmp_path, projects, "pkg/package.json", base=head, deleted=True) == ["pkg/app"]
+    _write(tmp_path, "pkg/app/package.json", json.dumps({"type": "module"}))
+    base = _commit(tmp_path, "own")
+    manifest("./app/one.js")
+    _commit(tmp_path, "shadowed")
+    assert _selected(tmp_path, projects, "pkg/package.json", base=base) == []
 
 
 def _collapsed(root: Path, member_config: str, base: str, head: str, *others: str) -> str:

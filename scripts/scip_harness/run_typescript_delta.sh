@@ -15,8 +15,9 @@
 #
 # scip-typescript has no per-file mode, so a named or discovered project is
 # indexed as a whole. A delta still bounds the converted output with
-# --changed-files, and only the projects that contain those files are indexed
-# unless a shared config or lockfile changed. A window that changes a manifest,
+# --changed-files, and only the projects that contain those files, or that lie below a
+# changed package.json nearest to them, are indexed unless a shared config or lockfile
+# changed. A window that changes a manifest,
 # lockfile, tsconfig or jsconfig of one project, or of a selected member, or a
 # config a reference or a named project reads a project through, or one any of them
 # extends, or an umbrella tsconfig the member list is read from (every member, then),
@@ -546,15 +547,15 @@ if [[ "$BASE" != "--full" ]]; then
     if [[ -s "$WORK/filtered" ]]; then
       mapfile -t -d '' PROJECTS <"$WORK/filtered"
     else
-      # An empty filter is a real empty selection (e.g. an unowned
-      # package.json or TypeScript file). Do not keep the full member set.
+      # An empty filter is a real empty selection (e.g. a package.json nearest to no
+      # member, or an unowned TypeScript file). Do not keep the full member set.
       PROJECTS=()
     fi
-    # A package manifest, lockfile, tsconfig or jsconfig in a selected member (or a
-    # shared root config, a config a reference names, or a config one of them extends)
-    # can change resolution, and so can an explicit member's own config whatever it is
-    # named: the selector rebuilds that member for it, and a config-only window must
-    # convert what it reindexed.
+    # A package manifest, lockfile, tsconfig or jsconfig in a selected member (or the
+    # package.json nearest above it, a shared root config, a config a reference names,
+    # or a config one of them extends) can change resolution, and so can an explicit
+    # member's own config whatever it is named: the selector rebuilds that member for
+    # it, and a config-only window must convert what it reindexed.
     # Convert the full selected indexes; keep TypeScript deletions so removed files
     # still drop out of the compiler rows. An unowned config does not rebuild anyone.
     if [[ ${#PROJECTS[@]} -gt 0 ]] && has_config; then
