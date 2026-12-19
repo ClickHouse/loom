@@ -25,7 +25,10 @@ own legs), holding ids, counts and digests, never a value; the rows of a run go 
 fail-open insert per namespace, awaited through a shield so a late cancel never drops one.
 Per-process breakers report their transitions as `live.breaker` audit rows, which
 `leg_states` reads across the deployment. Under private work a leg's metric, span and log
-lines are dropped, as all of that work's are: its audit row is its only record.
+lines are dropped, as all of that work's are, and its audit row names only its
+registration and operation: its state, reason, counts and time, and its breaker's
+transitions, say what a person's own account answered, which no reader of the namespace
+may learn.
 """
 
 from __future__ import annotations
@@ -46,6 +49,7 @@ from server.auth.context import principal_of
 from server.core import instances, request_work, tenant_slots
 from server.core.background import TaskSet, retrieve_task
 from server.core.ch import get_client
+from server.core.diagnostics import codes_only
 from server.core.logging_config import request_id_var
 from server.core.read_envelope import LegState
 from server.core.ttl_cache import TtlCache
@@ -220,25 +224,11 @@ async def run_service_legs(legs: Sequence[Leg], deadline: float) -> list[LegResu
     return await _run(legs, deadline, _SERVICE_REACH, event="live.service_run")
 
 
-def not_run(leg_id: str, reg: Registration, state: LegState, reason: str) -> LegResult:
-    """The result of a search leg its caller does not start, such as a source past a
-    fan-out limit: it takes no slot, asks no breaker and leaves no audit row, since it
-    reads nothing."""
-    return LegResult(
-        id=leg_id,
-        namespace=reg.namespace,
-        registration_id=reg.source_id,
-        source_name=reg.source_name,
-        engine=reg.engine,
-        operation_id="",
-        credential_mode=reg.credential_mode,
-        state=state,
-        reason=reason,
-        rows=0,
-        bytes=0,
-        locators=(),
-        stats=LegStats(elapsed_ms=0, upstream_calls=0),
-    )
+def not_run(leg: Leg, state: LegState, reason: str) -> LegResult:
+    """The result of a leg its caller does not start, such as a source past a fan-out
+    limit, built as a run builds a leg's: it takes no slot, asks no breaker and leaves no
+    audit row, since it reads nothing."""
+    return _ended(leg, time.monotonic(), state, reason)
 
 
 def request_legs() -> tuple[LegResult, ...]:
@@ -251,8 +241,15 @@ async def _run(
 ) -> list[LegResult]:
     started = time.monotonic()
     service = reach is _SERVICE_REACH
-    actor = _SYSTEM_ACTOR if service else writer_actor(_SYSTEM_ACTOR)
-    request_id = request_id_var.get() or ""
+    audit_rows = functools.partial(
+        _audit,
+        legs,
+        caller_org=reach.org,
+        event=event,
+        actor=_SYSTEM_ACTOR if service else writer_actor(_SYSTEM_ACTOR),
+        request_id=request_id_var.get() or "",
+        private=codes_only(),
+    )
     # Every classification reads at once, and before any leg starts.
     early = await asyncio.gather(*(_classify(leg, reach, started) for leg in legs))
     # No await between creations: every leg starts in this loop turn.
@@ -279,8 +276,7 @@ async def _run(
                 r if r is not None else _cut(legs[i], tasks[i], started)
                 for i, r in enumerate(early)
             ]
-            rows = _audit(legs, cut, reach.org, event=event, actor=actor, request_id=request_id)
-            _TASKS.spawn(rows, name=f"{event}.audit")
+            _TASKS.spawn(audit_rows(cut), name=f"{event}.audit")
             raise
         for task in pending:  # a runner that ignores its deadline
             task.cancel()
@@ -300,8 +296,7 @@ async def _run(
             reason=outcomes.metric_reason(r.reason),
             seconds=(r.stats.elapsed_ms if r.stats else 0) / 1000,
         )
-    rows = _audit(legs, finished, reach.org, event=event, actor=actor, request_id=request_id)
-    await asyncio.shield(_TASKS.spawn(rows, name=f"{event}.audit"))
+    await asyncio.shield(_TASKS.spawn(audit_rows(finished), name=f"{event}.audit"))
     return finished
 
 
@@ -497,17 +492,24 @@ _REGISTRATION_FIELDS: Final = (
 )
 
 
-def _subject(r: LegResult) -> dict[str, Any]:
+def _subject(r: LegResult, *, private: bool) -> dict[str, Any]:
     """A leg's audit subject: ids, counts and digests, never a value, a parameter or a
-    query."""
-    stats = r.stats
-    return {
+    query. A leg run under private work keeps only the fields that name its registration
+    and operation, and `private`: its outcome and work figures say what a person's own
+    account answered, which no reader of the row may learn."""
+    named = {
         "source_id": r.registration_id,
         "source_name": r.source_name,
         "engine": r.engine,
         "credential_mode": r.credential_mode,
         "operation_id": r.operation_id,
         "digest": r.digest,
+    }
+    if private:
+        return {**named, "private": True}
+    stats = r.stats
+    return {
+        **named,
         "params_digest": r.params_digest,
         "state": r.state,
         "reason": r.reason or "",
@@ -529,15 +531,17 @@ async def _audit(
     event: str,
     actor: str,
     request_id: str,
+    private: bool,
 ) -> None:
     """One audit row per leg, one fail-open insert per (org, namespace), all at once. A
     row goes to `caller_org`, or to the registration's org for a run without one (""). The
     row of a leg on another org's registration goes to `caller_org` under no namespace and
     names none of the registration, so that org never learns of the call and the caller's
-    log never holds its names."""
+    log never holds its names. The rows of a `private` run hold no outcome or work
+    figure (`_subject`)."""
     groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for leg, r in zip(legs, results, strict=True):
-        subject = _subject(r)
+        subject = _subject(r, private=private)
         scope = (leg.registration.org, r.namespace)
         if caller_org and caller_org != scope[0]:
             scope = (caller_org, "")
@@ -590,10 +594,14 @@ def _thresholds() -> tuple[int, float]:
 
 
 def _breaker_changed(reg: Registration, old: str, new: str) -> None:
-    """A breaker's transition: written as a `live.breaker` audit row, which `leg_states`
-    reads across the deployment, and counted and logged outside private work."""
+    """A breaker's transition, outside private work: written as a `live.breaker` audit
+    row, which `leg_states` reads across the deployment, counted and logged. A transition
+    under private work leaves no record, since it says whether a person's own account
+    answers."""
     metrics.record_live_breaker_transition(kind=reg.engine, state=new.lower())
     log.info("live breaker %s: %s -> %s", reg.source_id, old.lower(), new.lower())
+    if codes_only():
+        return
     subject = {
         "source_id": reg.source_id,
         "source_name": reg.source_name,

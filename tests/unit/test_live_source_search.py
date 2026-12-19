@@ -215,6 +215,34 @@ async def test_live_search_keeps_only_asker_connected_authorized_sources_and_ori
         assert native.events.count("provider") == native.events.count("membership") == 1
 
 
+async def test_a_connected_leg_audits_its_source_and_nothing_the_account_answered(
+    native, monkeypatch
+):
+    """Fails when a connected source's leg writes its state, hits, bytes or time to its
+    audit row, which every reader of the source's namespace lists: they say what the
+    person's own account answered."""
+    written = []
+
+    async def emit(event, org, namespace, actor, subjects, request_id=""):
+        written.extend((event, namespace, subject) for subject in subjects)
+
+    monkeypatch.setattr(live_search.broker, "_emit", emit)
+    async with _request(native.auth):
+        result = await live_search.search("org", ["allowed"], "question", top_k=2)
+    assert result is not None and len(result.hits) == 1
+    [(event, namespace, subject)] = written
+    assert (event, namespace) == ("live.leg", "allowed")
+    assert subject == {
+        "source_id": native.source.source_id,
+        "source_name": native.source.name,
+        "engine": "native",
+        "credential_mode": "connected",
+        "operation_id": "",
+        "digest": "",
+        "private": True,
+    }
+
+
 @pytest.mark.parametrize(
     "project",
     [
@@ -1137,6 +1165,8 @@ async def test_sources_past_the_limit_read_source_limit_and_are_not_asked(named,
         ("two", "searched", None),
         ("three", "skipped", "source_limit"),
     ]
+    # A leg not asked is built as an asked one is.
+    assert len({r.params_digest for r in result.legs}) == 1
     assert [asked[0] for asked in named.asked] == ["one", "two"]
     # Each searched source asks for its share of the budget.
     assert {asked[2] for asked in named.asked} == {3}

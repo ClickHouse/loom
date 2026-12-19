@@ -812,10 +812,10 @@ extraction that fails outright is not a drop: `set_from_messages` answers 502
 Each web process counts the live legs it ran outside private work: a read of a registered
 upstream at request time ([live broker](../../architecture/live-broker.md)). A leg run
 under private work, as every connected source's native search is, records none of these,
-no span and no log line; its `live.leg` audit row is its only record
-([private work](../../architecture/live-broker.md#private-work)). Every attribute is a
-closed set; no metric names a registration, which the `live.leg` and `live.breaker` audit
-rows do.
+no span and no log line; its `live.leg` audit row, which names the source with no
+outcome, is its only record ([private work](../../architecture/live-broker.md#private-work)).
+Every attribute is a closed set; no metric names a registration, which the `live.leg` and
+`live.breaker` audit rows do.
 
 | Metric                          | Type      | Meaning                                                                                                                                                                                                                                                    |
 | ------------------------------- | --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

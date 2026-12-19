@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 
 from server.core import request_work
+from server.core.diagnostics import private_work
 from server.core.read_envelope import LEG_REASONS
 from server.knowledge.app import live_search
 from server.live.app import broker
@@ -534,6 +535,39 @@ async def test_one_audit_row_per_leg_holds_no_value(
     text = json.dumps(subjects)
     assert "value-only-in-the-params" not in text and "question" not in text
     assert subjects[1]["operation_id"] == "recent" and len(subjects[1]["digest"]) == 64
+
+
+async def test_a_private_leg_leaves_a_row_that_names_its_source_and_nothing_it_read(
+    engine: ScriptedEngine, rows: list[dict[str, Any]]
+) -> None:
+    """Fails when a leg run under private work writes its state, reason, counts or time,
+    or its breaker's transitions, to the audit log, where every reader of the source's
+    namespace lists them: they say what a person's own account answered."""
+    answers = registration("answers", credential_mode="connected")
+    fails = registration("fails", credential_mode="connected")
+    engine.script("live:answers", Answer(items=2))
+    engine.script("live:fails", Fail())
+    with private_work():
+        for _ in range(3):
+            legs = [leg(answers, engine), leg(fails, engine)]
+            results = await broker.run(legs, time.monotonic() + 2, reach())
+    await _drain()
+    assert [(r.state, r.rows) for r in results] == [("searched", 2), ("unavailable", 0)]
+    assert broker._breaker(fails).state == "OPEN"
+    assert [r["event"] for r in rows] == ["live.leg"] * 6
+    assert [r["subject"] for r in rows[-2:]] == [
+        {
+            "source_id": reg.source_id,
+            "source_name": reg.source_name,
+            "engine": "native",
+            "credential_mode": "connected",
+            "operation_id": "",
+            "digest": "",
+            "private": True,
+        }
+        for reg in (answers, fails)
+    ]
+    assert {r["namespace"] for r in rows} == {"team"}
 
 
 async def test_service_legs_are_audited_as_service_runs_and_kept_out_of_the_request(

@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from server.core import ch
+from server.core.background import retrieve_task
 from server.core.errors import LoomServerError, caller_text
 from server.core.read_envelope import (
     Applied,
@@ -290,7 +291,7 @@ async def _stop(tasks: Iterable[asyncio.Task[SectionResult]]) -> None:
     if running := [task for task in tasks if not task.done()]:
         await asyncio.wait(running, timeout=_CANCEL_WAIT_S)
     for task in tasks:
-        task.add_done_callback(_retrieve)
+        task.add_done_callback(retrieve_task)
 
 
 async def _timed(section: Section, plan: SearchPlan) -> SectionResult:
@@ -320,12 +321,6 @@ def _outcome(name: str, task: asyncio.Task[SectionResult]) -> SectionResult:
 def _cut(name: str) -> SectionResult:
     leg = LegCoverage(leg=name, state="cut_off", reason="deadline")
     return SectionResult(name, {"results": [], "cut_off": "deadline"}, leg)
-
-
-def _retrieve(task: asyncio.Task[Any]) -> None:
-    """Take a late section's outcome, so its error is not reported as never retrieved."""
-    if not task.cancelled():
-        task.exception()
 
 
 def _code(error: BaseException) -> str:

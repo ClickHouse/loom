@@ -89,9 +89,9 @@ What counts:
 | `cut_off: deadline`; `unavailable: upstream_error` of no class, `timeout` or `other`                                                                                                        | failure                     |
 | an `upstream_error` the upstream gave this one request (`unknown_identifier`, `access_denied`, `limit`, `columns_mismatch`), a refusal, a skip, `not_found`, `rate_limited`, a cancellation | no verdict: frees the probe |
 
-Each transition is written as a `live.breaker` audit row with its `from` and `to` states,
-under the registration's name and namespace as its latest leg gave them, and, outside
-private work, logged and counted in `loom.live.breaker_transitions`.
+Outside [private work](#private-work), each transition is written as a `live.breaker`
+audit row with its `from` and `to` states, under the registration's name and namespace as
+its latest leg gave them, logged, and counted in `loom.live.breaker_transitions`.
 
 ## Spans and audit rows
 
@@ -110,6 +110,10 @@ and its parameters, or of the statement), `params_digest`, `state`, `reason`, `r
 rows of one run go in one fail-open insert per namespace, answered once ClickHouse queued
 them, and awaited through a shield so a late cancel never drops one.
 
+A leg run under [private work](#private-work) leaves the same row with only the fields
+that name its registration and operation (`source_id`, `source_name`, `engine`,
+`credential_mode`, `operation_id`, `digest`) and `private: true`.
+
 A leg's row goes to the caller's org; Loom's own legs and a run without a token write to
 the registration's. The row of a leg on another org's registration, which read
 `not_found`, goes to the caller's org under no namespace, with the fields that name the
@@ -120,7 +124,8 @@ caller's log holds none of its names, and `leg_states` leaves the row out.
 `broker.leg_states(org, namespaces)` reads each registration's state across the
 deployment from these rows: its outcomes over the last day, and its breaker, open when
 any live process's last transition opened it (a process that stopped beating is left
-out). Legs in flight are per process and not served.
+out). A private leg's row holds no outcome and is left out. Legs in flight are per process
+and not served.
 
 ## Reach
 
@@ -140,8 +145,14 @@ A request that reads a mirrored or connected source runs as private work, which 
 what it read out of logs, spans and metrics ([the mirror](document-sources.md#the-mirror)).
 Every connected source's native search runs so. A leg run under private work records no
 metric, opens no span, sends no `traceparent`, and its failure and breaker log lines are
-dropped: its `live.leg` audit row is its only record, and its breaker's transitions leave
-only their `live.breaker` rows.
+dropped. Its `live.leg` audit row is its only record, and it names the registration and
+the operation alone. The leg's state, reason, counts and time say what a person's own
+account answered: [the mirror rule](document-sources.md#access-follows-the-source) keeps a
+marked request's work figures and outcome from every reader of the namespace, an
+administrator included, so the row holds none of them, and the breaker's transitions,
+which say the same, leave no row. What the row keeps is what readers already see: the
+actor and time a marked request's own event row shows, and the source, which
+`knowledge.source.list` lists to every reader of its namespace.
 
 ## Metrics
 
@@ -151,8 +162,8 @@ refusal reason, empty for none and `other` for anything else, so every attribute
 closed set ([telemetry](../features/observability/telemetry.md#live-legs)). The alerts
 `LoomLiveLegFailing`, `LoomLiveCeilingHits` and `LoomLiveBreakerOpen` read them
 ([alerts](../operations/alerts.md#loomlivelegfailing)). They count only the legs run
-outside [private work](#private-work), so a connected source's search is in none of them;
-its `live.leg` and `live.breaker` audit rows, and `broker.leg_states`, report it.
+outside [private work](#private-work), so a connected source's search is in none of them,
+and its `live.leg` rows hold no outcome.
 
 ## Rolling upgrades
 

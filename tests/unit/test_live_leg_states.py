@@ -92,14 +92,15 @@ async def test_the_audit_reads_filter_on_the_org_and_bound_their_rows(
     assert all("LIMIT {limit:UInt32}" in sql for sql, _ in client.calls)
 
 
-def _leg_row(namespace: str, source_id: str, state: str, reason: str = "") -> str:
-    subject = {
+def _leg_row(
+    namespace: str, source_id: str, state: str = "", reason: str = "", *, private: bool = False
+) -> str:
+    subject: dict[str, Any] = {
         "source_id": source_id,
         "source_name": "docs" if source_id else "",
         "engine": "native" if source_id else "",
-        "state": state,
-        "reason": reason,
     }
+    subject.update({"private": True} if private else {"state": state, "reason": reason})
     return (
         "INSERT INTO loom.audit_log (event_type, org, namespace, actor, subject, request_id) "
         f"VALUES ('live.leg', 'acme', '{namespace}', 'system:live', '{json.dumps(subject)}', '')"
@@ -107,16 +108,18 @@ def _leg_row(namespace: str, source_id: str, state: str, reason: str = "") -> st
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-async def test_a_leg_row_that_names_no_registration_is_left_out_of_the_outcomes(
+async def test_a_leg_row_with_no_registration_or_outcome_is_left_out_of_the_outcomes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the day's outcomes over every namespace count the row of a leg on
-    another org's registration, which goes to the caller's org with no source named."""
+    another org's registration, which goes to the caller's org with no source named, or
+    the row of a leg run under private work, which holds no outcome."""
     client = LocalCH(
         ddl("audit_log"),
         _leg_row("team", "s1", "searched"),
         _leg_row("team", "s1", "cut_off", "deadline"),
         _leg_row("", "", "not_found"),
+        _leg_row("team", "s2", private=True),
     )
     monkeypatch.setattr(audit_reads, "get_client", lambda: client)
     rows = await audit_reads.outcomes_24h("acme", None)

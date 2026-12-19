@@ -380,16 +380,25 @@ def _leg(ask: _Ask, query: str, runner: Runner) -> Leg:
 
 
 async def _run_legs(
-    org: str, auth: AuthInfo, query: str, asked: Sequence[_Ask], deadline: float
+    org: str,
+    auth: AuthInfo,
+    query: str,
+    asked: Sequence[_Ask],
+    deadline: float,
+    *,
+    limit: int | None = None,
 ) -> tuple[list[LegResult], dict[str, Contribution]]:
-    """One live leg per source in `asked`, all at once. The legs stop halfway to
-    `deadline`, which leaves the rest of it to renew their hits."""
+    """One live leg per source in `asked`, all at once, but for the sources past the
+    first `limit`, which are not asked and read `skipped` with `source_limit`. The legs
+    stop halfway to `deadline`, which leaves the rest of it to renew their hits."""
     parts: dict[str, Contribution] = {}
     legs = [_leg(ask, query, _connected_runner(org, ask, deadline, parts)) for ask in asked]
+    limit = len(legs) if limit is None else limit
     search_deadline = (time.monotonic() + deadline) / 2
-    results = await broker.run(legs, search_deadline, broker.request_reach(auth))
+    results = await broker.run(legs[:limit], search_deadline, broker.request_reach(auth))
     if any(_dropped(r) for r in results):
         degradations.partial("knowledge", "live_results_dropped")
+    results.extend(broker.not_run(leg, "skipped", "source_limit") for leg in legs[limit:])
     return results, parts
 
 
@@ -486,16 +495,11 @@ async def search(
         except Exception:  # noqa: BLE001 — optional private search never exposes account/provider detail
             raise BackendUnavailableError("the live sources could not be searched") from None
         limit = settings.knowledge_live_search_max_sources
-        searched, unasked = selected[:limit], selected[limit:]
         budget = min(top_k, settings.knowledge_live_search_max_hits)
-        quota = math.ceil(budget / len(searched))
-        asked = [_Ask(source, quota) for source in searched]
-        results, parts = await _run_legs(org, auth, query, asked, deadline)
+        quota = math.ceil(budget / min(len(selected), limit))
+        asked = [_Ask(source, quota) for source in selected]
+        results, parts = await _run_legs(org, auth, query, asked, deadline, limit=limit)
         contributions, legs = _fill(results, parts, budget, named=False)
-        legs.extend(
-            broker.not_run(_leg_id(source), _registration(source), "skipped", "source_limit")
-            for source in unasked
-        )
         return LiveResult(tuple(contributions), deadline, legs=tuple(legs))
 
 

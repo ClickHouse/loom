@@ -25,6 +25,7 @@ WHERE org = {{org:String}}{scope}
   AND event_type = 'live.leg'
   AND ts >= now64(3) - INTERVAL 1 DAY
   AND JSONExtractString(subject, 'source_id') != ''
+  AND NOT JSONExtractBool(subject, 'private')
 GROUP BY namespace, source_id, outcome
 LIMIT {{limit:UInt32}}
 """
@@ -61,7 +62,8 @@ def _params(org: str, namespaces: list[str] | None) -> dict[str, Any]:
 async def outcomes_24h(org: str, namespaces: list[str] | None) -> list[dict[str, Any]]:
     """Live legs per (namespace, registration, outcome) over the last day; `outcome` is
     `<state>` or `<state>:<reason>`. `namespaces` None reads every namespace of `org`. A
-    row that names no registration, a leg on another org's, is left out."""
+    row that names no registration, a leg on another org's, and a private leg's row,
+    which holds no outcome, are left out."""
     with query_tag("live.leg_states"):
         rows = await get_client().query_all(
             _statement(_OUTCOMES, namespaces), params=_params(org, namespaces)
