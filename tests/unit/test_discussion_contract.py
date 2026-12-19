@@ -94,6 +94,8 @@ DOCUMENTS = [
     ({"ingested_format": "transcript", "source_kind": "recording"}, "meeting"),
     ({"source_kind": "slack", "source_item_type": "slack_thread"}, "chat"),
     ({"source_kind": "github", "source_item_type": "issue_thread"}, "chat"),
+    ({"source_kind": "", "source_item_type": "email_thread"}, "chat"),
+    ({"source_item_type": ["email_thread"]}, ""),
     ({"source_kind": "linear", "source_item_type": ""}, ""),
     ({"source_kind": "notion", "source_item_type": "other_document"}, ""),
     ({"ingested_format": "pdf"}, ""),
@@ -103,8 +105,11 @@ DOCUMENTS = [
 def test_which_documents_are_discussions() -> None:
     assert [discussion_kind(metadata) for metadata, _ in DOCUMENTS] == [k for _, k in DOCUMENTS]
     assert discussion_kind({"source_item_type": "issue_thread"}) == "chat"
-    # Readers know an issue thread before any source writes one.
-    assert "issue_thread" in discussion.ITEM_TYPES
+    # An email thread's turns are its messages, as a chat's are.
+    assert discussion_kind({"source_item_type": "email_thread"}) == "chat"
+    # Readers know issue and email threads before any source writes one.
+    assert {"issue_thread", "email_thread"} <= set(discussion.ITEM_TYPES)
+    assert set(discussion.THREAD_ITEM_TYPES) <= set(discussion.ITEM_TYPES)
     assert discussion.SLACK_ITEM_TYPES < set(discussion.ITEM_TYPES)
 
 

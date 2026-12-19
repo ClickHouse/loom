@@ -18,10 +18,15 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
 
-from server.knowledge.domain.discussion import Participant, Turn, TurnMap
+from server.knowledge.domain.discussion import (
+    DOCUMENT_MAX_BYTES,
+    Participant,
+    Turn,
+    TurnMap,
+    block_spans,
+    fit_blocks,
+)
 
-# not a setting: a document's text stays under the document upload bound of 4,000,000 bytes.
-DOCUMENT_MAX_BYTES = 3_900_000
 # Why a comment is left out of the text, each counted in `ComposedIssue.dropped`.
 DROP_REASONS = ("ignored_author", "hidden", "empty")
 # Alt texts that name nothing, compared case-folded after stripping: an image or tag with
@@ -159,43 +164,28 @@ def compose_issue(
         body=body,
         hidden=False,
     )
-    parts: list[tuple[str, IssueComment | None]] = [(head, None)]
+    fixed: list[tuple[str, IssueComment | None]] = [(head, None)]
     if body.strip():
-        parts.append((body, opener))
-    # Each block costs its text and the blank line before it. The line that counts the
-    # comments left out is paid for only when one is left out.
-    costs = [len(block.encode()) + 2 for block, _ in said]
-    room = max_bytes - len("\n\n".join(text for text, _ in parts).encode())
-    cut = 0
-    if costs and sum(costs) > room:
-        room -= len(_omitted(len(costs)).encode()) + 2
-        while costs and room >= costs[-1]:
-            room -= costs.pop()
-        cut = len(costs)
-        parts.append((_omitted(cut), None))
-    parts += said[cut:]
+        fixed.append((body, opener))
+    parts, cut = fit_blocks(fixed, said, _omitted, max_bytes)
     people, index = _participants([opener, *(c for _, c in said[cut:])])
-    turns: list[Turn] = []
-    at = 0
-    for text, by in parts:
-        if by is not None:
-            turns.append(
-                Turn(
-                    len(turns) + 1,
-                    by.author,
-                    index.get(by.author_id or by.author, -1),
-                    None,
-                    None,
-                    by.created_at,
-                    at,
-                    at + len(text),
-                    by.url,
-                    None,
-                    author_kind="bot" if by.non_human else "person",
-                )
-            )
-        at += len(text) + 2
-    return ComposedIssue("\n\n".join(text for text, _ in parts), tuple(turns), people, dropped, cut)
+    turns = tuple(
+        Turn(
+            n,
+            by.author,
+            index.get(by.author_id or by.author, -1),
+            None,
+            None,
+            by.created_at,
+            start,
+            end,
+            by.url,
+            None,
+            author_kind="bot" if by.non_human else "person",
+        )
+        for n, (start, end, by) in enumerate(block_spans(parts), 1)
+    )
+    return ComposedIssue("\n\n".join(text for text, _ in parts), turns, people, dropped, cut)
 
 
 # A fence opens at a line whose stripped start is a run of three or more backticks or
@@ -355,7 +345,6 @@ def _shown(alt: str) -> str:
 
 
 __all__ = [
-    "DOCUMENT_MAX_BYTES",
     "DROP_REASONS",
     "ComposedIssue",
     "IgnoreLists",
