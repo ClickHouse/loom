@@ -919,17 +919,25 @@ async def test_the_doctor_reads_the_analyst_compute_too(
 async def test_the_doctor_checks_the_serving_compute_alone_past_an_analyst_it_cannot_reach(
     postgres: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The analyst compute's failure is a problem of its own, and the serving compute's
-    checks, its link line and its probe still run."""
+    """An analyst compute that cannot be connected is a problem of its own, and the serving
+    compute's checks, its link line and its probe still run."""
     _refused(monkeypatch)
     ch = _doctored(granted=0)
     [(name, grade, text), link] = await app.doctor_checks(ch)
     assert (name, grade) == ("sql_surface", "FAIL")
     assert "lacks CREATE NAMED COLLECTION" in text
     assert "Loom could not connect to LOOM_CH_ANALYST_HOST (analyst.internal): " in text
+    assert "loom migrate" not in text  # the surface is open: the host is what to fix
     assert link == ("sql_surface_link", "FAIL", "LOOM_PG_DSN's sslmode is unset, not verify-full")
     assert ch.statements("count() AS n FROM loom.sql_surface_")
     assert postgres["hosts"] == [""]
+
+
+async def test_the_doctor_checks_the_serving_compute_alone_past_analyst_replicas_it_cannot_read(
+    postgres: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An analyst compute that connects but whose replicas cannot be read is left out of
+    the source, link and probe checks."""
 
     def unread(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         raise server_error("All connection tries failed", code=279)
@@ -939,7 +947,6 @@ async def test_the_doctor_checks_the_serving_compute_alone_past_an_analyst_it_ca
     analyst.on("named_collections_storage.type", unread)
     analyst.on("FROM loom.sql_surface_link_pg", [_link(host="an0", ssl="false")])
     _analyst_compute(monkeypatch, analyst)
-    postgres["hosts"].clear()
     [(name, grade, text), link] = await app.doctor_checks(_doctored())
     assert (name, grade) == ("sql_surface", "FAIL")
     assert text.startswith("LOOM_CH_ANALYST_HOST's replicas were not read: ")

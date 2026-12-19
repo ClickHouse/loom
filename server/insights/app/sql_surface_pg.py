@@ -179,7 +179,9 @@ async def _open(computes: list[Any], conn: Any, name: str, deployment: str) -> s
     link = _link()
     if problem := surface_pg.link_problem(link):
         raise Unprovisioned(problem)
-    replicated, storage = await _replicas(computes)
+    replicated, storage = await store.replicas(ch)
+    if len(computes) > 1:
+        storage |= (await store.replicas(computes[1]))[1]
     if replicated and (
         local := {h: s for h, s in storage.items() if s not in surface_pg.SHARED_STORAGE}
     ):
@@ -226,18 +228,20 @@ async def _computes(ch: Any, problems: list[str] | None = None) -> AsyncIterator
     """The serving ClickHouse, and the compute LOOM_CH_ANALYST_HOST names when it is set,
     connected for this run. SQL clients are sent to that compute, whose replicas build pools
     of their own from the shared tables: they count in the role's limit and are checked as
-    the serving replicas are. A compute that cannot be connected raises Unprovisioned; with
-    `problems` (`loom doctor`) its reason goes there and the serving ClickHouse is checked
-    alone."""
-    if not settings.ch_analyst_host:
+    the serving replicas are. A compute that cannot be connected raises Unprovisioned, which
+    names `loom migrate` as the next step; with `problems` (`loom doctor`, on a surface that
+    is open) its cause goes there and the serving ClickHouse is checked alone."""
+    host = settings.ch_analyst_host
+    if not host:
         yield [ch]
         return
     try:
         analyst = await _analyst()
-    except Unprovisioned as e:
+    except Exception as e:  # re-raised with its cause, or the doctor's finding
+        cause = f"Loom could not connect to LOOM_CH_ANALYST_HOST ({host}): {error_line(e, 200)}"
         if problems is None:
-            raise
-        problems.append(e.reason)
+            raise Unprovisioned(f"{cause}; run `loom migrate` once it answers") from e
+        problems.append(cause)
         yield [ch]
         return
     try:
@@ -247,25 +251,9 @@ async def _computes(ch: Any, problems: list[str] | None = None) -> AsyncIterator
 
 
 async def _analyst() -> Any:
-    host = settings.ch_analyst_host
-    client = AnalystCHClient(host)
-    try:
-        await client.connect()
-    except Exception as e:  # re-raised with its cause, as nothing tries it again
-        raise Unprovisioned(
-            f"Loom could not connect to LOOM_CH_ANALYST_HOST ({host}): {error_line(e, 200)}; "
-            "run `loom migrate` once it answers"
-        ) from e
+    client = AnalystCHClient(settings.ch_analyst_host)
+    await client.connect()
     return client
-
-
-async def _replicas(computes: list[Any]) -> tuple[bool, dict[str, str]]:
-    """Whether the database is replicated, and each replica's named collection storage by
-    host, over every compute."""
-    replicated, storage = await store.replicas(computes[0])
-    for client in computes[1:]:
-        storage |= (await store.replicas(client))[1]
-    return replicated, storage
 
 
 def _stale_password(e: Exception) -> bool:
