@@ -57,7 +57,7 @@ A refusal that names a target's value (`detail.reason` `unknown_source`,
 quotes with its escapes or as `(name not shown)`, by
 [the rule for a name in an error text](../reference/errors.md#the-error-envelope-over-http).
 A refusal of a `knowledge.legal_hold.*` op that names the namespace writes it by the same
-rule. A `hold_id` that is not a hold's id is refused with
+rule. A `hold_id` that does not read as a hold's id is refused with
 `a legal hold id is H-<number>, where the number is at least 1, has no leading zero and has at most nine digits`.
 
 Coverage reads the head row of each address (`loom.documents FINAL` in SQL,
