@@ -155,9 +155,12 @@ def test_without_fastembed_a_request_naming_it_is_refused(not_installed: None, b
         build("builtin:local")
 
 
-def test_a_stored_builtin_local_stays_a_reranker_without_fastembed(not_installed: None) -> None:
-    """A namespace row written on an install with the extra: each search then fails open
-    and names why in `degraded`, instead of reading as an unconfigured endpoint."""
+def test_a_stored_builtin_local_stays_a_rerank_choice_without_fastembed(
+    not_installed: None,
+) -> None:
+    """A namespace row written on an install with the extra stays a rerank choice, so each
+    search plans as with no reranker and names why in `degraded`, instead of reading it as
+    an unconfigured endpoint."""
     assert is_rerank_choice("builtin:local")
     assert not is_rerank_choice("builtin:local:gone")
     assert not is_rerank_choice("builtin:localX")
@@ -185,7 +188,7 @@ def test_only_a_builtin_local_name_maps_to_a_pinned_alias(name: str, alias: str 
 
 @pytest.mark.asyncio
 async def test_a_namespace_row_holding_builtin_local_keeps_it_behind_the_gateway(
-    monkeypatch: pytest.MonkeyPatch, gateway_required: None
+    monkeypatch: pytest.MonkeyPatch, gateway_required: None, installed: None
 ) -> None:
     class _Client:
         async def query_one(self, *_: Any, **__: Any) -> dict[str, str]:
@@ -536,7 +539,7 @@ async def test_one_search_runs_one_waits_and_the_rest_keep_their_order_at_once(
 
 
 @pytest.mark.asyncio
-async def test_a_stored_alias_the_setting_no_longer_lists_keeps_the_order_and_never_loads(
+async def test_the_rerank_keeps_the_order_for_an_alias_the_setting_does_not_list_and_never_loads(
     stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch, installed: None
 ) -> None:
     """The rerank itself keeps the order for an alias LOOM_LOCAL_RERANKERS does not list,
@@ -1580,7 +1583,7 @@ async def test_a_stored_alias_this_install_cannot_serve_plans_as_no_reranker(
     monkeypatch.setattr(ch, "get_client", lambda: _CH())
     monkeypatch.setattr(settings, "local_rerankers", "minilm-l6")
     monkeypatch.setattr(catalog, "fastembed_installed", lambda: endpoint != "builtin:local")
-    monkeypatch.setattr(R, "_LOCAL_UNSERVED_LOGGED", R.LogOnce())
+    monkeypatch.setattr(R, "_LOCAL_UNSERVED_ROW_LOGGED", R.LogOnce())
     degradations.begin()
     planned = MemorySearchPlan(
         search_mode="bm25_hybrid",
@@ -1602,3 +1605,41 @@ async def test_a_stored_alias_this_install_cannot_serve_plans_as_no_reranker(
     assert replanned.include_top_n_unmatched == sent.include_top_n_unmatched == 0
     assert "unmatched" not in replanned.planes
     assert degradations.current() == [f"rerank:local: input_order_kept ({why})"]
+
+
+@pytest.mark.asyncio
+async def test_each_search_on_a_stored_unserved_alias_notes_it_and_its_row_is_logged_once(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, installed: None
+) -> None:
+    """Each search's config read names the alias in `degraded`; the warning, which names
+    the org and namespace that store it, is logged once per row."""
+    from server.core import ch
+
+    class _CH:
+        async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, str]:
+            return {"rerank_endpoint": "builtin:local:minilm-l12", "rerank_prompt_template": ""}
+
+    monkeypatch.setattr(ch, "get_client", lambda: _CH())
+    monkeypatch.setattr(settings, "local_rerankers", "minilm-l6")
+    monkeypatch.setattr(R, "_LOCAL_UNSERVED_ROW_LOGGED", R.LogOnce())
+    notes = []
+    with caplog.at_level(logging.WARNING, logger=R.log.name):
+        for _ in range(2):
+            degradations.begin()
+            assert await R.get_namespace_rerank_config("acme", "ns") == ("", "")
+            notes.append(degradations.current())
+    assert (
+        notes
+        == [
+            [
+                "rerank:local: input_order_kept (builtin:local:minilm-l12 is not served here:"
+                " LOOM_LOCAL_RERANKERS lists minilm-l6)"
+            ]
+        ]
+        * 2
+    )
+    warned = [m for m in _warned(caplog) if "cannot run" in m]
+    assert warned == [
+        "acme/ns stores a reranker this install cannot run (builtin:local:minilm-l12 is not"
+        " served here: LOOM_LOCAL_RERANKERS lists minilm-l6): not reranked"
+    ]

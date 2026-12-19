@@ -26,8 +26,9 @@ BUILTIN_OPENAI = "builtin:openai"
 # lines of the first ranked units, the definitions an issue's fix changes, and says how
 # sure it is (server/code/app/search/rerank.py).
 BUILTIN_PICK = "builtin:pick"
-# not a setting: the candidates builtin:local scores. Two inferences of 30 dense excerpts
-# fit one 8 s rerank timeout on one ONNX thread, so the one waiter (`_Turns`) still runs.
+# not a setting: the candidates builtin:local scores. On one ONNX thread minilm-l6 scores 30
+# dense 300-character excerpts in 3.6 s, so two fit one 8 s timeout and the one waiter
+# (`_Turns`) still runs.
 LOCAL_RERANK_TOP = 30
 
 

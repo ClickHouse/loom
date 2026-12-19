@@ -347,14 +347,9 @@ _LOCAL_LOAD_FAILED_LOGGED = LogOnce()
 # Aliases a search named that this install does not serve (`local_rerankers` does not list
 # them, or fastembed is missing), logged once per process.
 _LOCAL_UNSERVED_LOGGED = LogOnce()
-
-
-def _note_local_unserved(alias: str, unserved: str) -> None:
-    """A builtin:local alias this install does not serve: logged once per alias, and
-    named in `degraded` on each search."""
-    if _LOCAL_UNSERVED_LOGGED.first(alias):
-        log.warning("%s; searches naming it keep their input order", unserved)
-    _degradations.partial("rerank:local", "input_order_kept", unserved)
+# (org, namespace) pairs whose stored builtin:local alias this install does not serve,
+# logged once per process so an operator can find the rows to change.
+_LOCAL_UNSERVED_ROW_LOGGED = LogOnce()
 
 
 async def _rerank_with_builtin_local(
@@ -379,7 +374,9 @@ async def _rerank_with_builtin_local(
     from server.observability.otel import traced
 
     if unserved := local_rerank_unserved(alias, settings.local_reranker_aliases()):
-        _note_local_unserved(alias, unserved)
+        if _LOCAL_UNSERVED_LOGGED.first(alias):
+            log.warning("%s; searches naming it keep their input order", unserved)
+        _degradations.partial("rerank:local", "input_order_kept", unserved)
         return candidates
     # Checked as a provider is, though nothing is sent: a switched-off org gets no rerank
     # here either. Outside the fail-open: a refusal is an error, not a kept order.
@@ -551,7 +548,7 @@ async def get_namespace_rerank_config(
 ) -> tuple[str, str]:
     """Look up (rerank_endpoint, rerank_prompt_template) for a namespace.
 
-    Returns ("", "") when not configured.
+    Returns ("", "") when none is set or the stored one cannot run here.
     """
     try:
         if pg.enabled():
@@ -602,6 +599,13 @@ async def get_namespace_rerank_config(
         # Stored before its alias left `local_rerankers`, or on an install without
         # fastembed: the search plans as with no reranker, so it takes no reranker's wider
         # pool or unmatched rows that nothing would order, and says why in `degraded`.
-        _note_local_unserved(alias, unserved)
+        if _LOCAL_UNSERVED_ROW_LOGGED.first((org, namespace)):
+            log.warning(
+                "%s/%s stores a reranker this install cannot run (%s): not reranked",
+                org,
+                namespace,
+                unserved,
+            )
+        _degradations.partial("rerank:local", "input_order_kept", unserved)
         return "", ""
     return (endpoint, row.get("rerank_prompt_template") or "")
