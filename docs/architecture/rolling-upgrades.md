@@ -8367,9 +8367,10 @@ in ClickHouse as before.
      unchanged write by a reader does not parse again a record whose warning N stored,
      and a write that changes the text does. N words the refusal of an unknown
      repository (`document_repo`, a source's `repo`, `code.draft_doc`,
-     `code.draft_targets`) with no reference when any part of the reduction of the
-     value to `host/owner/name` holds an `@`, also one past the three shown, and when
-     the value holds a `?` or a `#`: a refusal names no reference that holds one. A
+     `code.draft_targets`) with no reference when the value has no repository
+     identity, an `@` in a part of its reduction to `host/owner/name` past the three
+     shown included, and when the value holds a `?` or a `#`: a refusal names no
+     reference that holds one. A
      parse record's rules digest holds no reference, so neither build parses the
      other's records again, and no stored row is rewritten. After a rollback N-1 reads
      an empty `document_repo_ref`, `scope_ref` and `declared` as one never set, and
@@ -8378,29 +8379,89 @@ in ClickHouse as before.
      `tests/unit/test_automatic_anchor_switches.py`, `tests/unit/test_marks_read.py`,
      `tests/unit/test_anchoring.py` and `tests/unit/test_code_remote_spec.py` check
      N's side.
-     A run's repository name holds no part with an `@`. In these sentences N-1 is the
-     build before them. For the `repo` of `run.begin` and `run.progress`, N stores the
-     run's `repo_name` as `""`, beside the repository id the value derives, when the
-     `owner/name` of the value, or a path part after it, holds an `@`; N-1 stores the
-     name cut from the value. A value that derives no id (`owner/name@v2` that the
-     code registry does not hold for the caller) leaves the run on N with no
-     repository. A repository the code registry holds, and the caller
-     reads, is stored under the registry's name on both builds, a name that holds an
-     `@` included. N answers a stored `repo_name` that holds an `@` as `""` (`repo` of
-     `run.get` and `run.active`, and in `repos_read` the name of a repository
-     `my_repos` asks for, where the registry gives the caller none), names the
-     repository by its id in `visible_to`, where the run has one, and copies `""`
-     for a name that holds an `@`, the run's stored one or the registry's for the
-     repository a report names, into the rows of `loom.code_run_links` a report or a
-     close writes for the run's commits and pull request; N-1 answers and copies the
-     name unchanged. The PR history pass carries the stored name of a link on both
-     builds, a link row is kept until its run is erased, and no op answers the name of
-     a link. No stored row is rewritten: `loom.run_state`
-     drops a row 30 days after its last update. After a rollback N-1 reads an empty
-     `repo_name` as one never set. `tests/unit/test_repo_ref.py`,
+     A reference with no repository identity names no repository id and no name. In
+     these sentences N-1 is the build before them. A reference has an identity when
+     its reduction to `host/owner/name` names a host and holds no `@`, `?` or `#` in
+     any part, the first three or one past them; the host part is read after its last
+     `@`, so for `login@host:path` with an `@` in its login N derives the id of the
+     `host/owner/name` after it. From a reference
+     with none N derives no `host/owner/name`, no id and no name, wherever it reads
+     one: the `repo` of `run.begin` and `run.progress`, of `memory.instructions_sync`
+     and `memory.instructions_plan` (refused with a 422) and of `decision.pr_block`, a
+     `loom-repo:` value, a
+     repository URL in a memory's text, and the remote of a checkout that
+     `loom ingest-transcript` and `loom import-native-memory` tag by, which then carries
+     its `project:` tag alone. The id the two commands tag is the one the coding-agent
+     plugins stamp from the same remote of at most 1,024 characters, from the plugin
+     version that reduces a remote by this rule; a plugin before that version can stamp
+     another id, or one where the commands tag none, as for a remote that holds a `?`,
+     a `#` or an `@` other than the one that ends its login. N resolves such a
+     reference as it resolves an
+     `owner/name`, by the name the code registry holds for the caller: a run is stored
+     under that repository's id and name, else with no repository, and
+     `decision.pr_block` answers its 404 for one the registry does not hold. A replica
+     of N-1 reads such a reference by its own rule, so while both builds serve one
+     request can be filed under an id by one replica and under the registry's, or
+     under none, by the other. N answers a stored repository id as stored, whichever
+     build stored it: a memory tagged `repo:<id>` keeps its tag and is found by it,
+     and an `X-Loom-Repo` id is taken as sent. N reads a `host/owner/name` a client
+     sends as written; the Python SDK reduces a reference by this rule from the
+     release that carries it. Its `loom why`, `loom catch-up`, `loom runs` and
+     `loom pr decisions` exit 2, with nothing sent and a line that holds none of the
+     value, for a `--repo` with no `host/owner/name` that holds `://`, an `@`, a `?` or
+     a `#`; `loom pr decisions` takes a `host/owner/name` or a URL that names one, so
+     it names no repository whose remote names none. Its `loom docs` commands read a
+     `--repo` and the checkout's origin, and `loom skill save` its `--source-repo`, by
+     the same rule: one that names a `host/owner/name` is sent and printed as its host
+     and path alone, every part of the path included, any other as given when it holds
+     none of the four, and one that names no `host/owner/name` and holds one of them is
+     sent nowhere and printed nowhere. A command that looks the repository up before
+     it acts asks `code.repos` by the `owner/name` of the reference, and `--repo` with
+     the host and path of the repository, its `repo:<id>` or its code namespace names
+     a repository whose remote is not sent. `loom doctor` asks `code.repos` by the
+     last two parts of the origin's reduction, and asks nothing and prints no part of
+     an origin with no identity. The coding-agent plugins reduce a checkout's remote
+     and their configured repository by this rule from the plugin version that
+     carries it: for a remote with no identity the checkout carries no `repo:` tag,
+     and the plugin sends no `X-Loom-Repo`, an empty `repo` with `run.begin` and none
+     with `run.intent`, no `repo_id` or `repo_slug` and no `code.repos` candidate. A plugin
+     before that version reduces a remote by its own rule, and N reads the
+     `host/owner/name` and the id it sends as written.
+     An entry of the code registry has one id
+     on both builds, derived from its remote whatever the path of that remote holds,
+     so `code.repos`, the repository documents pass, the anchor pass and the run links
+     name it alike on both and no pass sees an id change; a repository whose remote
+     has no identity is named by its `repo:<id>`, its code namespace or its
+     `owner/name`. A repository the code registry holds, and the caller reads, is
+     stored under the registry's name on both builds, a name that holds an `@`
+     included. N answers a stored `repo_name` that holds an `@`, a `?` or a `#` as
+     `""` (`repo` of `run.get` and `run.active`, and in `repos_read` the name of a
+     repository `my_repos` asks for, where the registry gives the caller none), names
+     the repository by its id in `visible_to`, where the run has one, and copies `""`
+     for such a name, the run's stored one or the registry's for the repository a
+     report names, into the rows of `loom.code_run_links` a report or a close writes
+     for the run's commits and pull request; a replica of N-1 answers and copies a
+     stored name by its own rule. The PR history pass carries the stored name of a
+     link on both builds, a link row is kept until its run is erased, and no op
+     answers the name of a link. No stored row is rewritten: `loom.run_state` drops a
+     row 30 days after its last update. After a rollback N-1 reads an empty `repo_id`
+     and `repo_name` as ones never set. `tests/unit/test_checkout.py`,
+     `tests/unit/test_code_remote_spec.py`, `tests/unit/test_repo_ref.py`,
+     `tests/unit/test_repo_documents.py`, `tests/unit/test_instructions_sync.py`,
+     `tests/unit/test_pr_block_handler.py`, `tests/unit/test_anchor_grammar.py`,
+     `tests/unit/test_cli_ingest_sessions.py`, `tests/unit/test_import_native_memory.py`,
      `tests/unit/test_run_begin_state.py`, `tests/unit/test_run_progress.py`,
      `tests/unit/test_run_active.py` and `tests/unit/test_run_visibility_app.py` check
-     N's side. The mixed-version gate does not check this rule.
+     N's side, and `tests/unit/test_cli_why.py`, `tests/unit/test_cli_catch_up.py`,
+     `tests/unit/test_cli_runs_active.py`, `tests/unit/test_cli_pr_decisions.py`,
+     `tests/unit/test_cli_docs_check.py`, `tests/unit/test_cli_docs_common.py`,
+     `tests/unit/test_cli_docs_covering.py`, `tests/unit/test_cli_docs_from_code.py`,
+     `tests/unit/test_cli_docs_confirm.py`, `tests/unit/test_cli_docs_stale.py`,
+     `tests/unit/test_sdk_skill_save_command.py` and
+     `tests/unit/test_doctor_client_registration.py` the commands.
+     `integrations/claude-code-plugin/tests/repo-identity.test.mjs` and
+     `tests/unit/test_plugin_agrees_with_server.py` check the plugins. The mixed-version
+     gate does not check this rule.
 
 422. **An MCP `initialize` sent with a verified token draws its caller's rate limit on
      N, and a holder keeps a share of the kept agents** (`POST /mcp`; no migration, no
@@ -10868,6 +10929,121 @@ in ClickHouse as before.
      and their columns, which N-1 ignores. `tests/unit/test_retirement_records.py` and
      `tests/unit/test_document_removals_sql.py` check N's side; the mixed-version gate
      does not check this rule.
+
+528. **In `login@host:path` the digits after the `:` are a part of the path** (no
+     migration, no stored form): N reduces a remote or a reference written
+     `login@host:path`, with no scheme and no `:` in its login, without reading a port,
+     so `git@host:1234/name.git` names `host/1234/name` and the id of that text, as
+     `https://host/1234/name.git` does on both builds. N-1, the build before this rule,
+     reads the digits and the `/` after that `:` as a port: from a path of two parts it
+     derives no `host/owner/name` and no id, and from a longer path the
+     `host/owner/name` and the id of the path without its first part. N-1 reads a port
+     the same way at the first `:` after the login that digits, or nothing, and a `/`
+     follow, wherever it stands. Where digits follow it and it is the `:` after a host
+     in brackets, a later `:` of the path or a `:` in a path written `login@host/path`,
+     N-1 derives the `host/owner/name` and the id of the value without the digits and N
+     keeps the digits in a part; rows under an id that N-1 derives and N does not behave
+     as those of a longer path. Every other value reduces alike on both builds: a URL
+     with a scheme, a `host:port/path` with no login, and a value whose text before the
+     `@` holds a `:`. The Python SDK and the coding-agent plugins reduce by N's rule
+     from the release and the plugin version that carry it. The code registry stores an
+     entry's remote, never its id or tag, which are derived at each read. An entry whose
+     remote has such a path of two parts has no id on a replica of N-1, which answers a
+     `repo:<id>` or an `X-Loom-Repo` that names it as a repository that server does not
+     index. Its documents follow the id (rule 379): a pass of N writes them, a pass of
+     N-1 retires them and the next pass of N writes them again, until every replica runs
+     N. An entry whose remote has a longer path has the id of its URL on N. Its
+     documents follow the id too: each build's pass writes them under the id it derives
+     and retires the copies under the other, until every replica runs N. Its other rows
+     keyed by the id N-1 derives behave as rule 388 says for an entry whose id changes.
+     A client that reduces by N's rule names a checkout of a remote with a path of two
+     parts `<digits>/<name>`, which `code.repos` on both builds matches to the entry
+     `code.repo.add` stores for that remote; an entry whose `repo` is itself such a
+     remote is keyed `host/<name>` on N-1 and `<digits>/<name>` on N. A memory that a
+     hook, `loom ingest-transcript` or `loom import-native-memory` tagged keeps its tags.
+     One captured by a client without the rule in a checkout whose remote has a path of
+     two parts carries its `project:` tag and no `repo:` tag, so a read that filters by
+     the repository tag does not find it, as for a memory captured in a checkout before
+     it had a remote, and every other read finds it. One captured from a longer path
+     carries the id N-1 derives and stays in that id's scope. A capture by a client with
+     the rule carries the id of the repository's URL. An instruction ref keeps the id
+     its sync stored it under: the next sync by a client with the rule, of a checkout
+     whose remote has a longer path, writes its refs under the id of the URL. A legal
+     hold on
+     `repository:<remote>` stores the id its build derives: N-1 refuses a remote with a
+     path of two parts and N places the hold, and a hold N-1 placed by a remote with a
+     longer path keeps the id it stored, so an operator places it again on N by the
+     remote or by `repo:<id>`. A run begun with such a remote as its `repo`, for a
+     repository the registry does not name for the caller, keeps what its begin stored:
+     for a path of two parts, no `repo_id` and the name `host/<name>` on N-1, the id and
+     `<digits>/<name>` on N. For a document whose `loom-repo:` is such a remote, a
+     record whose parse on N-1 named no repository is read as behind by N's reconcile
+     pass, which parses the document again and resolves its anchors against the id; a
+     record that holds the id N-1 derives from a longer path keeps it until the
+     document is parsed again, at another text or version, a newer parse version, or
+     other inputs or rules. No fleet gate, and no stored row is rewritten. After a
+     rollback N-1 derives its own values again: its next pass retires the documents of
+     an entry whose remote has a path of two parts and brings those of a longer one
+     back under its id, and a memory keeps the tag a plugin with the rule stamped.
+     `tests/unit/test_checkout.py`, `tests/unit/test_code_remote_spec.py`,
+     `tests/unit/test_code_repos_key.py`, `tests/unit/test_repo_ref.py` and
+     `tests/unit/test_doctor_client_registration.py` check N's side, and
+     `integrations/claude-code-plugin/tests/repo-identity.test.mjs` the plugins; the
+     mixed-version gate does not check this rule.
+
+529. **A host in brackets, a login that holds an `@` and a remote-helper prefix reduce
+     to the host, owner and name git reads** (no migration, no stored form): N reads
+     three forms of a remote or a reference as git reads them. A host written in
+     brackets is one part of the reduction, with the `:` it holds:
+     `https://[2001:db8::1]:8443/owner/name.git` and `git@[2001:db8::1]:owner/name.git`
+     name `[2001:db8::1]/owner/name`; a port written inside the brackets stays in that
+     part. The first part is read after its last `@`, whatever the number of parts, for
+     a registry entry's remote as for a reference: `ci@corp@host:owner/name.git` names
+     `host/owner/name`, and `ci@corp@host:name.git` the name `host/name` and no id. The
+     remote-helper prefixes (`<helper>::`) a value starts with are no part of the
+     reduction: `helper::https://host/owner/name.git` names `host/owner/name`. A value
+     with no host in brackets, no `@` left in its first part once its login is cut and
+     no remote-helper prefix reduces alike on N and on N-1, the build before this rule.
+     For every other remote the two builds can derive two ids, or one build an id and
+     the other none, for a registry entry's remote as for a reference. The Python SDK
+     and the coding-agent plugins reduce by N's rule from the release and the plugin
+     version that carry it. The code registry stores an entry's remote,
+     never its id, tag or key, which are derived at each read. An entry's documents
+     follow the id (rule 379): where the builds derive two ids, each build's pass
+     writes them under its own and retires the copies under the other; where N alone
+     derives one, a pass of N writes them and a pass of N-1 retires them; where N-1
+     alone derives one, the reverse; until every replica runs N.
+     An entry's other rows keyed by the id N-1 derives behave as rule 388 says for an
+     entry whose id changes. A memory that a hook, `loom ingest-transcript` or
+     `loom import-native-memory` tagged keeps its tags: one captured by a client without
+     the rule carries the id N-1 derives and stays in that id's scope, or, where N-1
+     derives none, its `project:` tag and no `repo:` tag; a capture by a client with the
+     rule carries N's id, or its `project:` tag alone where N derives none. An
+     instruction ref keeps the id its sync stored it under, and the next sync by a
+     client with the rule writes its refs under N's id; `memory.instructions_sync`
+     refuses a remote N derives no id for, as it refuses any remote of a host and one
+     part. A legal hold on `repository:<remote>` stores the id its build derives and
+     keeps holding the rows under it: where the ids differ, an operator places it again
+     on N by the remote or by `repo:<id>`; where N alone derives one, N-1 refuses the
+     remote and N places the hold; where N-1 alone derives one, N refuses the remote. A
+     run begun with such a remote, or with the `host/owner/name` a client sends for it,
+     as its `repo`, for a repository the registry does not name for the caller, keeps
+     the `repo_id` and the name its begin stored. For a document whose `loom-repo:` is
+     such a remote, a record whose parse on N-1 named no repository is read as behind by
+     N's reconcile pass, which parses the document again; a record that holds an id N-1
+     derives keeps it until the document is parsed again. While both builds serve, each
+     answers by its own reduction and reads every row the other wrote: a `repo:<id>` or
+     an `X-Loom-Repo` that N derives and N-1 does not reaches the entry on N and is
+     answered by a replica of N-1 as a repository that server does not index, and an
+     entry whose `repo` is itself such a remote is keyed by each build's own reduction.
+     No fleet gate, and no stored row is rewritten. After a rollback N-1 derives its
+     own values again: its next pass retires the documents written under N's id or
+     brings them back under its own, and a memory keeps the tag a plugin with the rule
+     stamped.
+     `tests/unit/test_checkout.py`, `tests/unit/test_code_remote_spec.py`,
+     `tests/unit/test_code_repos_key.py` and `tests/unit/test_repo_ref.py` check N's
+     side, and `integrations/claude-code-plugin/tests/repo-identity.test.mjs` the
+     plugins; the mixed-version gate does not check this rule.
 
 ## What checks them
 

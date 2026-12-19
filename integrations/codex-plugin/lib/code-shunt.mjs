@@ -100,11 +100,15 @@ const BINARY_EXT = new Set([
 // a position (sticky), as the server matches it. tests/fixtures/
 // repo_reference_rows.json holds both to one table of forms.
 //
-// A URL's scheme, after any remote-helper prefixes (`<helper>::`).
-// `user@host:path` has no scheme and holds an SSH login name alone. The four
-// letters past `a-z` are the ones the server's case-insensitive `[a-z]` takes.
+// The four letters past `a-z` are the ones the server's case-insensitive
+// `[a-z]` takes.
 const LETTER = "a-z\\u0130\\u0131\\u017f\\u212a";
-const SCHEME = new RegExp(`(?:[${LETTER}0-9+.-]+::)*[${LETTER}][${LETTER}0-9+.-]*://`, "iy");
+// The remote-helper prefixes (`<helper>::`) a value starts with: any number,
+// none too.
+const HELPER_PREFIX = `(?:[${LETTER}0-9+.-]+::)*`;
+// A URL's scheme, after any remote-helper prefixes. `user@host:path` has no
+// scheme and holds an SSH login name alone.
+const SCHEME = new RegExp(`${HELPER_PREFIX}[${LETTER}][${LETTER}0-9+.-]*://`, "iy");
 // The user info of the authority that follows: all of it up to its last `@`.
 const USER = /[^/?#]*@/y;
 // A host and a `:` followed by anything but a port (a run of digits, an empty
@@ -113,6 +117,31 @@ const USER = /[^/?#]*@/y;
 // the authority starts a host in brackets, read whole with the `:` it holds;
 // anywhere else it is a character of the run.
 const NO_PORT = /(?:\[[^\]/?#@]*\]|(?!\[)[^/?#@:]*):(?![0-9]*(?:[/?#]|$))[^@]*@/y;
+// The server's reduction of a reference to its parts (`remote_parts` in that
+// module), pattern for pattern, so one reference names one `host/owner/name`,
+// and one id, here and on the server.
+//
+// The remote-helper prefixes alone: the pattern matches at the start of every
+// value, the empty text where the value starts with none.
+const REDUCED_HELPERS = new RegExp(`^${HELPER_PREFIX}`, "i");
+// The scheme the reduction drops, written with the letters the reader takes
+// (`LETTER`).
+const REDUCED_SCHEME = new RegExp(`^[${LETTER}+]+://`, "i");
+// The login of `user@host:path`: one run with no `/` before the first `@`.
+const REDUCED_LOGIN = /^[^@/]+@/;
+// A port is a run of decimal digits of any script, as the server's `\d` is.
+const REDUCED_PORT = /:(\p{Nd}+)?\//u;
+// What is dropped in its place where no port stands: a `:` right before a `/`.
+const REDUCED_NO_PORT = /:\//;
+// A host in brackets, after what a login that holds an `@` leaves before it:
+// read whole, with the `:` it holds.
+const REDUCED_BRACKETED = /^(?:[^@/:[]*@)*\[[^\]/?#@]*\]/;
+// `.git`, with the three letters the server's case-insensitive `i` takes, at
+// the end of the value or before a line feed that ends it: the server's `$`
+// takes a final line feed too.
+const REDUCED_SUFFIX = /\.g[i\u0130\u0131]t(?=\n?$)/i;
+// The characters no part of a reduction with a repository identity holds.
+const NO_IDENTITY = /[@?#]/;
 // The characters that render as nothing, as the body of a character class
 // for a pattern with the `u` flag.
 const classRange = ([a, b]) => `\\u{${a.toString(16)}}-\\u{${b.toString(16)}}`;
@@ -173,8 +202,8 @@ export const REFERENCE_CHARS_MAX = 1024;
  *  read, since the plugin sends reductions of that value alone: the characters
  *  that render as nothing, the white space at the ends and the user info of a
  *  URL are not counted. The count stops one past the bound, so no reduction's
- *  pattern reads a longer value. `repoSlug`, `repoIdentity` in
- *  lib/loom-client.mjs and the candidates of lib/repo-scope.mjs reduce the
+ *  pattern reads a longer value. `identityParts`, `repoSlug`, `repoIdentity`
+ *  in lib/loom-client.mjs and the candidates of lib/repo-scope.mjs reduce the
  *  value read here. */
 export function readReference(value) {
   const read = withoutUserInfo(value);
@@ -185,13 +214,56 @@ export function readReference(value) {
   return read;
 }
 
-/** owner/name from any git remote URL shape, read as a repository reference
- *  (`readReference`: without its user info, "" over the bound), lower-cased,
- *  without a trailing `/` or `.git`; "" if unparseable. */
+/** The parts of a repository reference that has a repository identity, by the
+ *  server's rule (`identity_parts` in server/code/domain/index/remote.py):
+ *  the value `readReference` reads, lower-cased, with the remote-helper
+ *  prefixes it starts with, the scheme, the login of `login@host:path`, a
+ *  port and `.git` dropped, split at `/`. The prefixes name the program git
+ *  hands the address to, and the address names the repository. A port
+ *  stands after the host of a URL with a scheme, of a `host:port/path`
+ *  written with none, and of a value with no scheme whose text before the
+ *  `@` holds a `:`; in `login@host:path` the digits after the `:` are a
+ *  part of the path, as git reads them. A host written in brackets is one
+ *  part, with the `:` it holds. The host part is read after its last `@`: a
+ *  host holds no `@`, so what stands before it is a login. [] for a
+ *  reference with no identity: one with an empty host, or with an `@`, a
+ *  `?` or a `#` in any part, the first three or one past them. The reader
+ *  cuts a user info only where it knows its end, so the text before an `@`
+ *  that is left can be a part of one, and a query or a fragment is no part
+ *  of a repository's name. tests/fixtures/repo_reference_rows.json holds
+ *  this rule, the server's and the Python SDK's to one section of
+ *  references. */
+export function identityParts(remoteUrl) {
+  const read = readReference(remoteUrl).replace(REDUCED_HELPERS, "");
+  const schemed = REDUCED_SCHEME.test(read);
+  let u = read.replace(REDUCED_SCHEME, "");
+  const login = u.match(REDUCED_LOGIN);
+  if (login) u = u.slice(login[0].length);
+  // `login@host:path` has no port number. A `:` before the `@` is a user info
+  // written without its scheme, where a port can follow the host.
+  const portless = !schemed && login !== null && !login[0].includes(":");
+  const host = u.match(REDUCED_BRACKETED);
+  const at = host ? host[0].length : 0;
+  // host:port/ and host:owner both end the host: the first `:` left is a `/`.
+  const rest = u
+    .slice(at)
+    .replace(portless ? REDUCED_NO_PORT : REDUCED_PORT, "/")
+    .replace(":", "/");
+  u = withoutTrailingSlashes(withoutTrailingSlashes(u.slice(0, at) + rest).replace(REDUCED_SUFFIX, "")).toLowerCase();
+  const parts = u.split("/").filter(Boolean);
+  if (parts.length) parts[0] = parts[0].slice(parts[0].lastIndexOf("@") + 1);
+  if (!parts.length || !parts[0] || parts.some((part) => NO_IDENTITY.test(part))) return [];
+  return parts;
+}
+
+/** owner/name of a git remote URL or a repository reference: the last two
+ *  parts of its reduction (`identityParts`), so no login, port or `.git` is
+ *  read as a part of it, and a URL whose path has one part is named by its
+ *  host and name. "" for one that names no owner and name, and for a
+ *  reference with no repository identity. */
 export function repoSlug(remoteUrl) {
-  const u = withoutTrailingSlashes(readReference(remoteUrl)).replace(/\.git$/, "");
-  const m = u.match(/[:/]([^/:]+)\/([^/]+)$/);
-  return m ? `${m[1]}/${m[2]}`.toLowerCase() : "";
+  const parts = identityParts(remoteUrl);
+  return parts.length >= 2 ? parts.slice(-2).join("/") : "";
 }
 
 /** Is `rel` inside (or an ancestor of) one of the indexed path prefixes? */

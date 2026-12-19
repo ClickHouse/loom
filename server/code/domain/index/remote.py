@@ -379,52 +379,104 @@ RepoReference = Annotated[str, READ_REFERENCE]
 OptionalRepoReference = Annotated[str | None, READ_REFERENCE]
 
 
+# A host in brackets, after what a login that holds an `@` leaves before it: read whole,
+# with the `:` it holds.
+_BRACKETED = re.compile(r"(?:[^@/:\[]*@)*\[[^\]/?#@]*\]")
+
+
 def remote_parts(remote: str) -> list[str]:
     """The path parts of a remote or a `host/owner/name` reference as `without_user_info`
-    reads it, lower-cased, with the scheme, the login of `user@host:path`, the port and
-    `.git` dropped."""
-    u = re.sub(r"^[a-z+]+://", "", without_user_info(remote or ""), flags=re.I)
-    u = re.sub(r"^[^@/]+@", "", u)
-    u = re.sub(r":(\d+)?/", "/", u, count=1).replace(":", "/", 1)
-    u = re.sub(r"\.git$", "", u.rstrip("/"), flags=re.I).rstrip("/").lower()
-    return [p for p in u.split("/") if p]
+    reads it, lower-cased, with the remote-helper prefixes it starts with, the scheme,
+    the login of `login@host:path`, a port and `.git` dropped. The prefixes name the
+    program git hands the address to, and the address names the repository. A port
+    stands after the host of a URL with a scheme, of a `host:port/path` written with
+    none, and of a value with no scheme whose text before the `@` holds a `:`; in
+    `login@host:path` the digits after the `:` are a part of the path, as git reads
+    them. A host written in brackets is one part, with the `:` it holds. The first part
+    is read after its last `@`: a host holds no `@`, so what stands before it is a
+    login. Where nothing follows that `@` the first part is the empty text, so no
+    later part stands in the host's place."""
+    read = _HELPERS.sub("", without_user_info(remote or ""), count=1)
+    u, schemes = re.subn(r"^[a-z+]+://", "", read, flags=re.I)
+    login = re.match(r"[^@/]+@", u)
+    if login:
+        u = u[login.end() :]
+    # `login@host:path` has no port number. A `:` before the `@` is a user info written
+    # without its scheme, where a port can follow the host.
+    portless = not schemes and login is not None and ":" not in login.group()
+    host = _BRACKETED.match(u)
+    at = host.end() if host else 0
+    rest = re.sub(r":/" if portless else r":(\d+)?/", "/", u[at:], count=1).replace(":", "/", 1)
+    u = re.sub(r"\.git$", "", (u[:at] + rest).rstrip("/"), flags=re.I).rstrip("/").lower()
+    parts = [p for p in u.split("/") if p]
+    if parts:
+        parts[0] = parts[0].rpartition("@")[2]
+    return parts
 
 
 def host_owner_name(remote: str) -> str:
-    """`host/owner/name` of a remote (`remote_parts`), as the Python SDK's
-    `canonical_remote` gives it; '' when it has no owner/name."""
+    """`host/owner/name` of a registry entry's remote (`remote_parts`); '' when it has
+    no owner/name. It takes the remote of an entry alone: a reference a request, a
+    document, a command or a checkout names is reduced by `identity_parts`."""
     parts = remote_parts(remote)
     return "/".join(parts[:3]) if len(parts) >= 3 else ""
 
 
 def repo_tag(remote: str) -> str:
-    """The `repo:<id>` tag the coding plugins stamp on session memories for this remote:
-    10 hex of sha256 over its `host/owner/name`. '' when the remote has no owner/name."""
+    """The `repo:<id>` tag of a registry entry's remote: 10 hex of sha256 over its
+    `host/owner/name`. '' when the remote has no owner/name. It takes the remote of an
+    entry alone, whose id it keeps whatever the remote's path holds: a reference is
+    hashed by `reference_tag`."""
     path = host_owner_name(remote)
     return "repo:" + hashlib.sha256(path.encode()).hexdigest()[:10] if path else ""
 
 
+def identity_parts(ref: str) -> list[str]:
+    """The parts (`remote_parts`) of a reference that has a repository identity: what a
+    request, a document, a command or a checkout names, never a registry entry. The
+    host part is read after its last `@` (`remote_parts`), so it holds none. [] for a
+    reference with no identity: one with an empty host, or with an `@`, a `?` or a `#`
+    in any part, the first three or one past them. The reader cuts a user info only
+    where it knows its end, so the text before an `@` that is left can be a part of
+    one, and a query or a fragment is no part of a repository's name. The Python SDK
+    (`_identity_parts` in loom/_checkout.py) holds the same rule. The reference is
+    reduced once and its parts are scanned once."""
+    parts = remote_parts(ref)
+    if not parts or not parts[0] or any(c in part for part in parts for c in "@?#"):
+        return []
+    return parts
+
+
+def reference_tag(ref: str) -> str:
+    """The `repo:<id>` tag a reference names by itself: 10 hex of sha256 over its
+    `host/owner/name`, the first three of its `identity_parts`. '' for a reference with
+    no identity or with fewer than three parts."""
+    parts = identity_parts(ref)
+    if len(parts) < 3:
+        return ""
+    return "repo:" + hashlib.sha256("/".join(parts[:3]).encode()).hexdigest()[:10]
+
+
 def written_ref(ref: str) -> str:
     """How a refusal names a repository reference: stripped, and a git remote, or any
-    reference with an `@`, reduced as `without_user_info` reads it to `host/owner/name`
-    or to as much of it as it names, so no scheme, user info, port or `.git` is kept. ''
-    when a part of the reduction holds an `@`, one past the three it shows included: the
-    reader cuts a user info only where it knows its end, so the text before an `@` that
-    is left can be a part of one, and the refusal then names no reference. '' as well
-    for a value that holds a `?` or a `#`, with a scheme or without one: a query or a
-    fragment is no part of a repository's name, and the refusal names no reference that
-    holds one."""
+    reference with an `@`, reduced by `identity_parts` to `host/owner/name` or to as
+    much of it as it names, so no scheme, user info, port or `.git` is kept. '' when the
+    reference has no identity, as for an `@` in a part of the reduction, one past the
+    three it shows included: the refusal then names no reference. '' as well for a
+    value that holds a `?` or a `#`, with a scheme or without one: a query or a fragment
+    is no part of a repository's name, and the refusal names no reference that holds
+    one."""
     ref = ref.strip()
     if "?" in ref or "#" in ref:
         return ""
     if "://" not in ref and "@" not in ref:
         return ref
-    parts = remote_parts(ref)
-    return "" if any("@" in part for part in parts) else "/".join(parts[:3])
+    return "/".join(identity_parts(ref)[:3])
 
 
 def repo_id_of(ref: str) -> str:
     """The 10-hex id a repository reference names without the registry: `repo:<id>`,
-    `<id>`, a git remote URL or `host/owner/name` (`repo_tag`); '' for anything else."""
+    `<id>`, a git remote URL or `host/owner/name` (`reference_tag`); '' for anything
+    else, a reference with no identity included."""
     bare = ref.strip().removeprefix("repo:")
-    return bare if _REPO_ID.fullmatch(bare) else repo_tag(ref).removeprefix("repo:")
+    return bare if _REPO_ID.fullmatch(bare) else reference_tag(ref).removeprefix("repo:")

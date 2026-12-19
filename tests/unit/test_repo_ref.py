@@ -11,7 +11,8 @@ from server.code.domain.index.remote import repo_tag
 from server.code.domain.index.repos import RegistryUnread
 from server.observability import degradations
 from server.tasks.app import repo_ref as repo_ref_app
-from server.tasks.domain.repo_ref import RepoRef, parse, run_repo_name
+from server.tasks.domain.repo_ref import NO_REPO, RepoRef, parse, run_repo_name
+from tests.unit import code_registry_fake
 
 ACME_ID = repo_tag("github.com/acme/api").removeprefix("repo:")
 
@@ -45,20 +46,16 @@ def test_a_url_with_user_info_names_the_id_and_owner_name_of_the_url_without_it(
 
 
 @pytest.mark.parametrize(
-    ("ref", "repo_id"),
+    "ref",
     [
-        ("https:///ci:made-up@git.example/acme/api", "8661f00ec7"),
-        ("https:/made-up@git.example/acme/api", "1ffd455c2a"),
-        ("ci:made/up@git.example/acme/api", "5d2a6d171d"),
-        ("ci:tok/en/more@git.example/acme/api", "77cb220951"),
-        ("https://proxy.example/https://ci:made-up@git.example/acme/api.git", "a4587eb6b9"),
-        (
-            "https://git.example/acme/api.git https://ci:made-up@git.example/acme/api.git",
-            "47b846fe51",
-        ),
-        ("https://git.example/acme/api@v2", "bfd493ed63"),
-        ("acme/api@v2", ""),
-        ("first.last@corp.example@git.example:api", ""),
+        "https:///ci:made-up@git.example/acme/api",
+        "https:/made-up@git.example/acme/api",
+        "ci:made/up@git.example/acme/api",
+        "ci:made/up/more@git.example/acme/api",
+        "https://proxy.example/https://ci:made-up@git.example/acme/api.git",
+        "https://git.example/acme/api.git https://ci:made-up@git.example/acme/api.git",
+        "https://git.example/acme/api@v2",
+        "acme/api@v2",
     ],
     ids=[
         "empty-authority",
@@ -69,16 +66,30 @@ def test_a_url_with_user_info_names_the_id_and_owner_name_of_the_url_without_it(
         "two-urls",
         "at-in-the-name",
         "owner-name-with-at",
-        "at-in-the-first-of-two-parts",
     ],
 )
-def test_a_reference_with_an_at_sign_in_or_after_its_name_names_its_id_and_no_name(
-    ref: str, repo_id: str
-) -> None:
-    """Fails when a name is derived from a reference whose name, or a reduced part after
-    it, holds an `@`: the text before an `@` the reader leaves can be a part of a user
-    info, so the run is named by its id."""
-    assert parse(ref) == RepoRef(repo_id, "")
+def test_a_reference_with_an_at_sign_in_a_reduced_part_names_no_id_and_no_name(ref: str) -> None:
+    """Fails when an id or a name is derived from a reference whose reduction holds an
+    `@` in any part, the first three or one past them: the text before an `@` the reader
+    leaves can be a part of a user info, so the reference names nothing by itself."""
+    assert parse(ref) == NO_REPO
+
+
+@pytest.mark.parametrize(
+    "ref",
+    [
+        "https://git.example/acme/api.git?name=made-up",
+        "git.example/acme/api?name=made-up",
+        "https://git.example/acme/api/tree?name=made-up",
+        "https://git.example/acme/api#made-up",
+        "acme/api#made-up",
+    ],
+    ids=["query", "query-no-scheme", "query-past-the-name", "fragment", "owner-name-fragment"],
+)
+def test_a_reference_with_a_query_or_a_fragment_names_no_id_and_no_name(ref: str) -> None:
+    """Fails when an id or a name is derived from a reference whose reduction holds a
+    `?` or a `#` in any part: neither is a part of a repository's name."""
+    assert parse(ref) == NO_REPO
 
 
 @pytest.mark.parametrize(
@@ -86,11 +97,36 @@ def test_a_reference_with_an_at_sign_in_or_after_its_name_names_its_id_and_no_na
     ["made-up@git.example/acme/api", "first.last@corp.example@git.example:acme/api.git"],
     ids=["login-no-scheme", "at-in-login"],
 )
-def test_an_at_sign_before_the_name_keeps_the_name(ref: str) -> None:
-    """Fails when an `@` that stands before the name costs the reference its name: the
-    one the reduction drops with its login (`login-no-scheme`), or the one in the host
-    part, which is not judged with the name (`at-in-login`)."""
-    assert parse(ref).name == "acme/api"
+def test_an_at_sign_before_the_host_keeps_the_id_and_the_name(ref: str) -> None:
+    """Fails when an `@` that stands before the host costs the reference its id or its
+    name: the one the reduction drops with its login (`login-no-scheme`), or the one in
+    the host part, read after its last `@` (`at-in-login`)."""
+    assert parse(ref) == RepoRef("f838eeb29e", "acme/api")
+
+
+def test_a_login_with_an_at_sign_before_a_path_of_one_part_names_the_host_and_the_name() -> None:
+    """Fails when the host part of a reduction of two parts is not read after its last
+    `@`: `login@host:name` with an `@` in its login names no id and the host and the
+    name, as the same remote with a plain login does."""
+    named = parse("first.last@corp.example@git.example:api")
+    assert named == parse("git@git.example:api") == RepoRef("", "git.example/api")
+
+
+def test_a_host_in_brackets_is_one_part_of_the_reference_a_run_names() -> None:
+    """Fails when a host written in brackets is not one part of the reduction, with the
+    `:` it holds: the `host/owner/name` a client sends for such a repository names its
+    own id and the owner and name after the host, as the repository's URL does."""
+    assert parse("[2001:db8::1]/acme/api") == RepoRef("fb62a7ab5f", "acme/api")
+    assert parse("https://[2001:db8::1]:8443/acme/api.git") == parse("[2001:db8::1]/acme/api")
+
+
+def test_digits_after_the_colon_of_login_at_host_are_the_owner_a_run_stores() -> None:
+    """Fails when the digits after the `:` of `login@host:path` are read as a port: the
+    id and the name of a run begun with such a remote are those of the repository's
+    URL, and of the first three parts of a longer path."""
+    assert parse("git@git.example:1234/api.git") == RepoRef("3fa11b5fb7", "1234/api")
+    assert parse("git@git.example:1234/api.git") == parse("https://git.example/1234/api.git")
+    assert parse("git@git.example:1234/sub/api.git") == RepoRef("c23706602e", "1234/sub")
 
 
 @pytest.mark.parametrize(
@@ -98,13 +134,18 @@ def test_an_at_sign_before_the_name_keeps_the_name(ref: str) -> None:
     [
         ("ci/made-up@git.example", ""),
         ("made-up@git.example/acme", ""),
+        ("acme/api?name=made-up", ""),
+        ("acme/api#made-up", ""),
         ("acme/api", "acme/api"),
         ("", ""),
         (None, ""),
     ],
 )
-def test_a_stored_name_with_an_at_sign_is_answered_empty(stored: str | None, shown: str) -> None:
-    """Fails when a stored name that holds an `@` is answered or copied into a link."""
+def test_a_stored_name_with_an_at_sign_a_query_or_a_fragment_is_answered_empty(
+    stored: str | None, shown: str
+) -> None:
+    """Fails when a stored name that holds an `@`, a `?` or a `#` is answered or copied
+    into a link."""
     assert run_repo_name(stored) == shown
 
 
@@ -162,18 +203,57 @@ async def test_the_registry_resolves_an_owner_name_and_names_a_known_id(
 
 
 @pytest.mark.asyncio
-async def test_the_registry_name_of_a_readable_repository_is_kept_with_its_at_sign(
+async def test_a_registry_entry_whose_remote_holds_an_at_sign_keeps_its_id_and_its_name(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when `resolve` drops or cuts the registry's name of a repository the caller
-    reads because it holds an `@`: the name is the registry's own, cut from no reference,
-    whichever form names the repository."""
-    team_id = repo_tag("git.example/team/name@v2").removeprefix("repo:")
-    repo = repo_scope.Repository(team_id, "team/name@v2", "code-team")
-    _registry(monkeypatch, {team_id: repo}, readable=frozenset({"code-team"}))
-    for ref in (f"repo:{team_id}", "ssh://git.example/team/name@v2", "team/name@v2", "code-team"):
+    """Fails when an entry of the registry whose remote path holds an `@` has another id
+    than the one its remote derives, or when `resolve` drops or cuts the registry's name
+    of a repository the caller reads because it holds an `@`: the id and the name are the
+    registry's own, taken from no reference, whichever form names the repository. The
+    registry here is the real resolver over one entry."""
+    team = code_registry_fake.entry(
+        "code-team", "git.example/team/name@v2", "https://git.example/team/name@v2.git", org="o"
+    )
+    code_registry_fake.configure(monkeypatch, team)
+
+    async def readable_repo_namespace(org: str, code_namespace: str) -> str:
+        return code_namespace
+
+    monkeypatch.setattr(repo_ref_app, "readable_repo_namespace", readable_repo_namespace)
+    assert list(repo_scope.repositories_by_id("o")) == ["884bf4d01f"]
+    for ref in (
+        "repo:884bf4d01f",
+        "https://git.example/team/name@v2.git",
+        "git.example/team/name@v2",
+        "team/name@v2",
+        "code-team",
+    ):
         assert parse(ref).name == "", ref
-        assert await repo_ref_app.resolve("o", ref) == RepoRef(team_id, "team/name@v2"), ref
+        assert await repo_ref_app.resolve("o", ref) == RepoRef("884bf4d01f", "team/name@v2"), ref
+
+
+@pytest.mark.asyncio
+async def test_a_reference_that_names_no_id_is_resolved_by_the_registrys_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a reference whose reduction holds an `@` in a part is not resolved as
+    an owner/name is: the registry's repository of that owner/name, when the caller reads
+    it, gives the id and the name, and with none the reference names nothing."""
+    api = code_registry_fake.entry(
+        "code-api", "acme/api", "https://git.example/acme/api.git", org="o"
+    )
+    code_registry_fake.configure(monkeypatch, api)
+    readable = {"code-api"}
+
+    async def readable_repo_namespace(org: str, code_namespace: str) -> str:
+        return code_namespace if code_namespace in readable else ""
+
+    monkeypatch.setattr(repo_ref_app, "readable_repo_namespace", readable_repo_namespace)
+    ref = "ci:made/up/more@git.example/acme/api"
+    assert await repo_ref_app.resolve("o", ref) == RepoRef("f838eeb29e", "acme/api")
+    assert await repo_ref_app.resolve("o", "ci:made/up/more@git.example/acme/other") == NO_REPO
+    readable.clear()
+    assert await repo_ref_app.resolve("o", ref) == NO_REPO
 
 
 @pytest.mark.asyncio
