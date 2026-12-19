@@ -53,10 +53,12 @@ _NOT_READS = {
     # row's encoding.
     "pg_datasets": {"storable", "encode_row", "upsert", "approve", "forget", "forget_published"},
     # The payload's encoding, the ClickHouse projection of a claimed job, the record
-    # locks a caller's transaction takes, and purges, each in its own transaction.
+    # locks a caller's transaction takes, and purges and a record rewrite's head step,
+    # each in its own transaction. `restamp_heads` reads versions only under the lock it
+    # writes under, and what it reads can only leave a record out of the caller's send.
     "pg_records": {
         "encode_payload", "decode_payload", "publish_rows", "lock_keys", "purge_records",
-        "purge_decision_heads",
+        "purge_decision_heads", "restamp_heads",
     },
 }  # fmt: skip
 

@@ -432,6 +432,8 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.source_retirements.copies_at": "retirement and sync",
     "knowledge.app.source_retirements._settled": "retirement and sync",
     "knowledge.app.source_sync._free": "retirement and sync",
+    # the stored copy a keep-out entry holds a new version of, retired however it is served
+    "knowledge.app.source_sync._retire_kept_out": "retirement and sync",
     "knowledge.app.source_sync_connected.turn": "retirement and sync",
     "knowledge.app.source_sync_crawl._publish": "retirement and sync",
     "knowledge.app.source_sync_linear._refresh_permissions": "retirement and sync",
