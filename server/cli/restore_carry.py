@@ -2534,10 +2534,11 @@ async def _memory_delete(run: _Apply, e: dict[str, Any], held: Any) -> str:
 
 
 async def _carried(run: _Apply, e: dict[str, Any], head: Any, *, finish: bool) -> str:
-    """The carry of a delete: `head` tombstoned, or with `finish` the rows derived from the
-    value an earlier apply's tombstone `head` removed retired, each write strict, then the
-    row of the op the tombstone came from. A sweep's is written once the step ends
-    (`_sweeps_audited`)."""
+    """The carry of a delete: `head` tombstoned, once its history row is written where the
+    copy lacks it, or with `finish` the rows derived from the value an earlier apply's
+    tombstone `head` removed retired, each write strict, then the row of the op the
+    tombstone came from. A sweep's is written once the step ends (`_sweeps_audited`)."""
+    import server.memory.store as memory_repo
     from server.memory.api.models_crud import MemoryDeleteInput
     from server.memory.app import handlers
     from server.memory.store.rows import Identity, identity_key
@@ -2548,6 +2549,11 @@ async def _carried(run: _Apply, e: dict[str, Any], head: Any, *, finish: bool) -
     if finish:
         await handlers.retire_tombstoned(head)
     else:
+        # The head's history row first, which a backup may lack (`keep_history_row`): a
+        # redaction of its version the record carries reaches it there, and the tombstone,
+        # which copies its text, as a later copy of it.
+        key, at = identity_key(e), (str(head.memory_id), int(head.version))
+        await memory_repo.keep_history_row(key, *at, ch=run.ch)
         await handlers.carry_tombstone(head, expire_reason=str(e["swept"]), trace=_trace(run, e))
     run.tombstoned.add(identity_key(e))
     if (sweep := _sweep(e)) is not None:

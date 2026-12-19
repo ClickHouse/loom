@@ -914,3 +914,70 @@ async def test_a_session_run_after_the_backup_runs_again_over_an_earlier_complet
     turn("m-copy")
     assert (await applied(point)).endswith(": skipped: completed in the copy by an earlier apply")
     assert turns() == ["m-copy"]
+
+
+async def test_a_delete_carried_over_a_head_the_store_redacted_leaves_none_of_its_text(
+    control_plane_url: str,
+    mint_test_token: Any,
+    store: Any,
+    ch_client: Any,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The backup copied loom.memory before loom.memory_versions had the first version's
+    row, so the copy holds that version as the key's head without its history row. After
+    the backup the store wrote a second version, redacted the first and deleted the key.
+    The apply's delete tombstones the copy's head, which copies its text, after writing the
+    head's history row: the redaction then scrubs both, and neither table holds the text."""
+    from server.cli import restore_carry
+    from server.core import instances
+    from server.knowledge.store import connected_accounts
+    from server.memory.domain.provenance import cli_actor, pipeline_actor
+
+    async def no_worker_ran(ch: Any = None) -> int:
+        return 0
+
+    async def none_live(ch: Any, **_: Any) -> list[dict[str, Any]]:
+        return []
+
+    monkeypatch.setattr(connected_accounts, "restore_workers_recent", no_worker_ran)
+    monkeypatch.setattr(instances, "read_live", none_live)
+    o = _Org(control_plane_url, mint_test_token)
+    k = {"agent": "a", "user_id": "u", "memory_key": "k"}
+    first = await o.call("memory.set", {**k, "value": f"the first head: {_HEAD_SECRET}"})
+    await asyncio.sleep(1.1)  # the first version's second is before the point's
+    point = datetime.now(UTC).replace(microsecond=0)
+    await asyncio.sleep(1.1)  # the backup starts after the point's second
+    backup = {t: _rows(ch_client, o.org, t) for t in _TABLES}
+    ended = datetime.now(UTC)
+    await o.set("u", "k", "the second head")
+    scrub = {"memory_id": first["memory_id"], "version": str(first["version"]), "reason": "leak"}
+    assert (await o.call("memory.redact", scrub))["redacted"]
+    assert (await o.call("memory.delete", k))["tombstoned"]
+    _proved(monkeypatch, datetime.now(UTC) - timedelta(days=30))
+    record = tmp_path / "carry.jsonl"
+    assert await restore_carry.export(store, record, orgs={o.org}) == 0
+
+    for t, rows in backup.items():
+        ch_client.command(f"DELETE FROM loom.{t} WHERE org = {{o:String}}", parameters={"o": o.org})
+        held = rows.result_rows
+        if t == "memory_versions":  # copied before the first version's row landed
+            at = rows.column_names.index("memory_key")
+            held = [r for r in held if r[at] != "k"]
+        if held:
+            ch_client.insert(f"loom.{t}", held, column_names=rows.column_names)
+    secret = (
+        "SELECT count() FROM loom.{table} WHERE org = {{o:String}} "
+        "AND position(value, {{s:String}}) > 0"
+    )
+    assert _count(ch_client, secret.format(table="memory"), o.org, s=_HEAD_SECRET) == 1
+    with pipeline_actor(cli_actor("restore-carry")):
+        rc = await restore_carry.apply_record(
+            record, point, apply=True, ch=store, backup_end=ended, orgs={o.org}
+        )
+    out = capsys.readouterr().out
+    assert rc == 0, out
+    for table in ("memory", "memory_versions"):
+        assert _count(ch_client, secret.format(table=table), o.org, s=_HEAD_SECRET) == 0, out
+    assert not await o.served("u", "k")

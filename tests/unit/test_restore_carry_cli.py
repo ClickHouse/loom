@@ -540,6 +540,8 @@ class _Copy:
         # each other scope.
         self.sessions: dict[str, int] = {}
         self.scopes: dict[str, int] = {}
+        # The history rows `keep_history_row` was asked for, each with the ops issued before.
+        self.history: list[tuple[Any, ...]] = []
 
         def issuer(name: str, answer: Any = None, *, at: int = 0) -> Any:
             """An in-process op that records its `at`th argument (its keywords when it
@@ -597,8 +599,12 @@ class _Copy:
             # The author the row is stamped with.
             self.issued.append(("blacklist.author", writer_actor(fallback=input_obj.created_by)))
 
+        async def keep_history_row(key: Any, memory_id: str, version: int, **_: Any) -> None:
+            self.history.append((key, memory_id, version, self.names()))
+
         erased = SimpleNamespace(status="completed", residue_count=0, failure_reason="")
         monkeypatch.setattr(memory_repo, "memory_rows_by_identity_keys", heads)
+        monkeypatch.setattr(memory_repo, "keep_history_row", keep_history_row)
         monkeypatch.setattr(handlers, "carry_tombstone", issuer("memory.delete", 99))
         ch.on("(scope_kind, scope_value, agent, user_id, session_id, kind", held_fingerprints)
         monkeypatch.setattr(refusals, "insert_clickhouse", issuer("refusals", at=1))
@@ -671,6 +677,7 @@ def _head(
     expire_reason: str = "",
 ) -> Any:
     return SimpleNamespace(
+        memory_id="m-k1",
         version=version,
         tombstoned_at=NOW if tombstoned else None,
         lock_mode=lock_mode,
@@ -865,8 +872,10 @@ def test_a_carried_delete_tombstones_only_an_older_live_head(
     if status.startswith("issued"):
         ((_, tombstoned),) = copy.issued
         assert tombstoned is head
+        # Its history row first, which the backup may lack: a redaction reaches it there.
+        assert copy.history == [(("o", "n", "a", "u1", "-", "k1"), "m-k1", 3, [])]
     else:
-        assert copy.issued == []
+        assert copy.issued == copy.history == []
 
 
 def test_held_rows_are_skipped_and_a_partly_held_refusal_writes_the_rest(
