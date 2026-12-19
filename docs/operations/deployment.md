@@ -964,9 +964,17 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
   time left than the alias's last inference took for as much text: it starts none, which
   would end past its deadline and hold the slot from the next search. A `code.search`
   `deadline_ms` that ends first cuts the rerank as it cuts any stage, named in
-  `partial_reason`. On one thread, as in a pod of two CPUs and two web workers,
-  `minilm-l6` took about 1 s for 30 excerpts of 300 characters and `minilm-l12` about
-  twice that.
+  `partial_reason`. An inference takes as long as its longest excerpt in tokens, since
+  every excerpt is padded to it. On one thread, as in a pod of two CPUs and two web
+  workers, `minilm-l6` took 1.1 s for 30 excerpts of 300 characters of prose and up to
+  4.1 s when one is dense (a table rule, code), and 2.5 s to 7.9 s for knowledge.search's
+  30 of 800; `minilm-l12` takes twice as long, and four threads about a quarter. So on one
+  thread `minilm-l12` can pass both 8 s rerank timeouts on dense text, and `minilm-l6` can
+  reach knowledge.search's: knowledge.search then serves its fused order with a partial
+  note in `degraded`, and memory.search keeps its order and counts a provider failure. To
+  serve `minilm-l12`, give each web process more threads (fewer web workers per pod, or
+  more CPUs) or raise `LOOM_KNOWLEDGE_SEARCH_RERANK_TIMEOUT_S` and
+  `LOOM_MEMORY_SEARCH_RERANK_TIMEOUT_S`.
 - **Inference.** When `LOOM_LLM_PROVIDER` is empty it is inferred once at load: from the
   model name (`gpt*`, `o1*`, `o3*`, `o4*`, `chatgpt*` → openai, `claude*` → anthropic,
   `fake*` → fake), else from the key present (`OPENAI_API_KEY`, then
