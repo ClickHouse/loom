@@ -59,9 +59,11 @@ end of this section are the exceptions. The plugin sends:
 
 - whatever the agent passes to a Loom MCP tool: memories it saves, search and code
   queries;
-- the repository's identity. The owner and name of each git remote go to `code.repos`
-  to find its code index, with the host of a remote on github.com;
-  [the MCP entry](#the-mcp-entry-and-its-header-helper) says which of them the server
+- the repository's identity. The last two parts of each git remote's reduction to host
+  and path go to `code.repos` to find its code index: the owner and the name, after the
+  host for a remote on github.com, or the host and the name where the path has one
+  part. A local path written with backslashes sends nothing.
+  [The MCP entry](#the-mcp-entry-and-its-header-helper) says which of them the server
   names to GitHub. The owner and name of the matched remote go with every
   observation, run record and session brief; the branch and `HEAD` commit go with each
   brief, and the absolute working directory with the run record. Observations and session
@@ -69,7 +71,10 @@ end of this section are the exceptions. The plugin sends:
   observations also carry the working subdirectory. A remote's URL is read as
   [Loom reads a repository reference](../code-index/repositories.md#how-loom-reads-a-repository-reference),
   so none of the user info it holds is sent, stored or shown. One longer than 1,024
-  characters once read (its user info is not counted) names no repository, and at most
+  characters once read (its user info is not counted) names no repository, and neither
+  does one with no repository identity by that rule (an `@`, a `?` or a `#` in a part of
+  its reduction to host and path): no part of such a remote is sent, stored or shown, and
+  the checkout carries no `repo:` tag. At most
   eight repositories of a checkout go to `code.repos`: `origin`, `upstream` and the
   configured one, then the other remotes in `git remote` order;
 - prompts: the first 2,000 characters (20,000 to the code index), to fetch recalled memories for them
@@ -1356,7 +1361,14 @@ matched, else `upstream`, else `origin`, else the first remote (`LOOM_REPO_REMOT
 overrides the remote), and the file-context hook asks by the checkout's `repo:` tags (the
 override's alone when it is set) and not by the project tag, so two clones of different
 repositories with the same directory name, or with one `LOOM_PROJECT_NAME`, do not share
-file memory.
+file memory. The id is the one the server derives from the same remote. A remote with no
+repository identity by that rule, an `@`, a `?` or a `#` in a part of its reduction to
+host and path (`https://host/owner/name@v2`, `https://host/owner/name.git?ref=main`), names
+no repository: the rows of its checkout carry no `repo:` tag, its requests carry
+no `X-Loom-Repo`, its run begins with an empty `repo` and states its intent with none, and
+neither that remote nor a configured repository
+(`code_repo`) with no identity is asked about in the code index. `LOOM_REPO_REMOTE` set to
+an address of the repository that has an identity tags the checkout by it.
 
 ## Modes
 
@@ -1485,7 +1497,8 @@ handling](#data-handling)).
 
 The checkout's repository is found from its remotes (`origin`, then `upstream`, then the
 rest, eight repositories at most with the configured one) through `code.repos`. The plugin names a remote on github.com as
-`github.com/<owner>/<name>` and any other by owner and name alone. The server looks the
+`github.com/<owner>/<name>` and any other it asks about by its owner and name alone, or
+by its host and name where its path has one part. The server looks the
 names up among the repositories it indexes. When none has an index you can read, it asks
 GitHub whether a remote named on github.com is a fork, so a GitHub fork with no index of
 its own resolves to its parent's index when you can read that one;
