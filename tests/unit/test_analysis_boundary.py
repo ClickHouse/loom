@@ -115,9 +115,10 @@ def test_a_missing_operator_profile_is_named_by_its_setting() -> None:
         "LOOM_CH_PROFILE_ANALYST does not exist in ClickHouse"
     )
     assert fix == ""
-    # Another profile missing (Loom's own caps profile) is not the operator's.
+    # Another profile missing (Loom's own caps profile) is not the operator's, nor is a
+    # profile named like a word of the message.
     caps = "There is no settings profile `work_caps` in `user directories`."
-    for missing, profile in ((caps, "work"), (text, "")):
+    for missing, profile in ((caps, "work"), (caps, "user"), (caps, "profile"), (text, "")):
         assert boundary.error_cause(180, "THERE_IS_NO_PROFILE", missing, profile=profile) == (
             "Code 180 (THERE_IS_NO_PROFILE)",
             "",

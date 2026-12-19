@@ -125,8 +125,11 @@ _problem = ""
 _fix = ""  # the finding's own fix, or '' for health's default
 
 # Statements each org is running on this replica, so one org's slow
-# statements cannot take the analyst user's whole share of ClickHouse.
+# statements cannot take the analyst user's whole share of ClickHouse. Their sum
+# stays within the user's cap, so the analyst client keeps a slot for the probe.
 _running: dict[str, int] = {}
+# A call past the user's cap, counted on this replica or by ClickHouse.
+_ANALYST_BUSY = "the analyst user already runs as many statements as it may at once; retry"
 
 
 def analysis_state() -> tuple[bool | None, str, str]:
@@ -761,6 +764,8 @@ async def handle_insights_query(input: InsightsQueryInput) -> InsightsQueryOutpu
         raise RateLimitedError(
             "this org already runs as many analysis statements as it may at once; retry"
         )
+    if sum(_running.values()) >= int(settings.ch_analysis_max_concurrent):
+        raise RateLimitedError(_ANALYST_BUSY)
     _running[input.org] = _running.get(input.org, 0) + 1
     try:
         return await _run(input)
@@ -787,9 +792,7 @@ async def _run(input: InsightsQueryInput) -> InsightsQueryOutput:
                 "the analyst user refuses this replica's password; `loom doctor` names the fix"
             ) from None
         if code == _TOO_MANY_SIMULTANEOUS_QUERIES:
-            raise RateLimitedError(
-                "the analyst user already runs as many statements as it may at once; retry"
-            ) from None
+            raise RateLimitedError(_ANALYST_BUSY) from None
         refusal = _refusal(e)
         if refusal is None:
             raise

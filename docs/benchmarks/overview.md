@@ -66,8 +66,8 @@ holds the loaded runs to 1,500 ms p95, 3,000 ms p99 and no failed search. It rep
 `not_built` without a server whose `LOOM_CH_ANALYST_HOST` is set and that answers
 `insights.query`, without `--serving-ch-url` and `--analyst-ch-url` (each repeatable, one
 per replica), or when the analyst load kept fewer than nine tenths of
-`LOOM_CH_ANALYSIS_MAX_CONCURRENT` statements running, and a miss when an analyst statement
-ran on a serving replica.
+`LOOM_CH_ANALYSIS_MAX_CONCURRENT` statements running. An analyst statement on a serving
+replica is a miss, whatever the load.
 
 [`bench/memoryarena/`](../../bench/memoryarena/README.md) (an agent gym that scores later
 sessions of dependent tasks) and [`bench/memorydata/`](../../bench/memorydata/README.md)

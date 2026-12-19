@@ -23,7 +23,7 @@ CREDENTIAL_PURPOSE: Final = "live_sources.credential"
 # not a setting: a protocol bound, alike on every deployment
 _CONNECT_TIMEOUT_S: Final = 10.0
 
-# ---- the read-only checks' statements (items 4 to 11), each one bounded read
+# ---- the statements of items 4 to 11 on the login's connection, each one bounded read
 
 # The user's own mode: `readonly` 1 or 2, and no DDL.
 MODE_SQL: Final = "SELECT getSetting('readonly') AS readonly, getSetting('allow_ddl') AS allow_ddl"

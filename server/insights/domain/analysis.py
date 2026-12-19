@@ -34,7 +34,7 @@ from server.core.sql_literal import sql_string
 # profile carries it, and a build writes the entities only when its version is
 # at least the stored one, so during a rolling upgrade build N-1 never puts
 # back its narrower grants over N's (`needs_rewrite`).
-ENTITY_VERSION = 11  # 11: the main profile may inherit the operator's analyst profile first
+ENTITY_VERSION = 11
 
 # ClickHouse server error codes.
 BAD_ARGUMENTS = 36
@@ -728,7 +728,9 @@ def error_cause(code: int, name: str | None, text: str, *, profile: str = "") ->
         return f"{shown}: the password does not meet the server's password policy", _PASSWORD_FIX
     if code == ACCESS_DENIED:
         return f"{shown}: a privilege the statement needs is missing", ""
-    if code == PROFILE_MISSING and profile and re.search(rf"\b{profile}\b", text):
+    # ClickHouse quotes the name; the quotes keep it apart from Loom's caps profile and
+    # from a word of the message.
+    if code == PROFILE_MISSING and profile and (f"`{profile}`" in text or f"'{profile}'" in text):
         return (
             f"{shown}: the settings profile named by LOOM_CH_PROFILE_ANALYST does not exist "
             "in ClickHouse",

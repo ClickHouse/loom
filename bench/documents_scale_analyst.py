@@ -9,9 +9,9 @@ measures it again while one thread for each statement an org may run at once loo
 serving replica (`--serving-ch-url`) and of each analyst replica (`--analyst-ch-url`).
 
 Bars, at both rates: the search's p95 at most 1,500 ms and its p99 at most 3,000 ms, no
-failed search, and no statement of the analyst user on a serving replica. A run whose
-analyst statements kept the analyst compute below 90% of `ch_analysis_max_concurrent`
-busy is "not built": it measured no saturating load.
+failed search, and no statement of the analyst user on a serving replica. A run with no
+such statement whose analyst statements kept the analyst compute below 90% of
+`ch_analysis_max_concurrent` busy is "not built": it measured no saturating load.
 """
 
 from __future__ import annotations
@@ -30,11 +30,11 @@ from bench.scale_load import flush_logs, load_ch
 ORGS = 4
 SEED_ROWS = 20_000_000
 ANALYST = "loom_analyst"
-# A GROUP BY over every version of a namespace's memory: seconds at the default caps on
-# each org's largest namespace.
+# A GROUP BY over a namespace's memory rows (one per identity and key, its current
+# version): seconds at the default caps on each org's largest namespace.
 ANALYST_SQL = (
-    "SELECT memory_key, count() AS versions, uniqExact(memory_id) AS ids, "
-    "max(updated_at) AS last_update FROM memory GROUP BY memory_key ORDER BY versions DESC"
+    "SELECT memory_key, count() AS copies, uniqExact(memory_id) AS ids, "
+    "max(updated_at) AS last_update FROM memory GROUP BY memory_key ORDER BY copies DESC"
 )
 P95_MS = 1500
 P99_MS = 3000
@@ -51,16 +51,6 @@ def _setting(run: ds.Run, name: str) -> str:
     )
     r.raise_for_status()
     return next((str(s["value"]) for s in r.json()["settings"] if s["name"] == name), "")
-
-
-def _org_headers(run: ds.Run, org: str) -> dict[str, str]:
-    """A viewer of `org`, whose namespaces insights.query reads; none with auth off."""
-    if not run.tokens.on:
-        return {}
-    from server.auth.jwt import mint_token
-
-    token = mint_token("bench-analyst", org, ["*"], ["viewer"], ttl_seconds=ds.TOKEN_TTL_S)
-    return {"Authorization": f"Bearer {token}"}
 
 
 def not_built(run: ds.Run) -> str:
@@ -101,12 +91,15 @@ def seed(run: ds.Run) -> list[tuple[str, str]]:
 def _loop(run: ds.Run, org: str, ns: str, stop: threading.Event, answers: Counter[str]) -> None:
     """insights.query over one namespace, again and again until `stop`."""
     body = {"org": org, "namespace": ns, "sql": ANALYST_SQL, "limit": 50}
-    with httpx.Client(base_url=run.base_url, timeout=120, headers=_org_headers(run, org)) as http:
+    # A viewer of the org, whose namespaces insights.query reads.
+    headers = ds.bearer(org, "viewer") if run.tokens.on else {}
+    with httpx.Client(base_url=run.base_url, timeout=120, headers=headers) as http:
         while not stop.is_set():
             try:
                 r = http.post("/v1/insights.query", json=body)
             except httpx.HTTPError as e:
                 answers[type(e).__name__] += 1
+                stop.wait(1)  # a refused connection fails at once: no spin
                 continue
             answers[str(r.status_code)] += 1
             if r.status_code == 429:
@@ -133,13 +126,14 @@ def busy_share(clients: tuple[Any, ...], since: float, until: float) -> float:
 
 
 def serving_statements(clients: tuple[Any, ...], since: float) -> int:
-    """The analyst's statements on the serving replicas since `since`."""
+    """The analyst's statements on the serving replicas since `since`, each counted once
+    (a finished statement logs a start row and an end row)."""
     count = 0
     for ch in clients:
         flush_logs(ch, log="query_log")
         count += int(
             ch.query(
-                "SELECT count() FROM system.query_log WHERE user = {u:String} "
+                "SELECT uniqExact(query_id) FROM system.query_log WHERE user = {u:String} "
                 "AND event_time_microseconds >= fromUnixTimestamp64Micro({a:Int64})",
                 parameters={"u": ANALYST, "a": int(since * 1e6)},
             ).result_rows[0][0]
@@ -203,8 +197,10 @@ def analyst_isolation(run: ds.Run, keep: ds.Keep) -> dict[str, Any]:
         "busy": round(busy, 2),
         "max_concurrent": concurrent,
     }
-    if busy < SATURATED_SHARE * concurrent:
-        return {**out, "not_built": f"analyst load did not saturate ({busy:.1f} of {concurrent})"}
+    # A leak is a miss whatever the load: statements sent to the serving compute leave the
+    # analyst compute idle, so the run would read as not saturating.
     if leaked := serving_statements(run.serving_ch, t0):
         out["misses"].append(f"{leaked} analyst statements ran on the serving compute")
+    elif busy < SATURATED_SHARE * concurrent:
+        return {**out, "not_built": f"analyst load did not saturate ({busy:.1f} of {concurrent})"}
     return out

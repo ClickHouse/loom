@@ -49,6 +49,7 @@ LOGIN_FAILED: Final = "The login failed."
 _LOGIN = "<login>"
 _OBJECT = "<db>.<table>"
 _DETAIL = "{detail}"
+_PROFILE = "<profile>"
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,7 +136,7 @@ CHECK_ITEMS: Final[Mapping[str, CheckItem]] = {
             "The user has the live settings profile enabled",
             "The user does not have the settings profile {detail} enabled (LOOM_CH_PROFILE_LIVE).",
             # `profile_result` fills in the profile's name.
-            "INHERIT '<profile>' in the user's settings profile",
+            f"INHERIT '{_PROFILE}' in the user's settings profile",
         ),
         CheckItem(
             "golden",
@@ -186,9 +187,6 @@ def _stored(d: Mapping[str, Any]) -> CheckResult:
 def results_of(check_items: str) -> list[CheckResult]:
     """The results a stored `check_items` value holds."""
     return [_stored(d) for d in json.loads(check_items or "[]")]
-
-
-_PROFILE = "<profile>"
 
 
 def profile_result(name: str, held: bool) -> CheckResult:
@@ -257,7 +255,7 @@ def items_of(results: Sequence[CheckResult], *, login: str = "") -> list[dict[st
     ]
 
 
-# ---- the read-only items (4 to 11)
+# ---- the read-only items (4 to 10)
 
 # The access types a live source's user may hold: those that read and list its objects.
 # A dictionary, a temporary table or a table function reads more than the allowed objects.

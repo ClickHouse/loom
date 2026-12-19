@@ -3072,9 +3072,9 @@ proof a `bench` or `background` caller starts is not queued behind production re
 scheduler ranks those statements under the operator's workload while Loom's pins and caps,
 written after it, keep their values. `LOOM_CH_ANALYST_HOST` moves every statement run as
 the analyst to a second compute that shares the serving one's storage and access entities:
-its own client (`AnalystCHClient` in `server/core/ch.py`), its own slots sized by
-`LOOM_CH_ANALYSIS_MAX_CONCURRENT`, and its own client name in `system.query_log`'s user
-agent. The entity writes, which need access management, stay on the serving client. A live
+its own client (`AnalystCHClient` in `server/core/ch.py`), its own slots (one past
+`LOOM_CH_ANALYSIS_MAX_CONCURRENT`, which `insights.query` holds each replica to, so the
+probe always finds one), and its own client name in `system.query_log`'s user agent. The entity writes, which need access management, stay on the serving client. A live
 ClickHouse registration ([live broker](live-broker.md)) holds a profile of the same kind:
 with `LOOM_CH_PROFILE_LIVE` set, its checklist refuses a user that does not have that
 profile enabled.

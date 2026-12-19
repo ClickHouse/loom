@@ -2604,6 +2604,18 @@ class ExternalCHClient(CHClient):
         self._client = client
 
 
+def _analyst_slots() -> int:
+    """The analyst client's slots and connections: the users' statements, which
+    insights.query holds each process to `ch_analysis_max_concurrent`, and one the probe's
+    statement always finds."""
+    return int(settings.ch_analysis_max_concurrent) + 1
+
+
+_ANALYST_UNREACHABLE = (
+    "the ClickHouse compute LOOM_CH_ANALYST_HOST names did not answer; retry shortly"
+)
+
+
 class AnalystCHClient(CHClient):
     """The client of the compute insights.query runs on when LOOM_CH_ANALYST_HOST names
     one: the deployment's database and access entities on other replicas. Statements run
@@ -2618,17 +2630,32 @@ class AnalystCHClient(CHClient):
             "host": host,
             "client_name": f"{serving['client_name']} analyst",
         }
-        self._slots = TenantPool(lambda: int(settings.ch_analysis_max_concurrent))
+        self._slots = TenantPool(_analyst_slots)
         self._share_slots = None
+        self._failed_connects = 0
 
     async def connect(self) -> None:
         # No schema or vector probe: the serving client ran them against the same storage.
         self._client = await _make_driver(
-            self._analyst_connection,
-            connector_limit=int(settings.ch_analysis_max_concurrent) + 1,
+            self._analyst_connection, connector_limit=_analyst_slots()
         )
         self._connection_config = self._analyst_connection
         self._disconnecting = False
+
+    async def connect_once(self) -> None:
+        """Connect unless connected. A failed connect answers 503, and so does every caller
+        queued behind it, at once, instead of each trying the host again in turn."""
+        failed = self._failed_connects
+        async with self._reconnect_lock:
+            if self.connected:
+                return
+            if self._failed_connects != failed:
+                raise BackendUnavailableError(_ANALYST_UNREACHABLE)
+            try:
+                await self.connect()
+            except Exception as e:
+                self._failed_connects += 1
+                raise BackendUnavailableError(_ANALYST_UNREACHABLE) from e
 
 
 def describe_cache_clear() -> None:
@@ -2652,17 +2679,15 @@ _analyst: AnalystCHClient | None = None
 
 async def analyst_client() -> CHClient:
     """The analyst compute's client, connected on first use; the serving client when
-    LOOM_CH_ANALYST_HOST is empty. A failed connect raises: insights.query never falls
-    back to the serving compute, whose load the separate compute keeps off."""
+    LOOM_CH_ANALYST_HOST is empty. A failed connect answers 503: insights.query never
+    falls back to the serving compute, whose load the separate compute keeps off."""
     global _analyst
     if not settings.ch_analyst_host:
         return _ch
     if _analyst is None:
         _analyst = AnalystCHClient(settings.ch_analyst_host)
     if not _analyst.connected:
-        async with _analyst._reconnect_lock:
-            if not _analyst.connected:
-                await _analyst.connect()
+        await _analyst.connect_once()
     return _analyst
 
 

@@ -36,8 +36,8 @@ async def work(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
     analyst is written back without it afterwards, and the profile dropped."""
     raw = ch_client_from_env()
     name = f"analyst_work_{uuid.uuid4().hex[:10]}"
-    raw.command(f"CREATE SETTINGS PROFILE {name} SETTINGS priority = 7, max_threads = 64")
     try:
+        raw.command(f"CREATE SETTINGS PROFILE {name} SETTINGS priority = 7, max_threads = 64")
         async with _in_process.stores():
             try:
                 yield name
@@ -46,6 +46,7 @@ async def work(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
                 await app.rewrite()
     finally:
         raw.command(f"DROP SETTINGS PROFILE IF EXISTS {name}")
+        raw.close()
 
 
 async def _as_analyst(sql: str, **extra: Any) -> tuple[Any, ...]:
@@ -99,11 +100,14 @@ async def test_a_named_analyst_host_runs_the_statements_on_a_client_of_their_own
     finally:
         await ch.disconnect_analyst_client()
     raw = ch_client_from_env()
-    raw.command("SYSTEM FLUSH LOGS query_log")
-    [(user, agent)] = raw.query(
-        "SELECT user, http_user_agent FROM system.query_log "
-        "WHERE query_id = {q:String} AND type = 'QueryFinish'",
-        parameters={"q": query_id},
-    ).result_rows
+    try:
+        raw.command("SYSTEM FLUSH LOGS query_log")
+        [(user, agent)] = raw.query(
+            "SELECT user, http_user_agent FROM system.query_log "
+            "WHERE query_id = {q:String} AND type = 'QueryFinish'",
+            parameters={"q": query_id},
+        ).result_rows
+    finally:
+        raw.close()
     assert user == boundary.ANALYST_USER
     assert " analyst " in agent

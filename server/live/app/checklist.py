@@ -9,17 +9,17 @@ unless every address is loopback (2), and a login that reads the server's versio
 failed login is told apart by the driver's exception type and ClickHouse's code only, in
 fixed words: the driver's text can name the login and the address.
 
-Items 4 to 11 then judge the user's read-only posture on the login's connection, each
-from what the server answers: read-only mode it cannot leave (4), no DDL (5), limits
-pinned with overflow mode `throw` (6), read access only and no view of other users'
-statements (7), a quota (8), the settings Loom sends being ones it may change (9),
-every allowed object readable (10), whose columns become the stored description, and,
-when LOOM_CH_PROFILE_LIVE names one, the operator's live settings profile enabled (11). Every
-item runs, so a refusal names each failing one; a statement that fails for any reason but
-the refusal its item expects fails the item with its fixed sentence, and only the
-statement and its code are logged. The connection sends no `readonly`, and no check
-depends on the client library's own setting checks, which another module of the process
-may change.
+Items 4 to 10 then judge the user's read-only posture and its objects on the login's
+connection, each from what the server answers: read-only mode it cannot leave (4), no DDL
+(5), limits pinned with overflow mode `throw` (6), read access only and no view of other
+users' statements (7), a quota (8), the settings Loom sends being ones it may change (9),
+and every allowed object readable (10), whose columns become the stored description. When
+LOOM_CH_PROFILE_LIVE names the operator's live settings profile, item 11 checks the user
+has it enabled on the same connection. Every item runs, so a refusal names each failing
+one; a statement that fails for any reason but the refusal its item expects fails the item
+with its fixed sentence, and only the statement and its code are logged. The connection
+sends no `readonly`, and no check depends on the client library's own setting checks,
+which another module of the process may change.
 """
 
 from __future__ import annotations

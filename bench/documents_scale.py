@@ -759,20 +759,23 @@ def auth_on(base_url: str) -> bool:
     return httpx.post(f"{base_url}/v1/{SEARCH}", json=body, timeout=120).status_code == 401
 
 
+def bearer(org: str, role: str) -> dict[str, str]:
+    """The header of a `role` of `org` over every namespace, signed with the key
+    `bench_tokens` loaded."""
+    from server.auth.jwt import mint_token
+
+    token = mint_token(f"bench-{role}", org, ["*"], [role], ttl_seconds=TOKEN_TTL_S)
+    return {"Authorization": f"Bearer {token}"}
+
+
 def bench_tokens(base_url: str) -> Tokens:
     """The run's tokens: none with auth off, else an admin of the org and a platform
     admin, signed with the key of this checkout's `.env`."""
     if not auth_on(base_url):
         return Tokens()
     from server.auth import keyring
-    from server.auth.jwt import mint_token
 
     keyring.load_for_offline_mint()
-
-    def bearer(org: str, role: str) -> dict[str, str]:
-        token = mint_token(f"bench-{role}", org, ["*"], [role], ttl_seconds=TOKEN_TTL_S)
-        return {"Authorization": f"Bearer {token}"}
-
     return Tokens(ops=bearer(ORG, "admin"), admin=bearer("*", "platform_admin"))
 
 

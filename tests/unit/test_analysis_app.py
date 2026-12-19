@@ -11,6 +11,7 @@ import pytest
 
 from server.core.errors import (
     AnalysisUnavailableError,
+    BackendUnavailableError,
     LoomServerError,
     OverloadedError,
     RateLimitedError,
@@ -679,6 +680,21 @@ def test_the_per_org_cap_setting_bounds_one_orgs_statements(
     monkeypatch.setattr(settings, "ch_analysis_max_concurrent_per_org", 1)
     monkeypatch.setattr(app, "_running", {"acme": 1})
     with pytest.raises(RateLimitedError):
+        asyncio.run(app.handle_insights_query(_query()))
+
+
+def test_a_replica_runs_at_most_the_users_cap_across_orgs(
+    monkeypatch: pytest.MonkeyPatch, ready: None
+) -> None:
+    from server.settings import settings
+
+    async def sent(*_: Any, **__: Any) -> Any:
+        pytest.fail("a statement past the user's cap was sent")
+
+    monkeypatch.setattr(settings, "ch_analysis_max_concurrent", 3)
+    monkeypatch.setattr(app, "_running", {"globex": 2, "initech": 1})
+    monkeypatch.setattr(app.store, "run_statement", sent)
+    with pytest.raises(RateLimitedError, match="the analyst user already runs"):
         asyncio.run(app.handle_insights_query(_query()))
 
 
@@ -1416,10 +1432,12 @@ def test_a_named_analyst_host_gets_a_client_of_its_own(monkeypatch: pytest.Monke
     from server.settings import settings
 
     opened: list[dict[str, Any]] = []
+    limits: list[int] = []
     driver = _Driver()
 
-    async def make_driver(configuration: dict[str, Any], **_: Any) -> _Driver:
+    async def make_driver(configuration: dict[str, Any], *, connector_limit: int) -> _Driver:
         opened.append(configuration)
+        limits.append(connector_limit)
         return driver
 
     monkeypatch.setattr(ch, "_make_driver", make_driver)
@@ -1433,6 +1451,9 @@ def test_a_named_analyst_host_gets_a_client_of_its_own(monkeypatch: pytest.Monke
     [connection] = opened
     assert connection["host"] == "analyst.example.com"
     assert connection["client_name"].endswith(" analyst")
+    # A slot and a connection past the users' cap, which the probe's statement finds.
+    assert client._slots is not None
+    assert client._slots.size() == limits[0] == settings.ch_analysis_max_concurrent + 1
     asyncio.run(ch.disconnect_analyst_client())
     assert driver.closed and not client.connected
 
@@ -1456,7 +1477,39 @@ def test_an_unreachable_analyst_host_raises_and_never_falls_back(
     monkeypatch.setattr(ch, "_analyst", None)
     monkeypatch.setattr(ch, "_ch", _Serving())
     monkeypatch.setattr(ch, "_make_driver", refused)
-    with pytest.raises(OperationalError):
+    with pytest.raises(BackendUnavailableError) as unreachable:
         asyncio.run(app.store.run_statement("SELECT 1", password="pw", extra={}))
+    assert isinstance(unreachable.value.__cause__, OperationalError)
     # No answer about the analyst: the replica answers OVERLOADED until a probe runs.
-    assert app._no_answer(OperationalError("connection refused"))
+    assert app._no_answer(unreachable.value)
+
+
+def test_callers_queued_behind_a_failed_analyst_connect_fail_at_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from clickhouse_connect.driver.exceptions import OperationalError
+
+    from server.core import ch
+    from server.settings import settings
+
+    tries: list[str] = []
+
+    async def refused(configuration: dict[str, Any], **_: Any) -> Any:
+        tries.append(configuration["host"])
+        await asyncio.sleep(0.01)  # the other callers queue meanwhile
+        raise OperationalError("Error HTTPConnectionPool: connection refused")
+
+    monkeypatch.setattr(settings, "ch_analyst_host", "analyst.example.com")
+    monkeypatch.setattr(ch, "_analyst", None)
+    monkeypatch.setattr(ch, "_make_driver", refused)
+
+    async def together() -> list[Any]:
+        calls = (ch.analyst_client() for _ in range(3))
+        return await asyncio.gather(*calls, return_exceptions=True)
+
+    assert [type(e) for e in asyncio.run(together())] == [BackendUnavailableError] * 3
+    assert tries == ["analyst.example.com"]
+    # A caller that comes after the failure tries the host again.
+    with pytest.raises(BackendUnavailableError):
+        asyncio.run(ch.analyst_client())
+    assert len(tries) == 2

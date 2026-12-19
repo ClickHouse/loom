@@ -484,7 +484,7 @@ class _Log:
         self.reads: list[dict[str, Any]] = []
 
     def query(self, sql: str, parameters: dict[str, Any] | None = None) -> _Result:
-        self.reads.append(parameters or {})
+        self.reads.append({**(parameters or {}), "sql": sql})
         return _Result([(self.value,)])
 
     def command(self, sql: str, **_kw: Any) -> None:
@@ -499,7 +499,10 @@ def test_the_analyst_compute_is_read_on_every_replica() -> None:
     assert analyst.busy_share(replicas, 100.0, 110.0) == 7.0
     assert all(r.commands == ["SYSTEM FLUSH LOGS query_log"] for r in replicas)
     assert replicas[0].reads[0]["u"] == "loom_analyst"
-    assert analyst.serving_statements((_Log(0), _Log(2)), 100.0) == 2
+    serving = (_Log(0), _Log(2))
+    assert analyst.serving_statements(serving, 100.0) == 2
+    # Each statement once, not its start row and its end row.
+    assert "uniqExact(query_id)" in serving[1].reads[0]["sql"]
 
 
 @pytest.mark.parametrize(
@@ -508,6 +511,8 @@ def test_the_analyst_compute_is_read_on_every_replica() -> None:
         (7.2, 0, {"misses": []}),
         (7.2, 3, {"misses": ["3 analyst statements ran on the serving compute"]}),
         (7.1, 0, {"not_built": "analyst load did not saturate (7.1 of 8)"}),
+        # Statements on the serving compute leave the analyst one idle: a miss all the same.
+        (0.0, 3, {"misses": ["3 analyst statements ran on the serving compute"]}),
     ],
 )
 def test_the_analyst_leg_needs_a_saturating_load_and_no_serving_statement(
@@ -531,3 +536,4 @@ def test_the_analyst_leg_needs_a_saturating_load_and_no_serving_statement(
     assert len(row["baseline"]) == len(row["rates"]) == len(ds.RATES)
     assert row["analyst"]["threads"] == 4
     assert {k: row[k] for k in verdict} == verdict
+    assert ("not_built" in row) == ("not_built" in verdict)

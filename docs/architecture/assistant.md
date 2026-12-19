@@ -669,20 +669,23 @@ analyst user, so fairness between orgs comes from Loom: `insights.query` and
 `assistant.ask` each get their own rate-limit class (`server/core/ratelimit.py`; the
 chat route draws from `assistant.ask`'s), so neither spends the budget of the ops filed
 under `default`, and the profile's `max_concurrent_queries_for_user` bounds the analyst
-user's share of ClickHouse. Each replica also runs at most a set number of statements
-per org at once (a catalog setting, default 2). That limit is per replica, so one org
-can hold that many times the replica count; with the defaults (8 for the user, 2 per
-org) an org holds half the share on two replicas and all of it on four, and a deployment
-with more replicas lowers the per-org setting or raises the user's.
+user's share of ClickHouse. Each replica also runs at most that many statements across
+orgs at once, and at most a set number per org (a catalog setting, default 2). The
+per-org limit is per replica, so one org can hold that many times the replica count; with
+the defaults (8 for the user, 2 per org) an org holds half the share on two replicas and
+all of it on four, and a deployment with more replicas lowers the per-org setting or
+raises the user's.
 
 The analyst's statements share the serving compute unless `LOOM_CH_ANALYST_HOST` names
 another: then every statement run as the analyst, the probe's and each `insights.query`
-statement, goes to that host over a client of its own sized by the analyst user's
-concurrency cap, while the entity writes and every other read and write stay on
-`LOOM_CH_HOST`. The host must share storage and access entities with the serving one (a
-second compute group on the same service), since the entities are written there once and
-the analyst reads the same tables. A host that does not answer leaves analysis
-unavailable; Loom never falls back to the serving compute.
+statement, goes to that host over a client of its own with one slot past the analyst
+user's concurrency cap, which the probe always finds, while the entity writes and every
+other read and write stay on `LOOM_CH_HOST`. The host must share storage and access
+entities with the serving one (a second compute group on the same service), since the
+entities are written there once and the analyst reads the same tables. A host that does
+not answer leaves analysis unavailable (503); the calls queued behind a failed connect
+fail with it rather than each trying the host again, and Loom never falls back to the
+serving compute.
 
 Each call writes one `agent_events` row with its row count and latency (identifier keys
 in `server/observability/event_args.py`) and the statement's digest and length. The
