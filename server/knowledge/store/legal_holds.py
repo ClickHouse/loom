@@ -249,7 +249,8 @@ async def write_back(
 ) -> None:
     """Recorded rows inserted as recorded, version included: the readers' FINAL serves
     each over the older versions ClickHouse holds, which stay as a change leaves them.
-    The write changes no value its own write did not journal, so it journals nothing."""
+    The insert copies rows from one store to the other, so it journals nothing: a hold
+    write journals its change when it is made."""
     if hold_rows:
         with governance_journal.ungoverned("recorded holds are written as recorded"):
             await _ch(ch).insert(TABLE, [dict(r) for r in hold_rows])

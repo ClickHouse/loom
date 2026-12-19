@@ -361,9 +361,9 @@ before it runs any erasure again, in one direction:
   restore point is active with its targets, one released after it is released, and one
   changed after it has its newer targets. The older versions the restore brought back stay
   as any change leaves them; those of a hold released scrubbed are deleted by the release
-  leg's next pass, or by the replay of its namespace's erasure. The insert writes no
-  governance record, since the hold write that made each row wrote its own
-  ([governance journal](governance-journal.md#the-guard)).
+  leg's next pass, or by the replay of its namespace's erasure. The insert copies rows
+  from one store to the other and writes no governance record: a hold write journals its
+  change when it is made ([governance journal](governance-journal.md#the-guard)).
 - After a Postgres restore it records each hold's newest ClickHouse row the record lacks
   or holds at an older version.
 
