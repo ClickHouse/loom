@@ -19,18 +19,21 @@ failure gives both views a body that reads no table and admits no row, and is re
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import ipaddress
 import logging
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
 from server.core import pg, pg_profile
-from server.core.ch import query_tag
+from server.core.ch import AnalystCHClient, query_tag
 from server.core.ch_errors import error_code, error_line
 from server.core.ch_names import database
 from server.core.schema.preflight import ACCESS_DENIED
+from server.insights.domain import analysis as boundary
 from server.insights.domain import sql_surface as surface
 from server.insights.domain import sql_surface_pg as surface_pg
 from server.insights.store import sql_access as access_store
@@ -51,6 +54,12 @@ UNRECORDED = "Postgres records no deployment yet: the first boot points the SQL 
 NOT_MADE = (
     "the SQL surface's source views are not made yet: the `loom migrate` that makes them "
     "points them"
+)
+# Why the probe did not run when the surface's profiles cannot inherit the operator's.
+NO_OPERATOR_PROFILE = (
+    "the settings profile LOOM_CH_PROFILE_ANALYST names does not exist in ClickHouse, so the "
+    "surface's profiles are left as they were; create it or clear the setting, then run "
+    "`loom migrate`"
 )
 # A replicated ClickHouse may apply a table's re-creation before the collection's change
 # reaches it, and then logs in with the old password: so many tries, so far apart.
@@ -152,7 +161,8 @@ async def _provision(ch: Any, conn: Any, name: str) -> Verdict:
     if not deployment:
         return Verdict(unpointed=UNRECORDED)
     try:
-        unprobed = await _open(ch, conn, name, deployment)
+        async with _computes(ch) as computes:
+            unprobed = await _open(computes, conn, name, deployment)
     except Exception as e:  # noqa: BLE001 — any failure closes the surface; the boot serves
         reason = e.reason if isinstance(e, Unprovisioned) else error_line(e, 300)
         await store.close_views(ch)
@@ -161,13 +171,15 @@ async def _provision(ch: Any, conn: Any, name: str) -> Verdict:
     return Verdict(unprobed=unprobed)
 
 
-async def _open(ch: Any, conn: Any, name: str, deployment: str) -> str:
-    """Open the surface; why the probe did not run, '' when it passed."""
+async def _open(computes: list[Any], conn: Any, name: str, deployment: str) -> str:
+    """Open the surface; why the probe did not run, '' when it passed. Statements go to the
+    serving ClickHouse, the first of `computes`; the tables are read on each."""
+    ch = computes[0]
     # What can refuse with nothing written comes first: the link, then the replicas.
     link = _link()
     if problem := surface_pg.link_problem(link):
         raise Unprovisioned(problem)
-    replicated, storage = await store.replicas(ch)
+    replicated, storage = await _replicas(computes)
     if replicated and (
         local := {h: s for h, s in storage.items() if s not in surface_pg.SHARED_STORAGE}
     ):
@@ -193,7 +205,8 @@ async def _open(ch: Any, conn: Any, name: str, deployment: str) -> str:
         # Made again each time: a table keeps the pool, and the password, it was made with.
         await store.make_tables(ch, name, replace=True)
         try:
-            await store.read_tables(ch, replicated)
+            for client in computes:
+                await store.read_tables(client, replicated)
             break
         except Exception as e:  # re-raised unless a replica may still hold the old password
             if not (replicated and _stale_password(e)) or attempt == _ATTEMPTS - 1:
@@ -206,6 +219,37 @@ async def _open(ch: Any, conn: Any, name: str, deployment: str) -> str:
     if result.skipped:
         log.warning("the SQL surface's probe did not run: %s", result.skipped)
     return result.skipped
+
+
+@contextlib.asynccontextmanager
+async def _computes(ch: Any) -> AsyncIterator[list[Any]]:
+    """The serving ClickHouse, and the compute LOOM_CH_ANALYST_HOST names when it is set,
+    connected for this run. SQL clients are sent to that compute, whose replicas build pools
+    of their own from the shared tables: they count in the role's limit and are checked as
+    the serving replicas are."""
+    if not settings.ch_analyst_host:
+        yield [ch]
+        return
+    analyst = await _analyst()
+    try:
+        yield [ch, analyst]
+    finally:
+        await analyst.disconnect()
+
+
+async def _analyst() -> Any:
+    client = AnalystCHClient(settings.ch_analyst_host)
+    await client.connect_once()  # a refusal names LOOM_CH_ANALYST_HOST
+    return client
+
+
+async def _replicas(computes: list[Any]) -> tuple[bool, dict[str, str]]:
+    """Whether the database is replicated, and each replica's named collection storage by
+    host, over every compute."""
+    replicated, storage = await store.replicas(computes[0])
+    for client in computes[1:]:
+        storage |= (await store.replicas(client))[1]
+    return replicated, storage
 
 
 def _stale_password(e: Exception) -> bool:
@@ -264,8 +308,9 @@ class Probe:
 
 async def probe(ch: Any, deployment: str) -> Probe:
     """Log in as the surface's probe user, which holds the six views and no scope row, and
-    read each: no error and no row passes. It is made as `loom sql-access` makes a user,
-    and gets a new password each time, never stored or shown."""
+    read each: no error and no row passes, on the serving ClickHouse and at
+    LOOM_CH_ANALYST_HOST when it is set. It is made as `loom sql-access` makes a user, and
+    gets a new password each time, never stored or shown."""
     from server.insights.app.sql_access import surface_profiles
 
     user = surface_pg.probe_user(deployment)
@@ -279,30 +324,44 @@ async def probe(ch: Any, deployment: str) -> Probe:
         await access_store.run(
             surface.grant_sql(access_store.target_database(), user, surface.VIEWS), ch=ch
         )
-    except Exception as e:  # re-raised unless ClickHouse refused the access statement
-        if error_code(e) != ACCESS_DENIED:
-            raise
-        return Probe(
-            skipped="this ClickHouse user lacks access management, as `loom sql-access` needs"
-        )
-    return Probe(failed=await asyncio.to_thread(_read_views, user, password))
+    except Exception as e:  # re-raised but for a missing privilege or operator profile
+        if error_code(e) == ACCESS_DENIED:
+            return Probe(
+                skipped="this ClickHouse user lacks access management, as `loom sql-access` needs"
+            )
+        # The SQL users keep reading, as under ClickHouse-only, where a missing profile
+        # fails only the next `loom sql-access grant`.
+        if _no_operator_profile(e):
+            return Probe(skipped=NO_OPERATOR_PROFILE)
+        raise
+    hosts = ["", settings.ch_analyst_host] if settings.ch_analyst_host else [""]
+    failed = await asyncio.gather(
+        *(asyncio.to_thread(_read_views, user, password, host) for host in hosts)
+    )
+    return Probe(failed="; ".join(f for f in failed if f))
 
 
-def _read_views(user: str, password: str) -> str:
-    """Why `user` could not read every view, or read a row; '' when it read none. Each
-    request times out within the login's LOGIN_WITHIN_S."""
+def _no_operator_profile(e: Exception) -> bool:
+    """Whether ClickHouse refused the surface's profiles for want of the one they inherit."""
+    return boundary.profile_missing(error_code(e), str(e), settings.ch_profile_analyst)
+
+
+def _read_views(user: str, password: str, host: str = "") -> str:
+    """Why `user` could not read every view at `host` ('' for LOOM_CH_HOST), or read a row;
+    '' when it read none. Each request times out within the login's LOGIN_WITHIN_S."""
+    at = " at LOOM_CH_ANALYST_HOST" if host else ""
     try:
-        client = access_store.log_in(user, password)
+        client = access_store.log_in(user, password, host)
     except Exception as e:  # noqa: BLE001 — past the replicas' grace the failure is the answer
-        return f"could not log in: {error_line(e, 200)}"
+        return f"could not log in{at}: {error_line(e, 200)}"
     try:
         counts = store.view_counts(client)
     except Exception as e:  # noqa: BLE001 — the refusal is the probe's answer
-        return f"could not read the views: {error_line(e, 300)}"
+        return f"could not read the views{at}: {error_line(e, 300)}"
     finally:
         client.close()
     if read := [view for view, n in counts if n]:
-        return f"{read[0]} answered rows to a user with no scope row"
+        return f"{read[0]} answered rows{at} to a user with no scope row"
     return ""
 
 
@@ -313,7 +372,8 @@ async def doctor_checks(ch: Any) -> list[tuple[str, str, str]]:
     """`loom doctor`'s view of the surface under Postgres: whether the views read Postgres,
     the grants this ClickHouse user holds, each replica's read of both sources and its
     collection storage, a SQL user's read of the six views, and the link each replica opens
-    (`sql_surface_link`). Empty under ClickHouse-only."""
+    (`sql_surface_link`), with the replicas of LOOM_CH_ANALYST_HOST's compute when it is
+    set. Empty under ClickHouse-only."""
     if not pg.enabled() or settings.storage == "chdb":
         return []
     name = surface_pg.collection(database())
@@ -333,15 +393,23 @@ async def doctor_checks(ch: Any) -> list[tuple[str, str, str]]:
     problems: list[str] = []
     if lacking := await store.lacking_grants(ch, name):
         problems.append(f"this ClickHouse user lacks {', '.join(lacking)}")
-    replicated, storage = await store.replicas(ch)
-    if replicated and (
-        local := sorted(h for h, s in storage.items() if s not in surface_pg.SHARED_STORAGE)
-    ):
-        problems.append(f"replicas keeping named collections apart: {', '.join(local)}")
-    try:
-        await store.source_counts(ch, replicated)
-    except Exception as e:  # noqa: BLE001 — the failed read is the finding
-        problems.append(f"a source view failed: {error_line(e, 300)}")
+    async with _computes(ch) as computes:
+        replicated, storage = await _replicas(computes)
+        if replicated and (
+            local := sorted(h for h, s in storage.items() if s not in surface_pg.SHARED_STORAGE)
+        ):
+            problems.append(f"replicas keeping named collections apart: {', '.join(local)}")
+        try:
+            for client in computes:
+                await store.source_counts(client, replicated)
+        except Exception as e:  # noqa: BLE001 — the failed read is the finding
+            problems.append(f"a source view failed: {error_line(e, 300)}")
+        try:
+            rows = [r for client in computes for r in await store.link_rows(client, replicated)]
+        except Exception as e:  # noqa: BLE001 — the failed read is the finding
+            link = ("sql_surface_link", "FAIL", f"not read: {error_line(e, 300)}")
+        else:
+            link = link_check(rows, surface_pg.dsn_parts(settings.pg_dsn).get("sslmode", ""))
     unprobed = ""
     async with store.locked(wait=False) as conn:
         if conn is None:
@@ -353,16 +421,10 @@ async def doctor_checks(ch: Any) -> list[tuple[str, str, str]]:
                 problems.append(f"a SQL user could not read the views: {result.failed}")
             unprobed = result.skipped
     if problems:
-        checks = [("sql_surface", "FAIL", "; ".join(problems))]
-    elif unprobed:
-        checks = [("sql_surface", "WARN", f"reads Postgres; the probe did not run: {unprobed}")]
-    else:
-        checks = [("sql_surface", "PASS", "reads Postgres")]
-    try:
-        rows = await store.link_rows(ch, replicated)
-    except Exception as e:  # noqa: BLE001 — the failed read is the finding
-        return [*checks, ("sql_surface_link", "FAIL", f"not read: {error_line(e, 300)}")]
-    return [*checks, link_check(rows, surface_pg.dsn_parts(settings.pg_dsn).get("sslmode", ""))]
+        return [("sql_surface", "FAIL", "; ".join(problems)), link]
+    if unprobed:
+        return [("sql_surface", "WARN", f"reads Postgres; the probe did not run: {unprobed}"), link]
+    return [("sql_surface", "PASS", "reads Postgres"), link]
 
 
 def link_check(rows: list[dict[str, Any]], sslmode: str) -> tuple[str, str, str]:

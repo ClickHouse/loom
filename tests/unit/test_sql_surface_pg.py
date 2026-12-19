@@ -73,14 +73,22 @@ class _CH(RecordingCH):
     """Records, for each execute, its settings and whether it ran out of the capture."""
 
     hidden: list[tuple[str, Any, bool]] = field(default_factory=list)
-    # Statements ClickHouse refuses to this user, as without access management.
+    # Statements ClickHouse refuses to this user, as without access management, and the
+    # error it refuses them with.
     denied: tuple[str, ...] = ()
+    refusal: Exception = field(
+        default_factory=lambda: server_error("Not enough privileges", code=497)
+    )
+    disconnected: bool = False
 
     async def execute(self, sql: str, params: Any = None, settings: Any = None, **kw: Any) -> None:
         self.hidden.append((sql, settings, core_ch._uncaptured_var.get()))
         await super().execute(sql, params, settings, **kw)
         if sql.startswith(self.denied or ("\0",)):
-            raise server_error("Not enough privileges", code=497)
+            raise self.refusal
+
+    async def disconnect(self) -> None:
+        self.disconnected = True
 
     def executed(self) -> list[str]:
         return [s.sql for s in self.calls if s.kind == "execute"]
@@ -127,7 +135,7 @@ class _Conn:
 def postgres(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
     """The Postgres mode with `store.locked` handing out `state['conn']`, and each lock
     taken logged in `state['locks']`."""
-    state: dict[str, Any] = {"conn": _Conn(), "locks": [], "read": ""}
+    state: dict[str, Any] = {"conn": _Conn(), "locks": [], "read": "", "hosts": []}
 
     @asynccontextmanager
     async def locked(*, wait: bool) -> AsyncIterator[Any]:
@@ -137,9 +145,10 @@ def postgres(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
     async def deployment_id() -> str:
         return state["conn"].deployment or ""
 
-    def read_views(user: str, password: str) -> str:
+    def read_views(user: str, password: str, host: str) -> str:
         assert user == surface_pg.probe_user(DEPLOYMENT)
-        return str(state["read"])
+        state["hosts"].append(host)
+        return str(state["read"]) if not host else ""
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(store, "locked", locked)
@@ -150,6 +159,8 @@ def postgres(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
     monkeypatch.setattr(settings, "storage", "clickhouse")
     monkeypatch.setattr(settings, "ch_database", "loom")
     monkeypatch.setattr(settings, "ch_replicated_mergetree", False)
+    monkeypatch.setattr(settings, "ch_analyst_host", "")
+    monkeypatch.setattr(settings, "ch_profile_analyst", "")
     monkeypatch.setattr(settings, "pg_dsn", "postgresql://loom:secret@pg.internal:5433/loomdb")
     monkeypatch.setattr(settings, "sql_surface_pg_connections", 32)
     monkeypatch.setattr(settings, "sql_surface_pg_host", "")
@@ -484,6 +495,95 @@ async def test_a_replica_that_cannot_reach_postgres_is_not_waited_for(
     assert len(made) == len(surface_pg.TABLES) and waits == []
 
 
+def _analyst_compute(
+    monkeypatch: pytest.MonkeyPatch,
+    analyst: _CH | None = None,
+    *,
+    storage: Any = None,
+    read: Any = None,
+) -> _CH:
+    """Send SQL clients to LOOM_CH_ANALYST_HOST's compute, served by `analyst`: by default
+    two replicas on the serving compute's storage, whose reads of the tables `read`
+    answers."""
+    if analyst is None:
+        analyst = _CH()
+        analyst.on("FROM system.databases", [{"engine": "Replicated"}])
+        replicas = [{"host": f"an{i}", "storage": "keeper"} for i in range(2)]
+        analyst.on("named_collections_storage.type", storage or replicas)
+        if read is not None:
+            analyst.on(NO_ROW, read)
+        analyst.on(NO_ROW, [{"n": 0}])
+        analyst.on("loom.sql_surface_link_pg", [{"n": 0}])
+
+    async def connected() -> _CH:
+        return analyst
+
+    monkeypatch.setattr(settings, "ch_analyst_host", "analyst.internal")
+    monkeypatch.setattr(app, "_analyst", connected)
+    return analyst
+
+
+async def test_the_analyst_compute_shares_the_pool_and_is_read_and_probed(
+    postgres: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SQL clients go to LOOM_CH_ANALYST_HOST's compute, whose replicas build pools of their
+    own from the shared tables: the role's limit is split over both computes' replicas, and
+    each compute reads the tables and the probe's views."""
+    analyst = _analyst_compute(monkeypatch)
+    storage = [{"host": f"ch{i}", "storage": "keeper"} for i in range(2)]
+    ch = _fresh(engine="Replicated", storage=storage)
+    assert await app.point(ch, rotate=True) == OPEN
+    assert "postgresql_connection_pool_size = 4" in ch.executed()[0]
+    reads = analyst.statements("FROM clusterAllReplicas('default', loom.sql_surface_")
+    assert len(reads) == len(surface_pg.TABLES)
+    assert analyst.executed() == []  # every write goes to the serving compute
+    assert sorted(postgres["hosts"]) == ["", "analyst.internal"]  # read side by side
+    assert analyst.disconnected
+
+
+async def test_the_analyst_compute_is_held_to_what_the_serving_one_is(
+    postgres: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its replicas' collection storage, its reads of the tables and the probe's read there
+    each close the surface, as the serving compute's do."""
+    storage = [{"host": "ch0", "storage": "keeper"}]
+    _analyst_compute(monkeypatch, storage=[{"host": "an0", "storage": "local"}])
+    ch = _fresh(engine="Replicated", storage=storage)
+    reason = (await app.point(ch, rotate=True)).closed
+    assert reason.endswith("these replicas keep theirs apart: an0 (local)")
+    assert postgres["conn"].sent == []
+
+    def unreachable(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        raise server_error("Connection to `pg.internal:5433` failed", code=614)
+
+    analyst = _analyst_compute(monkeypatch, read=unreachable)
+    ch = _fresh(engine="Replicated", storage=storage)
+    assert "pg.internal:5433" in (await app.point(ch, rotate=True)).closed
+    assert ch.executed()[-2:] == surface_pg.closed_sql("loom") and analyst.disconnected
+
+    _analyst_compute(monkeypatch)
+    monkeypatch.setattr(app, "_read_views", lambda user, pw, host: "refused" if host else "")
+    reason = (await app.point(_fresh(engine="Replicated", storage=storage), rotate=True)).closed
+    assert reason == "a SQL user of the surface could not read the views: refused"
+
+
+async def test_an_analyst_compute_that_does_not_answer_closes_the_surface_by_its_setting(
+    postgres: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def refused(self: Any) -> None:
+        raise ConnectionRefusedError("analyst.internal:8443")
+
+    monkeypatch.setattr(settings, "ch_analyst_host", "analyst.internal")
+    monkeypatch.setattr(core_ch.AnalystCHClient, "connect", refused)
+    ch = _fresh()
+    reason = (await app.point(ch, rotate=True)).closed
+    assert (
+        reason == "the ClickHouse compute LOOM_CH_ANALYST_HOST names did not answer; retry shortly"
+    )
+    assert ch.executed() == surface_pg.closed_sql("loom")
+    assert postgres["conn"].sent == []
+
+
 async def test_without_access_management_the_probe_is_skipped_and_the_surface_opens(
     postgres: dict[str, Any],
 ) -> None:
@@ -508,6 +608,33 @@ async def test_the_probe_writes_the_profiles_as_a_grant_does(
     written = [s for s in ch.executed() if s.startswith(profiles)]
     assert len(written) == 2 * len(surface.PROFILES)
     assert all("SETTINGS INHERIT 'analyst_work', " in s for s in written)
+
+
+async def test_a_missing_operator_profile_skips_the_probe_and_names_its_setting(
+    postgres: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As under ClickHouse-only, where it fails only the next grant, the SQL users keep
+    reading through the profiles they hold."""
+    monkeypatch.setattr(settings, "ch_profile_analyst", "analyst_work")
+    ch = _fresh()
+    ch.denied = ("CREATE SETTINGS PROFILE",)
+    ch.refusal = server_error(
+        "There is no settings profile `analyst_work` in `user directories`", code=180
+    )
+    verdict = await app.point(ch, rotate=True)
+    assert verdict == app.Verdict(unprobed=app.NO_OPERATOR_PROFILE)
+    assert "LOOM_CH_PROFILE_ANALYST" in verdict.unprobed
+    assert surface_pg.scope_sql("loom") in ch.executed() and app.closed() == ""
+    assert not [s for s in ch.executed() if s.startswith("CREATE USER")]
+
+    # A missing profile the setting does not name fails the setup closed.
+    ch = _fresh()
+    ch.denied = ("CREATE SETTINGS PROFILE",)
+    ch.refusal = server_error(
+        "There is no settings profile `other` in `user directories`", code=180
+    )
+    assert "There is no settings profile `other`" in (await app.point(ch, rotate=True)).closed
+    assert ch.executed()[-2:] == surface_pg.closed_sql("loom")
 
 
 async def test_a_probe_that_reads_a_row_closes_the_views(postgres: dict[str, Any]) -> None:
@@ -762,6 +889,37 @@ async def test_the_doctor_warns_of_a_probe_that_did_not_run(postgres: dict[str, 
     assert text.startswith("reads Postgres; the probe did not run: this ClickHouse user lacks")
 
 
+async def test_the_doctor_reads_the_analyst_compute_too(
+    postgres: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def unreachable(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        raise server_error("Connection to `pg.internal:5433` failed", code=614)
+
+    analyst = _CH()
+    analyst.on("FROM system.databases", [{"engine": "Atomic"}])
+    analyst.on("named_collections_storage.type", [{"host": "an0", "storage": "local"}])
+    analyst.on("count() AS n FROM loom.sql_surface_", unreachable)
+    analyst.on("FROM loom.sql_surface_link_pg", [_link(host="an0", ssl="false")])
+    _analyst_compute(monkeypatch, analyst)
+    checks = await app.doctor_checks(_doctored())
+    assert checks[0][:2] == ("sql_surface", "FAIL")
+    assert "a source view failed: " in checks[0][2] and "pg.internal:5433" in checks[0][2]
+    assert checks[1][:2] == ("sql_surface_link", "FAIL") and "an0: not TLS" in checks[1][2]
+    assert sorted(postgres["hosts"]) == ["", "analyst.internal"] and analyst.disconnected
+
+
+async def test_the_doctor_names_a_missing_operator_profile(
+    postgres: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "ch_profile_analyst", "analyst_work")
+    ch = _doctored()
+    ch.denied = ("CREATE SETTINGS PROFILE",)
+    ch.refusal = server_error("There is no settings profile `analyst_work`", code=180)
+    name, grade, text = (await app.doctor_checks(ch))[0]
+    assert (name, grade) == ("sql_surface", "WARN")
+    assert text == f"reads Postgres; the probe did not run: {app.NO_OPERATOR_PROFILE}"
+
+
 async def test_the_doctor_skips_its_probe_while_a_run_holds_the_lock(
     postgres: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -812,7 +970,7 @@ def test_the_probe_reads_every_view_in_one_statement(
     from server.insights.store import sql_access as access_store
 
     reader = _Reader(counts, fails)
-    monkeypatch.setattr(access_store, "log_in", lambda user, password: reader)
+    monkeypatch.setattr(access_store, "log_in", lambda user, password, host: reader)
     monkeypatch.setattr(settings, "ch_database", "loom")
     found = app._read_views("probe", "pw")
     assert (says in found) if says else found == ""
@@ -824,11 +982,17 @@ def test_the_probe_reads_every_view_in_one_statement(
 def test_a_probe_that_cannot_log_in_says_so(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.insights.store import sql_access as access_store
 
-    def refused(user: str, password: str) -> Any:
+    hosts: list[str] = []
+
+    def refused(user: str, password: str, host: str) -> Any:
+        hosts.append(host)
         raise server_error("Authentication failed", code=516)
 
     monkeypatch.setattr(access_store, "log_in", refused)
     assert app._read_views("probe", "pw").startswith("could not log in: ")
+    found = app._read_views("probe", "pw", "analyst.internal")
+    assert found.startswith("could not log in at LOOM_CH_ANALYST_HOST: ")
+    assert hosts == ["", "analyst.internal"]
 
 
 # -- where it runs -------------------------------------------------------------------------

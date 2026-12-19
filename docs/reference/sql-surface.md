@@ -238,10 +238,10 @@ profile, the one `insights.query` runs under, so its workload and priority apply
 users too and every setting above wins over it. The profiles change on the next
 `loom sql-access grant`, which rewrites both, and under the Postgres authority on the next
 setup of the surface, whose probe user is made the same way
-([below](#under-the-postgres-authority)); a profile name ClickHouse does not know fails
-that command or that setup. Where `LOOM_CH_ANALYST_HOST` names a compute of its own for
-`insights.query`, point SQL clients at the same host, so their reads stay off the
-serving compute.
+([below](#under-the-postgres-authority)). A profile name ClickHouse does not know leaves
+both profiles as they were: it fails that command, and the setup opens the surface without
+its probe. Where `LOOM_CH_ANALYST_HOST` names a compute of its own for `insights.query`,
+point SQL clients at the same host, so their reads stay off the serving compute.
 
 Each view runs with its definer's privileges (`SQL SECURITY DEFINER`, the user that ran the
 migration) and admits only the rows whose `(org, namespace)` the table `loom.sql_access`
@@ -414,7 +414,11 @@ and nothing else, each read is filtered on the caller's name, and its sessions a
 `statement_timeout` 30 s and `transaction_timeout` 60 s
 (`idle_in_transaction_session_timeout` on Postgres 16). Their number is the role's
 connection limit, `LOOM_SQL_SURFACE_PG_CONNECTIONS`, which the [connection
-budget](../operations/postgres.md#connection-budget) counts once for the cell.
+budget](../operations/postgres.md#connection-budget) counts once for the cell. Each
+replica's pools get an equal share of it, so a burst waits in ClickHouse instead of being
+refused by Postgres. Where `LOOM_CH_ANALYST_HOST` names a compute of its own, its replicas
+build pools of their own from the same tables: they share the limit, and every check below
+runs on them too.
 
 Every boot checks this setup before it serves, and sets it up only when the views were never
 pointed at Postgres or a table they read is missing; `loom migrate` always sets it up:
@@ -437,8 +441,9 @@ pointed at Postgres or a table they read is missing; `loom migrate` always sets 
 - Last, Loom logs in as the surface's probe user, `loom_sql_surface_probe_<id>` (a name
   `loom sql-access` refuses), which holds the six views and no scope row, and reads each
   view: an error or a row fails the setup. When the probe cannot run (`LOOM_CH_USER` lacks
-  access management, or a ClickHouse user that is not a SQL user holds the probe's name),
-  the surface opens unchecked: `loom migrate` says so and `loom doctor` warns.
+  access management, ClickHouse has no profile `LOOM_CH_PROFILE_ANALYST` names, or a
+  ClickHouse user that is not a SQL user holds the probe's name), the surface opens
+  unchecked: `loom migrate` says so and `loom doctor` warns.
 
 A setup that fails leaves both source views reading no table and admitting no row, so every
 SQL user reads nothing and no query opens a Postgres session, until a later `loom migrate`

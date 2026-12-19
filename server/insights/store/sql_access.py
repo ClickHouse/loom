@@ -166,12 +166,12 @@ async def views_of(users: list[str], *, ch: _CHClient | None = None) -> dict[str
     return {u: tuple(v for v in surface.VIEWS if (u, v) in held) for u in users}
 
 
-def log_in(user: str, password: str) -> Any:
-    """A ClickHouse client logged in as `user`. Its connection and each of its requests are
-    bounded by what is left of LOGIN_WITHIN_S at the login. A replica that has not seen a
-    user just made refuses its login, so a refusal is tried again, a second apart, while
-    LOGIN_WITHIN_S leaves time for another try; any other failure, or the last refusal, is
-    raised."""
+def log_in(user: str, password: str, host: str = "") -> Any:
+    """A ClickHouse client logged in as `user`, at `host` ('' for LOOM_CH_HOST) on
+    LOOM_CH_PORT. Its connection and each of its requests are bounded by what is left of
+    LOGIN_WITHIN_S at the login. A replica that has not seen a user just made refuses its
+    login, so a refusal is tried again, a second apart, while LOGIN_WITHIN_S leaves time for
+    another try; any other failure, or the last refusal, is raised."""
     import time
 
     import clickhouse_connect
@@ -180,12 +180,15 @@ def log_in(user: str, password: str) -> Any:
     from server.core.ch_target import connection_kwargs
     from server.core.schema.preflight import AUTH_FAILED
 
+    target = {**connection_kwargs(), "username": user, "password": password}
+    if host:
+        target["host"] = host
     deadline = time.monotonic() + LOGIN_WITHIN_S
     for attempt in range(1, LOGIN_ATTEMPTS + 1):
         left = max(1.0, deadline - time.monotonic())
         try:
             return clickhouse_connect.get_client(
-                **{**connection_kwargs(), "username": user, "password": password},
+                **target,
                 connect_timeout=min(10.0, left),
                 send_receive_timeout=left,
             )

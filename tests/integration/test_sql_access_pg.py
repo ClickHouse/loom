@@ -2,8 +2,9 @@
 (docs/reference/sql-surface.md#under-the-postgres-authority): a grant is a Postgres row and
 no ClickHouse one, the views read it from its commit on and a rescope narrows them at its
 own, a namespace the directory's or the code registry's head restricts leaves them at once,
-pointing the views again, with a new password, keeps them open, and closed views answer no
-row with no read of Postgres. Skips without LOOM_CH_HOST or under ClickHouse-only."""
+pointing the views again, with a new password, keeps them open, closed views answer no row
+with no read of Postgres, and the compute LOOM_CH_ANALYST_HOST names reads the tables too.
+Skips without LOOM_CH_HOST or under ClickHouse-only."""
 
 from __future__ import annotations
 
@@ -170,3 +171,26 @@ async def test_closed_views_answer_no_row_while_the_link_fails(ch: Any) -> None:
         raw.close()
     assert reopened == sql_surface_pg.Verdict()
     assert (await store.read_surface(ch)).pointed(name)
+
+
+async def test_the_analyst_compute_reads_the_tables_on_a_client_of_its_own(
+    ch: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With LOOM_CH_ANALYST_HOST set, the setup reads the tables on that compute too; here it
+    names the same server, so the surface opens as before."""
+    other = "127.0.0.1" if settings.ch_host == "localhost" else settings.ch_host
+    monkeypatch.setattr(settings, "ch_analyst_host", other)
+    raw = ch_client_from_env()
+    try:
+        started = raw.command("SELECT toString(now64(3))")
+        assert await sql_surface_pg.point(ch, rotate=True) == sql_surface_pg.Verdict()
+        raw.command("SYSTEM FLUSH LOGS query_log")
+        tables = raw.query(
+            "SELECT DISTINCT extract(query, 'sql_surface_[a-z]+_pg') FROM system.query_log "
+            "WHERE type = 'QueryFinish' AND event_time_microseconds >= toDateTime64({t:String}, 3) "
+            "AND position(http_user_agent, ' analyst') > 0",
+            parameters={"t": started},
+        ).result_rows
+    finally:
+        raw.close()
+    assert sorted(t for (t,) in tables if t) == sorted(surface_pg.TABLES)
