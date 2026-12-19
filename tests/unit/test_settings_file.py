@@ -233,7 +233,6 @@ _WIRE_NAMES = {
     "hub_share",
     "key_axis",
     "llm_cache",
-    "max_age_s",
     "max_threads",
     "max_tokens",
     "namespace_scope",
