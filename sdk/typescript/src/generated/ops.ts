@@ -11880,8 +11880,10 @@ export interface LiveSourceRow {
   credential_mode: string;
   generation: number;
   check_state: "pending" | "ready" | "refused";
+  serving: "ready" | "pending" | "refused" | "stale";
   checked_at?: string | null;
   check_ok_at?: string | null;
+  check_expires_at?: string | null;
   objects?: string[];
   cluster_reads?: boolean;
   active_spec?: string;
@@ -11897,6 +11899,13 @@ export interface LiveSourceRow {
   attested_objects?: string[] | null;
   value_columns?: string[] | null;
   required_filters?: Record<string, string> | null;
+}
+
+export interface LiveSourceCheckInput {
+  org: string;
+  namespace: string;
+  /** The source's name in the namespace. */
+  name: string;
 }
 
 export interface LiveSourceListInput {
@@ -21595,6 +21604,7 @@ export type OpName =
   | "learnings.quality"
   | "learnings.review"
   | "live.source.add"
+  | "live.source.check"
   | "live.source.list"
   | "live.source.remove"
   | "live.source.rotate"
@@ -22152,6 +22162,7 @@ export interface OpMap {
   "learnings.quality": { input: LearningsQualityInput; output: LearningsQualityOutput };
   "learnings.review": { input: LearningsReviewInput; output: LearningsReviewOutput };
   "live.source.add": { input: LiveSourceAddInput; output: LiveSourceRow };
+  "live.source.check": { input: LiveSourceCheckInput; output: LiveSourceRow };
   "live.source.list": { input: LiveSourceListInput; output: LiveSourceListOutput };
   "live.source.remove": { input: LiveSourceRemoveInput; output: LiveSourceRemoveOutput };
   "live.source.rotate": { input: LiveSourceRotateInput; output: LiveSourceRow };
@@ -22709,6 +22720,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "learnings.quality", group: "learnings", method: "quality", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 120, audit: false, readOnly: true },
   { name: "learnings.review", group: "learnings", method: "review", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false },
   { name: "live.source.add", group: "live", method: "sourceAdd", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 45000, audit: true, readOnly: false, clientTimeoutMs: 60000 },
+  { name: "live.source.check", group: "live", method: "sourceCheck", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 45000, audit: true, readOnly: false, clientTimeoutMs: 60000 },
   { name: "live.source.list", group: "live", method: "sourceList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 250, audit: false, readOnly: true },
   { name: "live.source.remove", group: "live", method: "sourceRemove", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "live.source.rotate", group: "live", method: "sourceRotate", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 45000, audit: true, readOnly: false, clientTimeoutMs: 60000 },

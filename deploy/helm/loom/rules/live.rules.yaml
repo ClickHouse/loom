@@ -48,3 +48,14 @@ groups:
           summary: "{{ $labels.kind }} live breakers opened {{ $value | humanize }} times in 15 minutes"
           description: "A live registration keeps failing its upstream, so its breaker keeps opening and its legs read unavailable: breaker_open. The live.breaker audit rows name the registration."
           runbook_url: __RUNBOOK_URL__#loomlivebreakeropen
+      # The gauge is set only on the workers-lease holder, which runs the check pass.
+      - alert: LoomRemoteRegistrationUnsafe
+        expr: max(loom_live_registrations_unsafe{job="__JOB__"}) > 0
+        for: 10m
+        labels:
+          severity: warning
+          job: __JOB__
+        annotations:
+          summary: "{{ $value }} live sources are refused or past their check age"
+          description: "A live source's last checklist run refused it, or no run passed within live_registration_check_max_age_s; its calls read unavailable. live.source.list shows it with serving refused or stale."
+          runbook_url: __RUNBOOK_URL__#loomremoteregistrationunsafe

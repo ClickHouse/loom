@@ -3,20 +3,26 @@ a checklist run gives, and the state they put the registration in.
 
 A ClickHouse registration's items are numbered 1 to 11 in the order they run: the host
 (1), TLS (2) and the login (3) before anything is read, the user's read-only posture and
-its objects next, and the approved operations' golden parameters (11) last. A refusal
-names each failing item in a fixed sentence, never the target's own text, and gives the
-statement the owner runs to fix it.
+its objects next (4 to 10), and the approved operations' golden parameters (11) last. A
+refusal names each failing item in a fixed sentence, never the target's own text, and
+gives the statement the owner runs to fix it.
+
+The read-only items judge the user by what the server itself answers: a trial statement
+that sets a limit past its pinned value must be refused by the server, and its `SETTINGS`
+are in the statement's text, built from the constant names here and a value Loom computes,
+so neither a caller's input nor the client library's own setting checks decide it.
 """
 
 from __future__ import annotations
 
 import json
+import math
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Final, Literal
+from typing import Any, Final, Literal, cast
 
-from server.live.domain.model import COLUMN_PATTERN, OBJECT_PATTERN, CheckState
+from server.live.domain.model import COLUMN_PATTERN, OBJECT_PATTERN, CheckState, JsonValue
 
 CheckCode = Literal[
     "host",
@@ -75,6 +81,53 @@ CHECK_ITEMS: Final[Mapping[str, CheckItem]] = {
         ),
         CheckItem("login", 3, "The target accepts the login", _DETAIL),
         CheckItem(
+            "readonly",
+            4,
+            "The user is read-only and cannot leave read-only mode",
+            "The user is not read-only, or can leave read-only mode.",
+            "ALTER USER <login> SETTINGS readonly = 1 CONST",
+        ),
+        CheckItem(
+            "ddl",
+            5,
+            "The user cannot run DDL",
+            "The user may run DDL (allow_ddl = 1).",
+            "allow_ddl = 0 CONST in the user's settings profile",
+        ),
+        CheckItem(
+            "limits",
+            6,
+            "The user's limits are pinned, with overflow mode throw",
+            "These settings must be pinned, with overflow mode throw: {detail}.",
+            "the named settings with CONST or MAX in the user's settings profile, each "
+            "overflow mode 'throw' CONST, and cancel_http_readonly_queries_on_client_close = 1",
+        ),
+        # Its sentence and fix name what the user holds beyond read access (`grants_refusal`).
+        CheckItem("grants", 7, "The user holds read access only", _DETAIL),
+        CheckItem(
+            "quota",
+            8,
+            "A quota bounds the user's queries and reads",
+            "The user has no quota bounding its queries and reads.",
+            "CREATE QUOTA loom_live KEYED BY client_key, user_name FOR INTERVAL 1 hour "
+            "MAX queries = ..., read_rows = ... TO <login>",
+        ),
+        CheckItem(
+            "sent_settings",
+            9,
+            "The user can change every setting Loom sends",
+            "The user cannot change {detail}, which Loom sends on every statement.",
+            "CHANGEABLE_IN_READONLY constraints for the named settings in the user's "
+            "settings profile",
+        ),
+        CheckItem(
+            "objects",
+            10,
+            "Every allowed object can be read",
+            "An allowed object cannot be read: {detail}.",
+            "GRANT SELECT ON <db>.<table> TO <login>",
+        ),
+        CheckItem(
             "golden",
             11,
             "Every approved operation returns its declared columns",
@@ -97,6 +150,8 @@ class CheckResult:
     subject: str = ""
     # The item's number in the checklist.
     item: int = 0
+    # A fix of this result's own, over its item's: what the failure names decides it.
+    fix: str = ""
 
 
 def result(code: CheckCode, ok: bool, **kw: Any) -> CheckResult:
@@ -148,7 +203,7 @@ def refusal_text(results: Sequence[CheckResult]) -> str:
 def _statement(r: CheckResult, login: str) -> str:
     """A failing item's fix, its login and object filled only with a plain identifier, so
     a copied statement never holds a value that needs quoting."""
-    fix = CHECK_ITEMS[r.code].fix
+    fix = r.fix or CHECK_ITEMS[r.code].fix
     if r.ok or not fix:
         return ""
     if re.fullmatch(COLUMN_PATTERN, login):
@@ -173,3 +228,240 @@ def items_of(results: Sequence[CheckResult], *, login: str = "") -> list[dict[st
         }
         for r in results
     ]
+
+
+# ---- the read-only items (4 to 10)
+
+# The access types a live source's user may hold: those that read and list its objects.
+# A dictionary, a temporary table or a table function reads more than the allowed objects.
+LIVE_READ_ACCESS: Final = frozenset(
+    {"SELECT", "SHOW", "SHOW DATABASES", "SHOW TABLES", "SHOW COLUMNS"}
+)
+# The limits the target must pin (a value above 0 the user cannot raise): the one name of
+# each single, and the first pinned name of each pair.
+PINNED_LIMITS: Final = (
+    ("max_execution_time",),
+    ("max_memory_usage",),
+    ("max_rows_to_read", "max_bytes_to_read"),
+    ("max_result_rows", "max_result_bytes"),
+)
+# Each must be `throw`, so a statement past a limit fails instead of answering a cut result.
+OVERFLOW_MODES: Final = ("result_overflow_mode", "read_overflow_mode", "timeout_overflow_mode")
+# Must be 1: the target stops a statement once Loom closes its connection.
+CLIENT_CLOSE_CANCELS: Final = "cancel_http_readonly_queries_on_client_close"
+# The settings the engine sends on every statement: each must be one the user may change.
+SENT_SETTINGS: Final = ("max_execution_time", "log_comment", "date_time_output_format")
+# Sent too to a server that has it, from this (major, minor) release on.
+_ADMISSION: Final = "workload_admission_timeout_ms"
+_ADMISSION_SINCE: Final = (26, 9)
+# What the server answers a statement that sets a setting the user may not change:
+# READONLY and SETTING_CONSTRAINT_VIOLATION.
+REFUSED_CODES: Final = frozenset({164, 452})
+# ACCESS_DENIED: a user that cannot read system.processes reads no other user's statement.
+ACCESS_DENIED: Final = 497
+# The plan step ClickHouse adds only when a row policy applies to the reading user.
+_ROW_POLICY_STEP = "Filter (Row-level security filter)"
+# The names a trial statement may set, each from the constants above.
+_TRIAL_NAMES: Final = frozenset(
+    {"readonly", *(n for group in PINNED_LIMITS for n in group), *OVERFLOW_MODES}
+)
+# Item 7's three refusals, and the fix of each.
+_HOLDS_MORE = "The user holds more than read access ({names})."
+_ROLES_OFF = "The user holds roles that are not default roles ({names})."
+_PROCESSES_OPEN = (
+    "The user can read other users' statements in system.processes; give it a row policy."
+)
+# Item 7 when the grants themselves could not be read.
+GRANTS_UNREAD: Final = "The user's grants could not be read."
+_REVOKE = "REVOKE <grant> ON <scope> FROM <login>"
+_DEFAULT_ROLES = "SET DEFAULT ROLE ALL TO <login>"
+_OWN_QUERIES = (
+    "CREATE ROW POLICY loom_own_queries ON system.processes USING user = currentUser() TO <login>"
+)
+# The names a detail lists before it counts the rest, each cut to this length.
+_DETAIL_NAMES = 4
+_NAME_CHARS = 128
+
+
+def sent_settings_for(server_version: str) -> tuple[str, ...]:
+    """The settings the engine sends to a server of `server_version`: the admission wait
+    only from the release that has it."""
+    major, _, rest = server_version.partition(".")
+    try:
+        release = (int(major), int(rest.partition(".")[0]))
+    except ValueError:
+        return SENT_SETTINGS
+    return (*SENT_SETTINGS, _ADMISSION) if release >= _ADMISSION_SINCE else SENT_SETTINGS
+
+
+def settings_read(server_version: str) -> list[str]:
+    """The settings items 6 and 9 read: every pinned limit, the overflow modes, the sent
+    settings and the client-close switch, each once."""
+    names = (
+        *(n for group in PINNED_LIMITS for n in group),
+        *OVERFLOW_MODES,
+        *sent_settings_for(server_version),
+        CLIENT_CLOSE_CANCELS,
+    )
+    return list(dict.fromkeys(names))
+
+
+def trial(name: str, value: int | Literal["break"]) -> str:
+    """A statement the server must refuse: it sets `name`, one of the constant names here,
+    to an integer Loom computes or to 'break', in its text, so the server judges it and
+    neither a caller's input nor the client library's setting checks enter it."""
+    if name not in _TRIAL_NAMES:
+        raise ValueError(f"{name} is not a setting a trial sets")
+    literal = "'break'" if value == "break" else str(int(value))
+    return f"SELECT 1 SETTINGS {name} = {literal}"
+
+
+# Item 9's values beside `max_execution_time`: constants, as every statement sends them.
+_SENT_VALUES: Final = {
+    "log_comment": "'loom live check'",
+    "date_time_output_format": "'iso'",
+    _ADMISSION: "1000",
+}
+
+
+def sent_statement(server_version: str, max_execution_s: int) -> str:
+    """Item 9's statement: each setting the engine sends, at the value it sends, in its
+    text."""
+    values = {"max_execution_time": str(int(max_execution_s)), **_SENT_VALUES}
+    sent = ", ".join(f"{n} = {values[n]}" for n in sent_settings_for(server_version))
+    return f"SELECT 1 SETTINGS {sent}"
+
+
+def raised(value: str) -> int:
+    """A pinned value raised tenfold, as the integer a trial sets: always above it."""
+    return max(1, math.ceil(float(value) * 10))
+
+
+def processes_limited(plan: Sequence[str]) -> bool:
+    """Whether the plan of a count over system.processes filters by a row policy: the step
+    ClickHouse adds only when one applies to the user, under the plan's tree drawing."""
+    return any(line.lstrip(" \t│├└─").startswith(_ROW_POLICY_STEP) for line in plan)
+
+
+def names(items: Sequence[str]) -> str:
+    """At most four names, each cut, then how many more: a detail's list."""
+    shown = ", ".join(n[:_NAME_CHARS] for n in items[:_DETAIL_NAMES])
+    rest = len(items) - _DETAIL_NAMES
+    return f"{shown} and {rest} more" if rest > 0 else shown
+
+
+def grants_result(
+    holds_more: Sequence[str], roles_off: Sequence[str], *, processes_open: bool
+) -> CheckResult:
+    """Item 7 from what the grants review found and the processes check: one sentence and
+    one fix for each kind of failure, in that order."""
+    found = [
+        (_HOLDS_MORE.format(names=names(holds_more)), _REVOKE) if holds_more else None,
+        (_ROLES_OFF.format(names=names(roles_off)), _DEFAULT_ROLES) if roles_off else None,
+        (_PROCESSES_OPEN, _OWN_QUERIES) if processes_open else None,
+    ]
+    failed = [f for f in found if f is not None]
+    if not failed:
+        return result("grants", True)
+    return result(
+        "grants",
+        False,
+        detail=" ".join(sentence for sentence, _ in failed),
+        fix="; ".join(fix for _, fix in failed),
+    )
+
+
+# The bounds of the stored objects' description: a comment's characters, an object's
+# columns, and the whole JSON, which drops columns from the largest objects first.
+# not a setting: the stored column and the schema cards that read it are sized for it
+_COMMENT_CHARS: Final = 1_000
+# not a setting: the stored column and the schema cards that read it are sized for it
+_COLUMNS_MAX: Final = 1_000
+# not a setting: the stored column and the schema cards that read it are sized for it
+_OBJECTS_BYTES: Final = 2 * 1024 * 1024
+
+
+def _key(column: Mapping[str, Any]) -> str:
+    if flag(column.get("is_in_primary_key")):
+        return "primary"
+    return "sorting" if flag(column.get("is_in_sorting_key")) else ""
+
+
+def flag(value: Any) -> bool:
+    """A ClickHouse flag as JSON answers it: a number, a quoted number or a boolean."""
+    if isinstance(value, str):
+        return value.strip().lower() not in ("", "0", "false")
+    return bool(value)
+
+
+def _rows(value: Any) -> int | None:
+    return None if value is None else int(value)
+
+
+def describe_objects(
+    objects: Sequence[str],
+    tables: Sequence[Mapping[str, Any]],
+    columns: Sequence[Mapping[str, Any]],
+    *,
+    attested: Sequence[str] = (),
+    columns_cut: bool = False,
+) -> str:
+    """The stored description of the allowed objects (`objects_json`), from the rows of
+    `system.tables` and `system.columns`: per object its engine, comment, keys, its row
+    count only when attested (a row policy may restrict it otherwise) and its columns.
+    `columns_cut`: the columns read stopped at its limit, so the last object it reached and
+    every object it did not reach are marked `columns_capped`."""
+    by_table = {f"{t['database']}.{t['name']}": t for t in tables}
+    by_object: dict[str, list[Mapping[str, Any]]] = {}
+    for c in columns:
+        by_object.setdefault(f"{c['database']}.{c['table']}", []).append(c)
+    reached = next(reversed(by_object), None) if columns_cut else None
+    out: list[dict[str, JsonValue]] = []
+    for obj in objects:
+        table = by_table.get(obj, {})
+        cols = by_object.get(obj, [])
+        capped = len(cols) > _COLUMNS_MAX or (columns_cut and (obj == reached or not cols))
+        out.append(
+            {
+                "object": obj,
+                "engine": str(table.get("engine", "")),
+                "comment": str(table.get("comment", ""))[:_COMMENT_CHARS],
+                "sorting_key": str(table.get("sorting_key", "")),
+                "primary_key": str(table.get("primary_key", "")),
+                "partition_key": str(table.get("partition_key", "")),
+                "total_rows": _rows(table.get("total_rows")) if obj in attested else None,
+                "columns": [
+                    {
+                        "name": str(c["name"]),
+                        "type": str(c["type"]),
+                        "comment": str(c.get("comment", ""))[:_COMMENT_CHARS],
+                        "key": _key(c),
+                    }
+                    for c in cols[:_COLUMNS_MAX]
+                ],
+                "columns_capped": capped,
+            }
+        )
+    return _bounded(out)
+
+
+def _size(value: Any) -> int:
+    return len(json.dumps(value, ensure_ascii=False).encode())
+
+
+def _bounded(objects: list[dict[str, JsonValue]]) -> str:
+    """`objects` as JSON within `_OBJECTS_BYTES`: the largest object's columns are halved
+    until the whole fits, each object cut marked `columns_capped`."""
+    sizes = [_size(o) for o in objects]
+    total = sum(sizes) + max(0, len(objects) - 1) * 2 + 2  # ", " between, "[]" around
+    while total > _OBJECTS_BYTES:
+        with_columns = [i for i, o in enumerate(objects) if o["columns"]]
+        if not with_columns:
+            break  # nothing left to drop: the comments and keys alone pass the bound
+        i = max(with_columns, key=sizes.__getitem__)
+        cols = cast(list[JsonValue], objects[i]["columns"])
+        objects[i] = {**objects[i], "columns": cols[: len(cols) // 2], "columns_capped": True}
+        size = _size(objects[i])
+        total += size - sizes[i]
+        sizes[i] = size
+    return json.dumps(objects, ensure_ascii=False)

@@ -226,7 +226,7 @@ UNBOUNDED: dict[str, str] = {
     "server/settings/_loaded.py::LOADING": _CODE_KEYED,
     "server/storage/retention_state.py::_published_at": _CODE_KEYED,
     "server/storage/retention_state.py::_readings": _CODE_KEYED,
-    "server/tasks/app/budget_notifications.py::_serial": _PER_ORG,
+    "server/tasks/app/inbox_notices.py::_serial": _PER_ORG,
     "server/tasks/app/wakeups.py::_waiters": _IN_FLIGHT,
     "server/tasks/store/runs.py::_keeper_errors_logged": _CODE_KEYED,
     "server/tasks/workers/webhook_deliver.py::_warned_missing_secret": _CODE_KEYED,

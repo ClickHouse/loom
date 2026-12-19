@@ -972,6 +972,22 @@ First step: list the `live.breaker` audit rows (`audit.list` with `event_type`
 that registration's `live.leg` rows, as for
 [LoomLiveLegFailing](#loomlivelegfailing).
 
+## LoomRemoteRegistrationUnsafe
+
+At least one live source has not served for 10 minutes: its last checklist run refused it,
+or no run passed within `live_registration_check_max_age_s`. Its calls read
+`unavailable: registration_refused`. The `live_registration_check` worker sets the gauge
+on the workers-lease holder each pass.
+
+First step: run `live.source.list` in each namespace that registers live sources; a
+source reads `serving` `refused` or `stale`, and a namespace admin sees its `checks`, each
+failing item with its fix. The `live.source.notice` audit rows name the sources that
+turned refused. Fix the item on the target, then run `live.source.check` for the source,
+which answers the new verdict. A source that stays `stale` while its runs never finish
+within 40 seconds has a slow target or too many objects; the `loom.live.check_failures`
+counter reads `reason="timeout"` for it. Remove a source that should not serve any more
+with `live.source.remove`.
+
 ## Related
 
 - [Billing](billing.md)

@@ -26,7 +26,6 @@ from server.core.datetimes import utc_now as _now
 from server.core.errors import PreconditionFailedError
 from server.knowledge.app import gaps
 from server.observability.budget_notifications import writer_lease_name
-from server.tasks.app.budget_notifications import inbox_owned_by
 from server.tasks.app.common import (
     TaskMoved,
     _create_pg,
@@ -38,6 +37,7 @@ from server.tasks.app.common import (
     _record,
     _wake,
 )
+from server.tasks.app.inbox_notices import inbox_owned_by
 from server.tasks.app.transitions import _backfill_created_event, _one_create_per_key
 from server.tasks.domain.reminders import REMINDER_AGENT, REMINDER_KIND, REMINDER_SUBJECT
 from server.tasks.domain.states import TERMINAL

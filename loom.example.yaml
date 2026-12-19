@@ -4124,6 +4124,20 @@ settings:
   # [live]
   # live_cache_max_entries: 10000
 
+  # Run the live_registration_check worker, which runs each live source's checklist
+  # again. Off, no source is checked again, so each stops serving at its check's maximum
+  # age. [restart]
+  # live_registration_check_enabled: true
+
+  # Seconds between two checklist runs of one live source; the worker passes every 60 s
+  # and checks the sources this spacing makes due. [live]
+  # live_registration_recheck_s: 3600
+
+  # Seconds a live source serves after its last passing checklist run; past it, its
+  # calls read unavailable: registration_refused and live.source.list shows it stale. At
+  # least live_registration_recheck_s. [live]
+  # live_registration_check_max_age_s: 7200
+
   # ===== The MCP transport: tool listing, lean results, session runs =====
 
   # loom_search drops knowledge hits below this cosine similarity (the conversation

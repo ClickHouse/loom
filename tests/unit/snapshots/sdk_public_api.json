@@ -1516,6 +1516,10 @@
               "body",
               "options"
             ],
+            "source_check": [
+              "body",
+              "options"
+            ],
             "source_list": [
               "body",
               "options"

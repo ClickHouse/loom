@@ -23,6 +23,9 @@ from server.core.read_envelope import LegState
 
 CredentialMode = Literal["service", "connected", "obo", "none"]
 CheckState = Literal["pending", "ready", "refused"]
+# Whether a registration answers: its check state, or `stale` for a ready one whose last
+# passing check is past its maximum age.
+ServingState = Literal["ready", "pending", "refused", "stale"]
 Engine = Literal["native", "clickhouse", "mapped", "promql", "postgres", "composite"]
 LegKind = Literal["search", "op", "verify", "sql", "promql"]
 OpKind = Literal["query", "get", "status", "search"]

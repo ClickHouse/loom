@@ -329,6 +329,7 @@ OpName = Literal[
     "learnings.quality",
     "learnings.review",
     "live.source.add",
+    "live.source.check",
     "live.source.list",
     "live.source.remove",
     "live.source.rotate",
@@ -886,6 +887,7 @@ OP_NAMES: tuple[str, ...] = (
     "learnings.quality",
     "learnings.review",
     "live.source.add",
+    "live.source.check",
     "live.source.list",
     "live.source.remove",
     "live.source.rotate",
@@ -4517,6 +4519,19 @@ OPS: dict[str, OpSpec] = {
         "live.source.add",
         "LiveSourceAddInput",
         "LiveSourceAddBody",
+        "LiveSourceRow",
+        False,
+        "admin",
+        "experimental",
+        45000,
+        True,
+        False,
+        client_timeout_s=60,
+    ),
+    "live.source.check": OpSpec(
+        "live.source.check",
+        "LiveSourceCheckInput",
+        "LiveSourceCheckBody",
         "LiveSourceRow",
         False,
         "admin",
@@ -23700,8 +23715,10 @@ class LiveSourceRow(TypedDict, total=False):
     credential_mode: Required[str]
     generation: Required[int]
     check_state: Required[Literal["pending", "ready", "refused"]]
+    serving: Required[Literal["ready", "pending", "refused", "stale"]]
     checked_at: NotRequired[Optional[str]]
     check_ok_at: NotRequired[Optional[str]]
+    check_expires_at: NotRequired[Optional[str]]
     objects: NotRequired[list[str]]
     cluster_reads: NotRequired[bool]
     active_spec: NotRequired[str]
@@ -23729,6 +23746,22 @@ class LiveCheckItem(TypedDict, total=False):
     statement: NotRequired[str]
     operation: NotRequired[str]
     subject: NotRequired[str]
+
+
+class LiveSourceCheckInput(TypedDict, total=False):
+    "Run a live source's checklist again with its stored credential, and store what it"
+
+    org: Required[str]
+    namespace: Required[str]
+    name: Required[str]
+
+
+class LiveSourceCheckBody(TypedDict, total=False):
+    "Run a live source's checklist again with its stored credential, and store what it"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    name: Required[str]
 
 
 class LiveSourceListInput(TypedDict, total=False):

@@ -17,6 +17,7 @@ from server.live.domain.model import (
     VALUE_COLUMN_PATTERN,
     CheckState,
     CredentialMode,
+    ServingState,
 )
 from server.operations.base import CREDENTIAL
 from server.operations.read_projection import ProjectedRow
@@ -189,6 +190,16 @@ class LiveSourceRemoveInput(BaseModel):
     )
 
 
+class LiveSourceCheckInput(BaseModel):
+    """Run a live source's checklist again with its stored credential, and store what it
+    found: a passing run keeps the source serving for live_registration_check_max_age_s,
+    a failing one refuses it until a run passes."""
+
+    org: str
+    namespace: str
+    name: str = Field(pattern=NAME_PATTERN, description="The source's name in the namespace.")
+
+
 class LiveCheckItem(BaseModel):
     """One check a registration ran."""
 
@@ -214,9 +225,15 @@ class LiveSourceRow(ProjectedRow):
     # Raised by every re-add and rotate.
     generation: int
     check_state: CheckState
+    # Whether the source answers live calls now: its check state, or stale once its last
+    # passing check is older than live_registration_check_max_age_s.
+    serving: ServingState
     checked_at: datetime | None = None
     # When every check last passed; null when none has.
     check_ok_at: datetime | None = None
+    # When the last passing check stops standing, so the source stops serving unless a
+    # check passes before; null with no passing check.
+    check_expires_at: datetime | None = None
     objects: list[str] = Field(default_factory=list)
     cluster_reads: bool = False
     # The approved spec's digest, and one waiting for approval; "" with none.
