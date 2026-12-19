@@ -85,6 +85,7 @@ from server.knowledge.domain.source_rules import (
     UNREADABLE_LABEL,
     Rule,
     RuleSet,
+    asked_reason,
     canonical,
     parse_rule,
     rule_number,
@@ -287,7 +288,8 @@ def _parsed(src: KnowledgeSource, i: int, r: RuleInput) -> Rule:
     try:
         kind, value, keys = parse_rule(src.kind, r.kind, r.value, note)
         if kind == "document":
-            reason, requester = r.reason or "privacy", requester_of(r.requester, writer_actor())
+            reason = asked_reason(kind, r.reason)
+            requester = requester_of(r.requester, writer_actor())
     except BadConfigError as e:
         raise BadConfigError(f"add[{i}]: {e.message}", **{**e.extra, "index": i}) from None
     return Rule(f"add:{i}", kind, value, keys, note, "", utc_now(), reason, requester)
@@ -731,17 +733,19 @@ async def _remove_documents(
             pass_id=pass_id,
             actor=SYNC_WORKER_ACTOR,
             held=held,
+            decided=document_removals.decided_for(src, "rule"),
             rule_id=rule.rule_id,
         )
+        reason = asked_reason(rule.kind, rule.reason)
         metrics.record_governance_removals(
             kind=src.kind,
             cause="rule",
-            reason=rule.reason,
+            reason=reason,
             removed=len(out.removed),
             deferred=len(out.deferred),
         )
-        removed, deferred = counts.get(rule.reason, (0, 0))
-        counts[rule.reason] = (removed + len(out.removed), deferred + len(out.deferred))
+        removed, deferred = counts.get(reason, (0, 0))
+        counts[reason] = (removed + len(out.removed), deferred + len(out.deferred))
         await note_removed(src, rule.rule_id, len(out.removed), swept=True)
     return counts
 
@@ -1056,7 +1060,7 @@ def _asked_by(org: str, rule: RuleInput) -> dict[str, str]:
     (`audit_requester`); {} for another kind."""
     if rule.kind != "document":
         return {}
-    return {"reason": rule.reason or "privacy", **audit_requester(org, rule.requester)}
+    return {"reason": asked_reason(rule.kind, rule.reason), **audit_requester(org, rule.requester)}
 
 
 __all__ = [

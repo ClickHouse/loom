@@ -76,6 +76,7 @@ from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain.discussion import DiscussionItem, ItemMeta
 from server.knowledge.domain.legal_holds import HeldSet, source_names_of
+from server.knowledge.domain.removals import MECHANISM_OF_CAUSE
 from server.knowledge.domain.slack import ADDRESS_PREFIX, Person, Rendered
 from server.knowledge.domain.source_controls import PENDING_DELAY, StateDelta
 from server.knowledge.domain.source_exclusions import UNREADABLE as EXCLUSIONS_UNREADABLE
@@ -819,6 +820,9 @@ async def _live(t: _Turn, cid: str, listed: list[str]) -> list[str] | None:
 
 
 async def _privacy_remove(t: _Turn, uris: list[str], *, cause: str, rule_id: str = "") -> None:
+    """Remove `uris` for privacy, each record naming how its cause was decided: a
+    message or thread Slack showed deleted by that lookup, a channel's change by the
+    scope change, a rule, retention or the opt-out reaction by itself."""
     res = await document_removals.privacy_remove(
         t.src.org,
         t.ns,
@@ -829,6 +833,7 @@ async def _privacy_remove(t: _Turn, uris: list[str], *, cause: str, rule_id: str
         pass_id=t.run.pass_id,
         actor=SYNC_WORKER_ACTOR,
         held=t.held,
+        decided=document_removals.decided_for(t.src, MECHANISM_OF_CAUSE[cause]),
     )
     t.result.removed += len(res.removed)
     t.result.deferred += len(res.deferred)
@@ -844,11 +849,12 @@ async def _flush_removals(t: _Turn) -> None:
 
 
 async def _retire_dropped(t: _Turn) -> None:
-    """Retire the documents of channels the source no longer holds (restorable), held
-    ones left for after the hold's release."""
+    """Retire the documents of channels the source no longer holds (restorable, each
+    record naming the scope change), held ones left for after the hold's release."""
     if _stop_now(t):
         return
     fresh: KnowledgeSource | None = None
+    retiring: list[str] = []
     for copy in t.all:
         uri = copy["source_uri"]
         a = slack_domain.parse_address(uri)
@@ -859,12 +865,19 @@ async def _retire_dropped(t: _Turn) -> None:
         fresh = fresh or await sync.require_current(t.src)
         if any(str(i.get("id") or "") == a.channel_id for i in fresh.items):
             continue
-        if bound := t.run.cut_by():
-            t.result.mark(sync.TurnMark.PASS_BOUND, bound=bound)
-            return
-        t.run.left -= 1
-        if await sync.retire(t.src, uri):
-            t.result.removed += 1
+        retiring.append(uri)
+    if not retiring:
+        return
+    retired, bound = await sync.retire_within(
+        t.src,
+        retiring,
+        cause="store_retired",
+        decided=document_removals.decided_for(t.src, "scope_change"),
+        run=t.run,
+    )
+    t.result.removed += retired
+    if bound:
+        t.result.mark(sync.TurnMark.PASS_BOUND, bound=bound)
 
 
 # ---- leg 1 and the walk -----------------------------------------------------------------
@@ -1942,14 +1955,18 @@ async def _stored_ts(t: _Turn, uri: str) -> tuple[frozenset[str], str] | None:
 
 async def _retire_moved(t: _Turn, uri: str, doc_id: str) -> None:
     """Retire a channel-day whose every message moved into a thread, and queue its whole
-    purge: no removal record, the text lives on in the threads."""
+    purge: a restorable record that names the lookup, never a privacy one, since the text
+    lives on in the threads."""
     if t.held.covers(t.src.name, uri):
         return  # retired at a listing after the release
     if len(t.purge_whole) >= PURGE_QUEUE_MAX or t.run.cut_by():
         return  # the day stays live and is asked about again at its next listing
     t.run.left -= 1
     t.gone.add(uri)
-    if await sync.retire(t.src, uri):
+    decided = document_removals.decided_for(t.src, "lookup")
+    if await sync.retire_page(
+        t.src, [uri], cause="store_retired", decided=decided, pass_id=t.run.pass_id
+    ):
         t.result.removed += 1
         # After the retire: a whole purge deletes the rows written before this time.
         t.purge_whole[uri] = [doc_id, utc_now().isoformat()]

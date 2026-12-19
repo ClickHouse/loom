@@ -265,7 +265,7 @@ def _register_add(ssub: Any) -> None:
         "--kind", required=True, help="The source kind: gdrive, linear, notion, recording or slack"
     )
     _items(p_add)
-    _include(p_add)
+    _include(p_add, "default docs, slides, pdf, pptx")
     p_add.add_argument(
         "--meeting-id",
         action="append",
@@ -362,7 +362,7 @@ def _register_update(ssub: Any) -> None:
     _common(p_update)
     p_update.add_argument("--name", required=True, help="The source's name in the namespace")
     _items(p_update)
-    _include(p_update)
+    _include(p_update, "replacing the stored file kinds")
     _items(p_update, prefix="remove-", verb="remove")
     p_update.add_argument(
         "--read-again",
@@ -633,12 +633,14 @@ def _kind_option(p: argparse.ArgumentParser) -> None:
     )
 
 
-def _include(p: argparse.ArgumentParser) -> None:
+def _include(p: argparse.ArgumentParser, then: str) -> None:
+    """`--include`, its help ending with `then`: the default kinds, or what they replace."""
     p.add_argument(
         "--include",
         action="append",
         default=None,
-        help="gdrive: a file kind to read (docs, slides, pdf, pptx, docx); repeatable",
+        help="gdrive: a file kind to read (docs, slides, pdf, pptx, docx, sheets, xlsx, md, "
+        f"txt, csv, html), {then}; repeatable",
     )
 
 
@@ -1025,9 +1027,12 @@ def _call(
 
 def _held_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:
     """One line for each listed source whose last full sync pass held a retirement: how many
-    of its copies the listing no longer named, and the command that accepts the loss,
+    of its copies the listing no longer named, whether the last turn's time ended before
+    it checked them (`cut_reason` `absence_check`), and the command that accepts the loss,
     with the options the run was given. An answer without the fields, an older server's,
     names none."""
+    from server.knowledge.domain.sources import CUT_ABSENCE_CHECK
+
     session = session_words(args)
     lines = []
     for source in out.get("sources") or []:
@@ -1041,10 +1046,16 @@ def _held_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:
         words = ["loom", "knowledge", "source", "sync-now"]
         words += [*option("--namespace", args.namespace), *option("--name", name)]
         accept = printed_command([*words, "--accept-absent"], session)
+        cut = (
+            " The last turn ran out of time before it checked them, so an acceptance it "
+            "started with retired nothing."
+            if sync.get("cut_reason") == CUT_ABSENCE_CHECK
+            else ""
+        )
         lines.append(
             f"HELD {_one_line(name)}: {held} of {sync.get('copies', 0)} documents are no "
-            "longer listed "
-            f"and were not retired. Check the source, then accept the loss: {accept}"
+            f"longer listed and were not retired.{cut} Check the source, then accept the "
+            f"loss: {accept}"
         )
     return lines
 

@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from server.tracker.domain import github_feed as feed
+from server.tracker.domain.columns import feed_columns
 
 NOW = datetime(2025, 1, 2, tzinfo=UTC)
 
@@ -53,6 +54,14 @@ def test_pr_keeps_merge_metadata_and_leaves_review_evidence_unknown():
     assert row["reviewers"] == [] and row["base_branch"] == "main"
     assert row["review_requests_test"] is None and row["has_test"] is None
     assert row["additions"] == 8 and row["deletions"] == 2
+
+
+@pytest.mark.parametrize("is_pr", [False, True])
+def test_a_fed_item_names_only_the_columns_a_feed_table_stores(is_pr):
+    """A feed table has no `upstream_id`: its rows keep ids that follow `source_id`."""
+    row = feed.item_row("widgets/repo", item(7), is_pr=is_pr)
+    assert "upstream_id" not in row
+    assert set(row) == set(feed_columns("github_prs" if is_pr else "github_issues"))
 
 
 def test_full_budget_replays_last_incomplete_timestamp():

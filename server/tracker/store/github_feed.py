@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from server.core.repo_base import _CHClient
-from server.tracker.domain.columns import COLUMNS_READ
+from server.tracker.domain.columns import feed_columns
 from server.tracker.domain.contract import concrete_type, uuid5_sql
 
 IDENTITY = {
@@ -121,7 +121,7 @@ def item_columns(table: str) -> dict[str, str]:
             name: "Nullable(UInt64)"
             if name in {"has_test", "review_requests_test"}
             else concrete_type(kind)
-            for name, kind in COLUMNS_READ[table].items()
+            for name, kind in feed_columns(table).items()
         },
     }
 
@@ -134,7 +134,7 @@ def item_view(table: str) -> str:
     private = "greatest(r.is_private, i.is_private, ifNull(c.is_private, 0))"
     ident = uuid5_sql(f"concat('{kind}', if(({private}) != 0, '_private', ''), ':', i.source_id)")
     columns = []
-    for column in COLUMNS_READ[table]:
+    for column in feed_columns(table):
         expression = f"i.`{column}`"
         if column == "id":
             expression = ident

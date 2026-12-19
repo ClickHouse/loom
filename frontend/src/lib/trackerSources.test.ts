@@ -4,12 +4,14 @@ import {
   audienceOf,
   canAdminister,
   contractRows,
+  danglingLine,
   FEED_ERROR_TEXT,
   feedErrorText,
   feedProviderLabel,
   feedUnfilled,
   trackerVerbs,
   freshnessOf,
+  idBasisLine,
   mappingProblems,
   namespaceLabel,
   namespaceState,
@@ -278,6 +280,23 @@ describe("audienceOf", () => {
   });
 });
 
+describe("idBasisLine and danglingLine", () => {
+  it("says what item ids follow, and nothing for a server that does not say", () => {
+    expect(idBasisLine({ id_basis: "upstream_id", id_note: "" })).toBe("ids follow upstream_id");
+    const note = "ids follow source_id; moves need item_aliases";
+    expect(idBasisLine({ id_basis: "source_id", id_note: note })).toBe(note);
+    expect(idBasisLine({})).toBeNull();
+  });
+
+  it("counts the dangling edges by reason, or says why they are unchecked", () => {
+    const d = { sampled: 9, dangling: 2, by_reason: { issue: 1, change: 1 }, note: "" };
+    expect(danglingLine(d)).toBe("dangling edges: 2 of 9 sampled (change 1, issue 1)");
+    expect(danglingLine({ ...d, dangling: 0, by_reason: {} })).toBe("dangling edges: 0 of 9 sampled");
+    const unchecked = { sampled: 0, dangling: 0, by_reason: {}, note: "unchecked: TimeoutError" };
+    expect(danglingLine(unchecked)).toBe("dangling edges: unchecked: TimeoutError");
+  });
+});
+
 describe("mappingProblems", () => {
   it("names each mapped table's unmapped core fields in items, PRs, links order, skipping unmapped tables", () => {
     // Links inserted before items: the list still reads in role order.
@@ -313,6 +332,25 @@ describe("contractRows", () => {
         detail: "optional, present; read another way: has_test; not provided: url, closed_at",
       },
       { table: "slack_threads", required: false, state: "ok", detail: "optional, present" },
+    ]);
+  });
+
+  it("says how a present snapshot table's rows are counted", () => {
+    const report: TrackerContractReport = {
+      ok: true,
+      summary: "ok",
+      optional_present: ["component_risk_snapshot", "release_items"],
+      defaulted: { component_risk_snapshot: { bugs_without_test: "0" } },
+      current: { component_risk_snapshot: "latest per component in 7 days" },
+    };
+    expect(contractRows(report).filter((r) => !r.required)).toEqual([
+      {
+        table: "component_risk_snapshot",
+        required: false,
+        state: "aliased",
+        detail: "optional, present; not provided: bugs_without_test; counted: latest per component in 7 days",
+      },
+      { table: "release_items", required: false, state: "ok", detail: "optional, present" },
     ]);
   });
 

@@ -374,6 +374,8 @@ export interface TrackerContractReport {
   feature_samples?: Record<string, Record<string, string>>;
   aliased?: Record<string, Record<string, string>>;
   defaulted?: Record<string, Record<string, string>>;
+  /** Snapshot table → how the reads count it: each key once, from its latest row. */
+  current?: Record<string, string>;
 }
 
 export interface TrackerSourceForm {
@@ -425,6 +427,36 @@ export interface TrackerSourceCheckResult {
   audiences?: TrackerAudienceCheck[];
   /** Absent from a server a release behind. */
   readiness?: TemplateReadiness[];
+  /** What item ids follow: `upstream_id` keeps an item's id across a move. */
+  id_basis?: "upstream_id" | "source_id" | "";
+  id_note?: string;
+  /** For an admin of one of the source's namespaces; null for anyone else. */
+  dangling_edges?: TrackerDanglingEdges | null;
+}
+
+/** The edges of a sample with an end that matches no item row, by the end's kind. */
+export interface TrackerDanglingEdges {
+  sampled: number;
+  dangling: number;
+  by_reason: Record<string, number>;
+  /** Why the sample was not read, or "". */
+  note: string;
+}
+
+/** What a source's item ids follow, as a sentence; null when the check did not say. */
+export function idBasisLine(r: Pick<TrackerSourceCheckResult, "id_basis" | "id_note">): string | null {
+  if (r.id_note) return r.id_note;
+  return r.id_basis ? `ids follow ${r.id_basis}` : null;
+}
+
+/** The dangling edges of the sample: the count and its reasons, or why it is unchecked. */
+export function danglingLine(d: TrackerDanglingEdges): string {
+  if (d.note) return `dangling edges: ${d.note}`;
+  const reasons = Object.entries(d.by_reason)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([reason, n]) => `${reason} ${n}`)
+    .join(", ");
+  return `dangling edges: ${d.dangling} of ${d.sampled} sampled${reasons ? ` (${reasons})` : ""}`;
 }
 
 export interface TrackerAudienceResult {
@@ -536,7 +568,8 @@ const LOGICAL_TABLES = ["github_issues", "github_prs", "edges"] as const;
 /** The report, table by table: the required three always, then the optional
  *  tables the source holds (complete or not), refuses the credential, or the check
  *  could not describe. A present table's columns the source spells another way or
- *  lacks (read as a default) make it `aliased`. */
+ *  lacks (read as a default) make it `aliased`, and a present snapshot table says how
+ *  the reads count its rows. */
 export function contractRows(r: TrackerContractReport): ContractTableRow[] {
   const rows: ContractTableRow[] = [];
   const joined = (m?: Record<string, string>) => (m ? Object.keys(m).join(", ") : "");
@@ -567,13 +600,10 @@ export function contractRows(r: TrackerContractReport): ContractTableRow[] {
     }
   }
   for (const table of r.optional_present ?? []) {
-    const parts = readAs(table);
-    rows.push({
-      table,
-      required: false,
-      state: parts.length ? "aliased" : "ok",
-      detail: parts.length ? `optional, present; ${parts.join("; ")}` : "optional, present",
-    });
+    const read = readAs(table);
+    const counted = r.current?.[table];
+    const parts = ["optional, present", ...read, ...(counted ? [`counted: ${counted}`] : [])];
+    rows.push({ table, required: false, state: read.length ? "aliased" : "ok", detail: parts.join("; ") });
   }
   for (const [table, what] of Object.entries(r.optional_incomplete ?? {})) {
     rows.push({ table, required: false, state: "incomplete", detail: `optional, not read: ${what.join("; ")}` });

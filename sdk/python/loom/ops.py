@@ -46,6 +46,9 @@ class OpSpec:
     every_agent: bool = False
     # The op's contract number (`Operation.contract`); 0 while its schema is not pinned.
     contract: int = 0
+    # False: the server keeps no answer of a keyed call (`Operation.replays`), so a
+    # resend under the same key runs the op again. A read-only op keeps none either.
+    replays: bool = True
 
 
 OpName = Literal[
@@ -325,6 +328,10 @@ OpName = Literal[
     "learnings.list",
     "learnings.quality",
     "learnings.review",
+    "live.source.add",
+    "live.source.list",
+    "live.source.remove",
+    "live.source.rotate",
     "memory.agents_list",
     "memory.aggregate",
     "memory.amend",
@@ -878,6 +885,10 @@ OP_NAMES: tuple[str, ...] = (
     "learnings.list",
     "learnings.quality",
     "learnings.review",
+    "live.source.add",
+    "live.source.list",
+    "live.source.remove",
+    "live.source.rotate",
     "memory.agents_list",
     "memory.aggregate",
     "memory.amend",
@@ -1166,6 +1177,7 @@ OPS: dict[str, OpSpec] = {
         300,
         False,
         False,
+        replays=False,
     ),
     "agents.connected": OpSpec(
         "agents.connected",
@@ -1190,6 +1202,7 @@ OPS: dict[str, OpSpec] = {
         30000,
         False,
         False,
+        replays=False,
     ),
     "audit.list": OpSpec(
         "audit.list",
@@ -2770,6 +2783,7 @@ OPS: dict[str, OpSpec] = {
         True,
         False,
         client_timeout_s=60,
+        replays=False,
     ),
     "erasure.status": OpSpec(
         "erasure.status",
@@ -2974,6 +2988,7 @@ OPS: dict[str, OpSpec] = {
         3000,
         True,
         False,
+        replays=False,
     ),
     "grants.list": OpSpec(
         "grants.list",
@@ -3190,6 +3205,7 @@ OPS: dict[str, OpSpec] = {
         2000,
         True,
         False,
+        replays=False,
     ),
     "instance.bundle.put_part": OpSpec(
         "instance.bundle.put_part",
@@ -3202,6 +3218,7 @@ OPS: dict[str, OpSpec] = {
         2000,
         True,
         False,
+        replays=False,
     ),
     "instance.export": OpSpec(
         "instance.export",
@@ -3214,6 +3231,7 @@ OPS: dict[str, OpSpec] = {
         200,
         True,
         False,
+        replays=False,
     ),
     "instance.import": OpSpec(
         "instance.import",
@@ -3226,6 +3244,7 @@ OPS: dict[str, OpSpec] = {
         2000,
         True,
         False,
+        replays=False,
     ),
     "instance.transfer.delete": OpSpec(
         "instance.transfer.delete",
@@ -3238,6 +3257,7 @@ OPS: dict[str, OpSpec] = {
         200,
         True,
         False,
+        replays=False,
     ),
     "instance.transfer.get": OpSpec(
         "instance.transfer.get",
@@ -3250,6 +3270,7 @@ OPS: dict[str, OpSpec] = {
         50,
         False,
         False,
+        replays=False,
     ),
     "instance.transfer.list": OpSpec(
         "instance.transfer.list",
@@ -3262,6 +3283,7 @@ OPS: dict[str, OpSpec] = {
         100,
         False,
         False,
+        replays=False,
     ),
     "knowledge.add": OpSpec(
         "knowledge.add",
@@ -3779,6 +3801,7 @@ OPS: dict[str, OpSpec] = {
         200,
         False,
         True,
+        replays=False,
     ),
     "knowledge.reports.request_removal": OpSpec(
         "knowledge.reports.request_removal",
@@ -3997,6 +4020,7 @@ OPS: dict[str, OpSpec] = {
         60000,
         True,
         False,
+        replays=False,
     ),
     "knowledge.source.push_confirm": OpSpec(
         "knowledge.source.push_confirm",
@@ -4009,18 +4033,20 @@ OPS: dict[str, OpSpec] = {
         1000,
         True,
         False,
+        replays=False,
     ),
     "knowledge.source.push_status": OpSpec(
         "knowledge.source.push_status",
         "KnowledgeSourcePushStatusInput",
         "KnowledgeSourcePushStatusBody",
         "PushStatusOutput",
-        False,
+        True,
         "admin",
         "experimental",
         1000,
         False,
         False,
+        replays=False,
     ),
     "knowledge.source.remove": OpSpec(
         "knowledge.source.remove",
@@ -4105,6 +4131,7 @@ OPS: dict[str, OpSpec] = {
         800,
         False,
         False,
+        replays=False,
     ),
     "knowledge.source.worker.commit": OpSpec(
         "knowledge.source.worker.commit",
@@ -4129,6 +4156,7 @@ OPS: dict[str, OpSpec] = {
         3000,
         False,
         False,
+        replays=False,
     ),
     "knowledge.source.worker.stored": OpSpec(
         "knowledge.source.worker.stored",
@@ -4183,12 +4211,13 @@ OPS: dict[str, OpSpec] = {
         "KnowledgeSourceWorkerAssignPreviewInput",
         "KnowledgeSourceWorkerAssignPreviewBody",
         "KnowledgeSourceWorkerAssignPreviewOutput",
-        False,
+        True,
         "admin",
         "experimental",
         400,
         False,
         False,
+        replays=False,
     ),
     "knowledge.source.worker_capabilities": OpSpec(
         "knowledge.source.worker_capabilities",
@@ -4225,6 +4254,7 @@ OPS: dict[str, OpSpec] = {
         5000,
         True,
         False,
+        replays=False,
     ),
     "knowledge.source.worker_link": OpSpec(
         "knowledge.source.worker_link",
@@ -4237,6 +4267,7 @@ OPS: dict[str, OpSpec] = {
         1000,
         True,
         False,
+        replays=False,
     ),
     "knowledge.source.worker_preview": OpSpec(
         "knowledge.source.worker_preview",
@@ -4250,6 +4281,7 @@ OPS: dict[str, OpSpec] = {
         False,
         False,
         client_timeout_s=300,
+        replays=False,
     ),
     "knowledge.source.worker_profiles": OpSpec(
         "knowledge.source.worker_profiles",
@@ -4274,6 +4306,7 @@ OPS: dict[str, OpSpec] = {
         1000,
         True,
         False,
+        replays=False,
     ),
     "knowledge.source.worker_resources": OpSpec(
         "knowledge.source.worker_resources",
@@ -4286,6 +4319,7 @@ OPS: dict[str, OpSpec] = {
         8000,
         False,
         False,
+        replays=False,
     ),
     "knowledge.source.worker_unlink": OpSpec(
         "knowledge.source.worker_unlink",
@@ -4478,6 +4512,56 @@ OPS: dict[str, OpSpec] = {
         150,
         True,
         False,
+    ),
+    "live.source.add": OpSpec(
+        "live.source.add",
+        "LiveSourceAddInput",
+        "LiveSourceAddBody",
+        "LiveSourceRow",
+        False,
+        "admin",
+        "experimental",
+        45000,
+        True,
+        False,
+        client_timeout_s=60,
+    ),
+    "live.source.list": OpSpec(
+        "live.source.list",
+        "LiveSourceListInput",
+        "LiveSourceListBody",
+        "LiveSourceListOutput",
+        True,
+        "viewer",
+        "experimental",
+        250,
+        False,
+        True,
+    ),
+    "live.source.remove": OpSpec(
+        "live.source.remove",
+        "LiveSourceRemoveInput",
+        "LiveSourceRemoveBody",
+        "LiveSourceRemoveOutput",
+        False,
+        "admin",
+        "experimental",
+        1000,
+        True,
+        False,
+    ),
+    "live.source.rotate": OpSpec(
+        "live.source.rotate",
+        "LiveSourceRotateInput",
+        "LiveSourceRotateBody",
+        "LiveSourceRow",
+        False,
+        "admin",
+        "experimental",
+        45000,
+        True,
+        False,
+        client_timeout_s=60,
     ),
     "memory.agents_list": OpSpec(
         "memory.agents_list",
@@ -5093,6 +5177,7 @@ OPS: dict[str, OpSpec] = {
         500,
         True,
         False,
+        replays=False,
     ),
     "memory.keys": OpSpec(
         "memory.keys",
@@ -5924,6 +6009,7 @@ OPS: dict[str, OpSpec] = {
         80,
         False,
         False,
+        replays=False,
     ),
     "namespace.list_categories": OpSpec(
         "namespace.list_categories",
@@ -6260,6 +6346,7 @@ OPS: dict[str, OpSpec] = {
         300,
         True,
         False,
+        replays=False,
     ),
     "org.delete": OpSpec(
         "org.delete",
@@ -6272,6 +6359,7 @@ OPS: dict[str, OpSpec] = {
         300,
         True,
         False,
+        replays=False,
     ),
     "org.domain.add": OpSpec(
         "org.domain.add",
@@ -6464,6 +6552,7 @@ OPS: dict[str, OpSpec] = {
         1000,
         True,
         False,
+        replays=False,
     ),
     "org.update": OpSpec(
         "org.update",
@@ -6476,6 +6565,7 @@ OPS: dict[str, OpSpec] = {
         300,
         True,
         False,
+        replays=False,
     ),
     "policy.check": OpSpec(
         "policy.check",
@@ -6766,6 +6856,7 @@ OPS: dict[str, OpSpec] = {
         1500,
         False,
         False,
+        replays=False,
     ),
     "requirement.record": OpSpec(
         "requirement.record",
@@ -7654,6 +7745,7 @@ OPS: dict[str, OpSpec] = {
         10000,
         False,
         False,
+        replays=False,
     ),
     "webhook.deliveries": OpSpec(
         "webhook.deliveries",
@@ -13913,6 +14005,7 @@ class LegCoverage(TypedDict, total=False):
     reason: NotRequired[Optional[str]]
     hits: NotRequired[Optional[int]]
     ms: NotRequired[Optional[int]]
+    retry_after_s: NotRequired[Optional[float]]
     namespaces: NotRequired[Optional[list[str]]]
     namespaces_more: NotRequired[Optional[int]]
     held_back: NotRequired[Optional["HeldBack"]]
@@ -20997,6 +21090,7 @@ class KnowledgeSourceKindOptions(TypedDict, total=False):
     "Options of a shared source of a native kind."
 
     author_tags: NotRequired[Optional[bool]]
+    include_comments: NotRequired[Optional[bool]]
 
 
 class SourceRetentionInput(TypedDict, total=False):
@@ -21310,6 +21404,7 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     hold_ids: NotRequired[Optional[list[str]]]
     documents_on_hold: NotRequired[Optional[int]]
     deferred_deletions: NotRequired[Optional[dict[str, int]]]
+    retirements: NotRequired[Optional["SourceRetirements"]]
     retention_days: NotRequired[int]
     retention_scope: NotRequired[str]
     effective_retention: NotRequired[Optional["EffectiveRetention"]]
@@ -21364,6 +21459,9 @@ class KnowledgeSourceSync(TypedDict, total=False):
     removed: NotRequired[int]
     unconverted: NotRequired[int]
     unconverted_reasons: NotRequired[dict[str, int]]
+    too_large: NotRequired[int]
+    comments_cut: NotRequired[int]
+    comments_unread: NotRequired[int]
     skipped: NotRequired[int]
     error: NotRequired[str]
     checks_held: NotRequired[list["DocumentChecksHeld"]]
@@ -21425,6 +21523,30 @@ class KnowledgeSourceExclusion(TypedDict, total=False):
     source_uri: Required[str]
     document_id: NotRequired[str]
     title: NotRequired[str]
+
+
+class SourceRetirements(TypedDict, total=False):
+    "How a source's documents were retired and removed over a window of days."
+
+    days: Required[int]
+    counts: NotRequired[list["RetirementCount"]]
+    last_listing: NotRequired[Optional["ListingDecision"]]
+
+
+class RetirementCount(TypedDict, total=False):
+    mechanism: Required[str]
+    cause: Required[str]
+    count: Required[int]
+    last_at: Required[str]
+
+
+class ListingDecision(TypedDict, total=False):
+    at: Required[str]
+    pass_id: Required[str]
+    listing_count: Required[int]
+    listing_digest: Required[str]
+    profile_digest: Required[str]
+    retired: Required[int]
 
 
 class EffectiveRetention(TypedDict, total=False):
@@ -23485,6 +23607,171 @@ class LearningsReviewOutput(TypedDict, total=False):
     knowledge_source_uri: NotRequired[str]
     decided_at: Required[str]  # date-time as ISO-8601 text
     report_id: NotRequired[str]
+
+
+class LiveSourceAddInput(TypedDict, total=False):
+    "Register a ClickHouse database for live reads, or re-add one to change it. Loom"
+
+    org: Required[str]
+    namespace: Required[str]
+    name: Required[str]
+    engine: NotRequired[Literal["clickhouse"]]
+    credential_mode: NotRequired[Literal["service", "connected", "obo", "none"]]
+    host: NotRequired[Optional[str]]
+    port: NotRequired[Optional[int]]
+    secure: NotRequired[bool]
+    database: NotRequired[Optional[str]]
+    login: NotRequired[Optional[str]]
+    credential: NotRequired[Optional[str]]
+    objects: NotRequired[list[str]]
+    replica_hosts: NotRequired[list[str]]
+    cluster_reads: NotRequired[bool]
+    limits: NotRequired["LiveLimits"]
+    attested_objects: NotRequired[Optional[list[str]]]
+    value_columns: NotRequired[Optional[list[str]]]
+    required_filters: NotRequired[Optional[dict[str, str]]]
+
+
+class LiveLimits(TypedDict, total=False):
+    "A live source's limits; an approved operation may only narrow them."
+
+    estimate_max_rows: NotRequired[int]
+    max_execution_s: NotRequired[float]
+    max_range_s: NotRequired[float]
+    min_step_s: NotRequired[float]
+    max_points_per_series: NotRequired[int]
+    max_series: NotRequired[int]
+    max_in_flight: NotRequired[int]
+    permission_lag_s: NotRequired[float]
+
+
+class LiveSourceAddBody(TypedDict, total=False):
+    "Register a ClickHouse database for live reads, or re-add one to change it. Loom"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    name: Required[str]
+    engine: NotRequired[Literal["clickhouse"]]
+    credential_mode: NotRequired[Literal["service", "connected", "obo", "none"]]
+    host: NotRequired[Optional[str]]
+    port: NotRequired[Optional[int]]
+    secure: NotRequired[bool]
+    database: NotRequired[Optional[str]]
+    login: NotRequired[Optional[str]]
+    credential: NotRequired[Optional[str]]
+    objects: NotRequired[list[str]]
+    replica_hosts: NotRequired[list[str]]
+    cluster_reads: NotRequired[bool]
+    limits: NotRequired["LiveLimits"]
+    attested_objects: NotRequired[Optional[list[str]]]
+    value_columns: NotRequired[Optional[list[str]]]
+    required_filters: NotRequired[Optional[dict[str, str]]]
+
+
+class LiveSourceRow(TypedDict, total=False):
+    name: Required[str]
+    source_id: Required[str]
+    engine: Required[str]
+    credential_mode: Required[str]
+    generation: Required[int]
+    check_state: Required[Literal["pending", "ready", "refused"]]
+    checked_at: NotRequired[Optional[str]]
+    check_ok_at: NotRequired[Optional[str]]
+    objects: NotRequired[list[str]]
+    cluster_reads: NotRequired[bool]
+    active_spec: NotRequired[str]
+    pending_spec: NotRequired[str]
+    checks: NotRequired[Optional[list["LiveCheckItem"]]]
+    host: NotRequired[Optional[str]]
+    login: NotRequired[Optional[str]]
+    port: NotRequired[Optional[int]]
+    secure: NotRequired[Optional[bool]]
+    database: NotRequired[Optional[str]]
+    replica_hosts: NotRequired[Optional[list[str]]]
+    limits: NotRequired[Optional["LiveLimits"]]
+    attested_objects: NotRequired[Optional[list[str]]]
+    value_columns: NotRequired[Optional[list[str]]]
+    required_filters: NotRequired[Optional[dict[str, str]]]
+
+
+class LiveCheckItem(TypedDict, total=False):
+    "One check a registration ran."
+
+    item: Required[int]
+    code: Required[str]
+    ok: Required[bool]
+    sentence: Required[str]
+    statement: NotRequired[str]
+    operation: NotRequired[str]
+    subject: NotRequired[str]
+
+
+class LiveSourceListInput(TypedDict, total=False):
+    "List the namespace's live sources. Connection details and checks are shown to"
+
+    fields: NotRequired[Optional[list[str]]]
+    org: Required[str]
+    namespace: Required[str]
+    limit: NotRequired[int]
+
+
+class LiveSourceListBody(TypedDict, total=False):
+    "List the namespace's live sources. Connection details and checks are shown to"
+
+    fields: NotRequired[Optional[list[str]]]
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    limit: NotRequired[int]
+
+
+class LiveSourceListOutput(TypedDict, total=False):
+    sources: NotRequired[list["LiveSourceRow"]]
+
+
+class LiveSourceRemoveInput(TypedDict, total=False):
+    "Remove a live source and its stored credential; without `apply`, say what would be"
+
+    org: Required[str]
+    namespace: Required[str]
+    name: Required[str]
+    apply: NotRequired[bool]
+
+
+class LiveSourceRemoveBody(TypedDict, total=False):
+    "Remove a live source and its stored credential; without `apply`, say what would be"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    name: Required[str]
+    apply: NotRequired[bool]
+
+
+class LiveSourceRemoveOutput(TypedDict, total=False):
+    removed: Required[bool]
+    dry_run: Required[bool]
+    name: Required[str]
+    operations: NotRequired[int]
+    summary: Required[str]
+
+
+class LiveSourceRotateInput(TypedDict, total=False):
+    "Replace a live source's credential. Loom checks the login with the new credential"
+
+    org: Required[str]
+    namespace: Required[str]
+    name: Required[str]
+    credential: Required[str]
+    login: NotRequired[Optional[str]]
+
+
+class LiveSourceRotateBody(TypedDict, total=False):
+    "Replace a live source's credential. Loom checks the login with the new credential"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    name: Required[str]
+    credential: Required[str]
+    login: NotRequired[Optional[str]]
 
 
 class MemoryAgentsListInput(TypedDict, total=False):
@@ -35993,6 +36280,8 @@ class TrackerContractOutput(TypedDict, total=False):
     tables: NotRequired[list[dict[str, Any]]]
     templates: NotRequired[dict[str, str]]
     readiness: NotRequired[list["TemplateReadiness"]]
+    current: NotRequired[list["CurrentRuleView"]]
+    version_rule: NotRequired[str]
 
 
 class TemplateReadiness(TypedDict, total=False):
@@ -36005,6 +36294,25 @@ class TemplateReadiness(TypedDict, total=False):
     parts_not_provided: NotRequired[dict[str, list[str]]]
     when_not_provided: NotRequired[dict[str, list[str]]]
     inputs: NotRequired[list[str]]
+
+
+class CurrentRuleView(TypedDict, total=False):
+    "How the reads count one snapshot table: each key once, from its latest row."
+
+    key: Required[str]
+    snapshot_time: Required[str]
+    retired: NotRequired[Optional[str]]
+    tier: NotRequired[Optional["TierFilter"]]
+    window_days: Required[int]
+    table: Required[str]
+    text: Required[str]
+
+
+class TierFilter(TypedDict, total=False):
+    "The environments a rule keeps: `column` among `keep` in any case, '' or NULL."
+
+    column: Required[str]
+    keep: Required[list[str]]
 
 
 class TrackerDuplicateCheckInput(TypedDict, total=False):
@@ -36330,6 +36638,18 @@ class TrackerSourceCheckOutput(TypedDict, total=False):
     view_templates: NotRequired[dict[str, str]]
     audiences: NotRequired[list["AudienceCheck"]]
     readiness: NotRequired[list["TemplateReadiness"]]
+    id_basis: NotRequired[Literal["upstream_id", "source_id", ""]]
+    id_note: NotRequired[str]
+    dangling_edges: NotRequired[Optional["DanglingEdges"]]
+
+
+class DanglingEdges(TypedDict, total=False):
+    "Edges of a bounded sample whose end matches no item row the source holds."
+
+    sampled: NotRequired[int]
+    dangling: NotRequired[int]
+    by_reason: NotRequired[dict[str, int]]
+    note: NotRequired[str]
 
 
 class TrackerSourceInspectInput(TypedDict, total=False):

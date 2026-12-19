@@ -239,8 +239,9 @@ export class Publication {
   }
 
   /**
-   * Write one part through `op`, an idempotent op that is not read-only, in the publication's
-   * namespace. A document op's body gets the tag `publication:<id>`.
+   * Write one part through `op`, an idempotent op that is not read-only and whose keyed answer
+   * the server replays, in the publication's namespace. A document op's body gets the tag
+   * `publication:<id>`.
    *
    * Rejects with a `LoomError` of category `input` before anything is sent for another op, a
    * part name that is empty or longer than 512 characters, a part past the 256th, a document
@@ -251,8 +252,10 @@ export class Publication {
    */
   async write(op: string, body: Record<string, unknown>, opts: { part: string }): Promise<PartResult> {
     const spec = OP_BY_NAME[op as OpName];
-    if (!spec?.idempotent || spec.readOnly)
-      throw misuse(`${op}: a publication part goes through an idempotent write op`);
+    // A resend of a part must be answered with its first answer, which an op of kind
+    // `idempotent, no replay` does not keep.
+    if (!spec?.idempotent || spec.readOnly || spec.replays === false)
+      throw misuse(`${op}: a publication part goes through an idempotent write op the server replays`);
     const sent = { ...body };
     const content = DOCUMENT_OPS.includes(op) ? this.tagged(sent) : undefined;
     const { part } = opts;

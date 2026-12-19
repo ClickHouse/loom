@@ -441,6 +441,22 @@ _INSTEAD: dict[str, str] = {
         "page, or with `loom knowledge query-history add`, which reads the password from "
         "standard input or from the variable --password-env names"
     ),
+    # `loom call --data -` reads the body, credential included, from standard input, so
+    # the credential is never an argument.
+    "live.source.add": _credential_instead(
+        "a namespace admin registers the source through the API, an SDK or the CLI's "
+        "`loom call` with this operation and `--data -`, which reads the body from standard "
+        "input"
+    ),
+    "live.source.rotate": _credential_instead(
+        "a namespace admin replaces it through the API, an SDK or the CLI's `loom call` "
+        "with this operation and `--data -`, which reads the body from standard input"
+    ),
+    "live.source.remove": person_decision(
+        "over HTTP or an SDK, where a namespace admin removes a live source and its stored "
+        "credential",
+        "the CLI's `loom call` with this operation",
+    ),
     "tracker.source.add": _TRACKER_CREDENTIAL,
     "tracker.source.inspect": _TRACKER_CREDENTIAL,
     "tracker.source.rotate": _TRACKER_CREDENTIAL,

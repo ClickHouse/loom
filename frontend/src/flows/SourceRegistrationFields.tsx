@@ -37,6 +37,7 @@ import { NO_REPO, repoValue } from "../lib/readableRepos";
 import type { SourceDestination } from "./KnowledgeSourceDialog";
 import { RetentionFields } from "./RetentionFields";
 import { SourceAuthorTags } from "./SourceAuthorTags";
+import { SourceComments } from "./SourceComments";
 import { SourceAccountField, type useSourceAccount } from "./SourceAccountField";
 
 export type SetField = <K extends keyof SourceForm>(key: K, value: SourceForm[K]) => void;
@@ -453,6 +454,9 @@ export function SourceRegistrationFields({
         {/* A connected account's source takes no kind options. */}
         {form.credentialMode === "shared" && (
           <SourceAuthorTags value={form.authorTags} onChange={(v) => set("authorTags", v)} id="ksrc-author-tags" />
+        )}
+        {form.credentialMode === "shared" && form.kind === "gdrive" && (
+          <SourceComments checked={form.comments} onChange={(v) => set("comments", v)} id="ksrc-comments" />
         )}
       </fieldset>
     </>

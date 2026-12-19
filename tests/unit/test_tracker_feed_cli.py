@@ -44,6 +44,7 @@ def test_missing_credential_names_only_the_environment_variable(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_deployment_connect_failure_still_disconnects(monkeypatch):
+    from server.cli._ch import ClickHouseUnreachable
     from server.core import ch
 
     deployment = SimpleNamespace(
@@ -53,7 +54,7 @@ async def test_deployment_connect_failure_still_disconnects(monkeypatch):
     from server.settings import settings
 
     monkeypatch.setattr(settings, "tracker_org", "team")
-    with pytest.raises(OSError):
+    with pytest.raises(ClickHouseUnreachable, match="failed"):
         await cli._run(SimpleNamespace(feed_command="init", org="team"))
     deployment.disconnect.assert_awaited_once()
 

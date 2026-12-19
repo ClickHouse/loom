@@ -12,7 +12,7 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any
 
-from server.tracker.domain.columns import COLUMNS_READ
+from server.tracker.domain.columns import feed_columns
 from server.tracker.domain.github_feed import (
     EPOCH,
     FeedCapacityError,
@@ -127,7 +127,7 @@ def item_row(repo: str, data: dict[str, Any], team_id: str) -> dict[str, Any]:
         raise FeedInputError("issue team does not match the configured team")
     workspace, key = repository(repo).split("/")
     number = _number(data.get("number"))
-    row = {name: column_default(family) for name, family in COLUMNS_READ["github_issues"].items()}
+    row = {name: column_default(family) for name, family in feed_columns("github_issues").items()}
     source_id = f"{repo}#{number}"
     assignee = _display(data.get("assignee"))
     # A trashed issue keeps its number and state, nothing it said: its copy follows the trash.

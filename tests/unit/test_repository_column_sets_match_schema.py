@@ -33,6 +33,8 @@ CASES: list[tuple[str, str, str, frozenset[str]]] = [
     ("server.core.org_admins", "CH_COLUMNS", "loom.org_admins", frozenset()),
     ("server.erasure.store.org_deletions", "_CH_COLUMNS", "loom.org_deletions", frozenset()),
     ("server.knowledge.store.query_history", "_COLUMNS", "loom.query_history_sources", frozenset()),
+    ("server.live.store.sources", "COLUMNS", "loom.live_sources", frozenset()),
+    ("server.live.store.sources", "SPEC_COLUMNS", "loom.live_specs", frozenset()),
     ("server.knowledge.store.reports", "COLUMNS", "loom.knowledge_reports", frozenset()),
     (
         "server.identity.store.instance_transfers",

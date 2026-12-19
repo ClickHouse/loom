@@ -181,6 +181,7 @@ def test_marked_spend_needs_include_marked() -> None:
                 include_cache=False,
                 include_marked=include_marked,
                 unpriced_marked=include_marked,
+                groups=None,
                 ch=ch,
             )
         )
@@ -276,6 +277,7 @@ def _scan(ch: LocalCH, *, dims: list[str]) -> list[dict[str, Any]]:
             include_cache=False,
             include_marked=False,
             unpriced_marked=False,
+            groups=None,
             ch=ch,
         )
     )

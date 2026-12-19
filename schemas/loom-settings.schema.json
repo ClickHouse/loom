@@ -2998,6 +2998,12 @@
           "type": "number",
           "description": "Fraction of a cap that warns its namespace's configured inbox on the next check."
         },
+        "cost_group_members_ceiling_rows": {
+          "default": 2000000,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Member rows of an org's identity-provider groups, a deleted group's included, past which cost.summary grouped by idp_group answers 422 SCOPE_TOO_LARGE under the Postgres authority; 0 = off. The read sends them all with its statement, about 45 bytes of text a row, and a request's peak in the process is about 100 bytes a row: about 190 MiB at the default."
+        },
         "cost_unit_price_cpu_s": {
           "anyOf": [
             {
@@ -4665,6 +4671,18 @@
           "type": "integer",
           "description": "Consecutive failures that open a live registration's breaker in a process."
         },
+        "live_cache_max_entries": {
+          "default": 10000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Live results one process keeps cached at most; the least recently used leaves first."
+        },
+        "live_cache_ttl_max_s": {
+          "default": 300.0,
+          "minimum": 0,
+          "type": "number",
+          "description": "Seconds a live result may be served from a process's cache at most; an operation's cache time, the registration's permission lag and a request's max_age_s only shorten it. 0 caches nothing."
+        },
         "live_leg_min_ms": {
           "default": 200,
           "minimum": 0,
@@ -4676,6 +4694,17 @@
           "minimum": 1,
           "type": "integer",
           "description": "Live legs one org may run at once across the deployment. Each process takes its share (this divided by the processes), never below the lower of this and 4, so the deployment runs at most the larger of this and (the lower of this and 4) times the processes. A leg past the share waits for a slot until its deadline nears, then reads skipped: budget."
+        },
+        "live_private_hosts": {
+          "default": "",
+          "type": "string",
+          "description": "Comma-separated hostnames or IP literals, no port, that a live source may reach on a loopback or private address (never a link-local or instance-metadata address)."
+        },
+        "live_sources_max_per_namespace": {
+          "default": 50,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Most live sources one namespace may hold; another add is refused."
         },
         "llm_anthropic_effort": {
           "default": "",
@@ -8709,7 +8738,7 @@
           "maximum": 100000,
           "minimum": 100,
           "type": "integer",
-          "description": "Rows of each feature table a contract check samples to tell real data from empty or all-zero values; the first rows read, in no order, within half the check's budget."
+          "description": "Rows of a table a source check samples, the first read in no order: each feature table, to tell real data from empty or all-zero values within half the contract check's budget, and `edges`, where tracker.source.check counts the edges whose end matches no item row."
         },
         "tracker_freshness_budget_s": {
           "default": 2.0,

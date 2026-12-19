@@ -77,7 +77,9 @@ from server.knowledge.domain.write_outcome import (
     DocumentCurrent,
     Outcome,
 )
+from server.live.domain.model import LegResult
 from server.memory.api.models_crud import CodeLink
+from server.memory.domain.read_receipts import ReceiptedDocument
 from server.memory.domain.rerank_names import RerankName
 from server.memory.domain.use_guidance import UseGuidance
 from server.operations.base import MCP_HIDDEN
@@ -800,6 +802,8 @@ class KnowledgeSearchOutput(BaseModel):
     # these hits miss the query (a knowledge gap), which the glossary judges again.
     _query_vec: list[float] = PrivateAttr(default_factory=list)
     _missed: bool = PrivateAttr(default=False)
+    # The live legs of the `live` section, as served: its read receipts. Not served.
+    _live_legs: tuple[LegResult, ...] = PrivateAttr(default=())
 
     @property
     def query_vec(self) -> list[float]:
@@ -1445,6 +1449,9 @@ class KnowledgeGetOutput(BaseModel):
     # The ranges of the stored text the read left out, for the marks' heading lines; not
     # served.
     _hidden_cuts: tuple[tuple[int, int], ...] = PrivateAttr(default=())
+    # A source's copy the read served, as its read receipt names it (in its mirror); None
+    # for a namespace's own document. Not served.
+    _source_copy: ReceiptedDocument | None = PrivateAttr(default=None)
 
     # Legal holds, answered to a namespace admin only
     # Whether a legal hold preserves the document: it can't be deleted or moved.
@@ -1683,6 +1690,10 @@ class _KnowledgeListEntry(ProjectedRow):
     past_retention: bool = False
     # That retention in days when `past_retention` is true; 0 otherwise.
     retention_days: int = 0
+    # The document as its read receipt names it (a source's copy is listed at another
+    # address than it is stored at); None names the listed address at revision 0. Not
+    # served.
+    _receipt: ReceiptedDocument | None = PrivateAttr(default=None)
 
     @model_serializer(mode="wrap")
     def _project(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:

@@ -64,7 +64,7 @@ CHECK_SECTIONS = (("sample", "", ()), ("channels", "", ("id", "name", "status"))
 NOTE_KEYS = ("ignored_args", "did_you_mean", "degraded")
 # Never a line of the text form: the mark of private source text, which `_call` words on
 # standard error, and for `inspect` the config, which says what the items say.
-INSPECT_UNPRINTED = ("config", "mirrored", "deferred_deletions", *NOTE_KEYS)
+INSPECT_UNPRINTED = ("config", "mirrored", "deferred_deletions", "retirements", *NOTE_KEYS)
 CHECK_UNPRINTED = ("mirrored", *NOTE_KEYS)
 # The block whose `false` prints no line: `silent` is false for every source that is not
 # silent, the empty block of a caller without the source's details included.
@@ -78,11 +78,14 @@ RECORDING_ONLY = ("recording_links", "follow_store")
 # The count of `sync` whose 0 is an answer: a withheld source that holds no copy. One
 # that is not withheld answers null.
 COUNTED_AT_ZERO = "copies_withheld"
+# not a setting: the hex characters of a digest the retirements block prints
+DIGEST_SHOWN = 8
 
 _INSPECT_HELP = (
     "Print one source: its settings, who reads its copies, its sync state, its "
     "assignment, its items and documents, its exclusion list, its transcripts' turn "
-    "times and its mined decisions (knowledge.source.inspect). A value that is empty or "
+    "times, its mined decisions and, to an admin of its namespace, its recent "
+    "retirements (knowledge.source.inspect). A value that is empty or "
     "0 prints no line. A list prints "
     f"its first {SHOWN_ROWS} rows and how many more the answer holds; --json prints the "
     f"answer whole. The answer holds at most the {DOCUMENTS_ANSWERED} documents ingested "
@@ -209,7 +212,7 @@ def _cmd_inspect(args: argparse.Namespace) -> int:
         unprinted = INSPECT_UNPRINTED if recording else (*INSPECT_UNPRINTED, *RECORDING_ONLY)
         for line in _text(out, INSPECT_BLOCKS, INSPECT_SECTIONS, unprinted):
             print(line)
-        for line in _deferred(out):
+        for line in _deferred(out) + _retirements(out):
             print(line)
         for line in waiting(out):
             print(line, file=sys.stderr)
@@ -235,6 +238,43 @@ def _deferred(out: dict[str, Any]) -> list[str]:
         f"deferred_deletions: {sum(counts.values())}",
         *(f"  {cause_words(cause, kind)}\t{n}" for cause, n in sorted(counts.items())),
     ]
+
+
+def _retirements(out: dict[str, Any]) -> list[str]:
+    """An admin's retirements block: a line per mechanism (`-` for records that name
+    none) and cause, the cause in words, with its count and newest time, then the newest
+    listing decision with the first DIGEST_SHOWN characters of each digest (`profile -`
+    for a source with no profile). Nothing for an answer that holds none."""
+    held = out.get("retirements")
+    if not isinstance(held, dict):
+        return []
+    from server.knowledge.domain.hold_causes import cause_words
+
+    kind = str(out.get("kind") or "")
+    counts = [c for c in held.get("counts") or () if isinstance(c, dict)]
+    lines = [f"retirements ({held.get('days')} days):"]
+    lines += [
+        "  "
+        + "\t".join(
+            (
+                _one_line(str(c.get("mechanism") or "-")),
+                _one_line(cause_words(str(c.get("cause") or ""), kind)),
+                str(c.get("count") or 0),
+                f"last {_one_line(str(c.get('last_at') or ''))}",
+            )
+        )
+        for c in counts
+    ] or ["  none"]
+    last = held.get("last_listing")
+    if isinstance(last, dict):
+        digest = _one_line(str(last.get("listing_digest") or ""))[:DIGEST_SHOWN]
+        profile = _one_line(str(last.get("profile_digest") or ""))[:DIGEST_SHOWN] or "-"
+        lines.append(
+            f"last listing: {_one_line(str(last.get('at') or ''))},"
+            f" {last.get('listing_count') or 0} items listed, digest {digest},"
+            f" profile {profile}, {last.get('retired') or 0} retired"
+        )
+    return lines
 
 
 def _cmd_check(args: argparse.Namespace) -> int:

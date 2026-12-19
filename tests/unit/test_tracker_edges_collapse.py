@@ -11,7 +11,7 @@ import pytest
 from server.identity.domain import relations
 from server.settings import settings
 from server.tracker.domain.contract import REL_BACKPORT_OF
-from server.tracker.domain.namespaces import doc_id
+from server.tracker.domain.item_ids import legacy_id
 from server.tracker.domain.relation_names import RelationNames
 from server.tracker.store import source as src
 from server.tracker.store.source import base, contract_reports
@@ -29,14 +29,20 @@ _EDGES = f"""CREATE TABLE {DB}.edges (rel_type String, from_type String, to_type
     ORDER BY (rel_type, from_id, to_id)"""
 # the item tables: a graph read looks its own end up in them under the namespace's scope
 _ITEMS = tuple(
-    f"""CREATE TABLE {DB}.{table} (id UUID, source_id String, is_private UInt8)
+    f"""CREATE TABLE {DB}.{table} (id UUID, source_id String, upstream_id String,
+    is_private UInt8)
     ENGINE = ReplacingMergeTree ORDER BY id"""
     for table in ("github_issues", "github_prs")
+) + (
+    # with no report cached the source is taken to hold it: an item's rows are read with
+    # its earlier refs
+    f"""CREATE TABLE {DB}.item_aliases (source_id String, earlier_source_id String,
+    moved_at DateTime) ENGINE = MergeTree ORDER BY source_id""",
 )
 
 
 def _pr(number: int) -> str:
-    return doc_id("github_pr", f"{REPO}#{number}")
+    return str(legacy_id("github_pr", f"{REPO}#{number}"))
 
 
 class _LocalGate:
@@ -99,13 +105,15 @@ async def test_rows_of_one_link_under_either_spelling_are_one_edge(monkeypatch) 
                 toDateTime64('2026-01-01 00:00:00', 3) + number
             FROM numbers(2500)""",
         *_ITEMS,
-        f"""INSERT INTO {DB}.github_prs VALUES ('{_pr(1)}', '{REPO}#1', 0),
-                ('{_pr(2)}', '{REPO}#2', 0), ('{_pr(3)}', '{REPO}#3', 0), ('{_pr(4)}', '{REPO}#4', 0)""",
+        f"""INSERT INTO {DB}.github_prs VALUES ('{_pr(1)}', '{REPO}#1', '', 0),
+                ('{_pr(2)}', '{REPO}#2', '', 0), ('{_pr(3)}', '{REPO}#3', '', 0),
+                ('{_pr(4)}', '{REPO}#4', '', 0)""",
     )
     monkeypatch.setattr(base, "_gate", gate)
     edges = await src.TrackerSource(ORG, NS).edges_from(ORG, NS, [OURS], [REL_BACKPORT_OF])
-    assert len(gate.reads[0]) == 3
-    assert {r["relation"] for r in gate.reads[0]} == {REL_BACKPORT_OF}
+    # the first read is our item's row, the second the links
+    assert len(gate.reads[1]) == 3
+    assert {r["relation"] for r in gate.reads[1]} == {REL_BACKPORT_OF}
     assert [(e["src_ref"], e["rel_type"], e["dst_ref"], e["direction"]) for e in edges] == [
         (OURS, REL_BACKPORT_OF, f"{REPO}#2", "out"),
         (OURS, REL_BACKPORT_OF, f"{REPO}#3", "out"),
@@ -123,10 +131,10 @@ async def test_the_row_limit_counts_links(monkeypatch) -> None:
                 toUUID('{_pr(1)}'), {to}, toDateTime64('2026-01-01 00:00:00', 3)
             FROM numbers(5000)""",
         *_ITEMS,
-        f"INSERT INTO {DB}.github_prs VALUES ('{_pr(1)}', '{REPO}#1', 0)",
+        f"INSERT INTO {DB}.github_prs VALUES ('{_pr(1)}', '{REPO}#1', '', 0)",
     )
     monkeypatch.setattr(base, "_gate", gate)
     assert await src.TrackerSource(ORG, NS).edges_from(ORG, NS, [OURS], [REL_BACKPORT_OF]) == []
-    links = gate.reads[0]
+    links = gate.reads[1]
     assert len(links) == 2000
     assert len({(r["relation"], r["from_id"], r["to_id"]) for r in links}) == 2000

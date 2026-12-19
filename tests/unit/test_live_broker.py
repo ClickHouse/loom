@@ -272,6 +272,8 @@ async def test_a_rate_limited_leg_carries_its_wait_and_leaves_the_breaker_closed
         [limited] = await broker.run([leg(reg, engine)], time.monotonic() + 2, reach())
         assert (limited.state, limited.retry_after_s) == ("rate_limited", 12.0)
     assert broker._breaker(reg).state == "CLOSED"
+    # The first leg's 429 paused the budget: the later legs sent nothing.
+    assert engine.calls["live:docs"] == 1
 
 
 async def test_an_unreadable_reach_sends_nothing(engine: ScriptedEngine) -> None:
@@ -359,18 +361,19 @@ async def test_the_org_share_is_divided_across_processes(monkeypatch: pytest.Mon
     monkeypatch.setattr(settings, "live_legs_in_flight_per_org", 8)
     assert broker.org_cap() == 4
     processes = [broker._Caps(), broker._Caps()]
+    reg = registration(max_in_flight=100)
     running = 0
     peak = 0
     release = asyncio.Event()
 
     async def one(caps: broker._Caps) -> bool:
         nonlocal running, peak
-        if not await caps.take("acme", until=time.monotonic() + 0.3):
+        if not await caps.take(reg, until=time.monotonic() + 0.3):
             return False
         running += 1
         peak = max(peak, running)
         await release.wait()
-        caps.give("acme")
+        caps.give(reg)
         return True
 
     tasks = [asyncio.create_task(one(caps)) for caps in processes for _ in range(10)]
@@ -438,23 +441,25 @@ async def test_a_cancelled_waiter_leaves_the_queue_and_a_granted_one_hands_its_s
 ) -> None:
     monkeypatch.setattr(settings, "live_legs_in_flight_per_org", 1)
     caps = broker._Caps()
-    assert await caps.take("acme", until=time.monotonic() + 1)
-    first = asyncio.create_task(caps.take("acme", until=time.monotonic() + 1))
-    second = asyncio.create_task(caps.take("acme", until=time.monotonic() + 1))
+    reg = registration()
+    assert await caps.take(reg, until=time.monotonic() + 1)
+    first = asyncio.create_task(caps.take(reg, until=time.monotonic() + 1))
+    second = asyncio.create_task(caps.take(reg, until=time.monotonic() + 1))
     await asyncio.sleep(0)
     first.cancel()
     await asyncio.gather(first, return_exceptions=True)
-    caps.give("acme")
+    caps.give(reg)
     assert await second
     # A waiter granted and then cut hands the slot to the one behind it.
-    third = asyncio.create_task(caps.take("acme", until=time.monotonic() + 1))
-    fourth = asyncio.create_task(caps.take("acme", until=time.monotonic() + 1))
+    third = asyncio.create_task(caps.take(reg, until=time.monotonic() + 1))
+    fourth = asyncio.create_task(caps.take(reg, until=time.monotonic() + 1))
     await asyncio.sleep(0)
-    caps.give("acme")
+    caps.give(reg)
     third.cancel()
     await asyncio.gather(third, return_exceptions=True)
     assert await fourth
-    assert caps._running == {"acme": 1} and not caps._waiting
+    assert caps._org == {"acme": 1} and caps._reg == {("acme", reg.source_id): 1}
+    assert not caps._waiting
 
 
 async def test_every_classification_reads_before_any_leg_starts(
