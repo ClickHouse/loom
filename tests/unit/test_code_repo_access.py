@@ -963,10 +963,11 @@ async def test_under_postgres_a_restriction_runs_every_step_then_waits_once(monk
     steps: list[str] = []
     owed: set[int] = {5, 6}
 
-    async def change(org: str, ns: str, edit: Any, **k: Any) -> Any:
-        assert grant_claims._account(ORG, ns)[0] in claims.held
+    async def change_all(org: str, namespaces: list[str], edit: Any, **k: Any) -> Any:
+        assert all(grant_claims._account(ORG, ns)[0] in claims.held for ns in namespaces)
         steps.append("directory row")
         await h.pg_registry.land({org: [5]})
+        return []
 
     async def upsert(c, *, classification, join_policy, created_by, current, ch=None):
         steps.append("registry row")
@@ -995,7 +996,7 @@ async def test_under_postgres_a_restriction_runs_every_step_then_waits_once(monk
     monkeypatch.setattr(pg_mirrors.settings, "pg_mirror_wait_s", 0.05)
     monkeypatch.setattr(pg_mirrors, "POLL_S", 0.01)
     monkeypatch.setattr(grant_claims, "take", claims.take)
-    monkeypatch.setattr(h.pg_registry, "change", change)
+    monkeypatch.setattr(h.pg_registry, "change_all", change_all)
     monkeypatch.setattr(h.pg_registry, "row", head_row)
     monkeypatch.setattr(reg, "upsert_access", upsert)
     monkeypatch.setattr(reg, "refresh_db_repos", refresh)

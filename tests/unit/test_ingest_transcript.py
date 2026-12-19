@@ -157,6 +157,9 @@ def test_the_server_converts_the_file_and_publishes_it_as_a_meeting_transcript(
         start = json.loads(c["chunk_metadata"])["char_start"]
         assert TEXT[start:].startswith(c["content"])
     assert json.loads(world.chunks[0]["chunk_metadata"])["char_start"] == TEXT.index("Ana Ruiz:")
+    # Its windows hold whole turns and name their speakers.
+    assert [c["context"].rsplit("\n", 1)[-1] for c in world.chunks] == ["Speakers: Ana Ruiz, Ben"]
+    assert json.loads(world.chunks[0]["chunk_metadata"])["speakers"] == ["Ana Ruiz", "Ben"]
     job = world.job(job_id)
     assert job is not None
     assert (job["format"], job["title"], json.loads(job["coverage"])["unit"]) == (

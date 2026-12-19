@@ -378,6 +378,13 @@ def folded(expr: str) -> str:
     return f'lower({expr} COLLATE "C")'
 
 
+def folded_or_wide(column: str, param: str) -> str:
+    """Whether `column`, lower-cased as `str.lower()` lowers it, may be `= param` (`$2` or
+    `ANY($2::text[])`). `folded` lowers ASCII letters alone, so a text longer in bytes than
+    in characters, which may hold another capital, is read back for the caller to fold."""
+    return f"({folded(column)} = {param} OR octet_length({column}) > length({column}))"
+
+
 def _column(name: str) -> str:
     if name not in TYPES:
         raise ValueError(f"loom.namespaces has no column {name!r}")
@@ -524,19 +531,36 @@ async def put(
     return owed
 
 
-async def write(rows: Sequence[Mapping[str, Any]], *, grants: bool = False) -> None:
+async def write(
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    grants: bool = False,
+    beside: Callable[[Any], Awaitable[None]] | None = None,
+) -> None:
     """Write registry rows whole, in one transaction, and answer once the sender landed
     them, at the end of the enclosing `landing` block if any. `grants`: the claim cap reads
     account ties from these rows, so the org's grant maps and policy move in the same
-    transaction, where ClickHouse-only calls `grant_cache.changed` after its insert."""
+    transaction, where ClickHouse-only calls `grant_cache.changed` after its insert.
+    `beside(conn)`: statements that commit with the rows, there for the types a register
+    declares (`namespace._write_registered`)."""
     if not rows:
         return
     async with grant_cache.writing() as w:
         owed = await put(w, rows, grants=grants)
+        if beside is not None:
+            await beside(w.conn)
     await land(owed)
 
 
 Change = Callable[[dict[str, Any] | None], dict[str, Any] | None]
+Owed = dict[str, list[int]]
+# Runs a change's write inside its transaction, given the rows read under their locks, the
+# rows `edit` made of them, the write and the transaction's connection; returns what the
+# write returns (the governance journal's `governed_write`).
+Journal = Callable[
+    [list[dict[str, Any]], list[dict[str, Any]], Callable[[], Awaitable[Owed]], Any],
+    Awaitable[Owed],
+]
 
 
 async def change(
@@ -550,17 +574,30 @@ async def change(
 
 
 async def change_all(
-    org: str, namespaces: Sequence[str], edit: Change, *, grants: bool = False
+    org: str,
+    namespaces: Sequence[str],
+    edit: Change,
+    *,
+    grants: bool = False,
+    journal: Journal | None = None,
 ) -> list[dict[str, Any]]:
     """`change` for each of `namespaces` of `org`, in one transaction that locks them in
-    key order; the rows written."""
+    key order, its write run through `journal` when given; the rows written."""
     async with grant_cache.writing() as w:
-        rows = []
+        held: list[dict[str, Any]] = []
+        rows: list[dict[str, Any]] = []
         for namespace in sorted(set(namespaces)):
-            new = edit(await fetch(w.conn, org, namespace, lock=True))
+            row = await fetch(w.conn, org, namespace, lock=True)
+            new = edit(row)
             if new is not None:
                 rows.append(new)
-        owed = await put(w, rows, grants=grants)
+                if row is not None:
+                    held.append(row)
+
+        def write() -> Awaitable[Owed]:
+            return put(w, rows, grants=grants)
+
+        owed = await (write() if journal is None else journal(held, rows, write, w.conn))
     await land(owed)
     return rows
 

@@ -79,6 +79,7 @@ def wire_turn(t: discussion.Turn, *, base: int = 0, limit: int | None = None) ->
     return Turn(
         turn_id=t.turn_id,
         speaker=t.speaker,
+        author_kind=t.author_kind,
         offset_start_ms=t.offset_start_ms,
         offset_end_ms=t.offset_end_ms,
         recording_file=t.recording_file,
@@ -346,7 +347,7 @@ def hit_discussion(
         else [],
         turns=[wire_turn(t, base=span.base, limit=span.limit) for t in listed],
         turn_count=len(cited),
-        speakers=list(discussion.speakers_of(cited)[: discussion.MAX_HIT_TURNS]),
+        speakers=list(discussion.speakers_of(t.speaker for t in cited)[: discussion.MAX_HIT_TURNS]),
         turns_truncated=all_turns and len(cited) > discussion.MAX_HIT_TURNS,
     )
 

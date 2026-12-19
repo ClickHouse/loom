@@ -9,8 +9,9 @@ failed build that setting `hnsw` again does not start; a status whose `serving`
 disagrees with what a search does; a method outside the closed set accepted; an index
 that is served, or offered, while the deployment has it turned off; a process that
 keeps the state it held of an org after it changed a method there; a status that drops a
-vector class's default or the tables it reads exactly; and a `brute_force` set that
-leaves a method a newer build stored in place.
+vector class's default or the tables it reads exactly; a status that reports a graph
+figure the release before this one recorded, which can sum every org's graphs; and a
+`brute_force` set that leaves a method a newer build stored in place.
 """
 
 from __future__ import annotations
@@ -28,7 +29,7 @@ from server.core.errors import PreconditionFailedError
 from server.core.schema import preflight
 from server.core.schema.vector_codec_ddl import CODED_TABLES
 from server.core.vectors import codes_state
-from server.core.vectors.index import build as index_build
+from server.core.vectors.index import budget
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
@@ -69,10 +70,11 @@ class _World:
         self.fleet = True
         self.version: str | Exception = "26.11.2.1"
         self.namespace_retention_days = 0
-        self.org_rows: list[dict[str, Any]] | None = []
-        self.other_graphs: int | Exception = 0
-        self.cache: int | Exception = 5 * GIB
-        self.parts = {"parts": 0, "n": 0, "estimate": 0, "graph_bytes": 0, "disk_bytes": 0}
+        # The setting the memory budget refuses a graph of this namespace by ('' when it
+        # fits), and each build it was asked about.
+        self.refused: str | Exception = ""
+        self.asked: list[budget.BuildRequest] = []
+        self.parts = {"parts": 0, "n": 0, "estimate": 0, "disk_bytes": 0, "part_rows": []}
 
     def indexed(self, build: str = vi.READY, *, age_s: float = 20, **detail: Any) -> vi.IndexState:
         """The namespace's method is `hnsw`, with a build row of the newest reset, the
@@ -130,11 +132,13 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
             raise of
         return of
 
-    async def state_rows(
-        spec: vi.IndexSpec, org: str, *, fresh: bool = False
-    ) -> list[dict[str, Any]] | None:
-        assert fresh, "the cap is checked against the rows as they are now"
-        return w.org_rows
+    async def refusal(build: budget.BuildRequest, *, specs: Any, ch: Any = None) -> Any:
+        assert {s.index_table for s in specs} == {"loom.chunk_vectors", "loom.memory_vectors"}
+        w.asked.append(build)
+        return await value(w.refused)
+
+    async def build_states(spec: vi.IndexSpec, **_: Any) -> Any:
+        raise AssertionError("a build waiting for a slot is no refusal: no op reads them")
 
     async def fleet_at(ch: Any, migration: int) -> bool:
         assert migration == DOCUMENT_INDEX.migration
@@ -147,15 +151,15 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         return WIDTH
 
     monkeypatch.setattr(index_state, "build_state", build_state)
+    monkeypatch.setattr(index_state, "build_states", build_states)
     monkeypatch.setattr(index_state, "write_method", write_method)
     monkeypatch.setattr(index_state, "write_reset", write_reset)
     monkeypatch.setattr(index_state, "declared_width", declared_width)
     monkeypatch.setattr(repo, "live_chunks", lambda *a, **k: value(w.chunks))
     monkeypatch.setattr(repo, "parts", lambda *a, **k: value(w.parts))
     monkeypatch.setattr(preflight, "oldest_replica_version", lambda ch: value(w.version))
-    monkeypatch.setattr(index_state, "other_graph_bytes", lambda *a: value(w.other_graphs))
-    monkeypatch.setattr(index_build, "index_cache_bytes", lambda: value(w.cache))
-    monkeypatch.setattr(index_state, "state_rows", state_rows)
+    monkeypatch.setattr(budget, "refusal", refusal)
+    monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", None)
     monkeypatch.setattr(option, "fleet_at", fleet_at)
     monkeypatch.setattr(option, "namespace_retention_days", retention_days)
     monkeypatch.setattr(option, "get_embedder", lambda: _Embedder())
@@ -279,52 +283,45 @@ async def test_a_chunk_retention_refuses_hnsw(
     )
 
 
-async def test_an_org_at_its_cap_refuses_hnsw(world: _World) -> None:
-    """The org's other namespaces whose method is `hnsw` count; this one and a
-    namespace turned to brute force do not."""
-    others = [f"n{i}" for i in range(3)]
-    world.org_rows = [
-        {"namespace": ns, "slot": vi.METHOD, "value": vi.HNSW} for ns in [*others, NS]
-    ] + [{"namespace": "was", "slot": vi.METHOD, "value": vi.BRUTE_FORCE}]
-    assert (await _set(dry_run=True)).eligible is True  # three others, and a cap of four
-
-    world.org_rows.append({"namespace": "n3", "slot": vi.METHOD, "value": vi.HNSW})
-    await _refused(
-        world,
-        "This organization already has 4 namespaces with an HNSW index, the most it may have.",
-    )
+async def test_the_budget_is_asked_about_this_namespaces_own_build(world: _World) -> None:
+    assert (await _set(dry_run=True)).eligible is True
+    assert world.asked == [budget.BuildRequest(ORG, NS, "documents", rows=300_000, dim=WIDTH)]
 
 
-async def test_an_unreadable_org_state_refuses_hnsw(world: _World) -> None:
-    world.org_rows = None
-    await _refused(world, "The organization's indexed namespaces could not be read.")
-
-
-async def test_a_graph_that_does_not_fit_the_index_cache_refuses_hnsw(world: _World) -> None:
-    """300,000 chunks of 3,072 dimensions load about 188.5 MiB of graph: refused when the
-    other indexes leave less than that of 80% of the cache, with this namespace's
-    figure alone in the sentence."""
-    need = reference.estimate(chunks=300_000, dims=WIDTH, quantization="b1").memory_bytes
-    world.other_graphs = int(0.8 * 5 * GIB) - need
-    assert (await _set(dry_run=True)).eligible is True  # it fits to the byte
-
-    world.other_graphs += 1
+@pytest.mark.parametrize(
+    "setting", ["vector_index_memory_budget_bytes", "vector_index_memory_org_share_max"]
+)
+async def test_a_graph_past_the_budget_or_the_share_refuses_hnsw(
+    world: _World, setting: str
+) -> None:
+    """The sentence names the setting and this namespace's own figure, and no other
+    namespace's or org's."""
+    need = reference.estimate(
+        chunks=300_000, dims=WIDTH, quantization="b1", connections=32
+    ).memory_bytes
+    world.refused = setting
     sentence = (
-        f"This index needs about {rules.size(need)} of ClickHouse index cache, more than is free."
+        f"This index needs about {rules.size(need)} of vector index memory, more than "
+        f"{setting} leaves free for it. Ask a platform admin to raise {setting}, or free "
+        "memory by setting another namespace to brute_force."
     )
     await _refused(world, sentence)
-    assert rules.size(need) == "188.5 MiB" and str(world.other_graphs) not in sentence
+    assert rules.size(need) == "242.3 MiB"
 
 
-@pytest.mark.parametrize("unread", ["cache", "other_graphs", "no_cache"])
-async def test_an_unreadable_index_cache_refuses_hnsw(world: _World, unread: str) -> None:
-    if unread == "cache":
-        world.cache = RuntimeError("no such setting")
-    elif unread == "no_cache":
-        world.cache = 0
-    else:
-        world.other_graphs = RuntimeError("timeout")
-    await _refused(world, "The size of ClickHouse's vector index cache could not be read.")
+async def test_the_ops_read_no_builds_in_flight(world: _World) -> None:
+    """A build that would wait for a slot is no refusal, so neither the status, which
+    the dashboard polls while a build waits, nor the set reads the deployment's build
+    rows: the `build_states` fake fails the test when called."""
+    assert (await _status()).eligible is True
+    answer = await _set()
+    assert answer.eligible is True and answer.changed is True
+    assert world.slots() == [(vi.RESET, json.dumps({"reason": "set"})), (vi.METHOD, vi.HNSW)]
+
+
+async def test_an_unreadable_budget_refuses_hnsw(world: _World) -> None:
+    world.refused = RuntimeError("no cache size")
+    await _refused(world, "The vector index memory budget could not be read.")
 
 
 async def test_a_dry_run_writes_nothing_and_returns_the_estimate_and_the_refusal(
@@ -336,7 +333,7 @@ async def test_a_dry_run_writes_nothing_and_returns_the_estimate_and_the_refusal
     assert (answer.changed, answer.method, answer.state) == (False, "brute_force", "off")
     assert answer.eligible is False
     assert answer.refusal == "This namespace has 41,200 chunks. The index is offered from 200,000."
-    cost = reference.estimate(chunks=41_200, dims=WIDTH, quantization="b1")
+    cost = reference.estimate(chunks=41_200, dims=WIDTH, quantization="b1", connections=32)
     assert answer.estimate.model_dump() == cost._asdict() and cost.storage_bytes > 0
     assert answer.reference is None
     # An eligible dry run changes nothing either.
@@ -393,8 +390,8 @@ async def test_brute_force_is_never_refused(world: _World, monkeypatch: pytest.M
     """Every fact that refuses `hnsw` holds, and the method row is written alone."""
     world.indexed(vi.READY)
     world.fleet, world.version, world.chunks = False, RuntimeError("down"), 0
-    world.org_rows, world.cache, world.namespace_retention_days = None, 0, 30
-    monkeypatch.setattr(settings, "knowledge_vector_index_max_namespaces_per_org", 0)
+    world.refused, world.namespace_retention_days = RuntimeError("down"), 30
+    monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", 0)
 
     answer = await _set(vi.BRUTE_FORCE)
 
@@ -464,7 +461,9 @@ async def test_the_status_plans_for_the_rows_a_default_search_asks_its_vector_le
         (vi.READY, {"estimate": 20_000}, "merging"),
         (vi.READY, {"model": "another"}, "building"),
         (vi.BUILDING, {"phase": vi.PHASE_FILL}, "building"),
-        (vi.FAILED, {"reason": vi.CACHE_TOO_SMALL}, "cache_too_small"),
+        (vi.FAILED, {"reason": vi.CACHE_TOO_SMALL}, "held"),
+        (vi.HELD, {"reason": vi.REASON_BUDGET, "limit": "x"}, "held"),
+        (vi.QUEUED, {"limit": "x"}, "queued"),
     ],
 )
 async def test_status_serving_is_the_read_paths_test(
@@ -481,10 +480,53 @@ async def test_status_serving_is_the_read_paths_test(
 
     assert answer.serving is (NS in plan.indexed)
     assert answer.serving is (reason == "") and answer.reason == reason
-    assert answer.detail == rules.DETAIL.get(reason, "")
-    # A ready row a search does not read as the index of its model is not `ready`.
-    assert answer.state == (vi.BUILDING if reason == "building" else build)
+    assert answer.detail == rules.detail(reason, over.get("limit", ""))
+    # A ready row a search does not read as the index of its model is not `ready`, and
+    # a queued or held build is still on its way.
+    waiting = reason in ("building", "queued", "held")
+    assert answer.state == (vi.BUILDING if waiting else build)
     assert (answer.method, answer.embedding_dim) == ("hnsw", WIDTH)
+    assert answer.budget_limit == over.get("limit", "")
+
+
+@pytest.mark.parametrize(
+    ("build", "over"),
+    [
+        (vi.HELD, {"reason": vi.REASON_BUDGET, "limit": "vector_index_memory_budget_bytes"}),
+        (vi.FAILED, {"reason": vi.CACHE_TOO_SMALL}),
+    ],
+)
+async def test_a_held_build_of_an_older_reset_reads_as_building(
+    world: _World, build: str, over: dict[str, Any]
+) -> None:
+    """A set to `hnsw` writes a reset, and the next pass begins the build of that reset
+    again from a held row of an older one: until then the status names no hold."""
+    world.indexed(build, reset=6, **over)
+
+    answer = await _status()
+
+    assert (answer.state, answer.reason, answer.budget_limit) == ("building", "building", "")
+    assert answer.detail == rules.DETAIL["building"]
+
+
+@pytest.mark.parametrize(
+    ("limit", "said"),
+    [
+        ("vector_index_memory_budget_bytes", "its loaded bytes would pass"),
+        ("vector_index_memory_org_share_max", "its loaded bytes would pass"),
+        ("vector_index_builds_in_flight", "fit the vector index memory budget"),
+        ("vector_index_builds_in_flight_per_org", "fit the vector index memory budget"),
+    ],
+)
+def test_a_held_builds_sentence_says_whether_memory_or_a_slot_holds_it(
+    limit: str, said: str
+) -> None:
+    """A held build names the setting its row holds it behind: past the budget or the
+    share its graphs do not fit, and behind a bound in flight they fit and the recall
+    check waits for a slot, which no sentence calls a memory limit."""
+    sentence = rules.detail(vi.HELD, limit)
+    assert said in sentence and limit in sentence
+    assert ("would pass" in sentence) is ("memory" in limit)
 
 
 @pytest.mark.parametrize(("reranker", "rows"), [("", 45), ("builtin:openai", 90)])
@@ -637,13 +679,14 @@ def test_an_unknown_method_is_refused_as_invalid() -> None:
     assert VectorSearchSetInput(org=ORG, namespace=NS, method="hnsw").dry_run is False
 
 
-async def test_the_cap_at_zero_refuses_and_reports_disabled(
+async def test_the_budget_at_zero_refuses_and_reports_disabled(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """With the cap at 0 `hnsw` is refused, a ready index is not served and its status
+    """With the budget at 0 `hnsw` is refused, a ready index is not served and its status
     says so, and no writer and no search finds an indexed namespace."""
-    monkeypatch.setattr(settings, "knowledge_vector_index_max_namespaces_per_org", 0)
-    await _refused(world, "The HNSW index is turned off for this deployment.")
+    monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", 0)
+    await _refused(world, rules.DISABLED)
+    assert world.asked == []
     world.written.clear()
 
     world.indexed(vi.READY)
@@ -657,8 +700,8 @@ async def test_the_cap_at_zero_refuses_and_reports_disabled(
     assert await vector_index_read.plan(_default_search(), object()) == vector_index_read.Plan(
         (), {}
     )
-    # At any other cap the same state is served.
-    monkeypatch.setattr(settings, "knowledge_vector_index_max_namespaces_per_org", 1)
+    # At any other budget the same state is served.
+    monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", 1)
     assert (await _status()).serving is True
     assert await index_state.indexed_namespaces(DOCUMENT_INDEX, ORG) == frozenset({NS})
 
@@ -683,17 +726,57 @@ async def test_the_status_of_an_index_holds_what_the_build_and_the_parts_say(
 ) -> None:
     from datetime import UTC, datetime
 
-    world.indexed(vi.READY, dead=30, checked_recall=0.99, ready_at="2031-03-04 05:06:07.089")
+    world.indexed(
+        vi.READY,
+        dead=30,
+        checked_recall=0.99,
+        ready_at="2031-03-04 05:06:07.089",
+        graph_bytes=1234,
+        loaded_by="observed",
+    )
     world.row["build_written_at"] = datetime(2031, 3, 4, 6, 0, 0)
-    world.parts = {"parts": 3, "n": 300, "estimate": 9, "graph_bytes": 1234, "disk_bytes": 5678}
+    world.parts = {"parts": 3, "n": 300, "estimate": 9, "disk_bytes": 5678, "part_rows": [300]}
 
     answer = await _status()
 
     assert (answer.chunks_indexed, answer.parts, answer.dead_share) == (300, 3, 0.1)
     assert (answer.index_bytes, answer.memory_bytes) == (5678, 1234)
+    assert (answer.memory_counted_by, answer.budget_limit) == ("observed", "")
     assert answer.checked_recall == 0.99
     assert answer.built_at == datetime(2031, 3, 4, 5, 6, 7, 89000, tzinfo=UTC)
     assert answer.verified_at == datetime(2031, 3, 4, 6, 0, 0, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    ("build", "over"),
+    [
+        (vi.FAILED, {"reason": vi.CACHE_TOO_SMALL, "cache_bytes": 1000}),
+        (vi.READY, {}),
+    ],
+)
+async def test_a_row_of_the_release_before_reports_the_namespaces_own_model(
+    world: _World, monkeypatch: pytest.MonkeyPatch, build: str, over: dict[str, Any]
+) -> None:
+    """The release before this one recorded a graph's serialized bytes, and in a row it
+    failed for the index cache the sum of every org's graphs. The status reports the
+    block model of the namespace's own parts at the declared width in place of that
+    figure."""
+    deployment = 9_876_543_210
+    world.indexed(build, graph_bytes=deployment, **over)
+    world.parts = {"parts": 2, "n": 500, "estimate": 9, "disk_bytes": 1, "part_rows": [300, 200]}
+    modelled: list[tuple[list[int], int]] = []
+
+    def graph_model_bytes(part_rows: list[int], dim: int) -> int:
+        modelled.append((list(part_rows), dim))
+        return 4321
+
+    monkeypatch.setattr(budget, "graph_model_bytes", graph_model_bytes)
+
+    answer = await _status()
+
+    assert (answer.memory_bytes, answer.memory_counted_by) == (4321, budget.BLOCK_CAPACITY)
+    assert modelled == [([300, 200], WIDTH)]
+    assert str(deployment) not in answer.model_dump_json()
 
 
 async def test_status_reports_every_class_default(

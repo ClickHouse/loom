@@ -23,7 +23,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
-from server.core import authority_copy, pg, usage_counters
+from server.core import authority_copy, governance_journal, pg, usage_counters
 from server.core.ch import as_analyst, set_query_tag, statement_timeout
 from server.core.errors import ValidationError
 from server.knowledge.store import ingestions
@@ -917,10 +917,11 @@ async def copy_scope(
         # gone or not yet copied, and one after it waits for this copy's commit.
         if why := _held_back(await pending_mutations(ch, pin)):
             raise Deferred(why)
-        for table in ("memory_current", "memory_revisions"):
-            await conn.execute(
-                f"DELETE FROM loom.{table} WHERE org = $1 AND namespace = $2", org, namespace
-            )
+        with governance_journal.not_journalled("authority.move"):
+            for table in ("memory_current", "memory_revisions"):
+                await conn.execute(
+                    f"DELETE FROM loom.{table} WHERE org = $1 AND namespace = $2", org, namespace
+                )
         for create, _insert in (_STAGE_HEADS, _STAGE_REVISIONS):
             await conn.execute(create)
         totals = await _scope_totals(ch, scope, threads)

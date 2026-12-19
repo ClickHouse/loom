@@ -113,7 +113,7 @@ Append distinct episodic occurrences atomically on the Postgres authority.
 | `value_updates_linked` | `int` | Older rows marked superseded by a value update in this batch. |
 | `rejected_pinned` | `list[str]` | Keys not inserted because they are too close to a pinned row. |
 | `duplicates` | `list[str]` | Keys inserted as `status=duplicate`: the same fact as a live row in other words. |
-| `conflicted` | `list[str]` | Keys inserted and cross-linked as `status=conflicted` with the rows they contradict. |
+| `conflicted` | `list[str]` | Keys inserted and cross-linked with the rows they contradict: stored as `status=conflicted`, or, under the namespace's review rule, as a proposal that records those rows. |
 | `unchecked` | `int` | Entries past bulk_conflict_check_max_entries, written without a check. |
 | `retyped` | `list[str]` | Entries declared procedural whose value is not a procedure body, stored as semantic tagged retyped_from:procedural. |
 | `identity_duplicates` | `dict[str, str]` | Entries not written because a live row in the same identity already carries the same content: entry key -> the keeper's key. |
@@ -481,7 +481,7 @@ Insert many memory entries in one batched CH insert.
 | `value_updates_linked` | `int` | Older rows marked superseded by a value update in this batch. |
 | `rejected_pinned` | `list[str]` | Keys not inserted because they are too close to a pinned row. |
 | `duplicates` | `list[str]` | Keys inserted as `status=duplicate`: the same fact as a live row in other words. |
-| `conflicted` | `list[str]` | Keys inserted and cross-linked as `status=conflicted` with the rows they contradict. |
+| `conflicted` | `list[str]` | Keys inserted and cross-linked with the rows they contradict: stored as `status=conflicted`, or, under the namespace's review rule, as a proposal that records those rows. |
 | `unchecked` | `int` | Entries past bulk_conflict_check_max_entries, written without a check. |
 | `retyped` | `list[str]` | Entries declared procedural whose value is not a procedure body, stored as semantic tagged retyped_from:procedural. |
 | `identity_duplicates` | `dict[str, str]` | Entries not written because a live row in the same identity already carries the same content: entry key -> the keeper's key. |
@@ -2386,7 +2386,9 @@ Search the namespace's memories.
 | `render` | `Literal['', 'reader']` | `''` | render="reader": also return `reader_block` + `reader_instructions`, the hits rendered and instructed the way memory.ask reads them. |
 | `query` | `str` | required | The natural-language question or keywords to search for; it is embedded for the semantic legs and tokenized for the lexical ones. |
 | `memory_type` | `Literal['semantic', 'procedural', 'preference', 'reflection', 'decision', 'requirement', 'hypothesis', 'experiment'] \| None` | `None` | None = every searchable type except the hidden-by-default ones (reflection). "reflection" = only process lessons (what worked / failed in past runs), which never surface in an unfiltered search. |
-| `tags` | `list[str]` | *(computed)* | OR-filter on tags (set semantics). |
+| `tags` | `list[str]` | *(computed)* | Keep rows carrying any one of these tags, every one under `tags_every`; a rank boost under `tags_soft`. |
+| `tags_every` | `bool` | `False` | True keeps only rows carrying every one of `tags`, not any one; default false. |
+| `exclude_tags` | `list[str]` | *(computed)* | Rows carrying any of these tags are left out of the results; default none. |
 | `scope` | `Literal['private', 'shared']` | `'private'` | Which rows to read: "private" = the namespace's rows as their writers stored them, every writer's unless `agent` names one (the rows' stored scope, not a read limit); "shared" = rows promoted to the namespace's shared scope. |
 | `namespace_scope` | `Literal['this', 'all_mine', 'taken_up'] \| None` | `None` | "this" reads input.namespace only; "all_mine" also the caller's own namespaces, see docs/concepts/identities-and-namespaces.md#reading-several-namespaces. "taken_up" reads input.namespace as "this" does and answers up to three hits of the… |
 | `search_mode` | `Literal['semantic', 'lexical', 'hybrid', 'bm25_hybrid', 'related', 'graph', 'rrf', 'temporal']` | `'rrf'` | Recall fusion mode. |
@@ -2462,12 +2464,13 @@ Search the namespace's memories.
 | `stated_dates_only` | `bool` | `False` | With a time field: drop a hit whose world start was not stated by its writer (the coverage counts it). |
 | `since` | `AwareDatetime \| None` | `None` | Keep only memory rows dated at or after this time, ISO 8601 with an offset: a row's date is its valid_at (when the fact or decision happened; a meeting decision's said time), or its write time when it has none. |
 | `until` | `AwareDatetime \| None` | `None` | Keep only rows dated at or before this time, by the date `since` compares; one earlier than `since` is refused (DATE_RANGE_EMPTY). |
+| `coverage` | `Literal['summary', 'full']` | `'summary'` | How much the coverage block lists: `summary`, within 1,000 characters, or `full`. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `results` | `list[_MemorySearchHit]` | The served hits in rank order, with the rows of `kinds_first` ahead on the first page; empty when nothing passed the noise floor. |
 | `taken_up_results` | `list[_MemorySearchHit]` | `namespace_scope: taken_up` only: up to three hits of the namespaces the caller took up, highest similarity first, each with its `namespace` and `author`. |
-| `coverage` | `Coverage \| None` | What an answer for another time covers and what it may leave out; only on an answer to a request that sent a time field. |
+| `coverage` | `Coverage \| None` | What the answer covers and may leave out: the memory leg, partly searched with the readable namespaces a limit left unread, and one sentence. |
 | `code_note` | `str` | What the search compared, of the `results` this output was built with: no code for an `unlinked` hit, and for any other `code_state` the repository as indexed, not the caller's checkout. '' when no hit names code. |
 | `reader_block` | `str` | render="reader" only: the results as memory.ask's prompt block would read them ("[date] [key] (type) excerpt", in its order), except that a hit with use guidance names its step after the key ("[date] [key] [use: <step>] (type) excerpt")… |
 | `reader_instructions` | `str` | render="reader" only: the synthesizer instructions memory.ask pairs with `reader_block`; empty otherwise. |
@@ -2515,7 +2518,7 @@ Search the namespace's memories.
 
 ## `memory.search_trace`
 
-Same shape as memory.search; returns the vector leg's per-candidate scoring breakdown (no fusion, assembly or reranker).
+Same shape as memory.search, less `coverage`; returns the vector leg's per-candidate scoring breakdown (no fusion, assembly or reranker).
 
 `POST /v1/memory.search_trace` · not served over MCP · role `viewer` · read · stable
 
@@ -2527,7 +2530,9 @@ Same shape as memory.search; returns the vector leg's per-candidate scoring brea
 | `render` | `Literal['', 'reader']` | `''` | render="reader": also return `reader_block` + `reader_instructions`, the hits rendered and instructed the way memory.ask reads them. |
 | `query` | `str` | required | The natural-language question or keywords to search for; it is embedded for the semantic legs and tokenized for the lexical ones. |
 | `memory_type` | `Literal['semantic', 'procedural', 'preference', 'reflection', 'decision', 'requirement', 'hypothesis', 'experiment'] \| None` | `None` | None = every searchable type except the hidden-by-default ones (reflection). "reflection" = only process lessons (what worked / failed in past runs), which never surface in an unfiltered search. |
-| `tags` | `list[str]` | *(computed)* | OR-filter on tags (set semantics). |
+| `tags` | `list[str]` | *(computed)* | Keep rows carrying any one of these tags, every one under `tags_every`; a rank boost under `tags_soft`. |
+| `tags_every` | `bool` | `False` | True keeps only rows carrying every one of `tags`, not any one; default false. |
+| `exclude_tags` | `list[str]` | *(computed)* | Rows carrying any of these tags are left out of the results; default none. |
 | `scope` | `Literal['private', 'shared']` | `'private'` | Which rows to read: "private" = the namespace's rows as their writers stored them, every writer's unless `agent` names one (the rows' stored scope, not a read limit); "shared" = rows promoted to the namespace's shared scope. |
 | `namespace_scope` | `Literal['this', 'all_mine'] \| None` | `None` | "this" reads input.namespace only; "all_mine" also the caller's own namespaces, see docs/concepts/identities-and-namespaces.md#reading-several-namespaces. |
 | `search_mode` | `Literal['semantic', 'lexical', 'hybrid', 'bm25_hybrid', 'related', 'graph', 'rrf', 'temporal']` | `'rrf'` | Recall fusion mode. |
@@ -2877,6 +2882,7 @@ Pending link and kind suggestions in the caller's read scope, newest first.
 | `memory_keys` | `list[str]` | *(computed)* | Only suggestions naming one of these keys at either end; empty (the default) filters no key. |
 | `workstream` | `str` | `''` | Only suggestions from captures on this workstream (the value of their `work:` tag); "" (the default) lists every workstream. |
 | `count_only` | `bool` | `False` | Answer `total` and `paused_reason` alone, with no suggestion read; default false. |
+| `fresh` | `bool` | `False` | Read with sequential consistency, so a list or count asked right after a decision holds it on whichever replica answers (the dashboard sends it after a decision it made); default false. |
 | `limit` | `int` | `20` | At most this many suggestions returned; default 20. |
 | `cursor` | `str` | `''` | The `next_cursor` of the answer before, sent with the same filters, to read the page after it; "" (the default) reads the first page. |
 
@@ -2885,7 +2891,7 @@ Pending link and kind suggestions in the caller's read scope, newest first.
 | `suggestions` | `list[Suggestion]` | The page, newest first. |
 | `total` | `int` | The pending suggestions the filters match, whether or not the caller can read their rows, so `since` or `workstream` tells a token narrowed to one user whether other users' captures made such suggestions. |
 | `next_cursor` | `str` | Send it as `cursor` to read the next page; "" when the list ended. |
-| `hidden` | `int` | The suggestions this page read past that name a row the caller cannot read, or one whose text changed since the suggestion was made; they are never named. |
+| `hidden` | `int` | The suggestions this page read past that name a row the caller cannot read, or one that changed or was deleted since the suggestion was made; they are never named. |
 | `paused_reason` | `str \| None` | Why no new suggestions are being made: `off` (switched off, or no model call can be made) or `cost_cap` (the pass's share of the day's cost cap, the rest of the cap, or an uncapped namespace's allowance is spent); None when they are. |
 
 ## `memory.sweep_expired`
@@ -3057,6 +3063,7 @@ Update a fact by key; retryable 503 `ADMISSION_CONTENDED` if the row changes dur
 | `conflict_verdict` | `str` | See MemoryUpdateByIdOutput. |
 | `conflict_peers` | `int` | How many existing rows the conflict check matched the new value to. |
 | `duplicate_of` | `str` | memory_id of the row the new value restates, when the check found one. |
+| `idempotent_replay` | `str` | See MemoryUpdateByIdOutput. |
 
 ## `memory.update_by_id`
 
@@ -3085,6 +3092,7 @@ Update a row by id; retryable 503 `ADMISSION_CONTENDED` if the row changes durin
 | `conflict_verdict` | `str` | The semantic conflict verdict on the new value, as memory.set computes it — "" when the check did not run (flag off or a non-searchable type), else clear \| duplicate \| merge \| conflict \| refines. |
 | `conflict_peers` | `int` | How many existing rows the conflict check matched the new value to. |
 | `duplicate_of` | `str` | Set when the new value restates or near-duplicates another row: that row's memory_id (mirrors MemorySetOutput.duplicate_of). |
+| `idempotent_replay` | `str` | "committed" when a call resent with its idempotency key answers the revision an earlier send wrote, whose answer was lost: nothing is written again, and the conflict fields are not recomputed. "" otherwise. |
 
 ## `memory.user_corrections.accept`
 

@@ -197,15 +197,16 @@ every document each turn or the document changes upstream.
 ### Which bound cut a turn
 
 A turn that stopped before its end says which bound stopped it, in one word:
-`sync.cut_reason` of `knowledge.source.list` and `inspect`. The word is one of four, and
+`sync.cut_reason` of `knowledge.source.list` and `inspect`. The word is one of five, and
 it is empty when the turn ran to its end.
 
-| Word           | Set when                                                                                                                                                               | What to change                                                                      |
-| -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
-| `documents`    | The pass had handled the documents `LOOM_KNOWLEDGE_SOURCE_SYNC_DOCUMENTS_PER_PASS` allows.                                                                             | That setting, or nothing: the next pass goes on where the turn stopped.             |
-| `time`         | The pass's time ran out (`LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`).                                                                                               | That setting, or nothing: the next pass goes on.                                    |
-| `rate_limited` | The store refused a request for its rate limit, or the source's upstream budget paused it past what the turn may wait, and the turn ended `rate_limited`.              | Nothing: the source is tried again by itself once `sync.paused_until` has passed.   |
-| `reader_bound` | A listing ended at a cap of its reader: a search the store answered in part, an item that listed nothing, or an assigned source's listing its worker stopped part-way. | The store's listing, or for an assigned source the turn bound its worker runs with. |
+| Word            | Set when                                                                                                                                                               | What to change                                                                                                                                       |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `documents`     | The pass had handled the documents `LOOM_KNOWLEDGE_SOURCE_SYNC_DOCUMENTS_PER_PASS` allows.                                                                             | That setting, or nothing: the next pass goes on where the turn stopped.                                                                              |
+| `time`          | The pass's time ran out (`LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`).                                                                                               | That setting, or nothing: the next pass goes on.                                                                                                     |
+| `rate_limited`  | The store refused a request for its rate limit, or the source's upstream budget paused it past what the turn may wait, and the turn ended `rate_limited`.              | Nothing: the source is tried again by itself once `sync.paused_until` has passed.                                                                    |
+| `reader_bound`  | A listing ended at a cap of its reader: a search the store answered in part, an item that listed nothing, or an assigned source's listing its worker stopped part-way. | The store's listing, or for an assigned source the turn bound its worker runs with.                                                                  |
+| `absence_check` | An assigned source's full listing completed, and the turn's time ended before its worker found which copies the listing no longer names.                               | Nothing, or the turn bound, the profile filter or `max_documents`: [a held retirement](../guides/document-worker-as-a-service.md#a-held-retirement). |
 
 The pass's bound leads: a turn the pass stopped answers `documents` or `time`, the first
 of the two it met, whatever else the turn noted; a turn the pass did not stop answers
@@ -218,9 +219,12 @@ a turn writes `cut_reason` and the time it ended, `cut_at`, with its other count
 the list shows the reason only while `cut_at` equals `last_synced_at`, so the word is
 always the last turn's. A source assigned to a worker subject answers it from its ended
 turn: `reader_bound` after a listing that stopped part-way, `rate_limited` after a turn
-that failed on a rate limit ([a worker subject's turn](#a-worker-subjects-turn)). A
-mirrored source and a registered worker source answer none: neither shows a `sync`
-block that could hold one, and a mirrored source's state row stores neither key.
+that failed on a rate limit, `absence_check` after a turn whose last commit carried
+`absence_cut` ([a worker subject's turn](#a-worker-subjects-turn)). The turn's end
+writes that flag as `absence_cut_at`, the stamp it ended at, so a later turn ended by a
+build that does not write the key shows no reason. A mirrored source and a registered
+worker source answer none: neither shows a `sync` block that could hold one, and a
+mirrored source's state row stores neither key.
 
 The pass says the same of itself: `cut_reason` beside `cut` in its outcome is the first
 bound that stopped it, stored in the `detail` of its `loom.worker_status` row and
@@ -265,6 +269,83 @@ resources the server named as changed
 ([change notices](mcp-source-worker-boundary.md#change-notices)).
 No pass polls an assigned source: its worker subject runs its turns, and one run of the
 worker starts at most 8.
+
+### Revalidation
+
+Some kinds list or feed changes in a way that cannot report a deletion, a move, or an edit
+to a child record that leaves the parent's revision alone. Such a kind registers a
+revalidator (`server/knowledge/app/revalidation.py`), and each turn of one of its sources
+ends with a revalidation pass: the turn's last phase, inside the turn's sync gate and on
+the turn's [upstream budget](upstream-budgets.md). The pass runs only after a turn that
+ended `ok`, while the pass's document and time bounds are not reached. A mirrored source
+runs none.
+
+- **What it hands over.** The pass reads the source's copies in address order from where
+  the last pass stopped, 500 addresses a read and at most 40 reads a pass, so a source
+  full of young or unselected copies costs one turn 20,000 copies scanned at most. It
+  hands the revalidator up to `LOOM_KNOWLEDGE_REVALIDATE_ITEMS_PER_PASS` copies (1,000,
+  at most 20,000; 0 turns the pass off) that are due and that the revalidator selects.
+- **When a copy is due.** Its last write, when its live version was written, and its last
+  check are both at least `LOOM_KNOWLEDGE_REVALIDATE_AGE_DAYS` (7) old. The pass walks
+  the source in rotations, each a walk of every address over as many passes as it takes,
+  and keeps one mark per pass: the address the pass is done with and the time the pass
+  started. The previous rotation re-read an address no later than its first mark at or
+  past the address plus `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`, the longest a
+  pass runs, so that bound is never early and no copy is re-read within the age of its
+  check. A rotation keeps at most 24 marks; past that it drops every second one and
+  keeps the last, which only makes the bound later.
+- **Oldest-checked first.** Each rotation visits the addresses in the order the previous
+  one did, so the next due copy is the oldest-checked one left, and the first copy
+  checked within the age ends the pass. A new rotation starts once the age has passed
+  since the previous one started. A copy written after the previous rotation passed its
+  address waits while it is young and is re-read in the next rotation, so with enough
+  budget each copy is re-read within twice the age of its last check or write.
+- **Budget and time.** The revalidator draws each upstream call from a scope of the
+  pass's own on the turn's budget. The pass checks the turn's bounds before each page it
+  reads, and the revalidator before each copy. A budget store that stops answering
+  during the pass ends the pass `rate_limited` and leaves the turn's status as it was;
+  one that stopped answering during the turn ends the turn
+  `upstream_budget_unavailable`, and no pass runs. The pass gets only the time
+  the turn left, so a source with a backlog revalidates once its turns have caught up.
+- **What the revalidator answers.** It works through the copies in the order given and
+  says how far it got, from the first: `checked`, of which `changed` it wrote again,
+  `skipped`, `gone` and `moved`. A copy is `gone` only when the upstream answered 404 or
+  410 for it; a 401, a 403, a 5xx, a timeout, a rate limit or absence from a listing is
+  never `gone`. A changed child record is written through the kind's own write path as a
+  new version, with the turn's provenance. A write refused for that copy alone (another
+  writer holds the address, the exclusion list names it, a required suite holds the new
+  text, the write is invalid) is recorded as the sync records it for one item and counted
+  `skipped`, so one copy cannot hold the rotation in place. A rate limit, a budget
+  refusal past the scope's wait or a budget store that cannot answer ends the call
+  `rate_limited`, and the turn's bounds end it `deadline`.
+- **What the pass keeps.** A pass the revalidator ended early moves the cursor only over
+  the copies it got through, so the first copy it did not reach is handed first next
+  time. A pass the turn's bounds stop before a page read still hands over the copies it
+  picked, and the revalidator ends it as above; one that picked none moves the cursor
+  over every page it read. Each is recorded `partial`. A copy reported gone or moved is
+  counted and kept as stored: the pass retires nothing and writes no alias. A kind with
+  a complete listing retires an absent copy through that listing.
+- **Failures.** A failure that is not one copy's, such as a store failure, is logged with
+  the source's id and the error's type, counted as `error`, and leaves the rotation as
+  stored; the turn's status stands, and the next turn tries again.
+- **State.** The rotation is kept in the source's sync state under `revalidate`: `after`,
+  `rotation_started_at`, `marks`, the previous rotation's start, end and marks, and
+  `last`, the last pass's outcome (`complete`, `partial` or `error`) with its counts. It
+  holds addresses and times, never text; a key it does not know is kept as stored. One
+  `info` line per pass gives the counts and no address, and `loom.knowledge.revalidation`
+  counts the outcomes by kind ([telemetry](../features/observability/telemetry.md#backlogs-and-process-state)).
+  Each statement of the pass, the revalidator's writes included, carries the turn's
+  `log_comment` with ` knowledge.revalidation` appended as its third word, so
+  `splitByChar(' ', log_comment)[3] = 'knowledge.revalidation'` finds them in
+  `system.query_log`, a statement digest or call site appended after it included
+  ([query attribution](clickhouse.md#query-attribution)).
+
+A kind registers at import, with `revalidation.register(...)` and an object that has
+`kind`, `selects(copy)` and `revalidate(src, copies, run)`; a second registration for a
+kind raises. Each `RevalidationCopy` carries the copy's address, item id, revision, link,
+when its live version was written and the string values of its metadata, never its text.
+`run.turn` is the turn's record, which the kind's write path takes, and `run.cut_by()`
+names the turn's bound once it is reached.
 
 ## A source a worker syncs for an agent
 
@@ -598,12 +679,15 @@ that turn. The state row keeps `absent_held` and `copies`, which `knowledge.sour
 shows in `sync` beside `last_full_at`. Each commit that carries an `absent` observation
 writes both again. The last commit of a turn that carried none sets them to zero when
 its listing is the evidence an `absent` observation needs: full, complete, without an
-error and naming at least one document. So a listing that recovers clears the hold, and
-one that comes back empty leaves it. A full listing that reaches its end in a call that
-resumed it from a checkpoint clears it too: the engine takes such a listing as no
-evidence of absence and reports none, and its last commit meets the same conditions. No
-copy is retired, and the next full turn that reads the listing from its start holds
-again when the listing is still short.
+error and naming at least one document, and the commit carries no `absence_cut`, which
+says that the turn's time ended inside the worker's absence check
+([source mapping](source-mapping.md#the-engines-turn)) and leaves `sync.cut_reason`
+`absence_check`. So a listing that recovers clears the hold, and one that comes back
+empty leaves it. A full listing that reaches its end in a call that resumed it from a
+checkpoint clears it too: the engine takes such a listing as no evidence of absence and
+reports none, and its last commit meets the same conditions. No copy is retired, and the
+next full turn that reads the listing from its start holds again when the listing is
+still short.
 
 `knowledge.source.sync_now` with `accept_absent` accepts the loss. It is taken from the
 callers that may remove the source, the subject that assigned it and a platform admin
@@ -765,7 +849,7 @@ ops are drawn by the transport, as for any op that names a namespace.
 assigned it and from a token that wields `platform_admin`
 ([who wields platform_admin](security.md#who-wields-platform_admin)). Any other caller, the
 namespace's administrator included, is answered 403 `SOURCE_MANAGED_BY_REGISTRANT`. Its
-copies always go: `delete_documents` is implied.
+copies always go: restorably, or for good with `delete_documents`.
 
 A copy lives at `source-doc:<source id>:<sha256 of the host's document id>` and carries
 the sync worker's actor. So what a source owns is one key range of `loom.documents`,
@@ -818,8 +902,15 @@ pass, so the bound is that interval when it is the longer one:
 A source reads whole folders, spaces or tables, so a deleted copy returns with the next
 turn. `knowledge.source.exclude` records the refusal instead: the documents a source
 must not hold. It serves a source whose copies live in the namespace itself, one
-assigned to a worker subject and one shown to every reader of its namespace; a mirrored
-source has no list, since each reader's own access decides what its mirror shows.
+assigned to a worker subject and one shown to every reader of its namespace, and a
+mirrored source the sync worker writes into the namespace's mirror. A mirrored source's
+list is read by its turns alone: each reader's own access decides what the mirror shows,
+so its entries keep a copy's mirror address and no title or upstream id, and
+`knowledge.source.inspect`, which every reader of the namespace calls, shows none of
+them. A namespace admin lets one back in by its address. Every live process must enforce
+the list before it changes, since a build before this one writes an excluded mirror copy
+back (503 `OVERLOADED`, reason `rollout_incomplete`;
+[rolling upgrades](rolling-upgrades.md) rule 522).
 
 **The row.** The list is one row of `loom.code_index_state` in the source's namespace,
 keyed `knowledge_source_exclusions:<source name>`. `state_value` is the id of the source
@@ -842,11 +933,13 @@ same source id and detail, read by that key and deleted by the namespace's erasu
 id. Under the namespace's sources lease the op reads the source, applies the gate of
 `knowledge.source.remove`, reads the live copies at the addresses in `add` by one
 statement (`source_uri IN` the addresses, inside the source's key range for an assigned
-source and by its `source:<name>` tag otherwise, under the sync worker's actor), and
+source, by its `source-id:<id>` tag in the mirror for a mirrored one and by its
+`source:<name>` tag otherwise, under the sync worker's actor), and
 refuses with 422 an address that is neither such a copy nor on the list. It then writes
 the list and retires the copies it found through the retirement path, one
-`knowledge.bulk_delete` and one `knowledge.delete` audit row with the reason
-`excluded`. The list is written before the copies are retired, so an upload that reads
+`knowledge.bulk_delete` where the copies live (the namespace, or a mirrored source's
+mirror) and one `knowledge.delete` audit row with the reason `excluded`, none for a
+mirror, whose counts are withheld. The list is written before the copies are retired, so an upload that reads
 the list from then on stores nothing. An entry taken off the list with `remove` records
 a full sync request, which stores the document again. The request is recorded before
 the list is written: a call that fails between the two writes still finds the entry
@@ -1348,25 +1441,75 @@ file-kind filter.
 
 A source holds at most 300 items (a wire contract, not a setting; a `linear` or `notion`
 source keeps its 20 until its turn bounds what it lists), and at most
-`LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS` documents (default 50,000). The bound counts the
-source's stored documents plus the new ones a turn writes (at most 200,000, since the
-paged read of the stored copies costs about the square of the bound over 10,000). A turn
+`LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS` documents (default 500,000, with no upper bound).
+The bound counts the source's stored documents plus the new ones a turn writes. A turn
 over it (a listing grown past it, an item swap whose new files are listed before the old
 copies retire, or a lowered setting) holds back new documents only: it finishes its
 listing, rewrites changed lists, retires, and lands its listing row, so its copies drain
 back under the bound and no list goes stale; `inspect` and `loom doctor` show
 `too_many_documents` meanwhile, with the count, for a `namespace` source; for a mirrored
 source, its connected owner sees the code without the count, and a platform admin sees
-both (exception 4). The read of a source's stored copies goes in pages by `source_uri`,
-so it never cuts one off. A listing asks the store about at most 50 parent folders per
-query (not a setting), so a source of many folders lists in several queries; a recursive
-folder's subfolders are walked on every listing, so a new file in a new subfolder
-arrives with the next turn, and files moved in with it (a move keeps a file's change
-time) with the next full listing; a walk the pass deadline cuts leaves the listing
-incomplete, so the turn keeps its stamp. A walk cut at its depth or folder bound still
-lets a full turn retire a file the store reports deleted or trashed, or one of a kind
-`include` no longer names, but never one the listing merely lacks, since it may sit
-below the cut.
+both (exception 4).
+
+A sync turn's reads of a source's stored copies are linear in their number: a full
+listing reads them once, in address ranges, and an incremental turn reads the copies at
+the addresses it lists, and the chunk granules those addresses fall in. A page of the full read (`store.sources._revisions`, 50,000
+addresses) is three statements: the page's addresses, read in key order without `FINAL`,
+so it stops at the page's end; the copies of the closed range up to the last of them,
+under `FINAL`; and the live chunk keys of the same range, whose read of
+`loom.chunk_supersessions` is narrowed to the range too. A full folder listing also
+checks each copy's text for pictures, so it reads the page's copies in ranges of 10,000
+addresses, and no statement holds more text than that. The tag is not part of the sort
+key, so a page also reads the rows of the namespace's other sources between its
+addresses. The turn keeps that read (`TurnResult.copies`), so absence is found in it,
+with no second read; an address the turn wrote, or retired as an item's old one, was
+read before the write and is left alone. A new item of an incremental turn takes its
+room from one count of the source's documents. An incremental turn of a folder or
+`recording` source reads the copies at its listed addresses alone
+(`store.sources.revisions_at`, the addresses sent as an external table), so a file that
+moved is written at its new address as a new file, and the next full listing retires its
+old copy, fetching the file once more when the old address sorts after the new one. The
+other kinds read every copy each turn: a `linear` turn lists every document and retires
+on every complete listing, a `notion` turn reads its copies before it lists, and a
+mirrored, crawled or Slack turn reads every copy's list or day. The reads and the count
+are decision statements: they decide what is absent, the room left and what is
+unchanged. Each turn's statements carry `worker.<worker>.turn st_<id>` as their
+`log_comment`, whose id is the `request_id` of the turn's ledger row that names the
+source, so `system.query_log` gives the rows a turn read, per source; its start's carry
+`worker.<worker>:<source id>`, or `worker.<worker>` alone in a turn the request worker
+starts, whose marker names no source id. A mirrored turn's carry none: it runs as
+private work, which sends every statement with an empty `log_comment`.
+
+A source assigned to a worker holds at most 200,000 documents whatever the setting
+(`MAX_ASSIGNED_DOCUMENTS`): each page of `knowledge.source.worker.stored` reads its
+copies to the end of its addresses, and each new document's upload counts them, so its
+reads grow with the square of its copies. An override of the setting above 200,000
+waits for every live process to run the build that reads it (`setting_gates.FLEET_GATED`,
+`machines.fleet_at` of `281_source_max_documents_gate.sql`): until then `settings.set`
+answers 409 `PRECONDITION_FAILED`, `reason: "fleet_not_ready"`, and stores nothing. The
+default and the variable are not gated: each process holds a source to its own value, so
+during the rollout an older process holds back a source's new documents past its own
+default, 50,000, while a newer one takes the new default at once. A repository's
+documents read a bound above 200,000 as 50,000 until the rollout ends
+([repositories](../features/code-index/repositories.md)). An older process refuses to
+start with the variable above 200,000, so set `LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS` that
+high only after the rollout, and before rolling back past this build set the override
+back to 200,000 or less, which an older build reads.
+
+A retention preview reads at most 200,000 of a source's documents in scope past the
+cut-off (`source_governance.PLAN_ROWS`), and only counts those with no item time:
+`knowledge.source.set_retention` on a source with more answers 422 `SCOPE_TOO_LARGE` and
+changes nothing, so such a source sets a longer retention first and shortens it in steps
+([source governance](source-governance.md#preview-confirm-and-the-pending-hour)).
+
+A listing asks the store about at most 50 parent folders per query (not a setting), so a
+source of many folders lists in several queries; a recursive folder's subfolders are
+walked on every listing, so a new file in a new subfolder arrives with the next turn,
+and files moved in with it (a move keeps a file's change time) with the next full
+listing; a walk the pass deadline cuts leaves the listing incomplete, so the turn keeps
+its stamp. A walk cut at its depth or folder bound still lets a full turn retire a file
+the store reports deleted or trashed, or one of a kind `include` no longer names, but
+never one the listing merely lacks, since it may sit below the cut.
 
 A probe checks a bounded sample: every item while there are at most 20, otherwise the 20
 items added last, and the answer says `sampled: true` with the number checked, which is
@@ -1471,8 +1614,8 @@ pull request's to specify.
 In a namespace, a second source that lists a file at an address where a document is
 counts it `skipped`, as today, and fetches no content. No source reads whether another
 is live: an address is free exactly when no document is there. Once the owner's document
-is retired (by today's [retirement rule](../features/knowledge.md#document-sources), its
-`remove` with `delete_documents`), the next source that lists the file writes it as a
+is retired or removed (by the [retirement rule](../features/knowledge.md#document-sources),
+or its `remove` with `delete_documents`), the next source that lists the file writes it as a
 new file under its own tag at its next full listing
 (`knowledge_source_sync_full_interval_seconds`). A kept document (one a `remove` without
 `delete_documents` left) is skipped by every source until `knowledge.delete` removes it,
@@ -1486,10 +1629,10 @@ there. A mirror pays duplicate chunks for a file two mirrored sources reach inst
 A mirrored predecessor never makes `add` of its name answer `SOURCE_DELETE_PENDING`,
 since mirror ownership goes by source id, and it counts toward no source quota while it
 waits; its pending retirement shows to a platform admin only. `remove` with
-`delete_documents` retires the source's documents, as today, and without it they stay as
+`delete_documents` removes the source's documents for good, and without it they stay as
 kept documents, which `add` of the same name refuses to take over
-(`SOURCE_DOCUMENTS_KEPT`, as today). A mirrored source's documents are always retired
-([below](#the-mirror)).
+(`SOURCE_DOCUMENTS_KEPT`). A mirrored source's documents always go: retired, or removed
+for good from the mirror with `delete_documents` ([below](#the-mirror)).
 
 ## Credentials
 
@@ -1771,6 +1914,10 @@ same code for any cause. The exceptions are these:
      only, and the error-rate and model metrics leave marked requests out.
      The stored argument map keeps only numeric statement/read/injection work fields.
      Result identifiers, document tags, argument digests and error prose are omitted.
+   - Its live legs ([live broker](live-broker.md#private-work)) go further: a leg's
+     `live.leg` audit row names its registration and operation alone, with no state,
+     reason, count or duration for any reader, and its breaker's transitions leave no
+     row.
 3. A connected source's per-item and per-file codes and `too_many_documents`, to its
    owner, and a source's listing state, as a code, which
    `knowledge.source.inspect` answers in `permission_evidence`: `fresh` (the read check
@@ -2085,8 +2232,8 @@ retain checked reads. Each entry gets fresh local state before routing or screen
 the enclosing HTTP request keeps a monotonic mark through later ordinary entries,
 streaming and cleanup. Middleware task boundaries do not clear that owner.
 
-A mirrored source's documents are never kept past it: `remove` retires every one it owns
-(`delete_documents` is implied), and so do a disconnect, a SCIM deactivation, the owner
+A mirrored source's documents are never kept past it: `remove` retires every one it owns,
+or removes them for good with `delete_documents`, and so do a disconnect, a SCIM deactivation, the owner
 check and every retirement of a namespace's sources. Each of them marks the source
 inactive (in the request, or in the turn for the owner check) and leaves the deleting to
 the sync worker, so no request's work depends on how much the mirror holds. The worker
@@ -2598,7 +2745,11 @@ source needs a stale bound longer than the time to list it all. `inspect` and `l
 doctor` report each source's oldest listing start, a mirrored source's to a platform
 admin only (a connected source's owner, and the administrators of the namespace of a
 source no person owns, read the listing state as a code, exception 3). A
-stopped sync hides every mirrored document once the stale bound passes.
+stopped sync hides every mirrored document once the stale bound passes. A search that
+reports coverage counts the hidden copies whose list admits the reader (`acl_stale`)
+from one read beside each ranked read of mirrored copies, closed at that read's page
+size (`ReadPlan.stale_sources`): the source is never searched for the answer, so its
+copies neither crowd the sources served nor cost more than that read.
 
 A crawl lists each eligible person's files with that person's access and publishes only
 when every listing is complete: each copy keeps the file's own permission list, and a copy
@@ -2709,9 +2860,25 @@ A `slack` source reads named public channels through the bot token of an interna
 the operator creates for its own workspace ([Slack channels](../guides/slack-channels.md)).
 Its items are channels by id (`{type: channel, id: C…}`, 1 to 50), each stamped with the
 time reading started (`read_from`, set by the server, never taken from a caller), and its
-config holds `backfill_days` (0 to 365, fixed once the source is added) and the
-workspace's `team_id`. A thread is read when its first message is at most
-`backfill_days` before its channel's `read_from`.
+config holds `backfill_days` (0 to 3,650, 30 by default) and the workspace's `team_id`. A
+thread is read when its first message is at most `backfill_days` before its channel's
+`read_from`, and after the retention's cut-off when the source has one: that day is the
+channel's read floor (`slack_domain.channel_floor`), and `read_floor_days` is the window
+or the retention when shorter, which counts back from today. The notice names the window,
+not that floor: a retention change asks for no new notice, so a retention cleared later
+never reads further back than the members were told.
+
+An update changes `backfill_days` with no new `read_from`, so every channel's floor moves
+by the difference. A wider window changes the notice and needs `members_notified`, as an
+added channel does; without it the call answers the notice and every kept readable
+channel with the probed ones in `detail.channels`, and writes nothing. A changed window
+writes the row's config and the state's `slack_config` copy. One that moves a channel's
+floor down (`_deepens`: a wider window, unless a retention no longer than the held window
+keeps every floor at its cut-off) also writes a full sync request, so every channel's
+next walk lists down to the new floor; any other request the update writes keeps a full
+one that waits. A narrower window removes nothing. A window above 365 days is gated on
+`SLACK_BACKFILL_MIGRATION` (`source_gates.gate_of`), on add and on update, since a
+process a release behind bounds it at 365.
 
 `server/clients/slack.py` sends every request to `https://slack.com/api` and refuses a
 redirect. `auth.test` is the first call of a probe and of every turn: a token is accepted
@@ -2777,8 +2944,9 @@ A readable channel has two legs, each listing whole UTC days of `conversations.h
   reply count or last reply changed is fetched (`conversations.replies`) and written as a
   thread; the day's unthreaded messages are written as one channel-day. A channel-day
   whose listing key equals the stored copy's (`listing_sha256`: the title and each
-  written message's ts, author id, bot name, raw text and file names; no display name,
-  edit mark, reaction or reply count) writes nothing and looks up no name. A thread's
+  written message's ts, author id, bot name, raw text and file names, and the lines a
+  message's attachments and blocks add to its text; no display name, edit mark,
+  reaction or reply count) writes nothing and looks up no name. A thread's
   reply count is compared on its own, and an edit shows as a changed text. An item that
   only grew is rewritten at most once an hour (`REWRITE_MIN_S`), so a busy thread costs
   one write an hour.
@@ -2793,23 +2961,59 @@ A readable channel has two legs, each listing whole UTC days of `conversations.h
   `slack_changes_reflected_at`.
 
 Every write goes through one funnel, `discussion_writes.write_item`, which stores the text
-with its turn map (a speaker, time and permalink per message) and is where a suppressor
-hooks in. The revision `sync_item` compares is the newest reply's time for a thread and
-the last message's time for a channel-day; the item time stored as the source date is the
-last written message's. The description is a fixed sentence, `Slack thread in #<channel>`
-or `Slack messages in #<channel>`: one taken from the text would hold the first message
-and its author. The metadata holds ids, counts and keys, never text, a first line or a
-person: `source_item_type` (`slack_thread` or `slack_channel_day`), `source_team_id`,
-`source_channel_id`, `source_channel_name`, `source_thread_ts` or `source_day`,
-`source_first_message_at`, `source_message_count`, `source_last_message_ts`,
-`source_reply_count`, `source_listing_sha256`, `read_at` and `text_sha256`. `every_copy`
-reads them back, so the next turn compares a listing with the stored copy without reading
-its text.
+with its turn map (a speaker, time, permalink and author kind per message) and is where a
+suppressor hooks in. The revision `sync_item` compares is the newest reply's time for a
+thread and the last message's time for a channel-day; the item time stored as the source
+date is the last written message's. The description is a fixed sentence,
+`Slack thread in #<channel>` or `Slack messages in #<channel>`: one taken from the text
+would hold the first message and its author. The metadata holds ids, counts and keys,
+never text, a first line or a person: `source_item_type` (`slack_thread` or
+`slack_channel_day`), `source_team_id`, `source_channel_id`, `source_channel_name`,
+`source_thread_ts` or `source_day`, `source_first_message_at`, `source_message_count`,
+`source_last_message_ts`, `source_reply_count`, `source_listing_sha256`, `read_at` and
+`text_sha256`. `every_copy` reads them back, so the next turn compares a listing with the
+stored copy without reading its text.
+
+A message's paragraph (`slack_domain.render`) holds its text, then each attachment that
+is not a link preview (one with `from_url`, `original_url` or `is_app_unfurl`, whose words
+are the linked page's): its pretext, its title with its link, its text, each field as
+`title: value`, its footer, its blocks when its text is empty, and its fallback only when
+nothing else renders. Under an empty text it then holds its blocks: a section's text and
+fields, a header, a context's texts, and a rich text block's sections, lists (`• ` and
+`1. `, indented by level), quotes and preformatted code, whose lines keep their
+indentation; a blank line of code is dropped, since it would end the message's
+paragraph. A message whose text is not empty renders no block, since a client repeats
+the text as one. A line that an earlier part of the message already shows (a fallback
+that repeats the text) is left out; lines within one part, and every line of code, stay.
+A message renders at most `MAX_MESSAGE_CHARS` (40,000) characters and then
+`[message cut at 40,000 characters]`. Each turn of a message that carries a bot id or the
+bot subtype, or whose member `users.info` calls a bot, has author kind `bot`, the others
+`person`. A participant carries `non_human` when it is a bot account: a member
+`users.info` calls a bot, or a bot or webhook message that names no member. A turn
+writes into the source's sync state row how many messages' attachments or blocks added
+a line (`slack_rendered_rich`) and the block types that rendered nothing
+(`slack_skipped_block_types`, at most 50 types). They are the worker's own figures: no
+op serves them, `knowledge.source.list` and `knowledge.source.inspect` included, and an
+operator reads them from the row. A thread's first line, which a `title_contains` rule
+reads, is its first message as rendered, so an alert with no text is judged by its
+attachment's or blocks' words, and the members those name are looked up for it.
+
+The listing key of a day covers only the lines attachments and blocks add, with each
+member named by id, so a colour, a button or a block that renders nothing never moves
+it, and a day without such lines keeps the key it was stored with. A day holding a
+message whose attachments or blocks add a line is written again at its next listing, and
+a thread holding one at its next fetch or reply round;
+`loom knowledge sync --source <name> --full` starts every channel's walk at once. A day
+whose key moved while its text did not is written once more to store the key, so its
+next listing renders nothing. A day or thread stored before turns kept their author,
+such as one of plain-text bot messages, keeps its key and serves author kind `''` until
+it is written again.
 
 Both legs compare each completed day with the stored copies of that day: a stored thread
 or channel-day the listing no longer shows is looked up once more (`conversations.replies`
 for a thread, the day's history for a day), and removed as `store_deleted` through
-`privacy_remove` only when that second answer agrees. A rewrite that lost a message
+`privacy_remove` only when that second answer agrees and Slack still returns history
+older than the copy (below). A rewrite that lost a message
 queues `slack_purge_below` (the address and the revision written), and a later turn,
 once the entry is an hour old, purges the older versions with `purge_documents(...,
 below_revision=..., vectors="window")`, so no version or restorable copy keeps a message
@@ -2820,13 +3024,53 @@ and queued in `slack_purge_whole`, purged whole an hour later (`removed_doc_ids`
 retired head, `vectors="window"`). Each queue holds at most 500 entries and a turn purges
 at most 100.
 
+Slack can stop returning a channel's older history, under the workspace's plan or
+message retention settings, and then answers a thread below that limit as not found. So
+an absence is evidence only while older history exists: before a removal that rests on
+absence alone (`_missing_thread`, `_missing_day` and `_recheck_thread`), the turn asks
+for the newest message older than the copy (`conversations.history` with `latest` the
+copy's first message, which is exclusive, and `limit` 1). An answer holding one removes
+the copy; an empty answer keeps it (`_remove_absent`), counted in the turn's
+`slack_beyond_kept` and one log line; a failed probe decides nothing, and no other probe,
+`conversations.replies` call or day listing for the channel's absent copies is sent that
+turn, while a channel error on it ends the channel's legs as on any call. Each channel's
+answers are kept for the turn (`_Window`: the ts below which Slack returned nothing, the
+oldest ts it returned to a listing or a probe, and a failed probe), so one probe answers
+every older copy of the channel, and none is sent for a copy that starts after a message
+a listing returned. For a copy that ends below the oldest message the last completed
+walk saw, the probe goes before the `conversations.replies` call or the day's listing,
+which would learn nothing (`_settled_unasked`). A stored channel-day whose first message
+is older than every message the turn's listings returned is not written again on the
+messages listed, nor removed when its listing shows its parents, unless the probe finds
+older history (`_day_held`): on the day where Slack's history ends, its earlier messages
+are past that history, not deleted. It is written again (or removed, when only its
+parents are listed) when a stored message at or after the oldest message Slack returned
+is not shown, read from the stored turn map: Slack deleted it, or the opt-out reaction or
+a rule drops it, and the next day the whole day may be past Slack's history, where that
+change could never be seen. The rewrite holds only what Slack shows, so the earlier
+messages go with it, as they do when the turn map cannot be read. A removal on what
+Slack returned (a thread read empty, a channel-day whose first message Slack still
+returns) and a stopped channel's removals are not guarded. A completed walk records on the channel's entry the
+oldest message it listed (`oldest_seen`) and how many stored copies below it Slack no
+longer returns (`beyond_api_window`; below the highest top the walk listed from,
+`walk_top`, when it listed nothing, since leg 1 lists the days above); list and inspect
+serve both per channel, beside the `read_floor`, for the entry made for the item's
+`read_from`. The guard cannot tell a deletion from the history limit: under Slack
+message retention every copy past Slack's cut-off is kept, as is a deleted thread older
+than every message Slack returns, until an exclusion rule, Loom's retention, a privacy
+removal or a re-import removes it. The notice says so ("unless it is older than every
+message Slack still shows"), and the guide tells an admin to set the source's retention
+to Slack's.
+
 Reply edits do not change a channel's history, so two rounds read the stored threads with
 replies again (`_recheck`, at most 60 a turn): the recent round (a last message in the
 last 7 days) every 20 hours and the older round at least 5 a turn, every 7 days. Each
 turn's quota is the round's threads left over the turns left in its target, measured from
 the turns' own spacing (`_quota`). Each round keeps marks of its progress, from which it
 serves the time before which every reply edit of its threads is reflected
-(`slack_reply_edits_reflected_at`, `slack_old_reply_edits_reflected_at`).
+(`slack_reply_edits_reflected_at`, `slack_old_reply_edits_reflected_at`). A round skips a
+thread inside the walk floor that started below its channel's `oldest_seen`: Slack
+cannot answer for it.
 
 A stopped channel's documents (private, shared or deleted) are handed to `privacy_remove`
 500 a turn, unheld first, with cause `channel_change` (or `store_deleted` for a deleted
@@ -2869,9 +3113,13 @@ Each listed thread parent is admitted in one order before anything is fetched:
    is removed through `privacy_remove` with cause `optout` (deferred while held).
 2. The gate's check of the listing (`slack_domain.listing_meta`): the retention cut-off
    on the thread's last message, then each rule, on the first line, the parent's author
-   and the repliers Slack lists, and the thread's ts. A thread a check keeps out is
-   recorded with `Gate.kept` and not fetched; a stored copy a rule now matches is the
-   governance worker's to remove, through the stored-item hook below.
+   and the repliers Slack lists, the thread's ts, and for an `author` rule who wrote the
+   parent (its member id, else its bot id, the same whether a name was looked up or not;
+   and whether a bot, app or webhook wrote it) and for a `container` rule its channel id.
+   A thread a check keeps out is recorded with `Gate.kept` and not fetched; a stored copy
+   a rule now matches is the governance worker's to remove, through the stored-item hook
+   below. A `min_length` rule is decided before the write, on the rendered text
+   ([field rules](#where-a-kind-checks-a-field-rule)).
 3. Names and emails (`users.info`) are read only for threads that will be fetched, and
    only when a rule matches people by email or name; such a rule makes the turn read the
    replies first when the listing does not name every replier. When a name cannot be
@@ -2912,12 +3160,155 @@ and turn map) and `STORED_PART_METAS["slack"]` (`slack_domain.stored_part_metas`
 per message of a channel-day), so a rule empties a stored day whole (`matches`) or
 shortens it (`partial`). A thread's first line comes from the stored text's first turn,
 never from metadata; a message past the text the sweep reads counts unchecked for a
-`title_contains` rule (`text_not_read`).
+`title_contains` rule (`text_not_read`). An `author` rule reads a stored thread's
+starter, and each stored message's writer, from the turn map; a thread whose first turn
+is not its parent (retention's cut or a speaker's suppression left the parent out)
+names no starter and is unchecked (`no_author`). A `container` or `min_length` rule
+judges a channel-day whole.
 
 **At a hold's release.** The `("slack", "optout")` evaluator in
 `server/knowledge/app/slack_release.py` removes a deferred opt-out removal while the
 source's reaction is still set, or when the source is gone or no longer active, cancels
 it once the reaction was cleared, and keeps it waiting while the controls cannot be read.
+
+### Archive import
+
+An archive import loads a Slack workspace export, held as upload parts, into the
+addresses live sync writes. A namespace admin records one as a job with
+`knowledge.source.import_archive` and its dry run. No sync worker turn takes a job on
+yet: a recorded job stays `previewing`, or `cancelling` after a cancel, until it stalls
+after seven days, and holds its source's one open job until then. The op writes a job
+only once every live process runs the migration that brings the job table, the rule that
+reads a job's state, the hold on a job's upload parts and the guard that keeps live sync
+off an imported copy.
+
+**The op.** `server/knowledge/app/archive_import.py` serves two modes, `dry_run` with
+`upload_ids` and `cancel_job`; a call sends exactly one (`MODE_REQUIRED`,
+`MODES_CONFLICT`). It refuses before it writes anything, in this order:
+
+1. The fleet gate: 503 `rollout_incomplete` until every live process runs the job table's
+   migration.
+2. The mode. A dry run with no `upload_ids` is a probe: it answers 503 `busy` while the org
+   is at its job cap, else 422 `MODE_REQUIRED` with `max_bytes` and `max_parts`, so a
+   client learns both before it uploads.
+3. The source's kind: only a chat source imports (`ARCHIVE_KIND_UNSUPPORTED`).
+4. The upload parts, read in one batch: each must be the caller's own upload in the
+   source's namespace (else 404, with the same body for another writer's, another
+   namespace's or an unknown id) and unexpired (409), as an ingest checks its upload.
+5. The export's size against `knowledge_source_archive_max_bytes` (`ARCHIVE_TOO_LARGE`).
+6. Under the org's claim and then the namespace's sources lease, the order every writer of
+   a job takes them, with the source read again (`SOURCE_REPLACED`): the source's one open
+   job (409 `IMPORT_IN_PROGRESS`, naming it) and the org's active jobs against
+   `knowledge_source_archive_jobs_max_per_org` (503 `busy`, retry in 60 s). A state this
+   build does not know counts toward both. A claim held past 5 s answers `busy` too.
+
+A dry run then cancels the source's previewed jobs nobody confirmed (reason
+`superseded`), writes a `previewing` job and its `preview` decision, asks the source for a
+turn and audits `knowledge.source.archive_import.preview`. The job has no expiry until
+its preview ends; from its insert it holds its parts. A cancel writes a `cancel` decision
+on a previewing, previewed, queued or running job of the source, asks for a turn when the
+worker must stop it (a previewing or running job), and audits
+`knowledge.source.archive_import.cancel`; a job in any other state is answered as it is.
+A job of another source, an earlier source of the name or another namespace answers as an
+unknown id. `knowledge.source.inspect` lists a chat source's newest five jobs in
+`archive_imports` to the namespace's admins, and `[]` to anyone else. A source's removal
+writes a `cancel` with reason `source_removed` on each of its open and previewed jobs
+under the sources lease. A job in a state this build knows then reads ended at once and
+frees its parts (a job whose undo waits or runs reads the ended state under the undo); a
+job in a later build's state is ended by that build. A failure there is logged and the
+removal goes on, and a job it left open stalls after seven days.
+
+**Jobs.** `loom.knowledge_source_archive_imports`
+(`server/knowledge/store/archive_imports.py`) holds one `job` row per job, one row per
+decision a person makes on it (`preview`, `confirm`, `cancel`, `undo_preview`, `undo`),
+and an `index` row with the thread index of the channel the import reads, which no job
+read returns. Each row key has one writer, so a progress write never replaces a decision.
+One rule reads a job's state from these rows (`archive_jobs.effective_state`): it folds in
+the decisions the worker has not acted on (a confirm on a preview reads `queued`, a cancel
+of a run `cancelling`, an undo `undo_queued`), expires an unconfirmed preview 24 hours
+after it ended, reads a job waiting on the worker that has not moved for seven days as
+`stalled`, and ends a job at once on the cancel a source's removal writes. A state a
+later build writes counts as active, open and holding until it stalls
+(`archive_jobs.is_active`, `is_open`, `holds_parts`). `archive_import.require_fleet` is
+the gate for writing a job: it refuses until every live process runs the table's
+migration. A namespace erasure deletes its jobs, and a user erasure blanks the user's name
+on the decisions they made (`archive_imports.delete`).
+
+**Upload parts.** The originals sweep keeps the upload parts of a job that is
+previewing, previewed and unexpired, queued, running or cancelling
+(`archive_imports.ARCHIVE_HELD_SQL`, in both storage modes, since the job table is
+ClickHouse's), so a job outlives its uploads' expiry. The hold ends when the job ends, or
+once it has not moved for seven days.
+
+**Archived copies and live sync.** A copy an archive import wrote carries the job's id
+in its metadata (`source_import_job`, set only by the sync worker), which `every_copy`
+reads back as `import_job`. Live sync never reads such a copy again item by item: the
+reply rounds and the below-floor thread checks skip it, and its day stays out of the
+turn's day map, so the walk floor never drops to it and no listing rewrites or retires
+it from a partial answer. A `store_deleted` removal of it that rests only on the API no
+longer returning an old message is dropped and counted, and the turn logs the count. A
+message Slack shows deleted (its tombstone, or a thread it returns with nothing left to
+write) removes it as it removes any copy. Evidence about the channel still reaches it: a
+channel turned private or shared, or deleted, has its archived copies removed with the
+rest, a channel dropped from the source has them retired, and the opt-out reaction, the
+exclusion rules, retention, privacy removal and an admin's delete reach them as they
+reach any copy. A live write of the address drops the key, and the address is live
+sync's from then on.
+
+### A revoked token
+
+A token Slack refuses with `token_revoked`, `account_inactive` or
+`team_access_not_granted` is one whose app was removed, whose bot user or workspace was
+deleted, or that its workspace no longer lets in (`source_revocation.REVOKED_CODES`;
+`slack.TokenRefused.code` carries the word). The first turn so refused writes
+`revoked_since` to the sync state, and each later one keeps it. A turn whose `auth.test`
+passes, or that is refused with any other word (`invalid_auth`, which a call from outside
+the workspace's allowed IP ranges also gets, or a missing scope), clears it and
+`revoked_purged_at` (`domain.revoked_clock_cleared`): the refusals are no longer
+consecutive revoked ones, so a token that alternates never purges. A turn with no answer
+about the token (a rate limit, a 5xx, a network error) leaves them.
+`knowledge.source.rotate` clears them under the sources lease as it stores the new
+credential, for every kind.
+
+A refused turn ends `credential_invalid`, and `credential_revoked` once `revoked_since` is
+24 hours old (`REVOKED_AFTER`). Neither status is passed, so the failing-sources read of
+`ops.incidents` lists the source, and the pass counts the turn as a refused credential.
+`sync.revoked_purge_at` is `revoked_since` plus `knowledge_source_revoked_purge_days`,
+derived as the source is read, so a changed setting shows at once.
+
+Once `revoked_purge_at` has passed and `machines.fleet_at(REVOKED_PURGE_MIGRATION)`, each
+refused turn reads the source's live copies (`every_copy`, the ones a hold already
+deferred left out) and hands them to `privacy_remove` with the cause
+`credential_revoked`, unheld ones first, 200 a call (`PURGE_SLICE`), until the pass
+bound. Each call runs under the namespace's sources lease after reading the source and
+its sync state again, without the maps keyed by document: it removes nothing once the
+source is gone, holds another credential, items or config (`sources._moved`), or its
+stored `revoked_since` changed, so a rotation's write and a purge never interleave. The
+removal records first, tombstones through the document funnel, writes the
+`knowledge.document.removed` and `.deferred` audit rows and leaves the versions and
+copies to the purge worker; a held document gets a `deferred` record. Only live copies
+are handed: a copy the source had already retired, such as a document of a channel
+removed from the source, stays restorable through `knowledge.restore` until its restore
+window ends, and `knowledge_retired_purge` deletes its versions 90 days after it was
+retired.
+
+The first turn that finds no live copy left but deferred ones, with `revoked_purged_at`
+unset, writes one `knowledge.source.copies_purged` audit row in the source's namespace
+(`removals.COPIES_PURGED`, its subject built by `removals.receipt_subject`): the source's
+name, id and kind, the cause, the mechanism `revocation`, the records of the cause
+changed since `revoked_since` in states `removed` and `purged` (`removed`) and
+`deferred` (`deferred`), and `done_at`. Right after the row it sets `revoked_purged_at`
+under the sources lease, while the stored `revoked_since` is unchanged, rather than with
+the turn's state at its end, so a later failure of the turn does not lose the mark. A
+receipt that could not be written is written by a later turn; only a failure between the
+row and its mark writes the row a second time.
+
+The release leg's evaluator for (`slack`, `credential_revoked`) removes a released
+document while the clock that wrote its record still runs, one that began no later than
+the record's `changed_at`, or when the source is gone. It cancels the record once that
+clock stopped, whether a newer clock runs or none: a rotation, a passing token or a
+refusal with another word came in between, and a newer clock's purge hands the document
+again once it is due. It keeps the record while the sync state cannot be read.
 
 ### Token lanes
 
@@ -2945,6 +3336,165 @@ passes' ends: the longer of the sync interval and the idle interval, plus a whol
 Rejected: the Events API, which needs a public signed endpoint; the MCP source worker,
 which lists no thread as JSON and is never mined; `conversations.list`, which names every
 public channel of the workspace.
+
+## Native kinds
+
+Each kind Loom reads itself (`gdrive`, `linear`, `notion`, `recording`, `slack`)
+declares a spec, `KindSpec` in `server/knowledge/domain/kinds/`, one module per kind,
+gathered in `kinds.SPECS`. It is pure data and functions, with no I/O:
+
+- the item types a source is configured with, and the document item types its writes
+  stamp (`source_item_type`; '' for a kind's plain documents);
+- its options (`OptionSpec`: the key, its default, its parser, whether only a person may
+  send it, the migration that admits it and how an entry answers it);
+- the document item types `author_tags` covers while it is unset, which is none for
+  every kind;
+- its terms ceiling (`source_contract.Terms`: every copy, or copies for a bounded number
+  of days, which `modes.terms_ceiling` reads as a rung);
+- its capability words ([source contract](source-contract.md)), each `Y`, `P`, `N` or
+  `-`: a word it holds (`Y`, or `P` in part) is one `source_contract.NATIVE_WORDS`
+  declares for it (`PARTIAL_WORDS` for `P`), except for `recording`, for which the source
+  contract declares none, so its words state what its reader does and lift no mode;
+- how stale its copies may get (`KindLag`): its freshness target
+  (`source_contract.FRESHNESS_TARGET_S`, a reporting target, not the content clock's
+  bound; none for `recording`), and the deletion and permission bounds it declares
+  (no permission bound where copies are shown to the whole namespace);
+- the typed origin locator of a document (`document_id`): `{file_id}`, `{page_id}`,
+  `{id}`, `{instance_id, meeting_id}` or `{team, channel, thread_ts | day}`;
+- when a copy was last confirmed current (`synced_at`): for `slack`, the channel's last
+  recent listing for an item that listing reads again, else the channel's last finished
+  walk; for every other kind, the end of the source's last turn that completed without
+  an error (`last_complete_at` in the sync state's detail).
+
+**What a write stamps.** `source_sync.write_document` stamps `source_created_at`,
+`source_author` and `source_item_type` from what each kind's listing says of the item
+(`source_fields.stamped`), each only when known: never the epoch or a time with no
+offset, never an author holding an email address, at most 256 characters of a name. A
+`gdrive` file's author is its first owner (`owners(displayName)` in the listing), a
+`linear` project document's its `creator.displayName`, and a Slack thread's the writer
+of its parent message, by display name or an app's own name (none when only a member id
+names them). A `notion` page has none: the write reads `created_by.name`, and a page
+listing names its creator by id alone. A channel-day and a meeting transcript (a Meet
+export or a recording) have none either. A meeting transcript is created at the time
+its listing names, a Meet export's `createdTime`, and at the meeting's start only when
+the listing names none, as for a recording. A Slack thread is created with its parent
+message, whose time it carries even when retention's cut leaves the message out.
+
+A meeting or chat item's author is kept only while a turn's speaker or a participant
+still names them (`kinds.author_after`): a write checks after the speaker suppression,
+and a rewrite that takes a person's turns out of a stored document (a person's erasure,
+`speaker_documents.rewrite_document`, or a chat source's retention,
+`source_governance`) drops `source_author` and its `author:` tag once its author is
+gone (`kinds.author_kept`). When retention cuts a Slack thread's parent, the thread keeps
+its starter while they have a later message in it, on a sync's write as on the retention
+rewrite.
+
+**`kind_options`.** A shared source of a native kind keeps its options in
+`options_json.kind_options`, each as given; an absent key is the kind's default, and a
+key this build does not know is read and written back as stored. Only a source that
+holds its own credential, is not a worker source and has a spec takes them
+(`kinds.takes_options`); `add` refuses them beside the repository check, before the
+crawl and connected dispatches, and `update` in `_source_to_update`, before any branch.
+An update that sends only `kind_options` is a switch, written under the sources lease on
+the row as it is then. The first option, `author_tags`, records whether the source's
+documents are to be tagged `author:<name>`: `true` every document item type, `false`
+none, unset the kind's default (`kinds.author_types`). Loom stores and answers the
+choice, and no sync writes an `author:` tag.
+
+**Drive spreadsheets, text files and comments.** A `gdrive` source's `include` and a
+filter's `kinds` also take `sheets`, `xlsx`, `md`, `txt`, `csv` and `html`
+(`GDRIVE_MIME_TYPES`; none of them is in the default `include`). A native spreadsheet has
+no Markdown export, so `source_sync` asks the store for its `.xlsx` export
+(`gdrive.export_xlsx`) under a cap of 10 MiB (`gdrive.SHEETS_EXPORT_MAX_BYTES`, or the
+sync's own file bound when lower) and sends the bytes to the extractor as a workbook. The
+extractor makes each worksheet a level-1 heading in tab order, so each tab is a section
+and the chunker keeps tabs apart. The export is not kept as the original: the store can
+make it again. An export the store refuses as too large (`exportSizeLimitExceeded`, a
+document's Markdown export included) or one past the cap is given up on at once as
+`too_large`, the reason a file over the sync's file bound already had, and the sync state
+counts the files given up for size (`sync.too_large`). An uploaded `.xlsx`, Markdown
+(typed `text/markdown` only), text, CSV or HTML file is downloaded and extracted as a PDF
+is, its bytes kept as the original. The export is sent to the extractor with the `.xlsx`
+media type, so a spreadsheet and an uploaded workbook take the same extractor route.
+
+The `gdrive` option `include_comments` (default off) ends each copy with a `# Comments`
+section (`convert.comments_section`), a sibling of the file's own top-level sections. The
+comments are read with the file (`gdrive.comments`, the fields `gdrive.COMMENT_FIELDS`
+name: author display names, times, text, replies; never an email address), deleted ones
+left out, oldest first, at most 500 (`gdrive.COMMENTS_MAX`): the read stops paging once it
+holds that many, and the section then ends with a line saying more are not shown. The
+write happens only when the file's revision changes, and a new comment does not change the
+revision, so a copy takes a change of comments or of the option at the file's next write.
+A comments read the store refuses or fails is not the file's failure: the file is written
+without the section and counted in `sync.comments_unread`, and a rate limit on it stops
+the turn as any rate limit does. A Meet export (`meeting_transcript`) reads no comments.
+
+### Where a kind checks a field rule
+
+The exclusion rule kinds `author`, `label`, `container`, `path_prefix` and `min_length`
+each compare one field an item carries ([exclusion
+rules](source-governance.md#exclusion-rules)). A kind takes the ones its native spec
+declares in `KindSpec.admission`, each with where its turn first carries the field, else
+the built-in table `source_rules.STAGE`:
+
+| Kind        | `author`  | `container` | `min_length` | `label`, `path_prefix` |
+| ----------- | --------- | ----------- | ------------ | ---------------------- |
+| `slack`     | listing   | listing     | write        | not taken              |
+| `recording` | not taken | not taken   | write        | not taken              |
+| `gdrive`    | not taken | not taken   | write        | not taken              |
+| `notion`    | not taken | not taken   | write        | not taken              |
+| `linear`    | not taken | not taken   | write        | not taken              |
+
+A rule checked at the listing keeps an item out before its fetch, as every other rule
+does. One checked at write is decided in `source_sync.write_document`, after the fetch
+and before the item is written (`Gate.check_fetched`), on what the fetch read
+(`source_rules.Fetched`): the text's length in characters and the labels the kind's
+`label:<name>` tags name (`kind_tags`). At write, who started an item is what its own
+meta says (a chat thread's from its parent message, whether retention's cut kept it or
+not), never the written turn map's first turn. A listing never counts such a rule
+unchecked. The rules version is read before the check (`source_gate.recheck`), so a
+rule removed during the fetch refuses nothing and one saved during it applies. An item
+one keeps out is recorded in `kept_out` under the rule's id and is not written, and the
+source's stored copy, at any revision, is noted in `rule_stale` for governance to
+remove, since no write replaces it: an edited chat thread keeps its revision, so the
+copy there can hold the text from before the edit. A later write at the address takes
+the note away (`Gate.wrote`), so governance never removes a copy the rules let through.
+A chat read that finds a noted copy current, as for a thread edited back to the text
+its copy holds, writes it again rather than skip it (`Gate.noted`), so that write's
+check keeps or drops the note.
+A `recording` or `gdrive` item is also remembered in the kept items at its item time
+(`REMEMBERED_AT_WRITE`), and a length rule makes those turns read the kept items, so
+the next listing skips it with no describe, download or export while that time is
+unchanged. A chat thread's item time, its newest reply's, does not move on an edit, so
+a refused thread is read again when a listing names it, as is a wiki page or tracker
+issue: at each full listing, and at an incremental one once it changed. An item that
+does not say the field is never matched by the rule: the preview counts it unchecked
+(`no_author`, `no_labels`, `no_container`, `no_path`, `no_chars`) and it stays.
+
+A write records, only when known, the fields the governance sweep and a rule's preview
+judge a stored copy by: `source_container`, `source_labels` (at most 50 labels, `[]`
+for an item known to carry none) and `source_path`. A container or label longer than a
+rule may name (256 and 100 characters) is left out rather than cut, since a cut one
+could match a rule the whole one does not; a path past 1,024 characters is cut to its
+deepest folder within the bound, which the path rules that match the whole path match,
+and no other. Never the author: an `author` rule reads a stored copy's turn map. A
+preview or sweep that holds a `min_length` rule reads each copy's length with its page
+(`lengthUTF8(content)`), and only then. A copy written before these keys existed is
+unchecked for a `label`, `container` or `path_prefix` rule until its next write.
+
+An item that stands for several, a chat's channel-day, is judged by its parts for the
+kinds `participant`, `title_contains`, `author` and `thread` (`source_rules.PART_KINDS`),
+and whole for every other kind, by the gate's `RuleSet.match` and the preview's
+`_judge_parts` alike.
+
+**The fleet gate.** `source_gates.gate_of` names the highest migration the shapes a
+call would write need: the Slack kind, items the id-list config cannot hold, a Drive
+file kind an older build cannot list (`GDRIVE_FORMATS`, named in the config's `include`
+or a filter's `kinds`, `GDRIVE_FORMATS_MIGRATION`), and each sent option
+(`KIND_OPTIONS_MIGRATION`, and the option's own `OptionSpec.gate`).
+`source_gates.require_fleet` answers 503 `rollout_incomplete` until every live process
+runs it ([rolling upgrades](rolling-upgrades.md), rules 518 and 526). The shared, crawl
+and connected `add` and `update` paths all ask it before they write.
 
 ## Project-tracker issues
 
@@ -2998,6 +3548,9 @@ requests. That design has to answer what this page found:
   `copies_withheld_at`, `copies_delete_at` and `copies_withheld`; `list` answers
   `copy_counts.withheld_sources`
   ([copies of a connection nobody verified](#copies-of-a-connection-nobody-verified)).
+  `knowledge.source.import_archive` records a chat source's archive import as a dry run
+  job, or cancels one, for a namespace admin over HTTP or an SDK, and `inspect` lists the
+  source's jobs to its admins ([archive import](#archive-import)).
   Python and TypeScript SDKs are regenerated.
 - **CLI.** `loom knowledge source add|update|list --namespace <ns> --link <url>...`
   (`--credential-file`, `--connected`), `loom knowledge source assign` (`--dry-run`
@@ -3042,7 +3595,7 @@ ClickHouse, additive migrations:
 
 | Table                              | Key                                                           | Holds                                                                                                                                                                                                                                                                                                                                                               |
 | ---------------------------------- | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `loom.knowledge_sources` (columns) | `(org, namespace, name)`                                      | `source_kind`, `credential_mode` (default `shared`), `access` (default `namespace`), `owner_subject`, `items_json`, `options_json` (a crawl's `directory_subject` and `subjects`; `mine_decisions: false` on a shared source whose mining is off), `secret_enc`                                                                                                     |
+| `loom.knowledge_sources` (columns) | `(org, namespace, name)`                                      | `source_kind`, `credential_mode` (default `shared`), `access` (default `namespace`), `owner_subject`, `items_json`, `options_json` (a crawl's `directory_subject` and `subjects`; `mine_decisions: false` on a shared source whose mining is off; a shared native source's `kind_options`), `secret_enc`                                                            |
 | `loom.knowledge_mirrors`           | `(org, namespace, mirror)`                                    | `deleted` (written once a namespace erasure or the mirror-erase command has erased the mirror); at most one live mirror per namespace                                                                                                                                                                                                                               |
 | `loom.knowledge_mirror_latch`      | one row                                                       | `set_at`: the deployment once had the switch on; the mirror-erase command deletes it last. It holds no memory content. Under the Postgres authority it is a Postgres row, which also holds the boot copy's `keeper_copied_at`, and the erase clears `set_at` and keeps the row ([the latch under the Postgres authority](#the-latch-under-the-postgres-authority)). |
 | `loom.documents` (column)          | as today; in a mirror `source_uri` is `<address>#<source id>` | `access_json`: a mirrored document's permission list (`emails`, `owner`, `groups`, `domains`, `anyone`, `unread`); empty elsewhere; under the Postgres authority it rides in the head's `row` jsonb, no migration                                                                                                                                                   |
@@ -3271,6 +3824,19 @@ statements and census keys against these, and its tests pin each one:
   unreadable, so its turns of that source end `blocked` and read, write and remove
   nothing until it is replaced; one that does not know `optout_reaction` serves an update
   without it and names it in `ignored_args`.
+- **A revoked token's purge waits for N everywhere.** The removal cause
+  `credential_revoked` is written only once every live process runs
+  `282_revoked_purge_gate.sql` (`REVOKED_PURGE_MIGRATION`): an older build's
+  `knowledge.restore` cannot answer it. Until then a due purge removes nothing and the
+  clock keeps running. The status `credential_revoked` needs no gate: an older build
+  counts it as failing, shows its default badge, and counts the turn as failed rather
+  than refused.
+- **New Drive file kinds and comments wait for N everywhere.** An `add` or `update` that
+  names `sheets`, `xlsx`, `md`, `txt`, `csv` or `html`, or sends `include_comments`,
+  answers 503 `OVERLOADED` until every live process runs `291_gdrive_formats_gate.sql`
+  (`GDRIVE_FORMATS_MIGRATION`, rule 526 of [rolling upgrades](rolling-upgrades.md)): an
+  older build's listing fails on a kind it cannot map, and its writes leave the comments
+  out at a revision the newer build then skips.
 - **The new modes wait for N everywhere.** `add` and `update` answer 503 `OVERLOADED`
   (`retry_after_s`) for a source stored with `kind` empty while any live process of any
   deployment on the ClickHouse service reports a schema version below the migration that
@@ -3322,6 +3888,11 @@ statements and census keys against these, and its tests pin each one:
   the share in a turn. The observations a turn has carried are counted under the turn's
   id, so a commit of the same turn answered by a build without the rule leaves no count
   for the next turn.
+- **Revalidation.** The rotation is a key of a state row both builds write, so it needs no
+  migration: a build without the pass runs none and writes the key back as it read it,
+  so the rotation pauses on that build's turns
+  ([revalidation](#revalidation)). Both builds take the source's turn lease, so a pass
+  never overlaps a turn of the other build.
 
 Each implementing pull request adds its rule to [rolling upgrades](rolling-upgrades.md),
 and pins this section's N-1 behaviour with a test that runs today's `check`, `rotate`,
@@ -3343,18 +3914,23 @@ and pins this section's N-1 behaviour with a test that runs today's `check`, `ro
 
 ## Settings
 
-| Setting                                              | Default | Meaning                                                                                                      |
-| ---------------------------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------ |
-| `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`            | 3600    | a source's listing or group members row older than this admits nobody                                        |
-| `LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS`                | 50000   | a source's stored documents plus the new ones a turn writes, at most 200,000; at it a turn tries no new file |
-| `LOOM_KNOWLEDGE_CONNECTED_SOURCES_MAX_PER_PERSON`    | 8       | a person's connected and worker sources in one namespace                                                     |
-| `LOOM_KNOWLEDGE_CONNECTED_SOURCES_MAX_PER_NAMESPACE` | 64      | a namespace's connected and worker sources                                                                   |
-| `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED`            | false   | mirrored sources may be added; set once every Loom client and hook honours `mirrored: true`                  |
-| `LOOM_KNOWLEDGE_SOURCE_MIRROR_DOCUMENTS_PER_PASS`    | 40      | documents a pass fetches, writes and retires for mirrored sources, apart from the namespace sources' bound   |
-| `LOOM_KNOWLEDGE_SOURCE_ABSENT_SHARE_MAX`             | 0.10    | the share of an assigned source's copies one full turn may retire as `absent`; above it none is retired      |
-| `LOOM_CONNECT_GDRIVE_CLIENT_ID`, `_SECRET`           | unset   | the shared-folder store's OAuth client; unset, those connections are off                                     |
-| `LOOM_CONNECT_NOTION_CLIENT_ID`, `_SECRET`           | unset   | the page store's public integration                                                                          |
-| `LOOM_CONNECT_LINEAR_CLIENT_ID`, `_SECRET`           | unset   | the project tracker's OAuth application                                                                      |
+| Setting                                              | Default     | Meaning                                                                                                    |
+| ---------------------------------------------------- | ----------- | ---------------------------------------------------------------------------------------------------------- |
+| `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`            | 3600        | a source's listing or group members row older than this admits nobody                                      |
+| `LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS`                | 500000      | a source's stored documents plus the new ones a turn writes; at it a turn tries no new file                |
+| `LOOM_KNOWLEDGE_SOURCE_ARCHIVE_MAX_BYTES`            | 21474836480 | the upload parts of one archive import together; past it a dry run is refused                              |
+| `LOOM_KNOWLEDGE_SOURCE_ARCHIVE_JOBS_MAX_PER_ORG`     | 2           | an org's archive import jobs previewing, queued, running, waiting to undo or undoing at once               |
+| `LOOM_KNOWLEDGE_CONNECTED_SOURCES_MAX_PER_PERSON`    | 8           | a person's connected and worker sources in one namespace                                                   |
+| `LOOM_KNOWLEDGE_CONNECTED_SOURCES_MAX_PER_NAMESPACE` | 64          | a namespace's connected and worker sources                                                                 |
+| `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED`            | false       | mirrored sources may be added; set once every Loom client and hook honours `mirrored: true`                |
+| `LOOM_KNOWLEDGE_SOURCE_MIRROR_DOCUMENTS_PER_PASS`    | 40          | documents a pass fetches, writes and retires for mirrored sources, apart from the namespace sources' bound |
+| `LOOM_KNOWLEDGE_SOURCE_ABSENT_SHARE_MAX`             | 0.10        | the share of an assigned source's copies one full turn may retire as `absent`; above it none is retired    |
+| `LOOM_KNOWLEDGE_SOURCE_REVOKED_PURGE_DAYS`           | 10          | days a Slack token may stay revoked before its source's copies are deleted for good; 1 to 14               |
+| `LOOM_KNOWLEDGE_REVALIDATE_ITEMS_PER_PASS`           | 1000        | copies one [revalidation pass](#revalidation) hands its kind's revalidator; 0 turns the pass off           |
+| `LOOM_KNOWLEDGE_REVALIDATE_AGE_DAYS`                 | 7           | days after its last check or write before the revalidation pass re-reads a copy                            |
+| `LOOM_CONNECT_GDRIVE_CLIENT_ID`, `_SECRET`           | unset       | the shared-folder store's OAuth client; unset, those connections are off                                   |
+| `LOOM_CONNECT_NOTION_CLIENT_ID`, `_SECRET`           | unset       | the page store's public integration                                                                        |
+| `LOOM_CONNECT_LINEAR_CLIENT_ID`, `_SECRET`           | unset       | the project tracker's OAuth application                                                                    |
 
 The redirect URI to register with each store is
 `<LOOM_PUBLIC_BASE_URL>/v1/connect/<kind>/callback`.
@@ -3412,6 +3988,9 @@ The redirect URI to register with each store is
 ## Source entry points
 
 - `server/knowledge/domain/sources.py`: kinds, configs, items.
+- `server/knowledge/domain/kinds/`: each native kind's spec and options, and what a
+  native write stamps.
+- `server/knowledge/app/source_gates.py`: the fleet gate of an add or update.
 - `server/knowledge/domain/source_links.py`: the link parser.
 - `server/knowledge/app/sources.py`: the ops.
 - `server/knowledge/app/source_sync.py` and its kind modules: the sync.
@@ -3424,6 +4003,8 @@ The redirect URI to register with each store is
   `server/knowledge/domain/source_exclusions.py` and
   `server/knowledge/store/source_exclusions.py`: a source's exclusion list, its op, its
   row and what the turn ops ask of it.
+- `server/knowledge/app/revalidation.py` and `server/knowledge/domain/revalidation.py`:
+  the revalidation pass, its registry and its rotation.
 - `server/knowledge/app/source_access.py`: the permission check and the mirror legs.
 - `server/knowledge/app/connection_routes.py`: the browser consent routes.
 - `server/clients/gdrive.py`, `notion.py`, `linear.py`, `recording.py`: the stores.
@@ -3783,6 +4364,20 @@ Each implementing pull request lists its own; these pin the model:
 - Worker: `source_worker/tests/test_sync_engine.py`: the commits that report absent
   documents declare the whole number the listing no longer names, and a turn told its
   retirement is held sends no further `absent` observation.
+- Unit: `tests/unit/test_revalidation_rotation.py`, `tests/unit/test_revalidation_core.py`
+  and `tests/unit/test_revalidation_turn.py`: of 2,500 copies, a pass hands at most the
+  setting, oldest-checked first, and stops at the first copy checked within the age; a
+  young copy waits and an unselected one is never handed; a refused, held or invalid
+  write is skipped and the cursor passes it; a gone or moved copy is kept; a pass the
+  revalidator or the budget stops resumes at the first copy it did not reach; a failure,
+  a budget store outage during the pass included, leaves the rotation as stored and the
+  turn `ok`; a key a later build adds stays; no pass runs after a failed turn, for a
+  mirror, for a kind with no revalidator or with the setting at 0; a page of retired
+  addresses ends nothing; a whole turn runs the pass on its budget.
+- Integration: `tests/integration/test_revalidation_ch.py`: a page reads only the
+  source's own live copies, in order, past a retired one, with the condition cache off and
+  near its own range with 200,000 more of the source's copies after it; a whole sync turn
+  writes a changed record as a new version and retires nothing.
 
 ## Related
 

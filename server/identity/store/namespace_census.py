@@ -101,6 +101,8 @@ STATE_TABLES: dict[str, str] = {
     " AND is_deleted = 0",
     "loom.knowledge_sources": f"FINAL WHERE {_AT} AND active",
     "loom.query_history_sources": f"FINAL WHERE {_AT} AND tombstoned_at IS NULL",
+    # A live source's host and sealed credential would answer a new owner's live reads.
+    "loom.live_sources": f"FINAL WHERE {_AT} AND deleted = 0",
     # A mirror outlives a deleted name until a namespace erasure: a new owner of the name
     # would inherit its mirrored documents.
     "loom.knowledge_mirrors": f"FINAL WHERE {_AT} AND NOT deleted",
@@ -137,6 +139,7 @@ REQUEST_TRACES: frozenset[str] = frozenset(
         "loom.events",
         "loom.memory_exposures",
         "loom.read_receipts",
+        "loom.read_receipts_private",
         "loom.search_trace_log",
         "loom.code_search_trace",
         "loom.code_search_outcome",

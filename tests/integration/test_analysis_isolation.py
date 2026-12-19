@@ -43,12 +43,17 @@ class _Seed:
 
 
 def _call(
-    base: str, token: str, op: str, body: dict, headers: dict[str, str] | None = None
+    base: str,
+    token: str,
+    op: str,
+    body: dict,
+    headers: dict[str, str] | None = None,
+    timeout: float = 60,
 ) -> httpx.Response:
     """One call, waiting out a rate limit: insights.query has a small bucket."""
     sent = {"Authorization": f"Bearer {token}", **(headers or {})}
     for _ in range(10):
-        r = httpx.post(f"{base}/v1/{op}", json=body, headers=sent, timeout=60)
+        r = httpx.post(f"{base}/v1/{op}", json=body, headers=sent, timeout=timeout)
         if r.status_code != 429 or "analysis statements as it may at once" in r.text:
             return r
         time.sleep(float(r.headers.get("Retry-After") or 1))
@@ -418,8 +423,10 @@ async def _wait_for_erasure_setup_publication(
         async def acknowledged() -> bool:
             return (
                 await conn.fetchval(
+                    # A delivery a lane claimed again stays, settled, until a sweep.
                     "SELECT NOT EXISTS (SELECT 1 FROM loom.memory_deliveries d "
-                    "WHERE (d.org, d.namespace, d.seq) = (r.org, r.namespace, r.seq)) "
+                    "WHERE (d.org, d.namespace, d.seq) = (r.org, r.namespace, r.seq) "
+                    "AND NOT d.settled) "
                     "FROM loom.memory_current c JOIN loom.memory_journal r "
                     "ON (r.org, r.namespace, r.seq) = (c.org, c.namespace, c.seq) "
                     "WHERE c.org=$1 AND c.namespace=$2 AND c.agent=$3 AND c.user_id=$4 "
@@ -483,6 +490,9 @@ def test_an_erased_user_is_gone_from_the_next_statement(
         _platform_admin(seed.org_a, seed.nonce),
         "erasure.request",
         {"org": seed.org_a, "scope_type": "user_id", "scope_value": user, "requester": "ops"},
+        # A delivery a lane claimed again stays settled, and the erasure waits out its
+        # lease and the insert bound.
+        timeout=600,
     )
     assert r.status_code == 200, r.text
     for after in (sql, "SELECT memory_key FROM loom.memory", "SELECT count() FROM loom.memory"):

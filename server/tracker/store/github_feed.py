@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from server.core.repo_base import _CHClient
-from server.tracker.domain.columns import COLUMNS_READ
+from server.tracker.domain.columns import feed_columns
 from server.tracker.domain.contract import concrete_type, uuid5_sql
 
 IDENTITY = {
@@ -67,7 +67,8 @@ DOCUMENT_COLUMNS = {
     "visibility_checked_at": "DateTime('UTC')",
     "deleted": "UInt8",
 }
-# The two ignore lists of the record: one row per label or login, retired by `deleted`.
+# The ignore lists of the record: one row per label, login or comment login, retired by
+# `deleted`.
 FILTER_COLUMNS = {**IDENTITY, "kind": "String", "value": "String", "deleted": "UInt8"}
 TABLES = (
     "feed_owner",
@@ -120,7 +121,7 @@ def item_columns(table: str) -> dict[str, str]:
             name: "Nullable(UInt64)"
             if name in {"has_test", "review_requests_test"}
             else concrete_type(kind)
-            for name, kind in COLUMNS_READ[table].items()
+            for name, kind in feed_columns(table).items()
         },
     }
 
@@ -133,7 +134,7 @@ def item_view(table: str) -> str:
     private = "greatest(r.is_private, i.is_private, ifNull(c.is_private, 0))"
     ident = uuid5_sql(f"concat('{kind}', if(({private}) != 0, '_private', ''), ':', i.source_id)")
     columns = []
-    for column in COLUMNS_READ[table]:
+    for column in feed_columns(table):
         expression = f"i.`{column}`"
         if column == "id":
             expression = ident
@@ -516,12 +517,13 @@ async def document_count(ch: _CHClient, org: str, repo: str) -> int:
     return int(row["documents"]) if row else 0
 
 
-# not a setting: the values the two ignore lists hold together; one read takes them all.
+# not a setting: the values the ignore lists hold together; one read takes them all.
 MAX_FILTERS = 1000
 
 
 async def filters(ch: _CHClient, org: str) -> list[dict[str, Any]]:
-    """The `kind` and `value` of every label and login on the ignore lists."""
+    """The `kind` and `value` of every label, login and comment login on the ignore
+    lists."""
     # PREWHERE names a sort key column only, which every version of a row shares, so it
     # is exact before the merge; `deleted` is read from the merged row.
     return await ch.query_all(
@@ -576,3 +578,23 @@ async def hidden_counts(
         )
         by_login = {str(row["value"]): int(row["issues"]) for row in rows}
     return by_label, by_login
+
+
+async def hidden_comment_counts(ch: _CHClient, org: str, logins: Sequence[str]) -> dict[str, int]:
+    """For each of `logins`, how many stored issue comments it wrote: the comments the
+    comment list hides. A pull request's conversation comments are in no document and are
+    not counted. The read names no body."""
+    if not logins:
+        return {}
+    # PREWHERE names sort key columns only, which every version of a row shares, so it is
+    # exact before the merge; `author` is read from the merged row, which a retraction
+    # empties.
+    rows = await ch.query_all(
+        "SELECT author AS value, count() AS comments FROM feed_comments FINAL "
+        "PREWHERE org = {org:String} AND review = 0 "
+        "WHERE author IN {values:Array(String)} AND (repository, item_number) IN "
+        "(SELECT repository, number FROM feed_issues WHERE org = {org:String}) "
+        "GROUP BY value LIMIT {limit:UInt64} SETTINGS select_sequential_consistency = 1",
+        {"org": org, "values": list(logins), "limit": len(logins)},
+    )
+    return {str(row["value"]): int(row["comments"]) for row in rows}

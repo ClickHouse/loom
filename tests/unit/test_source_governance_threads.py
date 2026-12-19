@@ -1,7 +1,8 @@
 """Chat retention over in-memory stores (`tests/unit/source_governance_fake.py`): a thread
 whose last message is within retention is rewritten without its messages past it, and
 every earlier version, chunk and vector below the new revision is purged in the same
-pass. A thread the rewrite would leave empty is removed whole, a held one is left as it
+pass. A starter with no message left takes `source_author` and its `author:` tag with
+them. A thread the rewrite would leave empty is removed whole, a held one is left as it
 is with no deferral, a head that moved waits for the next sweep, and a purge owed from
 before its write until it ran waits in the governance row's `purge_owed` for a later pass
 when a visit ends first. A visit purges its rewrites at once, a call of at most
@@ -25,8 +26,10 @@ from server.knowledge.app import document_state, speaker_documents
 from server.knowledge.app import source_governance as gov
 from server.knowledge.app.document_state import HeadFacts
 from server.knowledge.app.speaker_documents import LoadedDoc
-from server.knowledge.domain import slack
+from server.knowledge.domain import kinds, slack
+from server.knowledge.domain.discussion import ItemMeta
 from server.knowledge.domain.legal_holds import HeldSet
+from server.knowledge.domain.removals import Decided
 from server.knowledge.domain.slack import Person
 from server.knowledge.domain.source_controls import Thread
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource, source_tag
@@ -44,6 +47,7 @@ CID = "C0123ABCD"
 URL = "https://acme.slack.com/"
 ANA, BEN = "U0123ABCD", "U0123ABCE"
 PEOPLE = {ANA: Person(ANA, "Ana Lima", "ana@example.com"), BEN: Person(BEN, "Ben Ode")}
+RETENTION = Decided("retention")  # the governance sources here pin no reader profile
 
 
 def _message(at: datetime, text: str, user: str, thread_ts: str) -> dict[str, Any]:
@@ -86,11 +90,14 @@ class Chat:
     purge_fails: BaseException | None = None
     purge_fails_after: int = 0  # the calls that answer before `purge_fails` does
     write_raises: Exception | None = None  # before anything is committed
+    write_raises_after: int = 0  # the writes that answer before `write_raises` does
     pending: bool = False  # committed, not published: PublicationPending
 
-    def thread(self, src: KnowledgeSource, n: int, days_old: Sequence[float]) -> str:
+    def thread(
+        self, src: KnowledgeSource, n: int, days_old: Sequence[float], author: str = ""
+    ) -> str:
         """A thread whose messages are `days_old` days old, oldest first, written as the
-        sync writes it."""
+        sync writes it, with `author` stamped and tagged."""
         at = [self.w.now - timedelta(days=d, minutes=n) for d in days_old]  # n: its own address
         ts = slack.ts_of(at[0])
         messages = [
@@ -107,8 +114,9 @@ class Chat:
             "source_message_count": r.message_count,
             "text_sha256": slack.text_sha256(title, r.text),
             "ingested_format": "slack",
+            **({"source_author": author} if author else {}),
         }
-        tags = (source_tag(src.name),)
+        tags = (source_tag(src.name), *kinds.author_tags(author, on=True))
         row = DocumentRow(
             org=ORG,
             namespace=src.namespace,
@@ -169,7 +177,7 @@ class Chat:
         async def upsert(body: Any, **kw: Any) -> KnowledgeUpsertOutput:
             w._log("upsert", body.source_uri)
             c.writes.append({"body": body, **kw})
-            if c.write_raises is not None:
+            if c.write_raises is not None and len(c.writes) > c.write_raises_after:
                 raise c.write_raises
             d = c.heads[body.source_uri]
             revision = d.row.revision + 1
@@ -321,6 +329,22 @@ def test_a_participant_with_no_message_left_leaves_the_map(w: GovWorld, chat: Ch
     assert sorted(r["participants"] for r in chat.audited) == [0, 1]
 
 
+def test_a_starter_with_no_message_left_takes_the_author_and_its_tag(
+    w: GovWorld, chat: Chat
+) -> None:
+    """Fails when a rewrite keeps naming a thread's starter, in `source_author` or an
+    `author:` tag, once retention cut every message of theirs, or drops one still there."""
+    src = _source(w)
+    gone = chat.thread(src, 1, [40, 2], author="Ana Lima")  # Ana, Ben: Ana goes
+    stays = chat.thread(src, 2, [40, 3, 1], author="Ana Lima")  # Ana, Ben, Ana: Ana stays
+    _pass()
+    bodies = {c["body"].source_uri: c["body"] for c in chat.writes}
+    assert "source_author" not in bodies[gone].metadata
+    assert bodies[gone].tags == [source_tag(src.name)]
+    assert bodies[stays].metadata["source_author"] == "Ana Lima"
+    assert bodies[stays].tags == [source_tag(src.name), "author:Ana Lima"]
+
+
 def test_a_thread_within_retention_and_a_whole_old_one_are_not_rewritten(
     w: GovWorld, chat: Chat
 ) -> None:
@@ -333,6 +357,67 @@ def test_a_thread_within_retention_and_a_whole_old_one_are_not_rewritten(
     assert w.live(src) == [young]
 
 
+def test_a_cut_shorter_than_a_swept_length_rule_is_removed_under_the_rule(
+    w: GovWorld, chat: Chat
+) -> None:
+    """Fails when a thread retention's cut leaves shorter than a length rule stays served:
+    the rule's sweep passed it while it was long and never judges it again, so the cut
+    notes it in `rule_stale` and the same pass's rule leg removes it. A cut that stays
+    long enough is kept."""
+    src = _source(w)
+    short = chat.thread(src, 1, [40, 35, 2])  # keeps one message
+    kept = chat.thread(src, 2, [40, 3, 2, 1])  # keeps three
+    one = _rendered(chat.messages[short][2:], chat.messages[short][0]["ts"]).text
+    rule_id = w.rule(src, "min_length", {"chars": str(len(one) + 1)})
+    w.row(src, swept_rules=[rule_id])
+    tally, _ = _pass()
+    assert tally.shortened == 2 and w.live(src) == [kept]
+    (call,) = w.removals
+    assert (call["removed"], call["cause"], call["rule_id"]) == ([short], "rule", rule_id)
+    assert w.sync[(src.org, src.namespace, src.name)]["rule_stale"] == {}
+
+
+def test_a_cut_noted_on_one_page_stays_noted_when_a_later_page_fails(
+    w: GovWorld, chat: Chat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a later page's failure drops the note of a cut an earlier page stored
+    shorter than a swept length rule: the cut thread has nothing past retention left, so
+    no later visit notes it again, and it would stay served."""
+    monkeypatch.setattr(gov, "REWRITE_BATCH", 1)
+    src = _source(w)
+    short = chat.thread(src, 2, [40, 35, 2])  # rewritten first: its first message is older
+    chat.thread(src, 1, [40, 3, 2, 1])
+    one = _rendered(chat.messages[short][2:], chat.messages[short][0]["ts"]).text
+    rule_id = w.rule(src, "min_length", {"chars": str(len(one) + 1)})
+    w.row(src, swept_rules=[rule_id])
+    chat.write_raises, chat.write_raises_after = RuntimeError("the write did not answer"), 1
+    _, ctx = _pass()
+    assert ctx.failures and len(chat.writes) == 2 and w.removals == []
+    assert w.sync[(src.org, src.namespace, src.name)]["rule_stale"] == {short: rule_id}
+    chat.write_raises = None
+    w.now += gov.RECHECK_AFTER
+    _pass()
+    assert short not in w.live(src)
+    assert [(c["removed"], c["cause"]) for c in w.removals] == [([short], "rule")]
+
+
+def test_only_a_rule_whose_sweep_passed_a_thread_judges_its_cut(w: GovWorld) -> None:
+    """Fails when a cut is noted for a rule whose sweep is still to reach it, which judges
+    the stored cut itself, or missed for one whose sweep went past it."""
+    src = _source(w)
+    unswept, swept, sweeping = (w.rule(src, "min_length", {"chars": "100"}) for _ in range(3))
+    detail = {"swept_rules": [swept], "sweep_cursor": {sweeping: "slack://b"}}
+    passed = gov._Passed.of(src, w.rules, detail)
+    assert unswept not in {r.rule_id for r in passed.rules.rules}
+    cut = ItemMeta(item_id="t", address="", item_type="slack_thread", item_time=None, title="")
+    short = replace(cut, chars=5, fetched=True)
+    assert passed.matching("slack://a", short) == swept
+    assert passed.matching("slack://a", replace(short, chars=500)) == ""
+    sweeping_only = replace(passed, swept=frozenset())
+    assert sweeping_only.matching("slack://b", short) == sweeping
+    assert sweeping_only.matching("slack://c", short) == ""
+
+
 def test_a_head_that_keeps_no_message_is_removed_whole(w: GovWorld, chat: Chat) -> None:
     src = _source(w)
     uri = chat.thread(src, 1, [40, 2])
@@ -343,7 +428,7 @@ def test_a_head_that_keeps_no_message_is_removed_whole(w: GovWorld, chat: Chat) 
     _pass()
     assert chat.writes == []
     (call,) = w.removals
-    assert (call["uris"], call["cause"]) == ([uri], "retention")
+    assert (call["uris"], call["cause"], call["decided"]) == ([uri], "retention", RETENTION)
     assert w.live(src) == []
 
 

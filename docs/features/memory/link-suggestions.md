@@ -95,12 +95,19 @@ accepted before, and when the edge already exists.
 The coding plugins offer the suggestions from a person's sessions, ended ones included,
 and list them in the same "review Loom memories" flow as
 [capture review](../integrations/claude-code.md#suggestions), whether capture review is on
-or off. Any client lists them with `memory.suggestions` and decides them with
-`memory.suggestion_decide` ([operations](../../reference/operations/memory.md)).
+or off. The dashboard lists them for every member on the Review queue's **Suggestions**
+tab, by workstream, then by memory, where a writer accepts or rejects them
+([the Review queue](../dashboard.md#the-review-queue)). Any client lists them with
+`memory.suggestions` and decides them with `memory.suggestion_decide`
+([operations](../../reference/operations/memory.md)). `namespace.worklist` and
+`loom worklist` count them, and list them without their text, as the `link_suggestion`
+kind, settled by `memory.suggestion_decide`
+([the worklist](../namespaces-and-sharing.md#link-suggestions-in-the-worklist)).
 
 Any writer in the namespace who can read both memories of a suggestion may decide it. The
 session's person is the one offered it, and the list says who said each memory ("said by
-you" only in that person's own session).
+you" only in that person's own session; the dashboard, which every member reads, names the
+person).
 
 - **Accepting** a link writes the edge as `memory.link` does, with the acceptor as its
   author and the suggestion and capture as its evidence. Accepting a kind sets the memory's
@@ -126,8 +133,9 @@ you" only in that person's own session).
 - **Held memories.** With capture review on, a suggestion on a memory held for review is
   decided once the memory is kept; rejecting the memory drops its suggestions.
 
-A suggestion's memory that changed since the suggestion was made, or that the caller cannot
-read, is not listed.
+A suggestion is not listed when the caller cannot read one of its memories, or when one
+changed or was deleted since the suggestion was made; the list counts it in `hidden` and
+names none.
 
 ## Lifetime
 
@@ -161,7 +169,9 @@ A capture whose job waits past its day ends unanswered.
 
 Every `memory.suggestions` answer carries `paused_reason`: `off` when suggestions are
 switched off, there is no key for the model or the org's model calls are switched off,
-`cost_cap` when the pass's cap is reached, and null when suggestions are being made.
+`cost_cap` when the pass's cap is reached, and null when suggestions are being made. The
+worklist's `link_suggestion` kind carries the same `paused_reason`, and `loom worklist`
+prints it as a sentence under the kind.
 
 ## Switches
 

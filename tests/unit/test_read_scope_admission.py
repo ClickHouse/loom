@@ -677,14 +677,19 @@ async def test_recall_thread_cannot_lift_an_own_session_read() -> None:
 
 async def test_the_conversation_leg_answers_nothing_under_a_bounded_scope(monkeypatch) -> None:
     from server.knowledge.app import conversations
-    from server.memory.app.loom_search import fanout
+    from server.memory.app.loom_search.sections import run_sections
+    from tests.unit._search_plan import NO_DEADLINE, search_plan
 
     async def _boom(_input: Any, **_: Any) -> Any:
         raise AssertionError("the conversation search ran under a bounded scope")
 
     monkeypatch.setattr(conversations, "handle_conversation_search", _boom)
-    out = await fanout._conversation_leg(SimpleNamespace(), U1)
-    assert out.hits == []
+    _bind(PINNED, U1)
+    plan = await search_plan(
+        org="o", namespace="n", query="q", namespace_scope="this", sections=["conversations"]
+    )
+    [result] = await run_sections(plan, NO_DEADLINE)
+    assert (result.leg.state, result.leg.reason) == ("skipped", "identity")
 
 
 def test_a_conflict_verdict_names_only_peers_inside_the_scope() -> None:

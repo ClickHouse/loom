@@ -229,7 +229,7 @@ if (then.verdict === "value") console.log(then.value, then.since);
 if (!then.coverage?.complete) console.log(then.coverage?.summary);
 ```
 
-An answer to a request with a time field that carries no `coverage` throws
+An answer to a request with a time field whose `coverage` has no `clock` throws
 `PastTimeNotAnswered` (`fields` names the time fields sent, `code` is
 `PAST_TIME_NOT_ANSWERED`): the server that answered did not read the time field and
 served today's state, as an older build does during a rolling upgrade. The error is
@@ -625,8 +625,8 @@ HTTP date, honoured up to 60 s) for up to `ratelimitMaxWaitS` per call, and
 the `X-RateLimit-*` headers are read so a client at the floor waits for the
 refill instead of taking a 429. A per-call timeout is retried only for
 idempotent ops that are not read-only (`retryTimeouts: "idempotent"`), since
-the server may still be processing it and deduplicates only their
-`Idempotency-Key`. An op of kind `idempotent, no replay` in the
+the server may still be processing it and the SDK sends its own
+`Idempotency-Key` only with those. An op of kind `idempotent, no replay` in the
 [operations reference](./operations.md#reading-the-table) is resent by the same
 rules and runs again, since the server stores no answer of it.
 

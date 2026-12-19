@@ -1,10 +1,10 @@
 """`loom memory chain` (the Python SDK's command), against a server answering memory.chain
 as its wire model serves it. These tests fail when an edge prints other than as its one
 sentence in the answer's order, when a suggestion prints outside its header or as an
-edge, when the count of unreadable rows reads wrong in the singular or names nothing on
-an empty chain, when a cut answer prints no cut line, when `--json` prints other than the
-answer, when a missing key exits other than 1 with its own line, or when the flags send
-another direction or depth than they name."""
+edge, when the count of rows not shown leaves out the rows that do not exist, reads wrong
+in the singular or names nothing on an empty chain, when a cut answer prints no cut line,
+when `--json` prints other than the answer, when a missing key exits other than 1 with its
+own line, or when the flags send another direction or depth than they name."""
 
 from __future__ import annotations
 
@@ -27,6 +27,8 @@ REFUTES = (
 )
 RESTS = "hyp:ledger-latency (hypothesis, refuted) rests on dec:ledger-locks (decision, decided)."
 SUGGESTS = "hyp:ledger-latency rests on req:audit-trail (suggested, said by the assistant)"
+NOT_SHOWN_ONE = "1 linked row you cannot read or that does not exist"
+NOT_SHOWN_TWO = "2 linked rows you cannot read or that do not exist"
 
 
 def _edge(sentence: str, day: int) -> ChainEdge:
@@ -127,13 +129,14 @@ def test_suggestions_print_under_their_header() -> None:
     assert render(_answer((), (SUGGESTS,))) == [SUGGESTED, SUGGESTS]
 
 
-def test_one_unreadable_row_is_singular() -> None:
-    assert render(_answer((RESTS,), not_shown=1)) == [RESTS, "1 row you cannot read"]
-    assert render(_answer((RESTS,), not_shown=2)) == [RESTS, "2 rows you cannot read"]
+def test_the_rows_not_shown_count_names_missing_rows_too() -> None:
+    # not_shown counts keys with no live row as well as keys the caller cannot read.
+    assert render(_answer((RESTS,), not_shown=1)) == [RESTS, NOT_SHOWN_ONE]
+    assert render(_answer((RESTS,), not_shown=2)) == [RESTS, NOT_SHOWN_TWO]
 
 
-def test_no_edges_with_unreadable_rows_prints_no_links_you_can_read() -> None:
-    assert render(_answer(not_shown=2)) == ["no links you can read", "2 rows you cannot read"]
+def test_no_edges_with_rows_not_shown_prints_no_links_to_rows_you_can_read() -> None:
+    assert render(_answer(not_shown=2)) == ["no links to rows you can read", NOT_SHOWN_TWO]
     assert render(_answer()) == ["no links"]
 
 
@@ -145,7 +148,7 @@ def test_a_filled_edge_leg_prints_the_cut_line() -> None:
         "",
         SUGGESTED,
         SUGGESTS,
-        "1 row you cannot read",
+        NOT_SHOWN_ONE,
         CUT,
     ]
     assert render(_answer((RESTS,))) == [RESTS]

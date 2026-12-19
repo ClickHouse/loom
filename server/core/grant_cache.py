@@ -43,7 +43,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from server.core import pg_mirrors, readiness
+from server.core import readiness
 from server.core.errors import BackendUnavailableError
 from server.core.grant_sql import GRANT_RANK_SQL, LIVE_GRANT, VERIFIED_EMAIL_SQL
 from server.core.logging_config import log_value
@@ -98,10 +98,17 @@ _entries: TtlCache[_Key, _Entry] = TtlCache(_kept_s, name="auth.grants", maxsize
 _org_values: TtlCache[_Key, _Entry] = TtlCache(
     lambda: settings.grant_cache_ttl_seconds, name="auth.org_values", maxsize=10_000
 )
+# Each principal's groups under the Postgres authority (`member_value`), keyed (org,
+# principal): one read of the members' index a principal, kept as an org value is and
+# dropped with the org's GROUPS value.
+_member_values: TtlCache[_Key, _Entry] = TtlCache(
+    lambda: settings.grant_cache_ttl_seconds, name="auth.member_values", maxsize=10_000
+)
 # The read in flight per key of each, and the mark when it began.
 _Loading = dict[_Key, tuple[asyncio.Task[Any], int | None]]
 _loading: _Loading = {}
 _org_loading: _Loading = {}
+_member_loading: _Loading = {}
 # Every read until it ends: an invalidation drops it from its `_loading`, not from here.
 _running: set[asyncio.Task[Any]] = set()
 # Bumped by every invalidation of (org, kind), so a read that began before it
@@ -137,6 +144,22 @@ async def org_value[T](kind: str, org: str, load: Callable[[str], Awaitable[T]])
         return served
     loaded: T = await shared_load(
         _org_loading, key, writes, lambda: _load_org_value(key, load, writes)
+    )
+    return loaded
+
+
+async def member_value[T](org: str, principal: str, load: Callable[[str, str], Awaitable[T]]) -> T:
+    """`load(org, principal)`, kept per principal as `org_value` keeps the org's groups:
+    until this process makes a group change in the org, the org's GROUPS watermark moves,
+    or the TTL passes."""
+    key = (org, principal)
+    writes = _writes(org, GROUPS)
+    hit = _member_values.get(key)
+    if hit is not None and _served(hit, writes):
+        served: T = hit[2]
+        return served
+    loaded: T = await shared_load(
+        _member_loading, key, writes, lambda: _load_member_value(key, load, writes)
     )
     return loaded
 
@@ -204,12 +227,26 @@ async def _load_org_value(
     return value
 
 
+async def _load_member_value(
+    key: _Key, load: Callable[[str, str], Awaitable[Any]], writes: int | None
+) -> Any:
+    generation = _generation[(key[0], GROUPS)]
+    value = await load(*key)
+    if _generation[(key[0], GROUPS)] == generation and not _unread(writes):
+        _keep(_member_values, key, writes, value)
+    return value
+
+
 def invalidate(org: str, subjects: Iterable[str] | None = None, *, kind: str = GRANTS) -> None:
     """Drop, in this process, what a change of `kind` in `org` makes stale, and
     any read of it in flight: for GRANTS the cached grants whose read covered
-    one of `subjects` (every one with None), else the org's value of `kind`.
-    `changed` also tells every other process."""
+    one of `subjects` (every one with None), else the org's value of `kind`, and
+    for GROUPS each principal's groups. `changed` also tells every other process."""
     _generation[(org, kind)] += 1
+    if kind == GROUPS:
+        _member_values.pop_where(lambda key, _entry: key[0] == org)
+        for key in [k for k in _member_loading if k[0] == org]:
+            del _member_loading[key]
     if kind != GRANTS:
         _org_values.pop((org, kind))
         _org_loading.pop((org, kind), None)
@@ -234,6 +271,19 @@ async def announced(
         yield
     finally:
         await changed(org, subjects, kind=kind)
+
+
+@asynccontextmanager
+async def clickhouse_announced(org: str, *, kind: str) -> AsyncIterator[None]:
+    """`announced` under ClickHouse-only. Under Postgres nothing: each head write of the
+    block moves the generation of `kind` in its own transaction (`writing`)."""
+    from server.core import pg
+
+    if pg.enabled():
+        yield
+        return
+    async with announced(org, kind=kind):
+        yield
 
 
 async def changed(org: str, subjects: Iterable[str] | None = None, *, kind: str = GRANTS) -> None:
@@ -377,6 +427,8 @@ def clear() -> None:
     _loading.clear()
     _org_values.clear()
     _org_loading.clear()
+    _member_values.clear()
+    _member_loading.clear()
     _watching = False
     _polled_at = None
     _seen.clear()
@@ -447,7 +499,8 @@ async def poll() -> None:
 
 
 # Under Postgres the listener (`server/core/pg_listen.py`) keeps the marks, and `_seen`
-# holds each (org, kind)'s generation.
+# holds each (org, kind)'s generation, which the blacklist guard also reads
+# (`seen_generation`).
 _namespace_hooks: list[Callable[[str, str | None], None]] = []
 
 
@@ -457,6 +510,12 @@ def on_namespace(hook: Callable[[str, str | None], None]) -> None:
     read found its generation moved, or a notice was missed): a cache of the org's rows
     drops that row, or the whole org."""
     _namespace_hooks.append(hook)
+
+
+def seen_generation(org: str, kind: str) -> int:
+    """Under Postgres, the generation of (org, kind) this process last heard of (0 for one
+    it never heard of). Trust it only while `fresh()`."""
+    return _seen.get((org, kind), 0)
 
 
 def mark(org: str, kind: str) -> int:
@@ -581,9 +640,9 @@ async def _read(org: str, subject: str) -> GrantMap:
     revocations that cap, never a grant that admits. One row: the
     namespaces' ranks, and every spelling read, for `invalidate`. The `held` it
     returns is the statement's less an address that spells another subject
-    (`account_address_refusal`). Under Postgres the ties are read in ClickHouse,
-    beside `loom.sso_links`, and the ranks from the grants' head; a subject of one
-    spelling (an agent, a service account, a group) has no ties to read."""
+    (`account_address_refusal`). Under Postgres the ties are read from the registry's and
+    the links' heads, and the ranks from the grants' head; a subject of one spelling (an
+    agent, a service account, a group) has no ties to read."""
     from server.core import pg
     from server.core.ch import get_client, own_write_reads
 
@@ -595,7 +654,7 @@ async def _read(org: str, subject: str) -> GrantMap:
             spellings=frozenset([*held, *capping]),
             held=_held(held),
         )
-    with own_write_reads(), pg_mirrors.reading(pg_mirrors.orgs([org])):
+    with own_write_reads():
         row = await get_client().query_one(
             _TIES_AND_RANKS, params={"org": org, "sub": subject, "human": human}
         )
@@ -615,17 +674,31 @@ def _held(read: list[str]) -> tuple[str, ...]:
 
 
 async def _ties(org: str, subject: str) -> tuple[list[str], list[str]]:
-    """The spellings that tie to a person's `subject`, from ClickHouse: those that set its
-    rank, `subject` first, and those that only cap it."""
-    from server.core.ch import get_client, own_write_reads
+    """The spellings that tie to a person's `subject`, from the registry's and the links'
+    heads, as `_TIES` reads them: those that set its rank, `subject` first, and those that
+    only cap it."""
+    from server.core import pg, pg_grants, pg_registry
 
-    with own_write_reads(), pg_mirrors.reading(pg_mirrors.orgs([org])):
-        row = await get_client().query_one(
-            _TIES_ONLY, params={"org": org, "sub": subject, "human": True}
-        )
-    row = row or {}
-    held = [str(s) for s in row.get("held") or [subject]]
-    return held, [str(s) for s in row.get("capping") or []]
+    owner, contact = pg_registry.folded("n.owner_email"), pg_registry.folded("n.contact_email")
+    rows = await pg.fetch_rows(
+        f"SELECT {owner} AS owner, {contact} AS contact, n.released_aliases,"
+        f" n.contact_email <> '' AND $2 IN ({owner}, {contact}) AS own,"
+        f" n.active AND {pg_grants.VERIFIED_EMAIL} AS holds"
+        " FROM loom.namespaces AS n WHERE n.org = $1"
+        f" AND ((n.contact_email <> '' AND ({owner} = $2 OR {contact} = $2))"
+        " OR n.released_aliases @> ARRAY[$2::text])",
+        org,
+        subject,
+    )
+    held, capping = [subject], []
+    for r in rows:
+        if not r["own"]:  # matched on a spelling a release kept: its owner is someone else
+            capping += r["released_aliases"]
+        elif r["holds"]:
+            held += [r["owner"], r["contact"]]
+        else:
+            capping += [r["owner"], r["contact"]]
+    return held, capping
 
 
 async def _ranks_in_postgres(org: str, held: list[str], capping: list[str]) -> dict[str, int]:
@@ -645,8 +718,8 @@ async def _ranks_in_postgres(org: str, held: list[str], capping: list[str]) -> d
     return {str(r["namespace"]): int(r["rank"]) for r in rows}
 
 
-# The grant map's read: the spellings that tie to the subject (`ties`), from the registry
-# beside `loom.sso_links`, then its rows folded per namespace.
+# The grant map's read under ClickHouse-only: the spellings that tie to the subject
+# (`ties`), from the registry beside `loom.sso_links`, then its rows folded per namespace.
 _TIES = """
             WITH (
                 SELECT (
@@ -693,8 +766,4 @@ _TIES_AND_RANKS = (
     .replace("{live}", LIVE_GRANT)
     .replace("{rank}", GRANT_RANK_SQL)
     .replace("{verified}", VERIFIED_EMAIL_SQL)
-)
-# Under Postgres the ties alone; the ranks come from the head.
-_TIES_ONLY = (_TIES + "            SELECT held, capping\n").replace(
-    "{verified}", VERIFIED_EMAIL_SQL
 )

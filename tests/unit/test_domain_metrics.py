@@ -20,6 +20,7 @@ from typing import Any
 
 import pytest
 
+from server.core.read_envelope import Coverage, LegCoverage, SourceCoverage, finish_coverage
 from server.observability import metrics as m
 from server.observability import metrics_gauges
 
@@ -808,14 +809,18 @@ def test_no_module_that_makes_an_instrument_names_a_tenant_label_outside_a_span(
     assert all((root / rel).is_file() for rel in _SPAN_ONLY)
 
 
-def test_governance_removals_count_by_kind_and_cause_only(monkeypatch) -> None:
+def test_governance_removals_count_by_kind_cause_and_reason_only(monkeypatch) -> None:
     removed, deferred = _Recorder(), _Recorder()
     monkeypatch.setattr(m, "_governance_removed", removed)
     monkeypatch.setattr(m, "_governance_deferred", deferred)
     m.record_governance_removals(kind="recording", cause="retention", removed=497, deferred=3)
     m.record_governance_removals(kind="gdrive", cause="retention", removed=0, deferred=0)
-    attrs = {"kind": "recording", "cause": "retention"}
-    assert removed.calls == [(497, attrs)] and deferred.calls == [(3, attrs)]
+    m.record_governance_removals(kind="slack", cause="rule", removed=2, deferred=1, reason="legal")
+    # `reason` is one of the closed set removals.REASONS, or '' when no person asked.
+    unasked = {"kind": "recording", "cause": "retention", "reason": ""}
+    asked = {"kind": "slack", "cause": "rule", "reason": "legal"}
+    assert removed.calls == [(497, unasked), (2, asked)]
+    assert deferred.calls == [(3, unasked), (1, asked)]
 
 
 def test_store_check_counts_by_mode_and_verdict_only(monkeypatch) -> None:
@@ -836,6 +841,27 @@ def test_store_check_recording_never_raises(monkeypatch) -> None:
 
     monkeypatch.setattr(m, "_store_check_checked", Broken())
     m.record_store_check(mode="check", verdict="unknown")
+
+
+def test_revalidation_counts_by_kind_and_outcome_only(monkeypatch) -> None:
+    counter = _Recorder()
+    monkeypatch.setattr(m, "_revalidation", counter)
+    m.record_revalidation("k" * 40, {"checked": 3, "changed": 1, "gone": 0, "partial": 0})
+    m.record_revalidation("notion", {"error": 1})
+    assert counter.calls == [
+        (3, {"kind": "k" * 32, "outcome": "checked"}),
+        (1, {"kind": "k" * 32, "outcome": "changed"}),
+        (1, {"kind": "notion", "outcome": "error"}),
+    ]
+
+
+def test_revalidation_recording_never_raises(monkeypatch) -> None:
+    class Broken:
+        def add(self, *_: object, **__: object) -> None:
+            raise RuntimeError("the exporter broke")
+
+    monkeypatch.setattr(m, "_revalidation", Broken())
+    m.record_revalidation("notion", {"checked": 1})
 
 
 def test_admission_sheds_are_exported_by_criticality_only() -> None:
@@ -860,3 +886,69 @@ def test_admission_sheds_are_exported_by_criticality_only() -> None:
     assert {p.attributes["criticality"]: p.value for p in points} == (
         admission.reading()["shed_total"]
     )
+
+
+def test_idempotency_outcomes_are_exported_by_op_and_result_only() -> None:
+    """One series per (op, result) the process counted, read with no store touched; no
+    key, caller or tenant reaches the series."""
+    from server.core import idempotency
+
+    gauges: dict[str, Any] = {}
+
+    class _Meter:
+        def __getattr__(self, kind: str) -> Any:
+            def create(*, name: str, callbacks: list[Any] | None = None, **_: Any) -> Any:
+                gauges[name] = callbacks
+                return _Recorder()
+
+            return create
+
+    idempotency.note("memory.update", "store_failed")
+    metrics_gauges._register_process_gauges(_Meter())
+    (callback,) = gauges["loom.idempotent.replays_total"]
+    points = list(callback(None))
+    assert {key for p in points for key in p.attributes} == {"loom.operation", "result"}
+    assert {
+        (p.attributes["loom.operation"], p.attributes["result"]): p.value for p in points
+    } == idempotency.outcomes()
+
+
+def _coverage(**parts: Any) -> Coverage:
+    cov = Coverage(complete=True, summary="", **parts)
+    return finish_coverage(cov, empty=False, view="full")
+
+
+def test_an_incomplete_answer_counts_each_reason_once(monkeypatch) -> None:
+    rec = _Recorder()
+    monkeypatch.setattr(m, "_search_coverage_incomplete", rec)
+    cov = _coverage(
+        legs=[
+            LegCoverage(leg="memory", state="searched"),
+            LegCoverage(leg="knowledge", state="partial", reason="fanout_limit"),
+            LegCoverage(leg="live:wiki", state="partial", reason="deadline"),
+            LegCoverage(leg="decisions", state="skipped", reason="filtered_out"),
+        ],
+        sources=[
+            SourceCoverage(name="wiki", kind="web", state="behind"),
+            SourceCoverage(name="drive", kind="web", state="current"),
+        ],
+        withheld={"unverified_copy": 2, "acl_stale": 1},
+    )
+    m.record_coverage("search.query", cov)
+    assert [a["reason"] for _, a in rec.calls] == [
+        "leg_partial",
+        "source_behind",
+        "withheld_unverified_copy",
+        "withheld_acl_stale",
+    ]
+    assert {k for _, a in rec.calls for k in a} == {"loom.operation", "reason"}
+    assert {a["loom.operation"] for _, a in rec.calls} == {"search.query"}
+
+
+def test_a_complete_answer_counts_nothing(monkeypatch) -> None:
+    rec = _Recorder()
+    monkeypatch.setattr(m, "_search_coverage_incomplete", rec)
+    cov = _coverage(legs=[LegCoverage(leg="memory", state="searched")], trimmed={"below_floor": 3})
+    assert cov.complete
+    m.record_coverage("memory.search", cov)
+    assert rec.calls == []

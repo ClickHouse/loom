@@ -128,6 +128,10 @@ the address given to `.base_url(...)`, else the profile alone, and
 `<server-url>` stands for an address the client does not accept or that holds
 an `@`. Match on the error variant, not on the text. On HTTP 401, the SDK asks
 the provider to replace the rejected token and resends once only if it changed.
+After an attempt that may have run, a token for another principal, or one whose
+principal the SDK cannot read, ends the call with that attempt's error, since the
+server replays a key only to its principal; an operation the server keeps no
+answer of (a read, or one of kind `idempotent, no replay`) is resent.
 Fixed API keys are not refreshed. These rules apply to both clients and to routes
 outside the op registry. See the
 [authentication contract](https://github.com/ClickHouse/loom/blob/main/sdk/rust/README.md#authentication)
@@ -374,7 +378,8 @@ read 512 deep. The depth is bounded while the answer is parsed, so every value
 of a key written twice counts. With a store a deeper answer is withheld; without
 one, decoding it into a type that keeps the nested value fails with
 `Error::Protocol`. An escape for half of a surrogate pair is read as U+FFFD, and
-a number of any length keeps its digits as written.
+a number of any length keeps its digits as written. A typed `f64` field holds the
+double nearest the number's digits, the value the other Loom clients read.
 
 `client.with_automatic_capture()` returns a client for what the application
 sends on its own: a hook, a callback, a background flush. Once the store reads

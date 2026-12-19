@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from server.core import org_quota, pg
+from server.core import governance_journal, org_quota, pg
 from server.core.ch import sequential_reads_active
 from server.core.errors import HoldsUnreadableError, LegalHoldError, ValidationError
 from server.core.leases import ClaimExpired
@@ -1024,6 +1024,22 @@ async def test_a_failed_table_cleanup_after_the_tombstone_counts_the_move(
     assert store["audited"][0]["subject"]["source_uris"] == [URI]
 
 
+async def test_the_table_cleanup_after_the_tombstone_runs_inside_the_source_removal(
+    store: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The source's removal wrote its record before the tombstone: the datasets delete that
+    # follows is one that record covers, not a removal of its own.
+    scopes: list[frozenset[str]] = []
+
+    async def forget(org: str, ns: str, through: dict[str, int]) -> None:
+        scopes.append(governance_journal.scope_tables())
+
+    monkeypatch.setattr(move.datasets_repo, "forget_published", forget)
+    assert _answers(await _run()) == [(URI, True, "")]
+    [scope] = scopes
+    assert {"loom.datasets", "loom.dataset_rows"} <= scope
+
+
 async def test_a_retry_after_a_delete_cut_off_between_its_retirement_and_tombstone(
     store: dict[str, Any],
 ) -> None:
@@ -1801,3 +1817,36 @@ async def test_unreadable_entries_at_the_target_answer_busy(
     kept.entries = RuntimeError("store down")
     assert _answers(await _run()) == [(URI, False, "busy")]
     assert store["copied"] == [] and store["deleted"] == []
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    [None, HeadMoved(URI), DocumentErased(), LegalHoldError("held"), HoldsUnreadableError("?")],
+)
+async def test_a_source_delete_the_store_refuses_writes_no_governance_record(
+    monkeypatch: pytest.MonkeyPatch, refusal: Exception | None
+) -> None:
+    """Fails when the source's tombstone, refused under the Postgres authority before its
+    commit wrote anything, leaves a governance record: replayed, it would delete a source
+    the move kept (the copy is taken back)."""
+    from server.core.store import governance_outbox
+
+    recorded: list[str] = []
+
+    async def insert_pg(rows: list[dict[str, Any]], *, conn: Any) -> None:
+        recorded.extend(r["kind"] for r in rows)
+
+    async def insert_one(row: Any, **_: Any) -> None:
+        if refusal is not None:
+            raise refusal
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(governance_outbox, "insert_pg", insert_pg)
+    monkeypatch.setattr(documents_repo, "insert_one", insert_one)
+    if refusal is None:
+        assert await move._delete_source(_doc("src")) is True
+        assert recorded == ["knowledge.move.source"]
+    else:
+        with pytest.raises(type(refusal)):
+            await move._delete_source(_doc("src"))
+        assert recorded == []

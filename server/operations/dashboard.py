@@ -207,10 +207,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "memory.keys",
             # an SDK reads raw turns; an agent searches them through loom_search
             "memory.recall",
-            # a coding plugin accepts or rejects the suggestions its person reviewed
-            "memory.suggestion_decide",
-            # an SDK or a coding plugin lists and counts the link and kind suggestions
-            "memory.suggestions",
             "observe.crystallize",
             "observe.record",
             "ops.capabilities",
@@ -325,6 +321,9 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             f"{AGENT_READ}: the assistant agent's SQL tool, which no dashboard page calls "
             "until the Assistant page's chat"
         ),
+        "knowledge.source.import_archive": (
+            f"{NOT_YET_IN_DASHBOARD}: Library → Sources, the source's Jobs section"
+        ),
         "knowledge.source.live": (
             "Requires a protected live result view; the dashboard reads stored copies"
         ),
@@ -360,4 +359,9 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "Experimental source worker setup; the dashboard has no team source view yet"
         ),
     },
+    # ---- live sources, until their tab
+    dict.fromkeys(
+        ("live.source.add", "live.source.list", "live.source.remove", "live.source.rotate"),
+        f"{NOT_YET_IN_DASHBOARD}: the Live tab under Library → Sources",
+    ),
 )

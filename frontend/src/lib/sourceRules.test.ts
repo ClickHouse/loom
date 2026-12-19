@@ -32,11 +32,13 @@ import {
   returnsNowLine,
   RULE_CHOICES,
   RULE_WORDS,
+  ruleAddedToast,
   ruleRemovalLine,
   rulesErrorLine,
   rulesInOrder,
 } from "./sourceRules";
 import { ApiError } from "./errors";
+import { ROLLOUT_LINE } from "./errorWords";
 
 const RULE = (over: Partial<RuleOut> = {}): RuleOut => ({
   rule_id: "r_14",
@@ -73,6 +75,12 @@ describe("a rule in words", () => {
     expect(ruleLabel(RULE({ kind: "document", value: { address: "zoom/a" }, note: "Board prep" }))).toBe("Board prep");
     expect(ruleLabel(RULE({ kind: "document", value: { address: "zoom/a" } }))).toBe("zoom/a");
     expect(ruleLabel(RULE({ kind: "unreadable", value: {} }))).toBe("A rule Loom couldn't read");
+    expect(ruleLabel(RULE({ kind: "author", value: { author_id: "U0123ABCD" } }))).toBe("Written by U0123ABCD");
+    expect(ruleLabel(RULE({ kind: "author", value: { non_human: "true" } }))).toBe("Written by a bot or integration");
+    expect(ruleLabel(RULE({ kind: "label", value: { label: "security" } }))).toBe("Labelled 'security'");
+    expect(ruleLabel(RULE({ kind: "container", value: { container_id: "C0123ABCD" } }))).toBe("In C0123ABCD");
+    expect(ruleLabel(RULE({ kind: "path_prefix", value: { path: "/eng/runbooks" } }))).toBe("Under /eng/runbooks");
+    expect(ruleLabel(RULE({ kind: "min_length", value: { chars: "200" } }))).toBe("Shorter than 200 characters");
   });
 
   // Fails when a count reads wrongly at one or at zero.
@@ -113,12 +121,25 @@ describe("the Exclusion rules section's words", () => {
   // rule, which is added from the Library.
   it("offers each source kind the rules the server takes, without a document rule", () => {
     expect(Object.fromEntries(Object.entries(RULE_CHOICES).map(([k, v]) => [k, v.map((c) => c.kind)]))).toEqual({
-      recording: ["title_contains", "participant", "meeting", "occurrence"],
-      gdrive: ["title_contains", "participant"],
-      notion: ["title_contains"],
-      linear: ["title_contains"],
-      slack: ["title_contains", "participant", "thread"],
+      recording: ["title_contains", "participant", "meeting", "occurrence", "min_length"],
+      gdrive: ["title_contains", "participant", "min_length"],
+      notion: ["title_contains", "min_length"],
+      linear: ["title_contains", "min_length"],
+      slack: ["title_contains", "participant", "thread", "author", "container", "min_length"],
     });
+  });
+
+  // Fails when a rule kind offered on a source has no words, or a length rule's toast says
+  // Loom never reads what it is only checked against once read.
+  it("words each offered kind and says a length rule keeps out what Loom read", () => {
+    for (const choices of Object.values(RULE_CHOICES))
+      for (const { label } of choices) expect(label).toMatch(/^Never (read|keep) .+…$/);
+    expect(ruleAddedToast("eng-chat", [], "min_length")).toBe(
+      "Added the exclusion rule to eng-chat. Loom never stores what it matches.",
+    );
+    expect(ruleAddedToast("eng-chat", [], "author")).toBe(
+      "Added the exclusion rule to eng-chat. Loom never reads what it matches.",
+    );
   });
 
   // Fails when rules leave number order (r_9 before r_14).
@@ -164,6 +185,15 @@ describe("the Exclusion rules section's words", () => {
     );
     expect(removeRuleLine(RULE(), "recording")).toBe(
       "Meetings titled '[privileged]' will be read and mined again from the next sync.",
+    );
+    expect(ruleRemovalLine(RULE({ kind: "min_length", value: { chars: "200" }, removed: 0 }), "slack")).toBe(
+      "Removing it: new threads shorter than 200 characters will be read again.",
+    );
+    expect(removeRuleLine(RULE({ kind: "author", value: { non_human: "true" } }), "slack")).toBe(
+      "Threads a bot or integration wrote will be read and mined again from the next sync.",
+    );
+    expect(removeRuleLine(RULE({ kind: "container", value: { container_id: "C0123ABCD" } }), "slack")).toBe(
+      "Threads in C0123ABCD will be read and mined again from the next sync.",
     );
     expect(returnsNowLine(500, false, "recording")).toBe(
       "At least 500 that Zoom still lists (last 30 days) come back now.",
@@ -332,5 +362,24 @@ describe("a Slack source's opt-out reaction and rules in words", () => {
     const e = new ApiError({ status: 422, code: "RULE_UNCHECKABLE", message, detail: {} });
     expect(rulesErrorLine(e, "slack")).toBe(message);
     expect(rulesErrorLine(e, "recording")).toBe(RULE_WORDS.uncheckable);
+  });
+
+  // Fails when the fleet gate's refusal reads as load, or load that asks for the same wait
+  // reads as an upgrade: the reason tells them apart, not the wait.
+  it("words the fleet gate by its reason", () => {
+    const gate = new ApiError({
+      status: 503,
+      code: "OVERLOADED",
+      message: "rollout",
+      detail: { reason: "rollout_incomplete", retry_after_s: 30 },
+    });
+    expect(rulesErrorLine(gate)).toBe(ROLLOUT_LINE);
+    const busy = new ApiError({
+      status: 503,
+      code: "OVERLOADED",
+      message: "busy",
+      detail: { retry_after_s: 30 },
+    });
+    expect(rulesErrorLine(busy)).toMatch(/^Loom is busy right now/);
   });
 });

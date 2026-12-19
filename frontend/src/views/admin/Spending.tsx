@@ -10,12 +10,15 @@ import { Table } from "@clickhouse/click-ui/Table";
 import { Tabs } from "@clickhouse/click-ui/Tabs";
 import { Title } from "@clickhouse/click-ui/Title";
 import {
+  lastDays,
   listCostRollup,
   getOrgBudgetStatus,
   getNamespace,
   reregisterNamespace,
   type CostRow,
   type CostGroupDim,
+  type CostMeasure,
+  type CostSummary,
   type BudgetStatus,
   type NamespaceInfo,
 } from "../../api";
@@ -26,6 +29,7 @@ import { NO_NAMESPACE_PICKED, needsRole, serverDecides, useNamespaceRoleRead } f
 import { holdsDirectRow, roleGap, scopedUnseen, unreadLine } from "../../lib/callReason";
 import { invalidateShared, sharedBudgetStatus } from "../../lib/sharedReads";
 import { useGrantRows } from "../../lib/useGrantRows";
+import { notApplied, notSupportedLine } from "../../lib/notApplied";
 import { Skeleton } from "../../components/Skeleton";
 import { ListState } from "../../components/ui/ListState";
 import { ListTime } from "../../components/ui/ListTime";
@@ -100,23 +104,41 @@ export function Spending() {
  * render the raw breakdown.
  */
 // How the cost table is pivoted. "namespace" is the operator's org-wide view
-// (namespace omitted → backend scopes by role); "user" / "model" route through
-// the per-event scan. operation is the default per-namespace breakdown. By model,
-// each row books that model's own cost, and an op of two models counts in both rows.
-// "turn", "run" and "session" roll up by a caller-declared id; a turn can span namespaces,
-// so they are org-wide for every role and the server sums each over the namespaces the
-// caller reads.
-type Breakdown = "operation" | "agent" | "user" | "model" | "namespace" | "turn" | "run" | "session";
+// (namespace omitted → backend scopes by role); "user", "model", "bot", "source" and
+// "group" route through the per-event scan. operation is the default per-namespace
+// breakdown. By model, each row books that model's own cost, and an op of two models
+// counts in both rows; by identity-provider group a call counts in each of its caller's
+// groups. "turn", "run" and "session" roll up by a caller-declared id; a turn can span
+// namespaces, so they are org-wide for every role and the server sums each over the
+// namespaces the caller reads.
+type Breakdown =
+  | "operation"
+  | "agent"
+  | "user"
+  | "model"
+  | "bot"
+  | "source"
+  | "group"
+  | "namespace"
+  | "turn"
+  | "run"
+  | "session";
 const BREAKDOWN_QUERY: Record<Breakdown, { groupBy: CostGroupDim[]; orgWide?: boolean }> = {
   operation: { groupBy: ["day", "agent", "operation"] },
   agent: { groupBy: ["day", "agent"] },
   user: { groupBy: ["day", "user_id"] },
   model: { groupBy: ["day", "model"] },
+  bot: { groupBy: ["day", "bot"] },
+  source: { groupBy: ["day", "source"] },
+  group: { groupBy: ["day", "idp_group"] },
   namespace: { groupBy: ["day", "namespace"], orgWide: true },
   turn: { groupBy: ["prompt_id"], orgWide: true },
   run: { groupBy: ["run_id"], orgWide: true },
   session: { groupBy: ["session_id"], orgWide: true },
 };
+// The breakdown whose rows overlap: its totals are the server's, never a sum of its rows.
+const GROUP_OVERLAP_LINE =
+  "A call counts once for each of its caller's groups, so rows overlap; the total counts each call once.";
 
 // The breakdowns by a declared id, each with the id column its rows carry.
 const TURN_DIM = { turn: "prompt_id", run: "run_id", session: "session_id" } as const;
@@ -142,6 +164,8 @@ function SpendTab() {
   const [totalOps, setTotalOps] = useState(0);
   // The server's count of those ops that called a model with no price, each once.
   const [totalUnpriced, setTotalUnpriced] = useState(0);
+  // The server's spend over the window, each op once: the group breakdown's rows overlap.
+  const [serverCost, setServerCost] = useState<number | null>(null);
   const [budget, setBudget] = useState<BudgetStatus | null>(null);
   const [orgBudget, setOrgBudget] = useState<BudgetStatus | null>(null);
   const [pickedBreakdown, setPickedBreakdown] = useState<Breakdown>("operation");
@@ -252,6 +276,7 @@ function SpendTab() {
             setTotalOps(r.total_ops);
             setTotalUnpriced(r.total_unpriced_ops ?? 0);
             setServed(r.group_by_values ?? []);
+            setServerCost(r.total_cost_usd ?? null);
             setRowsBy(breakdown);
           }
         })
@@ -320,7 +345,20 @@ function SpendTab() {
                     ),
                 },
               ]
-            : [{ header: "Namespace", cell: (r) => <span className="font-mono text-xs">{r.namespace || "—"}</span> }];
+            : breakdown === "bot"
+              ? [{ header: "Bot", cell: (r) => labelCell(r.bot, "— no bot") }]
+              : breakdown === "source"
+                ? [{ header: "Source", cell: sourceCell }]
+                : breakdown === "group"
+                  ? [{ header: "Identity-provider group", cell: (r) => labelCell(r.idp_group, "— in no group") }]
+                  : [
+                      {
+                        header: "Namespace",
+                        cell: (r) => <span className="font-mono text-xs">{r.namespace || "—"}</span>,
+                      },
+                    ];
+  // A call counts in each of its caller's groups: no sum of these rows is a total.
+  const overlapping = rowsBy === "group";
 
   // A turn with only free calls is still a turn: its rows skip the zero-cost filter, and the
   // id search narrows them instead.
@@ -342,6 +380,7 @@ function SpendTab() {
     totalTokens += r.tokens || 0;
     totalEmbedTokens += r.embed_tokens || 0;
   }
+  if (overlapping) totalCost = serverCost ?? 0;
   const days = Array.from(byDay.entries()).sort();
   const maxCost = Math.max(0.0001, ...days.map(([, c]) => c));
   // Ops that called a model with no price leave their cost out of every total here. The Model
@@ -539,14 +578,18 @@ function SpendTab() {
               value={`$${totalCost.toFixed(4)}`}
               hint="upstream model and embedding calls, on priced models"
             />
-            <Stat label="LLM tokens" value={fmt(totalTokens)} hint="extraction / classify / rerank" />
-            <Stat label="Embed tokens" value={fmt(totalEmbedTokens)} hint="memory + knowledge writes" />
+            {/* Overlapping rows sum to no token total; the server's totals carry none. */}
+            {!overlapping && <Stat label="LLM tokens" value={fmt(totalTokens)} hint="extraction / classify / rerank" />}
+            {!overlapping && (
+              <Stat label="Embed tokens" value={fmt(totalEmbedTokens)} hint="memory + knowledge writes" />
+            )}
           </div>
+          {overlapping && <p className="-mt-3 mb-6 text-xs text-text-muted">{GROUP_OVERLAP_LINE}</p>}
 
           {/* Cost-by-day chart only renders when any row has a `day` value.
               When everything's null (e.g. all rows are aggregated-without-day
-              groups), skip the empty chart entirely. */}
-          {days.some(([d]) => d !== "—") && (
+              groups), skip the empty chart entirely. Overlapping rows sum to no day's cost. */}
+          {!overlapping && days.some(([d]) => d !== "—") && (
             <div className="rounded-2xl border border-border bg-surface p-5 mb-6">
               <Title type="h2" size="sm" className="mb-4">
                 Cost by day
@@ -591,6 +634,9 @@ function SpendTab() {
               {!!identity.namespace && <Select.Item value="agent">By agent</Select.Item>}
               {!!identity.namespace && <Select.Item value="user">By user</Select.Item>}
               {!!identity.namespace && <Select.Item value="model">By model</Select.Item>}
+              {!!identity.namespace && <Select.Item value="bot">By bot</Select.Item>}
+              {!!identity.namespace && <Select.Item value="source">By source</Select.Item>}
+              {!!identity.namespace && <Select.Item value="group">By identity-provider group</Select.Item>}
               {isOrgAdmin && <Select.Item value="namespace">By namespace (org-wide)</Select.Item>}
               {!!identity.namespace &&
                 (Object.keys(TURN_DIM) as TurnBreakdown[]).map(
@@ -685,6 +731,8 @@ function SpendTab() {
           )}
         </>
       )}
+      {/* Keyed apart from AgentSpend, its sibling, so a namespace switch drops the last answer. */}
+      {readsUsage && <MeasuresSection key={`measures:${rowsKey}`} org={identity.org} namespace={identity.namespace} />}
       {/* Keyed so one namespace's spend never paints under another's badge. */}
       {identity.namespace && <AgentSpend key={rowsKey} />}
     </>
@@ -810,6 +858,134 @@ function TopOps({ ops }: { ops: { op: string; n: number }[] }) {
           </TipTarget>
         </>
       )}
+    </span>
+  );
+}
+
+const MEASURES: CostMeasure[] = ["storage", "index_memory", "compute"];
+const MEASURE_DAYS = 7;
+
+/** Bytes on disk, loaded vector index bytes and ClickHouse CPU seconds per namespace, read
+ *  on request: the read scans every table the namespace has rows in and the query log. */
+function MeasuresSection({ org, namespace }: { org: string; namespace: string }) {
+  const [answer, setAnswer] = useState<CostSummary | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const read = () => {
+    setBusy(true);
+    setError(null);
+    listCostRollup(
+      { org, namespace },
+      { days: MEASURE_DAYS, groupBy: ["namespace"], orgWide: !namespace, measures: MEASURES },
+    )
+      .then(setAnswer)
+      .catch(setError)
+      .finally(() => setBusy(false));
+  };
+  const windowStart = lastDays(MEASURE_DAYS).from_date;
+  const estimated = answer?.estimated === true;
+  // A server a release behind answers the ledger sums alone and names `measures` as ignored.
+  const unsupported = !!answer && notApplied(answer, ["measures"]).length > 0;
+  return (
+    <div className="rounded-2xl border border-border bg-surface p-5 mb-6">
+      <div className="flex items-baseline justify-between gap-3 mb-2">
+        <Title type="h2" size="sm">
+          Storage, index memory and compute
+        </Title>
+        <Button type="secondary" htmlType="button" className="shrink-0" onClick={read} disabled={busy}>
+          {answer ? "Measure again" : "Measure"}
+        </Button>
+      </div>
+      <p className="m-0 mb-3 text-xs text-text-muted leading-relaxed">
+        Each namespace's bytes on disk and loaded vector index memory today, and the ClickHouse CPU seconds of its calls
+        and source syncs over the last {MEASURE_DAYS} days.
+      </p>
+      {busy && (
+        <LoadingSkeleton label="Measuring storage, index memory and compute">
+          <Skeleton className="h-20 w-full" />
+        </LoadingSkeleton>
+      )}
+      {!busy && !!error && <ListState kind="error" things="measures" error={error} onRetry={read} />}
+      {!busy && !error && unsupported && <p className="m-0 text-xs text-text-muted">{notSupportedLine("measures")}</p>}
+      {!busy && !error && answer && !unsupported && (
+        <>
+          {estimated && <p className="m-0 mb-2 text-xs text-text-muted">Estimated at this deployment's unit prices.</p>}
+          {!!answer.compute_from && answer.compute_from > windowStart && (
+            <p className="m-0 mb-2 text-xs text-text-muted">
+              The query log holds compute from {answer.compute_from}; earlier days count none.
+            </p>
+          )}
+          <Table
+            aria-label="Storage, index memory and compute by namespace"
+            size="sm"
+            headers={[
+              { label: "Namespace" },
+              { label: "Storage", width: "110px" },
+              { label: "Index memory", width: "120px" },
+              { label: "CPU s", width: "90px" },
+              ...(estimated ? [{ label: "Est. $", width: "90px" }] : []),
+            ]}
+            rows={answer.rows.map((r, i) => ({
+              id: i,
+              items: [
+                { label: <span className="font-mono text-xs">{r.namespace || "—"}</span> },
+                { label: <span className="tabular text-xs">{bytes(r.storage_bytes)}</span> },
+                { label: <span className="tabular text-xs">{bytes(r.index_memory_bytes)}</span> },
+                { label: <span className="tabular text-xs">{cpuSeconds(r.compute_cpu_s)}</span> },
+                ...(estimated
+                  ? [{ label: <span className="tabular font-mono text-xs">{usd(r.estimated_cost_usd)}</span> }]
+                  : []),
+              ],
+            }))}
+          />
+          <p className="m-0 mt-2 text-xs tabular text-text-muted">
+            Total: {bytes(answer.total_storage_bytes)} storage, {bytes(answer.total_index_memory_bytes)} index memory,{" "}
+            {cpuSeconds(answer.total_compute_cpu_s)} CPU s
+            {estimated && `, ${usd(answer.total_estimated_cost_usd)} estimated`}
+          </p>
+        </>
+      )}
+    </div>
+  );
+}
+
+/** A byte count in binary units, the unit the unit prices use. */
+function bytes(n: number | null | undefined): string {
+  if (n == null) return "—";
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  let value = n;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  return unit === 0 ? `${value} B` : `${value.toFixed(1)} ${units[unit]}`;
+}
+
+function cpuSeconds(n: number | null | undefined): string {
+  return n == null ? "—" : n.toFixed(2);
+}
+
+function usd(n: number | null | undefined): string {
+  return n == null ? "—" : `$${n.toFixed(4)}`;
+}
+
+/** A dimension's value, or what an empty one means. */
+function labelCell(value: string | null | undefined, none: string): ReactNode {
+  return value ? <span className="font-mono text-xs">{value}</span> : <span className="text-text-muted">{none}</span>;
+}
+
+/** A source by name, a removed one's included, its id on hover; an id the registry no longer holds, or a source
+ *  not readable here, reads "unknown source". */
+function sourceCell(r: CostRow): ReactNode {
+  if (!r.source) return <span className="text-text-muted">— no source</span>;
+  return r.source_name ? (
+    <span className="font-mono text-xs" title={r.source}>
+      {r.source_name}
+    </span>
+  ) : (
+    <span className="italic text-text-muted" title={r.source}>
+      unknown source
     </span>
   );
 }

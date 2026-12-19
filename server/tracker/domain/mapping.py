@@ -19,9 +19,9 @@ backquoted and literals quoted. Reads still run with the tracker's read-only
 credential.
 
 What loom decides, not the mapping: an item's `id` is always
-`uuid5(NAMESPACE_DNS, "<kind>:<source_id>")` — loom derives it locally to walk
-`edges` — so it is rendered from the mapped `source_id`, and an edge's
-`from_id` / `to_id` from its ends' mapped references.
+`uuid5(NAMESPACE_DNS, "<kind>:<source_id>")`, the form an edge row names its
+ends by, since a far end resolves by row id; so it is rendered from the mapped
+`source_id`, and an edge's `from_id` / `to_id` from its ends' mapped references.
 """
 
 from __future__ import annotations
@@ -31,7 +31,9 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
+from server.tracker.domain.columns import INSTANCES
 from server.tracker.domain.contract import concrete_type, default_expr, family_ok, uuid5_sql
+from server.tracker.domain.current import retired_from_state
 
 MAPPING_VERSION = 1
 
@@ -255,6 +257,23 @@ def parse(raw: Any) -> SourceMapping | None:
     return SourceMapping(tables=tables, version=version)
 
 
+def deferred(mapping: SourceMapping) -> list[str]:
+    """The tables and columns of `mapping` a submitted one may not name
+    (`columns.MAPPING_DEFERRED_TABLES` and `MAPPING_DEFERRED_COLUMNS`), as
+    `table` or `table.column`."""
+    from server.tracker.domain.columns import MAPPING_DEFERRED_COLUMNS, MAPPING_DEFERRED_TABLES
+
+    return sorted(
+        [t for t in mapping.tables if t in MAPPING_DEFERRED_TABLES]
+        + [
+            f"{t}.{c}"
+            for t, tmap in mapping.tables.items()
+            for c in tmap.columns
+            if c in MAPPING_DEFERRED_COLUMNS
+        ]
+    )
+
+
 def final_for_engine(engine: str) -> bool:
     """Whether reads of a table with this engine should dedupe with FINAL."""
     e = engine or ""
@@ -283,7 +302,8 @@ def derived_default(logical: str, col: str, tmap: TableMap, cols: dict[str, str]
     ones — generic facts about issues and PRs, not any one tracker's: a PR's
     state from whether it merged and closed, when it merged from when it
     closed, when an item last changed from when it opened and closed, a PR's
-    number from its PR number. None = the typed default."""
+    number from its PR number, whether an instance is retired from its state.
+    None = the typed default."""
 
     def m(c: str, fam: str) -> str:
         return _column_sql(logical, c, fam, tmap, cols)
@@ -312,6 +332,8 @@ def derived_default(logical: str, col: str, tmap: TableMap, cols: dict[str, str]
         created = m("created_at", "DateTime")
         closed = m("closed_at", "DateTime") if _mapped(tmap, "closed_at") else epoch
         return f"greatest({created}, {closed})"
+    if logical == INSTANCES and col == "is_retired" and _mapped(tmap, "state"):
+        return retired_from_state(m("state", "String"))
     return None
 
 

@@ -174,7 +174,7 @@ def test_a_mapped_table_supplies_every_column_the_statements_read() -> None:
         "FROM `acme`.`issues`)"
     )  # MergeTree: no FINAL
     assert "ifNull(toDateTime64(`closed_at`, 3), toDateTime64(0, 3)) AS `closed_at`" in sql
-    # the id is derived, exactly as namespaces.doc_id computes it
+    # the id is derived, exactly as `item_ids.legacy_id` computes the older form
     assert "6ba7b8109dad11d180b400c04fd430c8" == uuid.NAMESPACE_DNS.hex
     assert "'github_issue_private:', 'github_issue:')" in sql
     replacing = m.TableMap(

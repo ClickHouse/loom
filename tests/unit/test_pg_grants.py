@@ -216,6 +216,12 @@ async def test_the_copy_pages_in_key_order_and_leaves_clickhouse_as_it_is() -> N
     assert all(sql.startswith("SELECT") for sql in ch.sent)
 
 
+def test_the_boot_runs_the_copy_under_the_step_its_readers_wait_for() -> None:
+    from server import boot
+
+    assert boot.MODE_STEPS[pg_grants.STEP] is boot._copy_grants
+
+
 # -- ClickHouse-only: what it sends, as ever ---------------------------------------------
 
 
@@ -282,24 +288,6 @@ async def test_postgres_reads_the_live_grant_leg_of_in_use_from_the_head(
     assert "FROM loom.namespace_grants WHERE org = $1 LIMIT 1" in sent[1]
     (statement,) = ch.reads
     assert "namespace_grants" not in statement and "loom.memory_webhooks" in statement
-
-
-async def test_a_reconcile_runs_the_grants_copy_and_sends_clickhouse_nothing(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from server.cli import restore
-    from server.core import mode_steps
-
-    ran: list[tuple[str, Any]] = []
-
-    async def run_once(name: str, step: Any) -> None:
-        ran.append((name, step.clear))
-
-    monkeypatch.setattr(mode_steps, "run_once", run_once)
-    ch = _CH([])
-    await restore._grants_head(ch, [])
-    assert ran == [("head_copied:namespace_grants", None)]
-    assert ch.sent == []
 
 
 # -- Postgres-mode reads ------------------------------------------------------------------
@@ -373,33 +361,36 @@ async def test_a_one_spelling_subject_reads_its_grant_map_from_postgres_alone(
         assert fetch.sent[-1][1] == ("acme", [subject], [])
 
 
-class _Spellings:
-    """ClickHouse, answering the person map of the spellings each statement binds."""
-
-    def __init__(self) -> None:
-        self.bound: list[list[str]] = []
-
-    async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        self.bound.append(params["spellings"])
-        return [{"spelling": s, "person": "person:" + s} for s in params["spellings"]]
-
-
-async def test_the_people_read_binds_its_spellings_a_chunk_a_statement(
+async def test_the_people_map_reads_the_registry_and_links_heads_in_one_statement(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A namespace that thousands were ever granted: no statement's parameter passes the
-    field ClickHouse takes (`ch_params`)."""
-    from server.core import ch_params
+    """Each spelling ever granted folds into the least handle of a verified account it names,
+    a spelling no such account names into itself lowered, and a subject of one spelling into
+    itself: one statement for the subjects, one for the accounts, none to ClickHouse."""
     from server.identity.store import grants
 
-    subjects = [f"user{i:05}@example.com" for i in range(6000)] + ["agent:bot"]
-    monkeypatch.setattr(pg, "fetch", _Fetches([{"subject": s} for s in subjects]))
-    ch = _Spellings()
-    found, persons = await grants._persons("acme", ["ns"], ch)  # type: ignore[arg-type]
-    assert len(ch.bound) > 1
-    assert all(ch_params.fits(chunk) for chunk in ch.bound)
-    assert sorted(s for chunk in ch.bound for s in chunk) == sorted(subjects[:-1])
-    assert persons[0] == "person:user00000@example.com" and persons[-1] == "agent:bot"
+    subjects = ["Ann@x.io", "ann", "bob@x.io", "agent:bot", "Carol@x.io"]
+    accounts = [
+        {"owner_email": "ann", "contact_email": "ann@x.io"},
+        {"owner_email": "zed", "contact_email": "bob@x.io"},
+        {"owner_email": "bob", "contact_email": "bob@x.io"},
+    ]
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        sent.append((sql, args))
+        if "loom.namespace_grants" in sql:
+            return [{"subject": s} for s in subjects]
+        return accounts
+
+    monkeypatch.setattr(pg, "fetch", fetch)
+    found, persons = await grants._persons("acme", ["ns"])
+    assert found == subjects
+    assert persons == ["ann", "ann", "bob", "agent:bot", "carol@x.io"]
+    (_, people), (sql, args) = sent
+    assert people == ("acme", ["ns"])
+    assert "loom.sso_links" in sql and "loom.namespaces" in sql
+    assert args == ("acme", ["ann", "ann@x.io", "bob@x.io", "carol@x.io"])
 
 
 async def test_the_membership_visits_bind_no_namespace_list(

@@ -18,7 +18,7 @@ The org's users, each with their namespace grants, last activity and whether the
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str \| None` | `None` | The namespace the op reads or writes. |
-| `include_service_accounts` | `bool` | `False` | Also list subjects with neither a contact email nor a password (service accounts); off, they are left out. |
+| `include_service_accounts` | `bool` | `False` | Also list the subjects of the service-account form (`sa:…`); off, they are left out. |
 | `limit` | `int` | `200` | Users per page, in subject order; 1 to 1,000. |
 | `cursor` | `str \| None` | `None` | Resume after the previous page with the same filters; unset for the first page. |
 
@@ -31,5 +31,6 @@ The org's users, each with their namespace grants, last activity and whether the
 | `total_pending_elevations` | `int` | Grants on this page with an unapproved elevation request. |
 | `total_active_last_7d` | `int` | Users on this page with an audit row in the last 7 days. |
 | `platform_admins_configured` | `list[str]` | The configured platform-admin identities, sorted; empty unless the caller is a platform admin (or auth is off). |
+| `org_admin_count` | `int \| None` | The org's live org admins, counted across all pages: `org.admin.remove` refuses the last one. |
 
 <!-- prettier-ignore-end -->

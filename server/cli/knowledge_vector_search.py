@@ -75,7 +75,7 @@ def _trade(out: dict[str, Any]) -> list[str]:
         reference_line(out),
         f"An HNSW index of this namespace's {out['chunks_live']:,} chunks: about "
         f"{size(cost['storage_bytes'])} more storage, {size(cost['memory_bytes'])} of "
-        f"ClickHouse index cache, about {minutes:,} min to build.",
+        f"ClickHouse vector index memory, about {minutes:,} min to build.",
         "hnsw may be set." if out["eligible"] else f"hnsw may not be set: {out['refusal']}",
     ]
 
@@ -91,11 +91,20 @@ def _class_defaults(out: dict[str, Any]) -> list[str]:
     return ["Class defaults: " + "; ".join(parts)] if parts else []
 
 
+# How the server counted the loaded bytes; a server one release behind says nothing.
+_COUNTED_BY = {"observed": " (observed)", "block_capacity": " (block model)"}
+
+
 def _show_status(out: dict[str, Any]) -> None:
     lines = [f"Method: {out['method']} ({_LABELS.get(out['method'], out['method'])})"]
     state = f"State: {out['state']}"
+    limit = out.get("budget_limit") or ""
     if out["serving"]:
         state += ", serving searches that set only their query"
+    elif out["reason"] == "held" and limit:
+        state += f", held by {limit}: {out['detail']}"
+    elif out["reason"] == "queued" and limit:
+        state += f", queued ({limit}): {out['detail']}"
     elif out["reason"]:
         state += f" ({out['reason']}): {out['detail']}"
     lines.append(state)
@@ -104,7 +113,8 @@ def _show_status(out: dict[str, Any]) -> None:
             f"Index: {out['embedding_model']}, {out['embedding_dim']:,} dimensions; "
             f"{out['chunks_indexed']:,} of {out['chunks_live']:,} chunks indexed in "
             f"{out['parts']:,} parts, {out['dead_share']:.1%} dead rows; "
-            f"{size(out['index_bytes'])} on disk, {size(out['memory_bytes'])} loaded."
+            f"{size(out['index_bytes'])} on disk, {size(out['memory_bytes'])} loaded"
+            f"{_COUNTED_BY.get(out.get('memory_counted_by') or '', '')}."
         )
         if out["checked_recall"] is not None:
             lines.append(

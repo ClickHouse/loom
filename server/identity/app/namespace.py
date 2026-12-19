@@ -13,19 +13,26 @@ import asyncio
 import logging
 import time
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager, nullcontext
+from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
 from clickhouse_connect.driver.exceptions import ClickHouseError
 
-from server.auth import identity_index
+from server.auth import identity_index, namespace_rows
 from server.auth.aliases import lowered, subject_aliases
 from server.auth.claim_codes import CLAIMED_TAG
 from server.auth.grant_claims import account_change, retention_clauses_change
 from server.auth.sharing import PERSONAL_ALIAS, is_collection, is_personal
-from server.core import grant_cache, pg, pg_registry, request_work
+from server.core import (
+    governance_journal,
+    grant_cache,
+    pg,
+    pg_namespace_types,
+    pg_registry,
+    request_work,
+)
 from server.core.ch import CHClient, get_client
 from server.core.ch_params import none_of
 from server.core.cursors import decode_bound_key, encode_bound_key
@@ -84,6 +91,8 @@ from server.knowledge.app.sources import (
 )
 from server.knowledge.domain.legal_holds import HoldsUnreadable, unreadable_message
 from server.memory.app import namespace_retrieval_defaults as _rd
+from server.memory.app.namespace_types import declared_row
+from server.memory.app.provenance import writer_actor
 from server.memory.domain import code_change, curator, review_policy
 from server.observability import audit, budget, degradations
 from server.observability.budget_shape import note_budget_shape
@@ -823,23 +832,26 @@ async def refuse_taken_name(org: str, namespace: str, caller: str, ch: Any) -> N
 
 
 async def _write_registered(
-    ch: CHClient, org: str, row: dict[str, Any], *, rule_changed: bool
+    ch: CHClient,
+    org: str,
+    row: dict[str, Any],
+    types: list[dict[str, Any]],
+    *,
+    rule_changed: bool,
 ) -> None:
-    """Write a registered row. Under Postgres the claim cap's account ties move with it, and
-    it waits for its mirror row at the end of the handler (`pg_registry.landing`)."""
-    from server.auth.authz import identity_write
-
-    if pg.enabled():
-        await pg_registry.write([row], grants=True)
-        return
-    with identity_write(org):
-        # A changed rule is in the table before the call answers: the next write, through
-        # any replica, reads it.
-        await ch.insert(
-            "loom.namespaces",
-            [row],
-            settings={"async_insert": 0, "wait_for_async_insert": 1} if rule_changed else None,
-        )
+    """Write a registered row. Under Postgres the claim cap's account ties and the call's
+    types commit with it, and it waits for its mirror row at the end of the handler
+    (`pg_registry.landing`); ClickHouse-only writes the types after the admin grant. A
+    changed rule is in the table before the call answers: the next write, through any
+    replica, reads it."""
+    await namespace_rows.write(
+        org,
+        [row],
+        grants=True,
+        ch=ch,
+        settings={"async_insert": 0, "wait_for_async_insert": 1} if rule_changed else None,
+        beside=lambda conn: pg_namespace_types.put(conn, types),
+    )
 
 
 @pg_registry.landing()
@@ -883,6 +895,8 @@ async def handle_namespace_register(
         await _refuse_warm_days_without_a_volume(input, ch)
         await _refuse_table_ttl_under_holds(input, existing)
         now = naive_utc_now_seconds()
+        # The call's per-tag config registry; the underlying column is `memory_type`.
+        types = [declared_row(input.org, input.namespace, cfg, now) for cfg in input.tag_registry]
         lowers, lengthens = await _judge_retention(input, existing, ch)
         row = registry_row(
             input, existing, now, retention_lowered=lowers, retention_lengthened=lengthens
@@ -917,7 +931,7 @@ async def handle_namespace_register(
         async with retention_admitted(row, existing, lengthens, ch), indexed:
             if revived:
                 await identity_index.account_reactivated(revived, input.org)
-            await _write_registered(ch, input.org, row, rule_changed=bool(rule_by))
+            await _write_registered(ch, input.org, row, types, rule_changed=bool(rule_by))
         if rule_by:
             await audit.emit(
                 "namespace.review_policy",
@@ -947,25 +961,11 @@ async def handle_namespace_register(
     if existing is None:
         await insert_admin_grant(ch, input.org, input.namespace, caller)
 
-    # Per-tag config registry; the underlying column is `memory_type`.
-    if input.tag_registry:
-        rows = [
-            {
-                "org": input.org,
-                "namespace": input.namespace,
-                "memory_type": cfg.memory_type,
-                "retention_days": cfg.retention_days,
-                "dedup_threshold": cfg.dedup_threshold,
-                "hot_quota": cfg.hot_quota,
-                "conflict_policy": cfg.conflict_policy or "",
-                "created_at": now,
-                "updated_at": now,
-            }
-            for cfg in input.tag_registry
-        ]
+    # Under Postgres the types committed with the namespace's row.
+    if types and not pg.enabled():
         await ch.insert(
             "loom.namespace_types",
-            rows,
+            types,
             settings={"async_insert": 0, "wait_for_async_insert": 1},
         )
 
@@ -1502,23 +1502,41 @@ async def handle_namespace_delete(
         raise ValidationError("a personal collection goes only with its user's erasure")
     if is_collection(input.namespace):
         raise ValidationError("a collection is deleted with collection.delete, with what it holds")
-    return await delete_namespace(input.org, input.namespace)
+    return await delete_namespace(input.org, input.namespace, record=True)
 
 
 @pg_registry.landing()
-async def delete_namespace(org: str, namespace: str) -> NamespaceDeleteOutput:
-    """`namespace.delete`'s write, and `collection.delete`'s once its purge ran."""
-    from server.auth.authz import identity_write
+async def delete_namespace(
+    org: str, namespace: str, *, record: bool = False
+) -> NamespaceDeleteOutput:
+    """`namespace.delete`'s write, which `record`s its removal, and `collection.delete`'s
+    once its purge ran, inside that op's removal."""
 
     ch = get_client()
     # The sources lease first, as code.repo.remove takes it, so an add sees the delete.
-    async with sources_lease(org, namespace), account_change(org, namespace):
+    async with (
+        sources_lease(org, namespace),
+        account_change(org, namespace),
+        AsyncExitStack() as recorded,
+    ):
         # Read under the lock a placement writes under: a hold placed first refuses the
         # delete, and one placed after finds the namespace removed (`namespace_gc` then
         # skips it while the hold is active).
         from server.knowledge.app.legal_holds import assert_namespace_not_held
 
         await assert_namespace_not_held(org, namespace, removal="delete")
+        if record:
+            # Once no hold refuses the delete, before its first write. namespace_gc deletes
+            # what the namespace holds once it is idle: this record covers it.
+            await recorded.enter_async_context(
+                governance_journal.removal(
+                    "namespace.delete",
+                    org=org,
+                    namespace=namespace,
+                    body={"namespace": namespace},
+                    actor=writer_actor(),
+                )
+            )
         # SELECT * so the soft-delete row mirrors EVERY column forward; a
         # partial RMT insert would reset omitted columns to schema defaults.
         existing = await namespaces_repo.fetch_row(org, namespace, ch=ch)
@@ -1535,19 +1553,21 @@ async def delete_namespace(org: str, namespace: str) -> NamespaceDeleteOutput:
                 deleted=closed, namespace=namespace, updated_at=now, sources_retired=retired
             )
         active = bool(existing.get("active", False))
-        if active and pg.enabled():
-            # The claim cap reads which accounts tie a person's spellings from this row.
-            await pg_registry.change(
-                org, namespace, lambda held: held and {**held, "active": False}, grants=True
-            )
-            namespace_kinds.forget(org, namespace)
-        elif active:
-            row = dict(existing)
-            row["active"] = False
+        if active:
             # Never behind the row it replaces: on a tie the row inserted last wins.
-            row["updated_at"] = max(now, existing["updated_at"])
-            with identity_write(org):
-                await ch.insert("loom.namespaces", [row])
+            closed_row = {
+                **existing,
+                "active": False,
+                "updated_at": max(now, existing["updated_at"]),
+            }
+            # The claim cap reads which accounts tie a person's spellings from this row.
+            await namespace_rows.write(
+                org,
+                [closed_row],
+                edit=lambda held: held and {**held, "active": False},
+                grants=True,
+                ch=ch,
+            )
             namespace_kinds.forget(org, namespace)  # its fan-outs here stop reading it at once
         if existing.get("kind") == "collection":
             # The tree last, and on every delete: only it decides access, so a

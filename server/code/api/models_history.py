@@ -813,7 +813,8 @@ class CatchUpGroup(BaseModel):
 class CodeCatchUpOutput(BaseModel):
     # Where the list started: `receipt` (your position here), `date` (a date, a time or a
     # `next_since` token), `commit`, or `default` (the last 30 days: no position of yours
-    # here within the 190 days receipts are kept, or receipts off).
+    # here within the days receipts are kept, `retention_read_receipts_days`, or receipts
+    # off).
     since_resolved: Literal["receipt", "date", "commit", "default"] = "default"
     # The start of the window, ISO 8601 UTC; a pull request merged in that second after
     # the position's pull request is listed.

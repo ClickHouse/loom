@@ -82,6 +82,9 @@ export const PAGE_OP_MIN_ROLE = {
   "consolidations.list": "viewer",
   "conflicts.allowlist_list": "viewer",
   "memory.proposals": "viewer",
+  // The Review queue's Suggestions tab: its list, and its Accept and Reject.
+  "memory.suggestions": "viewer",
+  "memory.suggestion_decide": "writer",
   // The Memories view's "Usage audit" panel offers the button only to a role that reaches
   // `namespace.audit`; the mentor brief reads the ledger for one agent, and a viewer of the
   // namespace may ask.

@@ -32,6 +32,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections.abc import Mapping
 from typing import Any
 
 from server.auth.directory import DirectoryNotWired, directory
@@ -85,6 +86,8 @@ IDENTIFIER_KEYS: frozenset[str] = frozenset(
         "definitions_partial",
         "source_uri",
         "source",
+        # The registered source a request proved or a sync turn ran for: an id.
+        "source_id",
         "subject",
         "entity",
         "category",
@@ -97,6 +100,10 @@ IDENTIFIER_KEYS: frozenset[str] = frozenset(
         "outcome",
         "kind",
         "scope",
+        # search.query: the corpora a call selected and how much of its coverage block it
+        # asked for, so the share of narrowed searches is one GROUP BY away.
+        "sections",
+        "coverage",
         "search_mode",
         # knowledge.search: whether its literal matched as a whole identifier; never the
         # literal itself.
@@ -381,6 +388,8 @@ UNPLACED_ROW_KEYS: frozenset[str] = frozenset(
         "status",
         "decision",
         "outcome",
+        "sections",
+        "coverage",
         "search_mode",
         "contains_whole",
         "read_scope",
@@ -780,16 +789,18 @@ def request_work_columns(work: Any) -> dict[str, str]:
     aside); `out_ch_share_wait_ms` and `out_ch_share_peak`, the longest wait for a slot of
     the pool's share and the most share slots held at once; `out_pg_statements`,
     `out_pg_elapsed_ms`, `out_pg_wait_ms` from the bag's pooled Postgres statements and wait;
-    `out_provider_wait_ms`, its waits on model providers, which its Loom time leaves out;
+    `out_provider_wait_ms`, its waits on model providers and live sources, which its Loom
+    time leaves out;
     `out_injected_facts` / `out_injected_chunks` from identifier injection; `schema_skipped`
     — the tables a pending migration creates that a leg tried to read and continued without;
     `out_marked_sections`, the knowledge hits it served ranked lower for an open mark on
     their section, a JSON array of `namespace|source_uri#section_key`;
     `out_document_sections`, the covering sections a memory.for_file answer printed, a
-    JSON array of the same form; and, when the handler marked stages of its own and the
-    result carries no `retrieval_work` partition (memory.ask), the `out_stage_ms` stage
-    columns from the bag's partition. Pure; anything odd yields nothing; a bag that
-    recorded nothing yields nothing."""
+    JSON array of the same form; `out_idempotent_replay`, how the call's idempotency key
+    answered it (`replayed`, `committed` or `refused`); and, when the handler marked
+    stages of its own and the result carries no `retrieval_work` partition (memory.ask),
+    the `out_stage_ms` stage columns from the bag's partition. Pure; anything odd yields
+    nothing; a bag that recorded nothing yields nothing."""
     if work is None:
         return {}
     out: dict[str, str] = {}
@@ -837,6 +848,9 @@ def request_work_columns(work: Any) -> dict[str, str]:
         if isinstance(sections, list) and sections:
             # bounded where it is noted: three entries, each URI cut at 160 characters
             out[RESULT_PREFIX + "document_sections"] = _json_list(sections)
+        replay = getattr(work, "idempotent_replay", "")
+        if isinstance(replay, str) and replay:
+            out[RESULT_PREFIX + "idempotent_replay"] = replay
     except Exception:  # noqa: BLE001 — telemetry never drops the event
         return {}
     return out
@@ -889,6 +903,47 @@ def _read_outcome_columns(result: dict[str, Any]) -> dict[str, str]:
         )
         out[RESULT_PREFIX + "section_hits"] = str(hits)
     return out
+
+
+# The ops whose answer always carries a coverage block (`coverage_columns`).
+COVERAGE_OPS: frozenset[str] = frozenset(
+    {"search.query", "knowledge.search", "memory.search", "context.pack"}
+)
+
+
+def coverage_columns(result: Mapping[str, Any]) -> dict[str, str]:
+    """An answer's coverage block on the ledger: `out_coverage_complete` (`true` or
+    `false`) and `out_coverage_legs`, each leg as `leg=state` or `leg=state:reason`
+    joined by `,` (`memory=searched,knowledge=partial:fanout_limit`), cut within
+    `_MAX_MAP_CHARS` with `,+N` counting the legs left out. {} without a block. States,
+    reasons and leg names only: a named live source's leg (`live:<name>`) is `live`."""
+    coverage = result.get("coverage")
+    if not isinstance(coverage, Mapping):
+        return {}
+    out: dict[str, str] = {}
+    if isinstance(complete := coverage.get("complete"), bool):
+        out[RESULT_PREFIX + "coverage_complete"] = "true" if complete else "false"
+    entries: list[str] = []
+    for leg in coverage.get("legs") or ():
+        if not isinstance(leg, Mapping) or not leg.get("leg") or not leg.get("state"):
+            continue
+        name = str(leg["leg"]).split(":", 1)[0]
+        reason = leg.get("reason")
+        entries.append(f"{name}={leg['state']}" + (f":{reason}" if reason else ""))
+    if entries:
+        out[RESULT_PREFIX + "coverage_legs"] = _joined_within(entries, _MAX_MAP_CHARS)
+    return out
+
+
+def _joined_within(entries: list[str], limit: int) -> str:
+    """`entries` joined by `,`, as many as fit in `limit` characters with `,+N` counting
+    the rest."""
+    for kept in range(len(entries), -1, -1):
+        rest = len(entries) - kept
+        text = ",".join([*entries[:kept], *([f"+{rest}"] if rest else [])])
+        if len(text) <= limit:
+            return text
+    return f"+{len(entries)}"
 
 
 def _pack_size_columns(result: dict[str, Any]) -> dict[str, str]:
@@ -998,7 +1053,9 @@ def project_result(result: Any, *, op_name: str = "", names: bool = True) -> dic
         out.update(_hits_column(op_name, result))
         if op_name == "memory.for_file":
             out.update(_documents_columns(result))
-        # Before the identifier loop, so the map's entry cap never drops the pack's keys.
+        # Before the identifier loop, so the map's entry cap never drops these keys.
+        if op_name in COVERAGE_OPS:
+            out.update(coverage_columns(result))
         if op_name == "context.pack":
             out.update(_pack_size_columns(result))
         # A conditional poll returns the same id and version as a read of that revision.
@@ -1074,12 +1131,14 @@ def marked_request_args(args: dict[str, str]) -> dict[str, str]:
 
 
 __all__ = [
+    "COVERAGE_OPS",
     "IDENTIFIER_KEYS",
     "IDENTITY_KEYS",
     "RESULT_PREFIX",
     "TEXT_KEYS",
     "UNPLACED_ROW_KEYS",
     "bounded_error",
+    "coverage_columns",
     "marked_request_args",
     "project_args",
     "project_result",

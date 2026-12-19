@@ -17,15 +17,19 @@ process's alone and can be lost: a miss reads the store.
 
 Fail closed: stamps that cannot be read withhold every copy address of the namespaces
 asked, for that request, and nothing is kept.
+
+An answer that reports coverage counts the copies its ranked statements withheld
+(`counted_rows`): the statement selects the withheld term's positive form as a column in
+place of filtering on it, reads twice its rows, serves the first rows that are not held
+and counts the copies of the held rows ranked ahead of the last row served, so the count
+stays inside the statement's own candidate head. A request that counts nothing sends the
+statement unchanged.
 """
 
 from __future__ import annotations
 
-import asyncio
-import contextvars
 import logging
-import time
-from collections.abc import Iterable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, NamedTuple
@@ -36,9 +40,17 @@ from server.core.datetimes import as_aware_utc, utc_now
 from server.core.error_summary import error_summary
 from server.core.logging_config import log_value
 from server.core.naming import is_reserved_name
+from server.core.read_envelope import WithheldReason
 from server.core.ttl_cache import TtlCache
+from server.knowledge.app import coverage_tally
+from server.knowledge.app.namespace_reads import NamespaceReads
 from server.knowledge.domain import source_worker_schedule as schedule
-from server.knowledge.domain.assigned_source import copy_source_id, is_copy_address, withheld_sql
+from server.knowledge.domain.assigned_source import (
+    copy_source_id,
+    held_sql,
+    is_copy_address,
+    withheld_sql,
+)
 from server.knowledge.domain.sources import json_object
 from server.knowledge.store import sources as store
 from server.observability import degradations
@@ -105,24 +117,22 @@ _Stamps = dict[str, tuple[SourceStamp, ...]]
 _cache: TtlCache[tuple[str, str], tuple[SourceStamp, ...]] = TtlCache(
     STAMP_CACHE_SECONDS, name="knowledge.copy_stamps", maxsize=10_000
 )
-# The read under way for each namespace that missed: a second request waits for it.
-_reading: dict[tuple[str, str], asyncio.Task[_Stamps]] = {}
+_reads = NamespaceReads(_cache, name="knowledge.copy_stamps")
 
 
 def forget(org: str, namespace: str) -> None:
     """Drop the namespace's stamps, and keep nothing of a read of them under way: the
     next request reads the store."""
-    _cache.pop((org, namespace), None)
-    _reading.pop((org, namespace), None)
+    _reads.forget(org, namespace)
 
 
 def reset() -> None:
     """Tests only."""
-    _cache.clear()
-    _reading.clear()
+    _reads.clear()
 
 
 async def _read(org: str, namespaces: list[str], ch: Any) -> _Stamps:
+    set_query_tag("knowledge.copy_stamps")
     rows = await store.assigned_in(org, namespaces, limit=STAMP_READ_ROWS + 1, ch=ch)
     if len(rows) > STAMP_READ_ROWS:
         raise StampsUnread("assigned sources over the read's bound")
@@ -141,66 +151,20 @@ async def _read(org: str, namespaces: list[str], ch: Any) -> _Stamps:
     return {namespace: tuple(stamps) for namespace, stamps in found.items()}
 
 
-async def _read_and_keep(org: str, namespaces: list[str], ch: Any) -> _Stamps:
-    """Read the stamps of `namespaces` together and keep each namespace's, unless it
-    was forgotten meanwhile: a commit that landed during the read may be missing from it."""
-    set_query_tag("knowledge.copy_stamps")
-    mine = asyncio.current_task()
-    began = time.monotonic()
-    try:
-        found = await _read(org, namespaces, ch)
-        for namespace in namespaces:
-            if _reading.get((org, namespace)) is mine:
-                _cache.put((org, namespace), found[namespace], started=began)
-        return found
-    finally:
-        for namespace in namespaces:
-            if _reading.get((org, namespace)) is mine:
-                del _reading[(org, namespace)]
-
-
-def _seen(read: asyncio.Task[_Stamps]) -> None:
-    # A read every waiter left still ends: its error is read here, so none is unhandled.
-    if not read.cancelled():
-        read.exception()
-
-
 async def stamps(org: str, namespaces: Sequence[str], *, ch: Any = None) -> _Stamps:
     """For each namespace, its active assigned sources and their stamps. A reserved name
     is answered `()` with no read: the gate admits no token to it and no source is
     assigned there. The others are answered from this process's cache; the namespaces
     that miss are read together, and requests that miss one namespace at the same
-    moment share one read. A read that fails, or finds more than `STAMP_READ_ROWS`
-    sources, raises and keeps nothing."""
-    out: _Stamps = {}
-    waits: dict[str, asyncio.Task[_Stamps]] = {}
-    missed: list[str] = []
-    for namespace in dict.fromkeys(namespaces):
-        if is_reserved_name(namespace):
-            out[namespace] = ()
-            continue
-        kept = _cache.get((org, namespace))
-        if kept is not None:
-            out[namespace] = kept
-            continue
-        under_way = _reading.get((org, namespace))
-        if under_way is not None:
-            waits[namespace] = under_way
-        else:
-            missed.append(namespace)
-    if missed:
-        # A context of its own: the read answers every request that waits for it, so
-        # no one request's quota key, query tag or deadline is the read's.
-        read = asyncio.get_running_loop().create_task(
-            _read_and_keep(org, sorted(missed), ch), context=contextvars.Context()
-        )
-        read.add_done_callback(_seen)
-        for namespace in missed:
-            _reading[(org, namespace)] = waits[namespace] = read
-    for namespace, read in waits.items():
-        # Shielded: a request that is cancelled leaves the read to the others waiting.
-        out[namespace] = (await asyncio.shield(read))[namespace]
-    return out
+    moment share one read (`NamespaceReads`). A read that fails, or finds more than
+    `STAMP_READ_ROWS` sources, raises and keeps nothing."""
+    asked = list(dict.fromkeys(namespaces))
+    found = await _reads.get(
+        org,
+        [namespace for namespace in asked if not is_reserved_name(namespace)],
+        lambda org, missed: _read(org, sorted(missed), ch),
+    )
+    return {namespace: found.get(namespace, ()) for namespace in asked}
 
 
 @dataclass(frozen=True)
@@ -211,6 +175,12 @@ class Withheld:
     pairs: frozenset[tuple[str, str]] = frozenset()
     # The namespaces whose stamps could not be read: every copy address there is left out.
     unread: frozenset[str] = frozenset()
+    # Of `pairs`, those past the copy age bound as well: their copies are due for deletion.
+    stale: frozenset[tuple[str, str]] = frozenset()
+
+    def __bool__(self) -> bool:
+        """Whether anything is left out."""
+        return bool(self.pairs or self.unread)
 
     def hides(self, namespace: str, source_uri: str) -> bool:
         """Whether the address is left out: a copy address of an unread namespace, or
@@ -225,12 +195,86 @@ class Withheld:
         parameters that each fit one form field of a ClickHouse request."""
         return withheld_sql(self.pairs, self.unread, params, fields=ch_params.chunks)
 
+    def held_sql(self, params: dict[str, Any]) -> tuple[str, str]:
+        """The two expressions a counted statement selects as `held` and `stale`: a row
+        `sql` leaves out, and of those a copy past the copy age bound. Bound in `params`
+        under the names `sql` binds, so one statement may carry both."""
+        return held_sql(self.pairs, self.stale, self.unread, params, fields=ch_params.chunks)
+
+
+@dataclass(frozen=True)
+class Served:
+    """The rows a counted statement serves and the held rows ranked ahead of the last of
+    them, the copies it withheld."""
+
+    rows: list[dict[str, Any]]
+    held: list[dict[str, Any]]
+    # Fewer rows than asked for were served while the statement returned all it read:
+    # rows the held ones crowded out may follow, so the statement is read again.
+    short: bool
+
+
+def served_and_held(rows: Sequence[dict[str, Any]], window: int) -> Served:
+    """Of the rows of a counted statement, which reads twice `window` with the columns
+    `held` and `stale` (`Withheld.held_sql`): the first `window` rows that are not held,
+    in order, and the held rows ranked before the last of them."""
+    served: list[dict[str, Any]] = []
+    held: list[dict[str, Any]] = []
+    for row in rows:
+        if len(served) == window:
+            break
+        (held if row["held"] else served).append(row)
+    return Served(served, held, short=len(served) < window and len(rows) >= 2 * window)
+
+
+def count_held(rows: Iterable[dict[str, Any]]) -> None:
+    """Count the copies of the held `rows` of a counted statement into the open tally,
+    each address once: a copy past the copy age bound under `stale_copy`, any other
+    under `unverified_copy`."""
+    for row in rows:
+        reason: WithheldReason = "stale_copy" if row["stale"] else "unverified_copy"
+        coverage_tally.add_withheld(reason, [(row["namespace"], row["source_uri"])])
+
+
+# A ranked statement as `counted_read` sends it: as it is (None), or counting the copies
+# it withholds, selecting the two expressions of `Withheld.held_sql`.
+Read = Callable[[tuple[str, str] | None], Awaitable[list[dict[str, Any]]]]
+
+
+async def counted_read(
+    held: Withheld, params: dict[str, Any], window: int, read: Read
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """The rows one ranked statement that reads `window` rows serves, and the held rows
+    ranked ahead of the last of them, whose copies the caller counts (`count_held`).
+    `read(None)` sends the statement as it is, its WHERE leaving the withheld copies
+    out; `read(terms)` sends it without that term, selecting `terms`
+    (`Withheld.held_sql`, bound in `params`) as `held` and `stale` and reading twice the
+    rows. With nothing withheld, or no tally open, only `read(None)` runs and no row is
+    held. The rows served are those `read(None)` returns whenever the held rows leave
+    `window` others in the counted read; otherwise `read(None)` runs as well and its
+    rows are served, beside the first read's held rows."""
+    if not held or not coverage_tally.counting():
+        return await read(None), []
+    served = served_and_held(await read(held.held_sql(params)), window)
+    return (await read(None) if served.short else served.rows), served.held
+
+
+async def counted_rows(
+    held: Withheld, params: dict[str, Any], window: int, read: Read
+) -> list[dict[str, Any]]:
+    """The rows `counted_read` serves, the copies of its held rows counted into the open
+    tally: every copy ranked ahead of the last row served."""
+    rows, held_rows = await counted_read(held, params, window, read)
+    count_held(held_rows)
+    return rows
+
 
 async def withheld(org: str, namespaces: Sequence[str], *, ch: Any = None) -> Withheld:
-    """The sources of `namespaces` whose stamp is more than `bound_seconds()` old; a
-    stamp exactly at the bound is served. The comparison is made on every call against
-    the kept stamps. Never raises: stamps that cannot be read leave out every copy
-    address of the namespaces asked, and the request is noted `copy_stamps_unread`."""
+    """The sources of `namespaces` whose stamp is more than `bound_seconds()` old, and of
+    those the ones past the copy age bound (`Withheld.stale`); a stamp exactly at the
+    bound is served. The comparison is made on every call against the kept stamps.
+    Never raises: stamps that cannot be read leave out every copy address of the
+    namespaces asked, and the request is noted `copy_stamps_unread`."""
     try:
         found = await stamps(org, namespaces, ch=ch)
     except Exception as e:  # noqa: BLE001 — an unread freshness withholds, it must not fail the read
@@ -242,14 +286,17 @@ async def withheld(org: str, namespaces: Sequence[str], *, ch: Any = None) -> Wi
         degradations.partial("knowledge", "copy_stamps_unread")
         return Withheld(unread=frozenset(ns for ns in namespaces if not is_reserved_name(ns)))
     bound = bound_seconds()
+    max_age = int(settings.knowledge_source_worker_copy_max_age_seconds)
     now = utc_now()
+    past = {
+        (namespace, source.source_id): age
+        for namespace, sources in found.items()
+        for source in sources
+        if (age := (now - source.stamp).total_seconds()) > bound
+    }
     return Withheld(
-        pairs=frozenset(
-            (namespace, source.source_id)
-            for namespace, sources in found.items()
-            for source in sources
-            if (now - source.stamp).total_seconds() > bound
-        )
+        pairs=frozenset(past),
+        stale=frozenset(pair for pair, age in past.items() if age > max_age),
     )
 
 

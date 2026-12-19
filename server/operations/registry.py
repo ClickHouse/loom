@@ -44,6 +44,7 @@ from server.insights.api import ops_ops as ops
 from server.insights.api import ops_sql_access as sql_access
 from server.insights.api import ops_ui as ui
 from server.insights.api import ops_usage as usage
+from server.knowledge.api import ops_archive_import as knowledge_archive_import
 from server.knowledge.api import ops_citations as knowledge_citations
 from server.knowledge.api import ops_connections as connections
 from server.knowledge.api import ops_conversations as conversations
@@ -64,6 +65,7 @@ from server.knowledge.api import ops_sources as knowledge_sources
 from server.knowledge.api import ops_suites as knowledge_suites
 from server.knowledge.api import ops_vector_search as knowledge_vector_search
 from server.knowledge.api import ops_worker_setup as knowledge_worker_setup
+from server.live.api import ops_sources as live_sources
 from server.memory.api import ops_blacklist as blacklist
 from server.memory.api import ops_brief as memory_brief
 from server.memory.api import ops_calibration as calibration
@@ -105,6 +107,7 @@ _OPERATION_MODULES = (
     knowledge,
     knowledge_source_worker,
     knowledge_sources,
+    knowledge_archive_import,
     knowledge_legal_holds,
     knowledge_source_live,
     knowledge_worker_setup,
@@ -116,6 +119,7 @@ _OPERATION_MODULES = (
     knowledge_citations,
     query_history,
     schema_checks,
+    live_sources,
     help_docs,
     conversations,
     context,

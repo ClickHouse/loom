@@ -108,6 +108,16 @@ def test_a_turn_dimension_covers_at_most_31_days() -> None:
     assert wide.group_by == ["operation"]
 
 
+def test_a_turn_dimension_reads_no_measures() -> None:
+    with pytest.raises(ValidationError) as refused:
+        _input(group_by=["prompt_id"], measures=["compute"])
+    assert [e["msg"] for e in refused.value.errors()] == [
+        "Value error, measures: a summary by prompt_id, run_id or session_id reads none; "
+        "leave measures empty"
+    ]
+    assert _input(group_by=["namespace"], measures=["compute"]).measures == ["compute"]
+
+
 def test_every_answer_lists_the_values_this_build_accepts(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.auth.context import OrgScopeFilter
 

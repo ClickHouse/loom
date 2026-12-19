@@ -23,6 +23,8 @@ import {
   type RuleOut,
 } from "../lib/knowledgeSources";
 import {
+  AUTHOR_BY,
+  type AuthorBy,
   isPreviewStale,
   MEMBER_BY,
   type MemberBy,
@@ -57,6 +59,11 @@ interface Fields {
   thread: string;
   /** How a Slack participant rule names the person; "" until picked, read from `attendee`. */
   by: MemberBy | "";
+  /** Who an author rule matches; `author` is the account's ID. */
+  authorBy: AuthorBy;
+  author: string;
+  container: string;
+  chars: string;
   note: string;
 }
 
@@ -69,6 +76,10 @@ function emptyFields(): Fields {
     timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
     thread: "",
     by: "",
+    authorBy: "account",
+    author: "",
+    container: "",
+    chars: "",
     note: "",
   };
 }
@@ -86,7 +97,8 @@ export function memberBy(who: string): MemberBy {
 /** The rule the form asks for; null until its value is complete. An attendee with an "@"
  *  is an email, anything else a name as shown; on a Slack source the person picks email,
  *  member ID or name, preset from what they typed. A thread is its link, which the server
- *  parses. */
+ *  parses. An author is one account's ID or any bot; a length is 1 to 1,000,000 characters,
+ *  sent as typed digits. */
 export function ruleOf(kind: RuleKind | "", f: Fields, source = ""): RuleInput | null {
   const note = f.note.trim() ? { note: f.note.trim() } : {};
   const meeting = f.meetingId.replace(/\s+/g, "");
@@ -110,6 +122,22 @@ export function ruleOf(kind: RuleKind | "", f: Fields, source = ""): RuleInput |
     case "occurrence":
       if (!/^\d{9,12}$/.test(meeting) || !occurrenceWindow(f.date.trim(), f.timezone.trim())) return null;
       return { kind, value: { meeting_id: meeting, date: f.date.trim(), timezone: f.timezone.trim() }, ...note };
+    case "author": {
+      if (f.authorBy === "non_human") return { kind, value: { non_human: "true" }, ...note };
+      const author = f.author.trim();
+      return author && !/\s/.test(author) && !author.startsWith("*")
+        ? { kind, value: { author_id: author }, ...note }
+        : null;
+    }
+    case "container": {
+      const container = f.container.trim();
+      return container ? { kind, value: { container_id: container }, ...note } : null;
+    }
+    case "min_length": {
+      const chars = f.chars.trim();
+      const n = Number(chars);
+      return /^\d+$/.test(chars) && n >= 1 && n <= 1_000_000 ? { kind, value: { chars }, ...note } : null;
+    }
   }
   return null;
 }
@@ -209,7 +237,7 @@ export function SourceRulesSection({
         would ? { add: [rule], confirm: typed.trim(), preview_sha256: would.preview_sha256 } : { add: [rule] },
       );
       if (!mounted.current) return;
-      toast(ruleAddedToast(name, done.pending_changes), "ok");
+      toast(ruleAddedToast(name, done.pending_changes, rule.kind), "ok");
       onWritten();
     } catch (e) {
       if (!mounted.current) return;
@@ -508,6 +536,60 @@ function RuleFields({
           />
           <p id={hintId} className="mt-1 text-xs text-text-muted">
             {RULE_WORDS.meetingIdHelp}
+          </p>
+        </div>
+      )}
+      {kind === "author" && (
+        <div>
+          <ChoiceGroup
+            label={RULE_WORDS.authorBy}
+            inline
+            value={fields.authorBy}
+            onChange={(v) => set({ authorBy: v })}
+            options={AUTHOR_BY}
+          />
+          {fields.authorBy === "account" && (
+            <div className="mt-2">
+              <TextField
+                label={RULE_WORDS.author}
+                value={fields.author}
+                placeholder="U0123ABCD"
+                onChange={(v) => set({ author: v })}
+                aria-describedby={hintId}
+              />
+              <p id={hintId} className="mt-1 text-xs text-text-muted">
+                {RULE_WORDS.authorHelp}
+              </p>
+            </div>
+          )}
+        </div>
+      )}
+      {kind === "container" && (
+        <div>
+          <TextField
+            label={RULE_WORDS.channel}
+            value={fields.container}
+            placeholder="C0123ABCD"
+            onChange={(v) => set({ container: v })}
+            aria-describedby={hintId}
+          />
+          <p id={hintId} className="mt-1 text-xs text-text-muted">
+            {RULE_WORDS.channelHelp}
+          </p>
+        </div>
+      )}
+      {kind === "min_length" && (
+        <div>
+          <TextField
+            label={RULE_WORDS.minLength}
+            value={fields.chars}
+            inputMode="numeric"
+            placeholder="200"
+            onChange={(v) => set({ chars: v })}
+            aria-describedby={hintId}
+          />
+          <p id={hintId} className="mt-1 text-xs text-text-muted">
+            {RULE_WORDS.minLengthHelp}
           </p>
         </div>
       )}

@@ -10,6 +10,7 @@ from collections.abc import Collection, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
+from server.auth import namespace_rows
 from server.cli._apply import add_apply_flags
 from server.cli._ch import OrgFree, check_mode_steps, dry_run_orgs, reads, run_connected, writes
 from server.core import pg, pg_mirrors, pg_registry
@@ -320,7 +321,6 @@ async def _adopt_run(ch: Any, args: argparse.Namespace) -> int:
     from datetime import UTC, datetime
 
     import server.operations  # noqa: F401 — wires handlers before importing one
-    from server.auth.authz import identity_write
     from server.identity.api.models import NamespaceRegisterInput
     from server.identity.app.namespace import registry_row
     from server.identity.app.namespace_autoregister import (
@@ -379,12 +379,8 @@ async def _adopt_run(ch: Any, args: argparse.Namespace) -> int:
     for row in batch:
         row["updated_at"] = AUTO_ROW_VERSION  # an explicit row always wins
     for i in range(0, len(batch), 500):
-        if pg.enabled():
-            # Beside an autoregistration's: below any explicit row's version.
-            await pg_registry.autoregister(batch[i : i + 500])
-            continue
-        with identity_write(args.org):
-            await ch.insert("loom.namespaces", batch[i : i + 500])
+        # Beside an autoregistration's: below any explicit row's version.
+        await namespace_rows.write(args.org, batch[i : i + 500], autoregister=True, ch=ch)
     print(f"adopted {len(batch)} namespace(s); retention_days=0 on every row, no TTL altered")
     return 0
 
@@ -1117,10 +1113,13 @@ async def _re_verify_speaker(row: Mapping[str, Any], *, resume: bool) -> int:
     from server.erasure.app import speaker_saga
     from server.erasure.app.saga import input_from_ledger_row, request_row_template, run_saga
     from server.erasure.store import census as erasure_census
+    from server.erasure.store import mutations as erasure_mutations
 
     org, erasure_id = str(row["org"]), str(row["id"])
     run = await speaker_saga.start_run(org, erasure_id, str(row["scope_value"]), row)
-    residue = await speaker_saga.speaker_residue(run)
+    # The receipts and ledger rows count up to the second the erasure was recorded in.
+    with erasure_mutations.recorded_scope(row["requested_at"]):
+        residue = await speaker_saga.speaker_residue(run)
     done = set(row.get("steps_completed") or [])
     print(f"  {erasure_id} {org}/speaker attempts={row['attempts']} steps_done={len(done)}")
     print(f"    last: {str(row.get('failure_reason') or '')[:160]}")

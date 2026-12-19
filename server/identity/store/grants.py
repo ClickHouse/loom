@@ -14,7 +14,8 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Any, Literal
 
-from server.core import ch_params, grant_cache, pg, pg_grants, pg_mirrors
+from server.core import ch_params, governance_journal, grant_cache, pg, pg_grants, pg_mirrors
+from server.core.ch import sequential_reads as ch_sequential_reads
 from server.core.datetimes import to_naive_utc
 from server.core.grant_sql import (
     GRANT_RANK_SQL,
@@ -23,9 +24,12 @@ from server.core.grant_sql import (
     grant_rank_sql,
     has_aliases_sql,
 )
+from server.core.pg_registry import folded_or_wide
 from server.core.principals import AGENT, EVERYONE, GROUP, SERVICE_ACCOUNT, has_aliases
 from server.core.repo_base import _CHClient, _default_client
 from server.identity.domain.grants import GrantPerson, GrantState, PendingGrant
+
+TABLE = "loom.namespace_grants"
 
 
 async def insert_row(
@@ -38,19 +42,7 @@ async def insert_row(
     with `revoked_at` populated + bumped version). `announce=False` leaves the
     watermark to a caller that writes many rows and moves it once; under Postgres
     every write moves it in its own transaction."""
-    if pg.enabled():
-        await pg_grants.write([row])
-        return
-    ch = ch or _default_client()
-    try:
-        await ch.insert(
-            "loom.namespace_grants",
-            [row],
-            settings={"async_insert": 0, "wait_for_async_insert": 1},
-        )
-    finally:
-        if announce:
-            await _changed([row])  # a reply lost after the write landed still drops it
+    await _governed([row], announce=announce, ch=ch)
 
 
 async def insert_rows(
@@ -61,20 +53,27 @@ async def insert_rows(
     """Insert several grant rows in ONE synchronous statement. A mint that
     grants a token eleven restricted namespaces paid eleven inserts at
     1.6 s p50 / 5 s p95 each on a Cloud cluster; one statement costs one."""
-    if not rows:
-        return
-    if pg.enabled():
-        await pg_grants.write(rows)
-        return
-    ch = ch or _default_client()
-    try:
-        await ch.insert(
-            "loom.namespace_grants",
-            rows,
-            settings={"async_insert": 0, "wait_for_async_insert": 1},
-        )
-    finally:
-        await _changed(rows)
+    if rows:
+        await _governed(rows, announce=True, ch=ch)
+
+
+async def _governed(rows: list[dict[str, Any]], *, announce: bool, ch: _CHClient | None) -> None:
+    """The rows through the governance journal (`governed_write`): a revocation's record
+    before it, a grant's after it."""
+
+    async def write() -> None:
+        if pg.enabled():
+            await pg_grants.write(rows)
+            return
+        try:
+            await (ch or _default_client()).insert(
+                TABLE, rows, settings={"async_insert": 0, "wait_for_async_insert": 1}
+            )
+        finally:
+            if announce:
+                await _changed(rows)  # a reply lost after the write landed still drops it
+
+    await governance_journal.governed_write(TABLE, rows, write)
 
 
 async def _changed(rows: list[dict[str, Any]]) -> None:
@@ -371,7 +370,7 @@ async def people_page(
     ch = ch or _default_client()
     at, sub = after if after is not None else (datetime(1970, 1, 1), "")
     if pg.enabled():
-        subjects, persons = await _persons(org, [namespace], ch)
+        subjects, persons = await _persons(org, [namespace])
         rows = await pg.fetch_rows(
             _pg_people("WHERE $5 OR (granted_at, subject) < ($6, $7)")
             + " ORDER BY granted_at DESC, subject DESC LIMIT $8",
@@ -402,27 +401,20 @@ async def people_page(
     return [GrantPerson.from_row(r) for r in rows]
 
 
-# The ClickHouse half of `_PEOPLE_PAGE` under Postgres: each spelling's person, by the
-# registry beside `loom.sso_links`, for the spellings ever granted (bound, a chunk a
-# statement).
-_PERSON_MAP = """
-SELECT spelling, min(handle) AS person
-FROM (
-    SELECT lowerUTF8(owner_email) AS handle,
-           arrayJoin([handle, lowerUTF8(contact_email)]) AS spelling
-    FROM loom.namespaces FINAL
-    WHERE org = {org:String} AND ifNull(active, true) = true AND contact_email != ''
-      AND {verified}
-)
-WHERE spelling IN {spellings:Array(String)}
-GROUP BY spelling
-""".replace("{verified}", VERIFIED_EMAIL_SQL)
+# `_PEOPLE_PAGE`'s map of spellings to persons, on the registry's and the links' heads: the
+# active verified accounts of `$1` with an email whose handle or email may be one of the
+# spellings `$2`.
+_PG_PERSON_ROWS = f"""
+SELECT n.owner_email, n.contact_email FROM loom.namespaces AS n
+WHERE n.org = $1 AND n.active AND n.contact_email <> '' AND {pg_grants.VERIFIED_EMAIL}
+  AND ({folded_or_wide("n.owner_email", "ANY($2::text[])")}
+       OR {folded_or_wide("n.contact_email", "ANY($2::text[])")})
+"""
 
 
-async def _persons(org: str, namespaces: list[str], ch: _CHClient) -> tuple[list[str], list[str]]:
-    """Every subject ever granted on `namespaces` (Postgres) and the person each folds
-    into, as `_PEOPLE_PAGE`'s map folds it (ClickHouse): its account's handle, or the
-    subject lowered."""
+async def _persons(org: str, namespaces: list[str]) -> tuple[list[str], list[str]]:
+    """Every subject ever granted on `namespaces` and the person each folds into, as
+    `_PEOPLE_PAGE`'s map folds it: its account's handle, or the subject lowered."""
     found = await pg.fetch_rows(
         "SELECT DISTINCT subject FROM loom.namespace_grants"
         " WHERE org = $1 AND namespace = ANY($2::text[])",
@@ -430,15 +422,15 @@ async def _persons(org: str, namespaces: list[str], ch: _CHClient) -> tuple[list
         namespaces,
     )
     subjects = [str(r["subject"]) for r in found]
+    spellings = {s.lower() for s in subjects if has_aliases(s)}
     person_of: dict[str, str] = {}
-    # Every subject a namespace ever granted, revoked ones too: more than one parameter
-    # carries on a namespace thousands were granted.
-    spellings = sorted({s.lower() for s in subjects if has_aliases(s)})
     if spellings:
-        with pg_mirrors.reading(pg_mirrors.orgs([org])):
-            for chunk in ch_params.chunks(spellings):
-                mapped = await ch.query_all(_PERSON_MAP, params={"org": org, "spellings": chunk})
-                person_of.update((str(r["spelling"]), str(r["person"])) for r in mapped)
+        # The person keys are lowered as ClickHouse's lowerUTF8 lowers them, so each row is
+        # lowered here: the SQL fold matches ASCII letters alone (`folded_or_wide`).
+        for r in await pg.fetch_rows(_PG_PERSON_ROWS, org, sorted(spellings)):
+            handle = str(r["owner_email"]).lower()
+            for spelling in {handle, str(r["contact_email"]).lower()} & spellings:
+                person_of[spelling] = min(handle, person_of.get(spelling, handle))
     persons = [
         (person_of.get(s.lower()) or s.lower()) if has_aliases(s) else s.lower() for s in subjects
     ]
@@ -526,7 +518,7 @@ async def member_count(
     agent, whose members are not listed. A pending request alone is not counted."""
     ch = ch or _default_client()
     if pg.enabled():
-        subjects, persons = await _persons(org, lineage, ch)
+        subjects, persons = await _persons(org, lineage)
         found = await pg.fetch_rows(
             f"SELECT count(*) FILTER (WHERE status = 'active' AND NOT ({_PG_NOT_A_PERSON}))"
             f" AS people, count(*) FILTER (WHERE status = 'active' AND ({_PG_SHARED_WIDER}))"
@@ -925,3 +917,28 @@ async def ranked_live_grants(
         params={"org": org, "subs": [s.lower() for s in subjects], "lim": int(limit)},
     )
     return list(rows or [])
+
+
+async def lineage_reach(
+    org: str, namespaces: list[str], *, ch: _CHClient | None = None
+) -> dict[str, int]:
+    """Each subject's highest live grant over `namespaces` (a collection's lineage), as
+    its rank: what a collection placed under them inherits."""
+    if not namespaces:
+        return {}
+    if pg.enabled():
+        rows = await pg.fetch_rows(
+            f"SELECT subject, max({pg_grants.RANK}) AS rank FROM loom.namespace_grants"
+            f" WHERE org = $1 AND namespace = ANY($2::text[]) AND {LIVE_GRANT} GROUP BY subject",
+            org,
+            namespaces,
+        )
+    else:
+        with ch_sequential_reads():
+            rows = await (ch or _default_client()).query_all(
+                f"SELECT subject, max({GRANT_RANK_SQL}) AS rank FROM loom.namespace_grants FINAL"
+                " WHERE org = {org:String} AND namespace IN {nss:Array(String)}"
+                f" AND {LIVE_GRANT} GROUP BY subject",
+                params={"org": org, "nss": namespaces},
+            )
+    return {str(r["subject"]): int(r["rank"]) for r in rows if int(r["rank"])}

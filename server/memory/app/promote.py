@@ -14,7 +14,7 @@ from typing import Any
 
 from fastapi import HTTPException
 
-from server.core import jobs, leases, pg
+from server.core import governance_journal, jobs, leases, pg
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import (
@@ -515,6 +515,19 @@ async def handle_memory_demote(input: MemoryDemoteInput) -> MemoryDemoteOutput:
         return await _demote(input, definition=True)
 
 
+def _demotion(input: MemoryDemoteInput, *, in_pg_commit: bool = False) -> Any:
+    """The governance removal of the key's shared copy: a restore to a point before the
+    demote would share the memory again, and the record takes the copy out."""
+    return governance_journal.removal(
+        "memory.demote",
+        org=input.org,
+        namespace=input.namespace,
+        body={"memory_keys": [input.memory_key]},
+        actor=writer_actor(),
+        in_pg_commit=in_pg_commit,
+    )
+
+
 async def _demote(input: MemoryDemoteInput, *, definition: bool = False) -> MemoryDemoteOutput:
     # A definition's reads are strong: they run under the claim, after a promotion.
     row = await shared_repo.fetch_shared(
@@ -533,38 +546,39 @@ async def _demote(input: MemoryDemoteInput, *, definition: bool = False) -> Memo
         version = await _definition_version(input.org, input.namespace, input.memory_key, row)
     else:
         version = version_over(int(row["version"]))
-    # The vector first: a demote cut off between the two finds the row live when it is
-    # sent again, and does both.
-    await shared_repo.tombstone_shared_embedding(
-        input.org,
-        input.namespace,
-        input.memory_key,
-        now_naive,
-        version=version,
-        strong=definition,
-    )
-    # Tombstone via higher-version INSERT, mirroring every live column except
-    # tombstoned_at + version (omitting any column zeros it for FINAL readers).
-    await shared_repo.insert_shared_row(
-        {
-            "org": input.org,
-            "namespace": input.namespace,
-            "memory_key": input.memory_key,
-            "value": row["value"],
-            "memory_type": row["memory_type"],
-            "confidence": row["confidence"],
-            "promoted_from": list(row["promoted_from"]),
-            "promotion_event": row["promotion_event"],
-            "promoted_from_candidate_id": row["promoted_from_candidate_id"],
-            "promoted_by": row["promoted_by"],
-            "rationale": input.rationale or row["rationale"],
-            "promoted_at": row["promoted_at"],
-            "reversible_until": row["reversible_until"],
-            "superseded_by": None,
-            "tombstoned_at": now_naive,
-            "version": version,
-        }
-    )
+    async with _demotion(input):
+        # The vector first: a demote cut off between the two finds the row live when it is
+        # sent again, and does both.
+        await shared_repo.tombstone_shared_embedding(
+            input.org,
+            input.namespace,
+            input.memory_key,
+            now_naive,
+            version=version,
+            strong=definition,
+        )
+        # Tombstone via higher-version INSERT, mirroring every live column except
+        # tombstoned_at + version (omitting any column zeros it for FINAL readers).
+        await shared_repo.insert_shared_row(
+            {
+                "org": input.org,
+                "namespace": input.namespace,
+                "memory_key": input.memory_key,
+                "value": row["value"],
+                "memory_type": row["memory_type"],
+                "confidence": row["confidence"],
+                "promoted_from": list(row["promoted_from"]),
+                "promotion_event": row["promotion_event"],
+                "promoted_from_candidate_id": row["promoted_from_candidate_id"],
+                "promoted_by": row["promoted_by"],
+                "rationale": input.rationale or row["rationale"],
+                "promoted_at": row["promoted_at"],
+                "reversible_until": row["reversible_until"],
+                "superseded_by": None,
+                "tombstoned_at": now_naive,
+                "version": version,
+            }
+        )
 
     return MemoryDemoteOutput(
         demoted=True,
@@ -598,17 +612,21 @@ async def _demote_head(input: MemoryDemoteInput, *, definition: bool) -> MemoryD
     # Read before the claim, whose statement bound would shorten it: the scrubbed runs
     # send outside the claim.
     bound_s = pg.insert_bound_s()
-    async with AsyncExitStack() as stack:
-        if definition:
-            # Under the promotions' claim, reading what a promotion before it wrote.
-            await stack.enter_async_context(_definition_claim(input.org, input.namespace))
-        retired = await _retire_head(input, definition=definition, bound_s=bound_s)
-    if retired is None:
-        return MemoryDemoteOutput(demoted=False, was_reversible=False)
-    if retired.wait_s > 0:
-        log.info("demote waits %.0f s for the scrubbed publishers to stop", retired.wait_s)
-        await asyncio.sleep(retired.wait_s)
-    await shared_publish.send_held(retired.job)
+    # The head's commit writes the record.
+    async with _demotion(input, in_pg_commit=True):
+        async with AsyncExitStack() as stack:
+            if definition:
+                # Under the promotions' claim, reading what a promotion before it wrote.
+                await stack.enter_async_context(_definition_claim(input.org, input.namespace))
+            retired = await _retire_head(input, definition=definition, bound_s=bound_s)
+        if retired is None:
+            # No live head, so no commit: nothing is recorded, as on ClickHouse.
+            governance_journal.removed_nothing()
+            return MemoryDemoteOutput(demoted=False, was_reversible=False)
+        if retired.wait_s > 0:
+            log.info("demote waits %.0f s for the scrubbed publishers to stop", retired.wait_s)
+            await asyncio.sleep(retired.wait_s)
+        await shared_publish.send_held(retired.job)
     return MemoryDemoteOutput(
         demoted=True, was_reversible=retired.was_reversible, tombstoned_at=retired.tombstoned_at
     )

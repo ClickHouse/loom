@@ -18,6 +18,7 @@ import server.core.hosts as hosts
 import server.tracker.app.onboarding as ob
 import server.tracker.app.registry as reg
 import server.tracker.app.registry_sources as rs
+import server.tracker.app.sources as sources_app
 import server.tracker.domain.sources as qs
 import server.tracker.store.source as src
 import server.tracker.store.source.qa_intel as qi
@@ -50,6 +51,7 @@ from server.tracker.app.sources import (
 )
 from server.tracker.domain import contract as rc
 from server.tracker.store.source import contract_reports as reports
+from server.tracker.store.source import source_health
 from tests.unit._hosts import resolves
 from tests.unit._tracker_config import tracker_credentials_json, tracker_sources_json
 from tests.unit.nesting_transports import wire
@@ -930,6 +932,77 @@ async def test_rotate_changes_only_the_credential_and_keeps_the_mapping(_cfg, mo
     assert qs.credentials_for("clickstack") == ("loom_ro2", "n3w")
 
 
+_MAPPED_ISSUES = {
+    "source": "loom_qa.issues",
+    "columns": {"source_id": "id", "number": "id", "title": "t", "created_at": "c"},
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("extra", "named"),
+    [
+        ({"item_aliases": {"source": "loom_qa.moves", "columns": {}}}, "item_aliases"),
+        (
+            {
+                "github_issues": {
+                    **_MAPPED_ISSUES,
+                    "columns": {**_MAPPED_ISSUES["columns"], "upstream_id": "node_id"},
+                }
+            },
+            "github_issues.upstream_id",
+        ),
+    ],
+    ids=["item_aliases", "upstream_id"],
+)
+async def test_a_submitted_mapping_may_not_name_what_the_previous_release_refuses(
+    _cfg, monkeypatch, extra, named
+) -> None:
+    """A replica of the previous release refuses a stored mapping that names the
+    `item_aliases` table or an `upstream_id` column, and fails the source: add and
+    set_mapping refuse one before anything is written, and no proposal names them. A
+    stored one, such as an operator's source entry, is read: rotate checks the new
+    credential through it and keeps it."""
+    from server.tracker.api.models import TrackerSourceSetMappingInput
+    from server.tracker.app.sources import handle_tracker_source_set_mapping
+    from server.tracker.domain import mapping as m
+    from server.tracker.domain.columns import mappable_columns
+
+    ch = _cfg
+    raw = {"tables": {"github_issues": _MAPPED_ISSUES, **extra}}
+    with pytest.raises(ValidationError) as ei:
+        await handle_tracker_source_add(_add_input(mapping=raw))
+    assert ei.value.to_detail()["code"] == "BAD_MAPPING" and named in str(ei.value)
+    assert not ch.inserted.get("loom.qa_sources")
+    await handle_tracker_source_add(_add_input())
+    rows = len(ch.inserted["loom.qa_sources"])
+    with pytest.raises(ValidationError) as ei:
+        await handle_tracker_source_set_mapping(
+            TrackerSourceSetMappingInput(org=ORG, name="clickstack", mapping=raw)
+        )
+    assert ei.value.to_detail()["code"] == "BAD_MAPPING" and named in str(ei.value)
+    assert len(ch.inserted["loom.qa_sources"]) == rows
+    assert "upstream_id" not in mappable_columns("github_issues")
+    assert "upstream_id" not in mappable_columns("github_prs")
+    assert m.deferred(m.parse(raw)) == [named]
+    stored = m.parse(raw).to_json()
+    ch.inserted["loom.qa_sources"][-1]["mapping_json"] = stored
+    seen: dict[str, Any] = {}
+    real_probe = sources_app._probe_or_refuse
+
+    async def spy(**kw: Any) -> Any:
+        seen.update(kw)
+        return await real_probe(**{**kw, "mapping": None})
+
+    monkeypatch.setattr(sources_app, "_probe_or_refuse", spy)
+    await handle_tracker_source_rotate(
+        TrackerSourceRotateInput(org=ORG, name="clickstack", user="loom_ro2", password="n3w")
+    )
+    assert seen["mapping"].to_json() == stored
+    after = ch.inserted["loom.qa_sources"][-1]
+    assert after["mapping_json"] == stored and after["user"] == "loom_ro2"
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("state_down", [False, True], ids=["report-cleared", "state-down"])
 async def test_remove_retires_the_row_and_the_namespaces(_cfg, monkeypatch, state_down) -> None:
@@ -1033,6 +1106,241 @@ async def test_a_check_slower_than_its_timeout_says_unreachable(monkeypatch) -> 
     reports.reset_for_tests()
     out = await handle_tracker_source_check(TrackerSourceCheckInput(org=ORG, name="qa"))
     assert not out.reachable and out.contract["ok"] is None
+
+
+# A, B and C are item rows; X, Y, Z, W and V name nothing the source holds.
+_A, _B, _C = (f"00000000-0000-5000-8000-00000000000{i}" for i in (1, 2, 3))
+_X, _Y, _Z, _W, _V = (f"00000000-0000-5000-8000-0000000000f{i}" for i in range(5))
+
+
+def _edge(from_id: str, to_id: str, from_type: str, to_type: str) -> dict[str, str]:
+    return {"from_id": from_id, "to_id": to_id, "from_type": from_type, "to_type": to_type}
+
+
+_SAMPLE = [
+    _edge(_A, _X, "github_pr", "github_issue"),  # issue
+    _edge(_Y, _A, "github_pr", "github_issue"),  # change
+    _edge(_Z, _W, "github_pr", "support_case"),  # the `to` end first: restricted
+    _edge(_A, _V, "github_issue", "wiki_page"),  # unknown_type
+    _edge(_A, _B, "github_issue", "github_pr"),  # both ends match
+]
+
+
+def _checked_source(
+    monkeypatch: pytest.MonkeyPatch,
+    described: rc.Described | None = None,
+    *,
+    sample: list[dict[str, str]] = _SAMPLE,
+    sample_fails: BaseException | None = None,
+) -> tuple[list[tuple[str, dict[str, Any]]], list[dict[str, Any]]]:
+    """The statements the check sends and the dangling-edge counts it records."""
+    described = described if described is not None else _full_schema()
+    sent: list[tuple[str, dict[str, Any]]] = []
+    recorded: list[dict[str, Any]] = []
+
+    async def _rows(sql, params=None, *, credential="qa", **kw):
+        sent.append((sql, dict(params or {})))
+        if "FROM qa_intelligence.edges LIMIT" in sql:
+            if sample_fails is not None:
+                raise sample_fails
+            return sample
+        if sql.startswith("SELECT DISTINCT id FROM"):
+            return [{"id": i} for i in params["ids"] if i in {_A, _B, _C}]
+        if sql.startswith("SELECT count() AS sampled, "):
+            # the feature samples: every sampled column holds real data
+            n = sql.count("countIf(r_")
+            return [
+                {"sampled": 10, **{f"{k}_{i}": 10 for i in range(n) for k in ("present", "real")}}
+            ]
+        return [
+            {"table": t, "name": c, "type": ty}
+            for t, cols in described.items()
+            for c, ty in cols.items()
+        ]
+
+    monkeypatch.setattr(qi, "query_rows", _rows)
+    monkeypatch.setattr(
+        sources_app, "record_tracker_edges_dropped", lambda **kw: recorded.append(kw)
+    )
+    reports.reset_for_tests()
+    return sent, recorded
+
+
+def _without_upstream_ids(*drop: str) -> rc.Described:
+    described = _full_schema()
+    for table in ("github_issues", "github_prs"):
+        del described[table]["upstream_id"]
+    for table in drop:
+        del described[table]
+    return described
+
+
+@pytest.mark.asyncio
+async def test_a_check_says_what_item_ids_follow(monkeypatch) -> None:
+    _checked_source(monkeypatch)
+    out = await handle_tracker_source_check(TrackerSourceCheckInput(org=ORG, name="qa"))
+    assert (out.id_basis, out.id_note) == ("upstream_id", "")
+    _checked_source(monkeypatch, _without_upstream_ids())
+    out = await handle_tracker_source_check(TrackerSourceCheckInput(org=ORG, name="qa"))
+    assert out.id_basis == "source_id"
+    assert out.id_note == "ids follow source_id; moves need item_aliases (item_aliases present)"
+    _checked_source(monkeypatch, _without_upstream_ids("item_aliases"))
+    out = await handle_tracker_source_check(TrackerSourceCheckInput(org=ORG, name="qa"))
+    assert out.id_note == "ids follow source_id; moves need item_aliases"
+    # a view's `upstream_id` of another type is not the feature, and the basis agrees
+    mistyped = _full_schema()
+    for table in ("github_issues", "github_prs"):
+        mistyped[table]["upstream_id"] = "UInt64"
+    _checked_source(monkeypatch, mistyped)
+    out = await handle_tracker_source_check(TrackerSourceCheckInput(org=ORG, name="qa"))
+    assert out.contract["features"]["stable_ids"] is False and out.id_basis == "source_id"
+
+
+def test_a_mapped_source_says_what_item_ids_follow() -> None:
+    """A stored mapping that maps each item's `upstream_id` reads it, so its ids follow it
+    once a sampled row holds one, as with a source's own views that hold the column."""
+    from server.tracker.app.sources import id_basis
+    from server.tracker.domain import feature_sample
+    from server.tracker.domain import mapping as m
+
+    item = {"ref": "String", "num": "UInt64", "t": "String", "c": "DateTime", "node": "String"}
+    live = {"loom_qa.issues": item, "loom_qa.prs": item}
+
+    def report(upstream: bool) -> rc.ContractReport:
+        def columns(number: str) -> dict[str, str]:
+            cols = {"source_id": "ref", number: "num", "title": "t", "created_at": "c"}
+            return {**cols, "upstream_id": "node"} if upstream else cols
+
+        raw = {
+            "tables": {
+                "github_issues": {"source": "loom_qa.issues", "columns": columns("number")},
+                "github_prs": {"source": "loom_qa.prs", "columns": columns("pr_number")},
+            }
+        }
+        return rc.diff_mapped("qa", "loom_qa", m.parse(raw), live)
+
+    def sampled(verdict: str) -> rc.ContractReport:
+        rep = report(True)
+        tables = dict.fromkeys(rc.FEATURES["stable_ids"], verdict)
+        feature_sample.advertise(rep, {"stable_ids": tables})
+        return rep
+
+    moves = ("source_id", "ids follow source_id; moves need item_aliases")
+    assert sampled(feature_sample.REAL).ok
+    assert id_basis(sampled(feature_sample.REAL)) == ("upstream_id", "")
+    # mapped to a column no sampled row holds, as a view of the same data reads
+    assert id_basis(sampled(feature_sample.EMPTY)) == id_basis(report(False)) == moves
+
+
+@pytest.mark.asyncio
+async def test_a_check_counts_dangling_edges_by_the_first_unmatched_end(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "tracker_feature_sample_rows", 100)
+    sent, recorded = _checked_source(monkeypatch)
+    out = await handle_tracker_source_check(TrackerSourceCheckInput(org=ORG, name="qa"))
+    assert out.dangling_edges is not None
+    assert out.dangling_edges.model_dump() == {
+        "sampled": 5,
+        "dangling": 4,
+        "by_reason": {"issue": 1, "change": 1, "restricted": 1, "unknown_type": 1},
+        "note": "",
+    }
+    assert recorded == [
+        {"reason": "change", "n": 1},
+        {"reason": "issue", "n": 1},
+        {"reason": "restricted", "n": 1},
+        {"reason": "unknown_type", "n": 1},
+    ]
+    ((_, sampled),) = [(s, p) for s, p in sent if ".edges LIMIT" in s]
+    assert sampled == {"n": 100}
+    (matched,) = [s for s, _ in sent if s.startswith("SELECT DISTINCT id FROM")]
+    for table in ("github_issues", "github_prs", "support_cases", "item_aliases"):
+        assert f"qa_intelligence.{table}" in matched
+    assert "ARRAY JOIN" in matched and "namespace" not in matched
+
+
+@pytest.mark.asyncio
+async def test_an_admin_of_a_standard_namespace_reads_the_dangling_counts(monkeypatch) -> None:
+    """With auth on, the caller administers the source's standard namespace by its token and
+    not its restricted one: it reads the dangling counts, which describe the source's data,
+    while the restricted namespace's unmatched containers stay counted, not named."""
+    monkeypatch.setattr(
+        settings,
+        "tracker_sources_json",
+        tracker_sources_json(
+            {REPO: PUB, PREPO: PRIV},
+            restricted=PRIV,
+            audience={"containers": [PREPO, "ClickHouse/gone"], "values": []},
+        ),
+    )
+    _checked_source(monkeypatch)
+    assert current_auth_var.get() is not None
+    out = await handle_tracker_source_check(TrackerSourceCheckInput(org=ORG, name="qa"))
+    assert out.dangling_edges is not None and out.dangling_edges.dangling == 4
+    (audience,) = out.audiences
+    assert audience.namespace == PRIV and audience.unmatched_count == 2
+    assert audience.unmatched_containers == []
+
+
+@pytest.mark.asyncio
+async def test_a_viewer_gets_no_dangling_counts(monkeypatch) -> None:
+    sent, recorded = _checked_source(monkeypatch)
+    token = current_auth_var.set(_auth("bob", Role.VIEWER))
+    try:
+        out = await handle_tracker_source_check(TrackerSourceCheckInput(org=ORG, name="qa"))
+    finally:
+        current_auth_var.reset(token)
+    assert out.reachable and out.id_basis == "upstream_id"
+    assert out.dangling_edges is None and recorded == []
+    assert not [s for s, _ in sent if ".edges" in s]
+
+
+@pytest.mark.asyncio
+async def test_a_dangling_sample_that_fails_leaves_a_note(monkeypatch) -> None:
+    _, recorded = _checked_source(monkeypatch, sample_fails=TimeoutError())
+    out = await handle_tracker_source_check(TrackerSourceCheckInput(org=ORG, name="qa"))
+    assert out.reachable and out.contract["ok"] is True
+    assert out.dangling_edges is not None
+    assert out.dangling_edges.model_dump() == {
+        "sampled": 0,
+        "dangling": 0,
+        "by_reason": {},
+        "note": "unchecked: TimeoutError",
+    }
+    assert recorded == []
+
+
+@pytest.mark.asyncio
+async def test_a_dangling_sample_reads_its_ends_in_bounded_statements(monkeypatch) -> None:
+    sent: list[dict[str, Any]] = []
+
+    async def _rows(sql, params=None, *, credential="qa", **kw):
+        if ".edges LIMIT" in sql:
+            return _SAMPLE
+        sent.append(dict(params))
+        return [{"id": i} for i in params["ids"] if i in {_A, _B}]
+
+    monkeypatch.setattr(qi, "query_rows", _rows)
+    monkeypatch.setattr(source_health, "_IDS_PER_STATEMENT", 3)
+    report = rc.diff("qa", "qa_intelligence", _full_schema())
+    got = await source_health.dangling_edge_sample(
+        "qa", "qa_intelligence", report, 100, max_execution_s=1.0
+    )
+    assert [len(p["ids"]) for p in sent] == [3, 3, 1]
+    assert sorted(i for p in sent for i in p["ids"]) == sorted({_A, _B, _V, _W, _X, _Y, _Z})
+    assert got.sampled == 5 and got.dangling == 4
+
+
+@pytest.mark.asyncio
+async def test_a_source_without_edges_samples_none(monkeypatch) -> None:
+    async def _rows(sql, params=None, **kw):
+        raise AssertionError(sql)
+
+    monkeypatch.setattr(qi, "query_rows", _rows)
+    report = rc.ContractReport(source="qa", database="qa_intelligence", ok=True, mode="mapping")
+    got = await source_health.dangling_edge_sample(
+        "qa", "qa_intelligence", report, 100, max_execution_s=1.0
+    )
+    assert (got.sampled, got.dangling, got.by_reason) == (0, 0, {})
 
 
 def _restricted_only() -> TrackerSourceAddInput:
@@ -1652,7 +1960,7 @@ def test_a_refused_entry_over_http_and_mcp_holds_no_part_of_it(
 ) -> None:
     """Fails when the answer of either op over HTTP or MCP, or the request ledger row the
     call leaves, holds a part of a refused entry, whatever characters the entry starts
-    with."""
+    with. MCP refuses both ops, which take a credential, before it reads the entry."""
     rows: list[Any] = []
     monkeypatch.setattr(settings, "tracker_org", "o")  # the org of the transports' token
     wired = wire(monkeypatch, [tracker_source_add, tracker_source_inspect], rows)
@@ -1675,13 +1983,10 @@ def test_a_refused_entry_over_http_and_mcp_holds_no_part_of_it(
             }
         }
         result = wired.call(op, body)
-        assert result["isError"] is True
-        assert [block["text"] for block in result["content"]] == [f"BAD_REPO: {message}"]
         served = wired.frames(op, body, batch=False).json()["result"]
-        assert [block["text"].splitlines() for block in served["content"]] == [
-            [f"BAD_REPO: {message}", "(input: do not retry unchanged)"]
-        ]
         for said in (result, served):
+            assert said["isError"] is True
+            assert said["structuredContent"]["code"] == "OP_NOT_ON_MCP"
             assert "made-up" not in json.dumps(said) and "git.example" not in json.dumps(said)
     assert connections == [] and _cfg.inserted == {}
     assert [(row.operation, row.success) for row in rows] == [

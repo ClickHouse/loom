@@ -42,8 +42,8 @@ _SCOPED: dict[str, tuple[str, str]] = {
     "server.knowledge.app.crawl_delegation": (_UNDER, "crawl_sources' and the turn's scope"),
     "server.knowledge.app.crawl_expansion": (_UNDER, "crawl_sources' and the turn's scope"),
     "server.knowledge.app.crawl_sources": (_OPENS, "add; check, rotate, update: sources' scope"),
-    "server.knowledge.app.live_provider_search": (_UNDER, "live_search._ask's live_scope"),
-    "server.knowledge.app.live_search": (_OPENS, "_ask and LiveResult.check: live_scope"),
+    "server.knowledge.app.live_provider_search": (_UNDER, "the live broker's budget_scope"),
+    "server.knowledge.app.live_search": (_OPENS, "_renew: budget_scope; legs: the broker's"),
     "server.knowledge.app.slack_sources": (_UNDER, "sources' op scopes, the sync turn's"),
     "server.knowledge.app.source_access": (_NONE, "crawl_authority's scope and approval only"),
     "server.knowledge.app.source_gate": (_NONE, "a constant of source_sync_recording"),
@@ -64,10 +64,13 @@ _SCOPED: dict[str, tuple[str, str]] = {
     "server.knowledge.app.speaker_documents": (_OPENS, "resolve_slack_org: live_scope per token"),
     "server.knowledge.app.store_check": (_OPENS, "_slice: sync_scope"),
     "server.knowledge.app.turn_backfill": (_OPENS, "run_backfill: sync_scope per source"),
+    "server.live.app.broker": (_OPENS, "_attempt: budget_scope around a leg's runner"),
     "server.tracker.app.linear_feed": (_NONE, "the operator's feed: linear.graphql_undrawn"),
 }
 
-_OPENS_SCOPE = re.compile(r"\b(?:sync_scope|live_scope|adding_scope|upstream_draw\.scope)\(")
+_OPENS_SCOPE = re.compile(
+    r"\b(?:sync_scope|live_scope|adding_scope|budget_scope|upstream_draw\.scope)\("
+)
 
 
 def _modules() -> dict[str, Path]:

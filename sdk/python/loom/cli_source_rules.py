@@ -29,25 +29,30 @@ INSPECT: Final = "knowledge.source.inspect"
 EXIT_OK, EXIT_REFUSED, EXIT_USAGE = 0, 1, 2
 
 RULES_HELP: Final = """\
-One source's exclusion rules (knowledge.source.set_rules). A rule stops matching items
-before Loom fetches them, from the moment it is saved, and deletes for good the stored
-items it matches: one hour after you confirm, or at once for a --document rule. A rule
-that deletes is previewed first: at a terminal without --preview-sha256 the command
-previews, prints the counts and asks for the source's name; elsewhere --dry-run prints the
-counts and the exact command that applies them, with the full hash. Stop a deletion within
-its hour with `rules cancel --cancel-pending` and the id it printed. Needs a namespace
-admin. Exit 0 when the change was applied, made pending, cancelled or previewed; 1 when the
-server refused it, does not support it yet, or did not answer; 2 for flags that do not go
-together.
+One source's exclusion rules (knowledge.source.set_rules; add and remove read the source's
+kind with knowledge.source.inspect). A rule stops matching items before Loom fetches them
+(a --min-length rule: once Loom has read them, before it stores them), from the moment it
+is saved, and deletes for good the stored items it matches: one hour after you confirm, or
+at once for a --document rule, which records why (--reason, default privacy) and who asked
+(--requester, default you). A rule that deletes is previewed first: at a terminal without
+--preview-sha256 the command previews, prints the counts and asks for the source's name;
+elsewhere --dry-run prints the counts and the exact command that applies them, with the
+full hash. Stop a deletion within its hour with `rules cancel --cancel-pending` and the id
+it printed. Needs a namespace admin. Exit 0 when the change was applied, made pending,
+cancelled or previewed; 1 when the server refused it, does not support it yet, or did not
+answer; 2 for flags that do not go together.
 
   loom sources rules list --namespace legal --name board-calls
   loom sources rules add --namespace legal --name board-calls --title-contains '[privileged]' \\
       --dry-run
   loom sources rules add --namespace legal --name board-calls \\
-      --document https://drive.google.com/file/d/1AbC/view
+      --document https://drive.google.com/file/d/1AbC/view --reason privacy
+  loom sources rules add --namespace eng --name eng-chat --non-human --dry-run
   loom sources rules remove --namespace legal --name board-calls --rule r_14 --dry-run
   loom sources rules cancel --namespace legal --name board-calls --cancel-pending pc_31
 """
+# Why a document rule removes its document, as the server records it.
+REASONS: Final = ("privacy", "legal", "quality", "other")
 # The store in a sentence about what comes back, by kind: the dashboard's `storeStill`
 # says the same (frontend/src/lib/knowledgeSources.ts).
 STORE_STILL: Final[Mapping[str, str]] = {
@@ -73,6 +78,14 @@ UNCHECKED_WORDS: Final[Mapping[str, str]] = {
     "no_topic": "{n} {has} no meeting topic Loom can read; {stay} in Loom.",
     "text_not_read": "{n} {is_} too far into {its} day for this preview to read; Loom checks "
     "{them} at the next sync.",
+    "no_author": "{n} {has} no author Loom can read, so this rule can't match {them}; "
+    "{stay} in Loom.",
+    "no_labels": "{n} {has} no labels Loom recorded, so this rule can't match {them}; "
+    "{stay} in Loom.",
+    "no_container": "{n} {has} no container Loom recorded, so this rule can't match {them}; "
+    "{stay} in Loom.",
+    "no_path": "{n} {has} no path Loom recorded, so this rule can't match {them}; {stay} in Loom.",
+    "no_chars": "{n} {has} no length Loom can read; {stay} in Loom.",
 }
 # One flag per rule kind: (dest, flag, kind, value key).
 RULE_FLAGS: Final = (
@@ -84,6 +97,12 @@ RULE_FLAGS: Final = (
     ("occurrence", "--occurrence", "occurrence", "meeting_id"),
     ("thread", "--thread", "thread", "permalink"),
     ("document", "--document", "document", "address"),
+    ("author", "--author", "author", "author_id"),
+    ("non_human", "--non-human", "author", "non_human"),
+    ("label", "--label", "label", "label"),
+    ("container", "--container", "container", "container_id"),
+    ("path_prefix", "--path-prefix", "path_prefix", "path"),
+    ("min_length", "--min-length", "min_length", "chars"),
 )
 
 
@@ -129,11 +148,47 @@ def add_parser(cmds: Any, common: Any) -> None:
         metavar="ADDRESS_OR_LINK",
         help="one stored document, by its address or its Drive or Slack link: deleted now",
     )
+    which.add_argument(
+        "--author",
+        metavar="ID",
+        help="items this upstream account id started or wrote, such as U0123ABCD; "
+        "--slack-user-id (chat) or --email (meetings) matches any item the person took part in",
+    )
+    which.add_argument(
+        "--non-human",
+        action="store_const",
+        const="true",
+        help="items a bot, app, integration or webhook started or wrote",
+    )
+    which.add_argument("--label", metavar="L", help="items carrying the label L")
+    which.add_argument(
+        "--container",
+        metavar="ID",
+        help="items in this channel, project, space or folder, by its id (a rename keeps the rule)",
+    )
+    which.add_argument("--path-prefix", metavar="P", help="items whose path is P or under P")
+    which.add_argument(
+        "--min-length",
+        metavar="N",
+        help="items shorter than N characters, checked once Loom has read them",
+    )
     add.add_argument("--on", metavar="DATE", help="the occurrence's day, YYYY-MM-DD")
     add.add_argument(
         "--tz", metavar="ZONE", help="the occurrence's time zone, such as Europe/Berlin"
     )
     add.add_argument("--note", default="", help="why the rule exists, for namespace admins")
+    add.add_argument(
+        "--reason",
+        choices=REASONS,
+        help="with --document: why it goes, recorded with the removal (default privacy)",
+    )
+    add.add_argument(
+        "--requester",
+        default="",
+        metavar="EMAIL_OR_PRINCIPAL",
+        help="with --document: who asked, an email address or a Loom principal (user:<id>); "
+        "default you",
+    )
     add.add_argument("--dry-run", action="store_true", help="print what it matches; add nothing")
     add.add_argument("--confirm", metavar="NAME", default="", help="the source's name")
     add.add_argument("--preview-sha256", metavar="H", default="", help="the hash --dry-run printed")
@@ -205,6 +260,18 @@ def rule_label(rule: Mapping[str, Any]) -> str:
         return f"Thread {v.get('channel_id', '')} {v.get('thread_ts', '')}"
     if kind == "document":
         return _line(rule.get("note") or "") or v.get("address", "") or "One document"
+    if kind == "author":
+        if "non_human" in v:
+            return "Written by a bot or integration"
+        return f"Written by {v.get('author_id', '')}"
+    if kind == "label":
+        return f"Labelled '{v.get('label', '')}'"
+    if kind == "container":
+        return f"In {v.get('container_id', '')}"
+    if kind == "path_prefix":
+        return f"Under {v.get('path', '')}"
+    if kind == "min_length":
+        return f"Shorter than {v.get('chars', '')} characters"
     return "A rule Loom couldn't read"
 
 
@@ -246,6 +313,10 @@ def asked_rule(args: argparse.Namespace) -> dict[str, Any]:
         rule: dict[str, Any] = {"kind": kind, "value": value}
         if args.note:
             rule["note"] = args.note
+        if getattr(args, "reason", None):
+            rule["reason"] = args.reason
+        if getattr(args, "requester", ""):
+            rule["requester"] = args.requester
         return rule
     return {}
 
@@ -256,11 +327,15 @@ def rule_flags(args: argparse.Namespace) -> list[str]:
         given = getattr(args, dest, None)
         if given is None:
             continue
-        flags = [flag, given]
+        flags = [flag] if dest == "non_human" else [flag, given]
         if dest == "occurrence":
             flags += ["--on", args.on or "", "--tz", args.tz or ""]
         if args.note:
             flags += ["--note", args.note]
+        if getattr(args, "reason", None):
+            flags += ["--reason", args.reason]
+        if getattr(args, "requester", ""):
+            flags += ["--requester", args.requester]
         return flags
     return []
 
@@ -285,6 +360,8 @@ def usage_error(args: argparse.Namespace) -> str:
         return ""
     if (args.on or args.tz) and args.occurrence is None:
         return "loom sources rules add: --on and --tz go with --occurrence"
+    if (getattr(args, "reason", None) or getattr(args, "requester", "")) and args.document is None:
+        return "loom sources rules add: --reason and --requester go with --document"
     if args.occurrence is not None and not (args.on and args.tz):
         return (
             "loom sources rules add: --occurrence needs --on DATE and --tz ZONE, for example "
@@ -463,9 +540,10 @@ def add_answer_lines(
             f"To stop the deletion: {cancel}",
         ]
     one, _many = _nouns(kind)
+    never = "stores" if rule.get("kind") == "min_length" else "reads"
     line = (
-        f"Added rule {rule_id}: {rule_label(rule)}. It matches no {one}; Loom never reads one "
-        "it matches."
+        f"Added rule {rule_id}: {rule_label(rule)}. It matches no {one}; Loom never {never} "
+        "one it matches."
     )
     value = rule.get("value") or {}
     if rule.get("kind") == "occurrence":

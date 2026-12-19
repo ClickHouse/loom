@@ -988,8 +988,8 @@ jobs:
     needs: [validate-ref, clickhouse]
     runs-on: ubuntu-latest
     # A numbered part's files weigh about 32 minutes in tests/shard_weights.json, before
-    # the setup and, in part 1, the native client steps; a part runs up to a quarter over
-    # its weight.
+    # the setup, in part 1 the native client steps and in part 2 the governance outbox's
+    # run with originals in the bucket; a part runs up to a quarter over its weight.
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -1161,6 +1161,7 @@ jobs:
       # A local S3-compatible store for the document object-store tests
       # (tests/integration/test_document_object_store_live.py).
       - name: Start a local S3-compatible store
+        id: s3
         if: matrix.part != 'isolation'
         run: |
           docker run -d --name loom-ci-s3 -p 127.0.0.1:5000:5000 \
@@ -1197,6 +1198,30 @@ jobs:
           if-no-files-found: warn
           # A re-run of one failed part replaces the report its first attempt uploaded.
           overwrite: true
+      # The governance outbox in ClickHouse: the part's server has no journal store, so it
+      # writes no outbox row. A second server whose originals go to the local bucket takes
+      # the bucket as its journal store and writes each removal's row as a quorum insert.
+      - name: pytest governance outbox (originals in the bucket)
+        if: matrix.part == '2' && !cancelled() && steps.s3.outcome == 'success'
+        env:
+          AWS_ACCESS_KEY_ID: test
+          AWS_SECRET_ACCESS_KEY: test
+          AWS_DEFAULT_REGION: us-east-1
+          LOOM_DOCUMENT_OBJECT_STORE: s3
+          LOOM_DOCUMENT_S3_BUCKET: loom-ci-originals
+          LOOM_DOCUMENT_S3_ENDPOINT_URL: http://127.0.0.1:5000
+          LOOM_DOCUMENT_S3_REGION: us-east-1
+          LOOM_INSTANCE_LABEL: "ci:integration-bucket"
+          LOOM_BASE_URL: http://localhost:7780
+        run: |
+          python -c 'import boto3; boto3.client("s3", endpoint_url="http://127.0.0.1:5000").create_bucket(Bucket="loom-ci-originals")'
+          LOOM_WEB_WORKERS=2 PORT=7780 nohup sh scripts/serve.sh > server-bucket.log 2>&1 &
+          for _ in $(seq 1 60); do
+            curl -fsS http://localhost:7780/v1/health >/dev/null && break
+            sleep 1
+          done
+          curl -fsS http://localhost:7780/v1/health >/dev/null || { tail -100 server-bucket.log; exit 1; }
+          pytest -q tests/integration/test_governance_outbox.py
       - name: Native Google ADK live tests (Python and TypeScript)
         if: matrix.part == '1'
         run: python -m tests.integration._google_adk_ci "$RUNNER_TEMP/loom-adk-client"
@@ -1322,6 +1347,7 @@ jobs:
           tests/integration/test_new_op_roles.py
           tests/integration/test_cost_summary.py::test_by_model_org_wide_reads_only_the_tokens_namespaces
           tests/integration/test_egress_allowlist.py
+          tests/integration/test_cost_measures.py::test_a_token_of_another_namespace_or_org_reads_no_measure_of_team_a
       # The usage meter's billing cases include a POLICY_FORBIDDEN refusal, so they run
       # against a server that enforces the history policy (`policy_mode` is read at boot),
       # and so do the history policy's cases of an update by id, of a cap by agent, of a
@@ -1368,6 +1394,7 @@ jobs:
             server.log
             server-auth.log
             server-policy.log
+            server-bucket.log
             extractor.log
 
   # The integration cases whose behaviour depends on the ClickHouse release
@@ -1701,6 +1728,7 @@ jobs:
           tests/integration/test_namespace_invites_pg.py
           tests/integration/test_revocations_oauth_state_pg.py
           tests/integration/test_scim_users_pg.py
+          tests/integration/test_sso_links_pg.py
           tests/integration/test_upstream_budget_stores.py
           tests/integration/test_revocation_deltas_pg.py
           tests/integration/test_upstream_draw_fleet.py
@@ -1750,6 +1778,8 @@ jobs:
           tests/integration/test_citation_erased_source.py
           tests/integration/test_knowledge_ingest_queue.py
           tests/integration/test_knowledge_sharing.py
+          tests/integration/test_fanout_grant_scope.py
+          tests/integration/test_fanout_grants_live_ch.py
           tests/integration/test_knowledge_restore.py
           tests/integration/test_living_documents_reads.py::test_marks_are_served_under_the_postgres_authority
           tests/integration/test_living_documents_built_from_pg.py
@@ -1780,6 +1810,8 @@ jobs:
           tests/integration/test_memory_lock.py
           tests/integration/test_memory_precondition.py
           tests/integration/test_memory_delete_list.py
+          tests/integration/test_governance_outbox.py
+          tests/integration/test_governance_outbox_pg.py
           tests/integration/test_memory_conflicts.py
           tests/integration/test_restate_flags.py
           tests/integration/test_memory_touch.py
@@ -1812,6 +1844,7 @@ jobs:
           tests/integration/test_bulk_conflicts.py
           tests/integration/test_blacklist.py
           tests/integration/test_idempotency.py
+          tests/integration/test_idempotency_fail_closed.py
           tests/integration/test_memory_move_rename.py
           tests/integration/test_move_edges.py
           tests/integration/test_history_rejection_reason.py
@@ -1894,6 +1927,11 @@ jobs:
           tests/integration/test_pg_mirrors_pg.py
           tests/integration/test_namespaces_head_pg.py
           tests/integration/test_namespace_grants_head_pg.py
+          tests/integration/test_groups_collections_head_pg.py
+          tests/integration/test_runtime_overrides_head_pg.py
+          tests/integration/test_provider_configuration_head_pg.py
+          tests/integration/test_org_model_calls_pg.py
+          tests/integration/test_namespace_types_pg.py
           tests/integration/test_registry_reads_pg.py
           tests/integration/test_code_repos_head_pg.py
           tests/integration/test_code_repos_changes_pg.py
@@ -2164,7 +2202,8 @@ jobs:
       # tenant-isolation files are. The plugin's question cases record a person's in-session
       # answer as a decision on their run, which writes memory under the authority. A brief
       # save's claim is a Postgres row lease under the authority, so its two concurrent-save
-      # cases run here as well.
+      # cases run here as well. The org limit routes refuse an org admin only under auth,
+      # and only this authority counts an org's documents against its limit.
       - name: pytest isolation gates (Postgres authority, auth on)
         if: ${{ !cancelled() && matrix.profile == 'isolation' && steps.auth_on.outcome == 'success' }}
         env:
@@ -2188,6 +2227,7 @@ jobs:
           tests/integration/test_run_presence_leakage.py
           tests/integration/test_pg_authority.py
           tests/integration/test_run_begin_claims.py
+          tests/integration/test_tenant_quota_routes.py
           tests/integration/test_copy_rule_unattended.py::test_a_requested_run_proposes_under_the_postgres_authority
           tests/integration/test_copy_rule_runs_worker.py::test_a_scheduled_pass_proposes_under_the_postgres_authority
           tests/integration/test_copy_rule_runs_worker.py::test_a_pass_stopped_between_a_rules_writes_and_its_run_record_copies_nothing_twice

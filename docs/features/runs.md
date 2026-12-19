@@ -1399,8 +1399,16 @@ answers without the session's reads while a rolling upgrade lasts
 
 ### What is not listed
 
-- **A read that wrote no receipt**: a request that runs a mirror leg and the other cases
-  of [what gets none](../architecture/read-receipts.md#what-gets-none).
+- **A read that wrote no receipt**: the cases of
+  [what gets none](../architecture/read-receipts.md#what-gets-none).
+- **A read that recalled no item.** The list holds the memory rows, documents and skills
+  an answer carried, and kept catch-up positions. The entries of a list read
+  (`memory.list`, `knowledge.list`), a source's copy and a live source's operations and
+  hits leave receipts of their own kinds, which it does not read.
+- **A private answer**: a request that runs a mirror leg, an answer made under private
+  work and one that carries an item under a reserved name write their receipts to
+  `loom.read_receipts_private`, which the list does not read
+  ([the private store](../architecture/read-receipts.md#the-private-store)).
 - **An item of a namespace the call did not name.** A receipt is filed under the
   namespace that holds the item, and the call reads the run's namespace and the ones it
   names. A report keeps only keys of the run's namespace.
@@ -1576,8 +1584,9 @@ The input:
 | `limit`          | The revisions listed, 1 to 50, 10 by default.                                                                                                                                                          |
 | `run_namespaces` | Other namespaces whose run rows are read, at most 100 (`@me` is the end user's personal collection). Each needs the viewer role, else the call is refused with 403. Empty: the item's namespace alone. |
 
-`since` must be before `until` and before now, and the window spans at most 190 days,
-as long as a receipt is kept; a call outside either rule is refused with 422. The
+`since` must be before `until` and before now, and the window spans at most
+`retention_read_receipts_days` (190 by default), as long as a receipt is kept; a call
+outside either rule is refused with 422. The
 answer's `since` and `until` are the window that was read.
 
 A revision is one content: versions that hold the same content are one revision, by the
@@ -1902,7 +1911,10 @@ any other caller.
 To any other caller, for a document or a skill, and on an answer that is not found,
 `suites` is null, `suites_note` is empty and no sentence mentions suites: the answer
 does not say whether a result set exists. The counts are all the comparison shows;
-`knowledge.suites.results` names the cases.
+`knowledge.suites.results` names the cases. They are the newest set's outcomes as
+recorded: a case whose [pinned evidence](regression-suites.md#evidence-pins) drifted
+is counted there, where `knowledge.suites.results` leaves it out and counts it in
+`drifted`.
 
 ## What each client records
 
@@ -2733,12 +2745,13 @@ See [configuration: dedup and expiry](../reference/configuration.md#dedup-and-ex
   them answers `match: "none"`.
 - `run.list` with `served_key` reads the newest 1,000 runs that were served the item,
   those served in the same second in the order of their ids.
-- `run.revision_runs` lists at most 50 revisions a call, reads a window of at most 190
-  days (30 by default), and reads at most 512 served pairs of version and content of
-  the item, the newest first. It takes at most 100 names in `run_namespaces` and lists
-  at most 50 runs a revision. Its read of the run rows grows with the run rows of the
-  namespaces read; past the ceiling of a caller-shaped read it is refused with 422 and
-  asks for fewer run namespaces or a shorter window.
+- `run.revision_runs` lists at most 50 revisions a call, reads a window of 30 days by
+  default and at most `retention_read_receipts_days`, and reads at most 512 served
+  pairs of version and content of the item, the newest first. It takes at most 100
+  names in `run_namespaces` and lists at most 50 runs a revision. Its read of the run
+  rows grows with the run rows of the namespaces read; past the ceiling of a
+  caller-shaped read it is refused with 422 and asks for fewer run namespaces or a
+  shorter window.
 - `run.compare_revisions` compares two revisions a call, over the same window, pairs and
   `run_namespaces` bounds. A task set takes at most 20 values of at most 256 characters
   for each field, and a side lists at most ten values of each.

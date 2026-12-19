@@ -7,11 +7,13 @@ from typing import Any
 
 from server.auth.context import current_auth, restricted_namespaces_hidden_from
 from server.auth.login import platform_roles
-from server.core import org_admins, pg, pg_mirrors
+from server.auth.personal_namespace import PROVISIONED_NAMESPACE_PREFIX
+from server.core import org_admins, pg, pg_grants, pg_mirrors
 from server.core.ch import CHClient, get_client
 from server.core.ch_params import none_of
 from server.core.cursors import decode_bound_key, encode_bound_key
 from server.core.grant_sql import VERIFIED_EMAIL_SQL
+from server.core.principals import EVERYONE, PRINCIPAL_PREFIXES, SERVICE_ACCOUNT
 from server.identity.api.models_admin_users import (
     AdminUsersInput,
     AdminUsersOutput,
@@ -22,14 +24,22 @@ from server.identity.app.restricted_access import note_restricted_access
 from server.memory.domain import trust
 from server.observability import degradations
 
-# A subject with a contact email or a password on a namespace it owns; the others are
-# service accounts.
-_HUMANS = """
-    AND subject IN (
-        SELECT owner_email FROM loom.namespaces FINAL
-        WHERE org = {org:String} AND (contact_email != '' OR password_hash != '')
-    )
-"""
+# A namespace row that shows its owner is a person: a contact email or a password on it,
+# or the namespace Loom provisions for a person's token (`personal-…`), which a service
+# account's never gets. A person granted before their first call has no such row, so no
+# row is no evidence either way.
+_PERSON_ROW = (
+    "(contact_email != '' OR password_hash != '' OR startsWith(namespace, {personal:String}))"
+)
+# The listing without service accounts leaves out, by form, the subjects that are no
+# person's account: the service accounts Loom makes (`sa:…`) and the grant principals of
+# collections (`user:`, `group:`, `agent:`, `everyone`). The form is the one evidence a
+# statement can filter on, so every other subject lists, a custom subject `loom mint-token`
+# gave a service-account token (`ci-bot`) too. The forms are Loom's constants.
+_LEFT_OUT_FORMS = (SERVICE_ACCOUNT, *PRINCIPAL_PREFIXES)
+_LISTED_BY_DEFAULT = f" AND subject != '{EVERYONE}'" + "".join(
+    f" AND NOT startsWith(subject, '{form}')" for form in _LEFT_OUT_FORMS
+)
 
 
 def _memberships(where: str, where_owner: str) -> str:
@@ -106,9 +116,9 @@ def _pg_memberships(where: str) -> str:
     """
 
 
-_PG_HUMANS = (
-    ' AND subject IN (SELECT owner_email COLLATE "C" FROM loom.namespaces'
-    " WHERE org = $1 AND (contact_email <> '' OR password_hash <> ''))"
+# `_LISTED_BY_DEFAULT` on the Postgres head.
+_PG_LISTED_BY_DEFAULT = f" AND subject <> '{EVERYONE}'" + "".join(
+    f" AND NOT starts_with(subject, '{form}')" for form in _LEFT_OUT_FORMS
 )
 
 
@@ -119,7 +129,7 @@ async def _pg_page(
     the `hidden` namespaces left out as `_narrow_and_note`'s fragment leaves them out."""
     where = " AND namespace <> ALL($2::text[]) AND ($3 = '' OR namespace = $3)"
     everyone = _pg_memberships(where)
-    humans = "" if input.include_service_accounts else _PG_HUMANS
+    humans = "" if input.include_service_accounts else _PG_LISTED_BY_DEFAULT
     narrowed = (input.org, hidden, input.namespace or "")
     picked = await pg.fetch_rows(
         f"SELECT DISTINCT subject FROM ({everyone}) AS m WHERE subject > $4{humans}"
@@ -152,7 +162,7 @@ async def _clickhouse_page(
         **ns_params,
     }
     everyone = _memberships(ns_filter, ns_filter)
-    humans = "" if input.include_service_accounts else _HUMANS
+    humans = "" if input.include_service_accounts else _LISTED_BY_DEFAULT
 
     with pg_mirrors.reading(pg_mirrors.orgs([input.org])):
         picked = await ch.query_all(
@@ -181,28 +191,48 @@ async def _clickhouse_page(
 
 
 async def _contacts(ch: CHClient, org: str, subjects: list[str]) -> list[dict[str, Any]]:
-    """Each subject's contact email, verified email and password presence (humans vs
-    service accounts)."""
-    with pg_mirrors.reading(pg_mirrors.orgs([org])):
-        return await ch.query_all(
+    """Each subject's contact email, verified email, password presence and whether it is a
+    person by its namespace rows (`_PERSON_ROW`). Under Postgres from the registry's and the
+    links' heads."""
+    if pg.enabled():
+        return await pg.fetch_rows(
             """
-            SELECT owner_email AS subject,
-                   -- An owner's other rows (a personal namespace) name no email.
-                   anyIf(contact_email, contact_email != '') AS contact,
-                   max(password_hash != '') AS has_pw,
-                   anyIf(contact_email, contact_email != '' AND {verified}) AS verified_email
-            FROM loom.namespaces FINAL
-            WHERE org = {org:String} AND owner_email IN {subjects:Array(String)}
-            GROUP BY owner_email
-            """.replace("{verified}", VERIFIED_EMAIL_SQL),
-            params={"org": org, "subjects": subjects},
+            SELECT n.owner_email AS subject,
+                   min(n.contact_email) FILTER (WHERE n.contact_email <> '') AS contact,
+                   bool_or(n.password_hash <> '') AS has_pw,
+                   min(n.contact_email) FILTER (WHERE n.contact_email <> '' AND {verified})
+                       AS verified_email,
+                   bool_or(n.contact_email <> '' OR n.password_hash <> ''
+                           OR starts_with(n.namespace, $3)) AS person
+            FROM loom.namespaces AS n
+            WHERE n.org = $1 AND n.owner_email = ANY($2::text[])
+            GROUP BY n.owner_email
+            """.replace("{verified}", pg_grants.VERIFIED_EMAIL),
+            org,
+            pg.storable(subjects),
+            PROVISIONED_NAMESPACE_PREFIX,
         )
+    return await ch.query_all(
+        """
+        SELECT owner_email AS subject,
+               -- An owner's other rows (a personal namespace) name no email.
+               anyIf(contact_email, contact_email != '') AS contact,
+               max(password_hash != '') AS has_pw,
+               anyIf(contact_email, contact_email != '' AND {verified}) AS verified_email,
+               max({person}) AS person
+        FROM loom.namespaces FINAL
+        WHERE org = {org:String} AND owner_email IN {subjects:Array(String)}
+        GROUP BY owner_email
+        """.replace("{verified}", VERIFIED_EMAIL_SQL).replace("{person}", _PERSON_ROW),
+        params={"org": org, "subjects": subjects, "personal": PROVISIONED_NAMESPACE_PREFIX},
+    )
 
 
-async def _last_active(ch: Any, org: str, subjects: list[str]) -> dict[str, Any]:
+async def _last_active(ch: Any, org: str, subjects: list[str]) -> tuple[dict[str, Any], set[str]]:
     """Each subject's last audit event, from audit_log.actor (the JWT principal), not
     agent_events.user_id (the end user the agent acts for, not the subject). An event
-    records the bare subject or, as a memory write does, its `human:` or `process:` actor."""
+    records the bare subject or, as a memory write does, its `human:` or `process:` actor.
+    Also the subjects with a `human:` row: a person's token made it."""
     actors = [
         *subjects,
         *(trust.actor_for(s, is_service_account=sa) for s in subjects for sa in (False, True)),
@@ -218,12 +248,23 @@ async def _last_active(ch: Any, org: str, subjects: list[str]) -> dict[str, Any]
     )
     known = set(subjects)
     last: dict[str, Any] = {}
+    people: set[str] = set()
     for r in rows:
         actor = str(r["actor"])
         subj = actor if actor in known else trust.subject_of(actor)
         if subj and (subj not in last or r["last_active"] > last[subj]):
             last[subj] = r["last_active"]
-    return last
+        if subj and actor.startswith(trust.HUMAN_PREFIX):
+            people.add(subj)
+    return last, people
+
+
+def _is_service_account(subject: str, person: bool) -> bool | None:
+    """True for a subject of the service-account form, False for one with evidence of a
+    person, None without evidence either way."""
+    if subject.startswith(SERVICE_ACCOUNT):
+        return True
+    return False if person else None
 
 
 async def handle_admin_users(input: AdminUsersInput) -> AdminUsersOutput:
@@ -270,9 +311,11 @@ async def handle_admin_users(input: AdminUsersInput) -> AdminUsersOutput:
             existing[ns] = r
 
     subjects = list(by_subject.keys())
-    last_active_map = await _last_active(ch, input.org, subjects) if subjects else {}
+    last_active_map, people = (
+        await _last_active(ch, input.org, subjects) if subjects else ({}, set())
+    )
 
-    # Contact emails + password presence (humans vs service accounts).
+    # Contact emails, password presence and the namespace rows that show a person.
     contact_map: dict[str, dict[str, Any]] = {}
     if subjects:
         contact_rows = await _contacts(ch, input.org, subjects)
@@ -281,6 +324,7 @@ async def handle_admin_users(input: AdminUsersInput) -> AdminUsersOutput:
                 "contact_email": str(r.get("contact") or ""),
                 "has_pw": bool(r.get("has_pw") or False),
                 "verified_email": str(r.get("verified_email") or ""),
+                "person": bool(r.get("person") or False),
             }
             for r in contact_rows
         }
@@ -317,6 +361,9 @@ async def handle_admin_users(input: AdminUsersInput) -> AdminUsersOutput:
                 is_org_admin=subj in org_admin_subjects if kept else None,
                 last_active=last_active_map.get(subj),
                 has_password_auth=bool(info.get("has_pw")),
+                is_service_account=_is_service_account(
+                    subj, bool(info.get("person")) or subj in people
+                ),
             )
         )
     # Counts over the page, matching what's rendered.
@@ -336,6 +383,7 @@ async def handle_admin_users(input: AdminUsersInput) -> AdminUsersOutput:
         total_pending_elevations=pending_count,
         total_active_last_7d=active_count,
         platform_admins_configured=platform_admins,
+        org_admin_count=len(org_admin_subjects) if kept and subjects else None,
     )
 
 

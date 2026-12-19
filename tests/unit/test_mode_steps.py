@@ -11,6 +11,7 @@ import argparse
 import ast
 import asyncio
 import importlib
+import re
 from collections.abc import AsyncIterator, Callable, Coroutine
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -692,3 +693,13 @@ def test_every_cli_command_that_runs_a_saga_waits_for_the_steps() -> None:
     assert {"hygiene.py:_cmd_namespaces_gc", "hygiene.py:_cmd_erasure_re_verify"} <= gated
     # Each exemption names a command that still reaches a saga.
     assert ungated == UNGATED.keys()
+
+
+def test_the_rolling_upgrade_rule_names_every_step() -> None:
+    page = (ROOT / "docs/architecture/rolling-upgrades.md").read_text()
+    rule = page[page.index("**The one-time steps of the first Postgres-mode boot**") :]
+    rule = rule[: rule.index("\n\n")]
+    # By a step name's shape, not by `MODE_STEPS`, so a name it no longer holds fails too.
+    step = re.compile(r"\w+_(copied|carried|copy|unpartition)(:\w+)?")
+    named = [n for n in re.findall(r"`([^`]+)`", rule) if step.fullmatch(n)]
+    assert named == list(boot.MODE_STEPS)

@@ -296,7 +296,7 @@ Find past-session user and assistant turns by words, phrase or meaning.
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `hits` | `list[_ConversationHit]` | Matching turns, best first (newest first under order "recent"); a meaning-only hit clears the similarity floor. |
-| `namespaces_skipped` | `list[str]` | Namespaces of the caller an all_mine search did not read because it stops at `memory_search_fanout_max_namespaces`; address one by name to search it. |
+| `coverage` | `Coverage \| None` | What the search read: one `conversations` leg, partly searched with the readable namespaces an all_mine search left unread past `memory_search_fanout_max_namespaces` (address one by name to search it), and one sentence. |
 | `lexical_truncated` | `bool` | More turns matched the words than `conversation_search_max_candidates`: the newest months were scored and older matches left out. |
 | `empty_note` | `str` | One sentence saying why `hits` is empty; empty when there are hits. |
 

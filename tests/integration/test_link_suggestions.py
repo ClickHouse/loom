@@ -6,8 +6,9 @@ pass runs here too, reading only this test's org; the rows are written, listed a
 on the server, against the same ClickHouse. A rejected pair is not suggested again by a
 later capture, a held row's suggestions go when the row is rejected in review, a namespace
 switched off writes no job, the pass's own spend stops it at its share of the namespace's
-cap, and one accept of a journey's suggestions refutes the hypothesis and notes the
-decision resting on it. The prompt holds only rows every reader of its new rows can read.
+cap and the worklist says so, and one accept of a journey's suggestions refutes the
+hypothesis and notes the decision resting on it. The prompt holds only rows every reader
+of its new rows can read.
 
 Needs LOOM_BASE_URL and the server's ClickHouse (LOOM_CH_HOST)."""
 
@@ -402,12 +403,16 @@ async def test_switch_off_writes_no_job(ns: _Ns, model: _Model) -> None:
     assert int(jobs["n"]) == 0
 
 
-async def test_cost_cap_pauses(ns: _Ns, model: _Model) -> None:
+async def test_cost_cap_pauses_and_worklist_says_so(ns: _Ns, model: _Model) -> None:
     """The pass's own spend, billed as `worker.link_suggestions`, reaches its share of the
-    namespace's cap: the next capture's job ends skipped `capped` with no call, and a page
-    and a count of `memory.suggestions` say `cost_cap`. Fails when the cost events and the
-    cap read name the pass's spend apart. The answers are read in this process, where the
-    scripted model stands in for the pinned one: the server under test has no key for it."""
+    namespace's cap: the next capture's job ends skipped `capped` with no call, a page and
+    a count of `memory.suggestions` say `cost_cap`, and so does the worklist's
+    `link_suggestion` kind, which still lists the suggestion the first pass made. Fails
+    when the cost events and the cap read name the pass's spend apart. The answers are read
+    in this process, where the scripted model stands in for the pinned one: the server
+    under test has no key for it."""
+    from server.identity.api.models_worklist import NamespaceWorklistInput
+    from server.identity.app.namespace_worklist import handle_namespace_worklist
     from server.memory.app.suggestions_ops import handle_memory_suggestions
 
     await ns.call("namespace.register", owner_email="ops@example.test", daily_cost_cap_usd=0.40)
@@ -416,6 +421,9 @@ async def test_cost_cap_pauses(ns: _Ns, model: _Model) -> None:
     )
     await ns.set("bench/run", RUN_TEXT)
     rows = await ns.rows("bench/run", "hyp:cache")
+    model.answer = lambda p: {
+        "links": [_link(p, RUN_TEXT, HYP_CLAIM, "supports", "the p99 latency was 48 ms")]
+    }
     # Past the pass's share of the cap, 0.25 of 0.40, and short of the whole cap.
     model.charge = 0.20
     first = await ns.capture(rows["bench/run"])
@@ -432,11 +440,25 @@ async def test_cost_cap_pauses(ns: _Ns, model: _Model) -> None:
         )
         page = await handle_memory_suggestions(MemorySuggestionsInput(**asked))
         count = await handle_memory_suggestions(MemorySuggestionsInput(**asked, count_only=True))
+        worklist = await handle_namespace_worklist(
+            NamespaceWorklistInput(**asked, kinds=["link_suggestion"])
+        )
     assert sorted((j["state"], j["skip_reason"]) for j in jobs) == [
         ("done", ""),
         ("skipped", "capped"),
     ]
     assert (page.paused_reason, count.paused_reason) == ("cost_cap", "cost_cap")
+    (kind,) = [k for k in worklist.kinds if k.kind == "link_suggestion"]
+    assert (kind.total, kind.paused_reason) == (1, "cost_cap")
+    assert [k.kind for k in worklist.kinds if k.paused_reason is not None] == ["link_suggestion"]
+    assert [(e.ref, e.target_key, e.label, e.state) for e in worklist.entries] == [
+        (
+            ns.link_id("bench/run", "supports", "hyp:cache"),
+            "bench/run",
+            "supports hyp:cache",
+            "pending",
+        )
+    ]
 
 
 DECISION = {

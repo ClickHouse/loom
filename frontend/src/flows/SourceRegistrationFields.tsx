@@ -17,6 +17,7 @@ import {
   INCLUDE_OPTIONS,
   keptWithoutRetention,
   KIND_OPTIONS,
+  MAX_BACKFILL_DAYS,
   MAX_GDRIVE_ITEMS,
   MINE_DECISIONS_HELP,
   MINE_DECISIONS_LABEL,
@@ -36,6 +37,8 @@ import { useStore } from "../lib/state";
 import { NO_REPO, repoValue } from "../lib/readableRepos";
 import type { SourceDestination } from "./KnowledgeSourceDialog";
 import { RetentionFields } from "./RetentionFields";
+import { SourceAuthorTags } from "./SourceAuthorTags";
+import { SourceComments } from "./SourceComments";
 import { SourceAccountField, type useSourceAccount } from "./SourceAccountField";
 
 export type SetField = <K extends keyof SourceForm>(key: K, value: SourceForm[K]) => void;
@@ -163,16 +166,16 @@ function SlackFields({ form, set }: { form: SourceForm; set: SetField }) {
               value={form.backfillDays}
               onChange={(v: string) => set("backfillDays", v)}
               min={0}
-              max={365}
-              aria-label="Days of earlier threads to read, 0 to 365"
+              max={MAX_BACKFILL_DAYS}
+              aria-label="Days of earlier threads to read, 0 to 3,650"
               aria-describedby="ksrc-backfill-help"
             />
           </div>
           <span>days</span>
         </div>
         <p id="ksrc-backfill-help" className="mt-1 text-xs text-text-muted">
-          Fixed once the source is added; it also applies to channels added later and to Read again. A thread started
-          earlier is never read, even if people reply to it later.
+          Also used for channels added later and for Read again; you can change it. A thread started earlier is never
+          read, even if people reply to it later.
         </p>
       </div>
       <div>
@@ -448,6 +451,13 @@ export function SourceRegistrationFields({
         )}
         {form.credentialMode === "shared" && repos.length > 0 && (
           <SourceRepository form={form} set={set} repos={repos} />
+        )}
+        {/* A connected account's source takes no kind options. */}
+        {form.credentialMode === "shared" && (
+          <SourceAuthorTags value={form.authorTags} onChange={(v) => set("authorTags", v)} id="ksrc-author-tags" />
+        )}
+        {form.credentialMode === "shared" && form.kind === "gdrive" && (
+          <SourceComments checked={form.comments} onChange={(v) => set("comments", v)} id="ksrc-comments" />
         )}
       </fieldset>
     </>

@@ -13,8 +13,9 @@ interface Case {
 
 // A missing file fails the suite: every consumer is held to this one file.
 // `password_clients`: each client and the flag a test puts its password after.
-const { cases, password_clients: clients }: { cases: Case[]; password_clients: Record<string, string> } =
-  JSON.parse(readFileSync(new URL("../../testdata/secret_vectors.json", import.meta.url), "utf8"));
+const { cases, password_clients: clients }: { cases: Case[]; password_clients: Record<string, string> } = JSON.parse(
+  readFileSync(new URL("../../testdata/secret_vectors.json", import.meta.url), "utf8"),
+);
 // A password a client's flag carries; joined with it only while a test runs.
 const CLIENT_PASSWORD = "Hq4mT8vW2zRk";
 

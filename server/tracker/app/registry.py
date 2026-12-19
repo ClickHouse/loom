@@ -19,7 +19,6 @@ import math
 from datetime import UTC, datetime
 from typing import Any
 
-from server.core import pg, pg_registry
 from server.core.ttl_cache import TtlCache
 
 logger = logging.getLogger("loom.tracker.registry")
@@ -43,7 +42,7 @@ async def ensure_tracker_registered(
     name back from its soft-deleted row (`registration.namespace_claimable`), so that row
     is registered again as a first row. A restricted namespace joins by `approval`, or
     `closed` when the caller asks it."""
-    from server.auth.authz import identity_write
+    from server.auth import namespace_rows
 
     key = (org, namespace)
     if key in _DONE and not taken_back:
@@ -60,15 +59,12 @@ async def ensure_tracker_registered(
     if row is not None and not (taken_back and soft_deleted(row)):
         if restricted and str(row.get("classification") or "standard") != "restricted":
             narrowing = {"classification": "restricted", "visibility": "private", "updated_at": now}
-            if pg.enabled():
-                await pg_registry.change(
-                    org, namespace, lambda held: held and {**held, **narrowing}
-                )
-            else:
-                narrowed = dict(row)
-                narrowed.update(narrowing)
-                with identity_write(org):
-                    await client.insert("loom.namespaces", [narrowed])
+            await namespace_rows.write(
+                org,
+                [{**row, **narrowing}],
+                edit=lambda held: held and {**held, **narrowing},
+                ch=client,
+            )
             from server.identity.app.namespace_classification import note_restricted
 
             note_restricted(org, namespace)
@@ -102,11 +98,7 @@ async def ensure_tracker_registered(
         # Never behind the row it replaces: on a tie the row inserted last wins.
         "updated_at": max(now, row["updated_at"]) if row is not None else now,
     }
-    if pg.enabled():
-        await pg_registry.write([first])
-    else:
-        with identity_write(org):
-            await client.insert("loom.namespaces", [first])
+    await namespace_rows.write(org, [first], ch=client)
     if restricted:
         from server.identity.app.namespace_classification import note_restricted
 

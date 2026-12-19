@@ -182,6 +182,23 @@ def test_a_turn_writes_every_project_s_documents_across_pages(
     assert world.states["decks"]["state_value"] == "2026-01-04T00:00:00.000Z"
 
 
+def test_a_document_carries_its_creation_time_and_creator(world: _World, tracker: _Tracker) -> None:
+    created = {"createdAt": "2025-12-01T10:00:00.000Z"}
+    tracker.projects[PROJECT] = [
+        {**_node(1, "2026-01-01T00:00:00.000Z"), **created, "creator": {"displayName": "Ann"}},
+        # A deleted or integration creator comes as null.
+        {**_node(2, "2026-01-02T00:00:00.000Z"), **created, "creator": None},
+    ]
+    _sync()
+    by_uri = {inp.source_uri: inp.metadata for inp, _ in world.upserts}
+    first = by_uri["https://tracker.example.com/acme/document/design-1-1"]
+    assert first["source_created_at"] == "2025-12-01T10:00:00+00:00"
+    assert first["source_author"] == "Ann"
+    second = by_uri["https://tracker.example.com/acme/document/design-2-2"]
+    assert second["source_created_at"] == "2025-12-01T10:00:00+00:00"
+    assert "source_author" not in second
+
+
 def test_an_unchanged_document_is_not_fetched_and_a_changed_one_is(
     world: _World, tracker: _Tracker
 ) -> None:
@@ -617,4 +634,4 @@ def test_a_turn_whose_budget_store_is_down_sends_nothing(
     assert tracker.requests == [] and world.upserts == []
     detail = _detail(world)
     assert (detail["status"], detail["paused_until"]) == (BUDGET_UNAVAILABLE, "")
-    assert detail["status"] in source_store._PASSED_STATUSES  # the failing-sources read skips it
+    assert detail["status"] in source_store.PASSED_STATUSES  # the failing-sources read skips it

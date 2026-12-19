@@ -221,6 +221,63 @@ describe("SourceDetailsDialog", () => {
     },
   );
 
+  it("shows an admin how the source's documents were retired, digests cut short", async () => {
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
+      ...DETAIL,
+      retirements: {
+        days: 30,
+        counts: [
+          { mechanism: "listing", cause: "store_retired", count: 3, last_at: "2026-12-01T09:30:00+00:00" },
+          { mechanism: "", cause: "retention", count: 1, last_at: "2026-12-01T09:30:00+00:00" },
+        ],
+        last_listing: {
+          at: "2026-12-01T09:30:00+00:00",
+          pass_id: "p_1",
+          listing_count: 40,
+          listing_digest: "cd".repeat(32),
+          profile_digest: "",
+          retired: 3,
+        },
+      },
+    });
+    render(
+      <SourceDetailsDialog
+        org="acme"
+        namespace="legal"
+        name="design-docs"
+        noun="namespace"
+        caller={ADMIN}
+        onChanged={() => {}}
+        onClose={() => {}}
+      />,
+    );
+    const heading = await screen.findByRole("heading", { name: "Retirements" });
+    const panel = within(heading.closest("section") as HTMLElement);
+    expect(panel.getByText("Last 30 days")).toBeInTheDocument();
+    expect(panel.getByText("Absent from a complete listing · gone from Google Drive")).toBeInTheDocument();
+    expect(panel.getByText("Not recorded · retention passed")).toBeInTheDocument();
+    expect(panel.getByText("cdcdcdcd")).toBeInTheDocument();
+    expect(panel.getByText("none")).toBeInTheDocument();
+    expect(panel.queryByText("cd".repeat(32))).toBeNull();
+  });
+
+  it.each([{}, { retirements: null }])("shows no retirements when none are answered (%j)", async (fields) => {
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({ ...DETAIL, ...fields });
+    render(
+      <SourceDetailsDialog
+        org="acme"
+        namespace="legal"
+        name="design-docs"
+        noun="namespace"
+        caller={ADMIN}
+        onChanged={() => {}}
+        onClose={() => {}}
+      />,
+    );
+    expect(await screen.findByText("abc, def")).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Retirements" })).toBeNull();
+  });
+
   it("shows another person's connected source's hidden details as not available", async () => {
     vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
       ...DETAIL,
@@ -1293,9 +1350,12 @@ describe("a source's exclusion list", () => {
     await press(user, "Exclude Runbook", excludeAsk("Runbook"));
     await waitFor(() => expect(within(excluded).getByRole("listitem")).toHaveTextContent("Runbook"));
     expect(api.excludeFromSource).toHaveBeenCalledTimes(1);
-    expect(api.excludeFromSource).toHaveBeenCalledWith({ org: "acme", namespace: "docs" }, "decks", {
-      add: ["drive/a.md"],
-    });
+    expect(api.excludeFromSource).toHaveBeenCalledWith(
+      { org: "acme", namespace: "docs" },
+      "decks",
+      { add: ["drive/a.md"] },
+      null,
+    );
     expect(within(excluded).getByRole("listitem")).toHaveTextContent("id:drive/a.md");
     expect(within(documents).queryByText("Runbook")).toBeNull();
     expect(documents).toHaveTextContent("2 documents");
@@ -1325,9 +1385,12 @@ describe("a source's exclusion list", () => {
       answer: "Let back in",
     });
     await waitFor(() => expect(within(excluded).getAllByRole("listitem")).toHaveLength(1));
-    expect(api.excludeFromSource).toHaveBeenCalledWith({ org: "acme", namespace: "docs" }, "decks", {
-      remove: ["drive/old-1.md"],
-    });
+    expect(api.excludeFromSource).toHaveBeenCalledWith(
+      { org: "acme", namespace: "docs" },
+      "decks",
+      { remove: ["drive/old-1.md"] },
+      null,
+    );
     expect(excluded).not.toHaveTextContent("Old 1");
     expect(excluded).toHaveTextContent("1 excluded");
     expect(await section("Documents")).toHaveTextContent("3 documents");

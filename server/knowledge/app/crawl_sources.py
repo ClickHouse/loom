@@ -36,7 +36,13 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceUpdateInput,
     KnowledgeSourceUpdateOutput,
 )
-from server.knowledge.app import crawl_authority, crawl_delegation, crawl_expansion, source_draw
+from server.knowledge.app import (
+    crawl_authority,
+    crawl_delegation,
+    crawl_expansion,
+    source_draw,
+    source_gates,
+)
 from server.knowledge.app import sources as ops
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.source_crawl import Options
@@ -246,6 +252,9 @@ async def add(
             crawl_options=_options(input.crawl_options.model_dump()),
             created_by=acting_subject(),
         )
+        if not input.dry_run:
+            # A shape an older build cannot list waits for the fleet, before the proof.
+            await source_gates.require_fleet(source_gates.gate_of(kind, items, {}, config))
         source = _renew(source, input.credential)
         with source_draw.live_scope(source):  # the budget its turns draw on
             source, draft = await _approve(source, input.credential, expected=None)
@@ -318,6 +327,9 @@ async def update(
             source, ops._items_of("gdrive", input.remove_items, input.remove_links, "remove_")
         )
         change = ops._updated(source, added, removed, ops._include(input.include, "gdrive"))
+        await source_gates.require_fleet(
+            source_gates.gate_of("gdrive", change.source.items, {}, change.source.config)
+        )
         candidate = dataclasses.replace(
             change.source,
             crawl_options=(

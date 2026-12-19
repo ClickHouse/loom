@@ -14,7 +14,7 @@ from pydantic import (
     model_validator,
 )
 
-from server.core.read_envelope import Coverage
+from server.core.read_envelope import Coverage, CoverageView
 from server.memory.api.models_common import MemoryType, _Identity, without_unscoped_fields
 from server.memory.api.models_crud import CodeLink
 from server.memory.api.models_identity import IdentityEntry
@@ -41,28 +41,9 @@ SEARCH_BODY_BUDGET_MAX = 32000  # not a setting: the wire bound of body_budget_t
 SEARCH_ENTITY_FILTER_MAX = 64  # not a setting: the raw entity-filter input bound
 
 
-class MemorySearchInput(BaseModel):
-    """Search the namespace's memories.
-
-    Only `semantic`, `procedural`, and `preference` memories are embedded
-    at set-time; `episodic` memory is session-scoped and not searchable.
-
-    `namespace_scope` controls which namespaces the query spans:
-      • "this"      — `input.namespace` only.
-      • "all_mine"  — also the caller's own namespaces, up to the fan-out cap
-                      (the rest in `namespaces_skipped`); see
-                      docs/concepts/identities-and-namespaces.md#reading-several-namespaces.
-      • "taken_up"  — `input.namespace` as under "this", and up to three hits
-                      of the namespaces the caller took up, apart in
-                      `taken_up_results`. Where the deployment default is
-                      "all_mine" it reads as "all_mine".
-      • unset       — the deployment default (setting
-                      `memory_search_default_namespace_scope`, default
-                      "this").
-    The response names the namespaces in scope (`namespaces_searched`) and
-    marks every hit from a namespace other than the addressed one with
-    `score_components.foreign = 1.0`.
-    """
+class MemorySearchFields(BaseModel):
+    """The fields of memory.search, which memory.search_trace shares: every one but
+    `coverage`, the view of a block the trace does not answer."""
 
     org: str
     namespace: str
@@ -94,9 +75,23 @@ class MemorySearchInput(BaseModel):
         ]
         | None
     ) = None
-    # OR-filter on tags (set semantics). Empty = no tag filter. Prefer tags over
-    # memory_type for any discrimination finer than the coarse type enum.
+    # Keep rows carrying any one of these tags, every one under `tags_every`; a rank boost
+    # under `tags_soft`. Empty = no tag filter. Prefer tags over memory_type for any
+    # discrimination finer than the coarse type enum.
     tags: list[str] = Field(default_factory=list, fail_fast=True)
+    # Refused with `tags_soft`, which makes `tags` a rank boost.
+    tags_every: bool = Field(
+        default=False,
+        description="True keeps only rows carrying every one of `tags`, not any one; "
+        "default false.",
+    )
+    # A hard filter whatever `tags_soft` says: the window fills from the other rows. A
+    # shared copy carries no tags, so none is left out.
+    exclude_tags: list[str] = Field(
+        default_factory=list,
+        max_length=64,
+        description="Rows carrying any of these tags are left out of the results; default none.",
+    )
     # Which rows to read: "private" = the namespace's rows as their writers stored them,
     # every writer's unless `agent` names one (the rows' stored scope, not a read limit);
     # "shared" = rows promoted to the namespace's shared scope. Under either, a governed
@@ -546,6 +541,42 @@ class MemorySearchInput(BaseModel):
     # `TAKEN_UP_HITS`. None (every other search) answers every hit, labelled.
     _serve_line: ServeLine | None = None
 
+    @model_validator(mode="after")
+    def _tags_every_needs_a_hard_filter(self) -> Self:
+        if self.tags_every and self.tags_soft:
+            raise ValueError(
+                "tags_every requires every tag of a hard filter, and tags_soft makes "
+                "`tags` a rank boost: send one of them"
+            )
+        return self
+
+
+class MemorySearchInput(MemorySearchFields):
+    """Search the namespace's memories.
+
+    Only `semantic`, `procedural`, and `preference` memories are embedded
+    at set-time; `episodic` memory is session-scoped and not searchable.
+
+    `namespace_scope` controls which namespaces the query spans:
+      • "this"      — `input.namespace` only.
+      • "all_mine"  — also the caller's own namespaces, up to the fan-out cap
+                      (the rest in `namespaces_skipped`); see
+                      docs/concepts/identities-and-namespaces.md#reading-several-namespaces.
+      • "taken_up"  — `input.namespace` as under "this", and up to three hits
+                      of the namespaces the caller took up, apart in
+                      `taken_up_results`. Where the deployment default is
+                      "all_mine" it reads as "all_mine".
+      • unset       — the deployment default (setting
+                      `memory_search_default_namespace_scope`, default
+                      "this").
+    The response names the namespaces in scope (`namespaces_searched`) and
+    marks every hit from a namespace other than the addressed one with
+    `score_components.foreign = 1.0`.
+    """
+
+    # How much the coverage block lists: `summary`, within 1,000 characters, or `full`.
+    coverage: CoverageView = "summary"
+
 
 # The hit fields that ride only under `include_usage`.
 _USAGE_FIELDS: tuple[str, ...] = (
@@ -646,7 +677,7 @@ class _MemorySearchHit(DecisionTrustOptional, KindStateOptional):
     _elide: frozenset[str] = frozenset()
     # The stored row's tags as the leg that produced this hit
     # read them (every fact-table leg selects `tags`), private and never on
-    # the wire. The post-fusion belt checks a hard `tags` filter against it
+    # the wire. The post-fusion belt checks the hard tag filter against it
     # without a second read; None = the leg did not read them (point-read
     # only then). `tags` above stays the opt-in wire field.
     _row_tags: tuple[str, ...] | None = None
@@ -953,7 +984,7 @@ class MemorySearchOutput(BaseModel):
         data: dict[str, Any] = handler(self)
         if self.reinforcement is None:
             data.pop("reinforcement", None)
-        # `coverage` only on an answer to a request that sent a time field.
+        # `coverage` only on an answer that sets it: the op's own answer always does.
         if self.coverage is None:
             data.pop("coverage", None)
         if not self.identity:
@@ -976,8 +1007,9 @@ class MemorySearchOutput(BaseModel):
     # took up, highest similarity first, each with its `namespace` and `author`. They
     # are apart from `results`, which are those of scope "this". Empty otherwise.
     taken_up_results: list[_MemorySearchHit] = Field(default_factory=list)
-    # What an answer for another time covers and what it may leave out; only on an
-    # answer to a request that sent a time field.
+    # What the answer covers and may leave out: the memory leg, partly searched with the
+    # readable namespaces a limit left unread, and one sentence. An answer to a request
+    # that sent a time field carries the past-time block instead.
     coverage: Coverage | None = None
     # What the search compared, of the `results` this output was built with: no code
     # for an `unlinked` hit, and for any other `code_state` the repository as indexed,
@@ -1213,9 +1245,9 @@ class MemoryAggregateOutput(BaseModel):
 # ============================================================
 
 
-class MemorySearchTraceInput(MemorySearchInput):
-    """Same shape as memory.search; returns the vector leg's per-candidate scoring
-    breakdown (no fusion, assembly or reranker).
+class MemorySearchTraceInput(MemorySearchFields):
+    """Same shape as memory.search, less `coverage`; returns the vector leg's
+    per-candidate scoring breakdown (no fusion, assembly or reranker).
     Why a served row ranked where it did: memory.search with explain=true."""
 
     # "this" reads input.namespace only; "all_mine" also the caller's own

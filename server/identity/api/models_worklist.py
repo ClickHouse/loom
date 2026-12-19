@@ -52,7 +52,8 @@ class WorklistKind(BaseModel):
     kind: str
     # Everything of the kind that waits, listed or not.
     total: int
-    # True when the kind holds more than `limit` lists.
+    # True when the kind holds more than `limit`, or, on an assistant connection, when rows
+    # of it were dropped to fit the tool result bound.
     truncated: bool
     # Why a row of this kind waits.
     reason: str
@@ -70,6 +71,12 @@ class WorklistKind(BaseModel):
     # name each other are one, and a conflicted row that none names back is one on its own.
     # None under every other kind.
     open_conflicts: int | None = None
+    # Under `link_suggestion`, why no new suggestions are being made: `off` (switched off,
+    # or no model call can be made) or `cost_cap` (the suggestions' cost limit is reached:
+    # their share of the namespace's daily cost cap, the cap's last share spent by other
+    # work, or, with no cap, the fallback cap); None when they are, and under every other
+    # kind.
+    paused_reason: str | None = None
 
 
 class WorklistItem(DecisionTrustOptional, KindStateOptional):

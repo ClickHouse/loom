@@ -80,6 +80,8 @@ edges of the entities its writer declared, never its text.
 3. **Triples.** An extracted fact's relations become triples, at most 8 per memory. Verbs are normalised to
    `lower_snake`. `namespace.register_ontology` (admin) registers preferred entity types, verbs and attributes with a
    cardinality. An entity type or verb outside the set produces an `ontology_warnings` entry; nothing is rejected.
+   A verb entry can also carry the fields links read (an inverse, a direction, an authority class, endpoint types,
+   attributes and aliases: [relation registry](../architecture/links.md#relation-registry)); triples ignore them.
    Accepted entity types reach the extraction prompt ([entity types](#entity-types)). A bulk entry's `files`,
    `concepts` and `topics` become facet triples about the writing agent (`provenance` `facet`). A facet is the
    agent's, shared by the rows that name it: no revision or retirement of a row closes it.

@@ -19,7 +19,7 @@ from typing import Any
 from server.core.ch import own_write_reads
 from server.core.error_summary import error_summary
 from server.knowledge.app import legal_holds, suppression
-from server.knowledge.domain import access_list
+from server.knowledge.domain import access_list, kinds
 from server.knowledge.domain.discussion import DiscussionItem, TurnMap, discussion_kind
 from server.knowledge.domain.legal_holds import EMPTY as EMPTY_HOLDS
 from server.knowledge.domain.legal_holds import HeldSet
@@ -113,9 +113,11 @@ async def write_item(
     """Write one meeting or chat item of a sync pass at `item.meta.address` with its turn
     map (`source_sync.write_document`): titled `item.title`, dated by the item's time (the
     listing's `modifiedTime` when the item has none) and carrying `item.metadata`. `f`
-    stays the listing item, so its revision key is kept byte for byte. `description`, when
-    given, is stored instead of one taken from the text. False, writing nothing, as
-    `write_document` answers; its exceptions go on, and HoldsUnreadable as `_turn_held`."""
+    stays the listing item, so its revision key is kept byte for byte; its `createdTime`
+    (else the meeting's start) and `author` are stamped with the item's type, the author
+    only while their turns survive the speaker suppression. `description`, when given, is
+    stored instead of one taken from the text. False, writing nothing, as `write_document`
+    answers; its exceptions go on, and HoldsUnreadable as `_turn_held`."""
     # source_sync imports writes, which imports this module; source_gate reaches writes
     from server.knowledge.app import source_gate, source_sync
 
@@ -137,10 +139,17 @@ async def write_item(
         if hold_ids:
             result = suppress.apply(item, held=True)
     item = result.item
-    when = item.meta.item_time
+    when, starts = item.meta.item_time, item.meta.starts_at
+    stamped = {
+        "name": item.title,
+        "createdTime": str(f.get("createdTime") or (starts.isoformat() if starts else "")),
+        # Read after the suppression: a person it removed takes their name out too.
+        "author": kinds.author_after(str(f.get("author") or ""), item.turn_map),
+        "item_type": item.meta.item_type,
+    }
     written = await source_sync.write_document(
         src,
-        {**f, "name": item.title},
+        {**f, **stamped},
         address,
         item.text,
         ingested_format=ingested_format,
@@ -210,28 +219,57 @@ async def _record(pairs: list[tuple[DocumentRow, TurnMap]], *, strict: bool) -> 
     return True
 
 
-async def carried_maps(
-    writes: Sequence[tuple[DocumentRow | None, DocumentInsertRow]],
-) -> dict[str, TurnMap]:
-    """source_uri -> the head's turn map, for each write that stores its discussion head's
-    own text again (a reindex, a rechunk, an unguarded rewrite of the same text) under the
-    same kind: the text is unchanged byte for byte, so the turns still sit where they did.
-    One read for every write that qualifies; none when none does. A head without a map
-    has no entry."""
-    keys: dict[str, discussion_turns.MapKey] = {}
-    for head, row in writes:
-        if head is None or row["content"] != head.content:
-            continue
-        kind = discussion_kind(json_object(head.metadata))
-        if kind and discussion_kind(json_object(row["metadata"])) == kind:
-            keys[head.source_uri] = (head.namespace, head.source_uri, head.revision)
+async def head_maps(heads: Sequence[DocumentRow]) -> dict[str, TurnMap]:
+    """source_uri -> the turn map of each discussion head's own revision, one read for
+    them all; none when no head is a discussion. A head without a map has no entry."""
+    keys = {
+        h.source_uri: (h.namespace, h.source_uri, h.revision)
+        for h in heads
+        if discussion_kind(json_object(h.metadata))
+    }
     if not keys:
         return {}
     # The heads were read as own writes: a replica without the map of a head just written
-    # would leave the new revision without one for good.
+    # would leave the windows and the new revision built from it without one for good.
     with own_write_reads():
-        found = await discussion_turns.turn_maps_many(writes[0][1]["org"], list(keys.values()))
+        found = await discussion_turns.turn_maps_many(heads[0].org, list(keys.values()))
     return {uri: found[key] for uri, key in keys.items() if key in found}
 
 
-__all__ = ["TurnMapDeferred", "carried_maps", "record_turn_map", "record_turn_maps", "write_item"]
+async def carried_maps(
+    writes: Sequence[tuple[DocumentRow | None, str, Mapping[str, Any]]],
+) -> dict[str, TurnMap]:
+    """source_uri -> the head's turn map, for each write of (head, content, metadata) that
+    stores its discussion head's own text again (a reindex, a rechunk, an unguarded rewrite
+    of the same text) under the same kind: the text is unchanged byte for byte, so the
+    turns still sit where they did, and the write's windows snap to them (`head_maps`)."""
+    return await head_maps(
+        [
+            head
+            for head, content, metadata in writes
+            if head is not None
+            and content == head.content
+            and discussion_kind(metadata) == discussion_kind(json_object(head.metadata))
+        ]
+    )
+
+
+async def carried_map(
+    head: DocumentRow | None, content: str, metadata: Mapping[str, Any]
+) -> TurnMap | None:
+    """`carried_maps` of one write: the head's map when the write stores its own text again
+    under its kind, else None, read only then."""
+    if head is None:
+        return None
+    return (await carried_maps([(head, content, metadata)])).get(head.source_uri)
+
+
+__all__ = [
+    "TurnMapDeferred",
+    "carried_map",
+    "carried_maps",
+    "head_maps",
+    "record_turn_map",
+    "record_turn_maps",
+    "write_item",
+]

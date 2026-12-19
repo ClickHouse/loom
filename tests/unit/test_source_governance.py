@@ -15,13 +15,15 @@ from typing import Any
 import pytest
 
 from server.core.errors import OverloadedError
+from server.knowledge.app import source_gate, source_rules
 from server.knowledge.app import source_governance as gov
-from server.knowledge.app import source_rules
 from server.knowledge.app import sources as source_ops
+from server.knowledge.domain.discussion import ItemMeta
 from server.knowledge.domain.legal_holds import HeldSet
-from server.knowledge.domain.removals import Removal
+from server.knowledge.domain.removals import Decided, Removal
 from server.knowledge.domain.source_controls import (
     HOLDS_UNREADABLE,
+    Controls,
     StateDelta,
     apply_state_delta,
     epoch_after,
@@ -68,6 +70,7 @@ def test_a_due_change_is_applied_once_and_its_documents_removed_in_batches(w: Go
     assert {(call["cause"], call["pass_id"]) for call in w.removals} == {
         ("retention", w.removals[0]["pass_id"])
     }
+    assert {call["decided"] for call in w.removals} == {Decided("retention")}
     assert w.live(src) == ["zoom://young"]
     assert (tally.removed, tally.sources, tally.behind) == (600, 1, False)
     row = w.detail(src)
@@ -615,8 +618,30 @@ def test_an_applied_rule_change_sweeps_the_rules_matches(w: GovWorld) -> None:
     assert w.change_state("pc_1") == "applied"
     assert w.live(src) == ["https://drive/2"]
     assert {(c["cause"], c["rule_id"]) for c in w.removals} == {("rule", rule_id)}
+    assert {c["decided"] for c in w.removals} == {Decided("rule")}
     detail = w.detail(src)
     assert detail["swept_rules"] == [rule_id] and detail["rule_removed"] == {rule_id: 2}
+
+
+@pytest.mark.parametrize(
+    ("kind", "value", "stored", "counted"),
+    [
+        ("document", {"address": "https://drive/0"}, "legal", "legal"),
+        # Stored before reasons were recorded: privacy, the default a document rule takes.
+        ("document", {"address": "https://drive/0"}, "", "privacy"),
+        ("title_contains", {"text": "salary"}, "", ""),  # no person's reason
+    ],
+)
+def test_a_rule_s_sweep_is_counted_with_the_rule_s_reason(
+    w: GovWorld, kind: str, value: dict[str, str], stored: str, counted: str
+) -> None:
+    """Fails when the pass counts a `document` rule's removal, one a person asked for,
+    without its reason: the pass sweeps such a rule after a confirm that wrote it failed."""
+    src = _drive_docs(w, "Salary review", "Roadmap")
+    rule_id = w.rule(src, kind, value, reason=stored)
+    _pass(w)
+    assert w.live(src) == ["https://drive/1"] and w.detail(src)["swept_rules"] == [rule_id]
+    assert [(r["cause"], r["reason"], r["removed"]) for r in w.recorded] == [("rule", counted, 1)]
 
 
 def test_an_applied_rule_change_settles_on_the_pass_after_its_rule_is_swept(
@@ -902,6 +927,34 @@ def test_a_stale_copy_a_turn_recorded_is_removed_and_its_entry_dropped(w: GovWor
     assert w.sync[(ORG, NS, src.name)]["rule_stale"] == {}
 
 
+def test_a_copy_a_later_turn_wrote_at_a_noted_address_is_kept(w: GovWorld) -> None:
+    """Fails when governance removes a copy a turn wrote at an address an earlier turn
+    noted for the rule (a write it refused): the rule let the new copy through, so the
+    write takes the note away. A note no write followed is still acted on."""
+    src = _drive_docs(w, "Roadmap", "Plan")
+    rule_id = w.rule(src, "title_contains", {"text": "salary"})
+    w.row(src, swept_rules=[rule_id])
+    rules = source_rules.decoded(src, w.rules)[0]
+
+    def turn(stale_before: dict[str, str]) -> source_gate.Gate:
+        controls = Controls(src.source_id, 0, "all")
+        return source_gate.Gate(
+            src, controls, HeldSet({}, {}), NOW, {}, {}, rules=rules, stale_before=stale_before
+        )
+
+    refused = turn({})
+    for n in (0, 1):  # each write refused, and the live copy noted
+        uri = f"https://drive/{n}"
+        meta = ItemMeta(item_id=f"d{n}", address=uri, item_type="", item_time=None, title="")
+        refused.kept(rule_id, meta, prior={"source_uri": uri})
+    written = turn(refused.kind_state(whole=False)["rule_stale"])
+    written.wrote("https://drive/0")  # a later write the rule let through
+    w.sync[(ORG, NS, src.name)] = written.kind_state(whole=False)
+    _pass(w)
+    assert w.removed() == ["https://drive/1"] and w.live(src) == ["https://drive/0"]
+    assert w.sync[(ORG, NS, src.name)]["rule_stale"] == {}
+
+
 def test_unreadable_rules_block_the_source_and_delete_nothing(w: GovWorld) -> None:
     src = _drive_docs(w, "Salary review")
     w.rule(src, "title_contains", {"text": "salary"})
@@ -936,6 +989,8 @@ def test_an_applied_store_check_change_removes_its_checks_candidates(w: GovWorld
     tally, _ = _pass(w)
     assert w.removed() == ["zoom://a", "zoom://b"] and tally.removed == 2
     assert {c["cause"] for c in w.removals} == {"store_deleted"}
+    # The store answered each missing when asked: its lookup decided the removal.
+    assert {c["decided"] for c in w.removals} == {Decided("lookup")}
     assert {c["change_id"] for c in w.removals} == {"sc_1"}
     assert ("removals where", "sc_1|board-calls") in w.sent
     assert w.store_states("sc_1") == {"zoom://a": "removed", "zoom://b": "removed"}

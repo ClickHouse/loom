@@ -15,14 +15,15 @@ import asyncio
 import dataclasses
 import logging
 import re
-from collections.abc import Mapping
+import time
+from collections.abc import Collection, Iterable, Mapping
 from typing import TYPE_CHECKING, Any, Literal
 
 from server.auth import authz
 from server.auth.context import current_auth, current_caller
 from server.auth.grant_claims import accounts_change, to_its_end_within_claims
 from server.auth.single_user import acting_subject
-from server.core import pg, pg_registry
+from server.core import governance_journal, pg, pg_registry
 from server.core.datetimes import utc_now
 from server.core.errors import (
     AuthInsufficientError,
@@ -30,12 +31,18 @@ from server.core.errors import (
     ValidationError,
     caller_text,
 )
+from server.core.listed_names import quoted_name
 from server.identity.api.models import NamespaceDeleteInput
 from server.identity.app import namespace as namespace_ops
 from server.observability import degradations
+from server.observability.metrics import record_tracker_edges_dropped
 from server.operations.base import Role, rank_role
 from server.settings import settings
 from server.tracker.api.models import (
+    AudienceCheck,
+    CurrentRuleView,
+    DanglingEdges,
+    TemplateReadiness,
     TrackerContractInput,
     TrackerContractOutput,
     TrackerSourceAddInput,
@@ -50,13 +57,25 @@ from server.tracker.api.models import (
     TrackerSourceRemoveOutput,
     TrackerSourceRotateInput,
     TrackerSourceRotateOutput,
+    TrackerSourceSetAudienceInput,
+    TrackerSourceSetAudienceOutput,
     TrackerSourceSetMappingInput,
     TrackerSourceSetMappingOutput,
 )
 from server.tracker.app import contract
+from server.tracker.domain import catalogue, feature_sample
 from server.tracker.domain import contract as record_contract
-from server.tracker.domain.sources import SOURCE_NAME_RE
-from server.tracker.store.source import contract_reports
+from server.tracker.domain.current import CURRENT, VERSION_RULE, rule_text
+from server.tracker.domain.scope import (
+    RESTRICTED_ONLY,
+    Audience,
+    Reach,
+    reach,
+    restricted_repo,
+    settings_held,
+)
+from server.tracker.domain.sources import SOURCE_NAME_RE, DbSource, NamespaceEntry
+from server.tracker.store.source import contract_reports, source_health
 
 if TYPE_CHECKING:
     from server.auth.jwt import AuthInfo
@@ -341,7 +360,8 @@ async def _contract_view(
     if rep is None and configured and contract.enforced():
         try:
             rep = await asyncio.wait_for(
-                contract.check(name, database), timeout=settings.tracker_contract_check_budget_s
+                contract.check_shared(name, database),
+                timeout=settings.tracker_contract_check_budget_s,
             )
             checked_here = rep is not None
         except Exception as e:  # noqa: BLE001 — the card says "unchecked", not a 500
@@ -355,18 +375,38 @@ async def _contract_view(
             "checked_at": "",
             "optional_present": [],
             "features": {},
+            "readiness": None,
         }
     d = rep.to_dict()
+    rows = template_readiness(rep)
     view = {
         "ok": d["ok"],
         "summary": d["summary"],
         "checked_at": _iso(rep.checked_at),
         "optional_present": d["optional_present"],
         "features": d["features"],
+        # the card's templates row: how many are ready, and each one not provided
+        "readiness": {
+            "ready": sum(r.status == "ready" for r in rows),
+            "not_provided": [
+                {"template": r.template, "missing": r.not_provided}
+                for r in rows
+                if r.status == "not_provided"
+            ],
+        },
     }
     if checked_here and org:
         await _publish(org, _source_ns(name), CONTRACT_SNAPSHOT_KEY, view)
     return view
+
+
+def template_readiness(rep: record_contract.ContractReport | None) -> list[TemplateReadiness]:
+    """Each template's readiness on a source's report, with the setting inputs Loom's own
+    configuration holds; `unchecked` without a report."""
+    return [
+        TemplateReadiness.model_validate(r)
+        for r in catalogue.readiness(rep, settings_set=settings_held())
+    ]
 
 
 def _iso(monotonic_at: float) -> str:
@@ -439,6 +479,7 @@ def _namespace_view(
         classification = "restricted" if entry.restricted else "standard"
         visibility = "private"
         registered = False
+    held = _held(org, entry.namespace, classification, grant, creator_grants)
     return {
         "namespace": entry.namespace,
         "kind": "tracker",
@@ -449,7 +490,14 @@ def _namespace_view(
         "registered": registered,
         "member_role": (grant or {}).get("role", ""),
         "pending_role": (grant or {}).get("pending_role", ""),
-        "held_role": _held(org, entry.namespace, classification, grant, creator_grants),
+        "held_role": held,
+        "audience_declared": entry.audience is not None,
+        # which rows it reads is admin data: an admin of the namespace sees it
+        **(
+            {"audience": entry.audience.model_dump()}
+            if entry.audience is not None and held == "admin"
+            else {}
+        ),
     }
 
 
@@ -606,8 +654,25 @@ def _repos(sent: list[str], where: str) -> list[str]:
     return sorted(kept)
 
 
+_STANDARD_AUDIENCE = "{ns} is a standard tracker namespace; an audience applies to a restricted one"
+
+
+def _restricted_spec(src: DbSource, name: str, ns: str) -> dict[str, Any]:
+    """The registry spec of `ns`, which must be a restricted namespace of source `name`."""
+    spec = src.namespaces.get(ns)
+    if spec is None:
+        raise ValidationError(
+            f"{quoted_name(ns)} is not a namespace of tracker source {name!r}",
+            code="NOT_A_NAMESPACE",
+        )
+    if not spec.get("restricted"):
+        raise ValidationError(_STANDARD_AUDIENCE.format(ns=quoted_name(ns)), code="BAD_AUDIENCE")
+    return spec
+
+
 def _namespace_specs(input: Any) -> list[dict[str, Any]]:
-    """Validated namespace specs: names, repositories, restricted, join rule."""
+    """Validated namespace specs: names, repositories, restricted, join rule, and a
+    restricted namespace's audience."""
     specs: list[dict[str, Any]] = []
     seen: set[str] = set()
     for n, spec in enumerate(input.namespaces):
@@ -621,12 +686,17 @@ def _namespace_specs(input: Any) -> list[dict[str, Any]]:
         if ns in seen:
             raise ValidationError(f"{ns} is named twice", code="BAD_NAMESPACE")
         seen.add(ns)
+        if spec.audience is not None and not spec.restricted:
+            raise ValidationError(
+                _STANDARD_AUDIENCE.format(ns=quoted_name(ns)), code="BAD_AUDIENCE"
+            )
         specs.append(
             {
                 "namespace": ns,
                 "repos": _repos(spec.repos, f"namespaces.{n}.repos"),
                 "restricted": bool(spec.restricted),
                 "join_policy": str(spec.join_policy or ""),
+                "audience": spec.audience.model_dump() if spec.audience is not None else None,
             }
         )
     if not specs:
@@ -715,10 +785,10 @@ async def _probe_or_refuse(
         raise ValidationError(probe.grants.refusal(user), code="CREDENTIAL_NOT_READONLY")
     if mapping is not None:
         mapped = _mapped_report_or_refuse(name, database, user, mapping, probe, refuse_contract)
+        feature_sample.advertise(mapped, probe.feature_samples)
         return probe, mapped
-    report = record_contract.diff(
-        name, database, probe.described, refused=probe.refused, undescribed=probe.undescribed
-    )
+    report = probe.report(name, database)
+    feature_sample.advertise(report, probe.feature_samples)
     if not report.ok and refuse_contract:
         raise ValidationError(
             f"{database} does not meet the record contract: {report.summary()} "
@@ -752,7 +822,7 @@ def _mapped_report_or_refuse(
     """The mapping checked over the tables it names, and one
     row read through each mapped projection with the credential."""
 
-    report = record_contract.diff_mapped(name, database, mapping, probe.described)
+    report = probe.report(name, database, mapping)
     if not report.ok and refuse_contract:
         raise ValidationError(
             f"the mapping does not fit {database}: {report.summary()}", code="MAPPING_FAILED"
@@ -861,6 +931,8 @@ def _planned_namespaces(
                 "repos": spec["repos"],
                 "classification": "restricted" if restricted else "standard",
                 "join_policy": _join_policy(spec, taken_back.get(spec["namespace"])),
+                # a restricted namespace without one serves nothing
+                **({"audience": spec["audience"]} if restricted else {}),
             }
         )
     return out
@@ -900,6 +972,7 @@ async def handle_tracker_source_add(input: TrackerSourceAddInput) -> TrackerSour
             dry_run=True,
             written=False,
             view_templates=record_contract.view_templates(report) if mp is None else {},
+            audiences=await _add_audiences(name, str(input.database), report, specs, stored=False),
         )
     src = sources.DbSource(
         org=input.org,
@@ -915,6 +988,7 @@ async def handle_tracker_source_add(input: TrackerSourceAddInput) -> TrackerSour
                 "repos": s["repos"],
                 "restricted": s["restricted"],
                 "join_policy": s["join_policy"],
+                **({"audience": s["audience"]} if s["audience"] is not None else {}),
             }
             for s in specs
         },
@@ -960,17 +1034,51 @@ async def handle_tracker_source_add(input: TrackerSourceAddInput) -> TrackerSour
         contract=report.to_dict(),
         roles=list(probe.grants.roles),
         my_role="admin" if subject else "",
+        audiences=await _add_audiences(name, str(input.database), report, specs, stored=True),
     )
 
 
-def _parsed_mapping(raw: Any) -> Any:
-    """A submitted mapping, parsed; None for none."""
+async def _add_audiences(
+    name: str, database: str, report: Any, specs: list[dict[str, Any]], *, stored: bool
+) -> list[AudienceCheck]:
+    """The audience check of each restricted namespace an add names, whose caller becomes
+    the admin of them all; the declared containers are read only from a `stored` source."""
+    entries = [
+        NamespaceEntry(
+            namespace=s["namespace"],
+            source=name,
+            repos=tuple(s["repos"]),
+            restricted=bool(s["restricted"]),
+            audience=Audience.model_validate(s["audience"]) if s["audience"] is not None else None,
+        )
+        for s in specs
+    ]
+    deadline = time.monotonic() + float(settings.tracker_source_check_timeout_s)
+    return await audience_checks(
+        name,
+        database,
+        report,
+        entries,
+        admin={e.namespace for e in entries},
+        deadline=deadline,
+        stored=stored,
+    )
+
+
+def _parsed_mapping(raw: Any, *, stored: bool = False) -> Any:
+    """A submitted mapping, parsed; None for none. A submitted one may not name what
+    `mapping.deferred` lists, which a replica of the previous release refuses stored; a
+    `stored` one may."""
     from server.tracker.domain import mapping
 
     try:
-        return mapping.parse(raw)
+        mp = mapping.parse(raw)
     except (mapping.MappingError, ValueError, TypeError) as e:
         raise ValidationError(f"mapping: {e}", code="BAD_MAPPING") from None
+    named = [] if stored or mp is None else mapping.deferred(mp)
+    if named:
+        raise ValidationError(f"mapping: {', '.join(named)} may not be mapped", code="BAD_MAPPING")
+    return mp
 
 
 async def handle_tracker_source_inspect(
@@ -1062,6 +1170,224 @@ async def handle_tracker_source_set_mapping(
     )
 
 
+async def handle_tracker_source_set_audience(
+    input: TrackerSourceSetAudienceInput,
+) -> TrackerSourceSetAudienceOutput:
+    """Declare which restricted rows one restricted namespace of a registered tracker
+    reads. Refuses a namespace the source does not have (`NOT_A_NAMESPACE`), a standard
+    one (`BAD_AUDIENCE`), and a caller who does not administer it. The answer carries
+    `audience_check`, the check `tracker.source.check` shows an admin: what admits each
+    restricted table the source provides, which declared containers no row carries, and
+    values on a table with no `audience` column. Its findings refuse nothing. A new
+    version of the registry row, read again after the check, carries every other
+    namespace and the credential as they were. `audience: null` removes it, and the
+    namespace then serves nothing."""
+    from server.tracker.app import registry_sources
+
+    _require_self_service()
+    name = str(input.name).strip().lower()
+    src = await _authority(input.org, name, "one")
+    ns = str(input.namespace).strip()
+    _restricted_spec(src, name, ns)
+    auth = current_auth()
+    if auth is not None:
+        await _require_admin(auth, input.org, ns)
+    deadline = time.monotonic() + float(settings.tracker_source_check_timeout_s)
+    report = await _report_within(name, src.database, deadline)
+    check = await audience_check(name, src.database, report, ns, input.audience, deadline=deadline)
+    if not input.dry_run:
+        # The check can take seconds: a write another admin made meanwhile (another
+        # namespace's audience, a rotation) is in the row read now, and is kept.
+        await registry_sources.refresh_db_sources(force=True)
+        src = _registered(input.org, name)
+        spec = _restricted_spec(src, name, ns)
+        kept = {k: v for k, v in spec.items() if k != "audience"}
+        if input.audience is not None:
+            kept["audience"] = input.audience.model_dump()
+        await registry_sources.insert_source(
+            dataclasses.replace(src, namespaces={**src.namespaces, ns: kept})
+        )
+        await registry_sources.refresh_db_sources(force=True)
+    return TrackerSourceSetAudienceOutput(
+        name=name,
+        namespace=ns,
+        audience=input.audience,
+        check=check,
+        dry_run=bool(input.dry_run),
+        written=not input.dry_run,
+    )
+
+
+# The dashboard shows `problem`: it says "private", as the Trackers list does.
+_NO_AUDIENCE = (
+    "private namespace {ns} declares no audience; it serves nothing until a namespace admin "
+    "declares one"
+)
+
+
+def _remaining(deadline: float) -> float:
+    return max(0.05, deadline - time.monotonic())
+
+
+async def _report_within(name: str, database: str, deadline: float) -> Any:
+    """The source's contract report: the cached one, else a check under `deadline`;
+    None when the source does not answer in time."""
+    cached = contract_reports.cached(name)
+    if cached is not None:
+        return cached
+    try:
+        return await asyncio.wait_for(contract.check_shared(name, database), _remaining(deadline))
+    except Exception as e:  # noqa: BLE001 — the audience check reports what it could not read
+        logger.warning("tracker audience check %s: no contract report: %s", name, type(e).__name__)
+        return None
+
+
+async def audience_check(
+    name: str,
+    database: str,
+    report: Any,
+    namespace: str,
+    audience: Audience | None,
+    *,
+    deadline: float,
+) -> AudienceCheck:
+    """Whether a restricted namespace of source `name` serves under `audience`, and what
+    each restricted table the source provides is admitted by, for an admin of the
+    namespace. It fails only without an audience; declared containers no row carries are
+    named. A read that fails or runs past `deadline` leaves a note."""
+    containers = audience.containers if audience is not None else []
+    present = await _containers_found(name, database, report, containers, deadline=deadline)
+    return _audience_verdict(report, namespace, audience, admin=True, present=present)
+
+
+async def audience_checks(
+    name: str,
+    database: str,
+    report: Any,
+    entries: Iterable[NamespaceEntry],
+    *,
+    admin: Collection[str],
+    deadline: float,
+    stored: bool = True,
+) -> list[AudienceCheck]:
+    """`audience_check` for every restricted namespace of `entries` that reads source
+    `name`, with one read of the containers they declare; `admin` names those whose
+    unmatched containers are listed. A source not `stored` yet (an add's dry run) has no
+    credential to read the containers with: they are left unchecked."""
+    restricted = sorted(
+        (e for e in entries if e.source == name and e.restricted), key=lambda e: e.namespace
+    )
+    containers = sorted({c for e in restricted if e.audience for c in e.audience.containers})
+    present = await _containers_found(
+        name, database, report, containers, deadline=deadline, stored=stored
+    )
+    return [
+        _audience_verdict(
+            report, e.namespace, e.audience, admin=e.namespace in admin, present=present
+        )
+        for e in restricted
+    ]
+
+
+async def _containers_found(
+    name: str,
+    database: str,
+    report: Any,
+    containers: list[str],
+    *,
+    deadline: float,
+    stored: bool = True,
+) -> set[str] | str:
+    """Which of `containers` the source's rows carry, or the note that says why they were
+    not read."""
+    if report is None:
+        return "containers unchecked: the source did not answer"
+    if not containers:
+        return set()
+    if not stored:
+        return "containers unchecked: the source is not added yet"
+    try:
+        present = await asyncio.wait_for(
+            source_health.containers_present(
+                name, database, report, containers, max_execution_s=_remaining(deadline)
+            ),
+            _remaining(deadline),
+        )
+    except Exception as e:  # noqa: BLE001 — the check reports what it could not read
+        return f"containers unchecked: {type(e).__name__}"
+    if report.provides("slack_incidents") and restricted_repo("incident"):
+        present.add(restricted_repo("incident"))  # it admits the incident lifecycle table
+    return present
+
+
+def _reach_words(r: Reach) -> str:
+    """What admits a table, in the check's words: `containers`, `values`,
+    `containers+values`, `configured container`, or `not covered`."""
+    if r.whole:
+        return "configured container"
+    named = (("containers", r.containers), ("values", r.values))
+    return "+".join(w for w, on in named if on) or "not covered"
+
+
+def _audience_verdict(
+    report: Any,
+    namespace: str,
+    audience: Audience | None,
+    *,
+    admin: bool,
+    present: set[str] | str,
+) -> AudienceCheck:
+    """One namespace's check, from the source's report and the containers its rows carry
+    (`present`, or the note that says why they were not read)."""
+    if audience is None:
+        return AudienceCheck(
+            namespace=namespace, declared=False, ok=False, problem=_NO_AUDIENCE.format(ns=namespace)
+        )
+    out = AudienceCheck(
+        namespace=namespace,
+        declared=True,
+        ok=True,
+        containers=len(audience.containers),
+        values=len(audience.values),
+    )
+    if report is not None:
+        for table in sorted(t for t in RESTRICTED_ONLY if report.provides(t)):
+            column = report.has_column(table, "audience")
+            out.tables[table] = _reach_words(
+                reach(table, audience.containers, audience.values, audience_column=column)
+            )
+            if audience.values and not column:
+                out.notes.append(f"values match nothing in {table}: it has no audience column")
+    if isinstance(present, str):
+        # the note concerns a namespace that names containers, or one whose tables are
+        # left out because the source did not answer
+        if audience.containers or report is None:
+            out.notes.append(present)
+        return out
+    unmatched = sorted(set(audience.containers) - present)
+    out.unmatched_count = len(unmatched)
+    out.unmatched_containers = unmatched if admin else []
+    return out
+
+
+async def _administered(org: str, entries: Iterable[NamespaceEntry]) -> set[str]:
+    """The namespaces of `entries` the caller administers; all of them with auth off.
+    It decides what an answer shows and refuses nothing, so a read it could not make is
+    not left noted for a later refusal (`fail_closed`)."""
+    from server.auth.fail_closed import reset, unreadable
+
+    flagged = {e.namespace: e.restricted for e in entries}
+    auth = current_auth()
+    if auth is None:
+        return set(flagged)
+    was = unreadable()
+    try:
+        return {ns for ns in sorted(flagged) if await _admits(auth, org, ns, flagged=flagged[ns])}
+    finally:
+        if not was:
+            reset()
+
+
 # How much of a source a caller must administer: inspecting it reads its
 # credential, one namespace; rotating, remapping or retiring it changes what
 # every namespace of it reads, all of them.
@@ -1088,9 +1414,7 @@ async def _authority(org: str, name: str, need: Need) -> Any:
             f"{name!r} comes from the deployment's configuration; change it there and swap",
             code="SOURCE_FROM_CONFIG",
         )
-    src = registry_sources.find(org, name)
-    if src is None:
-        raise ValidationError(f"{name!r} is not a registered tracker source", code="NOT_A_SOURCE")
+    src = _registered(org, name)
     auth = current_auth()
     if auth is None:
         return src  # auth off: dev mode
@@ -1119,6 +1443,32 @@ async def _authority(org: str, name: str, need: Need) -> Any:
         noted = _decides(need, wielded)
         raise AuthInsufficientError(authz.unwielded_note(refusal, noted, auth))
     return src
+
+
+def _registered(org: str, name: str) -> DbSource:
+    """The registry row of `name` as last refreshed; refuses a source that is not
+    registered."""
+    from server.tracker.app import registry_sources
+
+    src = registry_sources.find(org, name)
+    if src is None:
+        raise ValidationError(f"{name!r} is not a registered tracker source", code="NOT_A_SOURCE")
+    return src
+
+
+async def _require_admin(auth: AuthInfo, org: str, namespace: str) -> None:
+    """Refuse a caller who does not administer `namespace`, a restricted namespace of a
+    source (`_admits`). A refusal a failed read made is the server's (`fail_closed`)."""
+    from server.auth.fail_closed import refused_unverified, reset
+
+    reset()  # this decision's own reads, not an earlier one's in the request
+    if not await _admits(auth, org, namespace, flagged=True):
+        refused_unverified()
+        subject, _ = current_caller()
+        raise AuthInsufficientError(
+            f"principal {quoted_name(subject)} does not administer tracker namespace "
+            f"{quoted_name(namespace)}"
+        )
 
 
 async def _admits(auth: AuthInfo, org: str, namespace: str, *, flagged: bool) -> bool:
@@ -1188,12 +1538,100 @@ _DB_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
 
 async def handle_tracker_contract(input: TrackerContractInput) -> TrackerContractOutput:
     """The contract before a connection — the tables, their
-    columns with what each holds, and a blank view per table."""
+    columns with what each holds, a blank view per table and each template's
+    inputs; with `source`, each template's readiness on that source."""
 
     _require_same_org(input.org)
     database = str(input.database or "").strip()
     out = record_contract.catalogue(database if _DB_RE.match(database) else "<database>")
-    return TrackerContractOutput(**out)
+    name = str(input.source or "").strip().lower()
+    report = await _viewable_report(input.org, name) if name else None
+    return TrackerContractOutput(
+        **out,
+        readiness=template_readiness(report),
+        current=[
+            CurrentRuleView(table=table, **rule.model_dump(), text=rule_text(table))
+            for table, rule in CURRENT.items()
+        ],
+        version_rule=VERSION_RULE,
+    )
+
+
+async def _viewable_report(org: str, name: str) -> record_contract.ContractReport | None:
+    """`name`'s contract report, cached or checked now within the check's budget, for a
+    caller in the tracker org who may view one of its namespaces; None when the source
+    does not answer. Any other caller gets the answer an unknown name gets, which
+    confirms no source: the namespaces are the tracker org's, so a namespace of the same
+    name in another org grants nothing."""
+    from server.tracker.app import registry_sources
+    from server.tracker.domain import sources
+
+    unknown = ValidationError(f"{name!r} is not a configured tracker source", code="NOT_A_SOURCE")
+    if not _serves_trackers(org):
+        raise unknown
+    await registry_sources.refresh_db_sources()
+    namespaces = sorted(ns for ns, e in sources.namespace_entries().items() if e.source == name)
+    ep = sources.endpoint(name)
+    viewable = False
+    for ns in namespaces:
+        if await authz.row_in_scope(org, ns, Role.VIEWER):
+            viewable = True
+            break
+    if ep is None or not viewable:
+        raise unknown
+    rep = contract_reports.cached(name)
+    if rep is not None or not sources.credential_configured(name):
+        return rep
+    try:
+        return await asyncio.wait_for(
+            contract.check_shared(name, ep.database),
+            timeout=settings.tracker_contract_check_budget_s,
+        )
+    except Exception as e:  # noqa: BLE001 — readiness answers unchecked, not a 500
+        degradations.partial("tracker", "contract_unchecked", e)
+        logger.info("tracker.contract: contract check of %r did not answer: %s", name, e)
+        return None
+
+
+def id_basis(
+    report: record_contract.ContractReport,
+) -> tuple[Literal["upstream_id", "source_id"], str]:
+    """What a source's item ids follow, and what that means for a moved item: the
+    `stable_ids` feature, its `upstream_id` columns present at their types, through the
+    source's views or its mapping, and real data in a sampled row."""
+    if report.features.get("stable_ids", False):
+        return "upstream_id", ""
+    held = " (item_aliases present)" if report.provides("item_aliases") else ""
+    return "source_id", f"ids follow source_id; moves need item_aliases{held}"
+
+
+async def dangling_edges(
+    name: str, database: str, report: record_contract.ContractReport, *, deadline: float
+) -> DanglingEdges:
+    """The dangling edges of a bounded sample of source `name`'s edges, added to
+    `loom.tracker.edges_dropped` once per check. A read that fails or runs past
+    `deadline` leaves a note."""
+    try:
+        sample = await asyncio.wait_for(
+            source_health.dangling_edge_sample(
+                name,
+                database,
+                report,
+                int(settings.tracker_feature_sample_rows),
+                max_execution_s=_remaining(deadline),
+            ),
+            _remaining(deadline),
+        )
+    except Exception as e:  # noqa: BLE001 — the check reports what it could not read
+        return DanglingEdges(note=f"unchecked: {type(e).__name__}")
+    for reason, n in sorted(sample.by_reason.items()):
+        record_tracker_edges_dropped(reason=reason, n=n)
+    logger.info(
+        "tracker.source.check: %d of %d sampled edges dangle", sample.dangling, sample.sampled
+    )
+    return DanglingEdges(
+        sampled=sample.sampled, dangling=sample.dangling, by_reason=sample.by_reason
+    )
 
 
 async def handle_tracker_source_check(input: TrackerSourceCheckInput) -> TrackerSourceCheckOutput:
@@ -1214,9 +1652,13 @@ async def handle_tracker_source_check(input: TrackerSourceCheckInput) -> Tracker
             f"{name!r} is not a configured tracker source (endpoint or credential missing)",
             code="NOT_A_SOURCE",
         )
+    # One deadline for the contract read and every audience check after it
+    deadline = time.monotonic() + float(settings.tracker_source_check_timeout_s)
+    entries = [e for e in sources.namespace_entries().values() if e.source == name]
+    admin = await _administered(input.org, entries)
     try:
         rep = await asyncio.wait_for(
-            contract.check(name, ep.database), timeout=settings.tracker_source_check_timeout_s
+            contract.check_shared(name, ep.database), timeout=_remaining(deadline)
         )
     except Exception as e:  # noqa: BLE001 — the source did not answer
         # A viewer reads the summary: the error's kind; the driver's text is logged.
@@ -1226,13 +1668,33 @@ async def handle_tracker_source_check(input: TrackerSourceCheckInput) -> Tracker
             database=ep.database,
             reachable=False,
             contract={"ok": None, "summary": f"unreachable: {caller_text(e)}"[:300]},
+            audiences=await audience_checks(
+                name, ep.database, None, entries, admin=admin, deadline=deadline
+            ),
+            readiness=template_readiness(None),
         )
+    basis, note = id_basis(rep)
+    checks = audience_checks(name, ep.database, rep, entries, admin=admin, deadline=deadline)
+    # the dangling counts describe the source's data: an admin of one of its namespaces
+    # reads them, sampled beside the audience checks under the same deadline
+    dangling: DanglingEdges | None = None
+    if current_auth() is None or admin:
+        audiences, dangling = await asyncio.gather(
+            checks, dangling_edges(name, ep.database, rep, deadline=deadline)
+        )
+    else:
+        audiences = await checks
     return TrackerSourceCheckOutput(
         name=name,
         database=ep.database,
         reachable=True,
         contract=rep.to_dict(),
         view_templates=record_contract.view_templates(rep),
+        audiences=audiences,
+        readiness=template_readiness(rep),
+        id_basis=basis,
+        id_note=note,
+        dangling_edges=dangling,
     )
 
 
@@ -1256,7 +1718,7 @@ async def handle_tracker_source_rotate(
         password=str(input.password),
         name=name,
         # a mapped source is checked through its own mapping, as add did
-        mapping=_parsed_mapping(src.mapping_json) if src.mapping_json else None,
+        mapping=_parsed_mapping(src.mapping_json, stored=True) if src.mapping_json else None,
     )
     # Only the credential changes: the new version row carries every other
     # column (the mapping above all) forward
@@ -1311,9 +1773,11 @@ async def handle_tracker_source_remove(
     held: list[str] = []
     for ns in sorted(src.namespaces):
         try:
-            out = await namespace_ops.handle_namespace_delete(
-                NamespaceDeleteInput(org=input.org, namespace=ns)
-            )
+            # Each namespace.delete records its own removal.
+            with governance_journal.not_journalled("tracker.source.remove"):
+                out = await namespace_ops.handle_namespace_delete(
+                    NamespaceDeleteInput(org=input.org, namespace=ns)
+                )
             if getattr(out, "deleted", False):
                 retired.append(ns)
         except LegalHoldError:
@@ -1339,6 +1803,9 @@ __all__ = [
     "handle_tracker_source_list",
     "handle_tracker_source_remove",
     "handle_tracker_source_rotate",
+    "handle_tracker_source_set_audience",
+    "audience_check",
+    "audience_checks",
     "record_feed_run",
     "source_add_audit_subject",
     "source_rotate_audit_subject",

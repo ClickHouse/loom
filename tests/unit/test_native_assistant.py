@@ -385,16 +385,23 @@ def test_the_worklist_is_offered_whatever_the_plan(plan: set[str]) -> None:
 
 def _widest_worklist_answer(named: str, limit: int) -> dict[str, Any]:
     """The largest answer an assistant call that names the kind `named` can get: the
-    kind's rows at the limit (items or entries by the kind's `row`), every kind's row, a
-    line of `not_listed` for every kind and one unknown name."""
+    kind's rows at the limit (items or entries by the kind's `row`) and every kind's row.
+    A kind is counted or named in `not_listed`, never both (`worklist.waiting`), and its
+    counted row is the wider; the one name the call sends is a kind, so none is unknown."""
     from server.identity.api.models_worklist import (
         NamespaceWorklistOutput,
         WorklistEntry,
         WorklistItem,
         WorklistKind,
-        WorklistNotListed,
     )
-    from server.memory.domain.worklist import GRADED_COVERS, KINDS, RUNS_EXAMINED, SERVED_COVERS
+    from server.memory.domain.worklist import (
+        GRADED_COVERS,
+        KINDS,
+        LINK_SUGGESTION,
+        RUNS_EXAMINED,
+        SERVED_COVERS,
+        UPSTREAM_CHANGED,
+    )
 
     served = "2026-01-01T00:00:00"
     listed = next(k for k in KINDS if k.kind == named)
@@ -456,18 +463,17 @@ def _widest_worklist_answer(named: str, limit: int) -> dict[str, Any]:
                 settle_role=k.settle_role,
                 listing_role=k.listing_role,
                 capped=True,
+                groups_total=10**6 if k.kind == UPSTREAM_CHANGED else None,
+                open_conflicts=10**6 if k.kind == "conflict" else None,
+                # The longer of the two reasons a pass answers.
+                paused_reason="cost_cap" if k.kind == LINK_SUGGESTION else None,
             )
             for k in KINDS
         ],
         items=[item] * limit if listed.row else [],
-        entries=[] if listed.row else [entry] * limit,
-        not_listed=[
-            WorklistNotListed(
-                kind=k.kind, cause="unavailable", listing_role="writer", code="C" * 64
-            )
-            for k in KINDS
-        ],
-        unknown_kinds=["x" * 64],
+        entries=[] if listed.row else [_widest_entry(entry, named)] * limit,
+        not_listed=[],
+        unknown_kinds=[],
         served_recorded=True,
         served_covers=SERVED_COVERS,
         served_total=10**9,
@@ -479,22 +485,117 @@ def _widest_worklist_answer(named: str, limit: int) -> dict[str, Any]:
     return output.model_dump(mode="json")
 
 
-def test_the_widest_worklist_answer_for_one_named_kind_fits_the_tool_result_bound() -> None:
+def _widest_entry(entry: Any, named: str) -> Any:
+    """`entry` with the fields its kind adds at their widest: an upstream change whose
+    successor and keep call name keys as long as the entry's, or the most open drafts a
+    namespace holds, each with the longest note."""
+    from server.identity.api.models_worklist import STALE_SECTION
+    from server.knowledge.api.models_anchors import OpenDraftOut
+    from server.knowledge.domain.drafts import NAMESPACE_DRAFTS_MAX, NOTE_CHARS_MAX
+    from server.memory.api.models_upstream import (
+        KeepCall,
+        KeepCallArguments,
+        SuccessorRef,
+        UpstreamCause,
+        UpstreamChange,
+    )
+    from server.memory.domain.worklist import UPSTREAM_CHANGED
+
+    at, key, who = "2026-01-01T00:00:00", "k" * 200, "process:" + "w" * 64
+    if named == UPSTREAM_CHANGED:
+        row = {"key": key, "memory_id": "0" * 36, "agent": "a" * 64}
+        upstream = UpstreamChange(
+            **row,
+            user_id="u" * 64,
+            session_id="s" * 64,
+            relation="derived_from",
+            change="set_aside",
+            changed_at=at,
+            changed_by=who,
+            cause=UpstreamCause(kind="experiment", experiment_key=key),
+            successor=SuccessorRef(**row, user_id="u" * 64, session_id="s" * 64),
+            since=at,
+            version_then=str(2**63),
+            version_then_at=at,
+            version_then_by=who,
+            version_now=str(2**63),
+            also_settles_other_writers=10**6,
+            keep_call=KeepCall(
+                arguments=KeepCallArguments(
+                    namespace="n" * 64,
+                    from_key=key,
+                    to_key=key,
+                    relation="derived_from",
+                    successor_key=key,
+                )
+            ),
+        )
+        return entry.model_copy(
+            update={
+                "user_id": "u" * 64,
+                "session_id": "s" * 64,
+                "upstream": upstream,
+                "upstream_changed_rows": 10**6,
+                "upstream_dependents_flagged": 10**6,
+                "dependent_kind": "hypothesis",
+                "dependent_state": "set_aside",
+            }
+        )
+    if named == STALE_SECTION:
+        draft = OpenDraftOut(
+            draft_id="0" * 36,
+            author=who,
+            author_kind="agent",
+            age_s=10**6,
+            clears_marks=["m" * 64],
+            change_note="x" * NOTE_CHARS_MAX,
+            base_revision=10**6,
+            bytes_delta=10**6,
+        )
+        return entry.model_copy(update={"open_drafts": [draft] * NAMESPACE_DRAFTS_MAX})
+    return entry
+
+
+def test_an_assistant_connection_fits_the_widest_worklist_answer_to_the_tool_result_bound() -> None:
+    """Fails when the worklist answer an assistant connection returns is over the measure
+    `Tools._request` refuses a result over, or when it drops a row of an answer under it,
+    keeps a row after one it dropped, or does not mark its kind truncated."""
     from server.memory.domain.worklist import KINDS
     from server.operations.toolsets import ASSISTANT_FORCED_ARGS, ASSISTANT_LIST_CAPS
+    from server.transport.lean_results import fit_worklist
 
     limit = ASSISTANT_FORCED_ARGS["namespace.worklist"]["limit"]
     assert isinstance(limit, int)
     # The connection lists one kind a call: the bound below is one kind's rows.
     assert ASSISTANT_LIST_CAPS["namespace.worklist"] == {"kinds": 1}
     bound = type(settings).model_fields["assistant_max_tool_result_chars"].default
+
+    cut = []
     for k in KINDS:
         answer = _widest_worklist_answer(k.kind, limit)
-        assert len(answer["items"]) + len(answer["entries"]) == limit
-        # The measure `Tools._request` refuses a result over. A new kind or a new field of
-        # an item, an entry or a kind grows it.
-        size = len(json.dumps(answer, ensure_ascii=False))
-        assert size <= bound, (k.kind, size)
+        # the kind holds exactly the rows listed: only a cut marks it truncated
+        answer["kinds"] = [
+            {**r, "total": limit, "truncated": False} if r["kind"] == k.kind else r
+            for r in answer["kinds"]
+        ]
+        rows = answer["items"] or answer["entries"]
+        assert len(rows) == limit
+        out = fit_worklist(answer, bound)
+        assert len(json.dumps(out, ensure_ascii=False)) <= bound, k.kind
+        kept = out.get("items") or out.get("entries") or []
+        assert kept == rows[: len(kept)], k.kind
+        if len(json.dumps(answer, ensure_ascii=False)) <= bound:
+            assert len(kept) == limit, k.kind
+        else:
+            cut.append(k.kind)
+            (row,) = (r for r in out["kinds"] if r["kind"] == k.kind)
+            assert row["truncated"] is True
+            # no row dropped that fits: one more row puts the answer over
+            key = "items" if answer["items"] else "entries"
+            more = {**out, key: rows[: len(kept) + 1]}
+            assert len(json.dumps(more, ensure_ascii=False)) > bound, k.kind
+    # The kinds whose widest rows go over: an upstream change, a document's open drafts.
+    assert sorted(cut) == ["stale_section", "upstream_changed"]
 
 
 def test_an_assistant_worklist_call_that_names_no_kind_lists_none(offline: list) -> None:

@@ -8,28 +8,47 @@ import { ApiError } from "./errors";
 import { humanizeError } from "./errorWords";
 import { momentAhead, utcDate } from "./format";
 import {
+  isRequesterInvalid,
   PRIVACY_WORDS,
+  REMOVAL_WORDS,
   ruleAlreadySays,
   ruleLabel,
   storeStill,
   typedCounts,
   type PendingChange,
+  type RemovalAsk,
+  type RemovalReason,
   type RuleOut,
   type RulePreview,
   type WouldDelete,
 } from "./knowledgeSources";
 import { isOpAbsent } from "./opAbsent";
 
-export type RuleKind = "title_contains" | "participant" | "meeting" | "occurrence" | "thread" | "document";
+export type RuleKind =
+  | "title_contains"
+  | "participant"
+  | "meeting"
+  | "occurrence"
+  | "thread"
+  | "document"
+  | "author"
+  | "label"
+  | "container"
+  | "path_prefix"
+  | "min_length";
 
 /** One exclusion rule to add, as `knowledge.source.set_rules` takes it. */
 export interface RuleInput {
   kind: RuleKind;
   value: Record<string, string>;
   note?: string;
+  /** A document rule's reason and requester; the server's defaults (privacy, the caller)
+   *  when absent. */
+  reason?: RemovalReason;
+  requester?: string;
 }
 
-/** What Add a rule offers on each source kind: the server's `source_rules.KINDS_OF` without
+/** What Add a rule offers on each source kind: the server's `source_rules.kinds_of` without
  *  `document`, since one document is excluded from the Library. A kind not listed takes no
  *  rule yet. */
 export const RULE_CHOICES: Readonly<Record<string, readonly { kind: RuleKind; label: string }[]>> = {
@@ -38,19 +57,39 @@ export const RULE_CHOICES: Readonly<Record<string, readonly { kind: RuleKind; la
     { kind: "participant", label: "Never read meetings attended by…" },
     { kind: "meeting", label: "Never read this series…" },
     { kind: "occurrence", label: "Never read one occurrence…" },
+    { kind: "min_length", label: "Never keep transcripts shorter than…" },
   ],
   gdrive: [
     { kind: "title_contains", label: "Never read documents whose title contains…" },
     { kind: "participant", label: "Never read meeting transcripts attended by…" },
+    { kind: "min_length", label: "Never keep documents shorter than…" },
   ],
-  notion: [{ kind: "title_contains", label: "Never read documents whose title contains…" }],
-  linear: [{ kind: "title_contains", label: "Never read documents whose title contains…" }],
+  notion: [
+    { kind: "title_contains", label: "Never read documents whose title contains…" },
+    { kind: "min_length", label: "Never keep documents shorter than…" },
+  ],
+  linear: [
+    { kind: "title_contains", label: "Never read documents whose title contains…" },
+    { kind: "min_length", label: "Never keep documents shorter than…" },
+  ],
   slack: [
     { kind: "title_contains", label: "Never read threads whose first message contains…" },
     { kind: "participant", label: "Never read threads with a message from…" },
     { kind: "thread", label: "Never read this thread…" },
+    { kind: "author", label: "Never read threads started by…" },
+    { kind: "container", label: "Never read this channel…" },
+    { kind: "min_length", label: "Never keep threads shorter than…" },
   ],
 };
+
+/** Who an author rule matches: one account by its id, or any bot or integration. */
+export type AuthorBy = "account" | "non_human";
+
+/** The choice an author rule's match is made by. */
+export const AUTHOR_BY: readonly { value: AuthorBy; label: string }[] = [
+  { value: "account", label: "One account, by its ID" },
+  { value: "non_human", label: "Any bot or integration" },
+];
 
 /** How a Slack participant rule names the person: the server's identifier fields. */
 export type MemberBy = "email" | "slack_user_id" | "speaker_name";
@@ -80,6 +119,15 @@ export const RULE_WORDS = {
   matchBy: "Match by",
   threadLink: "Thread link",
   threadHelp: "Copy link on the thread's first message, or on a reply, in Slack.",
+  authorBy: "Started by",
+  author: "Member ID",
+  authorHelp:
+    "The member ID (U…) of the person who started the thread. A rule on a person's messages matches any thread they wrote in; this matches only the threads they started.",
+  channel: "Channel ID",
+  channelHelp: "The channel's ID (C…) from its details in Slack, not its name, so a rename keeps the rule.",
+  minLength: "Fewer characters than",
+  minLengthHelp:
+    "1 to 1,000,000. Loom reads each item, then keeps out one whose text is shorter, so a short item is checked again whenever it changes.",
   noteHelp: "Why the rule exists. Only namespace admins read it.",
   uncheckable:
     "This source cannot check attendees: its Zoom app lacks the participants read scope. Add the scope in Zoom, then rotate the credential.",
@@ -103,15 +151,16 @@ export const RULE_WORDS = {
 
 /** The server's bound on a rule's note (`source_rules.NOTE_CHARS`). */
 export const NOTE_CHARS = 200;
-/** The `retry_after_s` of the server's rules fleet gate (`require_rules_fleet`). */
-const FLEET_WAIT_S = 30;
 
 /** The rule that deletes one stored document for good: its address, and its title as the
  *  note, which the source's Excluded list shows in its row. The note is cut by code point,
  *  as the server counts it, so a cut never splits a surrogate pair. */
-export function documentRule(doc: { source_uri: string; title: string }): RuleInput {
+export function documentRule(doc: { source_uri: string; title: string }, asked?: RemovalAsk): RuleInput {
   const note = Array.from(doc.title).slice(0, NOTE_CHARS).join("");
-  return { kind: "document", value: { address: doc.source_uri }, note };
+  const rule: RuleInput = { kind: "document", value: { address: doc.source_uri }, note };
+  if (!asked) return rule;
+  const requester = asked.requester.trim();
+  return { ...rule, reason: asked.reason, ...(requester ? { requester } : {}) };
 }
 
 /** Whether a confirm was refused because the stored items moved since its dry run. */
@@ -127,13 +176,13 @@ export function rulesErrorLine(e: unknown, kind = ""): string {
   if (e instanceof ApiError) {
     const reason = e.detail.reason;
     if (e.code === "AUTH_INSUFFICIENT") return RULE_WORDS.adminOnly;
-    if (e.code === "OVERLOADED" && e.detail.retry_after_s === FLEET_WAIT_S) return PRIVACY_WORDS.fleet;
     if (e.code === "RULE_UNCHECKABLE") return (kind === "slack" && e.serverMessage) || RULE_WORDS.uncheckable;
     if (e.code === "BAD_CONFIG" && reason === "rule_limit") return RULE_WORDS.limit;
     if (isPreviewStale(e)) return RULE_WORDS.stale;
     if (e.code === "PRECONDITION_FAILED" && reason === "change_unreadable") return PRIVACY_WORDS.changeUnreadable;
     if (e.code === "CONFIRM_REQUIRED") return PRIVACY_WORDS.typeName;
     if (e.code === "HOLDS_UNREADABLE") return PRIVACY_WORDS.holds;
+    if (isRequesterInvalid(e)) return REMOVAL_WORDS.requesterInvalid;
     if ((e.code === "BAD_CONFIG" || e.code === "RESOURCE_NOT_FOUND") && e.serverMessage) return e.serverMessage;
   }
   return humanizeError(e);
@@ -190,6 +239,10 @@ function uncheckedLine(n: number, reason: string, sourceKind: string): string {
     no_participant_data: "no attendee data",
     no_participant_emails: "no attendee emails",
     no_slack_ids: "no Slack user ids",
+    no_author: "no author Loom can read",
+    no_labels: "no labels Loom recorded",
+    no_container: "no container Loom recorded",
+    no_path: "no path Loom recorded",
   };
   if (missing[reason])
     return `${has} ${missing[reason]}, so this rule can't match ${them}. ${stay} Add a title rule or exclude ${them} one by one.`;
@@ -256,11 +309,13 @@ export function ruleDeleteLines(would: WouldDelete, previews: readonly RulePrevi
   return lines;
 }
 
-/** The toast after a rule was added: what it deletes and when, which the row's Cancel stops. */
-export function ruleAddedToast(source: string, changes: readonly PendingChange[]): string {
+/** The toast after a rule was added: what it deletes and when, which the row's Cancel stops.
+ *  A length rule is checked once Loom has read an item, so Loom never stores what it
+ *  matches. */
+export function ruleAddedToast(source: string, changes: readonly PendingChange[], ruleKind = ""): string {
   const added = `Added the exclusion rule to ${source}.`;
   const change = changes[0];
-  if (!change) return `${added} Loom never reads what it matches.`;
+  if (!change) return `${added} Loom never ${ruleKind === "min_length" ? "stores" : "reads"} what it matches.`;
   return `${added} ${typedCounts(change.by_type, change.documents)} will be deleted ${momentAhead(change.deletes_at)}. Until then, Cancel on the source's row stops it.`;
 }
 
@@ -311,6 +366,11 @@ export function ruleRemovalLine(rule: RuleOut, sourceKind: string): string {
     meeting: "new meetings of this series",
     occurrence: "this occurrence",
     thread: "this thread",
+    author: `new ${items} by this author`,
+    label: `new ${items} with this label`,
+    container: `new ${items} from here`,
+    path_prefix: `new ${items} under this path`,
+    min_length: `new ${items} shorter than ${rule.value?.chars ?? ""} characters`,
   };
   const lead = `Removing it: ${what[rule.kind] ?? "what it excluded"} will be read again.`;
   const n = rule.removed;
@@ -339,6 +399,11 @@ export function removeRuleLine(rule: RuleOut, sourceKind: string): string {
     meeting: `Meetings of series ${v.meeting_id ?? ""}`,
     occurrence: ruleLabel(rule),
     thread: "This thread",
+    author: `${Items} ${v.non_human ? "a bot or integration wrote" : `${v.author_id ?? ""} wrote`}`,
+    label: `${Items} labelled '${v.label ?? ""}'`,
+    container: `${Items} in ${v.container_id ?? ""}`,
+    path_prefix: `${Items} under ${v.path ?? ""}`,
+    min_length: `${Items} shorter than ${v.chars ?? ""} characters`,
   };
   return `${subject[rule.kind] ?? "What this rule excluded"} will be read and mined again from the next sync.`;
 }

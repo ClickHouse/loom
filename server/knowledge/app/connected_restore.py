@@ -13,6 +13,8 @@ from server.auth import claims
 from server.core import ch as ch_module
 from server.core.ch import set_query_tag
 from server.core.error_summary import error_with_code
+from server.core.mode_steps import StepOpen
+from server.core.pg import AuthorityMismatch
 from server.core.secrets_at_rest import unseal
 from server.erasure.app.connected_accounts import require_restore_erased
 from server.knowledge.app import connected_accounts as accounts
@@ -30,10 +32,17 @@ Registration = tuple[str, str, str, str]
 
 
 def failure_text(e: BaseException) -> str:
-    """A restore failure as the restore tools print it: a refusal as it reads, anything
+    """A restore failure as the restore tools print it: a refusal, or a store this shell
+    is not set up for, as it reads; an upgrade step not yet passed by the command that
+    runs it, never a server start, since a restore keeps every server stopped; anything
     else as its type and Loom's own error code, never its message, which can quote a
     stored value."""
-    return str(e) if isinstance(e, RestoreRefused) else error_with_code(e)
+    if isinstance(e, StepOpen):
+        return (
+            f"the upgrade's one-time step {e.step} has not passed: run `loom migrate`, "
+            "then run this again"
+        )
+    return str(e) if isinstance(e, RestoreRefused | AuthorityMismatch) else error_with_code(e)
 
 
 async def offline_refusal(ch: Any) -> str:

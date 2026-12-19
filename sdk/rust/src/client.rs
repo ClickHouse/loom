@@ -556,11 +556,14 @@ impl Client {
             .find(|(name, _, _, _, _)| *name == op);
         let idempotent = policy.is_some_and(|(_, idempotent, _, _, _)| *idempotent);
         let read_only = policy.is_some_and(|(_, _, read_only, _, _)| *read_only);
-        let replayable = policy.is_some_and(|(_, idem, read_only, _, _)| *idem && !*read_only);
+        let resendable = idempotent && !read_only;
+        // The server keeps the answer of a keyed call: not for a read-only operation, nor
+        // for one that declares `replays` false, whose resend runs it again.
+        let server_replays = !read_only && !crate::wire_models::NO_REPLAY_OPS.contains(&op);
         // An operation the generated table lacks counts as session content.
         let session_content =
             policy.is_none() || crate::wire_models::SESSION_CONTENT_OPS.contains(&op);
-        options.validate(replayable)?;
+        options.validate(resendable)?;
         let retry = options.retry.as_ref().unwrap_or(&self.retry);
         let mut body = serde_json::to_value(request)
             .map_err(|e| Error::Input(format!("cannot encode request: {e}")))?;
@@ -648,7 +651,7 @@ impl Client {
             .map_err(|_| Error::Configuration("cannot construct operation URL".into()))?;
         let idempotency_key = options
             .idempotency_key
-            .or_else(|| replayable.then(request_id));
+            .or_else(|| resendable.then(request_id));
         let request_id = options.request_id.unwrap_or_else(request_id);
         if self.pacing {
             let delay = self
@@ -745,7 +748,7 @@ impl Client {
                             submission.store(previously_submitted, Ordering::Release);
                         }
                     }
-                    let allowed = retry.retries_transport(&error, replayable)
+                    let allowed = retry.retries_transport(&error, resendable)
                         && (error.is_connect() || idempotent);
                     (Error::Transport(error.without_url()), allowed, None)
                 }
@@ -890,7 +893,10 @@ impl Client {
                 });
             }
             log::warn!(target: "clickhouse_loom", "{op} retry status={status} attempt={attempt} wait_ms={} rid={request_id}", delay.as_millis());
-            if !read_only
+            // A resend under another principal misses the server's replay of this attempt
+            // (the `same_principal` check on the next 401); an operation that keeps no replay
+            // runs again anyway.
+            if server_replays
                 && match &error {
                     Error::Transport(transport) => !transport.is_connect(),
                     Error::Api(api) => !api.handler_never_ran(),
@@ -1365,9 +1371,10 @@ impl fmt::Debug for ClientBuilder {
 }
 
 /// The error for a request that asked `op` for another time and got an answer with no
-/// coverage block: a server that did not read the time field served today's state.
-/// `None` for an operation whose answer never carries the block, a request with no
-/// time field, and an answer that carries the block.
+/// past-time coverage block, one whose `clock` is set: a server that did not read the
+/// time field served today's state. Some operations answer a present-time block on every
+/// request, so the block alone proves nothing. `None` for an operation whose answer never
+/// carries the block, a request with no time field, and an answer for that time.
 fn past_time_not_answered(op: &str, request: &Value, answer: &[u8]) -> Option<Error> {
     let (_, fields, block) = crate::wire_models::PAST_TIME_OPS
         .iter()
@@ -1381,7 +1388,8 @@ fn past_time_not_answered(op: &str, request: &Value, answer: &[u8]) -> Option<Er
         return None;
     }
     let answer: Value = decode_answer(answer).ok()?;
-    if answer.get(block).is_some_and(|value| !value.is_null()) {
+    let clock = answer.get(block).and_then(|value| value.get("clock"));
+    if clock.is_some_and(|value| !value.is_null()) {
         return None;
     }
     Some(Error::PastTimeNotAnswered {

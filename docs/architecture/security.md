@@ -561,9 +561,13 @@ shows when what the reach leaves out cannot be told. A rollup whose repository r
 cannot be read answers nothing. `ops.incidents`, and `ops.health` with no namespace, read
 only the whole org, since a caller that reads part of it could subtract the namespaces it
 reads from the org's counts: they answer `not_permitted` where a restricted namespace or a
-repository is left out and `unread` where the registry cannot be read. A request reads the
-org's repositories once (`directory.repositories_read_once`), then makes one gate check per
-repository.
+repository is left out and `unread` where the registry cannot be read. `ops.incidents`'
+`quota` entry is the exception: any viewer of the org gets it, since it names only the unit
+and the share of the limit the org holds, rounded down to a whole percent, with neither the
+count nor the limit, so a caller gets no count to subtract the namespaces it reads from.
+That is less than the 409 `QUOTA_EXCEEDED` any writer of the org gets at the limit, which
+names both. A request reads the org's repositories once
+(`directory.repositories_read_once`), then makes one gate check per repository.
 
 An org admin's org-wide reads of a person's data leave the same repositories out
 (`context.org_wide_read_hidden`): `erasure.export` of a user or a namespace list,
@@ -2127,7 +2131,12 @@ people. While one serves:
   sign-in whose verified email is at an admitted domain gets an account in the org, tagged
   `org-sso`, whatever the deployment's JIT settings;
 - the deployment's own provider reads past every account and link a connection made and
-  every row of the org (`sso_links.env_scope`), so neither captures nor blocks the other.
+  every row of the org (`sso_links.reach`), so neither captures nor blocks the other's
+  sign-in. `loom sso adopt` still skips an email that an SSO account or a link of the org
+  names, unless the connection made it: the deployment's provider reaches that account again
+  once the connection stops serving. For an email that only orgs with a serving connection
+  name, the plan's reason advises no password link, which would leave that provider reaching
+  two accounts for the email.
 
 A session started through a connection keeps its id and issuer and refreshes at that
 provider. Its role at a refresh is the lower of the role it held and the connection's role
@@ -2511,9 +2520,14 @@ of its key in the same bulk write: a smaller request checks it, and a value past
 budget alone must be shortened. The Python SDK sends the coalesced sets refused this way
 again, in order, in batches the size of what the last request checked. Matching writes get
 422 `BLACKLISTED` on `memory.set` and the other write paths before anything is stored;
-`sweep=true` tombstones existing matches. Replicas invalidate their pattern caches from a
-one-row version watermark in `loom.blacklist_version`, checked every
-`LOOM_BLACKLIST_VERSION_CHECK_INTERVAL_SECONDS` (2 s).
+`sweep=true` tombstones existing matches. Under ClickHouse-only, replicas invalidate their
+pattern caches from a one-row version watermark in `loom.blacklist_version`, checked every
+`LOOM_BLACKLIST_VERSION_CHECK_INTERVAL_SECONDS` (2 s). Under the Postgres authority a change
+bumps its org's blacklist cache generation with its policy generation in one transaction
+and fails when its notice cannot be sent, and `LOOM_BLACKLIST_CACHE_TTL_SECONDS` (300 s)
+bounds how long a replica can miss one.
+[Refusal](../features/memory/conflicts-and-refusal.md#refusal-the-blacklist) says when each
+replica sees a change and which failures delay it.
 
 ## Prompt safety
 
@@ -3121,8 +3135,8 @@ no longer has the file and a lookup of that file reports it gone, trashed or out
 every folder of the source (for a tracker project's documents: a list read whole, every
 project on every page, and a lookup reporting the document not found, trashed, archived
 or in none of the source's projects), when the document sits at an address that is no
-longer its file's, or when a namespace admin asked (`knowledge.source.remove` with
-`delete_documents`); never on a fetch error or a recording its meeting store stopped
+longer its file's, or for good when a person removes the source with its documents
+(`knowledge.source.remove` with `delete_documents`, refused over MCP); never on a fetch error or a recording its meeting store stopped
 listing, and never touches a live document another
 writer or source holds ([document sources](../features/knowledge.md#syncing-a-source)).
 Any holder of a writer grant on the namespace may still `knowledge.delete` a synced
@@ -3372,11 +3386,14 @@ source and Langfuse (`ENDPOINT_SETTINGS` in `server/settings/__init__.py`). So i
 `LOOM_INFERENCE_GATEWAY_HOSTS` entry. A URL in any other setting, such as a CORS origin,
 the dashboard redirect or `LOOM_PUBLIC_BASE_URL`, lists nothing. `localhost` and a
 loopback address are never checked; a name under `localhost` is, since a resolver may send
-it upstream. `LOOM_MEMORY_WEBHOOK_PRIVATE_HOSTS` and `LOOM_MEMORY_CLASSIFY_PRIVATE_HOSTS`
-are not allowlists: a private host is listed as well before `enforce` reaches it.
+it upstream. `LOOM_MEMORY_WEBHOOK_PRIVATE_HOSTS`, `LOOM_MEMORY_CLASSIFY_PRIVATE_HOSTS` and
+`LOOM_LIVE_PRIVATE_HOSTS` are not allowlists: a private host is listed as well before
+`enforce` reaches it. A live source's host listed in `LOOM_LIVE_PRIVATE_HOSTS` may resolve
+to a private or loopback address, never to a link-local, multicast, unspecified or
+instance-metadata one.
 
 A host that comes from a table and not a setting is not listed implicitly: a webhook
-receiver, a tracker or query-history source, a namespace's classifier, an org's issuer, a
+receiver, a tracker, query-history or live source, a namespace's classifier, an org's issuer, a
 cell's address, a remote `code.repo.add` registered. Neither is a host no endpoint setting
 names: the model hub a local embedding model downloads from and the file host it redirects
 to; the object store's AWS host (`<bucket>.s3.<region>.amazonaws.com`) while

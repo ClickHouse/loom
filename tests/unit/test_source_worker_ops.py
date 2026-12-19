@@ -24,6 +24,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import pydantic
 import pytest
 
 from server.auth import authz, service_accounts
@@ -69,7 +70,9 @@ from server.knowledge.store import source_retirements as retirement_queue
 from server.knowledge.store import sources as source_store
 from server.knowledge.store.sources import SUBJECT_SOURCES_MAX, SubjectSource
 from server.memory.domain import trust
+from server.observability import ledger
 from server.observability.budget_shape import current_budget_shape
+from server.observability.events import AgentEvent
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from tests.unit.embedder_tokens import CountsTokens
@@ -701,28 +704,102 @@ def test_one_turn_per_source(world: _World) -> None:
     assert _claim().status == "claimed"
 
 
+def test_a_call_that_proves_a_turn_books_its_ledger_row_to_the_source(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a claim that starts a turn, or a commit that proves one (through its
+    lease, or as the turn its state records as ended), writes a ledger row that names no
+    source, or when a call that proves none names one."""
+    src = world.assign()
+    rows: list[AgentEvent] = []
+    monkeypatch.setattr(ledger, "get_emitter", lambda: SimpleNamespace(emit=rows.append))
+
+    def booked(op_name: str, handler: Any, body: Any) -> tuple[Any, str | None]:
+        """The handler's answer (or refusal) and the source its ledger row names, the row
+        written after it in its task, as the transport writes it."""
+
+        async def call() -> Any:
+            with acting_as(_worker()):
+                try:
+                    return await handler(body)
+                except LoomServerError as refused:
+                    return refused
+                finally:
+                    ledger.emit_agent_event(
+                        op_name=op_name,
+                        identity={
+                            "org": ORG,
+                            "namespace": HOME,
+                            "agent": "scout",
+                            "user_id": "-",
+                            "session_id": "-",
+                        },
+                        request_id="req-1",
+                        latency_ms=1,
+                        success=True,
+                        error_code="",
+                    )
+
+        answer = asyncio.run(call())
+        return answer, rows.pop().args.get("source_id")
+
+    def claim() -> tuple[Any, str | None]:
+        return booked(
+            "knowledge.source.worker.claim",
+            turns.handle_knowledge_source_worker_claim,
+            KnowledgeSourceWorkerClaimInput(org=ORG, readers=["pages"], profile_digests=[DIGEST]),
+        )
+
+    def commit(seq: int, **fields: Any) -> tuple[Any, str | None]:
+        body = {"org": ORG, "namespace": HOME, "name": "notes", "claim": claimed.claim}
+        return booked(
+            "knowledge.source.worker.commit",
+            turns.handle_knowledge_source_worker_commit,
+            KnowledgeSourceWorkerCommitInput(**{**body, "seq": seq, **fields}),
+        )
+
+    claimed, source = claim()
+    assert (claimed.status, source) == ("claimed", src.source_id)
+    busy, source = claim()
+    assert (busy.status, source) == ("none", None)
+    first, source = commit(1)
+    assert (first.status, source) == ("ok", src.source_id)
+    ended, source = commit(2, done=True, listing="complete")
+    assert (ended.status, source) == ("ok", src.source_id)
+    # Its lease released, the ended turn is proved by its state.
+    replayed, source = commit(2, done=True, listing="complete")
+    assert (replayed.status, world.leases, source) == ("ok", {}, src.source_id)
+    lost, source = commit(1, claim=claimed.claim[::-1])
+    assert (lost.to_detail()["code"], source) == ("CLAIM_LOST", None)
+
+
 @pytest.mark.copy_stamps
 def test_a_turns_last_commit_drops_the_stamps_this_process_kept_of_the_namespace(
     world: _World,
 ) -> None:
     """Fails when the process that took a turn's last commit goes on answering from the
-    stamp it read before, so the verified source's copies stay withheld there for the
-    cache's life, when a commit that does not end the turn drops it, or when the commit
-    drops another namespace's or another org's stamps."""
-    from server.knowledge.app import copy_freshness
+    stamp and the source state it read before, so the verified source's copies stay
+    withheld there and its coverage reads it as not syncing for the caches' life, when
+    a commit that does not end the turn drops them, or when the commit drops another
+    namespace's or another org's."""
+    from server.knowledge.app import copy_freshness, coverage_sources
 
     source = world.assign()
     old = copy_freshness.SourceStamp(source.source_id, START - timedelta(days=2))
     kept = [(ORG, HOME), (ORG, DOCS), ("another-org", HOME)]
     for key in kept:
         copy_freshness._cache.put(key, (old,))
+        coverage_sources._cache.put(key, ())
     claim = _claim().claim
 
+    def held() -> list[tuple[Any, Any]]:
+        return [(copy_freshness._cache.get(key), coverage_sources._cache.get(key)) for key in kept]
+
     assert _commit(claim, 1, checkpoint="page-1").status == "ok"
-    assert [copy_freshness._cache.get(key) for key in kept] == [(old,)] * 3
+    assert held() == [((old,), ())] * 3
 
     assert _done(claim, 2).status == "ok"
-    assert [copy_freshness._cache.get(key) for key in kept] == [None, (old,), (old,)]
+    assert held() == [(None, None), ((old,), ()), ((old,), ())]
 
 
 def test_a_busy_source_does_not_hide_another_due_source(world: _World) -> None:
@@ -1314,8 +1391,6 @@ def test_list_and_inspect_show_every_viewer_the_turns_state(
 def test_a_commit_refuses_what_is_not_a_commit(world: _World) -> None:
     """Fails when an oversized checkpoint, an unknown error code or a negative count is
     stored instead of refused."""
-    import pydantic
-
     world.assign()
     claim = _claim().claim
     assert _commit(claim).status == "ok"
@@ -1334,6 +1409,129 @@ def test_a_commit_refuses_what_is_not_a_commit(world: _World) -> None:
         assert claim not in str(invalid.value)
     assert world.state_writes == writes
     assert _commit(claim, 2, checkpoint="x" * 4096).status == "ok"
+
+
+# What a sitemap worker reports of its reader on a turn's last commit.
+_OPTIONS = {
+    "sitemap_path": "/sitemap.xml",
+    "max_pages": 1000,
+    "delay_ms": 200,
+    "path_tag_segments": 0,
+    "follow_redirects": "same_origin",
+    "markdown_alternate": {"mode": "suffix", "suffix": ".md", "root_document": "index.md"},
+    "drop_leading_blockquote_prefix": True,
+}
+_COUNTS = {"markdown_stored": 3, "markdown_fallback": 1, "redirects_followed": 1}
+
+
+def test_a_done_commit_stores_what_the_reader_reports(world: _World) -> None:
+    """Fails when a turn's last commit does not store the reader's options and counts in
+    the source's sync state, when a commit that is not the last stores them, when a
+    commit without them drops what an earlier turn stored, or when a replayed commit
+    changes them."""
+    world.assign()
+    claim = _claim().claim
+    # A commit before the turn's end stores neither.
+    _commit(claim, 1, reader_options=_OPTIONS, reader_stats=_COUNTS)
+    assert not {"reader_options", "reader_stats"} & world.detail().keys()
+    _done(claim, 2, reader_options=_OPTIONS, reader_stats=_COUNTS)
+    stored = world.detail()
+    assert (stored["reader_options"], stored["reader_stats"]) == (_OPTIONS, _COUNTS)
+    # A replay of the turn's last commit with other values writes nothing.
+    writes = world.state_writes
+    _done(claim, 2, reader_options={"max_pages": 1}, reader_stats={})
+    assert world.detail() == stored and world.state_writes == writes
+
+    # A worker that sends neither, a build before them, keeps what the last turn sent; one
+    # that counted nothing this turn sends an empty map, which replaces the last counts.
+    world.tick(INTERVAL)
+    _done(_claim().claim)
+    assert (world.detail()["reader_options"], world.detail()["reader_stats"]) == (
+        _OPTIONS,
+        _COUNTS,
+    )
+    world.tick(INTERVAL)
+    _done(_claim().claim, reader_options=_OPTIONS, reader_stats={})
+    assert (world.detail()["reader_options"], world.detail()["reader_stats"]) == (_OPTIONS, {})
+
+
+def _options_of(size: int) -> dict[str, Any]:
+    """Reader options of `size` bytes as JSON, near 4,096: three maps of eight texts."""
+    options = {group: {f"k{n}": "x" * 160 for n in range(8)} for group in ("a", "b", "c")}
+    options["c"]["k7"] = "x" * (160 + size - len(json.dumps(options)))
+    assert len(json.dumps(options)) == size
+    return options
+
+
+def test_reader_reports_past_their_bounds_are_refused(world: _World) -> None:
+    """Fails when options over 4,096 bytes as JSON, more than 16 keys, a key that is no
+    lower-case name, a value nested twice or a negative count is stored instead of
+    refused, or when a refusal echoes what was sent."""
+    world.assign()
+    claim = _claim().claim
+    writes = world.state_writes
+    with pytest.raises(LoomServerError) as refused:
+        _done(claim, reader_options=_options_of(4097))
+    assert refused.value.status_code == 422
+    assert refused.value.to_detail()["message"] == "reader_options: at most 4,096 bytes"
+    for bad in (
+        {"reader_options": {f"k{n}": n for n in range(17)}},
+        {"reader_options": {"Max": 1}},
+        {"reader_options": {"a": {"B": 1}}},
+        {"reader_stats": {"a" * 41: 1}},
+        {"reader_options": {"a": {"b": {"c": 1}}}},
+        {"reader_options": {"a": -1}},
+        {"reader_options": {"a": "x" * 201}},
+        {"reader_stats": {"a": -1}},
+        {"reader_stats": {f"k{n}": n for n in range(17)}},
+    ):
+        with pytest.raises(pydantic.ValidationError) as invalid:
+            _done(claim, **bad)
+        assert "x" * 201 not in str(invalid.value)
+    assert world.state_writes == writes
+    # At the bounds the commit lands.
+    counts = {f"k{n}": n for n in range(16)}
+    assert _done(claim, reader_options=_options_of(4096), reader_stats=counts).status == "ok"
+    assert world.detail()["reader_options"] == _options_of(4096)
+
+
+def test_list_and_inspect_show_the_reader_options_to_every_viewer(
+    world: _World, library: _Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a viewer of the namespace is not shown the options and counts the
+    reader of an assigned source last reported, when a source no turn reported them for
+    shows anything but None and no counts, or when a source that is not assigned to a
+    worker subject shows options its state holds."""
+
+    async def accepts(org: str, namespace: str) -> None:
+        return None
+
+    async def no_plan(org: str, namespaces: list[str]) -> Any:
+        return SimpleNamespace(marked=False)
+
+    monkeypatch.setattr(source_ops, "_source_refusal", accepts)
+    monkeypatch.setattr(source_ops.source_access, "prepare", no_plan)
+
+    async def shown() -> list[Any]:
+        with acting_as(principal("viewer", subject="vera", namespaces=(HOME,))):
+            listed = await source_ops.handle_knowledge_source_list(
+                KnowledgeSourceListInput(org=ORG, namespace=HOME)
+            )
+            inspected = await source_ops.handle_knowledge_source_inspect(
+                KnowledgeSourceInspectInput(org=ORG, namespace=HOME, name="notes")
+            )
+        return [listed.sources[0], inspected]
+
+    world.assign()
+    for entry in asyncio.run(shown()):
+        assert (entry.reader_options, entry.sync.reader_stats) == (None, {})
+    _done(_claim().claim, reader_options=_OPTIONS, reader_stats=_COUNTS)
+    for entry in asyncio.run(shown()):
+        assert (entry.reader_options, entry.sync.reader_stats) == (_OPTIONS, _COUNTS)
+
+    native = KnowledgeSource(ORG, HOME, "wiki", "notion", "33333333-2222-4333-8444-000000000001")
+    detail = {"reader_options": _OPTIONS, "reader_stats": _COUNTS}
+    assert source_ops._assignment(native, detail) == ({}, None)
 
 
 def test_a_worker_poll_spends_no_knowledge_add_bucket() -> None:
@@ -1965,8 +2163,6 @@ def test_a_link_that_is_not_https_is_refused(world: _World, library: _Library) -
 def test_a_refused_put_echoes_no_payload(world: _World, library: _Library) -> None:
     """Fails when a refusal of an upload, by the handler or by the wire model, carries the
     document's text, title, link, id or claim, or the op keeps its arguments."""
-    import pydantic
-
     world.assign()
     claim = _claim().claim
     secrets = ("quay", "Tide tables", "pages.example.com", "page-secret", claim)
@@ -2279,6 +2475,7 @@ def test_a_revocation_retires_every_copy(world: _World, library: _Library) -> No
     assert entry.assigned and entry.queued_at
     ((event, subject),) = [(row["event_type"], row["subject"]) for row in library.audits]
     hashes = subject.pop("address_sha256s")
+    assert subject.pop("pass_id").startswith("p_")
     assert (event, subject) == (
         "knowledge.delete",
         {
@@ -2286,6 +2483,8 @@ def test_a_revocation_retires_every_copy(world: _World, library: _Library) -> No
             "source_name": "notes",
             "documents": 3,
             "reason": "revoked",
+            "mechanism": "revocation",
+            "profile_digest": DIGEST,
         },
     )
     retired = {assigned_uri(src.source_id, f"page-{n}") for n in range(3)}
@@ -2550,15 +2749,17 @@ def test_a_turn_leaves_no_document_id_title_link_or_hash_in_the_audit_log(
 
     subject = asyncio.run(call())
     assert (subject["retired"], subject["counts"]["uploaded"]) == (1, 1)
-    assert [row["subject"] for row in library.audits] == [
-        {
-            "source_id": src.source_id,
-            "source_name": "notes",
-            "documents": 1,
-            "reason": "reported",
-            "address_sha256s": [address_sha256(uri)],
-        }
-    ]
+    (audited,) = [row["subject"] for row in library.audits]
+    assert audited.pop("pass_id").startswith("p_")
+    assert audited == {
+        "source_id": src.source_id,
+        "source_name": "notes",
+        "documents": 1,
+        "reason": "reported",
+        "mechanism": "feed",
+        "profile_digest": DIGEST,
+        "address_sha256s": [address_sha256(uri)],
+    }
     rows = json.dumps([subject, *library.audits], default=str)
     for secret in (
         "page-secret-id",
@@ -2681,6 +2882,7 @@ def test_a_put_a_suite_holds_is_recorded_and_still_refused(
             "passed": 4,
             "failed": 1,
             "unavailable": 0,
+            "drifted": 0,
             "content_sha256": _sha(sent),
         }
     ]
@@ -2696,6 +2898,7 @@ def test_a_put_a_suite_holds_is_recorded_and_still_refused(
             "passed": 4,
             "failed": 1,
             "unavailable": 0,
+            "drifted": 0,
             "listed": True,
         }
     }
@@ -2974,6 +3177,7 @@ def test_list_and_inspect_show_an_assigned_sources_held_puts(
             "passed": 4,
             "failed": 1,
             "unavailable": 0,
+            "drifted": 0,
             "content_sha256": by_address[addresses[0]]["content_sha256"],
         }
         assert "listed" not in sync.model_dump_json()

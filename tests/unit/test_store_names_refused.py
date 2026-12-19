@@ -195,11 +195,21 @@ async def test_a_platform_admin_s_org_wide_scope_leaves_out_the_stores(
     assert naming.not_reserved_sql() in (await resolve_org_scope("o")).where
 
 
+@pytest.mark.parametrize("postgres", [False, True])
 async def test_the_namespaces_listed_with_auth_off_leave_out_a_store(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, postgres: bool
 ) -> None:
+    """A ClickHouse-only deployment reads alice's grants on each request, the Postgres mode
+    from her grant map: neither lists the store."""
+    from server.core import grant_cache, pg
+
     async def _granted(org: str, subjects: Any) -> set[str]:
+        assert not postgres, "the Postgres mode reads no grant of its own"
         return {"team", STORE}
+
+    async def _read(org: str, subject: str) -> grant_cache.GrantMap:
+        ranks = {"team": 1, STORE: 1} if (org, subject) == ("o", "alice") else {}
+        return grant_cache.GrantMap(ranks=ranks)
 
     async def _aliases(org: str, subject: str) -> list[str]:
         return [subject]
@@ -210,6 +220,8 @@ async def test_the_namespaces_listed_with_auth_off_leave_out_a_store(
     monkeypatch.setattr(auth_context, "_granted_namespaces", _granted)
     monkeypatch.setattr("server.auth.aliases.subject_aliases", _aliases)
     monkeypatch.setattr("server.auth.service_accounts.inheriting_creator", _no_creator)
+    monkeypatch.setattr(grant_cache, "_read", _read)
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
     assert await auth_context.resolve_my_namespaces("o", "alice") == ["team"]
 
 
@@ -677,6 +689,7 @@ def test_a_store_is_not_a_mirror_where_a_mirror_s_own_work_is_decided() -> None:
 # mirror's copies as restricted, and the helpers themselves. Any other module that reads
 # a name's form reads both forms.
 _MIRROR_ONLY = {
+    "server/cli/ops.py",  # a mirror's rechunk is private: its spend, scope and status rows
     "server/core/naming.py",
     "server/core/schema/prechecks.py",  # migration 097's check
     "server/erasure/app/replay.py",  # the privacy mark of a mirror's saga

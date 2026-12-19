@@ -278,6 +278,8 @@ async def test_a_host_worker_imports_an_assigned_source_until_its_registrant_rem
         "documents_pending": 0,
         "documents_on_hold": 0,
         "copies": "retiring",
+        "documents_withheld": False,
+        "change_id": "",
     }
     assert uri not in _hits(base, member, org)
     got = _post(base, member, "knowledge.get", {"org": org, "namespace": HOME, "source_uri": uri})

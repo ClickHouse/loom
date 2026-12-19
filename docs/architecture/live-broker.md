@@ -1,0 +1,340 @@
+# Live broker
+
+A live leg is one read of a registered upstream at request time, such as a connected
+source's native search ([live-source search](live-source-search.md)). Every leg runs
+through one broker, `server/live/app/broker.py`, which gives it a deadline, a breaker, a
+share of its org's and its registration's legs in flight, its credential's upstream
+budget, a span and one audit row; it answers repeated calls from a cache, shares one
+upstream call among identical legs and runs a leg once more after a transient failure. A
+leg's failure is its own result: the broker raises nothing to its caller but the caller's
+own cancellation.
+
+## A run
+
+`broker.run(legs, deadline, reach)` takes the legs of one request, the request's
+monotonic deadline and the caller's reach:
+
+1. **Classify.** Every leg is checked before any starts, all checks at once: the caller
+   reads the registration's namespace, and the operation's audience when it names one
+   (`not_found` otherwise); the reach could be read (`unavailable: reach_unverified`
+   otherwise); a caller with no person behind it reaches no connected or on-behalf-of
+   registration (`skipped: identity`); the registration passed its checks
+   (`unavailable: registration_refused` otherwise). A registration of another org reads
+   `not_found`.
+2. **Start together.** The admitted legs are started in one event-loop turn, so their
+   starts differ by less than 50 ms.
+3. **Read the cache.** A leg whose operation has a cache time answers from this
+   process's cache when the same call, by the same principal set, was read within the
+   leg's serve bound ([cache](#cache)). Identical legs that miss share one upstream call
+   ([shared calls](#shared-calls)).
+4. **Take a slot.** Each leg takes a slot of its org's share and of its registration's
+   `max_in_flight` in this process ([in-flight shares](#in-flight-shares)). A leg over
+   either waits in arrival order and reads `skipped: budget` once less than
+   `live_leg_min_ms` (200 ms) would be left. The wait is a wait on the org's other
+   upstream calls, so the request's latency budget leaves it out, as it does the calls
+   themselves. Up to `ORG_FLOOR` (4) legs of one request never wait for each other; past
+   the process's share, its further legs wait for its own slots.
+5. **Ask the breaker.** The registration's breaker in this process refuses a leg while
+   open: `unavailable: breaker_open`, with the cooldown left as `retry_after_s`.
+6. **Run.** A leg with less than `live_leg_min_ms` left is not started
+   (`cut_off: deadline`). Otherwise its runner runs inside a span, under its deadline and
+   inside its credential's [upstream budget](#upstream-budget), and runs once more after
+   a transient failure ([retry](#retry)).
+7. **Judge.** One rule (`outcomes.breaker_verdict`) judges every final outcome, returned
+   or raised, for the breaker.
+8. **Record.** The results, in the order of the legs, join the request's record of live
+   legs (`broker.request_legs()`), each leaves one audit row, and each counts once in the
+   metrics unless it ran under [private work](#private-work).
+
+`broker.run_service_legs(legs, deadline)` runs Loom's own legs, under no caller: every
+namespace is admitted, the context's principal is `service`, the rows are
+`live.service_run`, and the results stay out of the request's record.
+
+## Deadlines
+
+The run keeps 50 ms after its last leg for the audit insert and the caller's assembly:
+every leg is cut at `cut = deadline − 50 ms`. A leg's runner gets two instants in its
+`LegContext`:
+
+- `deadline`: where it stops its upstream call, the earlier of the cut and
+  `now + max_execution_s` of the registration;
+- `request_deadline`: the broker's own cut of the runner.
+
+They are equal except for a ClickHouse leg, whose runner stops its statement
+`CANCEL_WAIT_S` (2 s) before the cut, or half the time left when less, so the statement's
+cancel is sent and confirmed before the broker cuts the runner. A runner that ignores its
+`deadline` is cut at `request_deadline`, never earlier, and reads `cut_off: deadline`.
+At the cut a leg still running gets 100 ms to end by its own deadline, which records its
+failure in the breaker; one that does not is cancelled without a wait. A caller's own
+cancellation cancels every leg, writes each leg's row, and is re-raised, but a call later
+legs share runs on to its own deadline ([shared calls](#shared-calls)).
+
+## In-flight shares
+
+`live_legs_in_flight_per_org` (32) caps one org's live legs across the deployment. Each
+process takes its share, the cap divided by the processes the rate limits count
+(replicas × web workers), never below the lower of the cap and `ORG_FLOOR` (4), so a
+request can still run 4 legs at once when the processes outnumber the cap. A request's legs
+past its process's share wait for its own first ones: at the default cap of 32, a search
+of `knowledge_live_search_max_sources` (16) sources runs at most 32 ÷ processes of them at
+once, and 4 from 8 processes on. The deployment then runs at most the larger of the cap and
+`min(cap, 4) × processes` legs of one org at once; raise the cap with the process count for
+a full fan-out on every process.
+
+A registration's `max_in_flight` (4 unless it declares another) caps its legs in each
+process, and is never divided among processes: a deployment of N processes runs up to N ×
+`max_in_flight` legs of one registration at once, and the registration's upstream budget,
+which every process shares, bounds the calls they send. A leg waits while either its org
+or its registration is full; a waiter of a full org or registration never holds back one
+of another.
+
+The shares are counted per process, with no coordination between processes: a slot is
+taken and freed on one event loop.
+
+## Upstream budget
+
+Every upstream call a leg's runner sends draws on its credential's
+[upstream budget](upstream-budgets.md) first. The broker opens the budget's scope around
+the leg's attempts (`budget_scope`): the `live` class, the caller's principal set as the
+principal (`service` for Loom's own legs), the leg's deadline as the scope's, and 5
+seconds at most of waiting out one refusal. A source's native search draws on the budget
+its sync turns draw on, its account connection's or its own (`source_draw.key_parts`);
+any other leg draws on its registration's id as the credential and its engine as the
+upstream (`budget_prefix`). The renewal of a search's hits opens the same scope.
+
+- A budget that refuses past the wait reads `rate_limited`, and nothing is sent. So does
+  an upstream's own rate limit, which its client reports to the budget, pausing it for
+  every process. `retry_after_s` holds the whole seconds until the budget lets its next
+  call out.
+- A budget store that does not answer reads `unavailable`, and nothing is sent: a call
+  nobody accounts for fails closed.
+- The breaker records neither: they say nothing of the upstream's health.
+
+## Cache
+
+Each process keeps the results of operation legs (`op`, `sql`, `promql`) whose operation
+sets a cache time (`cache_ttl_s`), in the bounded cache `live.results`. A result is kept
+under the call and its reader: the org, the registration's id, credential generation and
+active spec, the operation, the digest of its parameters, the columns and row bound asked
+for, and the caller's principal set. A rotation or a new spec misses, a narrower result
+never answers a wider call, and a result read for one principal set never answers
+another. Search legs, which their hits' renewal keeps current, and Loom's own legs are not
+cached.
+
+A kept result answers a leg while its age, counted from before the call it came from, is
+under the leg's serve bound, the lowest of:
+
+- the operation's `cache_ttl_s`;
+- the registration's `permission_lag_s` (60 s unless it declares another), so a cached
+  answer outlives an access the upstream withdrew by no more than the registration
+  allows; 0 caches nothing, and each identical read calls the source itself;
+- `live_cache_ttl_max_s` (300 s; 0 caches nothing, and each identical read calls the
+  source itself).
+
+The cache holds at most `live_cache_max_entries` (10,000) results and a weight bound of an
+eighth of the process's memory share, at least 32 MiB and at most 256 MiB, each result
+weighed at 8 bytes per byte of row JSON. The share is the container's memory limit over its
+web processes, or half of it on chDB, whose engine shares the process; with no limit to
+read, the bound is 256 MiB. The least recently used result leaves first. Only a `searched`
+result is kept, only when four of it fit that bound (8 MiB of row JSON at 256 MiB, 1 MiB at
+32 MiB), so one result never empties the cache, and only for what is left of its serve
+bound when it lands: a call slower than the bound keeps nothing. A leg answered from the
+cache takes no slot, asks no breaker, draws nothing, reads `from_cache: true` in its audit
+row and counts no upstream call.
+
+A cached answer, and one [shared](#shared-calls) with an identical leg, leaves the same
+`live_op` and `live_item` [read receipts](read-receipts.md#live-legs) as the leg whose call
+read the upstream, though what they stand for may be up to the leg's serve bound old: the
+receipts name the call an answer served, not when the upstream answered it.
+
+## Shared calls
+
+Legs of the same cache key that miss share one upstream call in this process. The first
+makes it, under its own deadline, and stores its result; a later one waits for it until
+its own cut at most, never cancels it, and answers with its result and no upstream call
+of its own. A leg joins only a call asked less than its serve bound ago, the bound a kept
+result answers it under, so a shared answer is never older than a cached one could be: a
+leg whose bound the running call is past makes its own call, which the legs after it join
+instead. The call runs on to its own deadline when the first leg's run is cancelled. Each
+leg's request counts its wait for the call as a wait on the upstream, which its latency
+budget leaves out.
+
+When the first leg's own time, not the registration's `max_execution_s`, ended the call,
+a later leg with more time runs the call once more: after a `cut_off: deadline`, when its
+cut is at least `live_leg_min_ms` past the first leg's, and after a `skipped: budget`,
+when its cut is at least `live_leg_min_ms` past the first leg's last instant of waiting
+for a slot. The other later legs share that second call as they did the first.
+
+## Retry
+
+A runner's failure it marks transient (`LegFailure(transient=True)`), or a dropped
+connection, runs the leg once more while `live_leg_min_ms` is left, with
+`LegContext.attempt` 1 and a new nonce, in the same slot, breaker probe and budget scope;
+the retry draws on the budget again. A dropped connection is a `ConnectionError` (a reset,
+refused or aborted connection, a broken pipe) or an HTTP client's network or protocol
+error, found along the error's cause chain, so a client's own error raised from one
+counts. A runner whose driver wraps a dropped connection in an error of its own, such as
+the ClickHouse driver's `Network Error`, which a read timeout raises too, marks a dropped
+connection transient itself. A second failure, a failure the runner does not mark
+transient, a timeout, any other `OSError`, a rate limit, even one marked transient, and a
+cut at the deadline are not retried. The breaker judges the final outcome only.
+
+## Breakers
+
+Each process keeps a breaker per registration (`SourceCircuit`, in the bounded cache
+`live.breakers`; an evicted breaker restarts closed). It opens after
+`live_breaker_failures` (3) failures in a row, refuses for `live_breaker_cooldown_s`
+(60 s), then lets one probe through; a leg beside the probe reads `breaker_open` with
+`retry_after_s` 1. Both settings are read at each decision.
+
+What counts:
+
+| Outcome                                                                                                                                                                                     | Breaker                     |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------- |
+| `searched`, `partial`; `cut_off` at the engine's own bound (`bytes`, `hits`, `series`)                                                                                                      | success                     |
+| `cut_off: deadline`; `unavailable: upstream_error` of no class, `timeout` or `other`                                                                                                        | failure                     |
+| an `upstream_error` the upstream gave this one request (`unknown_identifier`, `access_denied`, `limit`, `columns_mismatch`), a refusal, a skip, `not_found`, `rate_limited`, a cancellation | no verdict: frees the probe |
+
+Outside [private work](#private-work), each transition is written as a `live.breaker`
+audit row with its `from` and `to` states, under the registration's name and namespace as
+its latest leg gave them, logged, and counted in `loom.live.breaker_transitions`.
+
+## Spans and audit rows
+
+A leg runs inside a span named after it, `live <operation>` or `live search <source>`,
+with `loom.live.engine`, `loom.live.registration` and `loom.live.outcome`. When the span
+is recorded, the runner gets its W3C `traceparent` to send upstream; under private work
+there is no span and no `traceparent`.
+
+Each leg leaves one `live.leg` audit row (`live.service_run` for Loom's own legs). Its
+actor is the caller's writer actor, and `system:live` for Loom's own legs and for a run
+without a token; a breaker's `live.breaker` rows are always `system:live`. Its subject
+holds ids, counts and digests, never a value, a parameter or a query: `source_id`,
+`source_name`, `engine`, `credential_mode`, `operation_id`, `digest` (of the operation
+and its parameters, or of the statement), `params_digest`, `state`, `reason`, `rows`,
+`bytes`, `rows_read`, `bytes_read`, `remote_query_id`, `elapsed_ms` and `from_cache`. The
+rows of one run go in one fail-open insert per namespace, answered once ClickHouse queued
+them, and awaited through a shield so a late cancel never drops one.
+
+A leg run under [private work](#private-work) leaves the same row with only the fields
+that name its registration and operation (`source_id`, `source_name`, `engine`,
+`credential_mode`, `operation_id`, `digest`) and `private: true`.
+
+A leg's row goes to the caller's org; Loom's own legs and a run without a token write to
+the registration's. The row of a leg on another org's registration, which read
+`not_found`, goes to the caller's org under no namespace, with the fields that name the
+registration or an operation of its spec empty (`source_id`, `source_name`, `engine`,
+`credential_mode`, `operation_id`, `digest`): that org never learns of the call, the
+caller's log holds none of its names, and `leg_states` leaves the row out.
+
+`broker.leg_states(org, namespaces)` reads each registration's state across the
+deployment from these rows: its outcomes over the last day, and its breaker, open when
+any live process's last transition opened it (a process that stopped beating is left
+out). A private leg's row holds no outcome and is left out. Legs in flight are per process
+and not served.
+
+## Reach
+
+`LiveReach` is whom a live read answers. Its `principal` is
+`server.auth.context.principal_of(auth)`, the one principal-set digest, so no live code
+assembles a digest of its own. `admits(namespace, role)` reads the caller's role through
+`authz.row_reach`, once per namespace and role for the request, at serve time: legs
+classified at once share the read in flight. A grant is never folded into the principal.
+An operation's `audience` admits every reader when empty, else a caller holding
+`role:writer` or `role:admin` on the namespace, or the caller named by `subject:<s>`.
+A reach that cannot be read refuses: a missing or unreadable token, or a role check that
+raises, makes every leg read `unavailable: reach_unverified`, and no upstream is called.
+
+## Private work
+
+A request that reads a mirrored or connected source runs as private work, which keeps
+what it read out of logs, spans and metrics ([the mirror](document-sources.md#the-mirror)).
+Every connected source's native search runs so. A leg run under private work records no
+metric, opens no span, sends no `traceparent`, and its failure and breaker log lines are
+dropped. Its `live.leg` audit row is its only record, and it names the registration and
+the operation alone. The leg's state, reason, counts and time say what a person's own
+account answered: [the mirror rule](document-sources.md#access-follows-the-source) keeps a
+marked request's work figures and outcome from every reader of the namespace, an
+administrator included, so the row holds none of them, and the breaker's transitions,
+which say the same, leave no row. What the row keeps is what readers already see: the
+actor and time a marked request's own event row shows, and the source, which
+`knowledge.source.list` lists to every reader of its namespace.
+
+## Registrations
+
+A registered upstream is one row per version in `loom.live_sources`, keyed by
+`(org, namespace, source_name)`, the newest serving; `loom.live_specs` holds its
+operations by spec digest. `server/live/app/registrations.py` is the one way in: `row` and
+`head` read the newest version from a per-process cache of 5 s, which a write in the
+process clears and another process's write reaches within that time. Every write holds
+the namespace's registration claim (`live.sources/<org>/<namespace>`), reads its head
+again there with `fresh=True` and goes through `registrations.write`, under the org's
+writer fence (`live_sources.writer/<org>`), which the namespace erasure takes too. The
+write is refused with `ERASURE_RUNNING` while an erasure of the namespace runs or has run
+since the request began, and with `rollout_incomplete` until every live replica runs the
+migration that adds both tables, so no build that cannot erase them meets a row. A live
+registration counts in the in-use check of a namespace name
+(`server/identity/store/namespace_census.py`), so a new owner of a deleted name never
+inherits its host and credential.
+
+A namespace admin adds a ClickHouse target with `live.source.add`
+([guide](../guides/live-clickhouse-registration.md)). The add runs its engine's checklist
+on what it would store before it takes the claim, so a slow target never holds the claim,
+and stores nothing when a check fails:
+
+1. **Host.** `registrations.vet(org, host)` is the one vetting of a registration host,
+   for each replica host too and for every later connection (`registrations.pin`). A host
+   must resolve to public addresses, or, when the operator lists it in
+   `live_private_hosts`, to private or loopback ones; a link-local, multicast,
+   unspecified or instance-metadata address is refused for every host. The refusal names
+   the host, never the address.
+2. **TLS.** Plain HTTP only to a loopback address.
+3. **Login.** One statement on a client pinned to the vetted address, sending no
+   `readonly` setting, since a user held at `readonly = 1` refuses a statement that sets
+   it. The driver's exception type and ClickHouse's code pick one of three fixed
+   sentences; the driver's text, which can name the login and the address, is never
+   logged or answered.
+
+Every statement on a target is read raw (`server/live/store/remote_clickhouse.py`) and
+parsed on the event loop: the driver's own query path parses in the loop's default
+executor, whose threads Loom's own ClickHouse reads need.
+
+The password is sealed (`live_sources.credential`) and opened only to connect. A re-add
+merges first: each field the caller left out keeps its stored value. One without the
+credential may change what the source reads, never where or as whom it connects
+(`checklist.target`), so a stored credential never reaches a host it was not sent for. A
+rotate checks the new credential on the stored target first, so a failed rotate keeps the
+working one. A re-add or rotate that moves the target drops the stored golden check, which
+never ran there, and the registration reads `pending` until its spec is approved on the
+new target. `live.source.add`, `.rotate` and `.remove` are kept off MCP: the first two
+carry a credential, and a person removes a source.
+
+## Metrics
+
+`loom.live.legs` {`kind`, `state`, `reason`}, `loom.live.leg_duration` (s) {`kind`,
+`state`}, `loom.live.breaker_transitions` {`kind`, `state`} and `loom.live.cache`
+{`outcome`: `hit`, `miss`, `shared`, `left`, `stored`}; `reason` is a coverage or
+refusal reason, empty for none and `other` for anything else, so every attribute is a
+closed set ([telemetry](../features/observability/telemetry.md#live-legs)). The alerts
+`LoomLiveLegFailing`, `LoomLiveCeilingHits` and `LoomLiveBreakerOpen` read them
+([alerts](../operations/alerts.md#loomlivelegfailing)). They count only the legs run
+outside [private work](#private-work), so a connected source's search is in none of them,
+and its `live.leg` rows hold no outcome.
+
+## Rolling upgrades
+
+The broker adds no table: its rows are audit rows of new event types, which a build
+before it never reads. The registration tables are written only once every live replica
+runs their migration (`registrations.require_fleet`), so a build before them, whose
+namespace erasure does not know them, never meets a row; `live.source.list` serves before
+that, reading an empty table. After a rollback, a namespace erasure the earlier build runs
+leaves the namespace's registrations: request it again once this build serves alone
+([rolling upgrades](rolling-upgrades.md#the-rules)). The `knowledge_live_search_*` limits
+lost their old upper bounds; raise one past an old bound only after every replica runs
+this build, since an older replica refuses the value. A `search.query` request's
+`live_deadline_ms` is named in `ignored_args` by a build that does not know it
+([rolling upgrades](rolling-upgrades.md)).
+The cache, the shared calls and the per-registration limit live in each process and
+start empty, so builds side by side share none of them; the upstream budget is the
+deployment's, and every build that draws on it shares it. A leg's `retry_after_s` is
+optional; a build that does not know it leaves it out.

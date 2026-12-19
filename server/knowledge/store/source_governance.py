@@ -20,11 +20,10 @@ from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
 from server.core import ch_params
-from server.core.ch import sequential_reads
+from server.core.ch import decision_reads, sequential_reads
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import ScopeTooLargeError
 from server.core.repo_base import _CHClient, _default_client
-from server.knowledge.domain.assigned_source import MAX_DOCUMENTS_CEILING
 from server.knowledge.domain.source_controls import (
     GOVERNANCE_KEY_PREFIX,
     Item,
@@ -37,8 +36,10 @@ from server.knowledge.domain.source_rules import TurnHeader
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, json_object
 
 STATE_TABLE = "loom.code_index_state"
-# not a setting: the `le` of knowledge_source_max_documents; past it a preview refuses
-PLAN_ROWS = MAX_DOCUMENTS_CEILING
+# The documents past the cut-off one retention preview reads; past it the preview refuses,
+# so a source above it (its documents bound has no ceiling) sets a long retention first and
+# shortens it in steps.
+PLAN_ROWS = 200_000  # not a setting: the rows one preview plans in memory
 _PASS_ORDER_READ = 100_000  # not a setting: one row per governed source of the deployment
 
 
@@ -86,8 +87,9 @@ _STRADDLES = (
     "first_at < {cutoff:DateTime64(3, 'UTC')} AND item_time >= {cutoff:DateTime64(3, 'UTC')}"
 )
 _TOO_LARGE = (
-    f"This source holds more than {PLAN_ROWS:,} documents in scope, more than one preview "
-    "reads; nothing was changed."
+    f"This source holds more than {PLAN_ROWS:,} documents in scope past the cut-off, more "
+    "than one preview reads; nothing was changed. Set a longer retention first and shorten "
+    "it in steps."
 )
 
 
@@ -114,21 +116,26 @@ async def plan_items(
     types: Sequence[str],
     cutoff: datetime,
     ch: _CHClient | None = None,
-) -> list[Item]:
-    """The source's in-scope items past `cutoff`, and those with no item time (counted,
-    never deleted), in address order. ScopeTooLargeError past PLAN_ROWS."""
-    rows = await (ch or _default_client()).query_all(
+) -> tuple[list[Item], int]:
+    """The source's in-scope items past `cutoff`, in address order, and how many in-scope
+    items have no item time: those are never deleted, so they are counted, not read.
+    ScopeTooLargeError past PLAN_ROWS items past `cutoff`."""
+    client = ch or _default_client()
+    params = own_params(org, namespace, tag, types=list(types), cutoff=cutoff, limit=PLAN_ROWS + 1)
+    rows = await client.query_all(
         f"SELECT source_uri, item_time, item_type FROM ({_ITEMS}) "
-        "WHERE item_type IN {types:Array(String)} "
-        "AND (item_time IS NULL OR item_time < {cutoff:DateTime64(3, 'UTC')}) "
+        "WHERE item_type IN {types:Array(String)} AND item_time < {cutoff:DateTime64(3, 'UTC')} "
         "ORDER BY source_uri LIMIT {limit:UInt32}",
-        params=own_params(
-            org, namespace, tag, types=list(types), cutoff=cutoff, limit=PLAN_ROWS + 1
-        ),
+        params=params,
     )
     if len(rows) > PLAN_ROWS:
         raise ScopeTooLargeError(_TOO_LARGE)
-    return _items(rows)
+    unknown = await client.query_one(
+        f"SELECT count() AS n FROM ({_ITEMS}) "
+        "WHERE item_type IN {types:Array(String)} AND item_time IS NULL",
+        params=params,
+    )
+    return _items(rows), int((unknown or {}).get("n") or 0)
 
 
 class Counts(NamedTuple):
@@ -322,13 +329,17 @@ class StoredItem(NamedTuple):
     metadata: dict[str, Any]  # {} when it does not decode
     content: str  # the first characters read (a part type's row: more), '' when not read
     content_cut: bool  # the content is longer than what was read
+    chars: int | None = None  # the content's length in characters; None when not read
 
 
-def _copy_columns(content_head: int, part_types: Sequence[str]) -> str:
-    """A copies read's columns: the document's own, then for a kind's builders the first
-    `content_head` characters of its content (`part_head` for a row of one of
-    `part_types`) and whether the content is longer."""
+def _copy_columns(content_head: int, part_types: Sequence[str], with_chars: bool) -> str:
+    """A copies read's columns: the document's own, its content's length with
+    `with_chars`, then for a kind's builders the first `content_head` characters of its
+    content (`part_head` for a row of one of `part_types`) and whether the content is
+    longer."""
     columns = "source_uri, title, revision, metadata"
+    if with_chars:
+        columns += ", lengthUTF8(content) AS chars"
     if part_types:
         width = (
             "if(JSONExtractString(metadata, 'source_item_type') IN {part_types:Array(String)}, "
@@ -360,6 +371,7 @@ def _stored_item(r: Mapping[str, Any]) -> StoredItem:
         json_object(str(r.get("metadata") or "")),
         str(r.get("content_head") or ""),
         bool(r.get("content_cut")),
+        int(r["chars"]) if r.get("chars") is not None else None,
     )
 
 
@@ -373,13 +385,14 @@ async def stored_items(
     content_head: int = 0,
     part_types: Sequence[str] = (),
     part_head: int = 0,
+    with_chars: bool = False,
     ch: _CHClient | None = None,
 ) -> list[StoredItem]:
     """One keyset page of the source's live copies by address: the document's own columns,
     with the first `content_head` characters of its content when asked (`part_head` for
-    a row of one of `part_types`)."""
+    a row of one of `part_types`), and its content's length with `with_chars`."""
     rows = await (ch or _default_client()).query_all(
-        f"SELECT {_copy_columns(content_head, part_types)} {OWN_COPIES} "
+        f"SELECT {_copy_columns(content_head, part_types, with_chars)} {OWN_COPIES} "
         "AND source_uri > {after:String} ORDER BY source_uri LIMIT {page:UInt32}",
         params=own_params(
             org,
@@ -393,6 +406,21 @@ async def stored_items(
     return [_stored_item(r) for r in rows]
 
 
+async def stored_addresses(
+    org: str, namespace: str, tag: str, *, after: str, page: int, ch: _CHClient | None = None
+) -> list[str]:
+    """One keyset page of the addresses of the source's live copies, as `stored_items`
+    pages them. A decision statement: a short page leaves a copy a removal for good
+    should reach."""
+    with decision_reads():
+        rows = await (ch or _default_client()).query_all(
+            f"SELECT source_uri {OWN_COPIES} "
+            "AND source_uri > {after:String} ORDER BY source_uri LIMIT {page:UInt32}",
+            params=own_params(org, namespace, tag, after=after, page=max(0, int(page))),
+        )
+    return [str(r["source_uri"]) for r in rows]
+
+
 async def stored_copies(
     org: str,
     namespace: str,
@@ -402,6 +430,7 @@ async def stored_copies(
     content_head: int = 0,
     part_types: Sequence[str] = (),
     part_head: int = 0,
+    with_chars: bool = False,
     ch: _CHClient | None = None,
 ) -> dict[str, StoredItem]:
     """{address: its live copy} of those among `uris` that are the source's own, its
@@ -411,7 +440,7 @@ async def stored_copies(
     out: dict[str, StoredItem] = {}
     for part in ch_params.chunks(sorted(set(uris))):
         rows = await client.query_all(
-            f"SELECT {_copy_columns(content_head, part_types)} {OWN_COPIES} "
+            f"SELECT {_copy_columns(content_head, part_types, with_chars)} {OWN_COPIES} "
             "AND source_uri IN {uris:Array(String)} LIMIT {cap:UInt32}",
             params=own_params(
                 org,

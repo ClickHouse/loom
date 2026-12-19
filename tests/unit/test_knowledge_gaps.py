@@ -16,6 +16,13 @@ import pytest
 from server.core import request_work
 from server.core.diagnostics import private_work
 from server.core.errors import ModelCallDeferred, ModelCallRefused
+from server.core.read_envelope import (
+    Coverage,
+    HeldBack,
+    HeldBackReason,
+    LegCoverage,
+    LegState,
+)
 from server.knowledge.app import gaps as gaps_app
 from server.knowledge.domain.gaps import Group, gap_id, merge_groups, normalize_query, ranked
 from server.knowledge.store import gaps as gaps_store
@@ -500,6 +507,18 @@ _EMPTY: dict[str, Any] = {
     "memory": {"term_leg": "empty", "results": []},
     "knowledge": {"results": []},
 }
+# The key a case puts the answer's coverage legs under; a case without it searched every
+# section in full.
+_LEGS = "_legs"
+_SEARCHED = Coverage(complete=True, summary="")
+
+
+def _leg(name: str, state: LegState, **fields: Any) -> LegCoverage:
+    return LegCoverage(leg=name, state=state, **fields)
+
+
+def _held(name: str, count: int, reason: HeldBackReason) -> LegCoverage:
+    return LegCoverage(leg=name, state="searched", held_back=HeldBack(count=count, reason=reason))
 
 
 @pytest.mark.parametrize(
@@ -518,7 +537,18 @@ _EMPTY: dict[str, Any] = {
             "",
             False,
         ),
-        ({}, {"memory": {"error": "X", "results": []}, "knowledge": {}}, "", False),
+        (
+            {},
+            {
+                "memory": {"error": "X", "results": []},
+                "knowledge": {},
+                _LEGS: [_leg("memory", "unavailable", reason="INTERNAL_ERROR")],
+            },
+            "",
+            False,
+        ),
+        # A section the deadline cut may have held the answer.
+        ({}, {**_EMPTY, _LEGS: [_leg("conversations", "cut_off", reason="deadline")]}, "", False),
         ({}, {**_EMPTY, "conversations": {"results": [{}]}}, "", False),
         ({}, {**_EMPTY, "profile": {"results": [{}]}}, "", False),
         # Tags and a date window narrow the search; a later page was judged with the first.
@@ -527,7 +557,12 @@ _EMPTY: dict[str, Any] = {
         ({"until": datetime(2026, 11, 9, tzinfo=UTC)}, _EMPTY, "", False),
         ({"page": "p2"}, _EMPTY, "", False),
         ({}, {**_EMPTY, "tracker": {"verdict": "duplicate"}}, "", False),
-        ({}, {**_EMPTY, "namespaces_skipped": ["other"]}, "", False),
+        (
+            {},
+            {**_EMPTY, _LEGS: [_leg("memory", "partial", reason="fanout_limit", namespaces=["o"])]},
+            "",
+            False,
+        ),
         # a governed definition answers; a term leg that did not finish may have held one
         (
             {},
@@ -562,10 +597,10 @@ _EMPTY: dict[str, Any] = {
             False,
         ),
         # An answer that led withholds the rest: not a gap.
-        ({}, {**_EMPTY, "withheld": {"memory": 2, "reason": "home_fact_leads"}}, "", False),
+        ({}, {**_EMPTY, _LEGS: [_held("knowledge", 2, "home_fact_leads")]}, "", False),
         # Rows dropped below the precision floor are nothing found: a gap.
-        ({}, {**_EMPTY, "withheld": {"memory": 3, "reason": "below_precision_floor"}}, "", True),
-        ({}, {**_EMPTY, "withheld": {"memory": 3, "reason": "loom_output"}}, "", True),
+        ({}, {**_EMPTY, _LEGS: [_held("memory", 3, "below_precision_floor")]}, "", True),
+        ({}, {**_EMPTY, _LEGS: [_held("memory", 3, "loom_output")]}, "", True),
         # A memory leg that abstained keeps its flagged hits: it missed, as memory.search does.
         (
             {},
@@ -641,7 +676,9 @@ def test_loom_search_records_a_miss_only_when_every_section_missed(
     from server.memory.app.loom_search import handler
 
     q = SearchInput(org="o", namespace="ns", query="what is arr", **extra)
-    handler._record_gap_miss(q, payload, repo_namespace)
+    payload = dict(payload)
+    cov = Coverage(complete=True, legs=payload.pop(_LEGS, []), summary="")
+    handler._record_gap_miss(q, payload, cov, repo_namespace)
     assert [c["op"] for c in misses] == (["search.query"] if recorded else [])
 
 
@@ -653,10 +690,10 @@ def test_loom_search_records_no_miss_under_a_narrowed_token_or_while_disabled(
 
     q = SearchInput(org="o", namespace="ns", query="what is arr")
     monkeypatch.setattr(gaps_app, "reads_whole_namespace", lambda: False)
-    handler._record_gap_miss(q, _EMPTY, "")
+    handler._record_gap_miss(q, _EMPTY, _SEARCHED, "")
     monkeypatch.setattr(gaps_app, "reads_whole_namespace", lambda: True)
     monkeypatch.setattr(settings, "knowledge_gaps_enabled", False)
-    handler._record_gap_miss(q, _EMPTY, "")
+    handler._record_gap_miss(q, _EMPTY, _SEARCHED, "")
     assert misses == []
 
 
@@ -672,9 +709,9 @@ def test_a_loom_search_that_joined_a_mirror_records_no_miss(
     with request_work.bind(request_work.RequestWork()):
         assert request_work.mark_mirrored()
         with private_work():
-            handler._record_gap_miss(q, dict(_EMPTY), "")
+            handler._record_gap_miss(q, dict(_EMPTY), _SEARCHED, "")
     assert scheduled == []
-    handler._record_gap_miss(q, dict(_EMPTY), "")
+    handler._record_gap_miss(q, dict(_EMPTY), _SEARCHED, "")
     assert [r["normalized"] for r in scheduled] == ["what is arr"]
 
 

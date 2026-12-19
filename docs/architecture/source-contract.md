@@ -202,3 +202,5 @@ it needs no `document_permissions`.
 - [Document sources](document-sources.md)
 - [Worker boundary: what a server supports](mcp-source-worker-boundary.md#what-a-server-supports)
 - [Source governance](source-governance.md)
+- [Source cards](../features/knowledge.md#source-cards): an admin's description, tags and
+  authority grade of a source, and the lint that checks them

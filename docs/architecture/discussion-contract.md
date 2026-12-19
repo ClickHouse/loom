@@ -15,19 +15,25 @@ read serves it. The sources that write maps are in
 
 A discussion document has a kind:
 
-| Kind      | Documents                                                             | Test                              |
-| --------- | --------------------------------------------------------------------- | --------------------------------- |
-| `meeting` | a transcript: a Zoom recording's, a recognized Meet export, an upload | `ingested_format` is `transcript` |
-| `chat`    | a Slack thread or channel-day                                         | `source_kind` is `slack`          |
+| Kind      | Documents                                                             | Test                                                              |
+| --------- | --------------------------------------------------------------------- | ----------------------------------------------------------------- |
+| `meeting` | a transcript: a Zoom recording's, a recognized Meet export, an upload | `ingested_format` is `transcript`                                 |
+| `chat`    | a Slack thread or channel-day, or an issue with its comments          | `source_kind` is `slack`, or `source_item_type` is `issue_thread` |
 
 `discussion_kind(metadata)` is the one test of whether a document is a discussion; any
 other document has no map and reads no `discussion` field.
 
-A **turn** is one speaker's contiguous speech, or one chat message. It holds:
+A **turn** is one speaker's contiguous speech, or one chat message. In an issue thread
+the issue's body is one turn, cited by the issue's link, and each comment is one more,
+cited by its own link when the tracker gives one. A turn holds:
 
 - `speaker`: the label the text shows, `''` when the store gives none, and
   `speaker_ref`, the index of the one participant whose name is the label's (`-1` for
   none or several: a name never decides between two people);
+- `author_kind`: who wrote it, `person`, `bot` (an integration, app or webhook account)
+  or `agent`, and `''` when the store does not say: a meeting's turns, and every turn of
+  a map written before the kind was kept. A chat message carrying a bot id or the bot
+  subtype, or posted by a member the store's user record calls a bot, is `bot`;
 - `offset_start_ms` and `offset_end_ms`: milliseconds from the start of the turn's own
   recording file, and `recording_file`, which file (from 1). A meeting recorded in one
   file has `recording_file` 1 and `recording_files` 1; a chat and a Meet export have 0;
@@ -41,8 +47,10 @@ A **turn** is one speaker's contiguous speech, or one chat message. It holds:
   format gives none, as Zoom's and Meet's do.
 
 Per revision the map also holds the item's time, its participants (name, email, store
-id), the meeting's topic, the recording start and a passcode-free recording link. The
-map is the one home of these fields: the document's metadata carries none of them.
+id, and `non_human` for a bot, app, integration or webhook account), the meeting's
+topic, the recording start and a passcode-free recording link. The map is the one home
+of these fields: the document's metadata carries none of them. `non_human` is identity
+data: no read serves it, and it is not a speaker key.
 
 How precisely a turn is placed in time is the map's `time_precision`:
 
@@ -108,15 +116,15 @@ A store of meetings or chats is read through the `DiscussionSource` contract:
 `ItemMeta` is what a listing and a per-item read say of one item before its text is
 fetched:
 
-| Fields                                                             | What they hold                                                                                                            |
-| ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------- |
-| `item_id`, `address`, `item_type`                                  | the store's id, the document's address, and `meeting_transcript`, `slack_thread`, `slack_channel_day` or `other_document` |
-| `item_time`, `starts_at`                                           | when the item happened (the document's source date) and a meeting instance's start                                        |
-| `title`, `topic`                                                   | the document's title and the meeting's topic as the store names it, `''` for none                                         |
-| `participant_emails`, `participant_slack_ids`, `participant_names` | who took part, as the store names them                                                                                    |
-| `participants_known`                                               | whether the store has participant data for the item (below)                                                               |
-| `meeting_id`, `channel_id`, `thread_ts`, `reactions`               | the store's own keys of the item, and a chat's first message's reactions                                                  |
-| `first_line`, `item_rules_only`                                    | a chat's first 200 characters, and true for a channel-day judged by item rules alone; neither is stored                   |
+| Fields                                                             | What they hold                                                                                                                            |
+| ------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `item_id`, `address`, `item_type`                                  | the store's id, the document's address, and `meeting_transcript`, `slack_thread`, `slack_channel_day`, `issue_thread` or `other_document` |
+| `item_time`, `starts_at`                                           | when the item happened (the document's source date) and a meeting instance's start                                                        |
+| `title`, `topic`                                                   | the document's title and the meeting's topic as the store names it, `''` for none                                                         |
+| `participant_emails`, `participant_slack_ids`, `participant_names` | who took part, as the store names them                                                                                                    |
+| `participants_known`                                               | whether the store has participant data for the item (below)                                                                               |
+| `meeting_id`, `channel_id`, `thread_ts`, `reactions`               | the store's own keys of the item, and a chat's first message's reactions                                                                  |
+| `first_line`, `item_rules_only`                                    | a chat's first 200 characters, and true for a channel-day judged by item rules alone; neither is stored                                   |
 
 `participants_known` is true when the participant fields hold the store's participant
 data. A store sets it false when it has none for the credential: none readable, none
@@ -163,6 +171,13 @@ arrays too (about 40 KB for a 600-turn hour). On a replicated store that consist
 costs a second Keeper round trip after the row read's, so the request is priced as the
 `discussion` or `turns` shape (`OP_SHAPE_BUDGETS_P99_MS`), not by the op's 30 ms budget.
 
+`turn_author_kind` (migration `285_discussion_turn_author_kind.sql`) holds each turn's
+author kind. A row whose array is not as long as `turn_speaker`, such as the default `[]`
+of a row a build without the column wrote, reads `''` for every turn, and a kind the
+reading build does not know reads `''`; the document's next write fills the array. The
+`participants` JSON holds `non_human: true` only for such a participant, so a map without
+one is written byte for byte as a map without the key.
+
 ## Writes
 
 A map is written after its document row, at the revision the row landed as, by the
@@ -193,6 +208,13 @@ write that stored the row:
   keeps the revision it published on its own row, so a later write of the source in the
   meantime is never written over: the job ends with no map and publishes nothing again.
   Uploads have no backfill, so this retry is their only one.
+
+The map a write stores also shapes its windows: each window holds whole turns and its
+context ends with the speakers it holds
+([turn-snapped windows](chunking.md#turn-snapped-windows)). A write of a head's own text
+reads the head's map once, before the source's claim, and plans its windows by it; under
+the claim it stores that map, and reads the head's again only when another write moved
+the head since.
 
 A map write that fails never fails the stored document: it is counted `deferred` on
 `loom.knowledge.turn_map.writes` and logged, and the document reads `section` until it is
@@ -338,8 +360,10 @@ of whitespace one space, the ends trimmed. Speaker refs and `name:` keys use it.
 A **speaker key** names one person in one form: `email:` or `slack_id:` and the value
 trimmed and lower-cased, or `name:` and the normalized name; an empty value has no key.
 A map's `speaker_keys` are the distinct, sorted keys of its participants (name, email
-and, in a chat, the Slack id) and of its turns' labels, so a participant match is one
-bloom-served `hasAny(speaker_keys, ...)`.
+and, in a Slack thread or channel-day, the Slack id) and of its turns' labels, so a
+participant match is one bloom-served `hasAny(speaker_keys, ...)`. Only a Slack item's
+store ids are Slack ids (`TurnMap.slack_keyed`): an issue thread's are its tracker's,
+which key nothing, and a speaker erasure matches them only by email or name.
 
 ## Erasure and retention
 
@@ -352,6 +376,10 @@ its document row holds, and that one too when the row is a delete past the resto
 window. It judges them on the row its own read found, so a revision written since, or
 a deleted one that can still be restored, keeps its map.
 
+A chunk's speakers line holds only the labels its text already shows, never an email. A
+speaker erasure rewrites the document with a map without the person, so no window of the
+version it writes names them, and the versions below it are purged with their chunks.
+
 ## Rolling upgrade
 
 Nothing is gated: a build that predates the table writes and reads no map, and its
@@ -360,4 +388,10 @@ a sync writes them again ([rule 301](rolling-upgrades.md)). The backfill runs on
 newer leader and writes only maps and its own state rows, which the older build does not
 read. A build that predates hit turns names
 `include_turns` in `ignored_args` (the SDKs raise `NotAppliedError`) and serves no
-`discussion` on hits and no turn labels.
+`discussion` on hits and no turn labels. A build that does not keep turn authors writes
+no `turn_author_kind`, which reads as unknown, and ignores a participant's `non_human`;
+it also renders a Slack message's text alone, so while it runs Slack turns beside a
+newer build, a channel-day whose attachments or blocks add a line is written again by
+each in turn ([rule 511](rolling-upgrades.md#the-rules)). Readers know the `issue_thread`
+item type before any source writes one, so a build that predates it never meets an
+issue thread's map.

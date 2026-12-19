@@ -16,7 +16,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
-from server.core import pg
+from server.core import governance_journal, pg
 from server.core.datetimes import as_aware_utc, to_naive_utc_second
 from server.core.errors import ValidationError
 from server.memory.store import refusals
@@ -105,7 +105,8 @@ async def remove(org: str, namespace: str, key_a: str, key_b: str) -> bool:
         return False  # no row holds what Postgres cannot store
     async with pg.transaction() as conn:
         await refusals.lock_postgres(conn, _identities([{"org": org, "namespace": namespace}]))
-        status = await conn.execute(DELETE, org, namespace, key_a, key_b)
+        with governance_journal.not_journalled("conflict.unallow"):
+            status = await conn.execute(DELETE, org, namespace, key_a, key_b)
     return int(status.split()[-1]) > 0
 
 

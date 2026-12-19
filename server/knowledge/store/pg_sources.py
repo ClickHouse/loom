@@ -137,6 +137,25 @@ async def in_namespaces(
     return await rows(f"org = $1 AND namespace = ANY($2::text[]){live}", org, names, order=order)
 
 
+async def coverage_rows(org: str, namespaces: Sequence[str], *, limit: int) -> list[dict[str, Any]]:
+    """The active rows of `namespaces`, by namespace and name, `limit` at most, with the
+    columns `sources.coverage_sources_in` reads: an assigned row's config alone."""
+    names = _names(namespaces)
+    if not names or not _held(org):
+        return []
+    found = await pg.fetch(
+        "SELECT org, namespace, name, source_id::text AS source_id, kind, source_kind, access, "
+        "credential_mode, worker_subject, "
+        "CASE WHEN credential_mode = 'worker' THEN config_json ELSE '' END AS config_json "
+        f"FROM {TABLE} WHERE org = $1 AND namespace = ANY($2::text[]) AND active "
+        "ORDER BY namespace, name LIMIT $3",
+        org,
+        names,
+        limit,
+    )
+    return [dict(r) for r in found]
+
+
 async def configs(org: str, namespace: str) -> list[str]:
     """The `config_json` of every row of the namespace, active or removed."""
     if not _held(org, namespace):
@@ -173,6 +192,19 @@ async def names_in(org: str, namespaces: Sequence[str]) -> list[tuple[str, str]]
         names,
     )
     return [(str(r["namespace"]), str(r["name"])) for r in found]
+
+
+async def names_by_id(org: str, source_ids: Sequence[str]) -> list[tuple[str, str, str]]:
+    ids = _names(source_ids)
+    if not ids or not _held(org):
+        return []
+    found = await pg.fetch(
+        f"SELECT source_id::text AS source_id, namespace, name FROM {TABLE} "
+        "WHERE org = $1 AND source_id::text = ANY($2::text[])",
+        org,
+        ids,
+    )
+    return [(str(r["source_id"]), str(r["namespace"]), str(r["name"])) for r in found]
 
 
 async def reads_through(org: str, namespace: str, connection_ids: Sequence[str]) -> bool:

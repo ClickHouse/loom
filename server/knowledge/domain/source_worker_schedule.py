@@ -19,7 +19,7 @@ from typing import Any
 from server.core.datetimes import as_aware_utc
 from server.knowledge.domain import source_worker_held as holds
 from server.knowledge.domain.mcp_worker_source import copied_at
-from server.knowledge.domain.sources import CUT_RATE_LIMITED, CUT_READER_BOUND
+from server.knowledge.domain.sources import CUT_ABSENCE_CHECK, CUT_RATE_LIMITED, CUT_READER_BOUND
 
 OK = "ok"
 IMPORTING = "importing"
@@ -61,9 +61,13 @@ def _number(value: Any) -> int:
     return value if isinstance(value, int) and not isinstance(value, bool) else 0
 
 
-def _time(value: str) -> datetime | None:
+def parsed_time(value: object) -> datetime | None:
+    """A time a sync state stores, as ISO 8601 text, in aware UTC; None for an empty or
+    unreadable value, or one that is no text."""
+    if not isinstance(value, str) or not value:
+        return None
     try:
-        return as_aware_utc(datetime.fromisoformat(value)) if value else None
+        return as_aware_utc(datetime.fromisoformat(value))
     except ValueError:
         return None
 
@@ -95,6 +99,10 @@ class TurnState:
     # The registry row's version the last ended turn ran on.
     turn_version: int = 0
     turn_partial: bool = False
+    # Whether the last ended turn's time cut the absence check of its complete listing:
+    # the stored `absence_cut_at` is that turn's end stamp, so a stamp an earlier turn
+    # left, which a build without the key did not clear, says nothing.
+    turn_absence_cut: bool = False
     last_full_at: str = ""
     verified_at: str = ""
     # Whole seconds between the last two turns that ended without an error; 0 until the
@@ -126,6 +134,7 @@ def turn_state(detail: dict[str, Any]) -> TurnState:
     counts = detail.get("counts")
     requested_at = _text(detail.get("requested_at"))
     turn = _text(detail.get("turn"))
+    turn_ended_at = _text(detail.get("turn_ended_at"))
     return TurnState(
         requested_at=requested_at,
         request_full=detail.get("full") is True,
@@ -135,9 +144,10 @@ def turn_state(detail: dict[str, Any]) -> TurnState:
         turn=turn,
         turn_seq=_number(detail.get("turn_seq")),
         turn_done=detail.get("turn_done") is True,
-        turn_ended_at=_text(detail.get("turn_ended_at")),
+        turn_ended_at=turn_ended_at,
         turn_version=_number(detail.get("turn_version")),
         turn_partial=detail.get("turn_partial") is True,
+        turn_absence_cut=bool(turn_ended_at) and detail.get("absence_cut_at") == turn_ended_at,
         last_full_at=_text(detail.get("last_full_at")),
         verified_at=_text(detail.get("verified_at")),
         verified_gap_s=_number(detail.get("verified_gap_s")),
@@ -187,10 +197,10 @@ def due_at(state: TurnState, *, version: int, interval: int, now: datetime) -> d
     request is set."""
     if state.requested_at:
         return now
-    ended = _time(state.turn_ended_at)
+    ended = parsed_time(state.turn_ended_at)
     at_once = state.turn_partial or ended is None or version != state.turn_version
     at = now if at_once or ended is None else ended + timedelta(seconds=interval)
-    held = _time(state.not_before)
+    held = parsed_time(state.not_before)
     return at if held is None else max(at, held)
 
 
@@ -202,7 +212,7 @@ def full(state: TurnState, *, version: int, full_interval: int, now: datetime) -
     """Whether the turn lists everything: the request asks for it, no full listing has
     completed within the full interval, or the registration changed since the last
     turn."""
-    listed = _time(state.last_full_at)
+    listed = parsed_time(state.last_full_at)
     return (
         (bool(state.requested_at) and state.request_full)
         or listed is None
@@ -215,7 +225,7 @@ def verified_stamp(state: TurnState, *, created_at: datetime) -> datetime:
     """When the source's connection was last verified: when its worker last ended a turn
     without an error, or the source's creation when that never happened or its time does
     not parse. A paused source has the stamp any other has."""
-    return _time(state.verified_at) or created_at
+    return parsed_time(state.verified_at) or created_at
 
 
 def unverified_seconds(state: TurnState, *, created_at: datetime, now: datetime) -> float:
@@ -250,12 +260,12 @@ def source_freshness(
     if detail is None:
         return "unknown"
     if worker_copy_digest is not None:
-        status, stamp = OK, _time(copied_at(detail, worker_copy_digest))
+        status, stamp = OK, parsed_time(copied_at(detail, worker_copy_digest))
     else:
         state = turn_state(detail)
         if state.status in NEEDS_PERSON or state.status == FAILED:
             return "not_syncing"
-        status, stamp = state.status, _time(state.verified_at)
+        status, stamp = state.status, parsed_time(state.verified_at)
     if stamp is None:
         return "unknown"
     if (now - stamp).total_seconds() > SILENT_SECONDS:
@@ -266,7 +276,7 @@ def source_freshness(
 def expired_within(copies_expired_at: str, *, now: datetime) -> bool:
     """Whether a source's copies were retired for their age (`copies_expired_at`, as the
     state holds it) within the last EXPIRED_WEEK_SECONDS; False for an empty or unreadable time."""
-    at = _time(copies_expired_at)
+    at = parsed_time(copies_expired_at)
     return at is not None and (now - at).total_seconds() <= EXPIRED_WEEK_SECONDS
 
 
@@ -288,7 +298,7 @@ def backoff_seconds(interval: int, failures: int) -> int:
 def own_request(state: TurnState, claimed_at: datetime) -> bool:
     """Whether the waiting request is the one the turn claimed at `claimed_at` started
     with: it was set by then. A later one waits for the next turn."""
-    asked = _time(state.requested_at)
+    asked = parsed_time(state.requested_at)
     return asked is not None and asked <= claimed_at
 
 
@@ -323,9 +333,11 @@ def ended(
     full_interval: int,
     claimed_at: datetime,
     now: datetime,
+    absence_cut: bool = False,
 ) -> dict[str, Any]:
     """The sync state a turn's last commit leaves, from the state `detail` it read; the
-    turn was claimed at `claimed_at` on row version `version`. A full listing that
+    turn was claimed at `claimed_at` on row version `version`, and `absence_cut` says
+    its time cut the absence check of its complete listing. A full listing that
     completes sweeps the record of the puts a required suite holds, and revoked access
     clears it (`source_worker_held`)."""
     state = turn_state(detail)
@@ -347,6 +359,9 @@ def ended(
     )
     after.pop("not_before", None)
     after.pop("decided_version", None)
+    after.pop("absence_cut_at", None)
+    if absence_cut:
+        after["absence_cut_at"] = stamp
     if status in NEEDS_PERSON:
         after["decided_version"] = version
     if status == FAILED:
@@ -355,7 +370,7 @@ def ended(
     if not error:
         # The gap is kept only between two stamps: a first verified turn writes no key,
         # and a stamp ahead of `now` keeps 0.
-        verified = _time(state.verified_at)
+        verified = parsed_time(state.verified_at)
         if verified is not None:
             gap = max(0, int((now.replace(microsecond=0) - verified).total_seconds()))
             # A turn that goes on with a partial listing is the same pass over the
@@ -400,6 +415,8 @@ def cut_reason_of(state: TurnState) -> str:
     that the listing goes on."""
     if state.turn_partial:
         return CUT_READER_BOUND
+    if state.turn_absence_cut:
+        return CUT_ABSENCE_CHECK
     if state.status == FAILED and state.reason == "rate_limited":
         return CUT_RATE_LIMITED
     return ""
@@ -412,8 +429,8 @@ def shown(detail: dict[str, Any], *, version: int, interval: int, now: datetime)
     (`gap_seconds`) and when its next turn is due ('' while a person must act), when its
     copies were last retired for their age, when a full listing last completed, the
     retirement the share guard holds with the copies it was measured against (both 0
-    when none is held), and the turn's counts and the copies it retired as the sync
-    block names them."""
+    when none is held), the turn's counts and the copies it retired as the sync block
+    names them, and the counts its reader last reported."""
     state = turn_state(detail)
     counts = state.counts
     refused = {
@@ -442,6 +459,27 @@ def shown(detail: dict[str, Any], *, version: int, interval: int, now: datetime)
         "removed": state.retired,
         "unconverted": sum(refused.values()),
         "unconverted_reasons": refused,
+        "reader_stats": reader_stats(detail),
+    }
+
+
+def reader_options(detail: dict[str, Any]) -> dict[str, Any] | None:
+    """The reader profile's options as the source's worker last reported them; None
+    before a turn reported them."""
+    options = detail.get("reader_options")
+    return options if isinstance(options, dict) else None
+
+
+def reader_stats(detail: dict[str, Any]) -> dict[str, int]:
+    """The counts the source's reader reported with the last turn that sent them; one
+    that is no whole number of 0 or more is left out, never shown as 0."""
+    counts = detail.get("reader_stats")
+    if not isinstance(counts, dict):
+        return {}
+    return {
+        name: count
+        for name, count in counts.items()
+        if isinstance(name, str) and type(count) is int and count >= 0
     }
 
 
@@ -474,6 +512,9 @@ __all__ = [
     "needs_person",
     "outcome",
     "own_request",
+    "parsed_time",
+    "reader_options",
+    "reader_stats",
     "shown",
     "silent",
     "source_freshness",

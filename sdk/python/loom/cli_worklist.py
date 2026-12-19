@@ -17,12 +17,14 @@ of it wait (`at least N` when the read stopped at a scan cap) and, for `upstream
 on how many changed upstream keys or, for `conflict`, in how many open conflicts, and the
 role and the operation that settle it; why its rows wait; and the command to run next.
 That is the command that reads one row of the kind (for `duplicate`, the listing that
-holds the ids its settling operation takes), or `loom call <operation>` on its settling
-operation where no command reads one, to which `--help` adds the operation's fields.
-Nothing is listed. One line counts the kinds with nothing waiting, `nothing waiting in
-the other N kinds`, or, when nothing waits at all, `nothing waiting in the N kinds read
-in <namespace>`; `-v` prints them as the others, each with its reason, and `--kind`
-prints the kind it names either way.
+holds the ids its settling operation takes; for `link_suggestion`, the listing that holds
+the hash an accept takes), or `loom call <operation>` on its settling operation where no
+command reads one, to which `--help` adds the operation's fields. When no new suggestions
+are being made, a fourth line under `link_suggestion` says why: they are off, or their
+cost limit is reached. Nothing is listed. One line counts the kinds with
+nothing waiting, `nothing waiting in the other N kinds`, or, when nothing waits at all,
+`nothing waiting in the N kinds read in <namespace>`; `-v` prints them as the others,
+each with its reason, and `--kind` prints the kind it names either way.
 
 In a printed command `REF` stands for the first cell of a row as `--kind` lists it,
 `KIND` and `AGENT` for the row's target kind and the agent in its brackets, `SEEDER` for
@@ -125,6 +127,14 @@ READ_COMMANDS: Mapping[str, tuple[str, str]] = {
         " `memory.dedup_resolve` takes",
     ),
     "proposal": ("proposals show REF --namespace {ns}", ""),
+    # An accept takes the hash of what its reviewer read, which no worklist row carries:
+    # the list holds it, at most 100 suggestions in the worklist's order.
+    "link_suggestion": (
+        "call memory.suggestions limit:=100 --namespace {ns}",
+        "it lists each suggestion by its id, a row's first cell listed with"
+        " `--kind link_suggestion`, with the content_sha256 `memory.suggestion_decide`"
+        " takes as approved_sha256 to accept it",
+    ),
     # Among the seeder's newest candidates, which the kind lists.
     "learning": (
         "learnings show REF --source-kind SEEDER --namespace {ns}",
@@ -134,6 +144,18 @@ READ_COMMANDS: Mapping[str, tuple[str, str]] = {
     "skill_draft": ("skill show {ns}/REF --revision N", "; N: its revision"),
     "suite_draft": ("suites show REF --namespace {ns}", ""),
 }
+
+# Under `link_suggestion`, why no new suggestions are being made, by the kind's
+# `paused_reason`; another value prints `PAUSED_ANY`.
+PAUSED_LINES: Mapping[str, str] = {
+    "cost_cap": (
+        "Suggestions are paused: this namespace's spend over the last 24 hours, by"
+        " suggestions or other work, has reached the limit for suggestions. They resume as"
+        " that spend ages out; a namespace admin can raise daily_cost_cap_usd."
+    ),
+    "off": "Suggestions are off here, for this namespace or for this deployment.",
+}
+PAUSED_ANY = "Suggestions are paused."
 
 
 def _between(low: int, high: int) -> Callable[[str], int]:
@@ -221,7 +243,7 @@ def _kind_lines(
     """One kind: its name, its total and, under `upstream_changed`, on how many changed
     upstream keys or, under `conflict`, in how many open conflicts, who settles it with
     which operation, why its rows wait, then the command that reads one of them or, with
-    none, settles one."""
+    none, settles one, and why no new suggestions are made when the kind says so."""
     name, settle_op = _line(kind.get("kind")), str(kind.get("settle_op") or "")
     floor = "at least " if kind.get("capped") else ""
     total = f"{floor}{_line(kind.get('total', 0))} waiting"
@@ -247,6 +269,8 @@ def _kind_lines(
             f"  settle one with `{_command_line(program, namespace, session, words)}`"
             " (add `--help` for its fields; this command's `--json` prints each row's ids)"
         )
+    if paused := kind.get("paused_reason"):
+        lines.append(f"  {PAUSED_LINES.get(str(paused), PAUSED_ANY)}")
     return lines
 
 

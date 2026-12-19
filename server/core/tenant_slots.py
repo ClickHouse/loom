@@ -82,7 +82,7 @@ _REQUEST_SCANS: contextvars.ContextVar[_RequestScans | None] = contextvars.Conte
 )
 
 
-def _share(configured: int) -> int:
+def process_share(configured: int) -> int:
     """This process's share of a deployment-wide cap, divided the way the rate limits are
     (replicas × web workers, at least 1); 0 = no cap."""
     if configured <= 0:
@@ -130,7 +130,14 @@ def inflight_cap(org: str) -> int:
     if own is not None:
         most = admission.unreserved(admission.REQUESTS)
         return min(own, most) if most else own
-    share = _share(int(settings.tenant_max_concurrent_requests))
+    return default_inflight_cap()
+
+
+def default_inflight_cap() -> int:
+    """The request cap of an org with none of its own: this process's share of
+    LOOM_TENANT_MAX_CONCURRENT_REQUESTS, at least LOOM_TENANT_MIN_IN_FLIGHT_PER_PROCESS;
+    0 = no cap."""
+    share = process_share(int(settings.tenant_max_concurrent_requests))
     return max(int(settings.tenant_min_in_flight_per_process), share) if share else 0
 
 
@@ -138,12 +145,12 @@ def held_cap() -> int:
     """This process's share of LOOM_TENANT_MAX_CONCURRENT_HELD; 0 = no cap. No floor above
     one: each held call re-reads ClickHouse while it waits, so the count across the
     deployment is what bounds an org's load on it."""
-    return _share(int(settings.tenant_max_concurrent_held))
+    return process_share(int(settings.tenant_max_concurrent_held))
 
 
 def vector_scan_cap() -> int:
     """This process's share of LOOM_MEMORY_SEARCH_ORG_VECTOR_SLOTS; 0 = no cap."""
-    return _share(int(settings.memory_search_org_vector_slots))
+    return process_share(int(settings.memory_search_org_vector_slots))
 
 
 def _refuse_when_full(slots: dict[str, int], org: str, cap: int, what: str) -> None:

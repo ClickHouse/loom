@@ -126,7 +126,7 @@ describe("Library: excluding a document from its source", () => {
     await user.click(screen.getByRole("menuitem", { name: ITEM }));
     await confirmExclusion(user);
     await waitFor(() => expect(sources.excludeFromSource).toHaveBeenCalledTimes(1));
-    expect(sources.excludeFromSource).toHaveBeenCalledWith(PLACE, "notes", { add: [COPY.source_uri] });
+    expect(sources.excludeFromSource).toHaveBeenCalledWith(PLACE, "notes", { add: [COPY.source_uri] }, null);
     expect(await screen.findByText("Excluded Runbook. It left search.")).toBeInTheDocument();
     // The list is read again and the retired copy's row leaves; the search takes the focus.
     await waitFor(() => expect(api.listKnowledge.mock.calls.length).toBeGreaterThan(reads));
@@ -260,8 +260,14 @@ describe("Library: Exclude from its source… for a namespace admin", () => {
     const open = await dialog();
     api.listKnowledge.mockResolvedValue({ rows: [OWN], total: 1, next_cursor: null });
     await user.click(within(open).getByRole("button", { name: "Exclude" }));
+    // With the reason and requester the dialog opens on: privacy, and the signed-in person.
     await waitFor(() =>
-      expect(sources.excludeFromSource).toHaveBeenCalledWith(PLACE, "notes", { add: [COPY.source_uri] }),
+      expect(sources.excludeFromSource).toHaveBeenCalledWith(
+        PLACE,
+        "notes",
+        { add: [COPY.source_uri] },
+        { reason: "privacy", requester: "" },
+      ),
     );
     expect(await screen.findByText("Excluded Runbook. It left search.")).toBeInTheDocument();
     expect(sources.setSourceRules).toHaveBeenCalledTimes(1);
@@ -282,7 +288,7 @@ describe("Library: Exclude from its source… for a namespace admin", () => {
     await user.click(within(open).getByRole("button", { name: "Delete for good" }));
     await waitFor(() =>
       expect(sources.setSourceRules).toHaveBeenLastCalledWith(PLACE, "notes", {
-        add: [DOCUMENT_RULE],
+        add: [{ ...DOCUMENT_RULE, reason: "privacy" }],
         confirm: "notes",
         preview_sha256: HASH,
       }),
@@ -305,7 +311,7 @@ describe("Library: Exclude from its source… for a namespace admin", () => {
     await exclude(user);
     await confirmExclusion(user);
     await waitFor(() =>
-      expect(sources.excludeFromSource).toHaveBeenCalledWith(PLACE, "notes", { add: [COPY.source_uri] }),
+      expect(sources.excludeFromSource).toHaveBeenCalledWith(PLACE, "notes", { add: [COPY.source_uri] }, null),
     );
     expect(screen.queryByRole("radio", { name: "Delete for good now" })).toBeNull();
   });

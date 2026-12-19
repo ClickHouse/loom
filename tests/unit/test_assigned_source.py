@@ -20,7 +20,7 @@ import pytest
 
 from server.auth import agents, claim_codes, machines
 from server.auth.context import current_auth
-from server.core.errors import LoomServerError
+from server.core.errors import LoomServerError, classified, handler_failure_detail
 from server.core.naming import is_mirror_name
 from server.identity.api.models_grants import GrantsCreateOutput, GrantsShareAgentInput
 from server.identity.app import agent_shares
@@ -33,6 +33,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceRotateInput,
     KnowledgeSourceUpdateInput,
     KnowledgeSourceWorkerAssignInput,
+    KnowledgeSourceWorkerAssignPreviewInput,
 )
 from server.knowledge.app import assigned_sources as assigned
 from server.knowledge.app import source_retirements as cleanup
@@ -41,6 +42,7 @@ from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.assigned_source import (
     ASSIGNMENT,
+    MAX_ASSIGNED_DOCUMENTS,
     AssignedItem,
     AssignedSourceConfig,
     AssignedSourceRefused,
@@ -54,7 +56,8 @@ from server.knowledge.domain.mcp_worker_source import (
     decode_worker_source,
     worker_copied,
 )
-from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.domain.removals import Decided
+from server.knowledge.domain.sources import MAX_DOCUMENTS_MIGRATION, KnowledgeSource
 from server.knowledge.store import source_retirements as retirement_queue
 from server.knowledge.store import sources as source_store
 from server.observability.budget_shape import current_budget_shape, note_budget_shape
@@ -72,6 +75,7 @@ HOST = "sa:host-control"
 SERVICE = "sa:docs-sync"
 SHARED = "team-docs"
 DIGEST = "ab" * 32
+REMOVED_BY = Decided("source_removed")
 _MIGRATIONS = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
 
 
@@ -767,6 +771,61 @@ def test_assignment_waits_for_the_fleet(registry: _Registry) -> None:
     assert len(registry.written) == 1
 
 
+def test_a_preview_the_rollout_holds_back_is_answered_retryable(registry: _Registry) -> None:
+    """Fails when the preview is declared not idempotent: the error detail then built from
+    the rollout gate's 503 is `retryable: false`, as for a call that may have written,
+    though the preview writes nothing and the refusal asks for a retry. It builds the
+    detail as both transports do (`handler_failure_detail`, then `classified`) and sends
+    nothing through either."""
+    registry.fleet_ready = False
+    op = OPERATIONS_BY_NAME["knowledge.source.worker_assign_preview"]
+
+    async def preview() -> Any:
+        body = KnowledgeSourceWorkerAssignPreviewInput(**_body().model_dump())
+        with _as(HOST):
+            return await assigned.handle_knowledge_source_worker_assign_preview(body)
+
+    with pytest.raises(LoomServerError) as refused:
+        asyncio.run(preview())
+    status = refused.value.status_code
+    body = classified(
+        handler_failure_detail(refused.value.to_detail(), status, op.idempotent), status
+    )
+    assert (status, body["code"], body["retry_after_s"]) == (503, "OVERLOADED", 30)
+    assert body["retryable"] is True
+    assert registry.written == [] and registry.leases == []
+
+
+def test_an_assignment_holds_no_more_documents_than_its_own_bound(
+    registry: _Registry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a documents bound above MAX_ASSIGNED_DOCUMENTS lets an assignment hold
+    more: the assigned source's copy reads grow with the square of its copies."""
+    monkeypatch.setattr(settings, "knowledge_source_max_documents", 1_000_000)
+
+    async def preview(**changes: Any) -> Any:
+        body = KnowledgeSourceWorkerAssignPreviewInput(**_body(**changes).model_dump())
+        with _as(HOST):
+            return await assigned.handle_knowledge_source_worker_assign_preview(body)
+
+    above = MAX_ASSIGNED_DOCUMENTS + 1
+    assert _refusal(max_documents=above) == (422, "BAD_CONFIG")
+    with pytest.raises(LoomServerError) as refused:
+        asyncio.run(preview(max_documents=above))
+    assert refused.value.to_detail()["code"] == "BAD_CONFIG"
+    assert registry.written == []
+    _assign(max_documents=MAX_ASSIGNED_DOCUMENTS)
+    stored = [decode_assigned_source(row)[0].max_documents for row in registry.written]
+    assert stored == [MAX_ASSIGNED_DOCUMENTS]
+    # The setting below it holds an assignment to the setting.
+    monkeypatch.setattr(settings, "knowledge_source_max_documents", 10)
+    assert _refusal(max_documents=11) == (422, "BAD_CONFIG")
+
+
+def test_the_document_bound_gate_names_its_migration_file() -> None:
+    assert (_MIGRATIONS / f"{MAX_DOCUMENTS_MIGRATION:03d}_source_max_documents_gate.sql").exists()
+
+
 def test_a_row_rewritten_without_the_column_is_not_assigned() -> None:
     row = _row()
     assert domain.is_assigned(row)
@@ -864,7 +923,7 @@ def test_an_assigned_source_states_its_access_rule(
         )
         assert rule == domain.AccessRule(domain.POLICY_COLLECTION_WIDE, stores_copy=True)
     # As list and inspect answer it: the rule follows the registration they decoded.
-    shown, decoded = source_ops._assignment(row)
+    shown, decoded = source_ops._assignment(row, {})
     assert shown["items"] == [{"id": "space-1"}] and decoded is not None
     assert decoded.selection == selection
     answered = source_ops._access_rule(row, items_shown=bool(shown), selection=decoded.selection)
@@ -875,7 +934,7 @@ def test_an_assigned_source_states_its_access_rule(
         row, access=domain.MIRRORED_ACCESS, owner_subject="pat@example.com", worker_subject=""
     )
     for unassigned in (sealed, dataclasses.replace(row, worker_subject="")):
-        assert source_ops._assignment(unassigned) == ({}, None)
+        assert source_ops._assignment(unassigned, {}) == ({}, None)
         answered = source_ops._access_rule(unassigned, items_shown=True)
         assert answered.reader_policy == "not_stated"
         assert answered.stores_copy is None and answered.later_matches is None
@@ -913,11 +972,14 @@ def test_removing_an_assigned_source_queues_its_retirement(registry: _Registry) 
     # The row names who asked: the caller here, the sync worker in a pass.
     [row] = registry.audited
     assert row["event"] == "knowledge.delete" and row["actor"].endswith(f":{HOST}")
+    assert row["subject"].pop("pass_id").startswith("p_")
     assert row["subject"] == {
         "source_id": source_id,
         "source_name": "notes",
         "documents": 2,
         "reason": "removed",
+        "mechanism": "source_removed",
+        "profile_digest": DIGEST,
         "address_sha256s": [address_sha256(uri) for uri in page],
     }
 
@@ -1064,7 +1126,7 @@ def test_a_source_added_again_under_a_name_owns_no_old_copy(registry: _Registry)
     registry.put(first, "page-3")
     assert asyncio.run(registry.count_documents(ORG, HOME, "source:notes")) == 2
     late = retirement_queue.Retirement(ORG, HOME, "notes", first, "mcp", HOME)
-    assert asyncio.run(cleanup.retire_copies(late, lambda: False)) is True
+    assert asyncio.run(cleanup.retire_copies(late, lambda: False, REMOVED_BY)) is True
     # Retiring the first source took its own copy and left the second's.
     assert registry.pages[-1] == [assigned_uri(first, "page-3")]
     assert list(registry.documents) == [assigned_uri(second, "page-1")]
@@ -1145,5 +1207,5 @@ def test_a_members_own_document_at_a_look_alike_address_is_not_retired(
     monkeypatch.setattr(cleanup.writes, "handle_knowledge_bulk_delete", bulk_delete)
     monkeypatch.setattr(cleanup.audit, "emit", audit_emit)
     entry = retirement_queue.Retirement(ORG, HOME, "notes", mine, "mcp", HOME)
-    assert asyncio.run(cleanup.retire_copies(entry, lambda: False)) is True
+    assert asyncio.run(cleanup.retire_copies(entry, lambda: False, REMOVED_BY)) is True
     assert pages == [copies]

@@ -352,13 +352,11 @@ A refuted or set-aside row's `use_guidance` is `inspect_only`, with reason
 relevance, moved as a memory whose code changed is
 (`LOOM_MEMORY_SEARCH_CODE_CHANGED_PLACES`, `score_components.not_current_places`).
 Session start, with a query or without, both sections of `memory.stack` (pinned rows
-included), profiles, the lessons a code read shows and the rows a review brief lists leave
-it out; `memory.for_file` prints a refuted or set-aside decision or constraint on one
-capped line, never whole, and never marks it `binding`. A drafted document
-(`code.draft_doc`) does not filter it: it lists a set-aside decided decision as one that
-governs its files and counts a set-aside proposed one as undecided. An open or supported
-hypothesis and a current requirement are served like any memory, with their kind and
-status.
+included), profiles, the lessons a code read shows, the rows a review brief lists and the
+decisions a drafted document (`code.draft_doc`) lists or counts as undecided leave it out;
+`memory.for_file` prints a refuted or set-aside decision or constraint on one capped line,
+never whole, and never marks it `binding`. An open or supported hypothesis and a current
+requirement are served like any memory, with their kind and status.
 
 ### Notes and the cascade
 
@@ -453,8 +451,10 @@ A searchable `memory.set` runs these checks in order:
    `no_delete`) answers 423 `LOCKED`. A changed value under a pinned key is 409
    `PINNED_CONFLICT`. A byte-identical restatement passes every guard.
 2. **Blacklist.** A value matching a registered pattern is 422 `BLACKLISTED`; in a bulk
-   write the entry is skipped. Replicas cache patterns and poll a one-row version table
-   (`loom.blacklist_version`), so a new pattern reaches every replica within seconds.
+   write the entry is skipped. Replicas cache patterns and learn of a change from a
+   one-row version table (`loom.blacklist_version`) under ClickHouse-only, or from the
+   blacklist's cache generations under the Postgres authority, so a new pattern reaches
+   every replica within seconds.
 3. **Precondition.** `if_match_sha256` makes the write land only if the live row's hash
    still matches; otherwise 409 `PRECONDITION_FAILED`. The current hash rides every
    `memory.get`, `memory.get_by_id` and `memory.set` response (`content_sha256`).
@@ -553,8 +553,9 @@ Every arrow is a new version; the old one stays in `loom.memory_versions`.
 
 ## Tags, entities and files
 
-- `tags` are free labels (`case:1234`, `kind:evidence`). A search filters on them
-  (`tags`), boosts with them (`tags_soft`), or sinks them (`demote_tags`). A namespace's
+- `tags` are free labels (`case:1234`, `kind:evidence`). A search filters on them (`tags`,
+  any one or with `tags_every` every one), leaves out rows carrying them (`exclude_tags`),
+  boosts with them (`tags_soft`), or sinks them (`demote_tags`). A namespace's
   `tag_registry` can attach retention, dedup and conflict policy to a tag. Tags keep the
   case they were written in: `memory.list` and `knowledge.list` match them in any case,
   and every other tag filter, `memory.search` and `memory.apply` included, matches them

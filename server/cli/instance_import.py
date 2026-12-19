@@ -34,6 +34,7 @@ from datetime import datetime, timedelta
 from itertools import batched
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from server.auth import pg_sso_links
 from server.cli.instance_bundle import (
     SECTIONS,
     Bundle,
@@ -60,7 +61,7 @@ from server.cli.instance_plan import (
     revoked_subject,
     takes_approval,
 )
-from server.core import pg, pg_grants, pg_registry
+from server.core import governance_journal, pg, pg_grants, pg_namespace_types, pg_registry
 from server.core.ch_stream import stream_rows
 from server.core.datetimes import (
     as_aware_utc,
@@ -937,7 +938,11 @@ async def _carry(run: _Run, d: NsDecision) -> None:
     in any state, is left as it is, and a namespace that holds any guide revision takes
     none: a run writes them all in one insert, so one held is that insert's or its owners'
     guide. A resumed run never writes back what they changed."""
-    for table, c in _CARRIED.items():
+    carried = dict(_CARRIED)
+    if pg.enabled():
+        del carried["namespace_types"]
+        await _carry_types(run, d)
+    for table, c in carried.items():
         have = await run.ch.query_all(
             f"SELECT DISTINCT toString({c.key}) AS k FROM loom.{table} "
             "WHERE org = {org:String} AND namespace = {ns:String}",
@@ -962,6 +967,19 @@ async def _carry(run: _Run, d: NsDecision) -> None:
                 settings={"async_insert": 0, "wait_for_async_insert": 1},
             )
             run.count(d, table, len(rows))
+
+
+async def _carry_types(run: _Run, d: NsDecision) -> None:
+    """`_carry` of the types under Postgres, where they are a Postgres table
+    (`server.core.pg_namespace_types`): its insert leaves each type the target holds as it
+    is, so nothing is read first."""
+    rows = [
+        {**t, "org": d.target_org, "namespace": d.target}
+        for t in run.bundle.records("namespace_types")
+        if (t["org"], t["namespace"]) == (d.source_org, d.source)
+    ]
+    if added := await pg_namespace_types.add(rows):
+        run.count(d, "namespace_types", added)
 
 
 async def _blacklist(run: _Run, d: NsDecision, patterns: list[dict[str, Any]]) -> None:
@@ -1107,12 +1125,16 @@ async def _write_grants(run: _Run, rows: list[dict[str, Any]]) -> None:
 async def _links(run: _Run) -> None:
     """Under `sso_same_issuer`, each landed account's single sign-on links, but a revoked
     account's; a link the target holds in any state is the target's."""
-    held_links = await run.ch.query_all(
-        "SELECT DISTINCT email, org, namespace FROM loom.sso_links "
-        "WHERE org IN {orgs:Array(String)}",
-        params={"orgs": sorted({d.target_org for d in run.by_source.values()})},
-    )
-    linked = {(r["email"], r["org"], r["namespace"]) for r in held_links}
+    orgs = sorted({d.target_org for d in run.by_source.values()})
+    if pg.enabled():
+        linked = await pg_sso_links.held(orgs)
+    else:
+        held_links = await run.ch.query_all(
+            "SELECT DISTINCT email, org, namespace FROM loom.sso_links "
+            "WHERE org IN {orgs:Array(String)}",
+            params={"orgs": orgs},
+        )
+        linked = {(r["email"], r["org"], r["namespace"]) for r in held_links}
     links = []
     for link in run.bundle.records("sso_links"):
         d = run.by_source.get((link["org"], link["namespace"]))
@@ -1124,17 +1146,25 @@ async def _links(run: _Run) -> None:
             or (link["email"], d.target_org, d.target) in linked
         ):
             continue
-        links.append(
-            {
-                **link,
-                "org": d.target_org,
-                "namespace": d.target,
-                "linked_by": run.actor,
-                "version": run.next_version(),
-            }
-        )
+        row = {**link, "org": d.target_org, "namespace": d.target, "linked_by": run.actor}
+        if pg.enabled() and not pg_sso_links.storable(row):
+            # A missing link reaches no account, and no link keeps anyone out.
+            log.warning(
+                "instance import: the link of %r to %r of org %r holds text or a key "
+                "Postgres cannot store; not imported",
+                row["email"],
+                d.target,
+                d.target_org,
+            )
+            continue
+        links.append({**row, "version": run.next_version()})
         run.count(d, "sso_links")
-    if links:
+    if links and pg.enabled():
+        # A link verifies its account's email, which the gate's grant map reads: the insert
+        # moves each org's generation in its transaction.
+        with _identity():
+            await pg_sso_links.insert_new(links)
+    elif links:
         from server.core import grant_cache
 
         # A link verifies its account's email, which the gate's grant map reads: each
@@ -1957,7 +1987,23 @@ async def apply(
 ) -> dict[str, Any]:
     """Write the plan; return the receipt. `owns_store`: this process is the only one on
     the store, as the CLI on chDB is, so no server runs the reconcile pass
-    (`_await_clauses`)."""
+    (`_await_clauses`). Its governance rows and deleted versions land unjournalled: they
+    are another instance's rows, and the receipt is their record."""
+    with (
+        governance_journal.ungoverned("an instance import"),
+        governance_journal.not_journalled("instance.import"),
+    ):
+        return await _apply(ch, bundle, p, targets, owns_store=owns_store)
+
+
+async def _apply(
+    ch: Any,
+    bundle: Bundle,
+    p: Plan,
+    targets: Mapping[str, TargetOrg],
+    *,
+    owns_store: bool,
+) -> dict[str, Any]:
     run = _Run(ch, bundle, p, targets)
     rows = {(str(r["org"]), str(r["namespace"])): r async for r in bundle.arecords("namespaces")}
     patterns = list(bundle.records("blacklist"))

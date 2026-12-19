@@ -3,23 +3,27 @@ and its `worker-*` commands: a namespace's document sources over a running serve
 `knowledge.source.*` ops, as the token's principal. `inspect` prints one stored source
 and `check` probes one; both are in `server.cli.knowledge_source_inspect`. `push` reads,
 starts, confirms and ends the change notifications a source's provider sends; its
-commands are in `server.cli.knowledge_source_push`. Items are
-given as pasted links (`--link`) or as JSON objects (`--item-json`), a recording source's
-meetings as `--meeting-id`; a credential is read from a file, never from the command
-line, by `add` and by `rotate`, which replaces it. A `slack` add or an
-update that adds channels or reads one again (`--read-again`) needs `--members-notified`:
+commands are in `server.cli.knowledge_source_push`. Items are given as pasted links
+(`--link`), as `TYPE[:VALUE]` (`--item`) or as JSON objects (`--item-json`), a recording
+source's meetings as `--meeting-id`; `--kind-option` sets a shared native source's
+options, typed as `loom call` types a field; a credential is read from a file, never from
+the command line, by `add` and by `rotate`, which replaces it. A `slack` add or an
+update that adds channels, reads one again (`--read-again`) or widens the backfill
+window (`--backfill-days`, 0 to 3,650) needs `--members-notified`:
 without it the command prints the notice to post in each channel and the command that
 confirms it, and writes nothing; a field an older server did not apply ends the command
 with 1. `add --retention-days` and `--retention-scope` set the retention a source starts
 with, `add --rule-json` the exclusion rules, and `--follow-store` makes a recording
 source delete what Zoom deleted, read back with `knowledge.source.inspect` after the add;
 the SDK CLI's `loom sources retention` and `loom sources rules` change them later.
-`update --pause` and
-`--resume` pause and resume a worker source. `sync-now` records a sync request and
+`update --pause` and `--resume` pause and resume a worker source, and `update
+--description`, `--tag`, `--item-description`, `--item-tag` and `--authority` set a
+source's card, alone in their call. `sync-now` records a sync request and
 prints when its sync pass starts; `list` names on stderr each source whose sync pass held
 a retirement, which `sync-now --accept-absent` accepts, and for a Slack source how far it
-follows Slack's deletions and edits, until when Slack limited it, and each channel it
-stopped reading with the command that reads it again or removes it. `assign` names the
+follows Slack's deletions and edits, until when Slack limited it, each channel it
+stopped reading with the command that reads it again or removes it, and a token refused
+as revoked with when its copies are deleted and the rotation that stops it. `assign` names the
 worker subject that syncs a source and takes no credential; with `--dry-run` it previews
 the assignment in words and writes nothing. `exclude` keeps documents out of a source by their
 addresses, and with `--remove` lets them back in. `remove` retires a source of any kind and sends
@@ -49,7 +53,7 @@ from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from http import HTTPStatus
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, get_args, get_origin
 from urllib.parse import urljoin
 
 from server.cli._client import (
@@ -77,6 +81,7 @@ from server.cli._client import (
 )
 from server.cli._paths import create_private
 from server.cli._transcript_exports import sanitize_display_title
+from server.knowledge.domain.removals import REASONS
 from server.operations.base import PUBLISHER_WAIT_TIMEOUT_S
 
 _NO_MINING = "Do not mine decisions from this source's documents."
@@ -175,8 +180,10 @@ def register_knowledge_source_cli(ksub: Any) -> None:
     p_remove.add_argument(
         "--delete-documents",
         action="store_true",
-        help="Also retire the documents a namespace source wrote; they stay by default",
+        help="Remove the source's documents for good, every copy, which cannot be restored; "
+        "a namespace source's documents stay by default",
     )
+    _removal_options(p_remove, "privacy, with --delete-documents only")
     p_remove.set_defaults(func=_cmd_remove)
     _register_exclude(ssub)
     _register_push(ssub)
@@ -220,7 +227,23 @@ def _register_exclude(ssub: Any) -> None:
     p_exclude.add_argument(
         "--remove", action="store_true", help="Let the named documents back into the source"
     )
+    _removal_options(p_exclude, "other")
     p_exclude.set_defaults(func=_cmd_exclude)
+
+
+def _removal_options(p: Any, default: str) -> None:
+    """--reason and --requester, which a removal records."""
+    p.add_argument(
+        "--reason",
+        choices=REASONS,
+        help=f"Why the documents go (default {default})",
+    )
+    p.add_argument(
+        "--requester",
+        default="",
+        metavar="EMAIL_OR_PRINCIPAL",
+        help="Who asked: an email address or a Loom principal (user:<id>); default you",
+    )
 
 
 def _register_push(ssub: Any) -> None:
@@ -243,7 +266,7 @@ def _register_add(ssub: Any) -> None:
         "--kind", required=True, help="The source kind: gdrive, linear, notion, recording or slack"
     )
     _items(p_add)
-    _include(p_add)
+    _include(p_add, "default docs, slides, pdf, pptx")
     p_add.add_argument(
         "--meeting-id",
         action="append",
@@ -302,12 +325,13 @@ def _register_add(ssub: Any) -> None:
     p_add.add_argument("--no-mining", action="store_true", help=_NO_MINING)
     p_add.add_argument(
         "--backfill-days",
-        type=int,
+        type=_backfill_days,
         default=None,
         help="slack: how many days before each channel is added its threads are also read, "
-        "0-365 (default 30); fixed once the source is added",
+        "0-3,650 (default 30); change it with update",
     )
     _attesting(p_add)
+    _kind_option(p_add)
     p_add.set_defaults(func=_cmd_add)
 
 
@@ -331,14 +355,15 @@ def _register_rotate(ssub: Any) -> None:
 def _register_update(ssub: Any) -> None:
     p_update = ssub.add_parser(
         "update",
-        help="Add and remove a source's items, read a Slack channel again, change its file "
-        "kinds or turn its decision mining on or off, the added items probed with the stored "
-        "credential; or pause or resume a worker source (knowledge.source.update).",
+        help="Add and remove a source's items, read a Slack channel again or change its "
+        "backfill window, change its file kinds or turn its decision mining on or off, the "
+        "added items probed with the stored credential; pause or resume a worker source; or "
+        "set a source's card (knowledge.source.update).",
     )
     _common(p_update)
     p_update.add_argument("--name", required=True, help="The source's name in the namespace")
     _items(p_update)
-    _include(p_update)
+    _include(p_update, "replacing the stored file kinds")
     _items(p_update, prefix="remove-", verb="remove")
     p_update.add_argument(
         "--read-again",
@@ -348,10 +373,28 @@ def _register_update(ssub: Any) -> None:
         help="slack: a channel to read again from now, once it is public again or the app "
         "was invited back, with the threads of its backfill days; repeatable",
     )
+    p_update.add_argument(
+        "--backfill-days",
+        type=_backfill_days,
+        default=None,
+        help="slack: a new backfill window, 0-3,650 days; a wider one needs --members-notified",
+    )
     _mining(p_update)
     _pausing(p_update)
     _attesting(p_update)
+    _carding(p_update)
+    _kind_option(p_update)
     p_update.set_defaults(func=_cmd_update)
+
+
+def _backfill_days(value: str) -> int:
+    """`--backfill-days`: a whole number of days within the server's bound."""
+    from server.knowledge.domain.sources import MAX_BACKFILL_DAYS
+
+    days = int(value) if value.isdecimal() else -1
+    if not 0 <= days <= MAX_BACKFILL_DAYS:
+        raise argparse.ArgumentTypeError(f"backfill days are 0 to {MAX_BACKFILL_DAYS:,}")
+    return days
 
 
 # The preview op's client timeout (`client_timeout_s`); the selection proof runs inline.
@@ -582,6 +625,13 @@ def _items(p: argparse.ArgumentParser, prefix: str = "", verb: str = "read") -> 
         f"--{prefix}link", action="append", default=[], help=f"A link to {verb}; repeatable"
     )
     p.add_argument(
+        f"--{prefix}item",
+        action="append",
+        default=[],
+        metavar="TYPE[:VALUE]",
+        help=f"An item to {verb} as TYPE[:VALUE], e.g. folder:<id>; repeatable",
+    )
+    p.add_argument(
         f"--{prefix}item-json",
         action="append",
         default=[],
@@ -589,12 +639,25 @@ def _items(p: argparse.ArgumentParser, prefix: str = "", verb: str = "read") -> 
     )
 
 
-def _include(p: argparse.ArgumentParser) -> None:
+def _kind_option(p: argparse.ArgumentParser) -> None:
+    p.add_argument(
+        "--kind-option",
+        action="append",
+        default=[],
+        metavar="KEY=TEXT|KEY:=JSON",
+        help="A shared native source's option, such as author_tags=true: TEXT typed as the "
+        "option is, JSON after :=; repeatable",
+    )
+
+
+def _include(p: argparse.ArgumentParser, then: str) -> None:
+    """`--include`, its help ending with `then`: the default kinds, or what they replace."""
     p.add_argument(
         "--include",
         action="append",
         default=None,
-        help="gdrive: a file kind to read (docs, slides, pdf, pptx, docx); repeatable",
+        help="gdrive: a file kind to read (docs, slides, pdf, pptx, docx, sheets, xlsx, md, "
+        f"txt, csv, html), {then}; repeatable",
     )
 
 
@@ -615,11 +678,14 @@ def _mining(p: argparse.ArgumentParser) -> None:
 
 
 def _attesting(p: argparse.ArgumentParser) -> None:
+    # None when not given, as every other change flag of `update` (`_UPDATE_CHANGES`).
     p.add_argument(
         "--members-notified",
         action="store_true",
-        help="slack: say you posted the notice in each channel added; a dry run, or a call "
-        "without it, prints the notice and writes nothing",
+        default=None,
+        help="slack: say you posted the notice in each channel the call adds or reads again, "
+        "or whose window it widens; a dry run, or such a call without it, prints the notice "
+        "and writes nothing",
     )
 
 
@@ -640,6 +706,58 @@ def _pausing(p: argparse.ArgumentParser) -> None:
         action="store_false",
         default=None,
         help="Resume a paused worker source. Given alone.",
+    )
+
+
+_AUTHORITIES = ("primary", "authoritative", "corroborating", "unrated")
+
+
+def _carding(p: argparse.ArgumentParser) -> None:
+    """The card options: given alone, with no other change."""
+    p.add_argument(
+        "--description",
+        default=None,
+        help="The card's description: what the source holds, what its dates mean and where "
+        "it stops, at most 500 characters; '' clears it",
+    )
+    p.add_argument(
+        "--tag",
+        action="append",
+        default=None,
+        help="A tag of the card, <prefix>:<value>; repeatable. The tags given replace the "
+        "stored list",
+    )
+    p.add_argument(
+        "--add-tag", action="append", default=[], help="A tag to add to the card's; repeatable"
+    )
+    p.add_argument(
+        "--remove-tag",
+        action="append",
+        default=[],
+        help="A tag to remove from the card's; repeatable",
+    )
+    p.add_argument("--clear-tags", action="store_true", help="Remove every tag of the card")
+    p.add_argument(
+        "--item-description",
+        action="append",
+        default=[],
+        metavar="KEY=TEXT",
+        help="An item's description, by its item key such as channel:<id>; KEY= removes it; "
+        "repeatable",
+    )
+    p.add_argument(
+        "--item-tag",
+        action="append",
+        default=[],
+        metavar="KEY=TAG",
+        help="Tag an item, KEY=TAG; repeat for more tags on one item. The tags given for an "
+        "item replace its stored tags; KEY= removes them.",
+    )
+    p.add_argument(
+        "--authority",
+        choices=_AUTHORITIES,
+        default=None,
+        help="How far readers may rely on the source",
     )
 
 
@@ -704,6 +822,97 @@ def _item_objects(values: list[str], flag: str = "--item-json") -> list[dict[str
             print(f"{flag}: not a JSON object: {value[:80]}", file=sys.stderr)
             return None
         out.append(item)
+    return out
+
+
+def _typed_items(values: list[str], flag: str = "--item") -> list[dict[str, Any]] | None:
+    """`TYPE[:VALUE]` items as objects (`{"type": TYPE, "id": VALUE}`, or `{"type": TYPE}`
+    with no value), or None (with the reason printed) for one that is not one. A value
+    that starts with `{` is JSON, which argparse read as an abbreviation of `{flag}-json`
+    before this flag existed."""
+    out = []
+    for value in values:
+        if value.lstrip().startswith("{"):
+            print(f"{flag}: takes TYPE[:VALUE]; give a JSON item with {flag}-json", file=sys.stderr)
+            return None
+        kind, _, ident = (part.strip() for part in value.partition(":"))
+        if not kind:
+            print(f"{flag}: expected TYPE[:VALUE], got {value[:80]!r}", file=sys.stderr)
+            return None
+        out.append({"type": kind, "id": ident} if ident else {"type": kind})
+    return out
+
+
+def _all_items(args: argparse.Namespace, prefix: str = "") -> list[dict[str, Any]] | None:
+    """The `--{prefix}item-json` and `--{prefix}item` items, in that order, or None with
+    the reason printed."""
+    attr = prefix.replace("-", "_")
+    given = _item_objects(getattr(args, f"{attr}item_json"), f"--{prefix}item-json")
+    if given is None:
+        return None
+    typed = _typed_items(getattr(args, f"{attr}item"), f"--{prefix}item")
+    return None if typed is None else given + typed
+
+
+def _option_form(annotation: Any) -> str:
+    """How `--kind-option KEY=TEXT` types TEXT for a field of this annotation: `bool`,
+    `int`, `text`, or `json` for a field that takes only `KEY:=JSON`."""
+    args = [a for a in get_args(annotation) if a is not type(None)] or [annotation]
+    if all(a is bool for a in args):
+        return "bool"
+    if all(a is int for a in args):
+        return "int"
+    if all(a is str or get_origin(a) is Literal for a in args):
+        return "text"
+    return "json"
+
+
+def _kind_option_value(key: str, form: str, raw: str, as_json: bool) -> Any:
+    """The value of one `--kind-option`; ValueError with the refusal `loom call` gives a
+    field of the same type (`sdk/python/loom/cli_fields.py`)."""
+    if as_json:
+        try:
+            return json.loads(raw)
+        except ValueError:
+            raise ValueError(f"{key}: not JSON: {raw!r}") from None
+    if form == "json":
+        raise ValueError(f"{key} takes JSON, not text: write {key}:=<json>")
+    if form == "bool":
+        if raw not in ("true", "false"):
+            raise ValueError(f"{key}: expected true or false, got {raw!r}")
+        return raw == "true"
+    if form == "int":
+        try:
+            return int(raw)
+        except ValueError:
+            raise ValueError(f"{key}: expected a whole number, got {raw!r}") from None
+    return raw
+
+
+def _kind_options(values: list[str]) -> dict[str, Any] | None:
+    """`--kind-option` values as the body's `kind_options`, or None with the reason
+    printed. Only an unknown key and a value of the wrong type are refused here: an update
+    names no kind, so the server refuses a key the kind does not take and a value its
+    option refuses (BAD_CONFIG)."""
+    # Imported here: the CLI loads no wire model until a command needs one.
+    from server.knowledge.api.models_sources import KnowledgeSourceKindOptions
+
+    fields = KnowledgeSourceKindOptions.model_fields
+    out: dict[str, Any] = {}
+    for value in values:
+        key, equals, raw = value.partition("=")
+        as_json = key.endswith(":")
+        key = key.removesuffix(":").strip()
+        try:
+            if not equals or not key:
+                raise ValueError(f"expected KEY=text or KEY:=json, got {value[:80]!r}")
+            if key not in fields:
+                raise ValueError(f"{key}: not a kind option; known: {', '.join(sorted(fields))}")
+            form = _option_form(fields[key].annotation)
+            out[key] = _kind_option_value(key, form, raw, as_json)
+        except ValueError as e:
+            print(f"--kind-option {e}", file=sys.stderr)
+            return None
     return out
 
 
@@ -836,9 +1045,12 @@ def _call(
 
 def _held_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:
     """One line for each listed source whose last full sync pass held a retirement: how many
-    of its copies the listing no longer named, and the command that accepts the loss,
+    of its copies the listing no longer named, whether the last turn's time ended before
+    it checked them (`cut_reason` `absence_check`), and the command that accepts the loss,
     with the options the run was given. An answer without the fields, an older server's,
     names none."""
+    from server.knowledge.domain.sources import CUT_ABSENCE_CHECK
+
     session = session_words(args)
     lines = []
     for source in out.get("sources") or []:
@@ -852,10 +1064,16 @@ def _held_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:
         words = ["loom", "knowledge", "source", "sync-now"]
         words += [*option("--namespace", args.namespace), *option("--name", name)]
         accept = printed_command([*words, "--accept-absent"], session)
+        cut = (
+            " The last turn ran out of time before it checked them, so an acceptance it "
+            "started with retired nothing."
+            if sync.get("cut_reason") == CUT_ABSENCE_CHECK
+            else ""
+        )
         lines.append(
             f"HELD {_one_line(name)}: {held} of {sync.get('copies', 0)} documents are no "
-            "longer listed "
-            f"and were not retired. Check the source, then accept the loss: {accept}"
+            f"longer listed and were not retired.{cut} Check the source, then accept the "
+            f"loss: {accept}"
         )
     return lines
 
@@ -1010,6 +1228,35 @@ def _slack_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:
     return _source_lines(out, lines_of)
 
 
+def _revoked_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:
+    """For each listed source whose last sync pass found its token revoked for a day: since
+    when, when its copies are deleted for good, and the rotation that stops it, with the
+    options the run was given; once that time has passed, that the deletion has begun and
+    that the rotation lets Loom read the source again. An answer without the fields, an
+    older server's, names none."""
+    session = session_words(args)
+    now = datetime.now(UTC)
+
+    def lines_of(source: dict[str, Any], sync: dict[str, Any]) -> list[str]:
+        purge_at = sync.get("revoked_purge_at")
+        if sync.get("status") != "credential_revoked" or not purge_at:
+            return []
+        name = str(source.get("name") or "")
+        words = ["loom", "knowledge", "source", "rotate"]
+        words += [*option("--namespace", args.namespace), *option("--name", name)]
+        rotate = printed_command(words, session, ["--credential-file", "FILE"])
+        since, at = _one_line(str(sync.get("revoked_since"))), _one_line(str(purge_at))
+        refused = f"{_one_line(name)}: token refused since {since}"
+        if (due := _when(purge_at)) is not None and due <= now:
+            return [
+                f"{refused}; Loom has been deleting its copies since {at};"
+                f" to read the source again, run: {rotate}"
+            ]
+        return [f"{refused}; its copies are deleted for good on {at} unless you run: {rotate}"]
+
+    return _source_lines(out, lines_of)
+
+
 def _paused_lines(out: dict[str, Any]) -> list[str]:
     """For each listed source whose last sync pass ended rate_limited: when its upstream
     budget lets the next request out, while that is ahead. An answer without the field,
@@ -1022,6 +1269,32 @@ def _paused_lines(out: dict[str, Any]) -> list[str]:
             return []
         name = _one_line(str(source.get("name") or ""))
         return [f"{name}: rate limited; continues at {sync.get('paused_until')}."]
+
+    return _source_lines(out, lines_of)
+
+
+def _reader_option_lines(out: dict[str, Any]) -> list[str]:
+    """For each listed source whose worker reported its reader's options: each option
+    that is set, a nested one as its first value with the rest in parentheses. An
+    answer without the field, an older server's, names none."""
+
+    def shown(value: Any) -> str:
+        if isinstance(value, dict):
+            head, *rest = [shown(one) for one in value.values()] or [""]
+            return f"{head} ({', '.join(rest)})" if rest else head
+        return json.dumps(value) if isinstance(value, bool) else str(value)
+
+    def lines_of(source: dict[str, Any], sync: dict[str, Any]) -> list[str]:
+        options = source.get("reader_options")
+        if not isinstance(options, dict):
+            return []
+        name = _one_line(str(source.get("name") or ""))
+        words = [
+            f"{key}={shown(value)}"
+            for key, value in options.items()
+            if value is not None and value is not False
+        ]
+        return [_one_line(f"{name}: reader options: {', '.join(words) or 'none set'}")]
 
     return _source_lines(out, lines_of)
 
@@ -1096,14 +1369,16 @@ def _cmd_list(args: argparse.Namespace) -> int:
             _held_lines(args, out)
             + _suite_held_lines(args, out)
             + _slack_lines(args, out)
+            + _revoked_lines(args, out)
             + _paused_lines(out)
+            + _reader_option_lines(out)
             + _governance_lines(args, out)
         )
 
     return _call(args, "knowledge.source.list", {}, notes=notes)
 
 
-_RECORDING_ITEMS = "a recording source takes --meeting-id, not --link or --item-json"
+_RECORDING_ITEMS = "a recording source takes --meeting-id, not --link, --item or --item-json"
 _MEETING_ID_ALONE = "--meeting-id and --recording-links go with --kind recording"
 # What to do about a field an older server added the source without, after the line that
 # says it was not applied.
@@ -1167,7 +1442,7 @@ def _add_items(args: argparse.Namespace) -> dict[str, Any] | None:
     another kind's links and item objects; None, with the reason printed, for items the
     kind does not take."""
     if args.kind.strip().lower() == "recording":
-        if args.link or args.item_json:
+        if args.link or args.item_json or args.item:
             print(_RECORDING_ITEMS, file=sys.stderr)
             return None
         if not args.meeting_id:
@@ -1177,10 +1452,10 @@ def _add_items(args: argparse.Namespace) -> dict[str, Any] | None:
     if args.meeting_id or args.recording_links:
         print(_MEETING_ID_ALONE, file=sys.stderr)
         return None
-    if not args.link and not args.item_json:
-        print("give --link or --item-json", file=sys.stderr)
+    if not args.link and not args.item_json and not args.item:
+        print("give --link, --item or --item-json", file=sys.stderr)
         return None
-    items = _item_objects(args.item_json)
+    items = _all_items(args)
     if items is None:
         return None
     return {**({"items": items} if items else {}), **({"links": args.link} if args.link else {})}
@@ -1218,6 +1493,11 @@ def _cmd_add(args: argparse.Namespace) -> int:
         body["backfill_days"] = args.backfill_days
     if getattr(args, "members_notified", False):
         body["members_notified"] = True
+    if args.kind_option:
+        options = _kind_options(args.kind_option)
+        if options is None:
+            return 2
+        body["kind_options"] = options
     if args.kind.strip().lower() == "slack" and (args.dry_run or "members_notified" not in body):
         return _slack_dry_run(args, body)
     after = {"retention": f"  {_retention_command(args)}"} if retention else {}
@@ -1272,7 +1552,14 @@ def _item_flags(args: argparse.Namespace, prefix: str = "") -> list[str]:
         flags += [f"--{prefix}link", link]
     for item in getattr(args, f"{attr}item_json", None) or []:
         flags += [f"--{prefix}item-json", item]
+    for item in getattr(args, f"{attr}item", None) or []:
+        flags += [f"--{prefix}item", item]
     return flags
+
+
+def _option_flags(args: argparse.Namespace) -> list[str]:
+    """The run's `--kind-option` flags, for a command that runs it again."""
+    return [word for value in args.kind_option for word in ("--kind-option", value)]
 
 
 def _notice_lines(notice: str, first: str, command: str) -> list[str]:
@@ -1298,7 +1585,7 @@ def _slack_dry_run(args: argparse.Namespace, body: dict[str, Any]) -> int:
             print(json.dumps(out, indent=2, sort_keys=True))
         notice = str(out.get("notice") or "")
         flags = ["--name", args.name, "--kind", args.kind, *_item_flags(args)]
-        flags += ["--credential-file", args.credential_file]
+        flags += [*_option_flags(args), "--credential-file", args.credential_file]
         if args.no_mining:
             flags.append("--no-mining")
         flags += _retention_flags(args)
@@ -1524,14 +1811,25 @@ def _cmd_assign(args: argparse.Namespace) -> int:
 def _cmd_remove(args: argparse.Namespace) -> int:
     # The op compares `confirm` with the name and refuses a mismatch; the answer printed
     # carries `documents_pending` and, for a worker source, `copies`.
-    body = {"name": args.name, "confirm": args.confirm, "delete_documents": args.delete_documents}
+    body = {
+        "name": args.name,
+        "confirm": args.confirm,
+        "delete_documents": args.delete_documents,
+        **_asked_by(args),
+    }
     return _call(args, "knowledge.source.remove", body, show=_show_removed, whole=True)
+
+
+def _asked_by(args: argparse.Namespace) -> dict[str, str]:
+    """The reason and requester given; the server's defaults for the rest."""
+    given = {"reason": args.reason or "", "requester": args.requester}
+    return {k: v for k, v in given.items() if v}
 
 
 def _cmd_exclude(args: argparse.Namespace) -> int:
     # The answer printed carries `excluded`, the list's size, and `retired`, the
     # addresses of the copies the call retired.
-    body = {"name": args.name, "remove" if args.remove else "add": args.id}
+    body = {"name": args.name, "remove" if args.remove else "add": args.id, **_asked_by(args)}
     return _call(args, "knowledge.source.exclude", body)
 
 
@@ -1543,15 +1841,44 @@ def _show_removed(out: dict[str, Any]) -> None:
         print(sentence, file=sys.stderr)
 
 
+# The dests of every `update` flag that changes the source, each None or [] when not
+# given (`--no-mining` gives False): `--pause`, `--resume` and the card options
+# (`_CARD_OPTIONS`) are given without them.
+_UPDATE_CHANGES = (
+    "link",
+    "item",
+    "item_json",
+    "remove_link",
+    "remove_item",
+    "remove_item_json",
+    "include",
+    "read_again",
+    "backfill_days",
+    "mining",
+    "members_notified",
+    "kind_option",
+)
+# The dests of the card options of `update`, each None, [] or False when not given.
+_CARD_OPTIONS = (
+    "description",
+    "tag",
+    "add_tag",
+    "remove_tag",
+    "clear_tags",
+    "item_description",
+    "item_tag",
+    "authority",
+)
+
+
+def _changes_asked(args: argparse.Namespace) -> bool:
+    """Whether the run gives any flag of `_UPDATE_CHANGES`."""
+    return any(getattr(args, dest) not in (None, []) for dest in _UPDATE_CHANGES)
+
+
 def _pause(args: argparse.Namespace) -> int:
     """`update --pause` or `--resume`: the flag alone, and one line for the answer."""
-    other = (args.item_json, args.link, args.remove_item_json, args.remove_link, args.include)
-    if (
-        any(other)
-        or args.read_again
-        or args.mining is not None
-        or getattr(args, "members_notified", False)
-    ):
+    if _changes_asked(args):
         print("--pause and --resume are given alone, with no other change", file=sys.stderr)
         return 2
 
@@ -1564,12 +1891,147 @@ def _pause(args: argparse.Namespace) -> int:
     return _call(args, "knowledge.source.update", body, show=show, refused=_control_refusal)
 
 
+def _card_asked(args: argparse.Namespace) -> bool:
+    """Whether the run sets a card option; `--description ''` counts."""
+    return any(getattr(args, dest) not in (None, [], False) for dest in _CARD_OPTIONS)
+
+
+def _pairs(values: list[str], flag: str) -> list[tuple[str, str]] | None:
+    """Each `KEY=VALUE` of a flag, in order; None once it has printed a malformed one."""
+    pairs = []
+    for value in values:
+        key, eq, text = value.partition("=")
+        if not eq or not key:
+            print(f"{flag} takes KEY=VALUE, such as channel:C123=...", file=sys.stderr)
+            return None
+        pairs.append((key, text))
+    return pairs
+
+
+def _stored_card(args: argparse.Namespace) -> dict[str, Any] | None:
+    """The source's card as `knowledge.source.inspect` answers it, or None once it has
+    printed why there is none."""
+    out: dict[str, Any] = {}
+    if _call(args, "knowledge.source.inspect", {"name": args.name}, show=out.update):
+        return None
+    card = out.get("card")
+    if isinstance(card, dict):
+        return card
+    if "card" in out:  # null: the server keeps cards but could not read them (cards_unread)
+        print("The source's card could not be read; try again.", file=sys.stderr)
+    else:
+        print("The server that answered keeps no source card.", file=sys.stderr)
+    return None
+
+
+def _card_misuse(args: argparse.Namespace) -> str:
+    """Why the card options cannot be sent as given; '' when they can."""
+    if _changes_asked(args) or args.paused is not None:
+        return "card options go alone"
+    merges = args.add_tag or args.remove_tag
+    if args.tag is not None and merges:
+        return "--tag replaces the list; use --add-tag and --remove-tag to change it"
+    if args.clear_tags and (args.tag is not None or merges):
+        return "--clear-tags goes without --tag, --add-tag and --remove-tag"
+    return ""
+
+
+def _item_tags(pairs: list[tuple[str, str]]) -> dict[str, list[str]]:
+    """Each item's tags in flag order, without duplicates; `KEY=` alone gives []."""
+    tags: dict[str, list[str]] = {}
+    for key, tag in pairs:
+        listed = tags.setdefault(key, [])
+        if tag and tag not in listed:
+            listed.append(tag)
+    return tags
+
+
+def _card_body(
+    args: argparse.Namespace, texts: list[tuple[str, str]], tagged: list[tuple[str, str]]
+) -> dict[str, Any]:
+    body: dict[str, Any] = {"name": args.name}
+    if args.description is not None:
+        body["description"] = args.description
+    if args.tag is not None or args.clear_tags:
+        body["tags"] = list(dict.fromkeys(args.tag or []))
+    if texts:
+        body["item_descriptions"] = dict(texts)
+    if tagged:
+        body["item_tags"] = _item_tags(tagged)
+    if args.authority is not None:
+        body["authority"] = args.authority
+    return body
+
+
+def _card_lines(body: Mapping[str, Any], out: Mapping[str, Any]) -> list[str]:
+    """The card an update answered, for a person: its advice, the stored texts it hides,
+    and the tags now stored after a tag option. Nothing from an answer without a card,
+    which the not-applied line names."""
+    card = out.get("card")
+    if not isinstance(card, dict):
+        return []
+    lines = [
+        f"advice: {f.get('field')}: {f.get('rule')}"
+        if f.get("action") == "advise"
+        else f"hidden: {f.get('field')}: {f.get('rule')} {f.get('detail')}"
+        for f in card.get("card_lint") or []
+    ]
+    if "tags" in body:
+        lines.append(f"tags now: {', '.join(card.get('tags') or []) or 'none'}")
+    stored = card.get("item_tags") or {}
+    for key in body.get("item_tags") or {}:
+        lines.append(f"item tags now: {key}={','.join(stored.get(key) or []) or 'none'}")
+    return lines
+
+
+def _card_refusal(args: argparse.Namespace, line: str, detail: dict[str, Any]) -> list[str]:
+    """A refused card: the message, then each refusing finding."""
+    found = detail.get("findings") or []
+    return [line, *(f"{f.get('field')}: {f.get('rule')} {f.get('detail')}" for f in found)]
+
+
+def _card_update(args: argparse.Namespace) -> int:
+    """The card options of `update`, sent alone. `--add-tag` and `--remove-tag` change the
+    stored tags, read first through `knowledge.source.inspect`."""
+    if why := _card_misuse(args):
+        print(why, file=sys.stderr)
+        return 2
+    texts = _pairs(args.item_description, "--item-description")
+    tagged = _pairs(args.item_tag, "--item-tag")
+    if texts is None or tagged is None:
+        return 2
+    body = _card_body(args, texts, tagged)
+    if args.add_tag or args.remove_tag:
+        stored = _stored_card(args)
+        if stored is None:
+            return 1
+        dropped = set(args.remove_tag)
+        kept = dict.fromkeys([*(stored.get("tags") or []), *args.add_tag])
+        body["tags"] = [t for t in kept if t not in dropped]
+    check = _AppliedCheck(body)
+
+    def show(out: dict[str, Any]) -> None:
+        check(out)
+        for line in _card_lines(body, out):
+            print(line, file=sys.stderr)
+
+    code = _call(
+        args, "knowledge.source.update", body, show=show, refused=_card_refusal, whole=True
+    )
+    return check.exit_code(code)
+
+
 def _cmd_update(args: argparse.Namespace) -> int:
+    if _card_asked(args):
+        return _card_update(args)
     if args.paused is not None:
         return _pause(args)
-    added = _item_objects(args.item_json)
-    removed = _item_objects(args.remove_item_json, "--remove-item-json")
-    if added is None or removed is None:
+    # Each refusal stops the command, so only the first one is printed.
+    added = _all_items(args)
+    if added is None:
+        return 2
+    removed = _all_items(args, "remove-")
+    if removed is None:
         return 2
     body: dict[str, Any] = {
         "name": args.name,
@@ -1584,8 +2046,15 @@ def _cmd_update(args: argparse.Namespace) -> int:
         body["mine_decisions"] = args.mining
     if args.read_again:
         body["read_again"] = args.read_again
+    if args.backfill_days is not None:
+        body["backfill_days"] = args.backfill_days
     if getattr(args, "members_notified", False):
         body["members_notified"] = True
+    if args.kind_option:
+        options = _kind_options(args.kind_option)
+        if options is None:
+            return 2
+        body["kind_options"] = options
     check = _AppliedCheck(body)
     code = _call(
         args, "knowledge.source.update", body, show=check, refused=_update_refusal, whole=True
@@ -1594,16 +2063,20 @@ def _cmd_update(args: argparse.Namespace) -> int:
 
 
 def _update_refusal(args: argparse.Namespace, line: str, detail: dict[str, Any]) -> list[str]:
-    """A Slack update that names channels to add or read again without
-    `--members-notified` is answered with the notice to post: it, and the command that
-    confirms it, with the options the run was given. Any other refusal as it is."""
+    """A Slack update that names channels to add or read again, or widens the backfill
+    window, without `--members-notified` is answered with the notice to post: it, and the
+    command that confirms it, with the options the run was given. Any other refusal as it
+    is."""
     if detail.get("reason") != "members_not_notified":
         return [line]
     flags = ["--name", args.name, *_item_flags(args), *_item_flags(args, "remove-")]
     for channel in args.read_again:
         flags += ["--read-again", channel]
+    if args.backfill_days is not None:
+        flags += option("--backfill-days", str(args.backfill_days))
     if args.mining is not None:
         flags.append("--mining" if args.mining else "--no-mining")
+    flags += _option_flags(args)
     notice = str(detail.get("notice") or "")
     return _notice_lines(notice, _TELL_MEMBERS, _again(args, "update", flags))
 

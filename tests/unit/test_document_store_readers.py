@@ -82,6 +82,7 @@ READS: dict[str, frozenset[str]] = {
             "list_deleted",
             "list_rows_at",
             "list_with_chunk_counts",
+            "live_addresses",
             "live_versions",
             "ordinary_live_source_uris",
             "owner_rows_at",
@@ -138,6 +139,7 @@ READS: dict[str, frozenset[str]] = {
             "find_doc_duplicate_clusters",
             "first_written_s",
             "list_for_doc",
+            "live_inputs",
             "live_versions_by_uri",
             "revision_chunks",
             "vectors_by_input",
@@ -299,6 +301,7 @@ APPLIES = frozenset(
         "knowledge.app.report_counts._held",
         "knowledge.app.report_refs.revisions_now",
         "knowledge.app.resting_documents.resting_documents",
+        "knowledge.app.search._held_where",
         "knowledge.app.search._where",
         "knowledge.app.source_corpus.load",
         "knowledge.app.tune._chunking",
@@ -319,7 +322,8 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     ),
     "cli.instance_export.refuse_unpublished_documents": "offline",
     "cli.instance_import._held_uri": "offline",
-    "cli.ops.rechunk_namespace": "offline",
+    "cli.ops._Rechunk._page": "offline",
+    "cli.ops._Rechunk.pages": "offline",
     "health._backlog": "count",
     "health._postgres_block": "count",
     "knowledge.app.address_copies.held": "retirement and sync",
@@ -381,7 +385,6 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.ingest_run._rechecked": "writer",
     "knowledge.app.ingest_run._rechunk_or_reflag": "writer",
     "knowledge.app.ingest_run._refuse_early": "writer",
-    "knowledge.app.ingest_run._vectors": "writer",
     "knowledge.app.inspect._Inspect.chunks": "count",
     "knowledge.app.inspect._Inspect.decisions": "count",
     "knowledge.app.inspect._Inspect.documents": "count",
@@ -451,8 +454,12 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.turn_backfill._zoom_one": "retirement and sync",
     "knowledge.app.source_worker_turns._keeps_chunks": "worker",
     "knowledge.app.tune.document_drafts": "count",
+    # A write's stored vectors of the inputs it embeds: a vector, never a document's text.
+    "knowledge.app.vector_reuse._lookup": "writer",
     "knowledge.app.writes._bulk_delete": "writer",
+    "knowledge.app.writes._bulk_delete_judged": "writer",
     "knowledge.app.writes._delete": "writer",
+    "knowledge.app.writes._delete_found": "writer",
     "knowledge.app.writes._duplicate_of": "writer",
     "knowledge.app.writes._rebuild": "writer",
     "knowledge.app.writes._replaced_now": "writer",
@@ -480,6 +487,10 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
 TABLE_MODULES: dict[str, str] = {
     "server/cli/instance_export.py": "offline",
     "server/cli/instance_import.py": "offline",
+    # The governance journal names the tables a removal path deletes from, and its
+    # inventory the table whose stamped row is a removal; neither reads one.
+    "server/core/governance_fields.py": "text",
+    "server/core/governance_journal.py": "text",
     "server/core/hashing.py": "text",
     "server/core/retention_stamps.py": "text",
     "server/core/schema/migrate.py": "text",
@@ -540,7 +551,13 @@ TABLE_MODULES: dict[str, str] = {
     # given revision, and its text names the table for that row.
     "server/knowledge/domain/serving.py": "text",
     "server/knowledge/domain/vector_index.py": "text",
+    # `import_copies` pages the live copies one import job wrote, under the source's key
+    # range of the documents table.
+    "server/knowledge/store/archive_imports.py": "retirement and sync",
     "server/knowledge/store/blobs.py": "writer",
+    # A worker source's card check asks which of the hosts it names its copies' links
+    # name: a flag per asked host, never a document.
+    "server/knowledge/store/catalog.py": "count",
     # The lexical leg's key set and its tie group are read under a search's scope.
     "server/knowledge/store/chunk_terms.py": "retirement and sync, count, "
     "through: knowledge.app.search._where",

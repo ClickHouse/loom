@@ -17,13 +17,13 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from server.core import pg
+from server.core import governance_journal, pg
 from server.core.ch import caller_shaped, sequential_reads
 from server.core.datetimes import as_aware_utc
 from server.core.leases import key_exists
 from server.core.repo_base import query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_and
-from server.memory.domain.read_receipts import DOCUMENT, MEMORY
+from server.memory.domain.read_receipts import CODE_CATCH_UP, DOCUMENT, MEMORY, SKILL
 from server.observability import degradations
 from server.observability.store.event_reads import MASKED_EVENTS
 from server.tasks.domain.reliance import Reported, Served
@@ -36,6 +36,9 @@ log = logging.getLogger(__name__)
 
 # Cap on the keys a derived read returns.
 DERIVED_LIMIT = 500
+# The receipt kinds a run's read lists: an item an answer recalled and a kept catch-up
+# position. A list read's entries, a source's copy and a live leg's rows are not.
+RECALLED_KINDS = (MEMORY, DOCUMENT, SKILL, CODE_CATCH_UP)
 # The recorded (hash, version) pairs of one item an answer keeps.
 RECEIPT_PAIRS = 32
 
@@ -363,10 +366,11 @@ async def delete_claim(ch: Any, org: str, ns: str, run_id: str) -> None:
         if pg.enabled():
             await pg_run_claims.release(org, ns, run_id)
             return
-        await ch.execute(
-            "ALTER TABLE loom.agent_run_claims DELETE WHERE claim_key = {k:String}",
-            params={"k": json.dumps([org, ns, run_id])},
-        )
+        with governance_journal.not_journalled("store.settled"):
+            await ch.execute(
+                "ALTER TABLE loom.agent_run_claims DELETE WHERE claim_key = {k:String}",
+                params={"k": json.dumps([org, ns, run_id])},
+            )
     except Exception as e:  # noqa: BLE001 — a claim left behind never fails the caller
         log.debug("run claim for %s not dropped: %s", run_id, e)
 
@@ -398,7 +402,8 @@ async def keeper_claims(ch: Any, after: str, limit: int) -> list[dict[str, Any]]
 async def truncate_keeper_claims(ch: Any) -> None:
     """Every key of the KeeperMap dropped, in one statement; nothing when it does not
     exist. Not an `ALTER` mutation: Keeper deletes the keys."""
-    await ch.execute("TRUNCATE TABLE IF EXISTS loom.agent_run_claims")
+    with governance_journal.not_journalled("store.settled"):
+        await ch.execute("TRUNCATE TABLE IF EXISTS loom.agent_run_claims")
 
 
 async def runs_to_grade(
@@ -958,11 +963,12 @@ async def receipted_items(
         "reported": [entry.key for entry in reported],
         "named": [entry.version for entry in reported],
         "memory": MEMORY,
+        "recalled": list(RECALLED_KINDS),
         "pairs": RECEIPT_PAIRS + 1,
         "lim": DERIVED_LIMIT + 1,
     }
     narrow = f"fewer namespaces, or {label.narrow}" if others else label.narrow
-    where = [label.sql]
+    where = ["kind IN {recalled:Array(String)}", label.sql]
     if label.window is not None:
         where.insert(0, f"(namespace = {{ns:String}} OR ({_IN_WINDOW}))")
     if keys:
