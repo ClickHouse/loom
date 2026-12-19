@@ -104,6 +104,20 @@ READS = {
     "suite_draft": ("suites show REF --namespace team", ""),
     "correction": ("corrections show REF --namespace team", ""),
 }
+# The kinds whose header names the server CLI's command that settles one row, in place of
+# `loom call` on the settling op: the command's words, and what the header adds about its
+# placeholders besides REF.
+SETTLES = {
+    "channel_pending_notice": (
+        "knowledge source update --namespace team --name SOURCE --confirm-channel REF"
+        " --members-notified",
+        "; SOURCE: its target key, the Slack source. Post the source's notice in the channel"
+        " first. It is the server CLI's command (the server package or image); without it,"
+        " confirm in the dashboard: Document sources → the source → Channels waiting for"
+        " their notice. Not to be read? Remove the app from the channel (it leaves this list"
+        " after two syncs, nothing read), or add an exclude pattern",
+    ),
+}
 # Two kinds `KINDS` lacks, as a later server could list them.
 LATER = Kind("later_kind", "Why a later kind waits.", "later.settle", "admin", row=False)
 UNSETTLED = Kind("unsettled_kind", "Why an unsettled kind waits.", "", "", row=False)
@@ -271,6 +285,23 @@ def _run(capsys: pytest.CaptureFixture[str], *args: str, prog: str = "") -> tupl
 def _settle(op: str) -> str:
     """The header line of a kind no command reads: `loom call` on its settling op."""
     return f"  settle one with `python -m loom call {op} --namespace team --org acme` {SETTLE_HINT}"
+
+
+def _settled_by(words: str, kind: str, more: str) -> str:
+    """The header line of a kind the server CLI's own command settles."""
+    said = f"REF: a row's first cell, listed with `--kind {kind}`{more}"
+    return f"  settle one with `loom {words} --org acme` ({said})"
+
+
+def _server_parser() -> argparse.ArgumentParser:
+    """The server package's `loom`, which holds the SDK's commands and its own."""
+    from server.cli import app
+
+    parser = argparse.ArgumentParser(prog="loom")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    for add in app._SUBCOMMAND_BUILDERS:
+        add(sub)
+    return parser
 
 
 def _read(words: str, kind: str, more: str = "") -> str:
@@ -659,6 +690,9 @@ def test_each_kind_names_the_command_that_reads_or_settles_it(
         if k.kind in READS:
             words, more = READS[k.kind]
             assert headers[k.kind][2:] == [_read(words, k.kind, more)]
+        elif k.kind in SETTLES:
+            words, more = SETTLES[k.kind]
+            assert headers[k.kind][2:] == [_settled_by(words, k.kind, more)]
         else:
             assert headers[k.kind][2:] == [_settle(k.settle_op)]
     assert headers["conflict"][2] == (
@@ -684,6 +718,8 @@ def test_each_kind_names_the_command_that_reads_or_settles_it(
     # Twelve kinds have a command that reads one row, each a kind the server declares.
     assert len(READS) == 12
     assert set(cli_worklist.READ_COMMANDS) == set(READS) <= set(BY_NAME)
+    # A settle command is the server CLI's, for a kind no command reads.
+    assert set(cli_worklist.SETTLE_COMMANDS) == set(SETTLES) <= set(BY_NAME) - set(READS)
     # The drafts are read among the curator's, not among every producer's candidates.
     drafts = cli_worklist.READ_COMMANDS[CURATOR_DRAFT_KIND][0].split()
     assert drafts[drafts.index("--source-kind") + 1] == CURATOR_DRAFT_KIND
@@ -761,18 +797,27 @@ def test_the_commands_it_prints_parse(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Fails when a header names a command, a subcommand or a flag the parser of this
-    build refuses."""
+    build refuses: the SDK's for a command it prints as it was run, the server CLI's for
+    a settle command of that CLI's own."""
     _wired(monkeypatch, tmp_path, _Server(kinds=KINDS))
     code, out, err = _run(capsys, "-v")
     assert (code, err) == (0, "")
     parser = cli.build_parser("loom")
-    stand_ins = {"KIND": "memory", "N": "1"}
+    stand_ins = {"KIND": "memory", "N": "1", "SOURCE": "chat"}
     parsed = {}
     for kind, command in zip(_headers(out), _commands(out), strict=True):
         words = shlex.split(command)
+        given = [stand_ins.get(w, w.replace("REF", "x")) for w in words]
+        if kind in SETTLES:
+            assert words[0] == "loom"
+            args = _server_parser().parse_args(given[1:])
+            assert (args.org, args.namespace, args.name) == ("acme", "team", "chat")
+            assert args.members_notified and args.confirm_channel == ["x"]
+            parsed[kind] = (args.cmd, args.subcommand, args.source_command)
+            continue
         assert words[:3] == ["python", "-m", "loom"]
         # A refused command line raises SystemExit here.
-        args = parser.parse_args([stand_ins.get(w, w.replace("REF", "x")) for w in words[3:]])
+        args = parser.parse_args(given[3:])
         assert args.org == "acme"
         parsed[kind] = (args.cmd, getattr(args, "action", None))
     named = {
@@ -786,6 +831,7 @@ def test_the_commands_it_prints_parse(
         "skill_draft": ("skill", "show"),
         "suite_draft": ("suites", "show"),
         "correction": ("corrections", "show"),
+        "channel_pending_notice": ("knowledge", "source", "update"),
     }
     assert parsed == {k.kind: named.get(k.kind, ("call", None)) for k in KINDS}
 

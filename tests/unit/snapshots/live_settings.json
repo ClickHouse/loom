@@ -174,6 +174,7 @@
  "knowledge_source_follow_max_channels",
  "knowledge_source_max_documents",
  "knowledge_source_mirror_documents_per_pass",
+ "knowledge_source_pending_notice_incident_days",
  "knowledge_source_probe_timeout_s",
  "knowledge_source_retire_documents_per_pass",
  "knowledge_source_revoked_purge_days",

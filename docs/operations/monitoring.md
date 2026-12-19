@@ -247,15 +247,24 @@ status}`), the latest failure first, with `status` `failed`, `rate_limited`,
 `credential_invalid` or `credential_revoked` (a Slack token refused as revoked for a day,
 whose copies are deleted once
 [the admin-set period](../guides/slack-channels.md#when-the-token-is-revoked) has run).
-It counts only the sources every reader of their namespace sees,
-never a mirrored or a person's connected one. It is read under the same rule as the
+Beside them, `notice_waiting` counts the org's Slack sources whose oldest followed
+channel has waited `LOOM_KNOWLEDGE_SOURCE_PENDING_NOTICE_INCIDENT_DAYS` (3) or longer
+for [its notice](../guides/slack-channels.md#follow-channels-by-name), and
+`notice_waiting_sample` names at most 5 of them, the longest waiting first
+(`{namespace, name, channel_id, channel_name, waiting_since, status}`, `status`
+`source_notice_waiting`). A namespace admin settles each one in the namespace's
+[work list](../features/namespaces-and-sharing.md#channels-waiting-for-their-notice-in-the-worklist):
+a confirmation leaves the count once the read after it starts, at most a minute later.
+Both counts take only the sources every reader of their namespace sees,
+never a mirrored or a person's connected one. They are read under the same rule as the
 request counts, and `sources.read` answers in the same words; it is also `unread` when
 the caller's collection grants could not be read within
 `LOOM_READINESS_CHECK_TIMEOUT_S`. It leaves out the collections the caller holds no
 grant for, since an org admin reaches a collection only through a grant (a platform
-admin reads every one). A failing document source is never
-an incident and never by itself makes `status` `degraded`: a revoked credential is its
-org's to rotate, and `status` stays Loom's own health. The `knowledge_source_sync`
+admin reads every one). A failing document source or a waiting
+channel is never an incident and never by itself makes `status` `degraded`: a revoked
+credential is its org's to rotate, a notice its org's to post, and `status` stays Loom's
+own health. The `knowledge_source_sync`
 worker becomes a `worker` incident after 3 failed passes in a row, like any worker. A
 pass fails when it fails outright (its source list or registry unread, or past its
 deadline), or when a leg of it fails for most of the orgs it serves, as

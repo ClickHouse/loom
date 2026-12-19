@@ -291,8 +291,11 @@ operation.
   `loom knowledge source list` counts the channels waiting for their notice, and
   `loom knowledge source inspect` names them and prints the
   `loom knowledge source update --confirm-channel <id> --notice-sha256 <hex> --members-notified`
-  command that starts reading them once the notice is posted in each. The dashboard has
-  no follow control. Over MCP a confirmation is refused, as it sends `members_notified`.
+  command that starts reading them once the notice is posted in each. In the dashboard,
+  Add a source and Edit items have a Follow channels switch with its patterns, and the
+  source's details list the channels waiting for their notice to an admin, who confirms
+  them there; `loom worklist --kind channel_pending_notice` lists them too. Over MCP a
+  confirmation is refused, as it sends `members_notified`.
 - `knowledge.source.set_rules` ([reference](../reference/operations/knowledge.md#knowledgesourceset_rules)):
   in the dashboard, a document's Exclude from its source… → Delete for good now on the
   Documents page, or a source's Privacy and retention… → Exclusion rules;
@@ -2756,7 +2759,9 @@ the worker's failure streak only as part of an outage of most orgs:
 
 Counted or not, a source whose last sync turn failed shows in its `status`, one every
 reader of its namespace sees also in its org's `ops.incidents` `sources` (a mirrored or
-a person's connected source never does), and a document that failed to mine shows in
+a person's connected source never does), a Slack source whose followed channel waits for
+its notice past `knowledge_source_pending_notice_incident_days` shows there apart from the
+failing ones (`notice_waiting`), and a document that failed to mine shows in
 its source's `extract_error`. A removed source whose documents could not be retired shows
 in the server's log, and `add` with its name answers `SOURCE_DELETE_PENDING` until its
 documents are retired; the next pass tries again.

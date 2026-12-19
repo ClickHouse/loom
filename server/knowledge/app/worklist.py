@@ -1,5 +1,6 @@
-"""What the knowledge plane lists in a namespace's worklist: the open problem reports
-and the regression suites whose draft cases wait, to its admins, the corrections that
+"""What the knowledge plane lists in a namespace's worklist: the open problem reports,
+the regression suites whose draft cases wait and the Slack channels waiting for their
+notice, to its admins, the corrections that
 stopped or whose change plan waits for review and the agents' document drafts waiting for
 a person, to its writers, and the document sections that may be stale, to every reader,
 each with the open drafts of its document to a writer."""
@@ -11,21 +12,26 @@ from dataclasses import replace
 from typing import Any
 
 from server.core.ch import own_write_reads
+from server.core.datetimes import parse_iso_aware, to_naive_utc
 from server.core.error_summary import error_summary
 from server.knowledge.app import copy_freshness, drafts, suite_stores
 from server.knowledge.app.report_counts import open_report_counts
+from server.knowledge.domain import slack_follow
 from server.knowledge.domain.correction_plan import PARTLY_APPLIED
 from server.knowledge.domain.drafts import OpenRow
 from server.knowledge.domain.marks import section_address
 from server.knowledge.domain.reports import OPEN_STATES
 from server.knowledge.domain.sections import SectionLookup, from_record
+from server.knowledge.domain.sources import follow_item, json_object, served
 from server.knowledge.store import corrections as corrections_store
 from server.knowledge.store import document_drafts, document_marks, document_parses
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import reports as reports_store
+from server.knowledge.store import sources as sources_store
 from server.memory.app.provenance import acting_actor
 from server.memory.domain.provenance import is_pipeline_actor
 from server.memory.domain.worklist import (
+    CHANNEL_PENDING_NOTICE,
     DOCUMENT_DRAFT,
     LISTING_ROLES,
     STALE_SECTION,
@@ -183,6 +189,56 @@ async def suite_drafts_waiting(
 def _draft_cases(pending: int) -> str:
     """How many of a suite's drafts are pending, as its entry's label says it."""
     return f"{pending} draft case{'' if pending == 1 else 's'}"
+
+
+async def channels_waiting(
+    org: str, namespace: str, limit: int, caller: Caller
+) -> tuple[int, bool, list[Entry]]:
+    """The namespace's Slack channels a follow item matched that wait for their notice,
+    one entry a channel: the whole count, and at most `limit` of them, the longest waiting
+    first. The kind's listing role already asked the caller for admin, the role that
+    confirms a notice. A channel a confirmation settled is left out at once, before the
+    next sync turn writes its entry. The count is exact: a namespace holds few Slack
+    sources, each with a bounded set of followed channels. An entry names the source, the
+    channel's id and name and when it began to wait; never a message."""
+    # A confirmation another replica just wrote leaves the list on the next read.
+    with own_write_reads():
+        found = [
+            s
+            for s in await sources_store.list_sources(org, namespace)
+            if s.kind == "slack" and served(s) and follow_item(s.items) is not None
+        ]
+        if not found:
+            return 0, False, []
+        states = await sources_store.read_states(
+            org, namespace, {s.name: s.source_id for s in found}
+        )
+    rows = sorted(
+        (at, s.name, cid, name)
+        for s in found
+        for since, cid, name in slack_follow.waiting(
+            json_object(states.get(s.name, {}).get("detail", "")),
+            slack_follow.FollowItem.of(follow_item(s.items) or {}),
+        )
+        if (at := parse_iso_aware(since)) is not None
+    )
+    entries = [
+        Entry(
+            kind=CHANNEL_PENDING_NOTICE,
+            target_kind="channel",
+            # The source whose notice the channel waits for.
+            target_key=source,
+            agent="-",
+            # The channel id the confirmation takes.
+            ref=cid,
+            revision=None,
+            state="pending_notice",
+            label=f"#{name or cid}"[:LABEL_CHARS],
+            waiting_since=to_naive_utc(at),
+        )
+        for at, source, cid, name in rows[:limit]
+    ]
+    return len(rows), False, entries
 
 
 # The stale sections one count reads; past it the count is capped.

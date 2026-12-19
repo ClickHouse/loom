@@ -111,6 +111,9 @@ CALLS: dict[str, Call] = {
     "failing_sources": lambda ch: sources.failing_sources(
         ORG, sample=3, scope="", scope_params={}, ch=ch
     ),
+    "notice_waiting_sources": lambda ch: sources.notice_waiting_sources(
+        ORG, sample=3, cutoff="2026-01-02T03:04:05+00:00", scope="", scope_params={}, ch=ch
+    ),
     "sources_changed_since": lambda ch: sources.sources_changed_since(AT, ch=ch),
     "slack_team_ids": lambda ch: sources.slack_team_ids(ORG, NS, ch=ch),
     "worker_restore_inventory": lambda ch: sources.worker_restore_inventory(ch=ch),

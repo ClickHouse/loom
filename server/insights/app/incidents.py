@@ -6,8 +6,9 @@ provider calls it made (`provider_health`), a `SELECT 1` of its own, the failure
 of the workers this deployment runs (`loom.worker_status`), the org's request failures
 (`loom_telemetry.sli_minute`) and the org's limits it holds `org_quota.NEAR_RATIO` or more
 of, named by share alone since any viewer of the org polls it. Beside the incidents it
-names the org's document sources whose last sync failed (their sync states), which are
-the org's to fix, and in the ClickHouse-only mode the org's request objectives from the
+names the org's document sources whose last sync failed and its Slack sources with a
+followed channel that waits too long for its notice (their sync states), which are the
+org's to fix, and in the ClickHouse-only mode the org's request objectives from the
 same rollup read; neither makes the answer `degraded`. Nothing names another org: a
 provider or worker incident carries an error's kind, never its text, and the request
 counts and the sources are those of the org the call acts in, read only by a token over
@@ -28,11 +29,12 @@ from __future__ import annotations
 import asyncio
 import math
 from collections.abc import Awaitable, Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, NamedTuple
 
 from server.core import pg
 from server.core.ch import statement_timeout
+from server.core.datetimes import utc_now
 from server.core.errors import LoomServerError, caller_text, error_kind
 from server.core.ttl_cache import TtlCache
 from server.insights.api.models_ops import (
@@ -41,6 +43,7 @@ from server.insights.api.models_ops import (
     OpsIncidentsInput,
     OpsIncidentSources,
     OpsIncidentsOutput,
+    OpsNoticeWaiting,
     OpsObjective,
     OrgRead,
 )
@@ -356,15 +359,23 @@ async def _requests(org: str, minutes: int) -> _OrgCalls:
 
 async def _sources(org: str, scope: str, params: dict[str, Any]) -> OpsIncidentSources:
     """The org's failing document sources in the namespaces and collections `scope`
-    admits: how many, and the latest few."""
-    from server.knowledge.app.sources import failing_sources
+    admits, how many and the latest few, and its Slack sources whose oldest followed
+    channel has waited `knowledge_source_pending_notice_incident_days` or longer for its
+    notice, how many and the longest waiting."""
+    from server.knowledge.app.sources import failing_sources, notice_waiting_sources
 
-    failing, sample = await failing_sources(
-        org, sample=MAX_SOURCE_SAMPLE, scope=scope, scope_params=params
+    cutoff = utc_now() - timedelta(days=settings.knowledge_source_pending_notice_incident_days)
+    (failing, sample), (waiting, waits) = await asyncio.gather(
+        failing_sources(org, sample=MAX_SOURCE_SAMPLE, scope=scope, scope_params=params),
+        notice_waiting_sources(
+            org, sample=MAX_SOURCE_SAMPLE, cutoff=cutoff, scope=scope, scope_params=params
+        ),
     )
     return OpsIncidentSources(
         failing=failing,
         sample=[OpsFailingSource(**row) for row in sample],
+        notice_waiting=waiting,
+        notice_waiting_sample=[OpsNoticeWaiting.model_validate(row) for row in waits],
         read="read",
     )
 

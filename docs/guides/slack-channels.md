@@ -210,6 +210,12 @@ followed when an `include` pattern matches its name, or there is none, and no `e
 pattern does. A source holds one follow item beside its channels, and the follow item
 counts as one of its 50 items.
 
+On the dashboard, **Add a source** and a source's **Edit items** have a **Follow
+channels** switch with an **Include** and an **Exclude** list, one pattern a line. A
+pattern the server would refuse is named before anything is sent, and a source that
+follows channels needs no channel link. Turning the switch off in **Edit items** removes
+the follow item. With the CLI:
+
 ```bash
 loom knowledge source add --namespace eng --name eng-slack --kind slack \
   --item-json '{"type": "follow", "include": ["eng-*"], "exclude": ["eng-social"]}' \
@@ -238,6 +244,31 @@ admin confirmed first, or that left the follow item, refuses the run and the com
 the others is printed. A channel not to be read is settled by removing the app from it,
 which drops it from the waiting list after two syncs with nothing read, or by an
 `exclude` pattern.
+
+On the dashboard, the source's details list the waiting channels to an admin of the
+namespace under **Channels waiting for their notice**, the longest waiting first and 50
+to a page, each with a checkbox and the time it began to wait; **Select all** chooses the
+channels of every page. **Confirm…** shows the notice with **Copy notice**, asks you to
+tick that the chosen channels' members were told, and confirms them in batches of 100,
+one after another, each sent with the notice's SHA-256. A notice that changed in between
+stops the run before the next batch and shows the new text to post; a channel another
+admin confirmed first leaves the selection. A reader below admin sees only how many
+channels wait, and the source's row on the Sources list reads **N waiting**.
+
+The namespace's work list names each waiting channel to an admin: `namespace.worklist`
+kind `channel_pending_notice`
+([the worklist](../features/namespaces-and-sharing.md#channels-waiting-for-their-notice-in-the-worklist)),
+counted on the Review queue badge and listed on its Other tab, and on the command line:
+
+```bash
+loom worklist --namespace eng --kind channel_pending_notice
+```
+
+A channel that waits longer than `knowledge_source_pending_notice_incident_days` puts its
+source in the org's [`ops.incidents`](../operations/monitoring.md#opsincidents) `sources`
+(`notice_waiting`), and the alert
+[`LoomSlackFollowBehind`](../operations/alerts.md#loomslackfollowbehind) fires on the
+gauge's `notice_overdue` check.
 
 A followed channel the app left, or that turned private or was deleted, stops after two
 syncs without it; one an `exclude` pattern now matches stops at once, and a waiting one

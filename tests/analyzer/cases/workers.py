@@ -166,6 +166,15 @@ async def _worker_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
     await source_store.failing_sources(
         ORG, sample=5, scope=SOURCES_SCOPE, scope_params=SOURCES_SCOPE_PARAMS, ch=ch
     )
+    # The sources whose oldest followed channel waits for its notice past the cutoff.
+    await source_store.notice_waiting_sources(
+        ORG,
+        sample=5,
+        cutoff="2026-01-01T00:00:00+00:00",
+        scope=SOURCES_SCOPE,
+        scope_params=SOURCES_SCOPE_PARAMS,
+        ch=ch,
+    )
     # The cost-cap verdict for a pass's namespaces in one statement.
     from server.observability import budget
 

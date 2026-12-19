@@ -73,6 +73,7 @@ import {
   retiredMessage,
   retireRetentionLines,
   sharedOnlyKind,
+  slackFollowOnly,
   slackFormChange,
   SOURCE_ADD_LABELS,
   SOURCE_FIELD_THEN,
@@ -451,9 +452,12 @@ function SourceRegistration({
   // Add also needs the answer to state who reads the copies, in a policy this dashboard words.
   const passed = answered && rule.stated;
   // A slack source also needs the person's statement that each channel's members were
-  // told, given for the notice this check answered.
+  // told, given for the notice this check answered; one that follows channels by name and
+  // names none needs none, as nothing of a followed channel is read before its notice is
+  // confirmed.
   const slack = form.kind === "slack";
-  const attested = !slack || (form.membersNotified && !!checked?.notice);
+  const followOnly = slackFollowOnly(form);
+  const attested = !slack || followOnly || (form.membersNotified && !!checked?.notice);
 
   // After an add that asked to delete what Zoom deleted: the source read back, and a note
   // when it does not, after the dialog closed. A failed read says nothing.
@@ -737,7 +741,7 @@ function SourceRegistration({
         </ProbeResult>
       )}
       {/* The notice to post and the statement that it was, for the form this check passed. */}
-      {!worker && slack && checked && answered && rule.stated && (
+      {!worker && slack && !followOnly && checked && answered && rule.stated && (
         <SlackAttestation
           notice={checked.notice}
           names={checked.channels.map(channelName)}

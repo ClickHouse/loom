@@ -11127,14 +11127,7 @@ fn ops_incidents() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "ops.incidents:incidents"
     );
-    assert_eq!(
-        encoded["sources"],
-        serde_json::from_str::<serde_json::Value>(
-            "{\"failing\":0,\"sample\":[],\"read\":\"unread\"}"
-        )
-        .unwrap(),
-        "ops.incidents:sources"
-    );
+    assert_eq!(encoded["sources"], serde_json::from_str::<serde_json::Value>("{\"failing\":0,\"sample\":[],\"notice_waiting\":0,\"notice_waiting_sample\":[],\"read\":\"unread\"}").unwrap(), "ops.incidents:sources");
     assert_eq!(
         encoded["objectives"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),

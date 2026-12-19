@@ -101,7 +101,8 @@ export function SourceDetailsDialog({
 }) {
   const [detail, setDetail] = useState<KnowledgeSourceDetail | null>(null);
   const [error, setError] = useState<unknown>(null);
-  // Bumped when Privacy and retention… changed the source: the details are read again.
+  // Bumped when Privacy and retention… changed the source, or channels were confirmed: the
+  // details are read again.
   const [nonce, setNonce] = useState(0);
   const [privacyOpen, setPrivacyOpen] = useState(false);
   // Open the rule: Privacy and retention… opens at that rule's Remove…; Open the setting
@@ -283,9 +284,15 @@ export function SourceDetailsDialog({
               )}
               {section === "coverage" && (
                 <Coverage
+                  org={org}
+                  namespace={namespace}
                   detail={detail}
                   caller={caller}
                   hidden={view.hidden}
+                  onWaitingChanged={() => {
+                    setNonce((n) => n + 1);
+                    onChanged();
+                  }}
                   channels={{
                     busy: removing,
                     expired,

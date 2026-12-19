@@ -133,6 +133,18 @@ const itemState = (state: string | undefined): string | null =>
 const correctionQuery = (id: string) => ({ tab: "corrections", correction: id });
 
 const KINDS: Record<string, KindSpec> = {
+  // A Slack channel a source's follow item found that waits for its notice: the Library's
+  // document sources, where an admin confirms it in the source's details.
+  channel_pending_notice: {
+    label: "Channels waiting for their notice",
+    link: (e) => ({
+      view: "knowledge",
+      query: { sources: "open" },
+      name: `Open Document sources to confirm ${e.label} of ${e.target_key}`,
+    }),
+    stateWords: () => "Waiting for its notice",
+    fact: (e) => `source ${e.target_key}`,
+  },
   conflict: { label: "Conflicts", opens: "drawer" },
   correction: {
     label: "Corrections",
