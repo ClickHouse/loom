@@ -193,14 +193,14 @@ python scripts/codegen/sdk_go_gen.py                       # Go wire models and 
 python scripts/codegen/op_reach_census.py --write-manifest # server/operations/reach_manifest.py
 python scripts/codegen/docs_reference.py                   # generated regions of docs/reference/*.md
 python scripts/codegen/plugin_eval_tools.py                # integrations/claude-code-plugin/evals/mocks/loom/_tools.json
-LOOM_UPDATE_SNAPSHOT=1 python -m pytest tests/unit/test_sdk_surface_contract.py -k snapshot  # tests/unit/snapshots/sdk_public_api.json, after any hand-written SDK method
+LOOM_UPDATE_SNAPSHOT=1 python -m pytest tests/unit/test_sdk_surface_contract.py  # tests/unit/snapshots/sdk_public_api.json
 make format
 make lint          # ruff, gates, every generator with --check, the reach census --check, Biome's dashboard accessibility rules
 make typecheck
 make test-unit     # reach census, MCP listing budget
 ```
 
-CI fails when a generated file is stale. The generated SDK files give every client the op at once: `agent.call("calibration.get", {...})` in Python and TypeScript is typed against the new TypedDicts and interfaces. A hand-written method on an SDK client (`sdk/python/loom/<group>.py`) is optional; add one for a common verb. It counts as a reach path.
+CI fails when a generated file is stale. The generated SDK files give every client the op at once: `agent.call("calibration.get", {...})` in Python and TypeScript is typed against the new TypedDicts and interfaces. A hand-written method on an SDK client (`sdk/python/loom/<group>.py`) is optional; add one for a common verb, then run the snapshot line above again, since the snapshot records it. It counts as a reach path.
 
 `python scripts/codegen/wire_changelog.py <rev_a> <rev_b>` prints what changed for clients between two revisions. The release notes are built from it.
 
