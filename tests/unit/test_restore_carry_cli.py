@@ -4999,9 +4999,11 @@ def test_the_best_effort_beat_is_of_any_older_build_or_the_receipts_migration() 
     """On clickhouse-local, against instances as schema.sql has it (on MergeTree: the engine
     has no Keeper) and the migrations ledger, `_receipts_from` itself. Every build before
     the receipts' migration wrote a saga's receipt best effort, 1.4's and a session build's
-    alike, and its last beat sets the bound whenever it beat; this build's does not. When
-    this build's first process applied that migration is the bound when it is later: only
-    an older build ran before it, and one before 176 kept only its own beats an hour old."""
+    alike, and its last beat sets the bound whenever it beat, with the time it may have
+    run on after it; this build's does not. When this build's first process applied that
+    migration is the bound when it is later, as it is: only an older build ran before it,
+    one before 176 kept only its own beats an hour old, and one that ran on after it beat
+    after it."""
     from server.core import instances
     from server.erasure.app.saga import RECEIPTS_MIGRATION
     from server.erasure.domain.scopes import SESSION_ERASURE_MIGRATION
@@ -5024,9 +5026,9 @@ def test_the_best_effort_beat_is_of_any_older_build_or_the_receipts_migration() 
         row = {"instance_id": instance, "schema_version": schema, "heartbeat_at": at}
         return _insert("instances", json.dumps(row))
 
-    def bound(*setup: str) -> datetime:
+    def bound(*setup: str, beat: bool = True) -> datetime:
         ch = clickhouse_local.LocalCH(*ledger, *setup)
-        return asyncio.run(restore_carry._receipts_from(ch)) - after
+        return asyncio.run(restore_carry._receipts_from(ch)) - (after if beat else timedelta())
 
     def exactly(at: datetime, want: str) -> bool:  # the beat's own time, to the millisecond
         return at == datetime.fromisoformat(want).replace(tzinfo=UTC)
@@ -5038,7 +5040,7 @@ def test_the_best_effort_beat_is_of_any_older_build_or_the_receipts_migration() 
     session_build = beat("i-210", SESSION_ERASURE_MIGRATION + 5, "2026-01-03 12:00:00.123")
     assert exactly(bound(old, session_build, this), "2026-01-03 12:00:00.123")
     migrated = applied("2026-01-02 00:00:00")
-    assert exactly(bound(migrated, old, this), "2026-01-02 00:00:00")
+    assert exactly(bound(migrated, old, this, beat=False), "2026-01-02 00:00:00")
     assert exactly(bound(migrated, old, session_build, this), "2026-01-03 12:00:00.123")
 
 

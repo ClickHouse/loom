@@ -10902,9 +10902,9 @@ in ClickHouse as before.
      row and passes a failed write, so an erasure it completed whose request is older
      than the export's ledger may have no receipt once the ledger's TTL drops its row, and
      the export does not name it. The export's file holds erasures from the last beat of
-     a process of any build before N in `loom.instances`, or from when N's first process
-     applied migration 293 when that is later, plus a live window and the shutdown drain
-     (`receipts_from`), and the apply refuses a point before then: N's recovery worker
+     a process of any build before N in `loom.instances`, plus a live window and the
+     shutdown drain, or from when N's first process applied migration 293 when that is
+     later (`receipts_from`), and the apply refuses a point before then: N's recovery worker
      writes the start row of a session saga N-1 requested before running it again, and
      the receipt of each saga it completes. With `--past-erasure-window` it carries the
      rest, says which erasures may be missing, and exits 3: send `erasure.request` again

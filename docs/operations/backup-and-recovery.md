@@ -1114,12 +1114,13 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   the saga, and every build to 292 wrote any other saga's receipt the same way, so an
   erasure it completed whose request is older than the ledger the export reads may have
   no receipt once the ledger drops its row. The file holds erasures from the last beat of
-  a process of any build to 292 in `loom.instances`, which keeps it for good, or from when
-  migration `293_erasure_receipts.sql` was applied when that is later, plus the time such
-  a process may have run on after it (`receipts_from`): this build's recovery worker
-  writes the start row of a session saga it requested before running it again, and the
-  receipt of each saga it completes before its completed row. Any other erasure requested before those 89 days is not in it: restore
-  a backup younger than that less the longest an erasure runs. It holds no memory value,
+  a process of any build to 292 in `loom.instances`, which keeps it for good, plus the
+  time it may have run on after it, or from when migration `293_erasure_receipts.sql` was
+  applied when that is later (`receipts_from`): this build's recovery worker writes the
+  start row of a session saga it requested before running it again, and the receipt of
+  each saga it completes before its completed row. Any other erasure requested before
+  those 89 days is not in it: restore a backup younger than that less the longest an
+  erasure runs. It holds no memory value,
   but it holds unsalted SHA-256 digests of the deleted and redacted values, of the value
   the head of a redacted version's key, or the live head a move of that key leads to,
   serves when the version's row or the head has no hash, and of the evidence, rejection

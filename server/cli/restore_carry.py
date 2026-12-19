@@ -1567,10 +1567,11 @@ async def _starts_from(ch: Any, record: tuple[int, list[audit_retention.Note]]) 
 
 async def _receipts_from(ch: Any) -> datetime:
     """From when no saga runs that may have written its receipt best effort: the last beat
-    of a process that may have, or when the receipts' migration was applied when that is
-    later (`_BEST_EFFORT_BEAT`; the leader keeps the newest beat of each schema version for
-    good, `instances._prune`), plus how long it may have taken requests after it, a live
-    window while its beats failed, then its shutdown drain. A session such a saga erased
+    of a process that may have (`_BEST_EFFORT_BEAT`; the leader keeps the newest beat of
+    each schema version for good, `instances._prune`), plus how long it may have taken
+    requests after it, a live window while its beats failed, then its shutdown drain; or
+    when the receipts' migration was applied, when that is later: a process of an older
+    build that ran on after it beat after it too. A session such a saga erased
     may have neither row once the ledger drops the saga, and another erasure it completed
     no receipt, which names one requested before the ledger the export reads. One it
     requested that this build runs again writes its start row first (`saga.run_saga`),
@@ -1585,9 +1586,9 @@ async def _receipts_from(ch: Any) -> datetime:
     row = await ch.query_one(_BEST_EFFORT_BEAT, params)
     if row is None:
         raise ValueError("loom.instances returned no row")
-    newest = max(int(row["newest_ms"]), int(row["applied_s"]) * 1000)
     after = instances.live_window_s() + instances.SHUTDOWN_DRAIN_BUDGET_S
-    return UNIX_EPOCH + timedelta(milliseconds=newest, seconds=after)
+    beat = UNIX_EPOCH + timedelta(milliseconds=int(row["newest_ms"]), seconds=after)
+    return max(beat, UNIX_EPOCH + timedelta(seconds=int(row["applied_s"])))
 
 
 def _start_line(r: dict[str, Any]) -> str:
