@@ -123,8 +123,9 @@ for the Docker stack, into `loom.env`, and names the model to pull.
 directory with no LLM key, provider or model set, so a start that repeats it keeps your
 edits. On a directory Lite has served, which can hold a key saved under Models & keys,
 it writes nothing, and with no local LLM chosen it prints a line naming
-`--local-llm ollama`. The first start of a new data directory asks when Ollama is
-running and no LLM is set; `--local-llm off` never asks.
+`--local-llm ollama`. The first start of a new data directory, run from a terminal,
+asks when Ollama is running and no LLM is set; a start from the SDK, the user service or
+the background of a shell never asks, nor does `--local-llm off`.
 Run Ollama with `OLLAMA_CONTEXT_LENGTH=32768`, since extraction prompts are longer than
 its default window. Ask AI keeps `qwen3:8b`, so Ollama loads both models, about 17 GiB
 of memory at that window; `LOOM_LLM_MODEL=qwen3:8b` in `loom.env` runs one model for
@@ -132,7 +133,7 @@ both. With the user service running, run the command once with `--local-llm olla
 then `service restart`; with the service stopped, that command starts Lite in the
 foreground.
 [Models and keys](https://github.com/ClickHouse/loom/blob/main/docs/getting-started/models-and-keys.md#on-loom-lite)
-lists the lines it writes.
+says when Lite writes the preset and how its lines differ from the installer's.
 
 ## Platforms
 

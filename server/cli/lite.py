@@ -494,9 +494,9 @@ def _prepare_data(data: Path) -> None:
 
 
 def _on_terminal() -> bool:
-    """Whether a person at a terminal can answer: stdin and stdout are one, and on POSIX
-    this process is in its foreground group, since a read from a background job
-    (`clickhouse-loom-lite &`) stops it until `fg`. pythonw, which the Windows login
+    """Whether a person at a terminal can answer: stdin and stdout are each a terminal,
+    and on POSIX this process is in its foreground group, since a read from a background
+    job (`clickhouse-loom-lite &`) stops it until `fg`. pythonw, which the Windows login
     service runs, starts with neither stream."""
     if not all(stream is not None and stream.isatty() for stream in (sys.stdin, sys.stdout)):
         return False
@@ -617,23 +617,23 @@ def _local_llm(args: argparse.Namespace, settings: Any, data: Path) -> bool | No
         return False
     target = data / SETTINGS_FILE
     named = _env_file(data)
+    # Said when Lite's settings come from another file, or from no file.
+    elsewhere = ""
+    if named is None or Path(named).expanduser().resolve() != target.resolve():
+        where = f"LOOM_ENV_FILE names {named}" if named else "LOOM_ENV_FILE is empty"
+        elsewhere = f"{where}, and Lite writes the local-LLM preset only into {target}"
     if not flag and (kept := _llm_kept(settings, named, data)):
         # Quiet once a local LLM is chosen, as after the preset's own write.
         if choice and settings.llm_provider != "local":
-            print(f"! LOOM_LOCAL_MODELS=ollama writes nothing: {kept}")
+            print(f"! LOOM_LOCAL_MODELS=ollama writes nothing: {elsewhere or kept}")
         return False
-    if named is None or Path(named).expanduser().resolve() != target.resolve():
+    if elsewhere:
         if not choice:
             return False  # its settings come from a file this command does not edit
-        where, there = (
-            (f"LOOM_ENV_FILE names {named}", "in the file it names")
-            if named
-            else ("LOOM_ENV_FILE is empty", "in Lite's environment")
-        )
+        there = "in the file it names" if named else "in Lite's environment"
         lines = local_llm_preset.preset(local_llm_preset.LITE_BASE_URL).items()
         print(
-            f"✗ {where}, and loom lite writes the local-LLM preset only into {target}: "
-            f"unset LOOM_ENV_FILE, or set these lines {there}:\n"
+            f"✗ {elsewhere}: unset LOOM_ENV_FILE, or set these lines {there}:\n"
             + "\n".join(f"  {k}={v}" for k, v in lines),
             file=sys.stderr,
         )

@@ -6,13 +6,14 @@ lines and sentences, which `tests/unit/test_install_script.py` holds to this one
 
 from __future__ import annotations
 
+import base64
 import http.client
 import io
 import json
 import urllib.request
 from collections.abc import Mapping
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from server.core.llm_provider import DEFAULT_MODEL_BY_PROVIDER
 
@@ -141,13 +142,23 @@ def updated(text: str, values: Mapping[str, str]) -> tuple[str, list[str]]:
 
 
 def _get_json(url: str) -> Any:
-    """The JSON body of a GET to `url`. Loopback goes direct, as install.sh's
-    `curl --noproxy '*'`: a proxy cannot reach a server on this machine."""
+    """The JSON body of a GET to `url`. A `user:password@` in it goes as Basic auth, as
+    the server's httpx sends it, in a header a redirect does not carry: the standard
+    library would read it as part of the host, and put it in a proxy's CONNECT line.
+    Loopback goes direct, as install.sh's `curl --noproxy '*'`: a proxy cannot reach a
+    server on this machine."""
     from server.core.hosts import is_loopback_host
 
-    direct = is_loopback_host(urlsplit(url).hostname or "")
+    parts = urlsplit(url)
+    address = parts._replace(netloc=parts.netloc.rpartition("@")[2]).geturl()
+    request = urllib.request.Request(address)
+    if parts.username or parts.password:
+        pair = f"{unquote(parts.username or '')}:{unquote(parts.password or '')}"
+        basic = base64.b64encode(pair.encode()).decode()
+        request.add_unredirected_header("Authorization", f"Basic {basic}")
+    direct = is_loopback_host(parts.hostname or "")
     handlers = [urllib.request.ProxyHandler({})] if direct else []
-    with urllib.request.build_opener(*handlers).open(url, timeout=_PROBE_S) as answer:
+    with urllib.request.build_opener(*handlers).open(request, timeout=_PROBE_S) as answer:
         return json.load(answer)
 
 

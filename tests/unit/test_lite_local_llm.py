@@ -6,7 +6,9 @@ tests/unit/test_install_script.py."""
 
 from __future__ import annotations
 
+import base64
 import builtins
+import contextlib
 import json
 import os
 import threading
@@ -212,9 +214,10 @@ class _ModelServer(BaseHTTPRequestHandler):
         pass
 
 
-@pytest.fixture
-def model_server() -> Iterator[ThreadingHTTPServer]:
-    server = ThreadingHTTPServer(("127.0.0.1", 0), _ModelServer)
+@contextlib.contextmanager
+def _serving(handler: type[BaseHTTPRequestHandler]) -> Iterator[ThreadingHTTPServer]:
+    """`handler` answering on an ephemeral loopback port until the block ends."""
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
@@ -223,6 +226,12 @@ def model_server() -> Iterator[ThreadingHTTPServer]:
         server.shutdown()
         server.server_close()
         thread.join()
+
+
+@pytest.fixture
+def model_server() -> Iterator[ThreadingHTTPServer]:
+    with _serving(_ModelServer) as server:
+        yield server
 
 
 def test_the_probes_reach_a_server_on_this_machine_past_a_proxy(
@@ -241,6 +250,38 @@ def test_the_probes_reach_a_server_on_this_machine_past_a_proxy(
     model_server.server_close()
     assert local_llm_preset.ollama_answers(root) is False
     assert local_llm_preset.served_models(f"{root}/v1") is None
+
+
+def test_the_probe_sends_a_base_urls_credential_as_the_server_does() -> None:
+    """Fails when a base URL's `user:password@` goes anywhere but a Basic Authorization
+    header, as the server's httpx sends it: the standard library reads it as part of the
+    host, so the banner would say nothing answers a gateway the server reaches, and a
+    proxy's CONNECT line would carry it. A redirect does not carry the header."""
+    seen: list[tuple[str, str | None, str | None]] = []
+
+    class Recorded(_ModelServer):
+        def do_GET(self) -> None:
+            seen.append((self.requestline, self.headers["Host"], self.headers["Authorization"]))
+            if self.path == "/gateway/v1/models":
+                self.send_response(307)
+                self.send_header("Location", "/v1/models")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            super().do_GET()
+
+    with _serving(Recorded) as server:
+        host = f"127.0.0.1:{server.server_address[1]}"
+        # Escaped as the server reads them: httpx unquotes both halves.
+        listed = local_llm_preset.served_models(f"http://us%40er:p%3As@{host}/v1")
+        moved = local_llm_preset.served_models(f"http://u:p@{host}/gateway/v1")
+    basic = base64.b64encode(b"us@er:p:s").decode()
+    assert listed == moved == {MODEL}
+    assert seen == [
+        ("GET /v1/models HTTP/1.1", host, f"Basic {basic}"),
+        ("GET /gateway/v1/models HTTP/1.1", host, f"Basic {base64.b64encode(b'u:p').decode()}"),
+        ("GET /v1/models HTTP/1.1", host, None),
+    ]
 
 
 def test_local_llm_ollama_writes_the_preset_owner_only(
@@ -507,12 +548,25 @@ def test_a_settings_file_lite_does_not_own_is_never_written(
     assert code == 0 and asked == [] and not (data / lite.SETTINGS_FILE).exists()
     # The variable asks for a write only while no LLM is chosen: the named file chooses
     # one, and none is read with LOOM_ENV_FILE empty.
-    started, _, code = _lite(
-        monkeypatch, data, health=[None, _UP], env={**env, "LOOM_LOCAL_MODELS": "ollama"}
-    )
+    env["LOOM_LOCAL_MODELS"] = "ollama"
+    started, _, code = _lite(monkeypatch, data, health=[None, _UP], env=env)
     assert (len(started), code) == ((2, 0) if named else (0, 2))
     assert other.read_text() == "LOOM_LLM_PROVIDER=openai\n"
     assert not (data / lite.SETTINGS_FILE).exists()
+    if not named:
+        capsys.readouterr()
+        env["LOOM_LLM_PROVIDER"] = "openai"  # chosen in the shell
+        started, _, code = _lite(monkeypatch, data, health=[None, _UP], env=env)
+        assert (len(started), code) == (2, 0)
+    # The note names the file Lite reads, not loom.env, and not the option, which would
+    # refuse as well.
+    out = capsys.readouterr().out
+    where = f"LOOM_ENV_FILE names {other}" if named else "LOOM_ENV_FILE is empty"
+    assert (
+        f"! LOOM_LOCAL_MODELS=ollama writes nothing: {where}, and Lite writes the local-LLM "
+        f"preset only into {data / lite.SETTINGS_FILE}\n"
+    ) in out
+    assert "--local-llm" not in out and lite.SETTINGS_FILE + " chooses" not in out
 
 
 def test_a_lite_holding_the_directory_gets_the_preset_and_a_restart_note(
@@ -542,6 +596,53 @@ def test_a_lite_holding_the_directory_gets_the_preset_and_a_restart_note(
     assert "`loom" not in out
     # A directory that has served may hold a setup saved in Models & keys.
     assert local_llm_preset.SAVED_WINS.format(file="loom.env") in out.splitlines()
+
+
+_RESTART = "loom.env changed: restart that Lite to read it"
+
+
+def test_a_start_another_holds_without_serving_writes_the_preset_and_exits_1(
+    monkeypatch: pytest.MonkeyPatch, data: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    data.mkdir()
+    monkeypatch.setattr(lite, "_OTHER_START_S", 0)  # that start serves nothing in the wait
+    lock = lite._lock(data)
+    try:
+        started, _, code = _lite(monkeypatch, data, health=[None], local_llm="ollama")
+    finally:
+        assert lock is not None
+        os.close(lock)
+    assert (started, code) == ([], 1)
+    assert _settings_file(data) == LITE_PRESET
+    printed = capsys.readouterr()
+    assert f"✗ another loom lite holds {data} and does not serve it\n" in printed.err
+    assert _RESTART in printed.out
+
+
+def test_a_server_whose_supervisor_is_gone_gets_the_preset_and_a_restart_note(
+    monkeypatch: pytest.MonkeyPatch, data: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Nobody holds the lock, and the server lite.json names still answers."""
+    data.mkdir()
+    (data / "lite.json").write_text(
+        json.dumps({"pid": 1, "server_pid": 4242, "url": "http://127.0.0.1:7790"})
+    )
+    held = lite._held_by_another_start
+    lock_taken: list[bool] = []
+
+    def take(d: Path, service_stop: Path | None = None) -> tuple[int | None, str | None]:
+        lock_taken.append((answer := held(d, service_stop))[0] is not None)
+        return answer
+
+    monkeypatch.setattr(lite, "_held_by_another_start", take)
+    started, _, code = _lite(
+        monkeypatch, data, health=[{"status": "ok", "instance": "h:4242"}], local_llm="ollama"
+    )
+    assert (started, code, lock_taken) == ([], 0, [True])
+    assert _settings_file(data) == LITE_PRESET
+    out = capsys.readouterr().out
+    assert f"Loom Lite on {data} is already running at http://127.0.0.1:7790\n" in out
+    assert _RESTART in out
 
 
 def test_a_shell_variable_that_shadows_the_preset_is_named(
@@ -612,7 +713,8 @@ def test_the_banner_prints_no_credential_a_base_url_carries(
     lines = lite._local_models(live, {"llm_provider": "local", "llm_model": MODEL})
     assert len(lines) == 3 and not any("s3cret" in line or "user:" in line for line in lines)
     assert all("none answers at http://gateway.internal/v1:" in line for line in lines[1:])
-    # The probe still goes to the address as set.
+    # The probe gets the credential, which it sends as a header, as the server does
+    # (test_the_probe_sends_a_base_urls_credential_as_the_server_does).
     assert probed == [url]
 
 
