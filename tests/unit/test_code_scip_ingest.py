@@ -174,7 +174,7 @@ def test_a_first_upload_that_finds_no_record_waits_for_the_claim_and_reads_the_r
     claim: the first is paused as it writes its record under the claim on the ID. The
     second waits for that claim, reads the first's record under it, and is refused before
     any write."""
-    writing, resume = asyncio.Event(), asyncio.Event()
+    writing, resume, unclaimed = asyncio.Event(), asyncio.Event(), asyncio.Event()
     upsert, get = repo.upsert_scip_batch, repo.get_scip_batch
     reads: list[dict[str, Any] | None] = []
 
@@ -187,6 +187,8 @@ def test_a_first_upload_that_finds_no_record_waits_for_the_claim_and_reads_the_r
     async def read(org: str, ns: str, batch_id: str) -> dict[str, Any] | None:
         found = await get(org, ns, batch_id)
         reads.append(found)
+        if len(reads) == 3:  # the first's two reads, then the second's before the claim
+            unclaimed.set()
         return found
 
     repo.upsert_scip_batch = paused  # type: ignore[method-assign]
@@ -208,8 +210,7 @@ def test_a_first_upload_that_finds_no_record_waits_for_the_claim_and_reads_the_r
         first = asyncio.create_task(h.handle_code_scip_ingest(part("scip-typescript", '{"ts": 0}')))
         await writing.wait()
         second = asyncio.create_task(h.handle_code_scip_ingest(part("scip-python", '{"py": 0}')))
-        while len(reads) < 3:  # the first's two reads, then the second's before the claim
-            await asyncio.sleep(0.01)
+        await unclaimed.wait()
         await asyncio.sleep(0.05)
         assert not second.done() and reads[2] is None
         resume.set()
