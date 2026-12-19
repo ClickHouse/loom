@@ -220,6 +220,18 @@ def check_budget() -> None:
     long_grace = deployments(*budgeted(182, "shutdown.drainSeconds=2000"))["loom"]["spec"]
     assert long_grace["progressDeadlineSeconds"] > long_grace["minReadySeconds"], long_grace
     assert "minReadySeconds" not in cloud["loom"]["spec"]
+    # Every workers group's pods open connections beside the workers StatefulSet's: two
+    # groups of 2 and 3 pods add 5 x 13 to the workers 26.
+    two = (
+        "--set-json",
+        'workers.groups=[{"name":"heavy","replicaCount":2},{"name":"light","replicaCount":3}]',
+    )
+    render(*budgeted(182 + 65), *two)
+    refused(
+        "postgres.connectionBudget 246 is below 247: web 130 through a rollout + workers 91",
+        *budgeted(246),
+        *two,
+    )
     # A render without the cluster counts the old pods at postgres.previousConnections, each
     # beside a new one; unset, the running pods are these values.
     refused(

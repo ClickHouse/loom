@@ -34,7 +34,9 @@ logger = logging.getLogger("loom.code_index.shard_groups")
 # not a setting: it is the sweep's own delay
 _RECENT_S = 3600.0
 
-# Named groups this process has seen a presence row of, or serves itself.
+# Named groups with a presence row renewed within the grace and the sweep's delay, or that
+# this process serves: derived afresh by each `refresh`, so a group whose pods are long gone
+# stops counting as in use.
 _SEEN: set[str] = set()
 # Group -> when (monotonic) this process first found it empty and needed.
 _EMPTY_SINCE: dict[str, float] = {}
@@ -99,6 +101,7 @@ async def refresh(ch: Any | None = None) -> None:
     except Exception as e:  # noqa: BLE001 — the health signal keeps its last reading
         logger.warning("shard groups: not re-read: %s", e.__cause__ or e)
         return
+    _SEEN.clear()
     _SEEN.update(g for g in recent if g)
     _SEEN.update(g for g in shards.groups() if g)
     now = time.monotonic()

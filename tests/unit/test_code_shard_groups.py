@@ -630,6 +630,24 @@ async def test_a_group_seen_and_now_without_a_pod_is_reported_with_no_entry_nami
 
 
 @pytest.mark.asyncio
+async def test_a_group_whose_pods_are_gone_past_the_sweep_delay_stops_being_reported(
+    monkeypatch: pytest.MonkeyPatch, table: FakeLeaseRows
+) -> None:
+    _deployment(monkeypatch, _entries("", 2))
+    monkeypatch.setattr(settings, "code_shard_forming_s", 0)
+    _on(monkeypatch, DEFAULT_PODS[0])
+    await shard_groups.refresh()
+    for pod in HEAVY_PODS:
+        table.age(_row(pod, "heavy"), GRACE_S + 1)
+    await shard_groups.refresh()
+    assert shard_groups.gaps() == ("heavy",)
+    for pod in HEAVY_PODS:
+        table.age(_row(pod, "heavy"), 3600.0 + GRACE_S + 1)
+    await shard_groups.refresh()
+    assert shard_groups.gaps() == () and not shard_groups.empty_group("heavy")
+
+
+@pytest.mark.asyncio
 async def test_a_failed_presence_read_keeps_the_last_reading(
     monkeypatch: pytest.MonkeyPatch, table: FakeLeaseRows
 ) -> None:

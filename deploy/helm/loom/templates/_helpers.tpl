@@ -616,6 +616,25 @@ and its pods' grace period. */}}
 {{- if $figure }}{{ $stsPod = int $figure }}{{ else }}{{ $bare = printf "StatefulSet %s" $sts }}{{ end }}
 {{- end -}}
 {{- $keep := max $stsReplicas (ternary (int .Values.workers.replicaCount) 0 .Values.workers.enabled) -}}
+{{- /* The workers groups' StatefulSets, by name: the ordinals they keep and the pod figure the
+largest of their live pods and this render's records, as the workers one's. A group the values
+no longer name still holds its live pods' connections. */ -}}
+{{- $groups := dict -}}
+{{- $groupPod := int (include "loom.pgFigures" . | fromYaml).workersPod -}}
+{{- range include "loom.workerGroups" . | fromJsonArray }}
+{{- $_ := set $groups (include "loom.suffixed" (dict "root" $ "suffix" (printf "workers-%s" .name) "max" 52)) (dict "keep" (int .replicaCount) "pod" $groupPod) }}
+{{- end }}
+{{- range dig "items" (list) (lookup "apps/v1" "StatefulSet" $ns "" | default dict) }}
+{{- if and (dig "metadata" "labels" "loom.clickhouse.com/workers-group" "" .) (eq (dig "metadata" "labels" "app.kubernetes.io/instance" "" .) $.Release.Name) }}
+{{- $seen = true }}
+{{- $n := .metadata.name }}
+{{- $e := get $groups $n | default (dict "keep" 0 "pod" 0) }}
+{{- $_ := set $groups $n $e }}
+{{- $figure := dig "spec" "template" "metadata" "annotations" "loom.clickhouse.com/pg-connections" "" . }}
+{{- if $figure }}{{ $_ := set $e "pod" (max (int $e.pod) (int $figure)) }}{{ else }}{{ $bare = printf "StatefulSet %s" $n }}{{ end }}
+{{- $_ := set $e "keep" (max (int $e.keep) (int (dig "spec" "replicas" 0 .))) }}
+{{- end }}
+{{- end }}
 {{- range dig "items" (list) (lookup "v1" "Pod" $ns "" | default dict) }}
 {{- $labels := dig "metadata" "labels" dict . }}
 {{- $component := dig "app.kubernetes.io/component" "" $labels }}
@@ -627,6 +646,12 @@ and its pods' grace period. */}}
 {{- if and (eq $component "workers") (not $hash) (regexMatch "^[0-9]+$" $ordinal) }}
 {{- if $figure }}{{ $stsPod = max $stsPod (int $figure) }}{{ else }}{{ $bare = printf "Pod %s" .metadata.name }}{{ end }}
 {{- if ge (atoi $ordinal) (int $keep) }}{{ $leftover = add $leftover (int $figure) }}{{ end }}
+{{- else if and (eq $component "workers") (not $hash) }}
+{{- $pod := . }}
+{{- range $n, $e := $groups }}
+{{- $o := trimPrefix (printf "%s-" $n) $pod.metadata.name }}
+{{- if and (ne $o $pod.metadata.name) (regexMatch "^[0-9]+$" $o) (ge (atoi $o) (int $e.keep)) }}{{ $leftover = add $leftover (int $e.pod) }}{{ end }}
+{{- end }}
 {{- else if and $hash (or (dig "metadata" "deletionTimestamp" "" .) (ne $hash (get $current $component | default "-"))) }}
 {{- if $figure }}{{ $extra = add $extra (int $figure) }}{{ else }}{{ $bare = printf "Pod %s" .metadata.name }}{{ end }}
 {{- end }}
@@ -638,6 +663,9 @@ leftover: {{ $leftover }}
 stsSeen: {{ not (empty $set) }}
 stsPod: {{ $stsPod }}
 keep: {{ $keep }}
+{{- $groupPeak := 0 }}
+{{- range $groups }}{{ $groupPeak = add $groupPeak (mul (int .keep) (int .pod)) }}{{ end }}
+groupPeak: {{ $groupPeak }}
 bare: {{ $bare | quote }}
 seen: {{ $seen }}
 webFigure: {{ dig "metadata" "annotations" "loom.clickhouse.com/pg-connections" "0" $web | int }}
@@ -691,7 +719,7 @@ live count until then. */}}
 {{- end -}}
 {{- $peak := $workers -}}
 {{- if $live.stsSeen }}
-{{- $peak = mul (int $live.keep) (max (int $live.stsPod) (int $f.workersPod)) }}
+{{- $peak = add (mul (int $live.keep) (max (int $live.stsPod) (int $f.workersPod))) (int $live.groupPeak) }}
 {{- end -}}
 {{- $during := add $running $added $peak $fixed -}}
 {{- if gt $during $budget }}{{ fail (printf "postgres.connectionBudget %d is below %d during this rollout: the running pods' %d + the new web pods' %d + workers %d + %s: docs/operations/postgres.md#connection-budget" $budget $during $running $added (int $peak) $rest) }}{{ end -}}
