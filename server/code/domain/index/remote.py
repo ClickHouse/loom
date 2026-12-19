@@ -405,6 +405,10 @@ _LOCAL_PATH = re.compile(
     r"|(?![^/:]*:)(?:[^@/]+@(?:~|\.\.?)?/|[^@/\\]*\\[^@/]*@)",
     re.IGNORECASE,
 )
+# A percent-encoded `@`, `?` or `#`, with hex digits in either case: that character in
+# another spelling, so a reference that holds one in a part has no more identity than
+# one that holds the character.
+ESCAPED = re.compile(r"%(?:40|3f|23)", re.IGNORECASE)
 
 
 def _address(remote: str) -> str:
@@ -472,18 +476,25 @@ def identity_parts(ref: str) -> list[str]:
     request, a document, a command or a checkout names, never a registry entry. The
     host part is read after its last `@` (`remote_parts`), so it holds none. [] for a
     reference with no identity: a path on the machine (`_LOCAL_PATH`), one with an empty
-    host, or one with an `@`, a `?`, a `#` or a `\\` in any part, the first three or one
-    past them. The folders of a path are no host, owner or name, and a `\\` stands
-    between them where the reduction splits at `/` alone. The reader cuts a user info
-    only where it knows its end, so the text before an `@` that is left can be a part
-    of one, and a query or a fragment is no part of a repository's name. The Python SDK
-    (`_identity_parts` in loom/_checkout.py) holds the same rule. The reference is
-    read and reduced once and its parts are scanned once."""
+    host, or one with an `@`, a `?` or a `#`, written or percent-encoded (`ESCAPED`), or
+    a `\\` in any part, the first three or one past them. The folders of a path are no
+    host, owner or name, and a `\\` stands between them where the reduction splits at
+    `/` alone. The reader cuts a user info only where it knows its end, so the text
+    before an `@` that is left can be a part of one, and a query or a fragment is no
+    part of a repository's name. An escape inside a user info the reader cuts is
+    dropped with it. The Python SDK (`_identity_parts` in loom/_checkout.py) holds the
+    same rule. The reference is read and reduced once, and each scan of its parts is
+    linear in its length."""
     address = _address(ref)
     if _LOCAL_PATH.match(address):
         return []
     parts = _parts(address)
-    if not parts or not parts[0] or any(c in part for part in parts for c in "@?#\\"):
+    if (
+        not parts
+        or not parts[0]
+        or any(c in part for part in parts for c in "@?#\\")
+        or any(ESCAPED.search(part) for part in parts)
+    ):
         return []
     return parts
 
@@ -504,13 +515,15 @@ def written_ref(ref: str) -> str:
     much of it as it names, so no scheme, user info, port or `.git` is kept. '' when the
     reference has no identity, as for an `@` in a part of the reduction, one past the
     three it shows included: the refusal then names no reference. '' as well for a
-    value that holds a `?` or a `#`, with a scheme or without one: a query or a fragment
-    is no part of a repository's name, and the refusal names no reference that holds
-    one. A value typed with no scheme and no `@` is named as typed, and by '' where
-    `identity_parts` gives it no part: a path on the machine and a value whose reduction
-    holds a `\\` are named by no refusal, which then holds no folder of a path."""
+    value that holds a `?` or a `#`, or a percent-encoded `@`, `?` or `#` (`ESCAPED`)
+    anywhere, with a scheme or without one: a query or a fragment is no part of a
+    repository's name, an escape is its character in another spelling, and the refusal
+    names no reference that holds one. A value typed with no scheme and no `@` is named
+    as typed, and by '' where `identity_parts` gives it no part: a path on the machine
+    and a value whose reduction holds a `\\` are named by no refusal, which then holds
+    no folder of a path."""
     ref = ref.strip()
-    if "?" in ref or "#" in ref:
+    if "?" in ref or "#" in ref or ESCAPED.search(ref):
         return ""
     parts = identity_parts(ref)
     if parts and "://" not in ref and "@" not in ref:

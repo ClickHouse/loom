@@ -1244,7 +1244,8 @@ another repository than the checkout's origin, `--repo` or `--namespace` names t
 repository and the path is sent as given. A remote URL in `--repo` is sent as its host
 and path, the host/owner/name and any part of the path after it, and one that names no
 `host/owner/name` exits 2 unsent: its user info can be a credential. So does any value
-with an `@`, a `?`, a `#` or a `\` that names no `host/owner/name`, and a path on the
+with an `@`, a `?` or a `#`, written or percent-encoded, or a `\` that names no
+`host/owner/name`, and a path on the
 machine (`/srv/git/acme/api.git`, `C:\Users\ci\acme\api`)
 ([how Loom reads a repository reference](repositories.md#how-loom-reads-a-repository-reference)).
 The line names the forms that work: `repo:<id>`, a code namespace (as `--repo` or

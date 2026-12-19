@@ -282,6 +282,25 @@ test("repoSlug names a remote by its host and name when its path has one part, w
   ]) {
     assert.equal(repoSlug(url), "", url);
   }
+  // Neither does one of the three percent-encoded, with hex digits in either
+  // case, in the host part, the owner, the name or a part past them.
+  for (const url of [
+    "ssh://ci:made-up%40git.example/acme/api.git",
+    "https://ci:made-up%40git.example/acme/api.git",
+    "ci%40git.example:acme/api.git",
+    "https://git.example/acme/api%3Fmade-up",
+    "git.example/acme/api%3fmade-up",
+    "https://git.example/acme/api%23made-up",
+    "git.example/acme/api%40team",
+    "https://git.example/acme/api/team%40made-up",
+    "acme/api%3Fteam",
+  ]) {
+    assert.equal(repoSlug(url), "", url);
+  }
+  // An escape in a user info the reader cuts is dropped with it, and an escaped
+  // `%` is none of the three.
+  assert.equal(repoSlug("https://ci%40corp:made-up@git.example/acme/api.git"), "acme/api");
+  assert.equal(repoSlug("https://git.example/acme/api%2540team"), "acme/api%2540team");
   // A login that holds an `@` is no part of the reduction: the path names its owner and name.
   assert.equal(repoSlug("first.last@corp.example@git.example:acme/api.git"), "acme/api");
 });

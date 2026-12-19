@@ -52,6 +52,7 @@ from server.knowledge.domain.source_profile import is_profile_kind
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import sources as store
 from server.observability import degradations
+from server.observability.event_args import bounded_error
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from tests.unit.ch_fake import RecordingCH
@@ -2490,6 +2491,34 @@ def test_an_unknown_repo_named_by_a_path_on_the_machine_is_not_named(
     assert refused.value.message == (
         "repo: the repository named is unknown to this server, or you cannot read it"
     )
+    assert fake.probes == [] and fake.rows == {}
+
+
+@pytest.mark.parametrize(
+    "sent",
+    [
+        "ssh://ci:made-up%40git.example/acme/nothing.git",
+        "ci%40git.example:acme/nothing.git",
+        "git.example/acme/nothing%3Fmade-up",
+        "https://git.example/acme/nothing%23made-up",
+    ],
+)
+def test_an_unknown_repo_written_with_a_percent_encoded_character_is_not_named(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch, sent: str
+) -> None:
+    """Fails when the refusal, or the first line the ledger keeps of it, names a
+    source's `repo` that holds a percent-encoded `@`, `?` or `#`: either then holds a
+    part of the value sent."""
+
+    async def unknown(org: str, ref: str) -> None:
+        return None
+
+    monkeypatch.setattr(app, "readable_repo", unknown)
+    with pytest.raises(BadConfigError) as refused:
+        asyncio.run(app.handle_knowledge_source_add(_add(repo=sent)))
+    refusal = "repo: the repository named is unknown to this server, or you cannot read it"
+    assert refused.value.message == refusal
+    assert bounded_error(refused.value) == ("BadConfigError", refusal)
     assert fake.probes == [] and fake.rows == {}
 
 

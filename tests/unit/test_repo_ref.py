@@ -95,6 +95,51 @@ def test_a_reference_with_a_query_or_a_fragment_names_no_id_and_no_name(ref: str
 @pytest.mark.parametrize(
     "ref",
     [
+        "ssh://ci:made-up%40git.example/acme/api.git",
+        "https://ci:made-up%40git.example/acme/api.git",
+        "ci%40git.example:acme/api.git",
+        "https://git.example/acme/api%3Fmade-up",
+        "git.example/acme/api%3fmade-up",
+        "https://git.example/acme/api%23made-up",
+        "git.example/acme/api%40team",
+        "https://git.example/acme/api/team%40made-up",
+        "acme/api%3Fteam",
+    ],
+    ids=[
+        "at-in-the-host-ssh",
+        "at-in-the-host-https",
+        "at-in-the-host-no-scheme",
+        "query",
+        "query-no-scheme",
+        "fragment",
+        "at-in-the-name",
+        "at-past-the-name",
+        "owner-name-with-query",
+    ],
+)
+def test_a_reference_with_a_percent_encoded_at_sign_query_or_fragment_names_no_id_and_no_name(
+    ref: str,
+) -> None:
+    """Fails when an id or a name is derived from a reference whose reduction holds a
+    percent-encoded `@`, `?` or `#`, hex digits in either case, in any part, the first
+    three or one past them: the escape is that character in another spelling."""
+    assert parse(ref) == NO_REPO
+
+
+def test_an_escape_the_reduction_drops_and_an_escaped_percent_keep_the_id_and_the_name() -> None:
+    """Fails when an escape inside a user info the reader cuts costs the reference its
+    id or its name, or when an escaped `%` is read as one of the three characters."""
+    assert parse("https://ci%40corp:made-up@git.example/acme/api.git") == RepoRef(
+        "f838eeb29e", "acme/api"
+    )
+    assert parse("https://git.example/acme/api%2540team") == RepoRef(
+        "f0200cc51b", "acme/api%2540team"
+    )
+
+
+@pytest.mark.parametrize(
+    "ref",
+    [
         "/srv/git/acme/api.git",
         "file:///srv/git/acme/api.git",
         "C:\\Users\\ci\\acme\\api",
@@ -154,6 +199,11 @@ def test_digits_after_the_colon_of_login_at_host_are_the_owner_a_run_stores() ->
         ("acme/api?name=made-up", ""),
         ("acme/api#made-up", ""),
         ("c/\\users\\ci\\acme\\api", ""),
+        ("made-up%40git.example/acme", ""),
+        ("acme/api%3fmade-up", ""),
+        ("acme/api%3Fmade-up", ""),
+        ("acme/api%23made-up", ""),
+        ("acme/api%2540team", "acme/api%2540team"),
         ("acme/api", "acme/api"),
         ("", ""),
         (None, ""),
@@ -162,8 +212,9 @@ def test_digits_after_the_colon_of_login_at_host_are_the_owner_a_run_stores() ->
 def test_a_stored_name_with_an_at_sign_a_query_or_a_fragment_is_answered_empty(
     stored: str | None, shown: str
 ) -> None:
-    """Fails when a stored name that holds an `@`, a `?`, a `#` or a `\\` is answered or
-    copied into a link."""
+    """Fails when a stored name that holds an `@`, a `?` or a `#`, written or
+    percent-encoded with hex digits in either case, or a `\\` is answered or copied
+    into a link, or when one that holds an escaped `%` is not answered as stored."""
     assert run_repo_name(stored) == shown
 
 

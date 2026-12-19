@@ -156,8 +156,11 @@ const LOCAL_PATH = new RegExp(
     "|(?![^/:]*:)(?:[^@/]+@(?:~|\\.\\.?)?/|[^@/\\\\]*\\\\[^@/]*@))",
   "i",
 );
-// The characters no part of a reduction with a repository identity holds.
-const NO_IDENTITY = /[@?#\\]/;
+// What no part of a reduction with a repository identity holds: an `@`, a `?`,
+// a `#` or a `\`, or one of the first three percent-encoded, which is that
+// character in another spelling. The hex letter is written in both cases: the
+// reduction lower-cases its parts, and the PR helper tests a value as typed.
+export const NO_IDENTITY = /[@?#\\]|%(?:40|3[fF]|23)/;
 // The characters that render as nothing, as the body of a character class
 // for a pattern with the `u` flag.
 const classRange = ([a, b]) => `\\u{${a.toString(16)}}-\\u{${b.toString(16)}}`;
@@ -260,12 +263,14 @@ export function onTheMachine(reference) {
  *  part, with the `:` it holds. The host part is read after its last `@`: a
  *  host holds no `@`, so what stands before it is a login. [] for a
  *  reference with no identity: a path on the machine (`LOCAL_PATH`), one
- *  with an empty host, or one with an `@`, a `?`, a `#` or a `\` in any
- *  part, the first three or one past them. The folders of a path are no
- *  host, owner or name, and a `\` stands between them where the reduction
- *  splits at `/` alone. The reader cuts a user info only where it knows its
- *  end, so the text before an `@` that is left can be a part of one, and a
- *  query or a fragment is no part of a repository's name.
+ *  with an empty host, or one with an `@`, a `?` or a `#`, written or
+ *  percent-encoded, or a `\` in any part (`NO_IDENTITY`), the first three or
+ *  one past them. The folders of a path are no host, owner or name, and a
+ *  `\` stands between them where the reduction splits at `/` alone. The
+ *  reader cuts a user info only where it knows its end, so the text before
+ *  an `@` that is left can be a part of one, and a query or a fragment is no
+ *  part of a repository's name. An escape inside a user info the reader cuts
+ *  is dropped with it.
  *  tests/fixtures/repo_reference_rows.json holds this rule, the server's
  *  and the Python SDK's to one section of references. */
 export function identityParts(remoteUrl) {

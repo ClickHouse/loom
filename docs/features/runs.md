@@ -253,8 +253,9 @@ caller's own: its principal is one of the caller's spellings.
 - **Repository.** An `owner/name` or a code namespace gets the repository's id, and an
   id gets the code index's `owner/name`, only when the caller may read the repository:
   any other reference is stored as it reads, as one the code index does not hold. A
-  reference with no repository identity (a path on the machine, or an `@`, a `?`, a `#`
-  or a `\` in a part of its reduction) gives the run no id and no name of its own: the run
+  reference with no repository identity (a path on the machine, or an `@`, a `?` or a
+  `#`, written or percent-encoded, or a `\` in a part of its reduction) gives the run no
+  id and no name of its own: the run
   is filed under the
   repository the code index holds for the caller under its `owner/name`, else under none
   ([how Loom reads a repository reference](code-index/repositories.md#how-loom-reads-a-repository-reference)).
@@ -929,7 +930,7 @@ the namespace (`namespace_readers`), and, while the run shows its presence, the 
 not `off` and the namespace is not restricted, the repository's maintainers
 (`repo_maintainers`) or every reader of its code index (`repo_readers`). The repository
 is named by the run's stored name, or by its id when the run has none or the name holds
-an `@`, a `?`, a `#` or a `\`, whether or not you read its code index. A repository the code index does not
+an `@`, a `?` or a `#`, written or percent-encoded, or a `\`, whether or not you read its code index. A repository the code index does not
 hold has no such audience, so for its runs `visible_to` names more people than see them,
 never fewer.
 

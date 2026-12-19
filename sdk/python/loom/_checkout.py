@@ -58,6 +58,10 @@ LOCAL_PATH = re.compile(
     r"|(?![^/:]*:)(?:[^@/]+@(?:~|\.\.?)?/|[^@/\\]*\\[^@/]*@)",
     re.IGNORECASE,
 )
+# A percent-encoded `@`, `?` or `#`, with hex digits in either case: that character in
+# another spelling, so a reference that holds one in a part has no more identity than
+# one that holds the character.
+ESCAPED = re.compile(r"%(?:40|3f|23)", re.IGNORECASE)
 # What the checkout's copy of a section means, as tests/fixtures/checkout_compare/cases.json
 # pins it for this module and the file hook.
 Verdict = Literal["equal", "different", "predates", "changes", "still_names"]
@@ -123,7 +127,7 @@ def without_user_info(reference: str) -> str:
     compares is the value read here; what it sends and prints is what names the
     repository in that value (`repo_reference`, or the `canonical_remote` or `owner_name`
     a lookup asks by), and nothing of a value that names none and holds `://`, an `@`,
-    a `?`, a `#` or a `\\`, or is a path on the machine."""
+    a `?` or a `#`, written or percent-encoded, or a `\\`, or is a path on the machine."""
     value = _invisible.strip(reference).strip()
     scheme = SCHEME.match(value)
     if scheme is None:
@@ -233,12 +237,13 @@ def _identity_parts(reference: str) -> list[str]:
     part, with the `:` it holds. The host part is read after its last `@`: a host holds
     no `@`, so what stands before it is a login. [] for a reference with no identity:
     a path on the machine (`LOCAL_PATH`), one with an empty host, or one with an `@`, a
-    `?`, a `#` or a `\\` in any part, the first three or one past them. The folders of a
-    path are no host, owner or name, and a `\\` stands between them where the reduction
-    splits at `/` alone. The reader cuts a user info only where it knows its end, so
-    the text before an `@` that is left can be a part of one, and a query or a fragment
-    is no part of a repository's name. The server holds the same rule (`identity_parts`
-    in server/code/domain/index/remote.py)."""
+    `?` or a `#`, written or percent-encoded (`ESCAPED`), or a `\\` in any part, the
+    first three or one past them. The folders of a path are no host, owner or name, and
+    a `\\` stands between them where the reduction splits at `/` alone. The reader cuts
+    a user info only where it knows its end, so the text before an `@` that is left can
+    be a part of one, and a query or a fragment is no part of a repository's name. An
+    escape inside a user info the reader cuts is dropped with it. The server holds the
+    same rule (`identity_parts` in server/code/domain/index/remote.py)."""
     read = _address(reference)
     if LOCAL_PATH.match(read):
         return []
@@ -256,7 +261,12 @@ def _identity_parts(reference: str) -> list[str]:
     parts = [p for p in u.split("/") if p]
     if parts:
         parts[0] = parts[0].rpartition("@")[2]
-    if not parts or not parts[0] or any(c in part for part in parts for c in "@?#\\"):
+    if (
+        not parts
+        or not parts[0]
+        or any(c in part for part in parts for c in "@?#\\")
+        or any(ESCAPED.search(part) for part in parts)
+    ):
         return []
     return parts
 
@@ -347,8 +357,8 @@ def reads_checkout(checkout: Checkout, repo: str, namespace: str | None) -> bool
 
 # The two forms that state a host and that `repo_reference` takes. Every value it
 # refuses is neither: a URL it refuses names no owner or holds one of the three
-# characters after the host it is read with, a path on the machine names no host, and
-# a reduction that holds a `\` names no host/owner/name.
+# characters, written or percent-encoded, after the host it is read with, a path on the
+# machine names no host, and a reduction that holds a `\` names no host/owner/name.
 HOSTED = (
     "host/owner/name with no @, ? or #, or a URL of a host, an owner and a name with no "
     "@, ? or # after the host"
@@ -362,13 +372,15 @@ NOT_NAMED = (
 
 def unnamed(repo: str) -> bool:
     """Whether `repo` names no `host/owner/name` (`canonical_remote`) and holds `://`,
-    an `@`, a `?`, a `#` or a `\\`, or is a path on the machine (`LOCAL_PATH`):
-    `repo_reference` refuses such a value, and a command that finds no repository for
-    one prints none of it. Its user info can be a credential, a query or a fragment is
-    no part of a repository's name, and the folders of a path name no repository."""
+    an `@`, a `?` or a `#`, written or percent-encoded (`ESCAPED`), or a `\\`, or is a
+    path on the machine (`LOCAL_PATH`): `repo_reference` refuses such a value, and a
+    command that finds no repository for one prints none of it. Its user info can be a
+    credential, a query or a fragment is no part of a repository's name, an escape is
+    its character in another spelling, and the folders of a path name no repository."""
     return not canonical_remote(repo) and (
         "://" in repo
         or any(c in repo for c in "@?#\\")
+        or ESCAPED.search(repo) is not None
         or LOCAL_PATH.match(_address(repo)) is not None
     )
 
@@ -382,7 +394,8 @@ def repo_reference(repo: str, *, option: str = "--repo") -> str:
     the first three and matches a name by the last two, so a repository whose path has
     more than two parts is found by either. ValueError(`NOT_NAMED`, which names
     `option`) for a value that is `unnamed`: a URL that names no repository, a path on
-    the machine, and any value with an `@`, a `?`, a `#` or a `\\` that names none."""
+    the machine, and any value with an `@`, a `?` or a `#`, written or percent-encoded,
+    or a `\\` that names none."""
     if unnamed(repo):
         raise ValueError(NOT_NAMED.format(option=option))
     parts = _identity_parts(repo)

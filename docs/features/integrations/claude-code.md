@@ -75,7 +75,8 @@ end of this section are the exceptions. The plugin sends:
   so none of the user info it holds is sent, stored or shown. One longer than 1,024
   characters once read (its user info is not counted) names no repository, and neither
   does one with no repository identity by that rule (a path on the machine, or an `@`, a
-  `?`, a `#` or a `\` in a part of its reduction to host and path): no part of such a
+  `?` or a `#`, written or percent-encoded, or a `\` in a part of its reduction to host
+  and path): no part of such a
   remote is sent, stored or shown, and
   the checkout carries no `repo:` tag. At most
   eight repositories of a checkout go to `code.repos`: `origin`, `upstream` and the
@@ -1366,8 +1367,9 @@ override's alone when it is set) and not by the project tag, so two clones of di
 repositories with the same directory name, or with one `LOOM_PROJECT_NAME`, do not share
 file memory. The id is the one the server derives from the same remote. A remote with no
 repository identity by that rule, a path on the machine (`/srv/git/acme/api.git`) or an
-`@`, a `?`, a `#` or a `\` in a part of its reduction to
-host and path (`https://host/owner/name@v2`, `https://host/owner/name.git?ref=main`), names
+`@`, a `?` or a `#`, written or percent-encoded, or a `\` in a part of its reduction to
+host and path (`https://host/owner/name@v2`, `https://host/owner/name.git?ref=main`,
+`host/owner/name%40v2`), names
 no repository: the rows of its checkout carry no `repo:` tag, its requests carry
 no `X-Loom-Repo`, its run begins with an empty `repo` and states its intent with none, and
 neither that remote nor a configured repository

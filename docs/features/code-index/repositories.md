@@ -726,7 +726,11 @@ What Loom stores, matches and answers is the value read, and the repository id i
 derives from a remote is the id of that remote without its user info. A reference has a
 repository identity when it is no path on the machine and its reduction (the value read,
 lowercased, without its scheme, the login of `user@host:path`, its port and `.git`, split
-at `/`) names a host and holds no `@`, `?`, `#` or `\` in any part. A path on the machine
+at `/`) names a host and holds no `@`, `?`, `#` or `\` in any part. An `@`, a `?` or a
+`#` counts written or percent-encoded (`%40`, `%3F`, `%23`, with hex digits in either
+case), here and wherever the rest of this section names the three: the escape is the
+character in another spelling. An escape inside a user info that is cut is cut with it,
+and an escaped `%` (`%2540`) is none of the three. A path on the machine
 starts, after any remote-helper prefix, with `/`, `~/`, `./`, `../`, `file://` in any
 letter case, or one letter followed by `:` and a `/` or a `\`: its folders are no host,
 owner or name. A value that starts with a login, the text up to its first `@`, and
@@ -751,7 +755,8 @@ write such a remote as an `ssh://` URL with the port after the host
 or more names its `host/owner/name`, the first three parts, and the id derived from that
 text; one whose reduction has two parts names that `owner/name` and no id, and a single
 part names neither. One with none
-(`https://host/owner/name@v2`, `https://host/owner/name.git?ref=main`, a path on the
+(`https://host/owner/name@v2`, `https://host/owner/name.git?ref=main`,
+`host/owner/name%40v2`, a path on the
 machine such as `/srv/git/acme/api.git`, `file:///srv/git/acme/api.git` or
 `C:\Users\ci\acme\api`) names no `host/owner/name`, no repository id and no name by
 itself, since the text before an `@` can be a part of a user info, a query or a fragment
@@ -783,7 +788,8 @@ for a repository this server does not know, or the caller cannot read, names a v
 that holds neither `://` nor an `@` as written and any other as `host/owner/name`, or as
 much of that as the value holds. Of the others it names no reference for one with no
 identity, a `file` URL and an `@` in a part past the three shown included; and it names
-no reference that holds a `?` or a `#`.
+no reference that holds a `?` or a `#`, or any of the three percent-encoded, wherever
+in the value it stands.
 A reference of more than 1,024 characters is refused, and so is one that may still hold
 user info as read, with a scheme at its start or without one. The second refusal reads
 `a repository reference holds user info only right after the scheme of a URL, such as ssh://login@host/path; otherwise use repo:<id>, owner/name or a code namespace`,

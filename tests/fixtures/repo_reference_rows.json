@@ -62,7 +62,7 @@
     ["\u212a-proto://ci:made-up@git.example/acme/api", "\u212a-proto://git.example/acme/api"],
     ["https://a:b@c:d@e:f/g@h", "https://h"]
   ],
-  "identities_about": "A reference and the host/owner/name it names, the empty text for one that names none: a path on the machine (after its remote-helper prefixes the reference starts with file:// in any letter case, /, ~/, ./, ../, or one letter followed by : and a / or a \\; or it holds no : before its first / and its login, the text up to its first @, stands right before /, ~/, ./ or ../ or holds a \\), one whose reduction holds an @, a ?, a # or a \\ in any part once the host part is read after its last @, one with an empty host, or one with fewer than three parts. The remote-helper prefixes a reference starts with are no part of its reduction, and a host written in brackets is one part with the : it holds. The server (identity_parts in server/code/domain/index/remote.py), the Python SDK (canonical_remote in loom/_checkout.py) and the coding-agent plugins (identityParts in integrations/claude-code-plugin/lib/code-shunt.mjs) each reduce every row as it says. A row is [reference, host/owner/name]; every character outside printable ASCII is written as an escape.",
+  "identities_about": "A reference and the host/owner/name it names, the empty text for one that names none: a path on the machine (after its remote-helper prefixes the reference starts with file:// in any letter case, /, ~/, ./, ../, or one letter followed by : and a / or a \\; or it holds no : before its first / and its login, the text up to its first @, stands right before /, ~/, ./ or ../ or holds a \\), one whose reduction holds an @, a ? or a #, written or percent-encoded (%40, %3F, %23, hex digits in either case), or a \\ in any part once the host part is read after its last @, one with an empty host, or one with fewer than three parts. An escape inside a user info the reader cuts is cut with it, and an escaped % is none of the three. The remote-helper prefixes a reference starts with are no part of its reduction, and a host written in brackets is one part with the : it holds. The server (identity_parts in server/code/domain/index/remote.py), the Python SDK (canonical_remote in loom/_checkout.py) and the coding-agent plugins (identityParts in integrations/claude-code-plugin/lib/code-shunt.mjs) each reduce every row as it says. A row is [reference, host/owner/name]; every character outside printable ASCII is written as an escape.",
   "identities": [
     ["https://git.example/acme/api.git", "git.example/acme/api"],
     ["https://ci:made-up@git.example/acme/api.git", "git.example/acme/api"],
@@ -155,6 +155,17 @@
     ["\\\\corp\\share\\ci@team/acme/api", ""],
     ["\\Users\\ci@corp/acme/api", ""],
     ["ci@git.example/acme/api", "git.example/acme/api"],
-    ["corp\\ci@git.example:acme/api.git", "git.example/acme/api"]
+    ["corp\\ci@git.example:acme/api.git", "git.example/acme/api"],
+    ["ssh://ci:made-up%40git.example/acme/api.git", ""],
+    ["https://ci:made-up%40git.example/acme/api.git", ""],
+    ["ci%40git.example:acme/api.git", ""],
+    ["https://git.example/acme/api%3Fmade-up", ""],
+    ["git.example/acme/api%3fmade-up", ""],
+    ["https://git.example/acme/api%23made-up", ""],
+    ["git.example/acme/api%40team", ""],
+    ["https://git.example/acme/api/team%40made-up", ""],
+    ["acme/api%3Fteam", ""],
+    ["https://ci%40corp:made-up@git.example/acme/api.git", "git.example/acme/api"],
+    ["https://git.example/acme/api%2540team", "git.example/acme/api%2540team"]
   ]
 }
