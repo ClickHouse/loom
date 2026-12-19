@@ -132,7 +132,7 @@ class WindowsService:
         self.path = root / "windows.json"
         self.pid = root / "supervisor.pid"
         self.request = root / "stop"
-        self._expected_pid: int | None = None
+        self._expected: _State | None = None
 
     def definition(self, config: _Config) -> str:
         return json.dumps(config.command())
@@ -170,12 +170,12 @@ class WindowsService:
                     raise ServiceError(f"Invalid supervisor PID in {self.pid}") from exc
                 if pid <= 0:
                     raise ServiceError(f"Invalid supervisor PID in {self.pid}")
-                if self._expected_pid == 0:
-                    # The first readiness poll can join a concurrent sign-in.
-                    self._expected_pid = pid
-                elif self._expected_pid is not None and pid != self._expected_pid:
-                    raise ServiceError("Another supervisor replaced Loom Lite during startup")
-                return _State(loaded, pid, created=created)
+                observed = _State(loaded, pid, created=created)
+                if self._expected is not None:
+                    if self._expected.pid and observed != self._expected:
+                        raise ServiceError("Another supervisor replaced Loom Lite during startup")
+                    self._expected = observed
+                return observed
             try:
                 # Clear crash residue before starting. Otherwise readiness polls
                 # compete with the new supervisor for its lifetime lock.
@@ -243,8 +243,9 @@ class WindowsService:
         if not state.pid or action == "restart":
             self._launch(python)
             state = self.state()
-        # Zero waits for the first PID. None means no start is being tracked.
-        self._expected_pid = state.pid
+        # When sign-in is still starting, bind the first PID and creation time
+        # that readiness observes. Windows can reuse a PID between polls.
+        self._expected = state
 
     def _launch(self, python: Path) -> None:
         # A venv launcher and its Python process can have different PIDs. The
@@ -267,7 +268,7 @@ class WindowsService:
         raise ServiceError("Windows did not report a Loom Lite supervisor PID in time")
 
     def stop(self, state: _State) -> None:
-        self._expected_pid = None
+        self._expected = None
         if not state.pid:
             with self._idle():
                 self._clear_markers()

@@ -222,8 +222,12 @@ def test_start_holds_the_command_lock_until_a_delayed_child_publishes_its_pid(
             os.close(fd)
 
 
+@pytest.mark.parametrize("replacement", ["456 100.0", "123 110.0"])
 def test_start_without_a_pid_can_join_a_concurrent_sign_in(
-    manager: windows.WindowsService, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    manager: windows.WindowsService,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    replacement: str,
 ) -> None:
     config = service._Config(tmp_path / "store", lite._free_port())
     write_private(manager.path, manager.definition(config))
@@ -234,7 +238,7 @@ def test_start_without_a_pid_can_join_a_concurrent_sign_in(
     try:
         write_private(manager.pid, "123 100.0")
         assert manager.state().pid == 123
-        write_private(manager.pid, "456 100.0")
+        write_private(manager.pid, replacement)
         with pytest.raises(service.ServiceError, match="replaced"):
             manager.state()
     finally:
