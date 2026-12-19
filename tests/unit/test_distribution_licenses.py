@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -83,6 +84,23 @@ def test_the_jvm_toolchain_in_the_image_has_its_notices(notices: Path) -> None:
     sbt = _notice_entry(text, "sbt")
     assert "License: Apache License 2.0" in sbt and "Version: 1.13.2" in sbt
     assert "/opt/loom-jvm/sbt/" in sbt and "bin/sbtn-*" in sbt
+
+
+@pytest.mark.parametrize("notices", NOTICES, ids=lambda p: str(p.relative_to(ROOT)))
+def test_the_reranker_the_image_carries_has_its_notice(notices: Path) -> None:
+    """The image's `local-models` stage fetches each reranker it carries; a new one needs
+    an entry of its own."""
+    from server.settings.catalog import LOCAL_RERANK_MODELS
+
+    dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    assert re.findall(r"local_models fetch-reranker ([\w-]+)", dockerfile) == ["minilm-l6"]
+    entry = _notice_entry(
+        notices.read_text(encoding="utf-8"), "MS MARCO MiniLM-L6 cross-encoder reranking model"
+    )
+    assert "Files: /app/models/rerank/minilm-l6/<revision>/ in the server image" in entry
+    assert LOCAL_RERANK_MODELS["minilm-l6"] in entry  # the conversion fastembed fetches
+    assert "License: Apache License 2.0" in entry
+    assert "server/embedding/local_models.py" in entry
 
 
 @pytest.mark.skipif(not shutil.which("node"), reason="needs node")

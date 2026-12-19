@@ -256,7 +256,9 @@ def _cands(*texts: str) -> list[R.RerankCandidate]:
 class _StubCrossEncoder:
     """Stands in for fastembed's TextCrossEncoder: scores a passage by the number after
     its last space; records each construction and call. `hold` blocks an inference until
-    it is set; `delay_s` makes each inference take that long."""
+    it is set; `delay_s` makes each inference take that long; `fail` makes it raise. Each
+    is read once as the inference starts, so a thread that outlives its test reads none
+    a later test sets."""
 
     made: list[dict[str, Any]] = []
     calls: list[tuple[str, list[str]]] = []
@@ -270,12 +272,17 @@ class _StubCrossEncoder:
         )
 
     def rerank(self, query: str, documents: list[str], batch_size: int = 64) -> list[float]:
+        hold, delay_s, fail = (
+            _StubCrossEncoder.hold,
+            _StubCrossEncoder.delay_s,
+            _StubCrossEncoder.fail,
+        )
         _StubCrossEncoder.calls.append((query, list(documents)))
-        if _StubCrossEncoder.hold is not None:
-            _StubCrossEncoder.hold.wait(5)
-        time.sleep(_StubCrossEncoder.delay_s)
-        if _StubCrossEncoder.fail is not None:
-            raise _StubCrossEncoder.fail
+        if hold is not None:
+            hold.wait(5)
+        time.sleep(delay_s)
+        if fail is not None:
+            raise fail
         return [float(d.rsplit(" ", 1)[-1]) for d in documents]
 
 
@@ -727,13 +734,13 @@ async def test_an_inference_that_fails_after_its_caller_left_is_logged_once(
     never retrieved" when the task is collected."""
     await _loaded()
     stub_model.hold = threading.Event()
+    stub_model.fail = RuntimeError("onnx failed")  # raised once the gate opens
     cands = _cands("a 1", "b 2")
     # no record of the caller's TimeoutError: through its traceback it would keep the
     # inference task, and so its unread error, alive past the test
     with caplog.at_level(logging.ERROR, logger=R.log.name):
         assert await _local(cands, timeout_s=0.05) is cands  # leaves mid-inference
     with caplog.at_level(logging.WARNING):
-        stub_model.fail = RuntimeError("onnx failed")
         stub_model.hold.set()
         await _until(lambda: not local_rerank._turns().slot.locked())
         for _ in range(3):
@@ -860,6 +867,7 @@ async def test_a_waiter_left_less_time_than_the_last_inference_took_starts_none(
         R.provider_health, "record_failure", lambda provider, err: failures.append(provider)
     )
     stub_model.hold = threading.Event()
+    stub_model.fail = RuntimeError("onnx failed")  # the holder's, raised once the gate opens
     cands = _cands("a 1", "b 2")
     turns = local_rerank._turns()
     holder = asyncio.create_task(_local(cands, timeout_s=5))  # its notes are its own
@@ -868,7 +876,6 @@ async def test_a_waiter_left_less_time_than_the_last_inference_took_starts_none(
     waiter = asyncio.create_task(_local(cands, timeout_s=5))
     await _until(lambda: turns.waiting == 1)
     turns.rate["minilm-l6"] = 1e6  # seconds per character: past any budget
-    stub_model.fail = RuntimeError("onnx failed")
     stub_model.hold.set()
     assert await waiter is cands
     assert degradations.current() == ["rerank:local: input_order_kept (busy)"]
@@ -1154,8 +1161,28 @@ async def test_knowledge_search_cutting_an_inference_at_its_own_deadline_is_no_f
     assert degradations.current() == ["rerank:local: input_order_kept (TimeoutError)"]
     assert failures == [] and caplog.records == []
     await _until(lambda: not local_rerank._turns().slot.locked())
-    assert await _local(_cands("a 1", "b 2"), timeout_s=0.05) is not None
+    cands = _cands("a 1", "b 2")
+    degradations.begin()
+    assert await _local(cands, timeout_s=0.05) is cands  # memory.search's own timeout
+    assert degradations.current() == ["rerank:local: input_order_kept (TimeoutError)"]
     assert failures == ["rerank:local"]
+    await _until(lambda: not local_rerank._turns().slot.locked())  # no thread outlives it
+
+
+def test_code_search_default_builtin_local_scores_at_most_its_cap(
+    installed: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The deployment's code.search default rerank takes `code_search_rerank_top` units, and
+    builtin:local at most LOCAL_RERANK_TOP of them, as a request naming it does."""
+    from server.code.app.search import rerank as code_rerank
+
+    monkeypatch.setattr(settings, "code_search_rerank_kinds", "responsibility")
+    monkeypatch.setattr(settings, "code_search_rerank_top", 50)
+    tops = {}
+    for endpoint in ("builtin:local", "builtin:openai"):
+        monkeypatch.setattr(settings, "code_search_rerank_default", endpoint)
+        tops[endpoint] = code_rerank._default_rerank({"question_kind": "responsibility"})[1]
+    assert tops == {"builtin:local": LOCAL_RERANK_TOP, "builtin:openai": 50}
 
 
 @pytest.mark.asyncio

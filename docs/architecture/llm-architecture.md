@@ -80,8 +80,9 @@ width (`probe_embedding_dim`); a mismatch shows as `embedding_dim_mismatch` on
 `/v1/health`.
 
 **Image build.** The Docker image installs the local embedder and carries `bge-small`'s
-files, pinned to a revision and sha256 (`server/embedding/local_models.py`); the stack's
-`env.example` embeds with it.
+files in `/app/models/bge-small/` and the `minilm-l6` reranker's (`builtin:local`) in
+`/app/models/rerank/minilm-l6/`, each pinned to a revision and sha256
+(`server/embedding/local_models.py`); the stack's `env.example` embeds with `bge-small`.
 
 Local ONNX inference uses `LOOM_LOCAL_EMBEDDING_BATCH_SIZE` texts per batch
 (default 16). This bounds the number of texts whose inference activations occupy
