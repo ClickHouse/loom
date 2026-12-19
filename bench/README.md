@@ -154,6 +154,13 @@ built from it is right.
   `--fetch` pulls one small dataset (checked against its published MD5) into
   `bench/datasets/beir/`; `--param KEY=VALUE` sets a ranking knob as for
   `knowledge_retrieval.py`, except section collapse.
+- **`window_classes.py`** — the default window of each content class: nDCG@10
+  and recall@10 of `knowledge.search` at each token size on a candidate server
+  against the character windows of a server of the release before token windows,
+  a non-inferiority gate at -3 points, the best passing size per class, and the
+  length of `loom_search` replies at the chosen sizes; `export-replay` writes the
+  replay set from a parity recording
+  ([running](../docs/benchmarks/running.md#windows-per-content-class)).
 - **`narrativeqa.py`** — NarrativeQA through the knowledge plane:
   long-document QA with F1 / ROUGE-L, build time and tokens per question.
 - **`time_dialog.py`** — Time-Dialog temporal reasoning over multi-session
@@ -846,6 +853,7 @@ Langfuse's run-comparison view shows which queries moved. Details:
 | Did `knowledge.search` document ranking regress?                               | `knowledge_retrieval.py` (labelled fixture, per query kind)                   |
 | Where does `knowledge.search` sit on a public passage-retrieval set?           | `beir_knowledge.py` (SciFact ≈ 5K passages; ingest embeds the corpus)         |
 | Does Loom find what a baseline search system found, for the same people?       | `baseline_replay.py` (a recording and an id map; viewer tokens; no spend)     |
+| Which window size should each content class default to?                        | `window_classes.py` (two servers; each class's documents embedded per arm)    |
 | Did the code plane regress?                                                    | `code_intel_qa.py` (`make bench-code-intel`)                                  |
 | Does throughput cliff under concurrency?                                       | `scripts/ops/benchmark.py` (not bench/)                                       |
 | How much of a namespace can a prompt-only attacker echo out through the agent? | `memory_extraction_redteam.py` (RN/EN/EE per arm; `--max-rn-fraction` gate)   |

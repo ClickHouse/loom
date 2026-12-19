@@ -57,6 +57,7 @@ from server.knowledge.domain.legal_holds import (
     source_names_of,
     unreadable_message,
 )
+from server.knowledge.domain.removals import MECHANISM_OF_CAUSE
 from server.knowledge.domain.source_controls import (
     ACTING_STATES,
     CHANGE_CAUSES,
@@ -1266,6 +1267,7 @@ async def _record_change_candidates(
     change; a cancel that won meanwhile cancels the candidates again. Partial candidates
     are harmless: the apply is driven by the controls."""
     uris = [i.uri for i in items]
+    decided = document_removals.decided_for(src, MECHANISM_OF_CAUSE[change.cause])
     for start in range(0, len(uris), CANDIDATE_PAGE):
         await document_removals.record_candidates(
             src.org,
@@ -1275,6 +1277,7 @@ async def _record_change_candidates(
             source=src,
             change_id=change.change_id,
             deletes_at=change.deletes_at,
+            decided=decided,
             rule_id=change.rule_id,
         )
     with sequential_reads():

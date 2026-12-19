@@ -197,15 +197,16 @@ every document each turn or the document changes upstream.
 ### Which bound cut a turn
 
 A turn that stopped before its end says which bound stopped it, in one word:
-`sync.cut_reason` of `knowledge.source.list` and `inspect`. The word is one of four, and
+`sync.cut_reason` of `knowledge.source.list` and `inspect`. The word is one of five, and
 it is empty when the turn ran to its end.
 
-| Word           | Set when                                                                                                                                                               | What to change                                                                      |
-| -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
-| `documents`    | The pass had handled the documents `LOOM_KNOWLEDGE_SOURCE_SYNC_DOCUMENTS_PER_PASS` allows.                                                                             | That setting, or nothing: the next pass goes on where the turn stopped.             |
-| `time`         | The pass's time ran out (`LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`).                                                                                               | That setting, or nothing: the next pass goes on.                                    |
-| `rate_limited` | The store refused a request for its rate limit, or the source's upstream budget paused it past what the turn may wait, and the turn ended `rate_limited`.              | Nothing: the source is tried again by itself once `sync.paused_until` has passed.   |
-| `reader_bound` | A listing ended at a cap of its reader: a search the store answered in part, an item that listed nothing, or an assigned source's listing its worker stopped part-way. | The store's listing, or for an assigned source the turn bound its worker runs with. |
+| Word            | Set when                                                                                                                                                               | What to change                                                                                                                                       |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `documents`     | The pass had handled the documents `LOOM_KNOWLEDGE_SOURCE_SYNC_DOCUMENTS_PER_PASS` allows.                                                                             | That setting, or nothing: the next pass goes on where the turn stopped.                                                                              |
+| `time`          | The pass's time ran out (`LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`).                                                                                               | That setting, or nothing: the next pass goes on.                                                                                                     |
+| `rate_limited`  | The store refused a request for its rate limit, or the source's upstream budget paused it past what the turn may wait, and the turn ended `rate_limited`.              | Nothing: the source is tried again by itself once `sync.paused_until` has passed.                                                                    |
+| `reader_bound`  | A listing ended at a cap of its reader: a search the store answered in part, an item that listed nothing, or an assigned source's listing its worker stopped part-way. | The store's listing, or for an assigned source the turn bound its worker runs with.                                                                  |
+| `absence_check` | An assigned source's full listing completed, and the turn's time ended before its worker found which copies the listing no longer names.                               | Nothing, or the turn bound, the profile filter or `max_documents`: [a held retirement](../guides/document-worker-as-a-service.md#a-held-retirement). |
 
 The pass's bound leads: a turn the pass stopped answers `documents` or `time`, the first
 of the two it met, whatever else the turn noted; a turn the pass did not stop answers
@@ -218,9 +219,12 @@ a turn writes `cut_reason` and the time it ended, `cut_at`, with its other count
 the list shows the reason only while `cut_at` equals `last_synced_at`, so the word is
 always the last turn's. A source assigned to a worker subject answers it from its ended
 turn: `reader_bound` after a listing that stopped part-way, `rate_limited` after a turn
-that failed on a rate limit ([a worker subject's turn](#a-worker-subjects-turn)). A
-mirrored source and a registered worker source answer none: neither shows a `sync`
-block that could hold one, and a mirrored source's state row stores neither key.
+that failed on a rate limit, `absence_check` after a turn whose last commit carried
+`absence_cut` ([a worker subject's turn](#a-worker-subjects-turn)). The turn's end
+writes that flag as `absence_cut_at`, the stamp it ended at, so a later turn ended by a
+build that does not write the key shows no reason. A mirrored source and a registered
+worker source answer none: neither shows a `sync` block that could hold one, and a
+mirrored source's state row stores neither key.
 
 The pass says the same of itself: `cut_reason` beside `cut` in its outcome is the first
 bound that stopped it, stored in the `detail` of its `loom.worker_status` row and
@@ -677,12 +681,13 @@ writes both again. The last commit of a turn that carried none sets them to zero
 its listing is the evidence an `absent` observation needs: full, complete, without an
 error and naming at least one document, and the commit carries no `absence_cut`, which
 says that the turn's time ended inside the worker's absence check
-([source mapping](source-mapping.md#the-engines-turn)). So a listing that recovers
-clears the hold, and one that comes back empty leaves it. A full listing that reaches its end in a call that
-resumed it from a checkpoint clears it too: the engine takes such a listing as no
-evidence of absence and reports none, and its last commit meets the same conditions. No
-copy is retired, and the next full turn that reads the listing from its start holds
-again when the listing is still short.
+([source mapping](source-mapping.md#the-engines-turn)) and leaves `sync.cut_reason`
+`absence_check`. So a listing that recovers clears the hold, and one that comes back
+empty leaves it. A full listing that reaches its end in a call that resumed it from a
+checkpoint clears it too: the engine takes such a listing as no evidence of absence and
+reports none, and its last commit meets the same conditions. No copy is retired, and the
+next full turn that reads the listing from its start holds again when the listing is
+still short.
 
 `knowledge.source.sync_now` with `accept_absent` accepts the loss. It is taken from the
 callers that may remove the source, the subject that assigned it and a platform admin
@@ -3327,11 +3332,42 @@ documents are to be tagged `author:<name>`: `true` every document item type, `fa
 none, unset the kind's default (`kinds.author_types`). Loom stores and answers the
 choice, and no sync writes an `author:` tag.
 
+**Drive spreadsheets, text files and comments.** A `gdrive` source's `include` and a
+filter's `kinds` also take `sheets`, `xlsx`, `md`, `txt`, `csv` and `html`
+(`GDRIVE_MIME_TYPES`; none of them is in the default `include`). A native spreadsheet has
+no Markdown export, so `source_sync` asks the store for its `.xlsx` export
+(`gdrive.export_xlsx`) under a cap of 10 MiB (`gdrive.SHEETS_EXPORT_MAX_BYTES`, or the
+sync's own file bound when lower) and sends the bytes to the extractor as a workbook. The
+extractor makes each worksheet a level-1 heading in tab order, so each tab is a section
+and the chunker keeps tabs apart. The export is not kept as the original: the store can
+make it again. An export the store refuses as too large (`exportSizeLimitExceeded`, a
+document's Markdown export included) or one past the cap is given up on at once as
+`too_large`, the reason a file over the sync's file bound already had, and the sync state
+counts the files given up for size (`sync.too_large`). An uploaded `.xlsx`, Markdown
+(typed `text/markdown` only), text, CSV or HTML file is downloaded and extracted as a PDF
+is, its bytes kept as the original. The export is sent to the extractor with the `.xlsx`
+media type, so a spreadsheet and an uploaded workbook take the same extractor route.
+
+The `gdrive` option `include_comments` (default off) ends each copy with a `# Comments`
+section (`convert.comments_section`), a sibling of the file's own top-level sections. The
+comments are read with the file (`gdrive.comments`, the fields `gdrive.COMMENT_FIELDS`
+name: author display names, times, text, replies; never an email address), deleted ones
+left out, oldest first, at most 500 (`gdrive.COMMENTS_MAX`): the read stops paging once it
+holds that many, and the section then ends with a line saying more are not shown. The
+write happens only when the file's revision changes, and a new comment does not change the
+revision, so a copy takes a change of comments or of the option at the file's next write.
+A comments read the store refuses or fails is not the file's failure: the file is written
+without the section and counted in `sync.comments_unread`, and a rate limit on it stops
+the turn as any rate limit does. A Meet export (`meeting_transcript`) reads no comments.
+
 **The fleet gate.** `source_gates.gate_of` names the highest migration the shapes a
-call would write need: the Slack kind, items the id-list config cannot hold, and each
-sent option (`KIND_OPTIONS_MIGRATION`, and the option's own `OptionSpec.gate`).
+call would write need: the Slack kind, items the id-list config cannot hold, a Drive
+file kind an older build cannot list (`GDRIVE_FORMATS`, named in the config's `include`
+or a filter's `kinds`, `GDRIVE_FORMATS_MIGRATION`), and each sent option
+(`KIND_OPTIONS_MIGRATION`, and the option's own `OptionSpec.gate`).
 `source_gates.require_fleet` answers 503 `rollout_incomplete` until every live process
-runs it ([rolling upgrades](rolling-upgrades.md), rule 518).
+runs it ([rolling upgrades](rolling-upgrades.md), rules 518 and 526). The shared, crawl
+and connected `add` and `update` paths all ask it before they write.
 
 ## Project-tracker issues
 
@@ -3668,6 +3704,12 @@ statements and census keys against these, and its tests pin each one:
   clock keeps running. The status `credential_revoked` needs no gate: an older build
   counts it as failing, shows its default badge, and counts the turn as failed rather
   than refused.
+- **New Drive file kinds and comments wait for N everywhere.** An `add` or `update` that
+  names `sheets`, `xlsx`, `md`, `txt`, `csv` or `html`, or sends `include_comments`,
+  answers 503 `OVERLOADED` until every live process runs `291_gdrive_formats_gate.sql`
+  (`GDRIVE_FORMATS_MIGRATION`, rule 526 of [rolling upgrades](rolling-upgrades.md)): an
+  older build's listing fails on a kind it cannot map, and its writes leave the comments
+  out at a revision the newer build then skips.
 - **The new modes wait for N everywhere.** `add` and `update` answer 503 `OVERLOADED`
   (`retry_after_s`) for a source stored with `kind` empty while any live process of any
   deployment on the ClickHouse service reports a schema version below the migration that

@@ -37,6 +37,9 @@ EXPIRED = "expired"
 # Never queued: the reason a worker commit's observations (`gone`, `denied`, a whole
 # listing's `absent`) give the retirement of copies they name.
 REPORTED = "reported"
+# Never queued: the reason of a retirement an exclusion list makes (`knowledge.source.exclude`,
+# or a claim that finds an excluded copy), as its audit row says.
+EXCLUDED = "excluded"
 
 
 @dataclass(frozen=True)

@@ -3381,11 +3381,14 @@ source and Langfuse (`ENDPOINT_SETTINGS` in `server/settings/__init__.py`). So i
 `LOOM_INFERENCE_GATEWAY_HOSTS` entry. A URL in any other setting, such as a CORS origin,
 the dashboard redirect or `LOOM_PUBLIC_BASE_URL`, lists nothing. `localhost` and a
 loopback address are never checked; a name under `localhost` is, since a resolver may send
-it upstream. `LOOM_MEMORY_WEBHOOK_PRIVATE_HOSTS` and `LOOM_MEMORY_CLASSIFY_PRIVATE_HOSTS`
-are not allowlists: a private host is listed as well before `enforce` reaches it.
+it upstream. `LOOM_MEMORY_WEBHOOK_PRIVATE_HOSTS`, `LOOM_MEMORY_CLASSIFY_PRIVATE_HOSTS` and
+`LOOM_LIVE_PRIVATE_HOSTS` are not allowlists: a private host is listed as well before
+`enforce` reaches it. A live source's host listed in `LOOM_LIVE_PRIVATE_HOSTS` may resolve
+to a private or loopback address, never to a link-local, multicast, unspecified or
+instance-metadata one.
 
 A host that comes from a table and not a setting is not listed implicitly: a webhook
-receiver, a tracker or query-history source, a namespace's classifier, an org's issuer, a
+receiver, a tracker, query-history or live source, a namespace's classifier, an org's issuer, a
 cell's address, a remote `code.repo.add` registered. Neither is a host no endpoint setting
 names: the model hub a local embedding model downloads from and the file host it redirects
 to; the object store's AWS host (`<bucket>.s3.<region>.amazonaws.com`) while

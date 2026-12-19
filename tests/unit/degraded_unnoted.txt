@@ -666,6 +666,7 @@ server/tracker/app/sources.py::_publish::1                                      
 server/tracker/app/sources.py::_published::1                                           cache_fallback  # a failed read of the published view reads the source live
 server/tracker/app/sources.py::_published::2                                           cache_fallback  # an unparsable published view reads the source live
 server/tracker/app/sources.py::_report_within::1                                       noted_by_caller  # returns None; sources._containers_found notes the containers unchecked
+server/tracker/app/sources.py::dangling_edges::1                                       answer  # dangling_edges.note says the sample is unchecked and names the error's kind
 server/tracker/app/sources.py::handle_tracker_source_remove::1                         write  # the source is retired either way; namespaces_retired lists what was
 server/tracker/app/test_signal.py::_baseline::1                                        full_answer_fallback  # the live statement reads the window's baseline
 server/tracker/app/test_signal.py::_rollup_leg::1                                      full_answer_fallback  # the live read takes the whole window

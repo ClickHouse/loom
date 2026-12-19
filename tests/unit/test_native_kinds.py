@@ -21,7 +21,7 @@ from server.knowledge.domain.sources import KINDS, KnowledgeSource
 from server.transport import mcp_op
 
 # Each option key as a row stores it; a slice that declares an option adds its sample.
-STORED_SAMPLES: dict[str, Any] = {"author_tags": True}
+STORED_SAMPLES: dict[str, Any] = {"author_tags": True, "include_comments": True}
 
 MINUTE, HOUR = 60, 3600
 LAG = {
@@ -136,9 +136,13 @@ def test_the_refusal_names_the_first_option_that_cannot_be_set() -> None:
 
 def test_entry_options_answer_declared_options_alone() -> None:
     src = _source("gdrive", kind_options={"author_tags": False, "later_option": 3})
-    assert kinds.entry_options(src) == {"author_tags": False}
-    # Unset answers null: the default is per document item type, never one value.
-    assert kinds.entry_options(_source("gdrive")) == {"author_tags": None}
+    assert kinds.entry_options(src) == {"author_tags": False, "include_comments": False}
+    # Unset answers the default: null for the author tags, whose default is per document
+    # item type, never one value.
+    assert kinds.entry_options(_source("gdrive")) == {
+        "author_tags": None,
+        "include_comments": False,
+    }
     assert kinds.entry_options(_source("gdrive", "connected")) is None
     with pytest.raises(KeyError):
         kinds.option(src, "later_option")

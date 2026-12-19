@@ -433,7 +433,7 @@ async def privacy_remove(org: str, namespace: str, uri: str, *, held: bool = Fal
     """A retention pass removes the document for privacy; `held`: a legal hold covers it,
     so its record is `deferred` and the document stays."""
     from server.knowledge.app import document_removals
-    from server.knowledge.domain.removals import NoHolds
+    from server.knowledge.domain.removals import Decided, NoHolds
 
     class _Held:
         def covers(self, source_names: Any, source_uri: str) -> tuple[int, ...]:
@@ -448,6 +448,7 @@ async def privacy_remove(org: str, namespace: str, uri: str, *, held: bool = Fal
         pass_id=f"p_{uuid.uuid4().hex[:8]}",
         actor="worker:knowledge-retention",
         held=_Held() if held else NoHolds(),
+        decided=Decided("retention"),
     )
 
 
