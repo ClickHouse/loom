@@ -410,7 +410,9 @@ async def handle_code_scip_ingest(input: CodeScipIngestInput) -> CodeScipIngestO
 
 
 _RESERVE_TTL_S = 30.0
-"""The claim on a new batch's ID: one read and one insert run under it."""
+"""The claim on a new batch's ID: one read and one insert run under it, and the insert
+ends before the claim's TTL or keeps the key until it expires (`settle_writes`), so the
+next holder reads the record."""
 
 
 async def _reserve_batch(
@@ -425,7 +427,7 @@ async def _reserve_batch(
     part could replace the first's under the record the first writes after its part, and
     the apply would read it as the first's tier."""
     name = f"code.scip_batch/{org}/{ns}/{uuid.UUID(input.batch_id)}"
-    async with leases.holding(name, ttl_s=_RESERVE_TTL_S, wait_s=5.0) as mine:
+    async with leases.holding(name, ttl_s=_RESERVE_TTL_S, wait_s=5.0, settle_writes=True) as mine:
         if not mine:
             raise OverloadedError(
                 "another upload is creating this scip batch; send the part again",
