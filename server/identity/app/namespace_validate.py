@@ -10,7 +10,7 @@ Twenty checks, each a read over existing tables (the four `code_unlinked_*` shar
 one). No mutation, no new storage. A check that fails to run is reported in `skipped` and the
 rest still return — the report closes a task, it must never fail one. A `keys` list too
 long for one bound parameter, or one UTF-8 cannot encode, is refused before any check:
-the checks bind the list whole. Under
+every check but `event_stale` binds the list whole. Under
 Postgres the checks start once ClickHouse holds what the namespace committed
 (`pg_validation.published_reads`; as for a search, the wait may publish another
 writer's lapsed deliveries); a wait that runs out, or a Postgres that does not
@@ -654,9 +654,9 @@ _KEYS_TOO_LONG = "keys is too long for one read; send fewer or shorter keys"
 
 
 def _require_one_parameter(keys: list[str]) -> None:
-    """Refuse `keys` that one bound parameter cannot carry. Every check binds the list
-    whole, and a check whose parameter is refused lands in `skipped` while the report
-    still reads `healthy`."""
+    """Refuse `keys` that one bound parameter cannot carry. Every check but `event_stale`
+    binds the list whole, and a check whose parameter is refused lands in `skipped` while
+    the report still reads `healthy`."""
     # The rendering is never shorter than the characters it renders, so a list whose
     # characters alone pass the bound is refused unrendered: a list as long as a request
     # may be takes seconds to render.

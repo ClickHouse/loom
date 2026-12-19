@@ -321,9 +321,9 @@ def _two_hundred_keys(tail: str) -> list[str]:
 async def test_a_keys_list_one_parameter_cannot_carry_is_refused_before_any_read(
     monkeypatch: pytest.MonkeyPatch, keys: list[str], refusal: str
 ) -> None:
-    """The keys travel whole as one bound parameter in every check. A list longer than
-    one parameter carries, or one UTF-8 cannot encode, is refused with 422, before the
-    wait on the projection and before any statement: a report whose checks refused the
+    """Every check but `event_stale` binds the keys whole, as one parameter. A list longer
+    than one parameter carries, or one UTF-8 cannot encode, is refused with 422, before
+    the wait on the projection and before any statement: a report whose checks refused the
     parameter would list them as skipped and still read `healthy`. The message names the
     field and holds no key."""
     waits: list[Any] = []
