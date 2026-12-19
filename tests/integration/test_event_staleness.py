@@ -36,9 +36,9 @@ ELSEWHERE = "https://github.com/acme/elsewhere.git"
 
 @pytest.fixture(autouse=True, scope="module")
 def _registry_kept() -> Iterator[None]:
-    """The entries each test configures are the registry for the whole file: a timed read
-    of loom.code_repos, which holds none of them, would replace them, even one a mentor
-    warm-up an MCP call started reaches between two tests (its listing gate reads it)."""
+    """The registry as the tests configured it, for the whole file. A timed read of
+    loom.code_repos, which holds none of their entries, would replace them; a mentor
+    warm-up's listing gate makes one, between tests too."""
     from server.code.app.index import repo_registry
     from server.code.domain.index.repos import registry_repos
 

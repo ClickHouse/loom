@@ -63,25 +63,29 @@ _FUTURE = """class Planner:
 _index = functools.partial(index_commit, ORG)
 
 
-@pytest.fixture(autouse=True, scope="module")
-def _registry_kept() -> Iterator[None]:
-    """The entries each test configures are the registry for the whole file: a timed read
-    of loom.code_repos, which holds none of them, would replace them, even one a mentor
-    warm-up an MCP call started reaches between two tests (its listing gate reads it)."""
-    from server.code.app.index import repo_registry
+async def _registry_snapshot(**_: Any) -> list[Any]:
+    """The registry as the tests configured it. A timed read of loom.code_repos, which
+    holds none of their entries, would replace them; a mentor warm-up's listing gate makes
+    one, between tests too."""
     from server.code.domain.index.repos import registry_repos
 
-    async def _kept(**_: Any) -> list[Any]:
-        return registry_repos()
+    return registry_repos()
+
+
+@pytest.fixture(autouse=True, scope="module")
+def _registry_kept() -> Iterator[None]:
+    """`_registry_snapshot` for the whole file, between its tests too."""
+    from server.code.app.index import repo_registry
 
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(repo_registry, "refresh_db_repos", _kept)
+        patch.setattr(repo_registry, "refresh_db_repos", _registry_snapshot)
         yield
 
 
 @pytest.fixture
 async def env(ch_client, tmp_path, monkeypatch):
     global TRUNK, BRANCH, MEM, FLAGGED, QUEUE_START
+    from server.code.app.index import repo_registry
     from server.code.domain.index.repos import RepoConfig, set_registry_repos
     from server.core.ch import get_client
     from server.settings import settings
@@ -115,6 +119,8 @@ async def env(ch_client, tmp_path, monkeypatch):
     # a lessons read is not cut by its wall-clock bound: these tests assert which
     # lessons are served, and tests/unit/test_code_result_lessons.py covers the bound
     monkeypatch.setattr(settings, "code_enrich_timeout_s", 30.0)
+    # Per test as well, for a module that imports `env` without `_registry_kept`.
+    monkeypatch.setattr(repo_registry, "refresh_db_repos", _registry_snapshot)
     set_registry_repos(entries, frozenset())
     yield repo
     set_registry_repos([], frozenset())
