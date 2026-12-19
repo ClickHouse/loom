@@ -2842,11 +2842,12 @@ commit's bytes. A batch writes, retires and marks only the files of the tier it 
 for, the one its producer names, or the C++ tier for a producer that names none. On a
 host whose mirror holds the batch's commit, a deletion of a file whose fast-tier row that
 commit did not compile, as when a later commit restored it, keeps the file's rows, marked
-stale at the batch's commit, until a build that compiled its bytes applies it. Parts sent again under a pending batch's ID make another batch to
-the apply: before it applies them, it marks stale the files an earlier attempt of the
-batch wrote. Parts that are a delta of another commit than the batch's record names apply
-nothing: the batch stays pending when the record has moved on to that commit, as the
-upload that sent them writes it after them, and is recorded failed otherwise.
+stale at the batch's commit, until a build that compiled its bytes applies it. Parts sent
+again under a pending batch's ID make another batch to the apply: before it applies them,
+it marks stale the files an earlier attempt of the batch wrote. Parts that are a delta of
+another commit than the batch's record names apply nothing: the batch stays pending when
+the record has moved on to that commit, as the upload that sent them writes it after
+them, and is recorded failed otherwise, as is a batch whose record names no commit.
 
 The fast tier builds a file's row long before it inserts it: a round's rows are written
 when the round ends. So it stamps every live file row as it inserts it, inside the

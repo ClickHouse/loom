@@ -465,7 +465,7 @@ async def _written_past(
         if git_dir:
             beyond = await gitrepo.not_contained(git_dir, others, commit)
             beyond -= await gitrepo.not_contained(git_dir, beyond, later)
-    except (gitrepo.GitError, OSError, TimeoutError) as e:  # a read of the mirror only
+    except _unread_mirror() as e:
         raise OrderUnread(f"no read of the rows' commits past {commit[:12]}: {e}") from e
     if not git_dir:
         raise RuntimeError(f"no mirror here holds {commit[:12]}, which the watermark follows")
@@ -595,6 +595,16 @@ async def _mirror_for(org: str, ns: str, commit: str) -> str | None:
     return git_dir
 
 
+def _unread_mirror() -> tuple[type[Exception], ...]:
+    """The errors of a read of the entry's mirror a later pass may not meet, on which a
+    batch waits (`OrderUnread`): git's, its timeouts included, the OS's, and an entry
+    registry not read yet (`RegistryUnread`). Any other fails the batch."""
+    from server.code.app.index.gitrepo import GitError
+    from server.code.domain.index.repos import RegistryUnread
+
+    return (GitError, OSError, RegistryUnread)
+
+
 async def _mirror_here(org: str, ns: str, commit: str) -> str | None:
     """`_mirror_for`'s answer, unlogged, but a mirror git cannot read raises."""
     from server.code.app.index import gitrepo
@@ -677,7 +687,7 @@ async def watermark_past(repo: CodeRepo, org: str, ns: str, tier: str, commit: s
         return ""
     try:
         git_dir = await _mirror_here(org, ns, commit)
-    except (gitrepo.GitError, OSError, TimeoutError) as e:  # a read of the mirror only
+    except _unread_mirror() as e:
         raise OrderUnread(f"no mirror read for {commit[:12]}: {e}") from e
     if not git_dir:
         if git_dir == "":
@@ -686,7 +696,7 @@ async def watermark_past(repo: CodeRepo, org: str, ns: str, tier: str, commit: s
     for other in dict.fromkeys(others):
         try:
             later = await gitrepo.is_ancestor(git_dir, commit, other)
-        except (gitrepo.GitError, OSError, TimeoutError) as e:  # a read of the mirror only
+        except _unread_mirror() as e:
             raise OrderUnread(f"no ancestry read for {commit[:12]} and {other[:12]}: {e}") from e
         if later:
             return other
@@ -756,7 +766,7 @@ async def window_unbuilt(
         # its own window's files are its build's, or a batch of the same build's (one Go
         # module's), which a watermark that batch moved to this commit reads as the window
         own = set(await gitrepo.diff_name_only(git_dir, base, delta.commit, limit=sys.maxsize))
-    except (gitrepo.GitError, OSError, TimeoutError) as e:  # a read of the mirror only
+    except _unread_mirror() as e:
         raise OrderUnread(f"no read of the window {held[:12]}..{base[:12]}: {e}") from e
     listed = {f.path for f in delta.files} | set(delta.deleted_files) | set(delta.skipped_files)
     asked = sorted(p for p in (changed | since_kept) - own - listed if owns_path(tier, p))

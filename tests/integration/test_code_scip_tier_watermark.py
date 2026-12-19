@@ -2599,17 +2599,20 @@ async def test_parts_an_upload_replaced_after_the_poll_apply_no_file_under_the_p
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("unread", ["is_ancestor", "has_commit"], ids=["order", "mirror"])
+@pytest.mark.parametrize(
+    "unread", ["is_ancestor", "has_commit", "registry"], ids=["order", "mirror", "registry"]
+)
 async def test_a_late_batch_whose_ancestry_read_fails_waits_for_a_pass_that_reads_it(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, unread: str
 ) -> None:
     """The build of `b` wrote `web/app.ts` without the call, then a late batch of `a`, which
     `b` follows, left the file, marked stale at `a`. Another batch of `a` then finds the
-    mirror holding both commits and its ancestry read timing out, or the mirror's probe for
-    its commit failing: it applies nothing and stays pending, the file still `b`'s and
-    marked, and the pass after it, whose read works, applies it late and leaves the file
-    too."""
+    mirror holding both commits and its ancestry read timing out, the mirror's probe for
+    its commit failing, or the repository registry not read yet: it applies nothing and
+    stays pending, the file still `b`'s and marked, and the pass after it, whose read
+    works, applies it late and leaves the file too."""
     from server.code.app.index import gitrepo
+    from server.code.domain.index.repos import RegistryUnread
 
     git_dir, c, blobs = _history(tmp_path, ["web/tsconfig.json", TS])
     org, ns = unique_org("scip-ts-unordered"), "code-ts-unordered"
@@ -2634,9 +2637,15 @@ async def test_a_late_batch_whose_ancestry_read_fails_waits_for_a_pass_that_read
     async def timed_out(*_args: Any, **_kw: Any) -> bool:
         raise gitrepo.GitTimedOut(f"git {unread} timed out")
 
+    def unread_registry(*_args: Any) -> Any:
+        raise RegistryUnread("the repository registry has not been read")
+
     result = scip_apply.CodeScipApplyResult()
     with own_scip_batches(monkeypatch, org), monkeypatch.context() as patch:
-        patch.setattr(gitrepo, unread, timed_out)
+        if unread == "registry":
+            patch.setattr("server.code.domain.index.repos.repo_for_namespace", unread_registry)
+        else:
+            patch.setattr(gitrepo, unread, timed_out)
         patch.setattr(store_base, "_now", lambda: _ago(60))
         patch.setattr(scip_apply, "naive_utc_now_seconds", lambda: _ago(60))
         await scip_apply._run(result)
@@ -3063,8 +3072,7 @@ async def test_a_batch_whose_base_no_mirror_here_holds_marks_no_window_and_appli
     ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """The watermark is at `base` and a batch of `b` names a base the mirror here does not
-    hold: nothing reads the window between, the batch marks none of it, logged, and
-    applies."""
+    hold: nothing reads the window between, the batch marks none of it and applies."""
     git_dir, c, _blobs = _history(tmp_path, [TS, "web/b.ts"])
     org, ns = unique_org("scip-ts-unheld-base"), "code-ts-unheld-base"
     _entry(monkeypatch, org, ns, git_dir)
@@ -3102,7 +3110,10 @@ async def test_an_apply_whose_move_did_not_follow_leaves_every_file_it_listed_st
         ScipDelta(commit=C1, files=[_symbol_file(TS, "app")]),
         producer="scip-typescript",
     )
-    await _apply_uploads(org, monkeypatch, _ago(150))
+    with monkeypatch.context() as clock:  # `C1`'s rows as old as its move, past the margin
+        at = int(_ago(150).replace(tzinfo=UTC).timestamp()) * 1_000_000_000
+        clock.setattr(rows_module, "version_now", lambda: at)
+        await _apply_uploads(org, monkeypatch, _ago(150))
     first = ScipDelta(commit=C2, files=[_symbol_file(TS, "app")])
     batch = await _stage(repo, org, ns, first, producer="scip-typescript")
 
