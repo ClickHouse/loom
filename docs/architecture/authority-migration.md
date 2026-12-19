@@ -423,6 +423,16 @@ its mark has the next pass copy the scope again. A mark a removal before the cop
 another partition does not count. The pass records no part set of such a scope's partitions,
 as for any unit it leaves for the next pass.
 
+**The answer check before the switch.** `--apply` samples 10,000 random keys, plus 10% of
+the scopes copied in its window. It compares `memory.get` as Postgres serves it with the
+ClickHouse authority's answer, and each sampled key's revisions in Postgres with
+`loom.memory_versions FINAL` field by field (`memory.history` reads ClickHouse under either
+authority), using 16 concurrent readers. For sampled [document heads](#document-heads) it
+compares the version, revision, deleted flag, user and `access_json` with
+`loom.documents FINAL`, and the chunks each head serves with those ClickHouse serves,
+counting an older revision's chunks as the expected difference. A difference stops the run
+before anything irreversible.
+
 ### Document heads
 
 A document head is `pg_documents.encode_row` over the `loom.documents FINAL` row, with the
@@ -533,15 +543,6 @@ longer than the literal's key), and counting the rest: the Postgres authority ca
 it, and a skipped refusal would let through a write it refuses. Only the org's deletion
 removes a refusal, so the deployment stays on the ClickHouse authority while such a refusal
 stands.
-
-**The answer check before the switch.** `--apply` samples 10,000 random keys, plus 10% of
-the scopes copied in its window. It compares `memory.get` as Postgres serves it with the
-ClickHouse authority's answer, and each sampled key's revisions in Postgres with
-`loom.memory_versions FINAL` field by field (`memory.history` reads ClickHouse under either
-authority), using 16 concurrent readers. For sampled document heads it compares the version,
-revision, deleted flag, user and `access_json` with `loom.documents FINAL`, and the chunks
-each head serves with those ClickHouse serves, counting an older revision's chunks as the
-expected difference. A difference stops the run before anything irreversible.
 
 ## `--precopy`
 
