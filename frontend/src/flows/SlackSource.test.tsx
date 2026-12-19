@@ -424,6 +424,62 @@ describe("editing a slack source's channels", () => {
     expect(screen.queryByText(/^The notice changed/)).toBeNull();
   });
 
+  // Fails when the new notice's lead leaves out a followed channel the source reads: its
+  // members were shown the old text too.
+  it("names the followed channels read where a mining switch's new notice goes", async () => {
+    const plain = NOTICE.replace(/ A language model[^.]*\./, "");
+    vi.mocked(updateKnowledgeSource).mockResolvedValueOnce({ ...UPDATED, notice: `${plain} Mining is off.` } as never);
+    const read = "2026-11-02T00:00:00+00:00";
+    editSlack({
+      ...SOURCE,
+      items: [...(SOURCE.items ?? []), { type: "follow", include: ["eng-*"], exclude: [] }],
+      channels: [
+        ...(SOURCE.channels ?? []),
+        { ...channel("C0000ENG1", "eng-api", "ok", read), follow: "reading" },
+        { ...channel("C0000ENG2", "eng-web"), follow: "pending_notice" },
+      ],
+    });
+    // A followed channel is no row to remove.
+    expect(screen.queryByRole("checkbox", { name: /eng-api/ })).toBeNull();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("switch", { name: "Mine decisions from these documents" }));
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(
+      await screen.findByText("The notice changed. Post the new text in #design and #eng-api:"),
+    ).toBeInTheDocument();
+  });
+
+  // Fails when the last channel of a source that keeps its follow item cannot be removed,
+  // or when removing every channel of a source without one is offered.
+  it("removes the last channel of a source that keeps its follow item", async () => {
+    vi.mocked(updateKnowledgeSource).mockResolvedValue(UPDATED);
+    const design = {
+      ...SOURCE,
+      items: (SOURCE.items ?? []).slice(0, 1),
+      channels: (SOURCE.channels ?? []).slice(0, 1),
+    };
+    editSlack(design);
+    fireEvent.click(screen.getByRole("checkbox", { name: `#design (${DESIGN})` }));
+    expect(screen.getByText(/^A source keeps at least one item/)).toBeInTheDocument();
+    cleanup();
+
+    const { onUpdated } = editSlack({
+      ...design,
+      items: [...design.items, { type: "follow", include: ["eng-*"], exclude: [] }],
+      channels: [
+        ...design.channels,
+        { ...channel("C0000ENG1", "eng-api", "ok", "2026-11-02T00:00:00+00:00"), follow: "reading" },
+      ],
+    });
+    fireEvent.click(screen.getByRole("checkbox", { name: `#design (${DESIGN})` }));
+    expect(screen.queryByText(/^A source keeps at least one item/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(onUpdated).toHaveBeenCalled());
+    expect(vi.mocked(updateKnowledgeSource).mock.calls[0]?.[2]).toEqual({
+      remove_items: [{ type: "channel", id: DESIGN }],
+    });
+  });
+
   // Fails when a switch an older server ignored reads as saved, or its line shows the wire name.
   it("says a mining switch the server did not apply in the switch's own words", async () => {
     vi.mocked(updateKnowledgeSource).mockResolvedValueOnce({ ...UPDATED, ignored_args: ["mine_decisions"] } as never);

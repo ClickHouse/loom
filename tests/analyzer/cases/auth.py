@@ -83,10 +83,15 @@ async def _postgres_mode(ch: RecordingCH, c: dict[str, Any]) -> None:
     await revocation._copy_page(ch, "00", 5000)
     await oauth_store._copy_page(ch, ["client", "loom-a"], 5000)
     await scim._copy_page(ch, "", 5000)
-    # The registered pairs, and those of a chunk of SCIM-revoked owners read from Postgres.
+    # The registered pairs, those of a chunk of SCIM-revoked owners and those of a chunk of
+    # (org, owner) pairs an org's SCIM token revoked, the revocations read from Postgres.
     await ch.query_all(adoption._REGISTERED_PAIRS + adoption._PAIRS_SETTINGS)
     await ch.query_all(
         adoption._REGISTERED_PAIRS_OF + adoption._PAIRS_SETTINGS, params={"owners": ["a@x.io"]}
+    )
+    await ch.query_all(
+        adoption._REGISTERED_PAIRS_IN + adoption._PAIRS_SETTINGS,
+        params={"pairs": [(ORG, "a@x.io")]},
     )
     await ch.query_all(otel_probes._AGENT_MARKS_SQL, params={"window": 600})
     await ch.query_all(me_service_accounts._LAST_USED, params={"org": ORG, "subjects": ["sa:t1-1"]})
