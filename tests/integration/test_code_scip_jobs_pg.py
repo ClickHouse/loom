@@ -464,6 +464,30 @@ async def test_hash_rows_follow_reuploads_and_the_batchs_part_count(ch: _ClickHo
     await jobs.complete(run)
 
 
+async def test_a_part_of_another_tier_is_refused_and_leaves_the_job_as_it_is(
+    ch: _ClickHouse, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A job's recorded parts name no producer, so its run reads them as the tier its
+    payload names: a part of another tier under its ID is refused before it is stored, and
+    one whose upload read the job before another tier's part took it is refused when it
+    is recorded, under the job's row lock."""
+    batch = _batch()
+    await _upload(batch, 0, total=1, payload=DELTA, producer="scip-typescript")
+    with pytest.raises(ValidationError, match="takes a batch_id of its own"):
+        await _upload(batch, 0, total=1, payload="{}", producer="scip-python")
+    assert len(ch.parts) == 1
+    begin = pg_scip_jobs.begin_part
+
+    async def raced(*args: Any, **kw: Any) -> Any:
+        return {**(await begin(*args, **kw)), "producer": "scip-python"}
+
+    monkeypatch.setattr(pg_scip_jobs, "begin_part", raced)
+    with pytest.raises(ValidationError, match="takes a batch_id of its own"):
+        await _upload(batch, 0, total=1, payload="{}", producer="scip-python")
+    assert await _hashes(batch) == {0: (_sha(DELTA), len(DELTA))}
+    assert (await _job(batch))["payload"]["producer"] == "scip-typescript"
+
+
 async def test_the_upload_lease_is_reported_in_every_state(ch: _ClickHouse) -> None:
     """A part write held between its lease and its record: the fence reports the upload's
     lease for a ready, a running and a done job, and the write is sent under it."""

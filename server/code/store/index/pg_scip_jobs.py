@@ -23,6 +23,7 @@ from datetime import datetime
 from typing import Any, NamedTuple
 from uuid import UUID
 
+from server.code.domain.index.compiler_tiers import watermark_key_for
 from server.code.domain.index.scip_jobs import KIND, RETENTION_DAYS, job_id
 from server.code.store.index import scip_objects
 from server.core import jobs, pg
@@ -206,6 +207,14 @@ class OverCap(Exception):
     """The part would take its batch past `code_scip_max_batch_bytes`."""
 
 
+class OtherTier(Exception):
+    """The part's producer names another tier than its job's, `producer`."""
+
+    def __init__(self, producer: str) -> None:
+        super().__init__(producer)
+        self.producer = producer
+
+
 def _id(batch_id: str, namespace: str) -> UUID:
     return job_id(KIND, batch_id, namespace)
 
@@ -250,6 +259,9 @@ async def record_part(
         if found is None or found["state"] == "cancelled":
             return None
         payload = dict(found["payload"])
+        held = str(payload.get("producer") or "")
+        if watermark_key_for(held) != watermark_key_for(batch.producer):
+            raise OtherTier(held)  # its recorded parts are read as the job's tier
         if found["state"] == "ready":
             if batch.total_parts < int(payload["total_parts"]):
                 gone = await conn.fetchrow(_DROP_FROM, org, job, batch.total_parts)

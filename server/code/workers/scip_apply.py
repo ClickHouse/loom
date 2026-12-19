@@ -189,7 +189,12 @@ async def _run(result: CodeScipApplyResult) -> None:
             except PartsOfAnotherCommit:
                 if not await _record_moved_on(repo, batch):
                     raise
-                # the upload's record followed its parts: the next poll reads the two
+                moved = True
+            else:
+                moved = await _record_moved_on(repo, batch)
+            if moved:
+                # an upload sent the parts again after the poll and its record followed
+                # them, or the record was not read: the next poll reads the two
                 held.add(watermark)
                 result.batches_held += 1
                 continue
@@ -241,9 +246,11 @@ class PartsOfAnotherCommit(ValidationError):
 
 
 async def _record_moved_on(repo: CodeRepo, batch: PendingScipBatch) -> bool:
-    """Whether the batch's record names another commit than the poll read, as the upload
-    that sent its parts again writes it after them: the batch stays pending, so the next
-    poll reads the record and the parts together. True when the record cannot be read."""
+    """Whether the batch's record, read after its parts, names another commit than the
+    poll read, or a producer of another tier, as the upload that sent its parts again
+    writes it after them: the parts name no producer, so the apply would read another
+    tier's as the polled one's. The batch stays pending, and the next poll reads the record
+    and the parts together. True when the record cannot be read."""
     from server.core.ch import own_write_reads
 
     org, ns = str(batch["org"]), str(batch["namespace"])
@@ -252,7 +259,13 @@ async def _record_moved_on(repo: CodeRepo, batch: PendingScipBatch) -> bool:
             now = await repo.get_scip_batch(org, ns, str(batch["batch_id"]))
     except Exception:  # noqa: BLE001 — unread, the record may have moved on: pending
         return True
-    return now is not None and sha_text(now.get("commit_sha")) != sha_text(batch["commit_sha"])
+    if now is None:
+        return False
+    if sha_text(now.get("commit_sha")) != sha_text(batch["commit_sha"]):
+        return True
+    return watermark_key_for(str(now.get("producer") or "")) != watermark_key_for(
+        str(batch.get("producer") or "")
+    )
 
 
 def _decode(parts: Sequence[ScipPart], producer: str, commit: str) -> ScipDelta:

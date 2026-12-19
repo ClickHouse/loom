@@ -95,6 +95,30 @@ def test_a_late_part_never_resets_a_settled_batch_to_pending(repo: _Repo, status
     assert repo.batch["status"] == status
 
 
+@pytest.mark.parametrize("status", ["pending", "applied"])
+@pytest.mark.parametrize(("held", "sent"), [("scip-typescript", "scip-python"), ("", "scip-go")])
+def test_a_part_of_another_tier_is_refused_before_any_write(
+    repo: _Repo, status: str, held: str, sent: str
+) -> None:
+    """A batch's parts name no producer, so the apply reads them as the tier its record
+    names: a part of another tier under its ID is refused."""
+    repo.batch = {"status": status, "created_at": "t0", "total_parts": 2, "producer": held}
+    with pytest.raises(ValidationError, match="takes a batch_id of its own"):
+        _ingest(producer=sent)
+    assert repo.parts == {} and repo.upserts == []
+
+
+def test_a_part_of_the_same_tier_under_another_name_lands(repo: _Repo) -> None:
+    repo.batch = {
+        "status": "pending",
+        "created_at": "t0",
+        "total_parts": 2,
+        "producer": "typescript",
+    }
+    _ingest(producer="scip-typescript")
+    assert repo.upserts[-1]["producer"] == "scip-typescript"
+
+
 @pytest.mark.parametrize(
     ("override", "message"),
     [

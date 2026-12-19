@@ -29,6 +29,7 @@ from server.code.app.index import erasing
 from server.code.app.index.entry_lock import entry_lease_ttl_s
 from server.code.app.spans import set_code_span_attributes
 from server.code.domain.index.blame_range import sha_text
+from server.code.domain.index.compiler_tiers import watermark_key_for
 from server.code.domain.index.scip_jobs import BATCH_STATUS
 from server.code.store.index import CodeRepo, pg_scip_jobs, scip_objects
 from server.core import errors, leases, pg, pg_lease, rmt_carry
@@ -380,9 +381,12 @@ async def handle_code_scip_ingest(input: CodeScipIngestInput) -> CodeScipIngestO
     payload_hash = hashlib.sha256(input.payload.encode("utf-8")).hexdigest()
     if pg.enabled():
         return await _ingest_job(repo, org, ns, input, payload_hash, payload_bytes)
+    existing = await repo.get_scip_batch(org, ns, input.batch_id)
+    held = input.producer if existing is None else str(existing.get("producer") or "")
+    if watermark_key_for(held) != watermark_key_for(input.producer):
+        raise _other_tier(input, held)
     await repo.insert_scip_part(org, ns, input.batch_id, input.seq, input.payload, payload_hash)
     # Upsert the batch bookkeeping row (idempotent re-uploads refresh it).
-    existing = await repo.get_scip_batch(org, ns, input.batch_id)
     if existing is None or str(existing.get("status")) == "pending":
         await repo.upsert_scip_batch(
             org,
@@ -401,6 +405,16 @@ async def handle_code_scip_ingest(input: CodeScipIngestInput) -> CodeScipIngestO
         parts_received=received,
         total_parts=input.total_parts,
         complete=received >= input.total_parts,
+    )
+
+
+def _other_tier(input: CodeScipIngestInput, held: str) -> ValidationError:
+    """A part whose producer names another tier than its batch's, `held`: the batch's parts
+    name no producer, so the apply reads them as the tier its record names, and another
+    tier's parts under its ID would move that tier's watermark without their files."""
+    return ValidationError(
+        f"scip batch {input.batch_id} holds an upload of {held or 'the C++ tier'}; a part of"
+        f" {input.producer or 'the C++ tier'} takes a batch_id of its own"
     )
 
 
@@ -449,6 +463,9 @@ async def _ingest_job(
     job = await pg_scip_jobs.begin_part(org, ns, batch, parts_at=parts_at)
     if job is None:
         raise _batch_gone(input.batch_id)
+    held = str(job.get("producer") or "")
+    if watermark_key_for(held) != watermark_key_for(input.producer):
+        raise _other_tier(input, held)
     ends_at = pg_lease.lease_deadline(pg_scip_jobs.UPLOAD_LEASE_S, started)
     put_id: uuid.UUID | None = None
     with rmt_carry.under_lease(ends_at):
@@ -471,6 +488,8 @@ async def _ingest_job(
         )
     except pg_scip_jobs.OverCap:
         raise _over_cap(cap) from None
+    except pg_scip_jobs.OtherTier as e:
+        raise _other_tier(input, e.producer) from None
     if recorded is None:
         raise _batch_gone(input.batch_id)
     received, total = recorded

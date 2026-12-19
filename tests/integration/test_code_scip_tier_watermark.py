@@ -2599,6 +2599,42 @@ async def test_parts_an_upload_replaced_after_the_poll_apply_no_file_under_the_p
 
 
 @pytest.mark.asyncio
+async def test_parts_an_upload_of_another_producer_replaced_after_the_poll_wait_for_the_next(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The pass's poll names a TypeScript batch at `C2`, and before it reads the parts an
+    upload sends a Python delta of `C2` under the same ID, with its record. The commit
+    matches, but the parts are another tier's: the batch stays pending, no file is written
+    and no watermark moves, and the next pass applies the Python delta and moves the
+    Python watermark."""
+    org, ns = unique_org("scip-py-rebound"), "code-py-rebound"
+    repo = await _repo()
+    _fast_tier_writes(ch_client, org, ns, [TS, PY], _ago(180))
+    polled = ScipDelta(commit=C2, files=[_symbol_file(TS, "app.c2")])
+    batch = await _stage(repo, org, ns, polled, producer="scip-typescript")
+    replacement = ScipDelta(commit=C2, files=[_symbol_file(PY, "run")])
+    await asyncio.sleep(1.1)  # a later second: `scip_parts` reads the newest part of a seq
+    read = CodeRepo.scip_parts
+
+    async def replaced(self: CodeRepo, *args: Any) -> Any:
+        await _stage(repo, org, ns, replacement, producer="scip-python", batch=batch)
+        return await read(self, *args)
+
+    result = scip_apply.CodeScipApplyResult()
+    with own_scip_batches(monkeypatch, org), monkeypatch.context() as patch:
+        patch.setattr(CodeRepo, "scip_parts", replaced)
+        await scip_apply._run(result)
+    assert (result.batches_held, result.batches_failed) == (1, 0)
+    assert await _names(repo, org, ns, TS) == set() == await _names(repo, org, ns, PY)
+    assert await repo.get_state(org, ns, "scip_commit_ts") == ""
+    assert (await repo.get_scip_batch(org, ns, batch) or {}).get("status") == "pending"
+    await _apply_uploads(org, monkeypatch, None)
+    assert await repo.get_state(org, ns, "scip_commit_py") == C2
+    assert await repo.get_state(org, ns, "scip_commit_ts") == ""
+    assert await _names(repo, org, ns, PY) == {"run"}
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "unread", ["is_ancestor", "has_commit", "registry"], ids=["order", "mirror", "registry"]
 )
