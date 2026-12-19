@@ -100,7 +100,7 @@ async def test_a_vector_is_never_served_to_another_org(ch: _CH) -> None:
     fetched: list[str] = []
 
     async def fetch(text: str) -> list[float]:
-        fetched.append(genai.request_org())
+        fetched.append(genai.cache_org())
         return [1.0, 0.0]
 
     _as("acme")
@@ -125,7 +125,7 @@ async def test_two_orgs_never_share_an_in_flight_call(ch: _CH) -> None:
     gate = asyncio.Event()
 
     async def fetch(text: str) -> list[float]:
-        started.append(genai.request_org())
+        started.append(genai.cache_org())
         await gate.wait()
         return [1.0, 0.0]
 
@@ -195,7 +195,7 @@ def _embedding_op(name: str, provider_calls: list[str], **output: Any) -> Any:
 
     async def handler(inp: Any) -> Any:
         async def fetch(text: str) -> list[float]:
-            provider_calls.append(genai.request_org())
+            provider_calls.append(genai.cache_org())
             return [1.0, 0.0]
 
         await ec.cached_embed("m", inp.query, fetch, dim=2)
@@ -318,7 +318,7 @@ async def test_query_triples_and_verb_synonyms_are_cached_per_org(monkeypatch) -
 
     class _LLM:
         async def complete(self, system: str, user: str, **kw: Any) -> Any:
-            asked.append(genai.request_org())
+            asked.append(genai.cache_org())
             text = (
                 '[{"s": "alice", "v": "visit", "o": "paris"}]' if "verb" not in user else '["go"]'
             )

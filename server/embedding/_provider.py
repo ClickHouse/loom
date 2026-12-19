@@ -199,14 +199,12 @@ def split_cached(
     the process cache where it can be, `misses` are the `(index, text)` pairs
     left for the provider."""
     from server.embedding._cache import batch_key, lookup
-    from server.observability.genai import request_org
+    from server.observability.genai import cache_org
 
     results: list[list[float] | None] = [None] * len(texts)
     misses: list[tuple[int, str]] = []
     hits: list[str] = []
-    # `request_org`, not the call's customer: under private work it is "" and nothing
-    # is cached, though the call itself is still made for the request's org.
-    org = request_org()
+    org = cache_org()
     if not org:  # no org to scope by, or private work: nothing is shared
         return results, list(enumerate(texts)), hits
     for i, t in enumerate(texts):
@@ -224,10 +222,10 @@ def store(
 ) -> None:
     """Put one validated provider vector in its batch slot and the process cache."""
     from server.embedding._cache import batch_key, keep
-    from server.observability.genai import request_org
+    from server.observability.genai import cache_org
 
     results[index] = vec
-    if org := request_org():
+    if org := cache_org():
         keep(batch_key(model, text, org), vec)
 
 

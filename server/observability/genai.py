@@ -275,18 +275,22 @@ def admitted_identity() -> dict[str, str]:
     return dict(_identity.get() or {}) if admitted_org() else {}
 
 
-def request_org() -> str:
-    """`admitted_org` for the model caches' keys: "" under private work (`codes_only`),
-    whose vectors and answers no cache keeps, since a later hit or a row of the shared
-    table would carry what a mirror holds."""
+def cache_org() -> str:
+    """The org a model cache scopes its keys by: `admitted_org`, but "" under private work
+    (`codes_only`), whose vectors and answers no cache keeps, since a later hit or a row of
+    the shared table would carry what a mirror holds. "" scopes nothing: the caller skips
+    its cache."""
     from server.core.diagnostics import codes_only
 
     return "" if codes_only() else admitted_org()
 
 
 def request_identity() -> dict[str, str]:
-    """`admitted_identity` under `request_org`'s rule: {} under private work."""
-    return admitted_identity() if request_org() else {}
+    """`admitted_identity`, but {} under private work (`codes_only`): the agent, user and
+    session a read receipt names from the transport (`read_receipts`)."""
+    from server.core.diagnostics import codes_only
+
+    return {} if codes_only() else admitted_identity()
 
 
 def set_worker_identity(

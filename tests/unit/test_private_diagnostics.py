@@ -129,10 +129,11 @@ def test_private_policy_prevents_request_scoped_embedding_cache_identity() -> No
     token = genai._identity.set(None)
     try:
         genai.set_identity(org="org", namespace="team", operation="memory.set")
-        assert genai.request_org() == "org"
+        assert genai.cache_org() == "org"
         with diagnostics.private_work():
-            assert genai.request_org() == ""
-        assert genai.request_org() == "org"
+            assert genai.cache_org() == ""
+            assert genai.admitted_org() == "org"  # whom its model calls are for
+        assert genai.cache_org() == "org"
     finally:
         genai._identity.reset(token)
 
