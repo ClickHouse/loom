@@ -370,13 +370,14 @@ async def kill_mutation(table: str, mutation_id: str, *, ch: _CHClient | None = 
 # included) at once, and their bytes stay in the part until a merge rewrites it or the
 # compaction pass (`erasure_reclaim`) applies the mask. The tables here are wide, hold
 # large rows (a vector, a document, a message, an offloaded blob), or are narrow but large
-# (`read_receipts` and `memory_exposures`, where one reader's rows sit in every monthly
-# part, and `chunk_terms`). Every other table keeps the mutation: its rewrite is cheap, and
-# the bytes leave when it finishes.
+# (both `read_receipts` stores and `memory_exposures`, where one reader's rows sit in
+# every monthly part, and `chunk_terms`). Every other table keeps the mutation: its
+# rewrite is cheap, and the bytes leave when it finishes.
 # No table here may carry a projection (tests/unit/test_clickhouse_mutation_inventory.py).
 LIGHTWEIGHT_PURGE_TABLES: frozenset[str] = frozenset(
     {
         "loom.read_receipts",
+        "loom.read_receipts_private",
         "loom.memory_exposures",
         "loom.memory_embeddings",
         "loom.memory_chunks",

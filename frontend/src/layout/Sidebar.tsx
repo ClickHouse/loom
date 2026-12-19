@@ -145,7 +145,7 @@ function onPopstate(redraw: () => void): () => void {
 /** Whether `item` is the page in view. Documents and Document sources both open the
  *  Library: Document sources while its Sources panel is open (`?sources=open`), Documents
  *  otherwise. Memories stands for its section's other routes too. */
-export function railActive(item: NavItem, view: View, sourcesOpen: boolean): boolean {
+export function railActive(item: NavItem, view: View | null, sourcesOpen: boolean): boolean {
   if (item.id === "memories") return view === "memories" || view === "recall" || view === "copy-rules";
   return view === item.id && (view !== "knowledge" || !!item.query === sourcesOpen);
 }
@@ -349,6 +349,8 @@ export function policiesChecked(health: Record<string, unknown> | null): boolean
 
 export function Sidebar() {
   const view = useStore((s) => s.view);
+  // The page in view, none on the page that says no page is at the address.
+  const current = useStore((s) => (s.pageMissing ? null : s.view));
   const setView = useStore((s) => s.setView);
   const identity = useStore((s) => s.identity);
   const collapsed = useStore((s) => s.sidebarCollapsed);
@@ -604,7 +606,7 @@ export function Sidebar() {
               <NavBtn
                 key={item.key ?? item.id}
                 item={item}
-                active={railActive(item, view, sourcesOpen)}
+                active={railActive(item, current, sourcesOpen)}
                 collapsed={collapsed}
                 onActivate={() => openRailItem(item)}
               />
@@ -644,7 +646,7 @@ export function Sidebar() {
                       <NavBtn
                         key={item.id}
                         item={item}
-                        active={view === item.id}
+                        active={current === item.id}
                         collapsed={false}
                         onActivate={() => setView(item.id)}
                       />
@@ -665,7 +667,7 @@ export function Sidebar() {
               <NavBtn
                 key={item.id}
                 item={item}
-                active={view === item.id}
+                active={current === item.id}
                 collapsed={true}
                 onActivate={() => setView(item.id)}
               />
@@ -678,7 +680,7 @@ export function Sidebar() {
         <NavBtn item={DOCS_LINK} collapsed={collapsed} />
         <NavBtn
           item={SETTINGS_ITEM}
-          active={view === "setup" || view === "connected-accounts"}
+          active={current === "setup" || current === "connected-accounts"}
           collapsed={collapsed}
           onActivate={() => setView("setup")}
         />

@@ -4,9 +4,10 @@ The tracker record lives on another ClickHouse service and refreshes
 itself every five to ten minutes; loom reads it LIVE, inside the request,
 through `server/tracker/store/source/`, and never copies it. One credential
 per source (`LOOM_TRACKER_CREDENTIALS_JSON`) serves every namespace of that
-source; a standard namespace never sees a private row because loom's own
-statements carry `is_private = 0`, and the restricted class is refused there
-before any read. Unset = every tracker read answers unavailable.
+source; a namespace never sees a row outside its repositories and audience
+because loom's own statements carry the scope predicate (`scope.py`), and the
+restricted class is refused on a standard namespace before any read. Unset =
+every tracker read answers unavailable.
 
 Each credential has one async clickhouse_connect client (`readonly = 2`,
 `max_execution_time` = `LOOM_TRACKER_LIVE_TIMEOUT_S`, two connections) and its own

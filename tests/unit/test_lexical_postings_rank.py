@@ -461,7 +461,7 @@ async def test_the_text_statement_is_never_issued_for_a_complete_namespace(
     assert tied_page.hits == nearest.hits
     ch.sent.clear()
     absent = await lexical_leg.rank(_q(["absent"], top_k=3), ch=ch)
-    assert absent == lexical_leg.LexicalPage([], methods=("postings",))
+    assert absent == lexical_leg.LexicalPage([], methods=("postings",), lexical="exhaustive")
     filtered = await lexical_leg.rank(_q(["window"], top_k=3, tags=["red"]), ch=ch)
     assert _keys(filtered.hits) == [("guide", 0, 7)]
     assert len((await lexical_leg.rank(_q(["rollback", "deploy"], top_k=20), ch=ch)).hits) == 10

@@ -146,6 +146,21 @@ async def test_text_postgres_cannot_store_is_refused(ch: Any) -> None:
     assert await sources.list_sources(org, "a\ud800", ch=ch) == []
 
 
+async def test_names_by_id_read_each_known_source_from_postgres(ch: Any) -> None:
+    """cost.summary's source names: each id the registry holds, active or not, with its
+    namespace and name; an id it does not hold, or one Postgres cannot store, has none."""
+    org = unique_org("sources-pg")
+    await sources.insert_source(_source(org), ch=ch)
+    await sources.insert_source(
+        _source(org, namespace="ops", name="runbooks", source_id=OTHER_ID, active=False), ch=ch
+    )
+    unknown = "00000000-0000-4000-8000-0000000000ff"
+    got = await sources.names_by_id(org, [SOURCE_ID, OTHER_ID, unknown, "a\x00b"], ch=ch)
+    assert sorted(got) == [(SOURCE_ID, NS, "docs"), (OTHER_ID, "ops", "runbooks")]
+    assert await sources.names_by_id(unique_org("sources-pg"), [SOURCE_ID], ch=ch) == []
+    assert await _ch_count(ch, "loom.knowledge_sources", org) == 0
+
+
 async def test_push_setup_and_mirrors_round_trip(ch: Any) -> None:
     org = unique_org("sources-pg")
     reg = PushRegistration(org, NS, "docs", SOURCE_ID, "gdrive", "g1", "fp", secret_enc="s")

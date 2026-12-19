@@ -143,7 +143,9 @@ def test_search_takes_any_other_field_as_a_token(
         "rerank": "none",
         "namespaces": ["zeta"],
     }
-    covered = _answer(_hit(), coverage={"summary": "As recorded then.", "gaps": []})
+    covered = _answer(
+        _hit(), coverage={"clock": "record", "summary": "As recorded then.", "gaps": []}
+    )
     server, _ = _search(wired, capsys, covered, "q", "known_as_of=2026-11-01T00:00:00Z")
     assert _sent(server)["known_as_of"] == "2026-11-01T00:00:00Z"
     assert "namespaces" not in _sent(server)
@@ -328,7 +330,7 @@ def test_a_hit_at_a_record_time_says_when_it_was_recorded_and_what_happened_sinc
         ),
         _hit("b.md", since="current", recorded_at="2026-10-30T09:00:00Z"),
     ]
-    coverage = {"complete": True, "summary": "As recorded then.", "gaps": []}
+    coverage = {"clock": "record", "complete": True, "summary": "As recorded then.", "gaps": []}
     answer = _answer(*hits, coverage=coverage)
     _, (code, out, _) = _search(wired, capsys, answer, "q", "known_as_of=2026-11-01T00:00:00Z")
     assert code == 0
@@ -462,6 +464,7 @@ def test_skipped_namespaces_coverage_and_notes(
         "to search it\n"
     )
     coverage = {
+        "clock": "record",
         "complete": False,
         "summary": "Documents as recorded at 2026-11-01; one kind is not covered.",
         "gaps": [{"reason": "written before history was kept", "count": 4}],

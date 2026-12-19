@@ -15,9 +15,10 @@
 # env.LOOM_OIDC_JIT_ORG names.
 
 settingsFile:
-  # Each namespace searched with `hnsw` is a partition of chunk_vectors, so one an org
-  # keeps that table at the org count.
-  knowledge_vector_index_max_namespaces_per_org: 1
+  # The orgs of a cell share each replica's vector index cache: one org's graphs take at
+  # most a tenth of the vector index memory budget, and past it only that org's builds
+  # are held, so its indexes never refuse every other org's.
+  vector_index_memory_org_share_max: 0.1
   # Originals' bytes in the bucket rather than in ClickHouse rows and their backups.
   document_object_store: s3
   # Empty on purpose: the server refuses to start until the install names the bucket.

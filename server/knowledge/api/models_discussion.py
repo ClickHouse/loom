@@ -20,6 +20,11 @@ class Turn(BaseModel):
         description="The speaker's label as the transcript or chat shows it; '' when the store "
         "gives none.",
     )
+    author_kind: Literal["", "person", "bot", "agent"] = Field(
+        default="",
+        description="Who wrote the turn: person, bot (an integration, app or webhook account) or "
+        "agent; '' when unknown, as for a meeting.",
+    )
     offset_start_ms: int | None = Field(
         default=None,
         description="Milliseconds from the start of the recording file the turn is in "

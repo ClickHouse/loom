@@ -1,21 +1,24 @@
 """The dashboard's label twins: the copies in `frontend/src/lib/kinds.ts` of the reason words
 (`record_kinds.REASON_WORDS`), the writer's `kind-status-by:` value and the label cut lengths
-(`served_label`) equal the server's, so a change to one cannot leave the badge behind."""
+(`served_label`), and the suggestion relations' words in `frontend/src/api/suggestions.ts`
+(`chain_text.RELATION_WORDS`), equal the server's, so a change to one cannot leave the
+dashboard behind."""
 
 from __future__ import annotations
 
 import re
 from pathlib import Path
 
-from server.memory.domain import record_kinds, served_label
+from server.memory.domain import chain_text, link_suggestions, record_kinds, served_label
 
-TS = Path(__file__).resolve().parents[2] / "frontend" / "src" / "lib" / "kinds.ts"
+SRC = Path(__file__).resolve().parents[2] / "frontend" / "src"
+TS = SRC / "lib" / "kinds.ts"
 
 
-def _ts_record(name: str) -> dict[str, str]:
-    """A `export const NAME: Record<string, string> = {...};` literal of the TS file."""
+def _ts_record(name: str, ts: Path = TS) -> dict[str, str]:
+    """A `export const NAME: Record<string, string> = {...};` literal of a TS file."""
     body = re.search(
-        rf"export const {name}: Record<string, string> = \{{(.*?)\}};", TS.read_text(), re.S
+        rf"export const {name}: Record<string, string> = \{{(.*?)\}};", ts.read_text(), re.S
     )
     assert body, name
     return dict(re.findall(r'^\s*(\w+): "([^"]*)",$', body.group(1), re.M))
@@ -23,6 +26,11 @@ def _ts_record(name: str) -> dict[str, str]:
 
 def test_the_dashboard_reason_words_are_the_servers() -> None:
     assert _ts_record("REASON_WORDS") == dict(record_kinds.REASON_WORDS)
+
+
+def test_the_dashboard_suggestion_relation_words_are_the_servers() -> None:
+    words = _ts_record("RELATION_WORDS", SRC / "api" / "suggestions.ts")
+    assert words == {r: chain_text.RELATION_WORDS[r] for r in link_suggestions.LINK_RELATIONS}
 
 
 def test_the_dashboard_label_constants_are_the_servers() -> None:

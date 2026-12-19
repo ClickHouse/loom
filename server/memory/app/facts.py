@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 from pydantic import BaseModel
 
+from server.core import governance_journal
 from server.core.ch import get_client
 from server.core.ch_params import chunks, fitting
 from server.core.datetimes import utc_now
@@ -36,6 +37,7 @@ from server.memory.api.models_facts import (
 )
 from server.memory.app import identity as identity_app
 from server.memory.app.identity import EntityIdentity
+from server.memory.app.provenance import writer_actor
 from server.memory.domain.entity_identity import not_current_across_names
 from server.memory.domain.graph_quality import entity_spellings, fits_entity
 from server.memory.store import entity_type_rows, fact_relations
@@ -1248,26 +1250,33 @@ async def handle_facts_expire_by_adapter(
     t_count = int(cnt_row["t_count"] if cnt_row else 0)
     tm_count = int(cnt_row["tm_count"] if cnt_row else 0)
 
-    if t_count > 0:
-        await ch.execute(
-            "ALTER TABLE loom.entity_triples "
-            "DELETE WHERE org = {org:String} "
-            "  AND namespace = {ns:String} "
-            "  AND adapter_name = {adapter:String} "
-            "  AND confidence < {conf:Float32}",
-            params=params,
-        )
-    if tm_count > 0:
-        await ch.execute(
-            "ALTER TABLE loom.entity_triple_memories "
-            "DELETE WHERE org = {org:String} "
-            "  AND namespace = {ns:String} "
-            "  AND adapter_name = {adapter:String} "
-            "  AND confidence < {conf:Float32}",
-            params=params,
-        )
-
-    if t_count > 0 or tm_count > 0:
+    if t_count == 0 and tm_count == 0:
+        return FactsExpireByAdapterOutput(expired_triples=0, expired_triple_memories=0)
+    async with governance_journal.removal(
+        "facts.expire_by_adapter",
+        org=input.org,
+        namespace=input.namespace,
+        body={"adapter": input.adapter_name, "below_confidence": conf_threshold},
+        actor=writer_actor(),
+    ):
+        if t_count > 0:
+            await ch.execute(
+                "ALTER TABLE loom.entity_triples "
+                "DELETE WHERE org = {org:String} "
+                "  AND namespace = {ns:String} "
+                "  AND adapter_name = {adapter:String} "
+                "  AND confidence < {conf:Float32}",
+                params=params,
+            )
+        if tm_count > 0:
+            await ch.execute(
+                "ALTER TABLE loom.entity_triple_memories "
+                "DELETE WHERE org = {org:String} "
+                "  AND namespace = {ns:String} "
+                "  AND adapter_name = {adapter:String} "
+                "  AND confidence < {conf:Float32}",
+                params=params,
+            )
         # A mutation is no INSERT, so the client's graph-write mark does not see it; without
         # the mark a walk remembered before the delete keeps serving the expired triples.
         from server.memory.app import graph_write_marks as _graph_marks

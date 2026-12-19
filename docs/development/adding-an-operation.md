@@ -104,7 +104,7 @@ calibration_get = Operation(
 OPERATIONS: list[Operation] = [calibration_get]
 ```
 
-Its latency budget is one entry of `OP_BUDGETS_P99_MS` in `server/settings/catalog.py`, where every op's budget is set, `"calibration.get": 60,` (the op's design-target p99 in ms of Loom time, the call's time less its waits on model providers; a successful call over it emits a `budget.violated` event). Request shapes the handler notes at run time (`server.observability.budget_shape`) get their own budgets in `OP_SHAPE_BUDGETS_P99_MS`, and the catalogue lists them. `tests/unit/test_op_budgets.py` fails an op with no entry. A deployment tunes one op with `LOOM_LATENCY_BUDGET_OVERRIDES` and all of them with `LOOM_LATENCY_BUDGET_MULTIPLIER`.
+Its latency budget is one entry of `OP_BUDGETS_P99_MS` in `server/settings/catalog.py`, where every op's budget is set, `"calibration.get": 60,` (the op's design-target p99 in ms of Loom time, the call's time less its waits on model providers and live sources; a successful call over it emits a `budget.violated` event). Request shapes the handler notes at run time (`server.observability.budget_shape`) get their own budgets in `OP_SHAPE_BUDGETS_P99_MS`, and the catalogue lists them. `tests/unit/test_op_budgets.py` fails an op with no entry. A deployment tunes one op with `LOOM_LATENCY_BUDGET_OVERRIDES` and all of them with `LOOM_LATENCY_BUDGET_MULTIPLIER`.
 
 The declaration lives in the group's ops module, `server/<domain>/api/ops_<group>.py`, which imports the models and the handler. Append it to the module's `OPERATIONS` list. A **new group module** is imported and appended to `_OPERATION_MODULES` in `server/operations/registry.py`.
 
@@ -153,13 +153,14 @@ Every op is on every surface or says why not in code. HTTP serves every op in th
 - A `stable` op is [listed under the MCP `all` toolset](../reference/operations.md#mcp-all-listing), or, if hidden from MCP, has another reach path, and is meant to have production callers; `python scripts/codegen/op_reach_census.py --call-counts --days 30` shows whether it has them. Declare a new op `experimental` unless it replaces a stable one.
 - Refresh the manifest: `python scripts/codegen/op_reach_census.py --write-manifest` (writes `server/operations/reach_manifest.py`).
 
-An op named in the surface census (`CENSUS_OPS` in `tests/unit/test_new_op_roles.py`), whether it is added or an existing op whose fields, placement or meaning change, takes five more steps in the same PR:
+An op named in the surface census (`CENSUS_OPS` in `tests/unit/test_new_op_roles.py`), whether it is added or an existing op whose fields, placement or meaning change, takes five more steps, and a read-only one a sixth, in the same PR:
 
 1. Its row in `tests/unit/new_op_roles.json`: the role, the scope of the callers its handler admits, whether an org-wide id alone addresses it, its MCP and dashboard placement, and its feature page. A new op also has an out-of-reach case under `tests/integration/`, `test_<op with dots as underscores>_out_of_reach_answers_as_missing`, which shows a row out of the caller's reach answered as a missing one. Only an op whose answer holds no stored row goes without one: `WRITE_ONLY` in `tests/unit/test_new_op_roles.py` names it with what it writes and what it answers. An op that an org-wide id alone addresses always has the case.
 2. Its dashboard call site, or a `NOT_IN_DASHBOARD` reason that opens with a reason constant of `server/operations/dashboard.py` and then `:` or `;`: `AGENT_STEP`, `AGENT_READ`, `CLIENT_CALL`, `WORKER_PROTOCOL`, `SERVER_PAGE`, or `NOT_YET_IN_DASHBOARD` followed by the control that will call it.
 3. Its MCP placement: a curated roster, `loom_op`, or hidden. A hidden op's refusal is built by `person_decision(place, command)`, `operator_read(place, command)` or `_credential_instead(where)` in `server/transport/mcp_op.py`, never written by hand; the command is the one a person runs, never an op or a tool name, which the builders refuse.
 4. The five SDKs and the reach manifest regenerated ([step 7](#7-regenerate-and-run-the-gates)).
 5. A bullet in its feature page's "Where to use it" section, which links the op's reference, names `loom call <op>` or its dedicated command, and, when the dashboard calls the op, where (`tests/unit/test_where_to_use_it.py`).
+6. A read-only op (`Operation.read_only`) has its read parity vector, `sdk/testdata/read_parity/<op>.json`: a call the op answers, or one it refuses when the test deployment cannot hold what the op reads, with the answer or refusal it gets (`tests/read_parity.py` describes the shape). The Rust `parity!` table (`sdk/rust/tests/read_parity/mod.rs`) and Go's `parityCalls` (`sdk/go/read_parity_test.go`) each get a row that calls the op's typed method. `tests/unit/test_read_parity_vectors.py` fails on a read-only census op without a vector, and `tests/integration/test_read_op_parity.py` sends each vector's call over HTTP, MCP, `loom call` and the Python SDK and expects the same answer from each.
 
 A dedicated command that calls such an op, or the flag that brings an existing command into the census (`CENSUS_COMMANDS` in `tests/unit/test_dedicated_commands.py`), gets a row in `tests/unit/dedicated_commands.json`: its `--help` names each op it calls, it takes `--json`, and it exits 0 on an answer and 1 on a refusal or a server out of reach (2 in the `loom docs` family). `tests/integration/test_new_op_roles.py` sends each census row a call from a role below its own and one from outside its scope, against a server with auth on.
 
@@ -192,13 +193,14 @@ python scripts/codegen/sdk_go_gen.py                       # Go wire models and 
 python scripts/codegen/op_reach_census.py --write-manifest # server/operations/reach_manifest.py
 python scripts/codegen/docs_reference.py                   # generated regions of docs/reference/*.md
 python scripts/codegen/plugin_eval_tools.py                # integrations/claude-code-plugin/evals/mocks/loom/_tools.json
+LOOM_UPDATE_SNAPSHOT=1 python -m pytest tests/unit/test_sdk_surface_contract.py  # tests/unit/snapshots/sdk_public_api.json
 make format
 make lint          # ruff, gates, every generator with --check, the reach census --check, Biome's dashboard accessibility rules
 make typecheck
 make test-unit     # reach census, MCP listing budget
 ```
 
-CI fails when a generated file is stale. The generated SDK files give every client the op at once: `agent.call("calibration.get", {...})` in Python and TypeScript is typed against the new TypedDicts and interfaces. A hand-written method on an SDK client (`sdk/python/loom/<group>.py`) is optional; add one for a common verb. It counts as a reach path.
+CI fails when a generated file is stale. The generated SDK files give every client the op at once: `agent.call("calibration.get", {...})` in Python and TypeScript is typed against the new TypedDicts and interfaces. A hand-written method on an SDK client (`sdk/python/loom/<group>.py`) is optional; add one for a common verb. It counts as a reach path, and the SDK surface snapshot records it, so run the snapshot line above after adding one.
 
 `python scripts/codegen/wire_changelog.py <rev_a> <rev_b>` prints what changed for clients between two revisions. The release notes are built from it.
 
@@ -210,7 +212,7 @@ CI fails when a generated file is stale. The generated SDK files give every clie
 - [ ] Toolset placement and, if listed, a description.
 - [ ] For an op in the surface census: its row, its dashboard and MCP placement, its
       feature page bullet and a row for each dedicated command ([step 5](#5-check-reach-and-maturity)).
-- [ ] Tests named above pass; generated files regenerated.
+- [ ] Tests named above pass; generated files and the SDK surface snapshot (`tests/unit/snapshots/sdk_public_api.json`) regenerated.
 - [ ] The feature page that owns the op links its anchor in the
       [operations reference](../reference/operations.md).
 

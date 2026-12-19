@@ -2287,7 +2287,7 @@ def _purge_world(monkeypatch, *, stamped: dict[str, int]) -> tuple[list[Any], li
         return sum(stamped.values())
 
     monkeypatch.setattr(erasure_ledger, "list_completed_requests", fake_completed)
-    monkeypatch.setattr("server.erasure.app.saga_steps._mirrors_of", no_mirrors)
+    monkeypatch.setattr("server.erasure.app.saga_steps.mirrors_of", no_mirrors)
     monkeypatch.setattr(stamped_rows, "count_stamped", count)
     monkeypatch.setattr(stamped_rows, "delete_stamped", delete)
     monkeypatch.setattr(erasure_health, "integrity_counts", _zero_gauges)

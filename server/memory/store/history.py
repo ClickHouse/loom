@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from server.core import pg
-from server.core.ch import sequential_reads
+from server.core.ch import decision_reads, own_write_reads, sequential_reads
 from server.core.hashing import hash_text
 from server.core.naming import named
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
@@ -156,10 +156,13 @@ class HistoryTarget:
         )
 
 
-# Every persisted column but the version stamp and `entities`; `content_sha256`
-# stands in for the value, which the version list does not read.
+# Every persisted column but the version stamp, `entities` and the idempotency key, which
+# only the keyed version holds; `content_sha256` stands in for the value, which the version
+# list does not read.
 _SAME_STATE_COLS = tuple(
-    c for c in MEMORY_PERSISTED_COLS if c not in ("version", "entities", "value", "value_json")
+    c
+    for c in MEMORY_PERSISTED_COLS
+    if c not in ("version", "entities", "value", "value_json", "client_op_id")
 )
 _STATE_HASH = f"cityHash64(tuple({', '.join(_SAME_STATE_COLS)}))"
 
@@ -561,6 +564,45 @@ async def _status_before(
         },
     )
     return (int(found["version"]), str(found["was"])) if found else None
+
+
+async def revision_by_client_op(
+    head: MemoryRow, key: str, *, since: int, ch: _CHClient | None = None
+) -> tuple[int, str, str] | None:
+    """The first revision of `head`'s memory from version `since` on that a keyed write
+    recorded under idempotency key `key` (`client_op_id` "<key>.<body hash>",
+    `idempotency.client_op_id`): its version, content hash and the body hash it recorded;
+    None when there is none. A decision statement read with sequential consistency:
+    missing the revision would apply the write twice."""
+    org, namespace, agent, user_id, session_id, memory_key = identity_key(head)
+    prefix = f"{key}."
+    ch = ch or _default_client()
+    with own_write_reads(), decision_reads():
+        found = await ch.query_one(
+            """
+            SELECT version, content_sha256, client_op_id FROM loom.memory_versions
+            WHERE org = {org:String} AND namespace = {ns:String} AND agent = {a:String}
+              AND user_id = {u:String} AND session_id = {s:String}
+              AND memory_key = {k:String} AND memory_id = {id:UUID}
+              AND version >= {since:UInt64} AND startsWith(client_op_id, {prefix:String})
+            ORDER BY version LIMIT 1
+            """,
+            params={
+                "org": org,
+                "ns": namespace,
+                "a": agent,
+                "u": user_id,
+                "s": session_id,
+                "k": memory_key,
+                "id": str(head.memory_id),
+                "since": since,
+                "prefix": prefix,
+            },
+        )
+    if not found:
+        return None
+    recorded_hash = str(found["client_op_id"])[len(prefix) :]
+    return int(found["version"]), hash_text(found["content_sha256"]), recorded_hash
 
 
 async def earliest_version_in_namespace(

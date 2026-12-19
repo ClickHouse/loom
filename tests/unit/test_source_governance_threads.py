@@ -1,7 +1,8 @@
 """Chat retention over in-memory stores (`tests/unit/source_governance_fake.py`): a thread
 whose last message is within retention is rewritten without its messages past it, and
 every earlier version, chunk and vector below the new revision is purged in the same
-pass. A thread the rewrite would leave empty is removed whole, a held one is left as it
+pass. A starter with no message left takes `source_author` and its `author:` tag with
+them. A thread the rewrite would leave empty is removed whole, a held one is left as it
 is with no deferral, a head that moved waits for the next sweep, and a purge owed from
 before its write until it ran waits in the governance row's `purge_owed` for a later pass
 when a visit ends first. A visit purges its rewrites at once, a call of at most
@@ -25,7 +26,7 @@ from server.knowledge.app import document_state, speaker_documents
 from server.knowledge.app import source_governance as gov
 from server.knowledge.app.document_state import HeadFacts
 from server.knowledge.app.speaker_documents import LoadedDoc
-from server.knowledge.domain import slack
+from server.knowledge.domain import kinds, slack
 from server.knowledge.domain.legal_holds import HeldSet
 from server.knowledge.domain.slack import Person
 from server.knowledge.domain.source_controls import Thread
@@ -88,9 +89,11 @@ class Chat:
     write_raises: Exception | None = None  # before anything is committed
     pending: bool = False  # committed, not published: PublicationPending
 
-    def thread(self, src: KnowledgeSource, n: int, days_old: Sequence[float]) -> str:
+    def thread(
+        self, src: KnowledgeSource, n: int, days_old: Sequence[float], author: str = ""
+    ) -> str:
         """A thread whose messages are `days_old` days old, oldest first, written as the
-        sync writes it."""
+        sync writes it, with `author` stamped and tagged."""
         at = [self.w.now - timedelta(days=d, minutes=n) for d in days_old]  # n: its own address
         ts = slack.ts_of(at[0])
         messages = [
@@ -107,8 +110,9 @@ class Chat:
             "source_message_count": r.message_count,
             "text_sha256": slack.text_sha256(title, r.text),
             "ingested_format": "slack",
+            **({"source_author": author} if author else {}),
         }
-        tags = (source_tag(src.name),)
+        tags = (source_tag(src.name), *kinds.author_tags(author, on=True))
         row = DocumentRow(
             org=ORG,
             namespace=src.namespace,
@@ -319,6 +323,22 @@ def test_a_participant_with_no_message_left_leaves_the_map(w: GovWorld, chat: Ch
     (other,) = [u for u in chat.heads if u != uri]
     assert [p.store_id for p in chat.heads[other].turn_map.participants] == [BEN]
     assert sorted(r["participants"] for r in chat.audited) == [0, 1]
+
+
+def test_a_starter_with_no_message_left_takes_the_author_and_its_tag(
+    w: GovWorld, chat: Chat
+) -> None:
+    """Fails when a rewrite keeps naming a thread's starter, in `source_author` or an
+    `author:` tag, once retention cut every message of theirs, or drops one still there."""
+    src = _source(w)
+    gone = chat.thread(src, 1, [40, 2], author="Ana Lima")  # Ana, Ben: Ana goes
+    stays = chat.thread(src, 2, [40, 3, 1], author="Ana Lima")  # Ana, Ben, Ana: Ana stays
+    _pass()
+    bodies = {c["body"].source_uri: c["body"] for c in chat.writes}
+    assert "source_author" not in bodies[gone].metadata
+    assert bodies[gone].tags == [source_tag(src.name)]
+    assert bodies[stays].metadata["source_author"] == "Ana Lima"
+    assert bodies[stays].tags == [source_tag(src.name), "author:Ana Lima"]
 
 
 def test_a_thread_within_retention_and_a_whole_old_one_are_not_rewritten(

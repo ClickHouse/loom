@@ -28,22 +28,17 @@ HELD, FREE = "kb://eng/held.md", "kb://eng/free.md"
 
 
 def _listing(monkeypatch: pytest.MonkeyPatch, deletes: Deletes) -> None:
-    async def revisions(*a: Any, **k: Any) -> list[dict[str, str]]:
-        return [
-            {"source_uri": HELD, "file_id": "f-held"},
-            {"source_uri": FREE, "file_id": "f-free"},
-        ]
-
     monkeypatch.setattr(source_sync.writes, "handle_knowledge_delete", deletes)
-    monkeypatch.setattr(source_sync.store, "source_revisions", revisions)
 
 
-def _absent(listed: dict[str, str], asked: list[str], turn: Any = None) -> Any:
+def _absent(listed: dict[str, str], asked: list[str]) -> Any:
     async def gone(file_id: str) -> bool:
         asked.append(file_id)
         return True
 
-    turn = turn or source_sync.TurnResult()
+    # The turn's read of every copy, which absence is found in.
+    copies = [{"source_uri": HELD, "file_id": "f-held"}, {"source_uri": FREE, "file_id": "f-free"}]
+    turn = source_sync.TurnResult(copies=copies)
     asyncio.run(source_sync.retire_absent(_source(), listed, gone, run(), turn))
     return turn
 

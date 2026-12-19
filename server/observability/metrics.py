@@ -86,6 +86,8 @@ _document_purge: Any = None
 _governance_removed: Any = None
 _governance_deferred: Any = None
 _store_check_checked: Any = None
+_catalog_lint_findings: Any = None
+_revalidation: Any = None
 _decision_cascade: Any = None
 _turn_map_writes: Any = None
 _enumeration_shaped: Any = None
@@ -106,6 +108,7 @@ _llm_fallback: Any = None
 _provider_retries: Any = None
 _tracker_sections: Any = None
 _tracker_section_ms: Any = None
+_tracker_not_provided: Any = None
 _llm_response_cache: Any = None
 _worker_passes: Any = None
 _worker_pass_duration: Any = None
@@ -119,12 +122,19 @@ _budget_backoff_served: Any = None
 _budget_unverified: Any = None
 _embed_inputs_cut: Any = None
 _embed_inputs_refused: Any = None
+_embed_reuse: Any = None
+_embed_calls_saved: Any = None
 _listing_tokens: Any = None
 _knowledge_windows: Any = None
+_live_legs: Any = None
+_live_leg_duration: Any = None
+_live_breaker_transitions: Any = None
 
 # The buckets of `loom.mcp.listing_tokens`, from 1,000 to 80,000 tokens: a curated roster
 # lists a few thousand, the whole surface tens of thousands.
 _LISTING_TOKEN_BOUNDS = tuple(1000.0 * k for k in (1, 2, 3, 4, 6, 8, 10, 15, 20, 30, 40, 60, 80))
+# The buckets of `loom.live.leg_duration`, from 50 ms to the longest live deadline.
+_LIVE_LEG_BOUNDS = (0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0, 60.0, 120.0, 600.0)
 
 _initialized = False
 
@@ -176,6 +186,8 @@ def init_domain_metrics(meter: Any) -> None:
         _init_memory_instruments(meter)
         _init_anchor_instruments(meter)
         _init_governance_instruments(meter)
+        _init_catalog_instruments(meter)
+        _init_revalidation_instruments(meter)
         _init_hidden_text_instruments(meter)
         _init_document_purge_instruments(meter)
         _init_lineage_instruments(meter)
@@ -185,6 +197,7 @@ def init_domain_metrics(meter: Any) -> None:
         _init_build_cost_instruments(meter)
         _init_cost_instruments(meter)
         _init_embed_input_instruments(meter)
+        _init_embed_reuse_instruments(meter)
         _init_knowledge_window_instruments(meter)
         _init_worker_instruments(meter)
         _init_auth_instruments(meter)
@@ -195,6 +208,8 @@ def init_domain_metrics(meter: Any) -> None:
         _init_org_delete_instruments(meter)
         _init_org_identity_instruments(meter)
         _init_task_instruments(meter)
+        _init_read_batch_instruments(meter)
+        _init_live_instruments(meter)
         from server.observability import pg_pipeline
 
         pg_pipeline.register(meter)
@@ -452,6 +467,28 @@ def _init_governance_instruments(meter: Any) -> None:
     )
 
 
+def _init_catalog_instruments(meter: Any) -> None:
+    """The instrument of the source card lint."""
+    global _catalog_lint_findings
+    _catalog_lint_findings = meter.create_counter(
+        name="loom.catalog.lint.findings",
+        description="Findings the source card lint made of a card write, by rule and action "
+        "(refuse or advise)",
+        unit="1",
+    )
+
+
+def _init_revalidation_instruments(meter: Any) -> None:
+    """The instrument of the revalidation pass at the end of a source's sync turn."""
+    global _revalidation
+    _revalidation = meter.create_counter(
+        name="loom.knowledge.revalidation",
+        description="Revalidation pass outcomes by kind: checked, changed, gone, moved, "
+        "skipped, partial, error",
+        unit="1",
+    )
+
+
 def _init_document_purge_instruments(meter: Any) -> None:
     """The instrument of the purge of documents removed for privacy."""
     global _document_purge
@@ -612,7 +649,8 @@ def _init_build_cost_instruments(meter: Any) -> None:
 
 def _init_cost_instruments(meter: Any) -> None:
     """The spend, token, tracker and LLM instruments."""
-    global _op_cost, _op_tokens, _tracker_sections, _tracker_section_ms, _llm_fallback
+    global _op_cost, _op_tokens, _tracker_sections, _tracker_section_ms, _tracker_not_provided
+    global _llm_fallback
     global _llm_response_cache, _budget_backoff_served, _budget_unverified, _listing_tokens
     global _provider_retries
     # --- Cost / tokens ------------------------------------------------
@@ -629,7 +667,7 @@ def _init_cost_instruments(meter: Any) -> None:
         description="Tokens consumed, by kind (embed/llm_input/llm_output)",
         unit="1",
     )
-    _tracker_sections, _tracker_section_ms = _tracker_instruments(meter)
+    _tracker_sections, _tracker_section_ms, _tracker_not_provided = _tracker_instruments(meter)
     # A primary LLM provider gave up after its retries and another model
     # answered (server/llm/fallback.py). Attributes: from/to model, reason.
     _llm_fallback = meter.create_counter(
@@ -690,6 +728,24 @@ def _init_embed_input_instruments(meter: Any) -> None:
     _embed_inputs_refused = meter.create_counter(
         name="loom.embed.inputs_refused",
         description="Embedding inputs refused past the embedder's limit, by model",
+        unit="1",
+    )
+
+
+def _init_embed_reuse_instruments(meter: Any) -> None:
+    """How often a knowledge write's embedding inputs keep a stored vector
+    (`server/knowledge/app/vector_reuse.py`), and the provider calls that saved."""
+    global _embed_reuse, _embed_calls_saved
+    _embed_reuse = meter.create_counter(
+        name="loom.embed.reuse",
+        description="Embedding inputs of knowledge writes checked against stored vectors, "
+        "by write path, model and outcome",
+        unit="1",
+    )
+    _embed_calls_saved = meter.create_counter(
+        name="loom.embed.calls_saved",
+        description="Knowledge write embeddings answered wholly by stored vectors, so no "
+        "provider call was sent",
         unit="1",
     )
 
@@ -811,6 +867,32 @@ def _init_egress_instruments(meter: Any) -> None:
             " (the first 50 a process sees, then other), mode (report: sent, enforce:"
             " refused) and component (web, workers, cli)"
         ),
+        unit="1",
+    )
+
+
+def _init_live_instruments(meter: Any) -> None:
+    """The live broker's instruments. `kind` is the engine (or a re-read leg's source
+    kind), `state` the leg's or breaker's state, `reason` the leg's from a closed set:
+    never a registration, a source name or an org. A leg or transition under private
+    work, such as a connected source's search, is not counted (`public_only`)."""
+    global _live_legs, _live_leg_duration, _live_breaker_transitions
+    _live_legs = meter.create_counter(
+        name="loom.live.legs",
+        description="Live legs the broker ran, by kind, final state and reason",
+        unit="1",
+    )
+    _live_leg_duration = meter.create_histogram(
+        name="loom.live.leg_duration",
+        description="Seconds from a live run's start to each leg's end, by kind and state",
+        unit="s",
+        explicit_bucket_boundaries_advisory=_LIVE_LEG_BOUNDS,
+    )
+    # A registration that keeps failing opens its breaker again after each cooldown, so a
+    # rising count of `open` names an upstream that stays down.
+    _live_breaker_transitions = meter.create_counter(
+        name="loom.live.breaker_transitions",
+        description="Live breaker transitions in a process, by kind and the state entered",
         unit="1",
     )
 
@@ -1244,12 +1326,13 @@ def record_cost(
         pass
 
 
-def _tracker_instruments(meter: Any) -> tuple[Any, Any]:
+def _tracker_instruments(meter: Any) -> tuple[Any, Any, Any]:
     """One tracker-source read per planned section of tracker.answer: served | empty |
     tracker_unavailable | restricted_required | not_provided, by template — the rate of
     `tracker_unavailable` per template is what says a budget is wrong; `empty` per template
-    says a statement is wrong — and the read's wall time by template (a section that
-    read nothing has none)."""
+    says a statement is wrong — the read's wall time by template (a section that
+    read nothing has none), and each section or part a source could not provide, by
+    template and part, which says what a source's data lacks."""
     sections = meter.create_counter(
         name="loom.tracker.sections",
         description="tracker.answer sections by template and status",
@@ -1260,7 +1343,13 @@ def _tracker_instruments(meter: Any) -> tuple[Any, Any]:
         description="Wall time of one tracker.answer section's read, by template",
         unit="ms",
     )
-    return sections, section_ms
+    not_provided = meter.create_counter(
+        name="loom.tracker.template_not_provided",
+        description="tracker.answer sections and parts a source could not provide, "
+        "by template and part",
+        unit="1",
+    )
+    return sections, section_ms, not_provided
 
 
 @public_only
@@ -1284,12 +1373,27 @@ def record_tracker_section(*, template: str, status: str, ms: float, restricted:
         pass
 
 
+@public_only
+def record_tracker_not_provided(*, template: str, part: str) -> None:
+    """One tracker.answer section (`part` "") or part of one that the source could not
+    provide. Labels are bounded: the template and its parts come from the catalogue;
+    no namespace, no source name."""
+    if _tracker_not_provided is None:
+        return
+    try:
+        _tracker_not_provided.add(
+            1, attributes={"loom.tracker.template": template, "loom.tracker.part": part}
+        )
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
 UNLISTED_MODEL = "unlisted"
 
 
 def model_label(model: str) -> str:
     """A model name as a metric label: a model the pricing table lists or the
-    deployment's own LLM / fallback model keeps its name, anything else is
+    deployment's own LLM / fallback / embedding model keeps its name, anything else is
     `unlisted`. A model name can arrive from a request (`memory.ask`'s
     `mid_model`) or a namespace's rerank endpoint, and as a raw label every
     distinct string would mint series."""
@@ -1299,6 +1403,7 @@ def model_label(model: str) -> str:
     if name in PRICE_PER_1K_TOKENS or name in (
         _settings.llm_model,
         _settings.llm_fallback_model.strip(),
+        _settings.embedding_model,
     ):
         return name
     return UNLISTED_MODEL
@@ -1427,6 +1532,30 @@ def record_worker_pass(name: str, *, success: bool, duration_ms: float) -> None:
 
 
 @public_only
+def record_live_leg(*, kind: str, state: str, reason: str, seconds: float) -> None:
+    """One live leg's end: `loom.live.legs` and `loom.live.leg_duration`. `reason` is
+    already bounded. Never raises."""
+    try:
+        if _live_legs is not None:
+            _live_legs.add(1, attributes={"kind": kind, "state": state, "reason": reason})
+        if _live_leg_duration is not None:
+            _live_leg_duration.record(seconds, attributes={"kind": kind, "state": state})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_live_breaker_transition(*, kind: str, state: str) -> None:
+    """One tick of `loom.live.breaker_transitions`. Never raises."""
+    if _live_breaker_transitions is None:
+        return
+    try:
+        _live_breaker_transitions.add(1, attributes={"kind": kind, "state": state})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
 def record_memory_drop(*, stage: str, reason: str, n: int = 1) -> None:
     """Count `n` dropped items at `stage` for `reason` (both bounded enums)."""
     if _memory_drops is None:
@@ -1542,6 +1671,17 @@ def record_governance_removals(*, kind: str, cause: str, removed: int, deferred:
 
 
 @public_only
+def record_catalog_lint(rule: str, action: str) -> None:
+    """Add one finding of the source card lint on a card write. `rule`: the lint rule;
+    `action`: refuse or advise. No org, source or text. Never raises."""
+    try:
+        if _catalog_lint_findings is not None:
+            _catalog_lint_findings.add(1, attributes={"rule": rule, "action": action})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
 def record_store_check(*, mode: str, verdict: str) -> None:
     """Add one stored transcript whose store answer the store check turned into a verdict.
     `mode`: check or follow; `verdict`: present, missing or unknown. No org, source or
@@ -1549,6 +1689,21 @@ def record_store_check(*, mode: str, verdict: str) -> None:
     try:
         if _store_check_checked is not None:
             _store_check_checked.add(1, attributes={"mode": mode, "verdict": verdict})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_revalidation(kind: str, outcomes: Mapping[str, int]) -> None:
+    """Add one revalidation pass's counts by outcome: copies checked, changed, gone,
+    moved and skipped, and a pass that ended partial or with an error. `kind`: the
+    source kind, cut at 32 characters. No org, source or address. Never raises."""
+    try:
+        if _revalidation is None:
+            return
+        for outcome, n in outcomes.items():
+            if n > 0:
+                _revalidation.add(n, attributes={"kind": kind[:32], "outcome": outcome})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -1905,6 +2060,47 @@ def _init_org_usage_instruments(meter: Any) -> None:
     )
 
 
+_read_batch_dropped: Any = None
+# The tables the read batch registered, so the counter starts each one's series at zero
+# when it is created after them.
+_read_batch_tables: set[str] = set()
+
+
+def _init_read_batch_instruments(meter: Any) -> None:
+    """The rows a read leaves after its answer (read receipts, exposures) that the
+    process's batch lost, by table. A table name is one of the few the batch registers;
+    its queue levels are gauges (`metrics_gauges`)."""
+    global _read_batch_dropped
+    _read_batch_dropped = meter.create_counter(
+        name="loom.read_batch.dropped_rows",
+        description="Rows the read batch lost, by table: dropped past its queue bound, or "
+        "in an insert that failed",
+        unit="1",
+    )
+    # A zero per table, so the first loss after a start moves increase().
+    for table in sorted(_read_batch_tables):
+        _read_batch_dropped.add(0, attributes={"table": table})
+
+
+def start_read_batch_series(table: str) -> None:
+    """Start `table`'s series of the counter at zero, now or when the counter is created,
+    so the first loss after a start moves increase()."""
+    _read_batch_tables.add(table)
+    record_read_batch_drop(table, 0)
+
+
+# Not `public_only`: a count of rows lost by table says nothing of what was read, and the
+# loss of a private read's receipts is the audit gap the alert exists for.
+def record_read_batch_drop(table: str, rows: int) -> None:
+    """Count `rows` the read batch lost for `table`. Never raises."""
+    if _read_batch_dropped is None:
+        return
+    try:
+        _read_batch_dropped.add(rows, attributes={"table": table})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
 _task_late_commits: Any = None
 
 
@@ -2017,6 +2213,29 @@ def record_knowledge_windows(content_class: str, n: int) -> None:
         return
     try:
         _knowledge_windows.add(n, attributes={"content_class": content_class})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_embed_reuse(
+    *, path: str, model: str, hits: int, misses: int, lookup_failed: bool
+) -> None:
+    """One knowledge write's embedding inputs checked against stored vectors: `hits` kept
+    a stored vector, and the `misses` go to the embedder, counted as `lookup_failed` when
+    a lookup could not answer. A write with no miss saved a provider call. Bounded labels:
+    `path` is one of `vector_reuse.ReusePath`'s names, the model goes through
+    `model_label`."""
+    if _embed_reuse is None or _embed_calls_saved is None:
+        return
+    try:
+        labels = {"path": path, "model": model_label(model)}
+        miss = "lookup_failed" if lookup_failed else "miss"
+        for outcome, n in (("hit", hits), (miss, misses)):
+            if n:
+                _embed_reuse.add(n, attributes={**labels, "outcome": outcome})
+        if hits and not misses:
+            _embed_calls_saved.add(1, attributes=labels)
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

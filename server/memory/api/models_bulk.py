@@ -600,8 +600,9 @@ class MemoryBulkSetOutput(BaseModel):
     rejected_pinned: list[str] = Field(default_factory=list)
     # Keys inserted as `status=duplicate`: the same fact as a live row in other words.
     duplicates: list[str] = Field(default_factory=list)
-    # Keys inserted and cross-linked as `status=conflicted` with the rows they
-    # contradict.
+    # Keys inserted and cross-linked with the rows they contradict: stored as
+    # `status=conflicted`, or, under the namespace's review rule, as a proposal that
+    # records those rows.
     conflicted: list[str] = Field(default_factory=list)
     # Entries past bulk_conflict_check_max_entries, written without a check.
     unchecked: int = 0

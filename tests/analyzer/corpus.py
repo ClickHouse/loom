@@ -168,6 +168,7 @@ class RecordingCH:
         params: dict[str, Any] | None = None,
         *,
         settings: dict[str, Any] | None = None,
+        external_data: Any = None,
     ) -> list[dict[str, Any]]:
         p = dict(params or {})
         self.calls.append(("query_all", sql, p))

@@ -173,8 +173,9 @@ BATCHED_TABLES = [
     ("server/memory/app/projections.py", "loom.entity_triple_rows", "request"),
     ("server/memory/store/entity_type_rows.py", "loom.entity_type_rows", "request"),
     ("server/memory/store/entity_identity.py", "loom.entity_name_keys", "request"),
-    # The read batch's flush, and the catch-up position a request writes and waits on.
-    ("server/memory/store/read_receipts.py", "loom.read_receipts", "either"),
+    # The catch-up position a request writes and waits on. The read batch's flush names its
+    # table by parameter, which this scan does not resolve: its own test is below.
+    ("server/memory/store/read_receipts.py", "loom.read_receipts", "request"),
     ("server/memory/store/exposure_ledger.py", "loom.memory_exposures", "background"),
     ("server/memory/store/served.py", "loom.memory_served_daily", "background"),
     ("server/memory/store/usage.py", "loom.memory_usage_events", "either"),
@@ -216,6 +217,29 @@ def test_tables_written_on_every_request_are_batched(
         assert s in allowed, (
             f"{table} in {rel_path} is written with {s}; pass `settings={expected}`."
         )
+
+
+@pytest.mark.parametrize("switch", [True, False])
+@pytest.mark.parametrize("name", ["TABLE", "PRIVATE_TABLE"])
+def test_the_read_batch_flush_takes_the_background_window(
+    monkeypatch: pytest.MonkeyPatch, name: str, switch: bool
+) -> None:
+    """The read batch writes either receipt table as a waited async insert on the
+    background window, whether or not batching is on: no read waits on it."""
+    import asyncio
+
+    from server.memory.store import read_receipts
+
+    monkeypatch.setattr(settings, "ch_batched_inserts", switch)
+    table = getattr(read_receipts, name)
+    sent: list[tuple[str, dict]] = []
+
+    class _CH:
+        async def insert(self, table: str, rows: list[dict], **kw: dict) -> None:
+            sent.append((table, kw["settings"]))
+
+    asyncio.run(read_receipts.insert([{"org": "o"}], table=table, ch=_CH()))  # type: ignore[arg-type]
+    assert sent == [(table, async_insert_settings(background=True))]
 
 
 def test_only_the_op_audit_row_is_unawaited() -> None:

@@ -69,7 +69,9 @@ from server.knowledge.store import source_retirements as retirement_queue
 from server.knowledge.store import sources as source_store
 from server.knowledge.store.sources import SUBJECT_SOURCES_MAX, SubjectSource
 from server.memory.domain import trust
+from server.observability import ledger
 from server.observability.budget_shape import current_budget_shape
+from server.observability.events import AgentEvent
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from tests.unit.embedder_tokens import CountsTokens
@@ -699,6 +701,75 @@ def test_one_turn_per_source(world: _World) -> None:
     assert _claim().status == "none"
     world.tick(INTERVAL)
     assert _claim().status == "claimed"
+
+
+def test_a_call_that_proves_a_turn_books_its_ledger_row_to_the_source(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a claim that starts a turn, or a commit that proves one (through its
+    lease, or as the turn its state records as ended), writes a ledger row that names no
+    source, or when a call that proves none names one."""
+    src = world.assign()
+    rows: list[AgentEvent] = []
+    monkeypatch.setattr(ledger, "get_emitter", lambda: SimpleNamespace(emit=rows.append))
+
+    def booked(op_name: str, handler: Any, body: Any) -> tuple[Any, str | None]:
+        """The handler's answer (or refusal) and the source its ledger row names, the row
+        written after it in its task, as the transport writes it."""
+
+        async def call() -> Any:
+            with acting_as(_worker()):
+                try:
+                    return await handler(body)
+                except LoomServerError as refused:
+                    return refused
+                finally:
+                    ledger.emit_agent_event(
+                        op_name=op_name,
+                        identity={
+                            "org": ORG,
+                            "namespace": HOME,
+                            "agent": "scout",
+                            "user_id": "-",
+                            "session_id": "-",
+                        },
+                        request_id="req-1",
+                        latency_ms=1,
+                        success=True,
+                        error_code="",
+                    )
+
+        answer = asyncio.run(call())
+        return answer, rows.pop().args.get("source_id")
+
+    def claim() -> tuple[Any, str | None]:
+        return booked(
+            "knowledge.source.worker.claim",
+            turns.handle_knowledge_source_worker_claim,
+            KnowledgeSourceWorkerClaimInput(org=ORG, readers=["pages"], profile_digests=[DIGEST]),
+        )
+
+    def commit(seq: int, **fields: Any) -> tuple[Any, str | None]:
+        body = {"org": ORG, "namespace": HOME, "name": "notes", "claim": claimed.claim}
+        return booked(
+            "knowledge.source.worker.commit",
+            turns.handle_knowledge_source_worker_commit,
+            KnowledgeSourceWorkerCommitInput(**{**body, "seq": seq, **fields}),
+        )
+
+    claimed, source = claim()
+    assert (claimed.status, source) == ("claimed", src.source_id)
+    busy, source = claim()
+    assert (busy.status, source) == ("none", None)
+    first, source = commit(1)
+    assert (first.status, source) == ("ok", src.source_id)
+    ended, source = commit(2, done=True, listing="complete")
+    assert (ended.status, source) == ("ok", src.source_id)
+    # Its lease released, the ended turn is proved by its state.
+    replayed, source = commit(2, done=True, listing="complete")
+    assert (replayed.status, world.leases, source) == ("ok", {}, src.source_id)
+    lost, source = commit(1, claim=claimed.claim[::-1])
+    assert (lost.to_detail()["code"], source) == ("CLAIM_LOST", None)
 
 
 @pytest.mark.copy_stamps

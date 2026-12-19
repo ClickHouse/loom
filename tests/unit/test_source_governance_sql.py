@@ -2,8 +2,9 @@
 metadata corpus they answer what `lineage.item_time_of` and `lineage.item_type_of`
 answer in Python, so the retention page selects what the head check and the sync gate
 judge, and a preview counts what the pass removes. The retention page walks its keyset
-oldest first, every eligible address once, and leaves a deferred one out. The preview's
-row bound is the per-source document bound's ceiling."""
+oldest first, every eligible address once, and leaves a deferred one out. A preview past
+its row bound refuses rather than plan part of its scope, and counts the items with no
+item time without reading them."""
 
 from __future__ import annotations
 
@@ -15,11 +16,11 @@ from typing import Any
 
 import pytest
 
+from server.core.errors import ScopeTooLargeError
 from server.knowledge.domain.source_controls import Item, Thread, epoch_after, utc_instant
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.knowledge.store import source_governance as gov
 from server.memory.domain import lineage
-from server.settings import Settings
 from tests.unit import clickhouse_local
 
 local = pytest.mark.skipif(
@@ -92,11 +93,6 @@ def test_the_sql_twins_read_every_form_as_python_reads_it() -> None:
 def test_the_sql_type_list_is_the_item_types() -> None:
     listed = gov.ITEM_TYPE_SQL.split(" IN (", 1)[1].split(")", 1)[0]
     assert tuple(t.strip(" '") for t in listed.split(",")) == lineage.ITEM_TYPES
-
-
-def test_a_preview_reads_up_to_the_document_bounds_ceiling() -> None:
-    bounds = Settings.model_fields["knowledge_source_max_documents"].metadata
-    assert gov.PLAN_ROWS == next(b.le for b in bounds if hasattr(b, "le"))
 
 
 # ---- the retention page ----
@@ -196,6 +192,43 @@ def test_the_retention_page_walks_every_eligible_address_once_oldest_first(
     assert walked == ["zoom://a", "zoom://b", "zoom://c", "zoom://d", "zoom://e"]
     times = {i.uri: i.item_time for p in pages for i in p}
     assert times == {u: utc_instant(t) for u, t in eligible}
+
+
+@local
+@pytest.mark.source_controls  # the real preview statements, not the unit stubs
+@pytest.mark.parametrize(("past", "refused"), [(3, True), (2, False)])
+def test_a_preview_past_its_row_bound_refuses_and_items_with_no_time_only_count(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, past: int, refused: bool
+) -> None:
+    """Fails when a preview of more items past the cut-off than PLAN_ROWS plans the first
+    ones, so retention would remove only part of what its scope names, or when items with
+    no item time, which retention never deletes, count against the bound."""
+    monkeypatch.setattr(gov, "PLAN_ROWS", 2)
+    old = CUTOFF - timedelta(days=40)
+    docs = [
+        *(_document(f"zoom://past{i}", old) for i in range(past)),
+        *(_document(f"zoom://untimed{i}", None) for i in range(3)),
+        _document("zoom://inside", CUTOFF),
+    ]
+
+    async def scenario() -> tuple[list[Item], int]:
+        ch = clickhouse_local.KeptCH(tmp_path, clickhouse_local.ddl("documents"))
+        await ch.insert("loom.documents", docs)
+        return await gov.plan_items(
+            ORG,
+            NS,
+            TAG,
+            types=["meeting_transcript"],
+            cutoff=CUTOFF,
+            ch=ch,  # type: ignore[arg-type]
+        )
+
+    if refused:
+        with pytest.raises(ScopeTooLargeError):
+            asyncio.run(scenario())
+        return
+    items, unknown = asyncio.run(scenario())
+    assert ([i.uri for i in items], unknown) == (["zoom://past0", "zoom://past1"], 3)
 
 
 # ---- chat threads ----

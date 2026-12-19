@@ -27,8 +27,8 @@ import pytest
 from server import boot
 from server.cli import doctor
 from server.core import pg
+from server.core.vectors.index import budget, pg_state
 from server.core.vectors.index import domain as vi
-from server.core.vectors.index import pg_state
 from server.core.vectors.index import state as index_state
 from server.erasure.app import replay, saga_steps
 from server.erasure.store import mutations, pg_ledger, steps_ledgers, steps_memory, steps_pg
@@ -47,10 +47,9 @@ NOW_MS = 1_800_000_000_000
 
 
 @pytest.fixture(autouse=True)
-def _caps(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Both indexes turned on, so no statement is left out for a cap of 0."""
-    monkeypatch.setattr(settings, "knowledge_vector_index_max_namespaces_per_org", 4)
-    monkeypatch.setattr(settings, "memory_vector_index_max_namespaces_per_org", 4)
+def _on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every index turned on, so no statement is left out for a budget of 0."""
+    monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", None)
 
 
 @pytest.fixture
@@ -96,7 +95,6 @@ async def _every_statement(spec: vi.IndexSpec) -> None:
     await index_state.build_states(spec)
     await index_state.build_state(spec, ORG, "a")
     await index_state.org_build_states(spec, ORG)
-    await index_state.other_graph_bytes([spec], spec, ORG, "a")
     await index_state.state_rows(spec, ORG, fresh=True)
 
 
@@ -114,7 +112,6 @@ def _in_order(spec: vi.IndexSpec) -> list[str]:
         sql.build_states,
         sql.build_state,
         sql.org_build_states,
-        sql.other_graph_bytes,
         sql.state,
     ]
 
@@ -135,7 +132,6 @@ async def test_the_document_index_state_is_postgres_s_alone(ch: RecordingCH, db:
         pg_state.BUILD_STATES,
         pg_state.BUILD_STATE,
         pg_state.ORG_BUILD_STATES,
-        pg_state.GRAPH_BYTES,
         pg_state.STATE,
     ]
     # What the writes left, read back.
@@ -147,23 +143,18 @@ async def test_the_document_index_state_is_postgres_s_alone(ch: RecordingCH, db:
 
 async def test_the_memory_index_state_stays_in_clickhouse(ch: RecordingCH, db: FakePg) -> None:
     """Under the Postgres authority the memory index's state, which ClickHouse keeps in
-    both modes, sends ClickHouse's statements and no Postgres one, its purge request and
-    the `size` slot, which only it writes, included."""
+    both modes, sends ClickHouse's statements and no Postgres one, its purge request
+    included."""
     # The namespace holds a method, so its purge request is written.
     method = {"namespace": "a", "slot": vi.METHOD, "value": vi.HNSW}
     ch.on(index_state.sql(MEMORY_INDEX).state, [method])
     await _every_statement(MEMORY_INDEX)
-    await index_state.write_size(MEMORY_INDEX, ORG, "a", detail="{}", actor="t")
     await index_state.request_purge(MEMORY_INDEX, ORG, "a", actor="t")
     sql = index_state.sql(MEMORY_INDEX)
     assert _on_state_table(ch, MEMORY_INDEX.state_table) == [
         *_in_order(MEMORY_INDEX),
-        sql.write_size,
         sql.write_purge,
     ]
-    assert db.sent == []
-    with pytest.raises(ValueError):
-        await index_state.write_size(DOCUMENT_INDEX, ORG, "a", detail="{}", actor="t")
     assert db.sent == []
 
 
@@ -307,15 +298,30 @@ async def _reads_hnsw() -> None:
     assert verified is not None and verified.states["a"].method == vi.HNSW
 
 
-async def test_the_graph_bytes_sum_both_stores(ch: RecordingCH, db: FakePg) -> None:
-    """The document index's ready graphs are read from Postgres, the memory index's
-    from ClickHouse, and the asking namespace's own graph is left out."""
+async def test_the_admission_counts_the_graphs_of_both_stores(
+    ch: RecordingCH, db: FakePg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The document index's ready graphs are summed by Postgres, the memory index's by
+    ClickHouse, and the asking namespace's own graph is replaced, not added. The
+    refusal reads three sums of the ready graphs, of the deployment, the org and the
+    namespace, and no row."""
     for ns, size in (("a", 5), ("b", 7)):
         db.put(ORG, ns, vi.METHOD, vi.HNSW)
         db.put(ORG, ns, vi.BUILD, vi.READY, {"graph_bytes": size})
-    ch.on("FROM loom.memory_vector_state", [{"bytes": 100}])
-    assert await index_state.other_graph_bytes(INDEX_SPECS, DOCUMENT_INDEX, ORG, "a") == 107
-    assert await index_state.other_graph_bytes(INDEX_SPECS, MEMORY_INDEX, ORG, "a") == 112
+    db.put(ORG, "c", vi.METHOD, vi.BRUTE_FORCE)
+    db.put(ORG, "c", vi.BUILD, vi.READY, {"graph_bytes": 10**9})  # no search reads it
+    memory = index_state.sql(MEMORY_INDEX)
+    held = {"deployment": 100, "org_bytes": 100, "namespace_bytes": 0}  # "m"'s graph
+    ch.on(memory.graph_bytes_held, [held])
+    build = budget.BuildRequest(ORG, "a", "documents", rows=1_000, dim=4)
+    need = budget.graph_model_bytes([1_000], 4)
+    monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", need + 107)
+    assert await budget.refusal(build, specs=INDEX_SPECS) == ""
+    assert db.sent == [(pg_state.GRAPH_BYTES_HELD, (ORG, "a"))]
+    assert [c.params for c in ch.calls] == [{"org": ORG, "ns": "a"}]
+    monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", need + 106)
+    refused = await budget.refusal(build, specs=INDEX_SPECS)
+    assert refused == "vector_index_memory_budget_bytes"
     assert _on_state_table(ch, DOCUMENT_INDEX.state_table) == []
 
 

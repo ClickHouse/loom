@@ -24,6 +24,7 @@ SITES = {
     "server/identity/store/namespace_census.py::in_use": "orgs",
     "server/identity/store/namespace_census.py::_org_probe": "orgs",
     "server/insights/store/usage.py::held_ch_bytes": "source",
+    "server/insights/store/usage_measures.py::storage_by_namespace": "source",
     # Never a mirror's rows through the guard.
     "server/cli/authority_mover.py::_staging": "a Postgres temporary table",
     "server/cli/cell_scan.py::reverse_clickhouse": "DESCRIBE reads no rows",
@@ -31,7 +32,7 @@ SITES = {
     "server/cli/cell_scan.py::ch_scan_sql": "judge_clickhouse never scans a mirror",
     "server/cli/cell_writers.py::_view_reads_outside": "a message",
     "server/cli/doctor.py::_doctor_llm_provider_check": "a message",
-    "server/core/chdb.py::_command_with": "chDB, which runs without Postgres",
+    "server/core/chdb.py::_with_tables": "chDB, which runs without Postgres",
     "server/core/chdb.py::_fenced_insert": "chDB, which runs without Postgres",
     "server/core/rmt_carry.py::_processes_sql": "system.processes",
     "server/core/rmt_carry.py::_newest_versions": "a carried memory table",
@@ -50,6 +51,7 @@ SITES = {
     "server/insights/store/analysis.py::count_rows": "the analyst user's own client",
     "server/insights/store/analysis.py::read_unsigned": "the analyst user's own client",
     "server/insights/store/provider_publish.py::publish_prepared_table": "embedding tables",
+    "server/insights/store/usage_measures.py::compute_sql": "both ledger streams",
     "server/insights/store/provider_verify.py::verify_reembedded_target": "embedding tables",
     "server/memory/store/code_links.py::sweep_page": "the code-link and event-ref tables",
     "server/memory/store/code_links.py::_drop_unlinkable": "the code-link and event-ref tables",
@@ -68,12 +70,13 @@ SITES = {
 SKIP_SITES: set[str] = set()
 
 # The modules that read a mirror's ClickHouse rows as they stand, with no barrier: the boot
-# copies read the tables they copy to their heads, and the held-bytes meter counts rows: a
-# stale row holds as many bytes as a fresh one.
+# copies read the tables they copy to their heads, and the held-bytes meter and
+# cost.summary's storage measure count rows: a stale row holds as many bytes as a fresh one.
 SOURCE_READERS = {
     "server/core/pg_code_repos.py",
     "server/core/pg_registry.py",
     "server/insights/store/usage.py",
+    "server/insights/store/usage_measures.py",
 }
 
 # The modules that declare scopes for their callers: the registry's `skipping` and

@@ -1,7 +1,9 @@
 """The Postgres-mode check on the tables a release moves to Postgres: once the one-time step
 `table_copied:<table>` of `boot.MODE_STEPS` has passed (its row in `loom.mode_step_passes`,
 `server/core/mode_steps.py`), no server statement reads or writes the ClickHouse table
-<table> but the step's own and org deletion's. It reads system.query_log at the end of each
+<table> but the step's own, org deletion's, and the erasure reclaim pass's `APPLY DELETED
+MASK`, which drops rows a delete already masked (such as the step's own) and changes no row
+a read sees (`server/erasure/workers/reclaim.py`). It reads system.query_log at the end of each
 run of the suite (`conftest._moved_tables_left_alone`), so it covers every path the run
 drove; tests/unit/test_moved_auth_tables.py covers the sites a census can see.
 
@@ -19,12 +21,13 @@ _COPIED = "table_copied:"
 
 # Reads and writes: a backup, a restore or a schema check names the table too.
 _STATEMENTS = """
-SELECT splitByChar(' ', log_comment)[1] AS tag, query_kind, count() AS n, any(query) AS query
+SELECT splitByChar(' ', log_comment)[1] AS tag, query_kind, count() AS n, any(query) AS example
 FROM system.query_log
 WHERE type != 'QueryStart' AND has(tables, {table:String})
   AND event_time_microseconds >= fromUnixTimestamp64Micro({done_us:Int64})
   AND query_kind IN ('Select', 'Insert', 'Delete', 'Update', 'Alter')
   AND log_comment != '' AND tag NOT IN {exempt:Array(String)}
+  AND NOT (tag = {mask_tag:String} AND positionCaseInsensitive(query, 'APPLY DELETED MASK') > 0)
 GROUP BY tag, query_kind
 ORDER BY tag, query_kind
 """
@@ -50,10 +53,11 @@ async def copies_done(dsn: str) -> dict[str, datetime]:
 
 def statements_after_copy(client: Any, database: str, done: dict[str, datetime]) -> list[str]:
     """The server statements on the ClickHouse table of each passed copying step since it
-    passed, but the step's and org deletion's; a table ClickHouse does not hold is named
-    too, so a misnamed step cannot pass."""
+    passed, but the step's, org deletion's and the reclaim pass's mask; a table ClickHouse does
+    not hold is named too, so a misnamed step cannot pass."""
     from server import boot
     from server.erasure.app import org_delete
+    from server.erasure.workers import reclaim
 
     client.command("SYSTEM FLUSH LOGS query_log")
     found = []
@@ -66,9 +70,10 @@ def statements_after_copy(client: Any, database: str, done: dict[str, datetime])
             continue
         done_us = int(done[step].timestamp() * 1_000_000)
         exempt = [f"boot.{step}", f"worker.{org_delete.WORKER}"]
-        params = {"table": table, "done_us": done_us, "exempt": exempt}
+        mask_tag = f"worker.{reclaim.WORKER}"
+        params = {"table": table, "done_us": done_us, "exempt": exempt, "mask_tag": mask_tag}
         for r in client.query(_STATEMENTS, parameters=params).named_results():
             found.append(
-                f"{table}: {r['n']} {r['query_kind']} under {r['tag']!r}, e.g. {r['query'][:300]}"
+                f"{table}: {r['n']} {r['query_kind']} under {r['tag']!r}, e.g. {r['example'][:300]}"
             )
     return found

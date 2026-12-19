@@ -485,6 +485,65 @@ describe("AddSourceDialog", () => {
     edit({ ...shared, mine_decisions: undefined });
     expect(screen.queryByRole("switch", { name: MINING })).toBeNull();
   });
+
+  async function chooseAuthorTags(label: string) {
+    await userEvent.click(await screen.findByLabelText("Author tags"));
+    const options = (await screen.findAllByRole("dialog")).at(-1) as HTMLElement;
+    await userEvent.click(within(options).getByText(label));
+  }
+
+  // An option the request dropped would leave the kind's default; one sent for the kind's
+  // default would store a value the person never chose; one shown for a connected account's
+  // source would offer a choice the server refuses.
+  it("the author tags are sent only once chosen, on add and on edit", async () => {
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => addResult(dryRun));
+    renderAdd();
+    await fill();
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await screen.findByText(/lists 12 documents/);
+    expect(sentBody(0)).not.toHaveProperty("kind_options");
+    await chooseAuthorTags("On");
+    // The check did not read the option: the add stays on.
+    expect(screen.getByRole("button", { name: "Add source" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "Add source" }));
+    await waitFor(() => expect(addKnowledgeSource).toHaveBeenCalledTimes(2));
+    expect(sentBody(1)).toMatchObject({ kind_options: { author_tags: true }, dry_run: false });
+    expect(unlabeledControls(document.body)).toEqual([]);
+    fireEvent.click(screen.getByRole("radio", { name: "My connected account" }));
+    expect(screen.queryByLabelText("Author tags")).toBeNull();
+    cleanup();
+
+    vi.mocked(updateKnowledgeSource).mockResolvedValue({
+      ...addResult(false),
+      items: [],
+      include: [],
+      added: [],
+      removed: [],
+    });
+    const edit = (source: KnowledgeSource) =>
+      render(<EditSourceItemsDialog {...NS} source={source} canManage onClose={() => {}} onUpdated={() => {}} />);
+    edit({ ...EDITED, kind_options: { author_tags: null }, author_tag_types: [] });
+    await chooseAuthorTags("Off");
+    await userEvent.click(screen.getByRole("button", { name: "Review changes" }));
+    expect(await screen.findByText(/author tags turned off\./)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(updateKnowledgeSource).toHaveBeenCalledExactlyOnceWith(NS, "decks", {
+      kind_options: { author_tags: false },
+    });
+    cleanup();
+    // A stored value is not offered back to the kind's default, which an update cannot send.
+    edit({ ...EDITED, kind_options: { author_tags: true }, author_tag_types: ["", "meeting_transcript"] });
+    await userEvent.click(await screen.findByLabelText("Author tags"));
+    const options = (await screen.findAllByRole("dialog")).at(-1) as HTMLElement;
+    expect(within(options).queryByText("Kind default")).toBeNull();
+    cleanup();
+    // A source that takes no options, and an older server's answer, have no select.
+    edit({ ...EDITED, kind_options: null });
+    expect(screen.queryByLabelText("Author tags")).toBeNull();
+    cleanup();
+    edit(EDITED);
+    expect(screen.queryByLabelText("Author tags")).toBeNull();
+  });
 });
 
 const MINING = "Mine decisions from these documents";

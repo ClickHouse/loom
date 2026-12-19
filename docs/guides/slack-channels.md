@@ -348,6 +348,39 @@ deleted, archived or without the app is refused with `SOURCE_UNREACHABLE`, namin
 After Read again, Loom still follows deletions in Slack of the threads it kept from
 before.
 
+## When the token is revoked
+
+A turn whose token Slack refuses with `token_revoked`, `account_inactive` or
+`team_access_not_granted` starts a clock, `sync.revoked_since`, and every later turn
+refused with one of those words keeps it running. Slack answers these words for a token
+whose app was removed from the workspace, whose bot user or workspace was deleted, or
+that the workspace no longer lets in. After a day of such turns the source's status is
+`credential_revoked`, its Sources row reads **Credential revoked**, and `ops.incidents`
+lists it among the org's failing sources.
+
+Once the clock has run `LOOM_KNOWLEDGE_SOURCE_REVOKED_PURGE_DAYS` (10 days by default, at
+most 14), Loom deletes the source's live copies for good, as a privacy removal with the
+cause `credential_revoked`: they leave every read at once, and `knowledge.restore`
+answers `purged`. A document under a legal hold waits for the hold's end. A copy the
+source had already retired, such as a document of a channel you removed from the source,
+is not live: it stays restorable until its restore window ends, and its versions are
+deleted 90 days after it was retired. When no live copy is left, Loom writes one
+`knowledge.source.copies_purged` row to the audit log, naming the source, the cause and
+how many documents were removed and deferred: the receipt. `sync.revoked_purge_at` says
+when the deletion is due, and `loom knowledge source list` prints it on standard error
+with the command that stops it:
+
+```bash
+loom knowledge source rotate --namespace eng --name eng-slack --credential-file app-token.txt
+```
+
+A rotation before then clears the clock and deletes nothing, and so does a turn whose
+token passes or is refused with any other word, such as `invalid_auth`, which Slack also
+answers for a call from outside the workspace's allowed IP ranges. A turn that gets no
+answer about the token, a rate limit or a Slack outage, keeps the clock. Once the
+deletion has begun, a rotation stops it and lets Loom read the source again, and
+`knowledge.restore` cannot bring back what it deleted.
+
 ## Sizing
 
 A Slack turn's calls take at most a quarter of a sync pass's 450-second start window, and

@@ -91,7 +91,7 @@ Grant another subject (user or service-account) viewer / writer / admin role on 
 
 Give a person a role on a namespace by login handle or email.
 
-`POST /v1/grants.invite` · MCP `loom_grants_invite` · role `admin` · write · audited · not listed under the MCP `all` toolset · experimental
+`POST /v1/grants.invite` · MCP `loom_grants_invite` · role `admin` · write, no replay · audited · not listed under the MCP `all` toolset · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |

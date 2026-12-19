@@ -20,6 +20,8 @@ from server.tracker.store.source import contract_reports as reports
 from tests.unit.clickhouse_local import CLICKHOUSE, run
 from tests.unit.test_tracker_sources import _full_schema
 
+pytestmark = pytest.mark.usefixtures("seed_relations")
+
 DB = "qa_intelligence"
 
 
@@ -152,7 +154,7 @@ def test_family_json_covers_the_json_column_types() -> None:
 
 
 def test_every_alias_names_only_columns_the_contract_lacks_and_reads_families_it_knows():
-    families = {"String", "UInt", "Int", "Float", "DateTime", "UUID", "JSON"}
+    families = {"String", "UInt", "Int", "Float", "DateTime", "UUID", "JSON", "Array(String)"}
     for table, cols in rc.ALIASES.items():
         # an optional table's statements read past its minimum, and each such column
         # may default
@@ -201,11 +203,10 @@ def test_rewrite_projects_the_aliases_onto_every_reference_and_keeps_final() -> 
         prs_inner.count(" has_test") == 1
         and prs_inner.split(",")[0].strip() in rep.columns["github_prs"]
     )
-    # the view is read without FINAL and stays that way
-    assert (
-        f", severity AS severity_level, toUInt8(metadata.has_test.:Bool) AS has_test FROM {DB}.qa_bugs) WHERE"
-        in out
-    )
+    # the view is read without FINAL and stays that way; as an optional table, a column
+    # the statements read that it lacks reads a typed default
+    assert ", severity AS severity_level, toUInt8(metadata.has_test.:Bool) AS has_test, " in out
+    assert f", '' AS audience FROM {DB}.qa_bugs) WHERE" in out
     # untouched: the edge table, a table of another database, a longer name
     other = f"SELECT 1 FROM {DB}.edges JOIN other.github_prs FINAL USING x, {DB}.github_prs_stats"
     assert rep.rewrite(other, DB) == other
@@ -249,6 +250,8 @@ async def test_rows_rewrites_after_the_gate_cached_the_report(monkeypatch) -> No
                 for t, cols in _live_described().items()
                 for c, ty in cols.items()
             ]
+        if "AS sampled" in sql:  # the check's feature sample
+            return []
         seen.append(sql)
         return [{"n": 1}]
 

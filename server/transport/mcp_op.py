@@ -404,6 +404,11 @@ _INSTEAD: dict[str, str] = {
         "in the dashboard, a source's Privacy and retention… → Exclusion rules",
         "`loom sources rules` (the SDK CLI)",
     ),
+    "knowledge.source.import_archive": person_decision(
+        "over HTTP or an SDK, where a namespace admin previews a chat source's archive "
+        "import or cancels one",
+        "the CLI's `loom call` with this operation",
+    ),
     "cost.summary": operator_read(
         "on the dashboard's Usage page", "the CLI's `loom call` with this operation"
     ),
@@ -436,6 +441,10 @@ _INSTEAD: dict[str, str] = {
     "tracker.source.add": _TRACKER_CREDENTIAL,
     "tracker.source.inspect": _TRACKER_CREDENTIAL,
     "tracker.source.rotate": _TRACKER_CREDENTIAL,
+    "tracker.source.set_audience": person_decision(
+        "the dashboard's Trackers list on the Repositories page (Edit audience)",
+        "the CLI's `loom call` with this operation",
+    ),
     # The dashboard sets no sign-in connection.
     "org.sso.set": _credential_instead(
         "an org admin sets the org's sign-in secret through the API or an SDK"
