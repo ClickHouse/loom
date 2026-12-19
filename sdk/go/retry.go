@@ -21,19 +21,20 @@ import (
 type operationPolicy struct {
 	idempotent bool
 	readOnly   bool
-	// False where the server keeps no answer of a keyed call (`replays: false`), so a
-	// resend under the same key runs the operation again.
+	// False where the operation declares `replays=False`: the server keeps no answer of a
+	// keyed call, so a resend under the same key runs it again. A read-only operation
+	// keeps none either, whatever it declares.
 	replays bool
 }
 
-// replayable reports whether the client keys a call and resends it after an ambiguous
+// resendable reports whether the client keys a call and resends it after an ambiguous
 // failure: an idempotent operation that is not read-only.
-func (p operationPolicy) replayable() bool { return p.idempotent && !p.readOnly }
+func (p operationPolicy) resendable() bool { return p.idempotent && !p.readOnly }
 
 // deduplicated reports whether the server answers a resend under the call's key with the
 // first answer. An operation that keeps no replay runs again instead, which is safe for an
 // idempotent one.
-func (p operationPolicy) deduplicated() bool { return p.replayable() && p.replays }
+func (p operationPolicy) deduplicated() bool { return p.resendable() && p.replays }
 
 // TimeoutRetryMode controls retries when the request may already have run.
 type TimeoutRetryMode string
@@ -196,7 +197,7 @@ func (p RetryPolicy) retryNetwork(err error, op operationPolicy) bool {
 		return p.RetryConnectionErrors
 	}
 	return (p.RetryTimeouts == RetryTimeoutAlways ||
-		p.RetryTimeouts == RetryTimeoutReplayable && op.replayable()) && ambiguousNetwork(err)
+		p.RetryTimeouts == RetryTimeoutReplayable && op.resendable()) && ambiguousNetwork(err)
 }
 
 func ambiguousNetwork(err error) bool {

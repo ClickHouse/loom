@@ -59,9 +59,9 @@ memory_copy_rule_run = Operation(
     input_model=MemoryCopyRuleRunInput,
     output_model=MemoryCopyRuleRunOutput,
     handler=handle_copy_rule_run,
-    # Not idempotent: each call answers from what the two namespaces hold when it runs, so
-    # a repeat of a run finds its proposals, writes nothing and answers `applied: 0`. A
-    # resend under the same idempotency key is answered with the first call's answer.
+    # Not idempotent: a repeat finds the first call's proposals, answers `applied: 0` and
+    # replaces the rule's last run with that empty one, so a retry loses what the first
+    # call proposed. A resend under the same idempotency key gets the first call's answer.
     idempotent=False,
     required_role=Role.WRITER,
     # The counts, and for a run that wrote the key, id and hash of each proposal.

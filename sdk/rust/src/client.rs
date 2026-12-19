@@ -894,7 +894,8 @@ impl Client {
             }
             log::warn!(target: "clickhouse_loom", "{op} retry status={status} attempt={attempt} wait_ms={} rid={request_id}", delay.as_millis());
             // A resend under another principal misses the server's replay of this attempt
-            // (`same_principal` below); an operation that keeps no replay runs again anyway.
+            // (the `same_principal` check on the next 401); an operation that keeps no replay
+            // runs again anyway.
             if server_replays
                 && match &error {
                     Error::Transport(transport) => !transport.is_connect(),
