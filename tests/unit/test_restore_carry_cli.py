@@ -1093,6 +1093,8 @@ def test_an_erasure_completed_before_the_backup_s_end_is_not_run_in_a_copy_of_it
         out, err = capsys.readouterr()
         assert "not carried: it completed before the backup's end and the clocks' skew" in out
         assert "the copy holds 1 rows of its scope" in out
+        again = "send `erasure.request` again for the scope its line in the record names"
+        assert f"no step runs; {again}: that request deletes them all" in out
         assert "1 erasures are not carried" in err
     # Within the skew of the end's second; past it, every table was copied before.
     edge = _erasure(end + timedelta(seconds=CLOCK_MARGIN_S, milliseconds=500))

@@ -1177,8 +1177,9 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   When the copy holds a row of its scope, as its census counts them, the entry is not
   carried: the apply runs no step, writes nothing for it and exits 3. An `erasure.request`
   sent again for the scope the record's line of that erasure names deletes every row of it
-  the copy holds, those written since too, and so does the recovery worker once the
-  deployment runs when the copy holds the saga unfinished. A speaker's saga fences no
+  the copy holds, those written since too, a speaker's with the selection
+  `erasure.speaker_preview` previews again, as below, and so does the recovery worker once
+  the deployment runs when the copy holds the saga unfinished. A speaker's saga fences no
   write, so one requested before that time is not carried in such a copy either. In a copy
   that holds none it runs again. A completed row of the saga that the copy holds stands
   for the erasure only when it completed at the file's time for it, both stamped to the
@@ -1265,11 +1266,11 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
 
 The apply runs an erasure again under its own id, tombstones a key the copy still serves
 at a version older than its delete or sweep, over a lock the copy holds (the delete came
-after its unlock, which the restore lost) once it wrote that head's history row where the
+after its unlock, which the restore lost), first writing that head's history row where the
 copy lacks it (a redaction of its version then reaches the row and the tombstone, which
-copies its text), finishes a tombstone an earlier apply of the
-file wrote and stopped after (it retires the rows derived from the value and writes the
-audit row), scrubs again a version the copy holds unredacted, or holds scrubbed by a
+copies its text), finishes a tombstone an earlier apply of the file wrote and stopped
+after (it retires the rows derived from the value and writes the audit row), and scrubs
+again a version the copy holds unredacted, or holds scrubbed by a
 redaction that may not have reached its derived rows and no apply has ended since, in
 place when it is the copy's head (the write that replaced it was lost with the restore),
 read by the head's own mark when the copy lacks its history row, which a backup that

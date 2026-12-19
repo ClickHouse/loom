@@ -3120,14 +3120,13 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
 
 def _scope_not_carried(e: dict[str, Any], why: str) -> str:
     """The line of an erasure other than a session's that is not carried, for `why`, and
-    what to send again: a speaker's ledger row holds the stored form, which
-    `erasure.request` refuses."""
+    what to send again (`_PREVIEW_AGAIN` for a speaker's)."""
     again = (
         _PREVIEW_AGAIN
         if e["scope_type"] == "speaker"
         else "send `erasure.request` again for the scope its line in the record names"
     )
-    return f"not carried: {why}: no step runs; {again}, which deletes them all"
+    return f"not carried: {why}: no step runs; {again}: that request deletes them all"
 
 
 def _held_by_earlier_run() -> str:
