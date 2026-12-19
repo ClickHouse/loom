@@ -1186,7 +1186,7 @@ Undo a `knowledge.delete` or `knowledge.bulk_delete` of one document.
 | `restored` | `bool` | True when the document and its chunks were made live again. |
 | `reason` | `Literal['', 'not_found', 'live', 'revision_mismatch', 'not_restorable', 'expired', 'purged', 'moved']` | Why nothing was restored, "" when it was (the reasons: docs/features/knowledge.md). |
 | `moved_to` | `str` | With reason `moved`: the namespace the document went to, where it is restored (from that namespace's Recently deleted, when it was deleted there) or moved back from, when the caller may read it; "" otherwise. |
-| `purge_cause` | `Literal['', 'retention', 'store_deleted', 'rule', 'channel_change', 'optout', 'erasure', 'credential_revoked']` | With reason `purged`: what removed it: retention, store_deleted, rule, channel_change, optout, erasure or credential_revoked; "" otherwise. |
+| `purge_cause` | `Literal['', 'retention', 'store_deleted', 'rule', 'channel_change', 'optout', 'erasure', 'credential_revoked', 'source_removed']` | With reason `purged`: what removed it: retention, store_deleted, rule, channel_change, optout, erasure, credential_revoked or source_removed; "" otherwise. |
 | `purged_at` | `datetime \| None` | With reason `purged`: when it was purged, or when it was removed while its purge is still to run (UTC); null otherwise. |
 | `doc_id` | `str` | The id of the document the answer is about: the restored one, the live one, or the deleted one left retired. |
 | `revision` | `int \| None` | That document's revision; None when no document was found. |
@@ -1430,11 +1430,14 @@ Keep documents of one source out of it, or let them back in.
 | `name` | `str` | required | The source name. |
 | `add` | `list[str]` | *(computed)* | Addresses (`source_uri`) of the source's copies to exclude; default none. |
 | `remove` | `list[str]` | *(computed)* | Addresses of excluded documents to let back in; default none. |
+| `mode` | `Literal['restorable', 'privacy']` | `'restorable'` | restorable (default). privacy is refused here: a removal for good is a document rule (knowledge.source.set_rules) with its dry run and confirm. |
+| `reason` | `Literal['privacy', 'legal', 'quality', 'other'] \| None` | `None` | Why: privacy, legal, quality or other; default other. |
+| `requester` | `str` | `''` | Who asked: an email address or a Loom principal (user:<id>); default the caller. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `name` | `str` | The source the list belongs to. |
-| `excluded` | `int` | How many documents the list holds now. |
+| `excluded` | `int` | How many documents the list holds now; 0 for a mirrored source, whose list is withheld as knowledge.source.list and inspect withhold it. |
 | `retired` | `list[str]` | The addresses of the copies this call retired. |
 
 ## `knowledge.source.import_archive`
@@ -1504,7 +1507,7 @@ One document source: its items, sync state, documents and who reads its copies.
 | `author_tag_types` | `list[str] \| None` | The document item types (metadata `source_item_type`, '' for a kind's plain documents) the stored `author_tags` choice covers; None when `kind_options` is. |
 | `worker` | `KnowledgeSourceWorker \| None` | A source worker's registration: how it reads and what it runs on; None for every other source. |
 | `assignment` | `KnowledgeSourceAssignment \| None` | The assignment of a source assigned to a worker subject, as the subject that assigned it wrote it; None for any other caller and every other source. |
-| `exclusions` | `list[KnowledgeSourceExclusion]` | The documents the source's exclusion list keeps out of it, in the order they were excluded, at most 1,000; [] for a list that cannot be read. |
+| `exclusions` | `list[KnowledgeSourceExclusion]` | The documents the source's exclusion list keeps out of it, in the order they were excluded, at most 1,000; [] for a list that cannot be read, and for a mirrored source, whose list is withheld. |
 | `channels` | `list[KnowledgeSourceChannel]` | Slack only, to a caller shown the items: each channel with its name, status and when reading started; [] otherwise. |
 | `backfill_days` | `int \| None` | Slack only, to a caller shown the items: how many days before each channel was added its threads are also read; None otherwise. |
 | `notice` | `str` | Slack only, to a caller shown the items: the notice to post in each channel, as it reads for the source now; '' otherwise, and when it could not be built. |
@@ -1685,14 +1688,18 @@ Retire a registered document source: its registry row goes inactive and its cred
 | `namespace` | `str` | required | The namespace the source's documents live in. |
 | `name` | `str` | required | The source name. |
 | `confirm` | `str` | required | Type the source name to confirm. |
-| `delete_documents` | `bool` | `False` | Retire a namespace source's documents (default keep); implied for a mirrored source and for one assigned to a worker subject. |
+| `delete_documents` | `bool` | `False` | Remove every copy of the source's documents for good (default false); MCP refuses it. |
+| `reason` | `Literal['privacy', 'legal', 'quality', 'other'] \| None` | `None` | Why: privacy, legal, quality or other; default privacy, with delete_documents only. |
+| `requester` | `str` | `''` | Who asked: an email address or a Loom principal (user:<id>); default the caller. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `name` | `str` | The source retired. |
-| `documents_pending` | `int` | Live documents still to be retired: a namespace source's with `delete_documents` (zero without it), and an assigned source's copies the call did not retire itself; always zero for a mirrored source because its counts are withheld. |
+| `documents_pending` | `int` | Live documents still to go that the call did not remove or retire itself: a namespace source's with `delete_documents` (zero without it), and an assigned source's copies; always zero for a mirrored source because its counts are withheld. |
 | `documents_on_hold` | `int` | With `delete_documents`: the source's live documents a legal hold preserves. |
 | `copies` | `str` | What the call does to a worker source's stored copies: `kept`, `retiring`, `expiring` or `none`; '' for any other source. |
+| `documents_withheld` | `bool` | True when a removal for good of a mirrored source's documents answers no count: a mirror's counts are withheld, and the change row keeps it. |
+| `change_id` | `str` | With `delete_documents`: the source's change that records the removal, with its reason, requester and the copies it found. '' without it. |
 
 ## `knowledge.source.rotate`
 
@@ -2028,7 +2035,7 @@ Assign a document source to a worker subject, or change that assignment: the sub
 
 Preview an assignment of a document source to a worker subject and write nothing.
 
-`POST /v1/knowledge.source.worker_assign_preview` · MCP `loom_knowledge_source_worker_assign_preview` · role `admin` · write · not listed under the MCP `all` toolset · experimental
+`POST /v1/knowledge.source.worker_assign_preview` · MCP `loom_knowledge_source_worker_assign_preview` · role `admin` · write, no replay · not listed under the MCP `all` toolset · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |

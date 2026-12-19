@@ -26,7 +26,15 @@ Kind = Literal["meeting", "chat"]
 TimePrecision = Literal["turn", "marker", "section"]
 KINDS: tuple[Kind, ...] = get_args(Kind)
 TIME_PRECISIONS: tuple[TimePrecision, ...] = get_args(TimePrecision)
-ITEM_TYPES = ("meeting_transcript", "slack_thread", "slack_channel_day", "other_document")
+ITEM_TYPES = (
+    "meeting_transcript",
+    "slack_thread",
+    "slack_channel_day",
+    "issue_thread",
+    "other_document",
+)
+# The item types whose participants' store ids are Slack member ids.
+SLACK_ITEM_TYPES = frozenset({"slack_thread", "slack_channel_day"})
 # Who wrote a turn: a person, a bot (an integration, app or webhook account) or an agent.
 AuthorKind = Literal["person", "bot", "agent"]
 AUTHOR_KINDS: tuple[AuthorKind, ...] = get_args(AuthorKind)
@@ -92,14 +100,19 @@ class TurnMap:
     # each file playing from 0:00; 1 for one recording; 0 for chat and Meet exports.
     recording_files: int = 0
 
+    def slack_keyed(self) -> bool:
+        """Whether a participant's store id is a Slack member id: a Slack thread or
+        channel-day. An issue thread's store ids are its tracker's."""
+        return self.kind == "chat" and self.item_type in SLACK_ITEM_TYPES
+
     def speaker_keys(self) -> tuple[str, ...]:
-        """The distinct keys of every participant (name, email and, in a chat, the store
-        id as a Slack id; a meeting store's user id is never keyed) and of every turn's
-        label, sorted, an empty one dropped."""
+        """The distinct keys of every participant (name, email and, in a Slack item, the
+        store id as a Slack id; another store's user id is never keyed) and of every
+        turn's label, sorted, an empty one dropped."""
         keys = {speaker_key("name", t.speaker) for t in self.turns}
         for p in self.participants:
             keys |= {speaker_key("name", p.name), speaker_key("email", p.email)}
-            if self.kind == "chat":
+            if self.slack_keyed():
                 keys.add(speaker_key("slack_id", p.store_id))
         keys.discard("")
         return tuple(sorted(keys))
@@ -175,11 +188,14 @@ class DiscussionSource(Protocol):
 
 
 def discussion_kind(doc_metadata: Mapping[str, Any]) -> Kind | Literal[""]:
-    """`meeting` for a transcript, `chat` for a Slack document, else '': the one test of
-    whether a document is a discussion."""
+    """`meeting` for a transcript, `chat` for a Slack document or an issue thread, else
+    '': the one test of whether a document is a discussion."""
     if doc_metadata.get("ingested_format") == "transcript":
         return "meeting"
-    if doc_metadata.get("source_kind") == "slack":
+    if (
+        doc_metadata.get("source_kind") == "slack"
+        or doc_metadata.get(source_fields.ITEM_TYPE_KEY) == "issue_thread"
+    ):
         return "chat"
     return ""
 
@@ -187,7 +203,8 @@ def discussion_kind(doc_metadata: Mapping[str, Any]) -> Kind | Literal[""]:
 # `discussion_kind` as a SQL condition on a stored document row's `metadata`.
 DISCUSSION_DOC_SQL = (
     "(JSONExtractString(metadata, 'ingested_format') = 'transcript' "
-    "OR JSONExtractString(metadata, 'source_kind') = 'slack')"
+    "OR JSONExtractString(metadata, 'source_kind') = 'slack' "
+    "OR JSONExtractString(metadata, 'source_item_type') = 'issue_thread')"
 )
 
 
@@ -374,6 +391,7 @@ __all__ = [
     "KINDS",
     "MAX_HIT_TURNS",
     "PASSCODE_PARAMS",
+    "SLACK_ITEM_TYPES",
     "TIME_PRECISIONS",
     "TURNS_CURSOR_CHARS",
     "TURNS_PAGE",

@@ -10594,11 +10594,14 @@ type KnowledgeSourceEntry struct {
 
 // KnowledgeSourceExcludeInput is the request to knowledge.source.exclude.
 type KnowledgeSourceExcludeInput struct {
-	Org       string    `json:"org"`
-	Namespace string    `json:"namespace"`
-	Name      string    `json:"name"`
-	Add       *[]string `json:"add,omitempty"`
-	Remove    *[]string `json:"remove,omitempty"`
+	Org       string           `json:"org"`
+	Namespace string           `json:"namespace"`
+	Name      string           `json:"name"`
+	Add       *[]string        `json:"add,omitempty"`
+	Remove    *[]string        `json:"remove,omitempty"`
+	Mode      *string          `json:"mode,omitempty"`
+	Reason    Optional[string] `json:"reason,omitempty"`
+	Requester *string          `json:"requester,omitempty"`
 }
 
 // KnowledgeSourceExcludeOutput is the response from knowledge.source.exclude.
@@ -10826,23 +10829,27 @@ type KnowledgeSourcePushStatusOutput = PushStatusOutput
 
 // KnowledgeSourceRemoveInput is the request to knowledge.source.remove.
 type KnowledgeSourceRemoveInput struct {
-	Org             string `json:"org"`
-	Namespace       string `json:"namespace"`
-	Name            string `json:"name"`
-	Confirm         string `json:"confirm"`
-	DeleteDocuments *bool  `json:"delete_documents,omitempty"`
+	Org             string           `json:"org"`
+	Namespace       string           `json:"namespace"`
+	Name            string           `json:"name"`
+	Confirm         string           `json:"confirm"`
+	DeleteDocuments *bool            `json:"delete_documents,omitempty"`
+	Reason          Optional[string] `json:"reason,omitempty"`
+	Requester       *string          `json:"requester,omitempty"`
 }
 
 // KnowledgeSourceRemoveOutput is the response from knowledge.source.remove.
 type KnowledgeSourceRemoveOutput struct {
-	IgnoredArgs      *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean       *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored         *bool              `json:"mirrored,omitempty"`
-	Degraded         *[]string          `json:"degraded,omitempty"`
-	Name             string             `json:"name"`
-	DocumentsPending *int64             `json:"documents_pending,omitempty"`
-	DocumentsOnHold  *int64             `json:"documents_on_hold,omitempty"`
-	Copies           *string            `json:"copies,omitempty"`
+	IgnoredArgs       *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean        *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored          *bool              `json:"mirrored,omitempty"`
+	Degraded          *[]string          `json:"degraded,omitempty"`
+	Name              string             `json:"name"`
+	DocumentsPending  *int64             `json:"documents_pending,omitempty"`
+	DocumentsOnHold   *int64             `json:"documents_on_hold,omitempty"`
+	Copies            *string            `json:"copies,omitempty"`
+	DocumentsWithheld *bool              `json:"documents_withheld,omitempty"`
+	ChangeID          *string            `json:"change_id,omitempty"`
 }
 
 // KnowledgeSourceRotateInput is the request to knowledge.source.rotate.
@@ -19257,9 +19264,11 @@ type ReviewEntry struct {
 
 // RuleInput is a model used by Loom operations.
 type RuleInput struct {
-	Kind  string            `json:"kind"`
-	Value map[string]string `json:"value"`
-	Note  *string           `json:"note,omitempty"`
+	Kind      string            `json:"kind"`
+	Value     map[string]string `json:"value"`
+	Note      *string           `json:"note,omitempty"`
+	Reason    Optional[string]  `json:"reason,omitempty"`
+	Requester *string           `json:"requester,omitempty"`
 }
 
 // RuleOut is a model used by Loom operations.

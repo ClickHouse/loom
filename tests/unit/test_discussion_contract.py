@@ -4,6 +4,7 @@ one name normalizer, passcode-free links and which documents are discussions."""
 from __future__ import annotations
 
 import dataclasses
+import json
 import typing
 
 import pytest
@@ -24,6 +25,7 @@ from server.knowledge.domain.discussion import (
     speakers_of,
     strip_passcode,
 )
+from tests.unit.clickhouse_local import CLICKHOUSE, run
 
 
 def _turn(n: int, start: int, end: int, speaker: str = "Ana") -> Turn:
@@ -31,9 +33,13 @@ def _turn(n: int, start: int, end: int, speaker: str = "Ana") -> Turn:
 
 
 def _map(
-    *turns: Turn, people: tuple[Participant, ...] = (), kind: discussion.Kind = "meeting"
+    *turns: Turn,
+    people: tuple[Participant, ...] = (),
+    kind: discussion.Kind = "meeting",
+    item_type: str = "",
 ) -> TurnMap:
-    return TurnMap(kind, "meeting_transcript", None, "turn", None, "", "", people, turns, (), False)
+    item_type = item_type or ("slack_thread" if kind == "chat" else "meeting_transcript")
+    return TurnMap(kind, item_type, None, "turn", None, "", "", people, turns, (), False)
 
 
 def test_clock_and_offset_text() -> None:
@@ -83,10 +89,34 @@ def test_overlapping_turns() -> None:
     assert tm.overlapping(5, 5) == ()
 
 
+# Document metadata as stored, each with the kind `discussion_kind` gives it.
+DOCUMENTS = [
+    ({"ingested_format": "transcript", "source_kind": "recording"}, "meeting"),
+    ({"source_kind": "slack", "source_item_type": "slack_thread"}, "chat"),
+    ({"source_kind": "github", "source_item_type": "issue_thread"}, "chat"),
+    ({"source_kind": "linear", "source_item_type": ""}, ""),
+    ({"source_kind": "notion", "source_item_type": "other_document"}, ""),
+    ({"ingested_format": "pdf"}, ""),
+]
+
+
 def test_which_documents_are_discussions() -> None:
-    assert discussion_kind({"ingested_format": "transcript"}) == "meeting"
-    assert discussion_kind({"source_kind": "slack"}) == "chat"
-    assert discussion_kind({"ingested_format": "pdf"}) == ""
+    assert [discussion_kind(metadata) for metadata, _ in DOCUMENTS] == [k for _, k in DOCUMENTS]
+    assert discussion_kind({"source_item_type": "issue_thread"}) == "chat"
+    # Readers know an issue thread before any source writes one.
+    assert "issue_thread" in discussion.ITEM_TYPES
+    assert discussion.SLACK_ITEM_TYPES < set(discussion.ITEM_TYPES)
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_the_sql_test_of_a_discussion_matches_the_python_one() -> None:
+    for metadata, kind in DOCUMENTS:
+        [row] = run(
+            [],
+            f"SELECT {discussion.DISCUSSION_DOC_SQL} AS hit FROM (SELECT {{m:String}} AS metadata)",
+            {"m": json.dumps(metadata)},
+        )
+        assert bool(row["hit"]) == bool(kind), metadata
 
 
 def test_the_one_name_normalizer() -> None:
@@ -116,8 +146,13 @@ def test_a_map_keys_its_people_and_speakers() -> None:
     )
     assert zoom.speaker_keys() == ("email:ana@acme.com", "name:ana ruiz", "name:ben", "name:cy")
     chat = _map(people=(Participant("Ana", "", "U0AB"),), kind="chat")
-    assert chat.speaker_keys() == ("name:ana", "slack_id:u0ab")
+    assert chat.slack_keyed() and chat.speaker_keys() == ("name:ana", "slack_id:u0ab")
     assert zoom.emails() == ("ana@acme.com",)
+    # An issue thread is a chat whose store ids are its tracker's, never Slack ids.
+    issue = _map(people=(Participant("Ana", "", "U0AB"),), kind="chat", item_type="issue_thread")
+    assert not issue.slack_keyed() and issue.speaker_keys() == ("name:ana",)
+    day = dataclasses.replace(chat, item_type="slack_channel_day")
+    assert day.speaker_keys() == chat.speaker_keys()
 
 
 def test_item_meta_fields() -> None:

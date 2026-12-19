@@ -40,6 +40,7 @@ import os
 import re
 import signal
 import struct
+import subprocess
 import sys
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
@@ -321,6 +322,7 @@ async def run_child(config: Config, data: bytes, request: dict[str, object]) -> 
         cwd=cwd,
         env=env,
         start_new_session=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     stdin, stdout, stderr = proc.stdin, proc.stdout, proc.stderr
     assert stdin is not None and stdout is not None and stderr is not None

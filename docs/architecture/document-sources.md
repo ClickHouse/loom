@@ -844,7 +844,7 @@ ops are drawn by the transport, as for any op that names a namespace.
 assigned it and from a token that wields `platform_admin`
 ([who wields platform_admin](security.md#who-wields-platform_admin)). Any other caller, the
 namespace's administrator included, is answered 403 `SOURCE_MANAGED_BY_REGISTRANT`. Its
-copies always go: `delete_documents` is implied.
+copies always go: restorably, or for good with `delete_documents`.
 
 A copy lives at `source-doc:<source id>:<sha256 of the host's document id>` and carries
 the sync worker's actor. So what a source owns is one key range of `loom.documents`,
@@ -897,8 +897,15 @@ pass, so the bound is that interval when it is the longer one:
 A source reads whole folders, spaces or tables, so a deleted copy returns with the next
 turn. `knowledge.source.exclude` records the refusal instead: the documents a source
 must not hold. It serves a source whose copies live in the namespace itself, one
-assigned to a worker subject and one shown to every reader of its namespace; a mirrored
-source has no list, since each reader's own access decides what its mirror shows.
+assigned to a worker subject and one shown to every reader of its namespace, and a
+mirrored source the sync worker writes into the namespace's mirror. A mirrored source's
+list is read by its turns alone: each reader's own access decides what the mirror shows,
+so its entries keep a copy's mirror address and no title or upstream id, and
+`knowledge.source.inspect`, which every reader of the namespace calls, shows none of
+them. A namespace admin lets one back in by its address. Every live process must enforce
+the list before it changes, since a build before this one writes an excluded mirror copy
+back (503 `OVERLOADED`, reason `rollout_incomplete`;
+[rolling upgrades](rolling-upgrades.md) rule 522).
 
 **The row.** The list is one row of `loom.code_index_state` in the source's namespace,
 keyed `knowledge_source_exclusions:<source name>`. `state_value` is the id of the source
@@ -921,11 +928,13 @@ same source id and detail, read by that key and deleted by the namespace's erasu
 id. Under the namespace's sources lease the op reads the source, applies the gate of
 `knowledge.source.remove`, reads the live copies at the addresses in `add` by one
 statement (`source_uri IN` the addresses, inside the source's key range for an assigned
-source and by its `source:<name>` tag otherwise, under the sync worker's actor), and
+source, by its `source-id:<id>` tag in the mirror for a mirrored one and by its
+`source:<name>` tag otherwise, under the sync worker's actor), and
 refuses with 422 an address that is neither such a copy nor on the list. It then writes
 the list and retires the copies it found through the retirement path, one
-`knowledge.bulk_delete` and one `knowledge.delete` audit row with the reason
-`excluded`. The list is written before the copies are retired, so an upload that reads
+`knowledge.bulk_delete` where the copies live (the namespace, or a mirrored source's
+mirror) and one `knowledge.delete` audit row with the reason `excluded`, none for a
+mirror, whose counts are withheld. The list is written before the copies are retired, so an upload that reads
 the list from then on stores nothing. An entry taken off the list with `remove` records
 a full sync request, which stores the document again. The request is recorded before
 the list is written: a call that fails between the two writes still finds the entry
@@ -1600,8 +1609,8 @@ pull request's to specify.
 In a namespace, a second source that lists a file at an address where a document is
 counts it `skipped`, as today, and fetches no content. No source reads whether another
 is live: an address is free exactly when no document is there. Once the owner's document
-is retired (by today's [retirement rule](../features/knowledge.md#document-sources), its
-`remove` with `delete_documents`), the next source that lists the file writes it as a
+is retired or removed (by the [retirement rule](../features/knowledge.md#document-sources),
+or its `remove` with `delete_documents`), the next source that lists the file writes it as a
 new file under its own tag at its next full listing
 (`knowledge_source_sync_full_interval_seconds`). A kept document (one a `remove` without
 `delete_documents` left) is skipped by every source until `knowledge.delete` removes it,
@@ -1615,10 +1624,10 @@ there. A mirror pays duplicate chunks for a file two mirrored sources reach inst
 A mirrored predecessor never makes `add` of its name answer `SOURCE_DELETE_PENDING`,
 since mirror ownership goes by source id, and it counts toward no source quota while it
 waits; its pending retirement shows to a platform admin only. `remove` with
-`delete_documents` retires the source's documents, as today, and without it they stay as
+`delete_documents` removes the source's documents for good, and without it they stay as
 kept documents, which `add` of the same name refuses to take over
-(`SOURCE_DOCUMENTS_KEPT`, as today). A mirrored source's documents are always retired
-([below](#the-mirror)).
+(`SOURCE_DOCUMENTS_KEPT`). A mirrored source's documents always go: retired, or removed
+for good from the mirror with `delete_documents` ([below](#the-mirror)).
 
 ## Credentials
 
@@ -2218,8 +2227,8 @@ retain checked reads. Each entry gets fresh local state before routing or screen
 the enclosing HTTP request keeps a monotonic mark through later ordinary entries,
 streaming and cleanup. Middleware task boundaries do not clear that owner.
 
-A mirrored source's documents are never kept past it: `remove` retires every one it owns
-(`delete_documents` is implied), and so do a disconnect, a SCIM deactivation, the owner
+A mirrored source's documents are never kept past it: `remove` retires every one it owns,
+or removes them for good with `delete_documents`, and so do a disconnect, a SCIM deactivation, the owner
 check and every retirement of a namespace's sources. Each of them marks the source
 inactive (in the request, or in the turn for the owner check) and leaves the deleting to
 the sync worker, so no request's work depends on how much the mirror holds. The worker

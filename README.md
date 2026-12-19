@@ -130,7 +130,7 @@ uvx --python 3.13 clickhouse-loom-lite
 pipx install --python 3.13 clickhouse-loom-lite && clickhouse-loom-lite
 ```
 
-Loom Lite serves the dashboard at **http://127.0.0.1:7777/**, the HTTP API at `/v1/<op>`, and MCP at `/mcp`, storing data in `~/.loom/lite`. To keep it running across sessions at login on macOS or Linux (`systemd --user`), run `npx @clickhouse/loom-lite service install` (or `clickhouse-loom-lite service install`).
+Loom Lite serves the dashboard at **http://127.0.0.1:7777/**, the HTTP API at `/v1/<op>`, and MCP at `/mcp`, storing data in `~/.loom/lite`. To keep it running across sessions at login on Windows, macOS or Linux (`systemd --user`), run `npx @clickhouse/loom-lite service install` (or `clickhouse-loom-lite service install`).
 [Loom Lite package guide](./lite/README.md) ·
 [npm launcher guide](./lite/npm/README.md) ·
 [Local memory server without Docker](./docs/guides/local-memory-server-without-docker.md) ·

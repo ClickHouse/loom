@@ -2181,6 +2181,42 @@ async def assigned_copies(
     return [str(r["source_uri"]) for r in rows]
 
 
+async def deleted_copies(
+    org: str,
+    namespace: str,
+    *,
+    tag: str = "",
+    prefix: str = "",
+    since: datetime,
+    after: str,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[tuple[str, str]]:
+    """One page, in address order past `after`, of the (address, doc_id) of one source's
+    own copies, as `copies_named` names them, deleted since `since`: those a restore can
+    still bring back. A decision statement: a short page leaves one restorable."""
+    with decision_reads():
+        rows = await (ch or _default_client()).query_all(
+            "SELECT source_uri, toString(doc_id) AS doc_id FROM loom.documents FINAL "
+            "WHERE org = {org:String} AND namespace = {ns:String} "
+            "AND source_uri > {after:String} AND startsWith(source_uri, {prefix:String}) "
+            "AND ({tag:String} = '' OR has(tags, {tag:String})) "
+            "AND actor = {actor:String} AND superseded_at >= {since:DateTime} "
+            "ORDER BY source_uri LIMIT {limit:UInt32}",
+            params={
+                "org": org,
+                "ns": namespace,
+                "after": after,
+                "prefix": prefix,
+                "tag": tag,
+                "actor": SYNC_WORKER_ACTOR,
+                "since": since,
+                "limit": limit,
+            },
+        )
+    return [(str(r["source_uri"]), str(r["doc_id"])) for r in rows]
+
+
 # What a turn reads of a copy: its address, the host's document id and revision its
 # metadata names, and its document hash.
 _STORED_COLUMNS = (
@@ -2417,6 +2453,7 @@ __all__ = [
     "count_assigned_copies",
     "count_copies_by_source",
     "count_documents",
+    "deleted_copies",
     "directory_row",
     "document_at",
     "every_copy",

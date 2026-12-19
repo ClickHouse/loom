@@ -510,7 +510,7 @@ const TUNE = {
       affected_agents_total: 1,
       effect: "future",
       historical:
-        "Documents already stored keep their chunks. A text document is cut again by the rechunk command; an ingested one only by downloading its original, uploading it again and ingesting it (the rechunk command would turn it into a text document). Each is a separate action with its own approval.",
+        "Documents already stored keep their chunks. A text document is cut again by the rechunk command; an ingested one only by downloading its original, uploading it again and ingesting it (the rechunk command skips it). Each is a separate action with its own approval.",
       // server/knowledge/app/tune.py: _CHUNKS_REFS, then the class's setting.
       refs: [
         "loom rechunk --org <org> --namespace <namespace> --apply",
