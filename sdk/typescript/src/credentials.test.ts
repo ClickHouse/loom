@@ -1569,6 +1569,9 @@ describe("a server address in the sign-in's texts", () => {
     // A %40 in the host part reads as an @ there.
     ["https://ci:made-up%40git.example", ""],
     ["https://ci%40git.example", ""],
+    // `URL` skips every slash and backslash before the authority: the host part starts after them.
+    ["https://\\ci:made-up%40git.example", ""],
+    ["https:///ci:made-up%40git.example", ""],
   ])("login takes the server's address alone: %s sends no request and stores nothing", async (given, named) => {
     const srv = fakeServer();
     expect((await refusedLogin(srv, given)).message).toBe(`${REFUSAL}${named}`);
@@ -1680,6 +1683,19 @@ describe("a server address in the sign-in's texts", () => {
       expect(srv.sent).toEqual([]);
     },
   );
+
+  // The host part ends at a `?` or a `#`: a %40 after one is no @ of an authority.
+  it.each([
+    ["%40 in its query", "https://git.example?to=a%40b"],
+    ["%40 in its fragment", "https://git.example#a%40b"],
+  ])("a session stored under an address with %s is still asked", async (_, server) => {
+    const srv = fakeServer();
+    store("p", { server });
+    srv.queue("/", { status: 200, body: { subject: "ada", org: "acme" } });
+    const asked = await whoami("p", { fetch: srv.fetch });
+    expect(asked).toEqual({ profile: "p", server: "https://git.example", subject: "ada", org: "acme" });
+    expect(srv.sent.map((c) => c.url)).toEqual([`${server}/v1/whoami`]);
+  });
 
   it("whoami at another server shows the placeholder for a session's address with %40 in its host part", async () => {
     const srv = fakeServer();

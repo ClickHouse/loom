@@ -17,7 +17,8 @@ describe("serverShown", () => {
     ["https://ci:made-up@loom.example/base?key=word#frag", S],
     ["not a url", "not a url"],
     ["https://loom.example/%40team", "https://loom.example/%40team"],
-    ["https://git.example/%40acme", "https://git.example/%40acme"],
+    // `URL` ends the host at a backslash: a %40 after it stands in the path.
+    ["https://git.example\\%40acme", "https://git.example\\%40acme"],
     ["https://ci:made-up@LOOM.example:443/Base", "https://LOOM.example:443/Base"],
     ["HTTPS://ci:made-up@loom.example/base", "HTTPS://loom.example/base"],
     // A %40 inside the user:password@ is cut with it.
@@ -41,6 +42,9 @@ describe("serverShown", () => {
     "https://ci:made-up%40git.example",
     "https://ci%40git.example/acme",
     "//ci%40git.example",
+    // `URL` skips every slash and backslash before the authority: the host part starts after them.
+    "https://\\ci:made-up%40git.example",
+    "https:///ci:made-up%40git.example",
   ])("shows the placeholder for %s, which it cannot tell an address in", (given) => {
     expect(serverShown(given)).toBe(SERVER_PLACEHOLDER);
   });
@@ -52,6 +56,8 @@ describe("serverShown", () => {
       "https://loom.example/@team",
       "https://ci:made-up@LOOM.example:443/Base",
       "not a url",
+      // What is left of it once its query is cut holds %40 after a `//`.
+      "https:/git.example//a%40b?x",
     ])
       expect(serverShown(serverShown(given))).toBe(serverShown(given));
   });
@@ -68,7 +74,7 @@ describe("checkBaseUrl", () => {
   };
 
   it("takes an http(s) address that is shown as given", () => {
-    for (const baseUrl of [S, "http://localhost:7777", "https://loom.example/%40team", "https://git.example/%40acme"])
+    for (const baseUrl of [S, "http://localhost:7777", "https://loom.example/%40team"])
       expect(() => checkBaseUrl(baseUrl)).not.toThrow();
   });
 

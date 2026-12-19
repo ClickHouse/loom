@@ -37,15 +37,17 @@ function sendable(url: string): boolean {
 }
 
 /**
- * The host part of an address: what stands between its first `//` and the first `/`,
- * `\`, `?` or `#` after it, where an address holds its `user:password@`, host and port.
+ * The host part of an address, where it holds its `user:password@`, host and port: what
+ * stands after its first `//` and every `/` and `\` that follows it, up to the next `/`,
+ * `\`, `?` or `#`. `URL` skips every slash and backslash before the authority of an
+ * http(s) address, and ends the authority at either.
  */
-const HOST_PART = /\/\/([^/\\?#]*)/;
+const HOST_PART = /\/\/[/\\]*([^/\\?#]*)/;
 
 /**
  * Whether the host part of `url` holds `%40`, which would read as an `@` there: the
- * Python SDK's `_at_in_host_part`, with the backslash `URL` ends an authority at. A
- * value with no `//` has no host part.
+ * Python SDK's `_at_in_host_part`, with the slashes and backslashes `URL` skips before
+ * an authority and the backslash it ends one at. A value with no `//` has no host part.
  */
 export function atInHostPart(url: string): boolean {
   return HOST_PART.exec(url)?.[1].includes("%40") ?? false;
@@ -57,10 +59,10 @@ export function atInHostPart(url: string): boolean {
  * and no `%40` in its host part, is repeated as given.
  *
  * `SERVER_PLACEHOLDER` for an address that still holds `@` once its `user:password@` is
- * cut, where what stands before the `@` cannot be told from a path, for a value that
- * holds none of `@`, `?` and `#` and whose host part holds `%40`, where it would read
- * as an `@`, and for a value that is no http(s) address with a host and holds `@`, `?`
- * or `#`.
+ * cut, where what stands before the `@` cannot be told from a path, for a value whose
+ * host part holds `%40` once its `user:password@`, query and fragment are cut, where it
+ * would read as an `@`, and for a value that is no http(s) address with a host and
+ * holds `@`, `?` or `#`.
  */
 export function serverShown(server: string): string {
   if (!/[@?#]/.test(server)) return atInHostPart(server) ? SERVER_PLACEHOLDER : server;
@@ -68,7 +70,9 @@ export function serverShown(server: string): string {
   const shown = server.replace(USER_INFO, "$1");
   if (shown.includes("@")) return SERVER_PLACEHOLDER;
   const end = shown.search(/[?#]/);
-  return end < 0 ? shown : shown.slice(0, end);
+  const cut = end < 0 ? shown : shown.slice(0, end);
+  // The answer is tested as a value with nothing to cut is, so `serverShown` of it is the same text.
+  return atInHostPart(cut) ? SERVER_PLACEHOLDER : cut;
 }
 
 /**

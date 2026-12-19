@@ -405,7 +405,6 @@ class LoggingTest < LoomTest
       "https://loom.example/%40team" => "https://loom.example/%40team",
       "https://ci:made-up@LOOM.example:443/Base" => "https://LOOM.example:443/Base",
       "HTTPS://ci:made-up@loom.example/base" => "HTTPS://loom.example/base",
-      "https://git.example/%40acme" => "https://git.example/%40acme",
       # A %40 inside the user information is cut with it.
       "https://me%40corp:made-up@loom.example/base" => SHOWN }.each do |given, shown|
       assert_equal shown, Loom::Logging.server_shown(given), given

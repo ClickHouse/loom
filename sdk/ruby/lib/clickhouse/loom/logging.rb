@@ -128,12 +128,13 @@ module ClickHouse
       end
 
       # A server address as a text names it: without user:password@, query or fragment,
-      # its host, port and path as given. An address that holds none of "@", "?" and "#"
-      # is repeated as given. SERVER_PLACEHOLDER for an address that still holds "@" once
-      # its user information is cut, where what stands before the "@" cannot be told from
-      # a path, for a value that is no http(s) URL with a host and holds one of the
-      # three, and for an address whose host part holds "%40" once the three are cut,
-      # where it would read as an "@".
+      # its host, port and path as given. An address that holds none of "@", "?" and "#",
+      # and no "%40" in its host part, is repeated as given. SERVER_PLACEHOLDER for an
+      # address that still holds "@" once its user information is cut, where what stands
+      # before the "@" cannot be told from a path, for a value that is no http(s) URL
+      # with a host and holds one of the three, and for an address whose host part holds
+      # "%40" once its user information, query and fragment are cut, where it would read
+      # as an "@".
       def server_shown(text)
         text = text.to_s
         return without_at_in_host_part(text) unless text.match?(/[@?#]/)
