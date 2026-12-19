@@ -600,7 +600,8 @@ async def _apply_held(
     org, ns = str(batch["org"]), str(batch["namespace"])
     try:
         async with batch_held(tier, org, ns):
-            commit = sha_text(batch.get("commit_sha"))
+            # the record may name the commit by a prefix the delta spells out (`_decode`)
+            commit = delta.commit
             later = await watermark_past(repo, org, ns, tier, commit)
             unbuilt = Unbuilt() if later else await window_unbuilt(repo, org, ns, tier, delta)
             if later:
@@ -643,7 +644,7 @@ async def _apply_held(
             except (EntryLockLost, jobs.JobLost):
                 raise  # pending: a claim waits for it
             except Exception as e:
-                if not await _moved(repo, batch, tier, digest):
+                if not await _moved(repo, batch, commit, tier, digest):
                     async with leased():
                         await _keep_stale(repo, org, ns, delta, tier, after=e)
                 raise
@@ -716,9 +717,11 @@ class BatchUnmarked(RuntimeError):
     native pass's claim waits for it, and the next pass applies it again (`_named`)."""
 
 
-async def _moved(repo: CodeRepo, batch: PendingScipBatch, tier: str, digest: str) -> bool:
+async def _moved(
+    repo: CodeRepo, batch: PendingScipBatch, commit: str, tier: str, digest: str
+) -> bool:
     """Whether the move of the batch's attempt that read the parts of `digest` landed: its
-    tier's watermark holds its commit and names it and those parts (`moved_detail`), as
+    tier's watermark holds its `commit` and names it and those parts (`moved_detail`), as
     other parts sent under its ID do not. False when the watermark cannot be read, so its
     files are marked."""
     from server.core.ch import own_write_reads
@@ -729,7 +732,7 @@ async def _moved(repo: CodeRepo, batch: PendingScipBatch, tier: str, digest: str
             entry = await repo.get_state_entry(org, ns, watermark_key_for(tier))
     except Exception:  # noqa: BLE001 — unread, the move counts as not landed
         return False
-    return moved_by(entry, sha_text(batch.get("commit_sha")), str(batch["batch_id"]), digest)
+    return moved_by(entry, commit, str(batch["batch_id"]), digest)
 
 
 async def _keep_stale(
@@ -797,7 +800,7 @@ async def _publish(
     from server.code.store.index.base import file_rows_fence
 
     org, ns, batch_id = str(batch["org"]), str(batch["namespace"]), str(batch["batch_id"])
-    commit, producer = sha_text(batch.get("commit_sha")), str(batch.get("producer") or "")
+    commit, producer = delta.commit, str(batch.get("producer") or "")
     try:
         async with contextlib.AsyncExitStack() as stack:
             try:
@@ -833,7 +836,7 @@ async def _publish(
                     org,
                     ns,
                     batch_id,
-                    commit_sha=commit,
+                    commit_sha=sha_text(batch.get("commit_sha")),  # as the upload spelled it
                     base_sha=sha_text(batch.get("base_sha")),
                     total_parts=int(batch.get("total_parts") or 0),
                     status="applied",

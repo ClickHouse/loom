@@ -2066,12 +2066,14 @@ async def _stage(
     *,
     producer: str,
     batch: str | None = None,
+    commit_sha: str | None = None,
 ) -> str:
     """Stage `delta` as the one part of `batch`, a new batch when it is None, as
     `code.scip_ingest` stages a part: a part sent again under a pending batch's ID
     replaces the part and the batch's record. It takes a producer of another tier than the
-    batch's, as an earlier release's ingest does and this one's refuses. Returns the
-    batch's id."""
+    batch's, as an earlier release's ingest does and this one's refuses, and a record
+    commit (`commit_sha`) spelled otherwise than the delta's, as an abbreviated one.
+    Returns the batch's id."""
     batch = batch or uuid.uuid4().hex
     payload = delta.model_dump_json()
     digest = hashlib.sha256(payload.encode()).hexdigest()
@@ -2081,7 +2083,7 @@ async def _stage(
         org,
         ns,
         batch,
-        commit_sha=delta.commit,
+        commit_sha=delta.commit if commit_sha is None else commit_sha,
         base_sha=delta.base,
         total_parts=1,
         producer=producer,
@@ -3257,6 +3259,38 @@ async def test_a_late_batch_leaves_a_file_whose_symbol_a_later_build_wrote_at_an
     assert await _names(repo, org, ns, new) == {"p.Moved"}
     assert await _names(repo, org, ns, old) == set()
     assert old in await repo.scip_stale_marks(org, ns, "go", value=c["a"])
+
+
+@pytest.mark.asyncio
+async def test_a_late_batch_whose_record_abbreviates_its_commit_is_late_by_the_whole_one(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """As in the unchanged-rows case, the build of `b` wrote `web/app.ts` without the call
+    that `a`'s configuration resolves. The batch of `a` then names its commit by its first
+    12 hex digits in its record and in full in its delta, both spellings the upload takes:
+    its order and its move take the whole commit, so it is late, leaves the file, marked
+    stale at `a`, and moves the watermark to the whole `a`."""
+    git_dir, c, blobs = _history(tmp_path, ["web/tsconfig.json", TS])
+    org, ns = unique_org("scip-ts-short"), "code-ts-short"
+    _entry(monkeypatch, org, ns, git_dir)
+    repo = await _repo()
+    _fast_tier_writes(ch_client, org, ns, [TS], _ago(180), c["b"], blobs["b"])
+    plain = ScipDelta(commit=c["base"], files=[_symbol_file(TS, "app.f")])
+    await _stage(repo, org, ns, plain, producer="scip-typescript")
+    await _apply_uploads(org, monkeypatch, _ago(150))
+    rebuilt = ScipDelta(commit=c["b"], base=c["a"], files=[_symbol_file(TS, "app.f")])
+    await _stage(repo, org, ns, rebuilt, producer="scip-typescript")
+    await _apply_uploads(org, monkeypatch, _ago(120))
+    call = ScipEdge(from_qualified_name="app.f", to_qualified_name="lib.g", line=1)
+    caller = ScipFile(path=TS, symbols=_symbol_file(TS, "app.f").symbols, edges=[call])
+    late = ScipDelta(commit=c["a"], base=c["base"], files=[caller])
+    batch = await _stage(repo, org, ns, late, producer="scip-typescript", commit_sha=c["a"][:12])
+    await _apply_uploads(org, monkeypatch, _ago(60))
+    assert (await repo.get_scip_batch(org, ns, batch) or {}).get("status") == "applied"
+    assert await repo.get_state(org, ns, "scip_commit_ts") == c["a"]
+    assert await repo.live_edges_for_path(org, ns, TS, "scip") == []
+    assert await repo.scip_stale_marks(org, ns, "typescript", value=c["a"]) == {TS}
+    assert await repo.scip_stale_paths(org, ns, [TS]) == {TS}
 
 
 @pytest.mark.asyncio
