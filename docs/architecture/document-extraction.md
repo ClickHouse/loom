@@ -122,10 +122,10 @@ one stays, as the profile denies the private directory last), `/System/Library`,
 `/private/etc`, the time zone database, `/dev/null`, `/dev/zero` and the random devices, and Homebrew's installed
 software under `/opt/homebrew` and `/usr/local` (its `Cellar`, `opt`, `lib` and `share`, where Tesseract is, not its
 `var` or `etc`), and none under `LOOM_EXTRACTOR_PRIVATE_DIR`, wherever it is: the user's home directory, temporary
-files, the shared user folder, the volumes under `/System/Volumes` and other volumes stay closed to it. Of a
-symbolic link on the way to a directory Python loads it from, such as the one uv names an interpreter by, it reads
-the link's metadata alone, which Seatbelt needs to follow the link. The service
-applies the profile in a throwaway child at start and refuses to start where it does not apply. The CPU,
+files, the shared user folder, the volumes under `/System/Volumes` and other volumes stay closed to it. It reads only
+the metadata of a symbolic link on the way to a directory Python loads it from (uv names an interpreter through one),
+which Seatbelt needs to follow the link. The service applies the profile in a throwaway child at start, reads a module
+of the standard library under it, and refuses to start where either fails. The CPU,
 file-size and core-dump limits hold as on Linux; the process limit stops a new process but not a thread, which macOS
 does not count there. The service reads each child's physical footprint every 10 ms and kills one past
 `LOOM_EXTRACTOR_MEMORY_MB`.

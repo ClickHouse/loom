@@ -173,11 +173,16 @@ def module_roots(pythonpath: str) -> set[str]:
     return {r for r in map(os.path.realpath, _module_paths(pythonpath)) if os.path.isdir(r)}
 
 
+def _named_paths(pythonpath: str) -> list[str]:
+    """The `module_roots` and the interpreter's and the environment's prefixes, as
+    Python names them: through any symbolic link."""
+    return [*_module_paths(pythonpath), *_prefixes()]
+
+
 def import_roots(pythonpath: str) -> set[str]:
     """The directories Python loads a child from: `module_roots` and the
     interpreter's and the environment's prefixes."""
-    prefixes = {os.path.realpath(p) for p in _prefixes()}
-    return module_roots(pythonpath) | {p for p in prefixes if os.path.isdir(p)}
+    return {r for r in map(os.path.realpath, _named_paths(pythonpath)) if os.path.isdir(r)}
 
 
 def home_dir() -> str:
@@ -264,19 +269,23 @@ def _quoted(path: str) -> str:
 
 
 def root_links(roots: list[str]) -> list[str]:
-    """The symbolic links on the way to `roots` as Python names them, each at the path
-    the kernel reads it from. Seatbelt follows a link only when the link's metadata may
-    be read, and uv names an interpreter through a link to the installed version."""
-    links = set()
-    for named in [*_module_paths(os.environ.get("PYTHONPATH", "")), *_prefixes()]:
-        if os.path.realpath(named) not in roots:
-            continue
-        parts = os.path.abspath(named).split(os.sep)
+    """The symbolic links on the way to `roots` as Python names them, and on the way to
+    each link's target, each at the path the kernel reads it from. Seatbelt follows a
+    link only when the link's metadata may be read, and uv names an interpreter through
+    a link to the installed version."""
+    links: set[str] = set()
+    named = _named_paths(os.environ.get("PYTHONPATH", ""))
+    pending = [p for p in named if os.path.realpath(p) in roots]
+    while pending:
+        parts = os.path.abspath(pending.pop()).split(os.sep)
         for end in range(2, len(parts) + 1):
             step = os.sep.join(parts[:end])
             if os.path.islink(step):
                 parent = os.path.realpath(os.path.dirname(step))
-                links.add(os.path.join(parent, os.path.basename(step)))
+                link = os.path.join(parent, os.path.basename(step))
+                if link not in links:  # a link seen before is walked once, a loop ends
+                    links.add(link)
+                    pending.append(os.path.join(parent, os.readlink(step)))
     return sorted(links)
 
 
