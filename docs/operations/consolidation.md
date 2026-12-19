@@ -56,7 +56,8 @@ vector search once the worker's walk over every memory reaches them, one slice o
 
 1. Finish the source's erasures: the export refuses while one has not completed. Under
    the Postgres memory authority it also refuses while a selected namespace has
-   documents waiting for publication.
+   documents waiting for publication, and until the upgrade's one-time steps have passed
+   (`loom migrate` runs them).
 2. Stop writes to the source. The bundle holds the rows at the moment each section is
    read. An erasure requested while the export reads refuses the export at its end,
    which removes what it wrote. One the source runs after the export does not reach the
@@ -90,8 +91,10 @@ vector search once the worker's walk over every memory reaches them, one slice o
    loom instance import --bundle ./acme-bundle --map map.yaml
    ```
 
-   Each problem says what settles it. Where a map entry does, the run prints the entries
-   as YAML to copy into the map. The dry run builds every memory the bundle brings into a
+   Under the Postgres memory authority the import refuses, like the export, until the
+   upgrade's one-time steps have passed on the target (`loom migrate` runs them). Each
+   problem says what settles it. Where a map entry does, the run prints the entries as
+   YAML to copy into the map. The dry run builds every memory the bundle brings into a
    namespace it lands, as the run would write it, so one the target cannot store (a date
    past 2106, a value nested more than 100 arrays and objects deep, text the Postgres
    memory authority refuses, or in a merge a value past its `char_limit`) is named here,
@@ -111,7 +114,7 @@ vector search once the worker's walk over every memory reaches them, one slice o
    a live server and no live process of a build without the recheck columns sharing the
    ClickHouse: until then such a memory's commit answers 503 `OVERLOADED`
    (`reason: "rollout_incomplete"`) and the run stops part way; run it again once the
-   servers have rolled ([rolling upgrades](../architecture/rolling-upgrades.md), rule 538).
+   servers have rolled ([rolling upgrades](../architecture/rolling-upgrades.md), rule 539).
 
 6. Hand out the receipt's `set_up_again` list (the source org's service accounts, bots
    and connected accounts, whichever namespaces the bundle selects), and register the

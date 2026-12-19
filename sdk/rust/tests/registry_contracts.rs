@@ -5902,6 +5902,11 @@ fn knowledge_source_inspect() {
         "knowledge.source.inspect:notice"
     );
     assert_eq!(
+        encoded["follow"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:follow"
+    );
+    assert_eq!(
         encoded["on_hold"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.inspect:on_hold"
@@ -6158,6 +6163,11 @@ fn knowledge_source_update() {
         encoded["removed"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.source.update:removed"
+    );
+    assert_eq!(
+        encoded["confirmed"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.source.update:confirmed"
     );
     assert_eq!(
         encoded["repo"],

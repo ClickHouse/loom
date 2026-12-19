@@ -14304,6 +14304,49 @@ def test_knowledge_source_import_archive_out_of_reach_answers_as_missing(
     assert kept.json()["archive_imports"][0]["state"] == "previewing", kept.text[:300]
 
 
+def test_a_channel_confirmation_out_of_reach_answers_as_missing_or_needs_the_admin(
+    control_plane_url, mint_test_token
+) -> None:
+    """`confirm_channels` names a Slack source by name. Fails when a principal of namespace
+    B, naming A's source from its own namespace, is answered anything but what a name no
+    source holds gets; when its call on A's namespace is answered by whether the source
+    exists; or when a writer below admin of A's own namespace is not refused before
+    anything is read."""
+    from tests.integration._archive import seed_chat_source
+
+    org, tag = unique_org("confirm-leak"), uuid.uuid4().hex[:6]
+    ns_a, ns_b, name = f"chat-a-{tag}", f"chat-b-{tag}", f"slack-{tag}"
+    _in_process.run(lambda: seed_chat_source(org, ns_a, name))
+
+    def token(role: str, ns: str) -> str:
+        return mint_test_token(org=org, namespaces=[ns], roles=[role], subject=f"{role}-{ns}")
+
+    def confirm(who: str, namespace: str, source: str) -> httpx.Response:
+        body = {"org": org, "namespace": namespace, "name": source}
+        body |= {"confirm_channels": ["C0123ABCD"], "members_notified": True}
+        return _post(control_plane_url, who, "knowledge.source.update", body)
+
+    random = f"slack-{uuid.uuid4().hex[:6]}"
+    for who in (token("admin", ns_b), token("writer", ns_b)):
+        theirs, absent = confirm(who, ns_b, name), confirm(who, ns_b, random)
+        assert theirs.status_code == absent.status_code == 404, theirs.text[:300]
+        assert theirs.json()["detail"]["code"] == "SOURCE_NOT_FOUND", theirs.text[:300]
+        assert theirs.text.replace(name, "<n>") == absent.text.replace(random, "<n>")
+        # On A's namespace the gate refuses before any source is read.
+        held, missing = confirm(who, ns_a, name), confirm(who, ns_a, random)
+        assert held.status_code == missing.status_code == 403, held.text[:300]
+        assert held.text.replace(name, "<n>") == missing.text.replace(random, "<n>")
+
+    refused = confirm(token("writer", ns_a), ns_a, name)
+    assert refused.status_code == 403, refused.text[:300]
+    assert "a namespace administrator is required" in refused.text, refused.text[:300]
+    # Nothing was confirmed: the source holds the channel item it was seeded with.
+    at_a = {"org": org, "namespace": ns_a, "name": name}
+    seen = _post(control_plane_url, token("admin", ns_a), "knowledge.source.inspect", at_a)
+    assert seen.status_code == 200, seen.text[:300]
+    assert [i.get("id") for i in seen.json()["items"]] == ["C0123ABCD"]
+
+
 def test_a_keyed_write_replays_only_to_the_caller_that_sent_it(
     control_plane_url: str, mint_test_token: Any
 ) -> None:
