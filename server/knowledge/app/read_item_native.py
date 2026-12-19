@@ -52,9 +52,9 @@ def slack_thread(address: str) -> bool:
 async def slack_thread_item(
     src: KnowledgeSource, address: str, opts: ReadOptions
 ) -> ItemRead | ReadUnavailable:
-    """A thread's newest reply time, stamped as its sync stamps the copy's revision, and
-    its reply count, both from its parent: one request, however long the thread. A thread
-    outside the source's channels is read nothing of."""
+    """A thread's newest reply time, stamped as its sync stamps the copy's revision, from
+    its parent: one request, however long the thread. A thread outside the source's
+    channels is read nothing of."""
     parsed = slack_domain.parse_address(address)
     if parsed is None or not parsed.thread_ts:
         return _UNKNOWN
@@ -85,12 +85,10 @@ async def slack_thread_item(
     at = slack_domain.parse_ts(
         max(ts, str(parent.get("latest_reply") or ts), key=slack_domain.ts_key)
     )
-    replies = parent.get("reply_count")
     return ItemRead(
         state="present",
         revision=sync.stamp_of(at) if at is not None else None,
         source_modified_at=at,
-        fields={"replies": replies if isinstance(replies, int) else 0},
     )
 
 

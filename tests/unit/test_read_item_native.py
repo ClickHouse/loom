@@ -60,8 +60,8 @@ def fake(monkeypatch: pytest.MonkeyPatch, draw_scope: DrawScope) -> FakeSlack:
 
 
 async def test_a_thread_reads_its_newest_reply_from_its_parent(fake: FakeSlack) -> None:
-    """The parent says the newest reply and the count, as the sync stamps the copy: one
-    message of one request, however long the thread."""
+    """The parent says the newest reply, as the sync stamps the copy: one message of one
+    request, however long the thread."""
     fake.threads[(CHANNEL, PARENT)] = [
         {"ts": PARENT, "text": "question", "reply_count": 2, "latest_reply": REPLY},
         {"ts": "1700000100.000100", "text": "first answer"},
@@ -74,7 +74,6 @@ async def test_a_thread_reads_its_newest_reply_from_its_parent(fake: FakeSlack) 
         state="present",
         revision=source_sync.stamp_of(at),
         source_modified_at=at,
-        fields={"replies": 2},
     )
     [request] = fake.requests
     assert request.url.params["limit"] == "1"
@@ -89,7 +88,6 @@ async def test_a_thread_with_no_reply_reads_its_parents_time(fake: FakeSlack) ->
         state="present",
         revision=source_sync.stamp_of(at),
         source_modified_at=at,
-        fields={"replies": 0},
     )
 
 

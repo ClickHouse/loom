@@ -9,7 +9,7 @@ import contextlib
 import time
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import replace
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -36,6 +36,7 @@ from server.knowledge.app.read_item import ItemRead, ReaderEntry, ReadOptions, R
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain.access_list import AccessList
 from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
+from server.knowledge.store import source_access as access_store
 from server.knowledge.store import sources as source_store
 from server.live.app import broker, fresh
 from server.observability import metrics
@@ -47,6 +48,7 @@ from tests.unit.upstream_budget_fake import FakeBudgets
 
 KIND = "fixture_issue"
 SOURCE_ID = "5b0a3a0e-6f43-4b8e-9f43-1d2c3b4a5f60"
+EARLIER_SOURCE_ID = "7d6c5b4a-0000-4000-8000-000000000000"
 MIRROR = "acl-0123456789abcdef01234567"
 CHANNEL = "C0123ABCD"
 PARENT = "1700000000.000100"
@@ -405,7 +407,7 @@ async def test_a_sync_request_skips_a_source_recreated_meanwhile(
     upstream.script(ItemRead("gone", status="deleted"))
     got = await fresh.verify(_item(), reach(), deadline=time.monotonic() + 5)
     # Re-created under the same name before the request runs: the request is not its.
-    registry["issues"] = replace(src, source_id="7d6c5b4a-0000-4000-8000-000000000000")
+    registry["issues"] = replace(src, source_id=EARLIER_SOURCE_ID)
     assert await background.drain_task_sets(timeout_s=5)
     assert isinstance(got, Fresh) and got.state == "gone"
     assert asked == []
@@ -609,6 +611,8 @@ def connected(
     """A person's connected drive source, its copies in the mirror as every connected
     source's are, read through the fixture upstream. The owner has a verified identity
     and is their own canonical subject."""
+    # The native readers register first, so the swap below only replaces gdrive's.
+    read_item.reader_for("gdrive")
     monkeypatch.setitem(read_item.READERS, "gdrive", read_item.READERS[KIND])
     src = registry["drive"] = _source(
         "drive",
@@ -715,12 +719,14 @@ async def test_a_private_read_outside_a_request_reads_unavailable(
 @pytest.fixture
 def drive(monkeypatch: pytest.MonkeyPatch, registry: dict[str, KnowledgeSource]) -> dict[str, Any]:
     """A shared drive source whose copies sit in the namespace's mirror; `world` holds the
-    file's current permissions and the caller's verified identity."""
+    file's current permissions, the caller's verified identity and the group evidence
+    rows the store answers."""
     world: dict[str, Any] = {
         "permissions": [{"type": "user", "role": "reader", "emailAddress": "alice@example.com"}],
         "identity": ReaderIdentity(
             "alice@example.com", frozenset({"alice@example.com"}), frozenset({"example.com"})
         ),
+        "groups": [],
     }
     registry["drive"] = _source("drive", kind="gdrive", access=MIRRORED_ACCESS)
 
@@ -745,11 +751,15 @@ def drive(monkeypatch: pytest.MonkeyPatch, registry: dict[str, KnowledgeSource])
             raise identity
         return identity
 
+    async def group_members(org: str, groups: list[tuple[str, str, str]]) -> list[dict[str, Any]]:
+        return world["groups"]
+
     monkeypatch.setattr(gdrive, "parse_service_account", lambda credential: object())
     monkeypatch.setattr(gdrive, "access_token", access_token)
     monkeypatch.setattr(gdrive, "file_meta", file_meta)
     monkeypatch.setattr(gdrive, "file_permissions", file_permissions)
     monkeypatch.setattr(source_access, "resolve_reader", resolve_reader)
+    monkeypatch.setattr(access_store, "group_members", group_members)
     return world
 
 
@@ -827,8 +837,45 @@ async def test_a_file_open_to_anyone_reads_for_a_caller_with_no_identity(
     assert isinstance(got, Fresh) and got.state == "present"
 
 
+def _group_evidence(*, age_s: float = 0, **over: Any) -> dict[str, Any]:
+    """The source's evidence, read `age_s` ago, that `eng@example.com` lists alice."""
+    row = {
+        "namespace": MIRROR,
+        "source_id": SOURCE_ID,
+        "group": "eng@example.com",
+        "members": [" Alice@example.com"],
+        "read_at": datetime.now(UTC) - timedelta(seconds=age_s),
+        "deleted": False,
+    }
+    return {**row, **over}
+
+
+@pytest.mark.parametrize(
+    ("evidence", "state"),
+    [
+        ({}, "present"),
+        ({"age_s": 3601}, "no_access"),  # read past `knowledge_source_acl_stale_seconds`
+        ({"deleted": True}, "no_access"),
+        ({"source_id": EARLIER_SOURCE_ID}, "no_access"),  # another registration's group
+    ],
+)
+async def test_a_file_shared_with_a_group_reads_only_on_fresh_evidence_of_membership(
+    monkeypatch: pytest.MonkeyPatch,
+    drive: dict[str, Any],
+    evidence: dict[str, Any],
+    state: str,
+) -> None:
+    """As a mirror read admits a copy: by the source's own evidence, read within the stale
+    bound and not deleted, that the group lists the caller."""
+    monkeypatch.setattr(settings, "knowledge_source_acl_stale_seconds", 3600)
+    drive["permissions"] = [{"type": "group", "role": "reader", "emailAddress": "eng@example.com"}]
+    drive["groups"] = [_group_evidence(**evidence)]
+    got = await _read_mirrored(_mirrored_item())
+    assert isinstance(got, Fresh) and got.state == state
+
+
 async def test_a_mirrored_copy_of_an_earlier_source_reads_no_binding(
     drive: dict[str, Any],
 ) -> None:
-    got = await _read_mirrored(_mirrored_item(source_id="7d6c5b4a-0000-4000-8000-000000000000"))
+    got = await _read_mirrored(_mirrored_item(source_id=EARLIER_SOURCE_ID))
     assert got == FreshUnavailable(reason="no_binding")

@@ -158,12 +158,14 @@ async def verify(
         return _done(item, FreshUnavailable(reason="not_permitted"))
     try:
         src = await read_item.source(item.org, item.namespace, item.source_name)
-        refusal = await _refusal(item, src)
+        refusal = None if src is None else await _refusal(item, src)
     except Exception as e:  # noqa: BLE001 — a store that cannot be read fails the fresh read, never the request
         log.warning("fresh read: the source could not be read: %s", type(e).__name__)
         return _done(item, FreshUnavailable(reason="unavailable"))
-    if refusal is not None or src is None:
-        return _done(item, refusal or FreshUnavailable(reason="no_binding"))
+    if src is None:
+        return _done(item, FreshUnavailable(reason="no_binding"))
+    if refusal is not None:
+        return _done(item, refusal)
     if not (item.mirrored or src.credential_mode == "connected"):
         return await _verify(item, src, entry, reach, deadline)
     # A mirrored copy or a person's own account: read as their private work, in a
@@ -174,16 +176,15 @@ async def verify(
         return await _verify(item, src, entry, reach, deadline)
 
 
-async def _refusal(item: FreshItem, src: KnowledgeSource | None) -> FreshUnavailable | None:
-    """Why `src` cannot re-read `item`, or None when it can: `no_binding` for a missing
-    source, another kind, a copy written under another registration or access, or a
-    credential that is neither shared nor connected; `not_permitted` for a connected
-    source the caller does not own."""
+async def _refusal(item: FreshItem, src: KnowledgeSource) -> FreshUnavailable | None:
+    """Why `src` cannot re-read `item`, or None when it can: `no_binding` for another
+    kind, a copy written under another registration or access, or a credential that is
+    neither shared nor connected; `not_permitted` for a connected source the caller does
+    not own."""
     from server.knowledge.app import connected_accounts
 
     if (
-        src is None
-        or src.kind != item.kind
+        src.kind != item.kind
         or src.credential_mode not in ("shared", "connected")
         or item.mirrored != (src.access == MIRRORED_ACCESS)
         # A mirrored copy is its registration's by id: a later source of the same name

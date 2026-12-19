@@ -445,11 +445,12 @@ async def request_sync(src: KnowledgeSource, *, delivered: bool = True) -> None:
 async def ask_sync(src: KnowledgeSource) -> None:
     """Request a sync of `src` that no delivery proves, such as a fresh read's of an item
     it found gone, moved or changed: under the namespace's sources lease, while the
-    source is still active under the same id. No delivery time is stamped."""
+    source is still the active native one under the same id. No delivery time is
+    stamped."""
     async with sources.sources_lease(src.org, src.namespace):
         with sequential_reads():
-            current = await source_store.get_source(src.org, src.namespace, src.name)
-        if current is not None and current.source_id == src.source_id:
+            current = await sources.current_native_source(src)
+        if current is not None:
             await request_sync(current, delivered=False)
 
 

@@ -273,19 +273,18 @@ sync wrote, under the source's tag, or for a mirrored copy under its registratio
 `source-id:` tag and address. `fresh.verify` reads it in one `verify` leg and answers
 `Fresh`, or `FreshUnavailable` with the reason none was read.
 
-Each kind registers one reader (`server/knowledge/app/read_item.py`). The live plane
-imports the knowledge app inside its functions:
+Each kind registers one reader (`server/knowledge/app/read_item.py`):
 
 | Kind     | Re-reads                                                                                                                                                         | `gone` on                                                          |
 | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
-| `slack`  | a thread's parent in one request: its newest reply's time, as the sync stamps the revision, and its reply count; a channel-day has no reader                     | not found, confirmed by the channel's history, or a deleted parent |
+| `slack`  | a thread's parent in one request: its newest reply's time, as the sync stamps the revision; a channel-day has no reader                                          | not found, confirmed by the channel's history, or a deleted parent |
 | `linear` | a document's state, last update and link in one request; its text as for `notion`, while it is in one of the source's projects; in another project it is `moved` | trashed, archived or not found                                     |
 | `notion` | a page's last edit, title and link; its blocks only when the text is asked for and the revision differs from the copy's                                          | in the trash or not found                                          |
 | `gdrive` | a file's last change, name and link, a native document's text as above, and for a mirrored source the file's current permissions                                 | trashed or not found                                               |
 
 A not-found the kind's evidence does not confirm reads `unknown`, which answers
 `unavailable`, never `gone`. A reader maps only its client's typed errors and logs
-nothing.
+nothing. The live plane imports the readers inside its functions.
 
 - **Who may read.** The caller's role on the source's namespace is read first, so a
   namespace the caller may not read says nothing of its sources (`not_permitted`). A
