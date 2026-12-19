@@ -8,13 +8,15 @@ content, backups and erasure. The job makes no model or embedding calls.
 ## Prepare the record
 
 Use an empty database with a stable database UUID, separate from the Loom deployment
-database. Give a dedicated writer permission to create tables and views and to read and
-insert rows in that database. Keep its credentials separate from the tracker reader.
+database. Give a dedicated writer permission to create tables and views, to replace its
+views, to add columns to its tables, and to read and insert rows in that database. Keep
+its credentials separate from the tracker reader.
 
 ```sql
 CREATE DATABASE team_feed;
 CREATE USER feed_writer IDENTIFIED BY '…';
-GRANT CREATE TABLE, CREATE VIEW, SELECT, INSERT ON team_feed.* TO feed_writer;
+GRANT CREATE TABLE, CREATE VIEW, DROP VIEW, ALTER ADD COLUMN, SELECT, INSERT
+  ON team_feed.* TO feed_writer;
 GRANT SELECT ON system.columns TO feed_writer;
 GRANT SELECT ON system.databases TO feed_writer;
 GRANT SELECT ON system.tables TO feed_writer;
@@ -25,7 +27,8 @@ GRANT SELECT ON system.columns TO feed_reader;
 Supply the writer password as `LOOM_TRACKER_FEED_WRITER_PASSWORD` through the scheduler's
 secret facility. Run the CLI with the same Loom deployment configuration used by the
 serving process, including its ClickHouse connection and secret root.
-Set `LOOM_TRACKER_ORG` to the organization being initialized. The CLI verifies direct
+`--org` names the organization the record belongs to; a deployment whose tracker sources
+are all in one organization may leave it out. The CLI verifies direct
 writer grants before use and refuses roles, grant options and authority outside this
 database, apart from those three system metadata tables.
 
@@ -47,8 +50,9 @@ GRANT SELECT ON team_feed.documents TO feed_reader;
 
 [Register the tracker source](record-contract.md#adding-a-tracker-source) in views mode
 using `feed_reader`. Include each repository in the source's namespace allowlist and
-use restricted namespaces for private records. Set the deployment's `LOOM_TRACKER_ORG`
-to the same organization. Source registration keeps its existing host, credential and
+use restricted namespaces for private records. Register it in the same organization:
+`configure`, `sync`, `documents` and `ignore` take a source of that organization by its
+name. Source registration keeps its existing host, credential and
 contract checks. HTTP and private addresses require the development private-host
 setting; production connections use HTTPS.
 
@@ -103,7 +107,7 @@ sealed token.
   line on standard error.
 - A repository with no sealed token needs a record of schema version 3 or later. Run
   the same `init` command again to upgrade an older record, after every scheduled feed
-  job runs a build that reads the current version, 5: an older job refuses the upgraded
+  job runs a build that reads the current version, 7: an older job refuses the upgraded
   record.
 - The three values apply to GitHub repositories. A [Linear team](linear-feed.md) given
   them is refused.
@@ -141,6 +145,21 @@ the minimum leaves a preceding page from which to make progress.
 A capacity error leaves the cursor unchanged; raise
 the bounded page budget or shorten the repository's backlog before retrying. Counts
 on standard output report processed rows, including replayed rows.
+
+## Item ids
+
+An item's `id` follows GitHub's node id (`node_id`), which a transfer to another
+repository and a change of visibility keep, so the item keeps its id and Loom's links to
+it ([item ids](record-contract.md#item-ids)). The item tables hold the node id as
+`upstream_id`. A row written before the record held that column reads `''` there, and its
+id follows its `source_id` until `sync` fetches the item again.
+
+Item ids need a record of schema version 7. Once every scheduled feed job runs the
+current build, grant the writer `DROP VIEW` and `ALTER ADD COLUMN` as above and run the
+same `init` command once: it adds `upstream_id` to the item tables and replaces the item
+views. A feed job of an earlier build refuses a writer that holds either grant, as it
+refuses the upgraded record. Until `init` runs, `sync` writes items without the node id,
+and their ids follow `source_id` in the older form.
 
 ## Visibility and erasure
 

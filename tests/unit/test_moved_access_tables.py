@@ -105,7 +105,7 @@ SITES = {
     "server/auth/login.py::_refreshed_account": "pg: the heads joined",
     "server/auth/login.py::refreshed_roles": "ch_only: _refreshed_account joins the heads under Postgres",
     "server/auth/login.py::resolve_identity_for_email": "ch_only: pg_sso_links.reaching joins the heads under Postgres",
-    "server/auth/login.py::widen_with_restricted_grants": "ch_only: _PG_RESTRICTED_GRANTS joins the heads under Postgres",
+    "server/auth/login.py::widen_with_restricted_grants": "ch_only: _PG_RESTRICTED_GRANTS reads the heads under Postgres",
     "server/auth/machines.py::active_namespaces": "ch_only: the head's writer or reader under Postgres",
     "server/auth/namespace_rows.py::_journalled": (
         "mention: the table its governed write classifies, in the head's transaction"
@@ -183,8 +183,8 @@ SITES = {
     "server/erasure/store/org_deletions.py::org_namespaces": "orgs: 503; beside memory and documents",
     "server/erasure/store/org_scope.py::pg_counts": "pg: org deletion's Postgres counts",
     "server/erasure/store/retention_backfill.py::_pair_items": "pg: _head_pair_items under Postgres",
-    "server/erasure/store/retention_recalc.py::due": "patch: the pass runs again; beside org_retention and retention_restamps",
-    "server/erasure/store/retention_restamp.py::pending": "patch: the pass runs again; beside org_retention and retention_restamps",
+    "server/erasure/store/retention_recalc.py::due": "patch: the pass runs again; beside retention_restamps (and the org defaults, bound from Postgres)",
+    "server/erasure/store/retention_restamp.py::pending": "patch: the pass runs again; beside retention_restamps (and the org defaults, bound from Postgres)",
     "server/erasure/store/stamped.py::owner_steps": "mention: the erasure census's step tables",
     "server/erasure/store/steps_pg.py::_access_writes": "pg: the failover check's count of later access writes",
     "server/erasure/store/steps_pg.py::pg_holds_org": "pg: org_in_use's Postgres leg",
@@ -235,8 +235,8 @@ SITES = {
     "server/insights/store/admin.py::directory_orgs": "ch_only: the head's reader under Postgres",
     "server/insights/store/adoption_telemetry.py::_reading": "builder: domain_snapshot, window_report",
     "server/insights/store/adoption_telemetry.py::_registered_users": "builder: window_report",
+    "server/insights/store/adoption_telemetry.py::_registered_users_pg": "builder: window_report",
     "server/insights/store/adoption_telemetry.py::domain_snapshot": "patch: the pass runs again; beside agent_events",
-    "server/insights/store/adoption_telemetry.py::pairs": "builder: window_report",
     "server/insights/store/adoption_telemetry.py::window_report": "patch: the pass runs again; beside agent_events",
     "server/insights/store/analytics_export.py::_hashed": "builder: parquet",
     "server/insights/store/analytics_export.py::parquet": "patch: the pass runs again; beside memory",
@@ -283,7 +283,7 @@ SITES = {
     "server/observability/otel_probes.py::_probe_agent_trusts": "gauge: a deployment total",
     "server/storage/retention_admission.py::_org_backlog": "orgs: the pass runs again; beside retention_restamps",
     "server/storage/retention_overrides.py::fetch_namespace_overrides": "ch_only: the head's writer or reader under Postgres",
-    "server/storage/retention_state.py::holds": "patch: the pass runs again; beside org_retention and retention_restamps",
+    "server/storage/retention_state.py::holds": "patch: the pass runs again; beside retention_restamps (and the org defaults, bound from Postgres)",
     "server/tracker/app/sources.py::_directory_rows": "ch_only: the head's writer or reader under Postgres",
 }
 

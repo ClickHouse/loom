@@ -79,11 +79,18 @@ async def _deleted_owners() -> list[tuple[str, str, int | None]]:
     spellings = {
         (org, owner): await aliases.verified_spellings(org, owner) for org, owner in identities
     }
-    deleted = await scim.deleted_subjects([s for tied in spellings.values() for s in tied])
+    named: dict[str, set[str]] = {}
+    for (org, _owner), tied in spellings.items():
+        named.setdefault(org, set()).update(tied)
+    # Per org: a user the org's own SCIM token deleted names subjects in that org alone.
+    deleted = {
+        org: await scim.deleted_subjects(sorted(subjects), org=org)
+        for org, subjects in named.items()
+    }
     owners = []
     for (org, owner), tied in spellings.items():
-        if deleted.intersection(tied):
-            revoked, before = await accounts.worker_erasure_cutoff(tied)
+        if deleted[org].intersection(tied):
+            revoked, before = await accounts.worker_erasure_cutoff(tied, org=org)
             if revoked:
                 owners.append((org, owner, before))
     return owners

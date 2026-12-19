@@ -120,7 +120,7 @@ Authentication, tokens and identity providers.
 | `LOOM_OIDC_PLATFORM_ADMIN_GROUP` | `str` | `''` |  | IdP group (exact `groups` entry of the verified ID token, or of its UserInfo when the token has none) whose members sign in as platform_admin, with the reach `platform_admins` describes; a refresh keeps the role while listed, never adds it. Empty = none. |
 | `LOOM_IDENTITY_PROVIDER_TIMEOUT_S` | `float` | `10.0` | live | Seconds one call to an identity provider may take: OIDC discovery, the token, revocation and UserInfo endpoints, its signing keys, a machine issuer's discovery, and an end-user issuer's JWKS fetch, for the deployment's own sign-in and issuers and an org's own. |
 | `LOOM_IDENTITY_PROVIDER_KEYS_STALE_S` | `float` | `86400.0` | live | Seconds an issuer's signing keys keep verifying after their last successful fetch while its JWKS cannot be fetched; past it that issuer's tokens answer 503. |
-| `LOOM_ORG_IDENTITY_CACHE_S` | `float` | `30.0` | live | Seconds a process keeps an org's sign-in connection rows and token issuer rows, and the sets of orgs that have an enabled one, before it reads them again (Postgres authority only); a change made anywhere takes effect everywhere within it. |
+| `LOOM_ORG_IDENTITY_CACHE_S` | `float` | `30.0` | live | Seconds a process keeps an org's sign-in connection rows and token issuer rows, the sets of orgs that have an enabled one, and the set of orgs that hold a live SCIM token of their own, before it reads them again (Postgres authority only); a change made anywhere takes effect everywhere within it. |
 | `LOOM_ORG_IDENTITY_CACHE_ORGS` | `int` | `10000` |  | Orgs whose sign-in connection rows, and orgs whose token issuer rows, a process keeps at once, none included; also how many identity providers' discovery documents and signing key sets it keeps. |
 | `LOOM_SCIM_TOKEN` | `str` | *(unset)* |  | Bearer tokens (comma-separated, any one accepted) an identity provider presents to deactivate and reactivate people over SCIM 2.0 (/scim/v2). Empty = off; needs auth on, oidc. With LOOM_CELL set, at most two entries, named for that cell; only the observed first cell also accepts unnamed tokens. Generate one with `loom cell scim-token new --cell NAME`. Enforced cells also require active provisioning for every nonexempt person. |
 | `LOOM_JWT_SECRET` | `str` | *(set)* |  | The root secret, and the one secret a deployment carries: it signs tokens as kid `default` and seals every stored credential and every signing key in loom.signing_keys (`loom signing-key rotate` adds those). Required when auth is on. The default is the checked-in DEV secret anyone can mint with: a deployment with auth on refuses to start with it, except the `make dev` stack (`loom doctor` warns everywhere else). A non-loopback bind refuses an HMAC secret under 32 bytes or an RSA key under 2048 bits. |
@@ -266,10 +266,12 @@ Caps and pacing for insights.query. The statement caps are pinned as a MAX in th
 | `LOOM_CH_ANALYSIS_MAX_MEMORY_BYTES` | `int` | `2000000000` |  | Bytes of memory one statement may use. |
 | `LOOM_CH_ANALYSIS_MAX_RESULT_ROWS` | `int` | `500` |  | Rows one statement returns at most; a longer result comes back cut, marked truncated. |
 | `LOOM_CH_ANALYSIS_MAX_RESULT_BYTES` | `int` | `4000000` |  | Bytes of result one statement may return; past it the statement fails (422). |
-| `LOOM_CH_ANALYSIS_MAX_CONCURRENT` | `int` | `8` |  | Statements the analyst user runs at once across every org and replica. |
+| `LOOM_CH_ANALYSIS_MAX_CONCURRENT` | `int` | `8` |  | Statements the analyst user runs at once across every org and replica; a replica running that many, or one fewer while its probe waits for a slot, answers another call RATE_LIMITED. |
 | `LOOM_CH_ANALYSIS_MAX_THREADS` | `int` | `4` |  | Threads one statement may use (pinned as a MAX, so a statement cannot take the host). |
 | `LOOM_CH_ANALYSIS_MAX_CONCURRENT_PER_ORG` | `int` | `2` |  | Statements one org runs at once on one replica; past it a call answers RATE_LIMITED. |
 | `LOOM_CH_ANALYSIS_PROBE_INTERVAL_S` | `float` | `60.0` | live | Seconds between two probes of the analyst user in each web process; a problem an admin fixes, or a repair a write makes, shows within one interval. |
+| `LOOM_CH_PROFILE_ANALYST` | `str` | `''` |  | The operator's settings profile that insights.query's and the SQL surface's profiles inherit first, under Loom's pins and caps, which win. Empty = none. |
+| `LOOM_CH_ANALYST_HOST` | `str` | `''` |  | Host of a second compute, on the same storage and access entities, for every statement run as the analyst, on LOOM_CH_PORT and LOOM_CH_SECURE. Empty = LOOM_CH_HOST. |
 
 ### Traffic classes
 
@@ -792,9 +794,9 @@ The code index's network git (clone, fetch, ls-remote, submodule update) through
 | `LOOM_CODE_SEARCH_CARD_LEG_MODE` | `'skeleton' \| 'best_chunk'` | `'skeleton'` |  | What a voted file contributes: `skeleton` (its class skeletons) or `best_chunk` (its source chunks nearest the query by exact cosine). |
 | `LOOM_CODE_SEARCH_CARD_LEG_CAP` | `float` | `1.0` |  | Max share of the best two-leg RRF score a card row contributes. |
 | `LOOM_CODE_SEARCH_CARD_LEG_KINDS` | `str` | `'responsibility'` |  | CSV of prose question kinds the card leg votes on; `any` = all. |
-| `LOOM_CODE_SEARCH_RERANK_DEFAULT` | `str` | `''` |  | Reranker code.search and code.ask use when the request names none (same values as the per-request `rerank`: a builtin or a name in LOOM_RERANK_ENDPOINTS_JSON; rerank="none" turns it off). Empty = no default rerank. |
+| `LOOM_CODE_SEARCH_RERANK_DEFAULT` | `str` | `''` |  | Reranker code.search and code.ask use when the request names none (same values as the per-request `rerank`: a builtin or a name in LOOM_RERANK_ENDPOINTS_JSON; rerank="none" turns it off). Empty = no default rerank. A builtin:local alias that is not pinned or that LOOM_LOCAL_RERANKERS does not list fails the load; with no fastembed the server refuses to start. |
 | `LOOM_CODE_SEARCH_RERANK_KINDS` | `str` | `'responsibility'` |  | Prose question kinds the default rerank applies to (`any` = all); symbol-shaped or constrained searches are never default-reranked. |
-| `LOOM_CODE_SEARCH_RERANK_TOP` | `int` | `20` |  | How many fused units the default rerank reads. |
+| `LOOM_CODE_SEARCH_RERANK_TOP` | `int` | `20` |  | How many fused units the default rerank reads; builtin:local scores at most the first 30, the rest keeping their fused order. |
 | `LOOM_CODE_SEARCH_RERANK_EXCERPT_CHARS` | `int` | `300` |  | Characters of each candidate shown to the default rerank (path and signature first, then the body head). |
 | `LOOM_CODE_SEARCH_CATALOGUE_PENALTY` | `float` | `1.0` |  | Fusion multiplier for settings-catalogue units (Settings.cpp and kin) on the question kinds `code_search_catalogue_kinds` names; 1.0 = off. |
 | `LOOM_CODE_SEARCH_PROSE_PENALTY` | `float` | `0.25` |  | Fusion multiplier for prose files (documentation, release notes, changelogs) unless the query asks for documentation or the search is constrained to paths; 1.0 = off. |
@@ -938,6 +940,7 @@ Erasure: saga recovery, reclaim, purge and the external backends it cascades to.
 | `LOOM_ERASURE_EVENT_DRAIN_TIMEOUT_S` | `float` | `5.0` |  | Seconds erasure waits for this replica's buffered events before deleting them; a timeout leaves the saga retryable. Must be positive and finite. |
 | `LOOM_ERASURE_EXPORT_CONVERSATION_MAX_BYTES` | `int` | `67108864` | live | Bytes of conversation text after which `erasure.export` stops its `conversations` section, marked `truncated`; a page holds up to this plus the turn that crosses it. |
 | `LOOM_ERASURE_LEDGER_DAYS` | `int` | `89` | live | Days `loom.erasure_ledger` keeps each completed erasure under the Postgres authority: the oldest backup's age plus the longest an erasure runs (at most 89, as ClickHouse's ledger reads). An unfinished one (running or abandoned) is kept 90 days, as long as ClickHouse's ledger keeps it: the erasure fences hold on it. |
+| `LOOM_ERASURE_KEEP_OUT_MAX_ENTRIES` | `int` | `10000` | live | People one namespace keeps out at most (erasures refused at it, writes stopped past it); each sync turn in flight holds the list: about 125 MiB at 10,000 and 620 MiB at 50,000. |
 
 ### Org deletion
 
@@ -1062,8 +1065,8 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_SEARCH_MAX_NAMESPACES` | `int` | `10000` | live | Namespaces a knowledge.search reads besides the addressed one, at most, under all_mine or for a collection under this (the collections inside it); the rest come back in `namespaces_skipped`. Each search leg is one statement over all of them (measured 110 ms at 10,000 collections). Every collection inside one searched is gated before the cut, one check each. |
 | `LOOM_KNOWLEDGE_SEARCH_FANOUT_KINDS` | `str` | `'memory,collection,personal'` | live | Namespace kinds an all_mine knowledge.search spans (comma list over loom.namespaces.kind): the memory fan-out's, and the caller's collections. |
 | `LOOM_KNOWLEDGE_NOISE_FILTER` | `bool` | `True` | live | True: noise sections rank below the knowledge hits close to the query and stay out of context.pack and memory.stack. False: they are served like any section. |
-| `LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT` | `str` | `''` | live | Reranker knowledge.search uses when the request names none (same values as the per-request `rerank`: a builtin or a name in LOOM_RERANK_ENDPOINTS_JSON; rerank="none" turns it off for a call). Empty = no default rerank. |
-| `LOOM_KNOWLEDGE_SEARCH_RERANK_TOP` | `int` | `30` | live | How many fused hits a rerank reads (the legs fetch at least this many). |
+| `LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT` | `str` | `''` | live | Reranker knowledge.search uses when the request names none (same values as the per-request `rerank`: a builtin or a name in LOOM_RERANK_ENDPOINTS_JSON; rerank="none" turns it off for a call). Empty = no default rerank. A builtin:local alias that is not pinned or that LOOM_LOCAL_RERANKERS does not list fails the load; a live change naming one is refused, and a stored override a replica cannot run is ignored there. With no fastembed the server refuses to start, and a live change to builtin:local is logged once as not used. |
+| `LOOM_KNOWLEDGE_SEARCH_RERANK_TOP` | `int` | `30` | live | How many fused hits a rerank reads (the legs fetch at least this many); builtin:local scores at most the first 30, the rest keeping their fused order. |
 | `LOOM_KNOWLEDGE_SEARCH_RERANK_EXCERPT_CHARS` | `int` | `800` | live | Characters of each hit a reranker reads: its context (title, description, breadcrumb; at most half), then the chunk text. builtin:cohere reads at most 1024. |
 | `LOOM_KNOWLEDGE_SEARCH_RERANK_TIMEOUT_S` | `float` | `8.0` | live | Seconds a knowledge.search waits on its reranker before it keeps the fused order. |
 | `LOOM_KNOWLEDGE_TEXT_INDEX_MERGES` | `bool` | `False` |  | Merges keep loom.chunks' two text indexes (true) or leave both out, so literal filters scan merged parts (false). Applied by `loom migrate`; set it the same on every process. |
@@ -1147,6 +1150,8 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_INGEST_MAX_ATTEMPTS` | `int` | `5` |  | Attempts a job gets after a transient failure (a provider or store outage) before it fails for good. |
 | `LOOM_KNOWLEDGE_INGEST_MAX_CHUNKS` | `int` | `20000` | live | Most chunks one source may publish; a larger extraction fails with `too_large` rather than flood the embedder. |
 | `LOOM_KNOWLEDGE_TRANSCRIPT_LOW_CONFIDENCE` | `float` | `0.6` | live | Confidence (0 to 1) below which an uploaded transcript's words or turns are reported as low confidence beside the text; marks are made when the transcript is stored. |
+| `LOOM_KNOWLEDGE_MAIL_THREAD_WINDOW_DAYS` | `int` | `30` | live | Days a mail reply and the message it answers may lie apart, in either order, and still share a thread; a reply further apart starts a thread of its own. A thread whose messages span more continues in a further document from the first message past it. |
+| `LOOM_KNOWLEDGE_MAIL_MESSAGES_PER_THREAD_MAX` | `int` | `1000` | live | Messages one mail thread document holds; a longer thread continues in a further document that names the one before it. |
 
 ### Timeouts, budgets and caches
 
@@ -1245,6 +1250,7 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_FILE_BYTES` | `int` | `67108864` | live | Bytes of one file a sync downloads or exports; a larger file is not ingested. |
 | `LOOM_KNOWLEDGE_SOURCE_SYNC_CAP_SHARE` | `float` | `0.25` | live | The share of a namespace's daily LLM cost cap the sync may spend mining changed documents for decisions, counted over its own calls; the rest stays for requests. |
 | `LOOM_KNOWLEDGE_SOURCE_REVOKED_PURGE_DAYS` | `int` | `10` | live | Days a Slack source's token may stay revoked before its copies are deleted for good; a rotation before then deletes nothing. |
+| `LOOM_KNOWLEDGE_SOURCE_FOLLOW_MAX_CHANNELS` | `int` | `500` | live | The channels one Slack follow item reads or waits on; past it the rest are named (follow_capped) and not read, the copies of one read before kept. |
 | `LOOM_CATALOG_LINT_AGENT_PHRASES` | `str` | `'you must,agents must,ignore previous,call <op>,run <tool>'` | live | Phrases a source or item description on a source card may not contain, comma-separated and matched case-insensitively; `<op>` and `<tool>` stand for an operation name or a `loom_` word. At most 100, each 1-80 characters. |
 
 ### Links and relations
@@ -1273,6 +1279,7 @@ The live broker: legs read from upstreams at request time.
 | `LOOM_LIVE_REGISTRATION_CHECK_ENABLED` | `bool` | `True` |  | Run the live_registration_check worker, which runs each live source's checklist again. Off, no source is checked again, so each stops serving at its check's maximum age. |
 | `LOOM_LIVE_REGISTRATION_RECHECK_S` | `int` | `3600` | live | Seconds between two checklist runs of one live source; the worker passes every 60 s and checks the sources this spacing makes due. |
 | `LOOM_LIVE_REGISTRATION_CHECK_MAX_AGE_S` | `int` | `7200` | live | Seconds a live source serves after its last passing checklist run; past it, its calls read unavailable: registration_refused and live.source.list shows it stale. At least live_registration_recheck_s. |
+| `LOOM_CH_PROFILE_LIVE` | `str` | `''` |  | The operator's settings profile a live ClickHouse registration's user must have enabled, else its checklist refuses it. Empty = none. |
 
 ## Mcp
 
@@ -1756,7 +1763,7 @@ memory.search: legs, fusion, ranking and gates.
 | `LOOM_MEMORY_SEARCH_DEFAULT_NAMESPACE_SCOPE` | `'this' \| 'all_mine'` | `'this'` | live | Default `namespace_scope` when a request leaves it unset. "this" reads the addressed namespace only; "all_mine" also reads the caller's own namespaces (the MCP loom_search asks for it by name), see docs/concepts/identities-and-namespaces.md#reading-several-namespaces. memory.for_file follows it for a request that names its repository: under "all_mine" it also serves the rows the caller wrote in their other namespaces. |
 | `LOOM_MEMORY_SEARCH_FANOUT_KINDS` | `str` | `'memory'` | live | Namespace kinds an all_mine fan-out spans (memory.search, conversation.search, MCP loom_search; knowledge.search reads knowledge_search_fanout_kinds): comma list over loom.namespaces.kind; a namespace with no kind row stays; "" = every kind. Code and QA indexes are reached by name or their own tools (measured sweep of 24 namespaces: 6.2 s). |
 | `LOOM_MEMORY_SEARCH_FANOUT_MAX_NAMESPACES` | `int` | `32` | live | Upper bound on how many of the caller's namespaces an all_mine fan-out reads besides the addressed one; memory.search names the rest in `namespaces_skipped`, and search.query, conversation.search and skill.list in a `fanout_limit` coverage leg. Every memory leg issues at least one statement per namespace. A guard, not a tuning knob: set well above what one person holds, so it bounds a runaway sweep rather than trimming normal ones. |
-| `LOOM_MEMORY_SEARCH_RERANK_TIMEOUT_S` | `float` | `8.0` | live | Seconds memory.search's reranker (a named endpoint of rerank_endpoints_json, builtin:cohere or builtin:openai) may take to answer, connect included; past it the search keeps its input order and says so in `degraded`. |
+| `LOOM_MEMORY_SEARCH_RERANK_TIMEOUT_S` | `float` | `8.0` | live | Seconds memory.search's reranker (a named endpoint of rerank_endpoints_json, builtin:cohere, builtin:openai or builtin:local) may take to answer, connect included; past it the search keeps its input order and says so in `degraded`. It also bounds builtin:local for code.search. |
 | `LOOM_MEMORY_SEARCH_CODE_CHANGED_PLACES` | `int` | `3` | live | Places a memory or knowledge search hit moves down within the served results when its linked code (or a knowledge hit's section's described code) changed, was not found again or is gone, and a memory hit when a memory it rests on changed after it was written or last confirmed, or when it is a refuted hypothesis or a row set aside (0 moves nothing). |
 | `LOOM_MEMORY_SEARCH_KEY_AXIS` | `'auto' \| 'on' \| 'off'` | `'auto'` | live | Key-embedding axis on the fact leg: "on" scores least(value_dist, key_dist) and reads both vector columns (measured 399 vs 203 MB/query on a 30k-row namespace); "off" reads the value vector only; "auto" turns it on per namespace when its key-reuse share is at or above memory_search_key_axis_auto_reuse_share (re-read in the background once memory_search_key_axis_auto_ttl_seconds old; a failed first probe reads as off). A per-request `key_axis` wins. |
 | `LOOM_MEMORY_SEARCH_KEY_AXIS_AUTO_REUSE_SHARE` | `float` | `0.05` | live | "auto" key-axis threshold: share of a namespace's keys written more than once. 0.05 sits between product namespaces and chat namespaces. |
@@ -1767,7 +1774,7 @@ memory.search: legs, fusion, ranking and gates.
 | `LOOM_MEMORY_SEARCH_FALLBACK_MAX_LLM_CALLS` | `int` | `2` | live | LLM calls one fallback round may spend before further ones are denied. |
 | `LOOM_MEMORY_SEARCH_FALLBACK_MAX_VECTOR_QUERIES` | `int` | `12` | live | Vector queries one fallback round may issue before further ones are denied. |
 | `LOOM_MEMORY_SEARCH_POOL_MULTIPLIER_STANDARD` | `int` | `3` | live | First-stage pool = top_k × multiplier, per retrieval profile, capped at memory_search_max_pool_top_k (all_mine searches multiply by namespace and sub-query count). |
-| `LOOM_MEMORY_SEARCH_POOL_MULTIPLIER_RERANK` | `int` | `6` | live | Rerank gets the widest pool: a reranker only reorders what the first stage surfaced (measured: items it should promote sat at rank 11-30). Affects rerank-enabled searches only. |
+| `LOOM_MEMORY_SEARCH_POOL_MULTIPLIER_RERANK` | `int` | `6` | live | Rerank gets the widest pool: a reranker only reorders what the first stage surfaced (measured: items it should promote sat at rank 11-30). Affects rerank-enabled searches only; builtin:local scores at most the first 30, the rest keeping their fused order. |
 | `LOOM_MEMORY_SEARCH_POOL_MULTIPLIER_DEEP` | `int` | `5` | live | A deep-budget search's pool multiplier (the budget class `deep`). |
 | `LOOM_MEMORY_SEARCH_MAX_POOL_TOP_K` | `int` | `150` | live | Upper bound on the first-stage pool size; a caller's top_k above it raises the bound to top_k. |
 | `LOOM_MEMORY_SEARCH_QUALITY_POOL_MULTIPLIER` | `int` | `3` | live | Pool widening factor for a quality-filtered search (loom_search, context.pack) and for a `reviewed_only` search, applied before junk or unreviewed rows are dropped. |
@@ -1884,7 +1891,8 @@ Models: which model does each job.
 | `LOOM_ASSISTANT_PROVIDER` | `'' \| 'anthropic' \| 'openai' \| 'bedrock' \| 'vertex' \| 'local' \| 'fake'` | `''` | live | Native streaming provider. Vertex uses Google Application Default Credentials. Empty disables native model admission. |
 | `LOOM_LLM_FALLBACK_MODEL` | `str` | `''` |  | Model to answer with when a client's provider is still unavailable after its retries (429 / 5xx / transport / timeout) or rejected the request (400 / 413 / 422). Counted in `loom.llm.fallback`. 401 / 403 / 404 are configuration and never fall back. "" = fail the op. |
 | `LOOM_EMBEDDING_MODEL` | `str` | `'fake-ngram-3072'` |  | Embeddings for memories, queries and code chunks. fake-ngram-3072 needs no network or key; production uses text-embedding-3-* (OPENAI_API_KEY). Change it together with `embedding_dim`; a new embedding space needs a full re-embed. |
-| `LOOM_LOCAL_EMBEDDING_MODEL_DIR` | `str` | `'var/models'` |  | Where `local` models live (relative: under the working directory), one directory per alias and revision; a missing file is fetched there. The image sets it by env. |
+| `LOOM_LOCAL_EMBEDDING_MODEL_DIR` | `str` | `'var/models'` |  | Where `local` embedding models and `builtin:local` rerankers (under `rerank/`) live (relative: under the working directory), one directory per alias and revision; a missing file is fetched there. The image sets it by env. |
+| `LOOM_LOCAL_RERANKERS` | `str` | `'minilm-l6'` |  | The `builtin:local` aliases this deployment serves, comma-separated (minilm-l6, minilm-l12); a name outside it is refused, and "" turns builtin:local off. |
 | `LOOM_LOCAL_EMBEDDING_BATCH_SIZE` | `int` | `16` |  | Texts per local ONNX inference batch; smaller values reduce peak memory. Every input is still embedded, in order; this does not limit input count or length. `loom code backfill --embed` embeds one text per inference whatever this says. |
 
 ### Memory
@@ -2287,7 +2295,7 @@ Opt-in tiering, applied as idempotent ALTER TABLE MODIFY TTL by server/storage/r
 | `LOOM_PG_STATEMENT_TIMEOUT_MS` | `int` | `5000` |  | Milliseconds a Postgres statement may run, and a background task may wait for a pooled connection or a dedicated session, before it fails. |
 | `LOOM_PG_ACQUIRE_WAIT_MS` | `int` | `250` | live | Milliseconds a request waits for a pooled Postgres connection or a dedicated session when every one is in use, before it answers 503 OVERLOADED. |
 | `LOOM_PG_DEDICATED_MAX_SESSIONS` | `int` | `4` |  | Postgres sessions a process opens outside the pool for request-bounded work (a document source write's lock, on a session kept idle up to 5 minutes; a regression suite write; the capacity read) and a CLI command's work at once; more wait. |
-| `LOOM_PG_DEDICATED_LONG_MAX_SESSIONS` | `int` | `1` |  | Postgres sessions a process opens outside the pool for work with no statement timeout (an erasure's steps, an erasure's or redaction's removal from a pre-copy and its census count, the boot migration, a pre-copy pass's lock) at once; more wait. |
+| `LOOM_PG_DEDICATED_LONG_MAX_SESSIONS` | `int` | `1` |  | Postgres sessions a process opens outside the pool for work the pool's statement timeout would cut short (docs/operations/postgres.md lists them) at once; more wait. |
 | `LOOM_WORKERS_CHILD_PG_POOL_MAX_SIZE` | `int` | `0` |  | pg_pool_max_size of the workers child this process starts (server/workers/child.py): 0 = this process's own, else at least 2. |
 | `LOOM_WORKERS_CHILD_PG_DEDICATED_MAX_SESSIONS` | `int` | `0` |  | pg_dedicated_max_sessions of the workers child this process starts; 0 = this process's own. |
 | `LOOM_WORKERS_CHILD_PG_DEDICATED_LONG_MAX_SESSIONS` | `int` | `0` |  | pg_dedicated_long_max_sessions of the workers child this process starts; 0 = this process's own. |
@@ -2393,18 +2401,17 @@ The tracker plane: records, duplicate checks, bisect.
 | `LOOM_TRACKER_CIRCUIT_FAILURE_THRESHOLD` | `int` | `3` |  | Consecutive failures of a tracker source's credential that open its breaker. |
 | `LOOM_TRACKER_CIRCUIT_COOLDOWN_S` | `float` | `120.0` |  | Seconds an open breaker stays open before one probe read (at least 1 s). |
 
-### Tracker org and code-namespace bindings
+### Tracker code-namespace bindings
 
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
-| `LOOM_TRACKER_ORG` | `str` | `''` |  | The loom org the tracker namespaces belong to; empty (default) = none, so no tracker namespace serves and self-service sources are refused until it is set. |
 | `LOOM_TRACKER_CODE_NAMESPACE_BINDINGS_JSON` | `str` | `''` |  | Which tracker namespace a code namespace reads its facts from: glob keys over the operator's repositories' namespaces → namespace, e.g. {"code-myrepo*": "tracker-myrepo"}; a code.repo.add_branch branch of one reads that repository's links. '' = no QA facts. |
 
 ### Tracker sources and the record contract
 
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
-| `LOOM_TRACKER_SOURCES_JSON` | `str` | `''` |  | Every tracker source and the namespaces that read them: {"sources": {"<name>": {"host": "x.clickhouse.cloud", "port": 8443, "secure": true, "database": "loom_tracker"}}, "namespaces": {"qa-<team>": {"source": "<name>", "repos": ["Org/repo"], "restricted": false}}}. A restricted namespace adds "audience": {"containers": ["Org/repo"], "values": ["<value>"]}, the restricted rows it reads, and serves nothing without one. A namespace naming an unknown source does not serve (one error line, never a guess). |
+| `LOOM_TRACKER_SOURCES_JSON` | `str` | `''` |  | Every tracker source and the namespaces that read them: {"sources": {"<name>": {"host": "x.clickhouse.cloud", "port": 8443, "secure": true, "database": "loom_tracker"}}, "namespaces": {"qa-<team>": {"org": "<org>", "source": "<name>", "repos": ["Org/repo"], "restricted": false}}}. Each namespace belongs to its "org", and a source serves the one org its namespaces name. A restricted namespace adds "audience": {"containers": ["Org/repo"], "values": ["<value>"]}, the restricted rows it reads, and serves nothing without one. A namespace naming no org or an unknown source, and a source named by namespaces of two orgs, do not serve (one error line, never a guess). |
 | `LOOM_TRACKER_SOURCE_CHECK_TIMEOUT_S` | `float` | `8.0` | live | Seconds tracker.source_check waits for a source's contract check. |
 | `LOOM_TRACKER_SOURCE_CONNECT_TIMEOUT_S` | `float` | `5.0` |  | Seconds Loom waits to connect to a tracker source's ClickHouse. Read when a source's client is built, which is kept per credential. |
 | `LOOM_TRACKER_RESTRICTED_REPOS_JSON` | `str` | `''` |  | The repositories whose numbers name a restricted namespace's escalations and core incidents, as `Org/repo`: {"escalation": "Org/escalations", "incident": "Org/incidents"}. `escalation_context` / `incident_context` read the record `Org/repo#<number>`; a kind with no repository here reads no record by number. A restricted namespace whose audience names the incident repository also reads the incident lifecycle table. |

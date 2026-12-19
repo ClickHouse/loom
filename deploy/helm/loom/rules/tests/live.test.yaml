@@ -26,7 +26,7 @@ tests:
               kind: native
             exp_annotations:
               summary: 50% of native live legs fail upstream
-              description: "Live legs of this engine end unavailable: upstream_error. The live.leg audit rows name the registrations, and their live.breaker rows show which breakers opened."
+              description: "Live legs of this kind, a registration's engine or a fresh read's source kind, end unavailable: upstream_error. The live.leg audit rows name the registrations, and their live.breaker rows show which breakers opened."
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomlivelegfailing
   - name: one leg in ten failing fires nothing
     interval: 1m

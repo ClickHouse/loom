@@ -486,7 +486,7 @@ def test_stored_slack_days_are_judged_by_their_messages_and_the_sweep_removes_a_
     w.changes[-1]["rule_id"] = rule_id
     pass_context.begin(gov.WORKER)
     try:
-        asyncio.run(gov.run_once(stop_at=time.monotonic() + 300))
+        asyncio.run(gov.run_once(stop_at=time.monotonic() + 300, reads=gov.PassReads()))
     finally:
         pass_context.clear()
     assert w.removed() == [b] and w.live(src) == sorted([a, c])

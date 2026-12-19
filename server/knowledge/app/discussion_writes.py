@@ -10,10 +10,12 @@ document: it is counted `deferred`, and the document reads `section`.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import logging
-from collections.abc import Awaitable, Callable, Iterator, Mapping, MutableMapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from contextvars import ContextVar
+from dataclasses import dataclass, field
 from typing import Any
 
 from server.core.ch import own_write_reads
@@ -35,61 +37,80 @@ from server.observability.metrics import record_turn_map_write
 
 log = logging.getLogger(__name__)
 
-# What the ungated turns of a pass have read, by (org, namespace, source name): one read
-# of each per source turn (`source_sync.Pass.suppressors` and `Pass.holds`).
-_PASS_SUPPRESSORS: ContextVar[
-    MutableMapping[tuple[str, str, str], suppression.Suppressor] | None
-] = ContextVar("pass_suppressors", default=None)
-_PASS_HOLDS: ContextVar[MutableMapping[tuple[str, str, str], HeldSet] | None] = ContextVar(
-    "pass_holds", default=None
-)
+
+@dataclass(slots=True)
+class _TurnReads:
+    """What one ungated source turn has read for its source, each once: the suppressor of
+    its namespace (a failed read kept as its SuppressionUnreadable) and the held set of
+    where its documents live. Each first read runs under `lock`, so the writes a turn runs
+    at once (a worker copy turn's visits) wait for it rather than read the list again."""
+
+    suppressor: suppression.Suppressor | suppression.SuppressionUnreadable | None = None
+    held: HeldSet | None = None
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+
+_TURN_READS: ContextVar[_TurnReads | None] = ContextVar("turn_reads", default=None)
 
 
 @contextlib.contextmanager
-def pass_reads(
-    suppressors: MutableMapping[tuple[str, str, str], suppression.Suppressor],
-    holds: MutableMapping[tuple[str, str, str], HeldSet],
-) -> Iterator[None]:
-    """The block's ungated `write_item` calls read each source's suppressor once, into
-    `suppressors`, and its held set once, into `holds`."""
-    suppressors_token = _PASS_SUPPRESSORS.set(suppressors)
-    holds_token = _PASS_HOLDS.set(holds)
+def turn_reads() -> Iterator[None]:
+    """The block's ungated writes, one source turn's, read the source's suppressor and held
+    set once. Both are dropped when the block ends, so a pass holds the keep-out list of
+    each turn in flight and no other, and a later turn reads the entries again."""
+    token = _TURN_READS.set(_TurnReads())
     try:
         yield
     finally:
-        _PASS_HOLDS.reset(holds_token)
-        _PASS_SUPPRESSORS.reset(suppressors_token)
+        _TURN_READS.reset(token)
 
 
-async def _once[T](
-    memo: MutableMapping[tuple[str, str, str], T] | None,
-    src: KnowledgeSource,
-    read: Callable[[], Awaitable[T]],
-) -> T:
-    """`read()` for `src`, kept in `memo` (the pass's, when one is bound) for its next turn."""
-    key = (src.org, src.namespace, src.name)
-    if memo is not None and key in memo:
-        return memo[key]
-    found = await read()
-    if memo is not None:
-        memo[key] = found
+async def turn_suppressor(src: KnowledgeSource) -> suppression.Suppressor:
+    """The suppressor of `src.namespace` a write of the turn applies: the gate's in a
+    gated turn (a gate that cannot read it blocks the turn), else read once a turn.
+    SuppressionUnreadable when that read failed, raised again for each later write of the
+    turn with no other read: the write stores nothing and its item waits."""
+    from server.knowledge.app import source_gate  # source_gate reaches writes
+
+    if (gate := source_gate.current()) is not None:
+        assert gate.suppressor is not None  # open_gate reads it
+        return gate.suppressor
+    turn = _TURN_READS.get()
+    if turn is None:
+        found = await _read_suppressor(src)
+    else:
+        async with turn.lock:
+            if turn.suppressor is None:
+                turn.suppressor = await _read_suppressor(src)
+            found = turn.suppressor
+    if isinstance(found, suppression.SuppressionUnreadable):
+        # A new exception each time: the kept one holds the failed read's traceback.
+        raise suppression.SuppressionUnreadable(src.namespace) from found
     return found
 
 
-async def _turn_suppressor(src: KnowledgeSource) -> suppression.Suppressor:
-    """An ungated turn's suppressor of `src.namespace`, read once per source a pass.
-    SuppressionUnreadable fails the turn."""
-    return await _once(
-        _PASS_SUPPRESSORS.get(), src, lambda: suppression.suppressor(src.org, src.namespace)
-    )
+async def _read_suppressor(
+    src: KnowledgeSource,
+) -> suppression.Suppressor | suppression.SuppressionUnreadable:
+    """The suppressor of `src.namespace`, or the SuppressionUnreadable its read raised."""
+    try:
+        return await suppression.suppressor(src.org, src.namespace)
+    except suppression.SuppressionUnreadable as e:
+        return e
 
 
 async def _turn_held(src: KnowledgeSource) -> HeldSet:
     """An ungated turn's held set of where `src`'s documents live (a mirrored source's
-    mirror, which reads its namespace's source targets), read once per source a pass.
-    HoldsUnreadable fails the item's write: nothing is stored without the person's turns
-    while a hold may keep them."""
-    return await _once(_PASS_HOLDS.get(), src, lambda: legal_holds.held_set(src.org, home(src)[0]))
+    mirror, which reads its namespace's source targets), read once a turn. HoldsUnreadable
+    fails the item's write: nothing is stored without the person's turns while a hold may
+    keep them."""
+    turn = _TURN_READS.get()
+    if turn is None:
+        return await legal_holds.held_set(src.org, home(src)[0])
+    async with turn.lock:
+        if turn.held is None:
+            turn.held = await legal_holds.held_set(src.org, home(src)[0])
+        return turn.held
 
 
 class TurnMapDeferred(Exception):
@@ -122,11 +143,7 @@ async def write_item(
     from server.knowledge.app import source_gate, source_sync
 
     gate = source_gate.current()
-    if gate is not None:
-        assert gate.suppressor is not None  # open_gate reads it
-        suppress = gate.suppressor
-    else:
-        suppress = await _turn_suppressor(src)
+    suppress = await turn_suppressor(src)
     address = item.meta.address
     result = suppress.apply(item, held=False)
     hold_ids: list[int] = []
@@ -159,6 +176,7 @@ async def write_item(
         source_date=when.isoformat() if when is not None else None,
         description=description,
         item_meta=item.meta,
+        suppressor=suppress,
     )
     if written:
         await suppression.after_write(
@@ -168,6 +186,7 @@ async def write_item(
             result,
             hold_ids=hold_ids,
             source_name=src.name,
+            source_id=src.source_id,
             actor=SYNC_WORKER_ACTOR,
         )
     return written

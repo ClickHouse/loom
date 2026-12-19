@@ -1543,6 +1543,8 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "dashboard",
     ),
     "org.retention": ("sdk_method",),
+    "org.scim.issue": ("sdk_method",),
+    "org.scim.revoke": ("sdk_method",),
     "org.set_model_calls": (
         "sdk_method",
         "dashboard",

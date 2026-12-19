@@ -176,8 +176,9 @@ async def _conversations_by_user(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _lineage_steps(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The lineage edge steps: a scrub round's key read, stamp and delete (the stub
-    answers a key every round, so the scrub stops at its round bound), and the namespace
-    delete; with `repair`, re-verify's count and the forms bounded to a census."""
+    answers a key every round, so the scrub stops at its round bound), the namespace
+    delete and the delete of the scope's proposals; with `repair`, re-verify's count and
+    the forms bounded to a census."""
     from server.erasure.store import mutations as erasure_mutations
     from server.erasure.store import steps_lineage
 
@@ -193,8 +194,11 @@ async def _lineage_steps(ch: RecordingCH, c: dict[str, Any]) -> None:
                 await steps_lineage.scrub_user_edges(ORG, "alice", before=before, ch=ch)
             else:
                 await steps_lineage.scrub_cross_edges(ORG, value, before=before, ch=ch)
-        if c["scope"] != "user_id":
+        if c["scope"] == "user_id":
+            await steps_lineage.delete_proposals_by_user(ORG, "alice", ch=ch)
+        else:
             await steps_lineage.delete_edges_by_namespace(ORG, value, before=before, ch=ch)
+            await steps_lineage.delete_proposals_by_namespace(ORG, value, ch=ch)
 
 
 _LINEAGE_KEY = {
@@ -588,7 +592,8 @@ async def _hold_waits(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _speaker_suppressions(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The Words kept out list: a page of a namespace's active entries, with Find by
     email and after a cursor, what each entry kept out (its `speaker.suppressed` audit
-    rows), and the requesters of the page's erasures."""
+    rows), and the requesters of the page's erasures; and the bounded reads every write
+    of the namespace applies."""
     from server.erasure.store import ledger
     from server.erasure.store import speaker_suppressions as store
 
@@ -598,6 +603,9 @@ async def _speaker_suppressions(ch: RecordingCH, c: dict[str, Any]) -> None:
             await store.page(ORG, "n", limit=51, after=cursor, email_hash=email_hash, ch=ch)
     await store.dropped_counts(ORG, "n", ["sx_41a2c9e0b7d1", "sx_0b7d141a2c9e"], ch=ch)
     await ledger.speaker_requesters(ORG, [_ID], ch=ch)
+    await store.active_entries(ORG, "n", limit=10_001, ch=ch)
+    await store.entries_erased_whole_at(ORG, "n", "0" * 64, limit=10_001, ch=ch)
+    await store.entry_ids(ORG, "n", limit=10_001, ch=ch)
 
 
 def _wait_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:

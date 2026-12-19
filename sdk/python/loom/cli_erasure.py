@@ -43,6 +43,7 @@ DEFAULT_LIMIT: Final = 50
 MAX_LIMIT: Final = 5000
 _BASIS: Final[Mapping[str, str]] = {
     "email": "email",
+    "uid": "account",
     "slack_id": "Slack ID",
     "name_only": "name only",
 }

@@ -134,6 +134,42 @@ async def test_good_users_register_pending(
     }
 
 
+@pytest.mark.parametrize("inherits", [True, False])
+async def test_a_named_live_profile_must_be_enabled(
+    served: Any,
+    live_targets: LiveTargets,
+    mint_test_token: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    inherits: bool,
+) -> None:
+    """With LOOM_CH_PROFILE_LIVE set, the user must have that profile enabled: an inherited
+    one counts (enabledProfiles), and a user without it is refused on item 11."""
+    from server.settings import settings
+
+    live = f"live_work_{live_targets.suffix}"
+    live_targets.run(
+        f"CREATE SETTINGS PROFILE {live} SETTINGS priority = 5",
+        f"DROP SETTINGS PROFILE IF EXISTS {live}",
+    )
+    monkeypatch.setattr(settings, "ch_profile_live", live)
+    profile = readonly_one(live_targets.version)
+    if inherits:
+        profile = {"inherit": f"INHERIT '{live}'", **profile}
+    user = live_targets.user("live_profiled", profile=profile)
+    org, answer = await _add(served, mint_test_token, user, "live-profile")
+    if inherits:
+        assert answer.status_code == 200, answer.text[:800]
+        assert answer.json()["check_state"] == "pending"
+        return
+    assert answer.status_code == 422, answer.text[:500]
+    assert _failing(answer) == [(11, "profile")]
+    [item] = [c for c in answer.json()["detail"]["checks"] if c["code"] == "profile"]
+    assert live in item["sentence"] and item["statement"] == (
+        f"INHERIT '{live}' in the user's settings profile"
+    )
+    assert await head(org, "analytics", "events") is None
+
+
 async def test_readonly_changeable_refused(
     served: Any, live_targets: LiveTargets, mint_test_token: Any
 ) -> None:

@@ -226,7 +226,7 @@ def test_tracker_embedding_records_no_error_for_a_held_namespace(monkeypatch, er
         async def upstream_embeddings_populated(self, org: str, ns: str) -> bool:
             return False
 
-    namespaces = {"t-a": SimpleNamespace(org="acme")}
+    namespaces = [SimpleNamespace(org="acme", namespace="t-a")]
     monkeypatch.setattr(
         "server.tracker.domain.namespaces.configured_namespaces", lambda: namespaces
     )
@@ -248,7 +248,7 @@ def test_tracker_embedding_records_no_error_for_a_held_namespace(monkeypatch, er
 def test_tracker_links_record_no_error_for_a_held_namespace(monkeypatch, error) -> None:
     from server.tracker.workers import links as w
 
-    namespaces = {"t-a": SimpleNamespace(org="acme", restricted=False)}
+    namespaces = [SimpleNamespace(org="acme", namespace="t-a", restricted=False)]
     monkeypatch.setattr(
         "server.tracker.domain.namespaces.configured_namespaces", lambda: namespaces
     )

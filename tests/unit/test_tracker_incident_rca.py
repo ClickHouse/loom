@@ -33,7 +33,6 @@ INC = "acme/core-incidents#2124"
 def _cfg(monkeypatch):
     qi.reset_for_tests()
     src.reset_cache_for_tests()
-    monkeypatch.setattr(settings, "tracker_org", ORG)
     monkeypatch.setattr(
         settings,
         "tracker_sources_json",
@@ -41,6 +40,7 @@ def _cfg(monkeypatch):
             f'{{"{REPO}": "{PUB}", "{PREPO}": "{PRIV}"}}',
             restricted=PRIV,
             audience={"containers": [PREPO, "acme/core-incidents", "acme/escalations"]},
+            org=ORG,
         ),
     )
     monkeypatch.setattr(settings, "tracker_credentials_json", tracker_credentials_json())
@@ -181,7 +181,9 @@ async def test_an_incident_not_found_beside_a_refused_lifecycle_is_not_provided(
     monkeypatch.setattr(
         settings,
         "tracker_sources_json",
-        tracker_sources_json({PREPO: PRIV}, restricted=PRIV, audience={"containers": [PREPO]}),
+        tracker_sources_json(
+            {PREPO: PRIV}, restricted=PRIV, audience={"containers": [PREPO]}, org=ORG
+        ),
     )
 
     async def _q(sql, params=None, *, credential="qa", **kw):
@@ -375,8 +377,9 @@ async def test_a_records_links_answer_relation_names_and_the_limit_counts_links(
                     "other_id": "id-4242",
                 }
             ]
-        if "id IN {ids:Array(UUID)}" in sql:
-            return [{"id": "id-4242", "source_id": f"{PREPO}#4242", "url": "u", "title": "Port"}]
+        if "IN {ids:Array(UUID)}" in sql:
+            row = {"id": "id-4242", "source_id": f"{PREPO}#4242", "url": "u", "title": "Port"}
+            return [{**row, "end_id": "id-4242"}]
         return []
 
     monkeypatch.setattr(qi, "query_rows", _q)

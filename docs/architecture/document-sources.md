@@ -955,12 +955,15 @@ caller without the writer role on the namespace is refused by the namespace gate
 
 **The turn ops.** `knowledge.source.worker.put` reads the list after it has proved the
 turn and checked the upload: for a listed address it writes nothing and answers
-`unchanged`, a status every worker already handles. `knowledge.source.worker.claim`
-reads the list under the turn lease before it answers a turn and retires every live
-copy at a listed address in the source's key range. The op does not take the turn
-lease, so an upload that passed its check before the document was listed can still
-write its copy; the claim of the next turn retires it. The same claim retires a copy
-written through a replica that does not read the list.
+`unchanged`, a status every worker already handles. It answers `unchanged` the same way
+for a version a person erasure's keep-out holds, and retires the source's copy at the
+address with the reason `kept_out`
+([speaker erasure](speaker-erasure.md#upstream-ids-forms-and-change-history)).
+`knowledge.source.worker.claim` reads the list under the turn lease before it answers a
+turn and retires every live copy at a listed address in the source's key range. The op
+does not take the turn lease, so an upload that passed its check before the document was
+listed can still write its copy; the claim of the next turn retires it. The same claim
+retires a copy written through a replica that does not read the list.
 
 **What the worker skips.** A claimed turn's `excluded` holds the `document_id` of each
 entry whose address is the one the source stores that id at, from the read of the list
@@ -1624,7 +1627,9 @@ as today.
 So a file that two `namespace` sources reach is written once and read through one
 document. Between the owner's retirement and the other source's next listing of the
 file, the document is missing; that gap is the cost of keeping one owner per address
-there. A mirror pays duplicate chunks for a file two mirrored sources reach instead.
+there. A mirror stores duplicate chunks for a file two mirrored sources reach instead,
+and a later copy reuses the vectors an earlier copy of the same file already stored
+([vector cost](failure-and-recovery.md#vector-cost)).
 
 A mirrored predecessor never makes `add` of its name answer `SOURCE_DELETE_PENDING`,
 since mirror ownership goes by source id, and it counts toward no source quota while it
@@ -2858,7 +2863,8 @@ rewritten to a sentinel, and no native Meet API fallback remains.
 
 A `slack` source reads named public channels through the bot token of an internal app
 the operator creates for its own workspace ([Slack channels](../guides/slack-channels.md)).
-Its items are channels by id (`{type: channel, id: C…}`, 1 to 50), each stamped with the
+Its items are channels by id (`{type: channel, id: C…}`) and at most one follow item
+([the follow item](#the-follow-item)), 1 to 50 in all, each channel stamped with the
 time reading started (`read_from`, set by the server, never taken from a caller), and its
 config holds `backfill_days` (0 to 3,650, 30 by default) and the workspace's `team_id`. A
 thread is read when its first message is at most `backfill_days` before its channel's
@@ -2871,14 +2877,15 @@ never reads further back than the members were told.
 An update changes `backfill_days` with no new `read_from`, so every channel's floor moves
 by the difference. A wider window changes the notice and needs `members_notified`, as an
 added channel does; without it the call answers the notice and every kept readable
-channel with the probed ones in `detail.channels`, and writes nothing. A changed window
-writes the row's config and the state's `slack_config` copy. One that moves a channel's
-floor down (`_deepens`: a wider window, unless a retention no longer than the held window
-keeps every floor at its cut-off) also writes a full sync request, so every channel's
-next walk lists down to the new floor; any other request the update writes keeps a full
-one that waits. A narrower window removes nothing. A window above 365 days is gated on
-`SLACK_BACKFILL_MIGRATION` (`source_gates.gate_of`), on add and on update, since a
-process a release behind bounds it at 365.
+channel, the followed ones read included, with the probed ones in `detail.channels`, and
+writes nothing. A changed window writes the row's config and the state's `slack_config`
+copy. One that moves a channel's floor down, a followed one's included (`_deepens`: a
+wider window, unless a retention no longer than the held window keeps every floor at its
+cut-off) also writes a full sync request, so every channel's next walk lists down to the
+new floor; any other request the update writes keeps a full one that waits. A narrower
+window removes nothing. A window above 365 days is gated on `SLACK_BACKFILL_MIGRATION`
+(`source_gates.gate_of`), on add and on update, since a process a release behind bounds
+it at 365.
 
 `server/clients/slack.py` sends every request to `https://slack.com/api` and refuses a
 redirect. `auth.test` is the first call of a probe and of every turn: a token is accepted
@@ -2934,6 +2941,65 @@ channel's `read_from`, `name`, `status` and `stopped_at`; an entry made for anot
 build's rewrite of the row leaves in place (`slack_sources.config_of`). With no `team_id`
 in either, a turn takes the workspace of the documents stored, and the token's only when
 none is stored, so another workspace's token is never recorded as the source's.
+
+### The follow item
+
+A follow item (`{type: follow, include: [...], exclude: [...]}`, one per source, counted
+as one of its 50 items) names channels by pattern instead of by id: each turn lists the
+public channels the app is in (`users.conversations`, at most `FOLLOW_CHANNEL_PAGES`
+pages) and follows those whose names match (`slack_follow.resolve`). A matched channel
+first waits for its notice (`pending_notice`), and nothing of it is read. Reading starts
+only once a person confirms the notice was posted in it (`confirm_channels` with
+`members_notified`, an update alone in its call), because a pattern can match a channel
+created long after the source was added, whose members were never told; an attestation
+on the add would speak for channels that do not exist yet. So adding or changing a
+follow item needs no attestation, and each channel's confirmation is the statement the
+notice rule needs, made by a person (MCP refuses it, as it refuses `members_notified`)
+and recorded in the update's audit row with the channel ids and the notice's SHA-256.
+
+The confirmation is stored in the sync state (`follow_confirmed`: per channel, when and
+the SHA-256 of the notice), which only `confirm_channels` writes and every turn reads
+again, so a turn that crosses a confirmation keeps it. The hash is checked when a channel
+starts reading: a waiting channel, or a stopped one the app rejoined, is read from the
+confirmation (`read_from`, the read floor `backfill_days` before it) only when the stored
+hash equals the hash of the notice as it reads now, so a confirmation given before a new
+window, retention or opt-out reaction changed the notice starts nothing, and a channel
+back from private waits for its notice again. A channel already read goes on being read
+after a notice change, as a channel item does. A channel the app left, or that turned
+private or was deleted, stops after `ABSENT_LIMIT` complete listings without it; one a
+pattern no longer matches stops at once. A channel whose copies the source keeps is
+looked up on its own when a listing misses it, at most `FOLLOW_LOOKUPS` a turn, taken in
+id order from where the last turn's lookups ended (`follow_lookup_cursor`), on every turn
+whose listing was read, whole or cut at its pages: one turned private or deleted has its
+copies removed even while its resolutions fail. A waiting channel, or one left out past
+the follow limit before it was read, is dropped instead, nothing of it read: after
+`ABSENT_LIMIT` listings without it, at once when a pattern no longer matches it, and a
+waiting one at once when it turned shared or archived. A stopped channel's copies are
+retired with `scope_change`, so a rejoin under the same notice restores them; a private,
+shared or deleted one's are removed as any channel item's are, and its entry is kept,
+never dropped or trimmed, until that removal is done. Past
+`knowledge_source_follow_max_channels` the channels left out are named (`follow_capped`)
+and not read. The places go to the channels read, then the waiting ones, then the ones
+back after they stopped, then the newly matched ones, so a lower limit leaves out a
+waiting channel before a read one. A read channel left out that the listing shows private
+or shared takes that status, as the channel check sets it on a channel it reads, so its
+copies are removed as a read one's. A channel an older Slack source of the namespace and
+workspace holds is left to it (`overlap`). A followed channel that
+holds no walk (waiting, stopped, an older source's, or left out before it was read) keeps
+only its name, status, removal and follow keys in `slack_channels`, so a follow item of
+thousands of channels keeps the sync state small. A listing that fails or runs past its
+pages, or a turn that cannot read the older sources or build the notice, moves no
+channel's follow state, follows no new channel and retires nothing (`follow_read:
+failed`). A cut listing, or an unread list of the older sources or notice, keeps reading
+the channels already `reading` that the listing shows and the patterns still match
+(`slack_follow.still_read`), the channel check reusing that listing; a failed listing
+reads none. One the listing misses waits for a complete listing, which alone can count it
+missing. A complete resolution and a confirmation store how many channels wait for their notice
+and the one waiting longest (`follow_pending_count`, `follow_pending_oldest`: id, name and
+since) in the sync state, for a reader of the state alone; a notice changed since moves
+them only at the next turn. A list or inspect answer, which builds the notice, counts the
+waiting channels itself, from the entries and the confirmations against the notice as it
+reads now, so a confirmation or a notice change shows at once. A channel item the patterns match is read as the item.
 
 ### Reading and following a channel
 
@@ -3399,7 +3465,9 @@ An update that sends only `kind_options` is a switch, written under the sources 
 the row as it is then. The first option, `author_tags`, records whether the source's
 documents are to be tagged `author:<name>`: `true` every document item type, `false`
 none, unset the kind's default (`kinds.author_types`). Loom stores and answers the
-choice, and no sync writes an `author:` tag.
+choice, and a copy of a covered item type carries `author:<name>` from its stamped
+`source_author`, among the tags its card gives it
+([card tags](source-governance.md#card-tags)).
 
 **Drive spreadsheets, text files and comments.** A `gdrive` source's `include` and a
 filter's `kinds` also take `sheets`, `xlsx`, `md`, `txt`, `csv` and `html`
@@ -3510,7 +3578,7 @@ requests. That design has to answer what this page found:
   tracker namespace) predicate on every read.
 - A source serves only with `github_issues`, `github_prs` and `edges` ([record
   contract](../features/tracker/record-contract.md)); the contract's `source_id` names a
-  repository; and tracker namespaces belong to `LOOM_TRACKER_ORG` alone.
+  repository; and each tracker namespace and source belongs to one org.
 - An issue of a private team, or read through a person's connected account, is private
   (`is_private = 1`). The contract derives an item's id from `source_id`, which changes
   when an issue moves to another team; the design changes the contract to take the

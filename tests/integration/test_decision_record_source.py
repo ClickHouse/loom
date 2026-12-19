@@ -52,7 +52,7 @@ async def test_decision_row_carries_files_source_and_class(agent, ch_client) -> 
         files=FILES,
         source_resource_id=SOURCE,
         source_class="derived",
-        tags=["team:db", "decision:owner:db"],
+        tags=["team:db", "decision:area:db"],
     )
     key = out["memory_key"]
     statement = (
@@ -60,7 +60,7 @@ async def test_decision_row_carries_files_source_and_class(agent, ch_client) -> 
         "Decided spill into sorted runs and merge them because sorted runs reuse the "
         "ORDER BY merge. Rejected: a hash set on disk — rejected: random reads."
     )
-    tags = ["decision", "decision:category:design:spilling", "decision:owner:db", "team:db"]
+    tags = ["decision", "decision:category:design:spilling", "decision:area:db", "team:db"]
     expected = {
         "value": json.dumps(statement),
         "files": FILES,
