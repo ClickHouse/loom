@@ -5,7 +5,7 @@ hash of a symbol.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from datetime import datetime
 from itertools import zip_longest
 from typing import Any
@@ -933,6 +933,61 @@ class SymbolsMixin(CodeRepoBase):
         than the earlier of the two times; with `since`, only the rows written at or after
         it; with `until`, only those written at or before it; with `other_than`, only the
         rows indexed at another commit (`indexed_commit`)."""
+        return await self._written_after(
+            org,
+            ns,
+            watermark_key,
+            _OWNED,
+            _owned(tier),
+            limit=limit,
+            after=after,
+            since=since,
+            until=until,
+            other_than=other_than,
+            held_to=held_to,
+        )
+
+    async def module_files_written_after(
+        self,
+        org: str,
+        ns: str,
+        watermark_key: str,
+        names: Sequence[str],
+        *,
+        limit: int,
+        after: str = "",
+        since: datetime | None = None,
+        held_to: datetime | None = None,
+    ) -> list[str]:
+        """`paths_written_after` of the live files named one of `names` at any depth, as a
+        Go module's `go.mod`, in place of a tier's files."""
+        return await self._written_after(
+            org,
+            ns,
+            watermark_key,
+            "arrayExists(n -> path = n OR endsWith(path, concat('/', n)), {names:Array(String)})",
+            {"names": list(names)},
+            limit=limit,
+            after=after,
+            since=since,
+            held_to=held_to,
+        )
+
+    async def _written_after(
+        self,
+        org: str,
+        ns: str,
+        watermark_key: str,
+        owned: str,
+        owned_params: dict[str, Any],
+        *,
+        limit: int,
+        after: str,
+        since: datetime | None,
+        held_to: datetime | None,
+        until: datetime | None = None,
+        other_than: str = "",
+    ) -> list[str]:
         # max() over no row is 1970, as the stale read takes a missing key
         stamp = """(
                   SELECT max(updated_at) FROM loom.code_index_state FINAL
@@ -945,7 +1000,7 @@ class SymbolsMixin(CodeRepoBase):
             SELECT path
             FROM loom.code_files FINAL
             WHERE org = {{org:String}} AND namespace = {{ns:String}} AND tombstoned_at IS NULL
-              AND path > {{after:String}} AND {_OWNED}
+              AND path > {{after:String}} AND {owned}
               AND created_at > {stamp}
               {"AND created_at >= {since:DateTime}" if since is not None else ""}
               {"AND created_at <= {until:DateTime}" if until is not None else ""}
@@ -957,7 +1012,7 @@ class SymbolsMixin(CodeRepoBase):
                 "org": org,
                 "ns": ns,
                 "key": watermark_key,
-                **_owned(tier),
+                **owned_params,
                 "after": after,
                 "limit": limit,
                 **({"since": since} if since is not None else {}),

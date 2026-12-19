@@ -511,6 +511,36 @@ async def test_a_go_module_a_partial_upload_left_out_reads_stale_until_its_batch
 
 
 @pytest.mark.asyncio
+async def test_a_go_module_whose_go_mod_changed_reads_stale_when_a_partial_upload_leaves_it_out(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Modules `a`, `a/sub` and `b` uploaded at `1`. At `2` the branch changes only
+    `a/go.mod`, which can move every callee `a/x.go` resolves in a dependency, and
+    `b/y.go`; the fast tier writes those two files again, not `a/x.go`. The producer's
+    run at `2` uploads `b` alone, as `a` fails to build: `a/x.go` holds the rows `1`'s
+    `go.mod` resolved, so `b`'s move marks it, while `a/sub/z.go`, of a module whose own
+    `go.mod` did not change, keeps reading current. `a`'s batch ends the mark."""
+    nested = "a/sub/z.go"
+    org, ns = unique_org("scip-go-upload-mod"), "code-go-upload-mod"
+    repo = await _repo()
+    manifests = ["a/go.mod", "a/sub/go.mod", "b/go.mod"]
+    _fast_tier_writes(ch_client, org, ns, [GO_A, nested, GO_B, *manifests], _ago(180))
+    for path in (GO_A, nested, GO_B):
+        await _upload(repo, org, ns, C1, path)
+    await _apply_uploads(org, monkeypatch, _ago(120))
+    _fast_tier_writes(ch_client, org, ns, [GO_B, "a/go.mod"], _ago(60))
+    await _upload(repo, org, ns, C2, GO_B)
+    await _apply_uploads(org, monkeypatch, _ago(30))
+    assert await repo.get_state(org, ns, "scip_commit_go") == C2
+    assert await repo.scip_stale_paths(org, ns, [GO_A, nested, GO_B]) == {GO_A}
+    assert await repo.scip_stale_marks(org, ns, "go", value=C2) == {GO_A}
+    await _upload(repo, org, ns, C2, GO_A)
+    await _apply_uploads(org, monkeypatch, _ago(20))
+    assert await repo.scip_stale_paths(org, ns, [GO_A, nested, GO_B]) == set()
+    assert await repo.scip_stale_marks(org, ns, "go") == set()
+
+
+@pytest.mark.asyncio
 async def test_a_go_upload_retires_the_files_a_removed_module_leaves_in_no_module(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -876,11 +876,13 @@ async def _mark_unlisted(
     before this batch applied. A delta that applies the file ends the mark, and a mark in
     force stands. The reads see what the batches before this one wrote, or they would mark
     the files those applied. A file an earlier batch applied that the fast tier wrote
-    again since is marked too. A file whose module the branch removed while its bytes
-    stayed is not in the read: the producer deletes each Go file no module holds in a
-    batch of its own, before its modules' batches. With `held_to`, the stamp the batch
-    read before its apply, the rows are read from the earlier of it and the watermark's
-    stamp (`mark_uncovered`). The paths are read `MARKS_PAGE` at a time."""
+    again since is marked too, as is each file of a module whose `go.mod` it wrote again
+    since that the batch does not list (`_mark_unbuilt_modules`). A file whose module the
+    branch removed while its bytes stayed is not in the read: the producer deletes each Go
+    file no module holds in a batch of its own, before its modules' batches. With
+    `held_to`, the stamp the batch read before its apply, the rows are read from the
+    earlier of it and the watermark's stamp (`mark_uncovered`). The paths are read
+    `MARKS_PAGE` at a time."""
     from server.code.app.index.scip_delta import uncovered_of
     from server.code.domain.index.state import REVISION_MARK, SCIP_STALE_PREFIX
     from server.core.ch import own_write_reads
@@ -915,8 +917,86 @@ async def _mark_unlisted(
             }
             await repo.set_states(org, ns, marks)
         if len(page) < MARKS_PAGE:
-            return
+            break
         after = page[-1]
+    await _mark_unbuilt_modules(repo, org, ns, delta, listed, since=since, held_to=held_to)
+
+
+_GO_MANIFESTS = ("go.mod", "go.work")
+"""The files of a Go build that choose the versions of its dependencies, of a module and
+of a workspace, which the fast tier indexes (`lang_detect`); it keeps no `go.sum`, which
+chooses none."""
+
+
+async def _mark_unbuilt_modules(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    delta: ScipDelta,
+    listed: set[str],
+    *,
+    since: datetime | None,
+    held_to: datetime | None,
+) -> None:
+    """Mark stale, at the batch's commit, each Go file with compiler rows that the batch does
+    not list (`listed`), of a module whose `go.mod` the fast tier wrote again past the
+    watermark's stamp, or below a `go.work` it did (`_GO_MANIFESTS`,
+    `module_files_written_after`), the rows read as `_mark_unlisted` reads them: the change
+    can move a callee every file of the module resolves in a dependency, their bytes kept,
+    so the fast tier writes none of them again, and this batch, another module's, did not
+    build them, as with a module the producer could not build. A file's module is the
+    nearest `go.mod` above it, so a nested module whose own `go.mod` stayed is not marked.
+    A mark in force stands. The marks are written `MARKS_PAGE` at a time."""
+    from server.code.domain.index.compiler_tiers import owns_path
+    from server.code.domain.index.state import SCIP_STALE_PREFIX
+    from server.core.ch import own_write_reads
+
+    changed: list[str] = []
+    while True:
+        with own_write_reads():
+            page = await repo.module_files_written_after(
+                org,
+                ns,
+                watermark_key_for("go"),
+                _GO_MANIFESTS,
+                limit=MARKS_PAGE,
+                after=changed[-1] if changed else "",
+                since=since,
+                held_to=held_to,
+            )
+        changed += page
+        if len(page) < MARKS_PAGE:
+            break
+    if not changed:
+        return
+    moved = {p.rpartition("/")[0] for p in changed if p.rpartition("/")[2] == "go.mod"}
+    workspaces = {p.rpartition("/")[0] for p in changed if p.rpartition("/")[2] == "go.work"}
+    with own_write_reads():
+        rowed = await repo.live_scip_rowed_paths(org, ns)
+        modules = {p.rpartition("/")[0] for p in await repo.live_paths_named(org, ns, "go.mod")}
+    modules |= moved
+
+    def module_of(path: str) -> str | None:
+        directory = path.rpartition("/")[0]
+        while directory not in modules:
+            if not directory:
+                return None
+            directory = directory.rpartition("/")[0]
+        return directory
+
+    asked = sorted(
+        p
+        for p in rowed - listed
+        if owns_path("go", p)
+        and (module_of(p) in moved or any(not w or p.startswith(f"{w}/") for w in workspaces))
+    )
+    prefix = f"{SCIP_STALE_PREFIX}go:"
+    for start in range(0, len(asked), MARKS_PAGE):
+        to_mark = set(asked[start : start + MARKS_PAGE])
+        with own_write_reads():
+            to_mark -= await repo.scip_stale_marks(org, ns, "go", paths=sorted(to_mark))
+        if to_mark:
+            await repo.set_states(org, ns, {prefix + p: delta.commit for p in sorted(to_mark)})
 
 
 async def _stored_parts(

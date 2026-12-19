@@ -52,6 +52,8 @@ class _Uploads:
         self.commits = {f"b{i}": d.commit for i, d in enumerate(batches)}
         self.producer = producer
         self.written = written  # the fast tier's rows newer than the watermark
+        self.manifests: list[str] = []  # its `go.mod` rows newer than the watermark
+        self.modules: list[str] = []  # every live `go.mod`
         self.written_before = written  # the same, against the watermark the pass found
         self.rows = rows  # the paths holding compiler rows
         self.replicated: dict[str, str] = {}  # marks every read sees
@@ -163,6 +165,23 @@ class _Uploads:
             written = self.late if self.fenced else []
         return sorted(p for p in written if owns_path(tier, p) and p > after)[:limit]
 
+    async def module_files_written_after(
+        self,
+        org: str,
+        ns: str,
+        key: str,
+        names: tuple[str, ...],
+        *,
+        limit: int,
+        after: str = "",
+        since: datetime | None = None,
+        held_to: datetime | None = None,
+    ) -> list[str]:
+        """`manifests`, the module files' rows newer than the watermark, none of them late."""
+        assert (key, names) == ("scip_commit_go", ("go.mod", "go.work"))
+        written = self.manifests if since is None else []
+        return sorted(p for p in written if p > after)[:limit]
+
     async def get_state_entry(self, org: str, ns: str, key: str) -> dict[str, Any] | None:
         """The watermark the pass found, stamped before every row of `written`, or the
         batch an `applying_key` names, with its commit."""
@@ -209,6 +228,13 @@ class _Uploads:
     async def scip_rowed_paths(self, org: str, ns: str, paths: list[str]) -> set[str]:
         self.rowed_reads.append((list(paths), self.fenced))
         return set(paths) & self.rows
+
+    async def live_scip_rowed_paths(self, org: str, ns: str) -> set[str]:
+        return set(self.rows)
+
+    async def live_paths_named(self, org: str, ns: str, name: str) -> list[str]:
+        assert name == "go.mod"
+        return sorted(self.modules)
 
     async def scip_stale_marks(
         self, org: str, ns: str, tier: str, *, paths: list[str] | None = None
@@ -280,6 +306,28 @@ async def test_a_go_batch_marks_the_changed_files_with_rows_it_does_not_hold(
         ("scip_commit_go", C),
     ]
     assert repo.statuses == ["b0 applied"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("manifest", "marked"),
+    [("a/go.mod", {"a/x.go"}), ("go.work", {"a/x.go", "a/sub/z.go"})],
+    ids=["module", "workspace"],
+)
+async def test_a_go_batch_marks_the_unlisted_files_of_a_module_whose_go_mod_changed(
+    monkeypatch: pytest.MonkeyPatch, manifest: str, marked: set[str]
+) -> None:
+    """The fast tier wrote `a/go.mod` again, or the workspace's `go.work`, and none of `a`'s
+    sources: `b`'s batch marks the files of `a` it does not list, but those of the nested
+    module `a/sub`, whose own `go.mod` stayed, unless the workspace changed."""
+    repo = _Uploads([_module_b()], rows={"a/x.go", "a/sub/z.go", "b/y.go"}, written=["b/y.go"])
+    repo.manifests = [manifest]
+    repo.modules = ["a/go.mod", "a/sub/go.mod", "b/go.mod"]
+    assert not (await _run(monkeypatch, repo)).errors
+    assert repo.writes == [
+        ("marks", {f"scip_stale:go:{p}": C for p in sorted(marked)}),
+        ("scip_commit_go", C),
+    ]
 
 
 @pytest.mark.asyncio
