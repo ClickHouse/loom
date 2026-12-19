@@ -124,6 +124,8 @@ class ProviderSetupStatus(SetupModel):
     source: Literal["environment", "dashboard"]
     llm_provider: str
     llm_model: str
+    # The LLM provider a reset to the environment puts in force, also while a saved one is.
+    environment_llm_provider: str
     embedding_provider: str
     embedding_model: str
     embedding_dimensions: int

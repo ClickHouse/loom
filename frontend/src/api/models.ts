@@ -52,6 +52,8 @@ export interface ModelStatus {
   source: "environment" | "dashboard";
   llm_provider: string;
   llm_model: string;
+  // The environment's LLM provider, which a reset puts in force; absent from an older server.
+  environment_llm_provider?: string;
   embedding_provider: string;
   embedding_model: string;
   embedding_dimensions: number;

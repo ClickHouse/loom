@@ -89,8 +89,10 @@ def apply_environment_configuration() -> None:
     """Clear dashboard overrides; embedding transitions must already be rebuilt."""
     global _refused
     _refused = ""  # the environment's settings passed the gateway check at load
-    for name, value in environment_settings().items():
+    environment = environment_settings()
+    for name, value in environment.items():
         setattr(settings, name, value)
+    settings.follow_llm_configuration(environment["llm_provider"])
     install_provider_keys({})
     llm_client.reset()
     embedder.reset()
@@ -140,7 +142,7 @@ def apply_configuration(setup: ProviderSetupInput) -> None:
     transition. Embedding changes must not be applied to a live old-model index.
     Its callers have run the gateway check (`_refuse`, `_save_locked`).
     """
-    environment_settings()
+    environment = environment_settings()
     values = llm_setup_settings(
         setup.llm.provider,
         setup.llm.model,
@@ -156,6 +158,7 @@ def apply_configuration(setup: ProviderSetupInput) -> None:
     settings.embedding_send_dimensions = setup.embedding.send_dimensions
     settings.require_real_providers = True
     settings._llm_provider_source = "dashboard"
+    settings.follow_llm_configuration(environment["llm_provider"])
     install_provider_keys(
         {provider: secret.get_secret_value() for provider, secret in setup.keys.items()}
     )
