@@ -5198,6 +5198,9 @@ type SourceDecisions = wire.SourceDecisions
 // SourceJobs is a model used by Loom operations.
 type SourceJobs = wire.SourceJobs
 
+// SourceNote is a model used by Loom operations.
+type SourceNote = wire.SourceNote
+
 // SourceRef is a model used by Loom operations.
 type SourceRef = wire.SourceRef
 

@@ -3982,6 +3982,11 @@ export interface Coverage {
   gaps?: Gap[];
   facet_counts_scope?: string | null;
   delegation?: string | null;
+  connect_to_read?: SourceNote[];
+  source_withheld?: SourceNote[];
+  rechecked?: number | null;
+  recheck_unavailable?: string[];
+  source_notes_more?: number | null;
   summary: string;
   clock?: "record" | "world" | "both" | null;
   known_as_of?: string | null;
@@ -4042,6 +4047,12 @@ export interface Gap {
   kind: "memory" | "shared" | "documents" | "skills" | "guides" | "receipts" | "graph" | "conversations" | "code" | "tracker";
   reason: "before_retained_history" | "retention_window" | "not_recorded" | "pending" | "cut" | "date_not_stated" | "below_precision" | "todays";
   count?: number | null;
+}
+
+export interface SourceNote {
+  name: string;
+  namespace: string;
+  link?: string | null;
 }
 
 export interface KindCoverage {

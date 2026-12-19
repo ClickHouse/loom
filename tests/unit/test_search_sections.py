@@ -20,7 +20,14 @@ import pytest
 
 from server.core import request_work
 from server.core.errors import BackendUnavailableError, ValidationError
-from server.core.read_envelope import Coverage, LegCoverage, fanout_coverage, finish_coverage
+from server.core.read_envelope import (
+    Coverage,
+    CoverageNotes,
+    LegCoverage,
+    SourceNote,
+    fanout_coverage,
+    finish_coverage,
+)
 from server.memory.api.models_loom_search import SearchInput
 from server.memory.app.loom_search import fanout, sections
 from server.memory.app.loom_search.answer_first import HELD_BACK, Lead
@@ -335,6 +342,8 @@ class _Reads:
 
     memory: Callable[[], Awaitable[Any]] | None = None
     knowledge_skipped: list[str] = field(default_factory=list)
+    # The coverage notes of the knowledge search whose hits the section serves.
+    knowledge_notes: CoverageNotes = field(default_factory=CoverageNotes)
     # What an `all_mine` conversation search's own fan-out left unread.
     conversations_skipped: list[str] = field(default_factory=lambda: ["team-x", "team-y"])
     asked: list[str] = field(default_factory=list)
@@ -373,7 +382,8 @@ def reads(monkeypatch: pytest.MonkeyPatch) -> _Reads:
         return "knowledge"
 
     async def published(*_args: Any) -> Any:
-        return fanout._Knowledge({"results": [], "namespaces_skipped": got.knowledge_skipped}, None)
+        section = {"results": [], "namespaces_skipped": got.knowledge_skipped}
+        return fanout._Knowledge(section, None, got.knowledge_notes)
 
     async def profile(*_args: Any, **_kwargs: Any) -> list[Any]:
         got.asked.append("profile")
@@ -498,7 +508,7 @@ async def test_a_finished_mirrored_knowledge_search_outlasts_a_section_cut_at_th
 
     async def published(*_args: Any) -> Any:
         await asyncio.sleep(0.05)  # the check reads the items' keys again
-        return fanout._Knowledge({"results": []}, None)
+        return fanout._Knowledge({"results": []}, None, CoverageNotes())
 
     cancelled: list[str] = []
     reads.memory = _blocking(cancelled, "memory")
@@ -673,7 +683,7 @@ async def test_the_documents_leg_carries_its_sources_withheld_copies_and_floor_t
 
     async def published(*_args: Any) -> Any:
         section = {"results": [], "namespaces_skipped": [], fanout.BELOW_FLOOR_DROPPED: 2}
-        return fanout._Knowledge(section, None)
+        return fanout._Knowledge(section, None, CoverageNotes())
 
     monkeypatch.setattr(coverage_sources, "coverage_sources", sources)
     monkeypatch.setattr(fanout, "_run_knowledge", knowledge)
@@ -685,6 +695,91 @@ async def test_the_documents_leg_carries_its_sources_withheld_copies_and_floor_t
     assert finished.withheld == {"unverified_copy": 1}
     assert finished.trimmed == {"below_floor": 2}
     assert not finished.complete
+
+
+_NOTE_KEYS = ("connect_to_read", "source_withheld", "rechecked", "recheck_unavailable")
+
+
+async def test_the_knowledge_section_hands_its_notes_to_the_answer(
+    reads: _Reads, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the notes of the search the knowledge section serves miss the answer's
+    coverage, or a section that noted nothing adds a key to the block."""
+    from server.memory.app.loom_search import handler
+    from server.observability import capture_consent
+    from server.settings import settings
+
+    async def nothing(*_args: Any, **_kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr(settings, "knowledge_gaps_enabled", False)
+    monkeypatch.setattr("server.memory.app.loom_search.plan.repo_namespace_in_scope", nothing)
+    monkeypatch.setattr("server.memory.app.loom_search.plan.prepare_tracker_search", nothing)
+    monkeypatch.setattr(capture_consent, "narrow_to", nothing)
+    search = SearchInput(org=ORG, namespace=HOME, query="deploy day", coverage="full")
+    plain = (await handler.handle_search(search)).model_dump(mode="json")["coverage"]
+    assert not set(_NOTE_KEYS) & set(plain)
+    wiki = SourceNote(name="Team wiki", namespace=HOME, link="https://loom.example.com/c")
+    reads.knowledge_notes.add(
+        CoverageNotes(sources=[("connect_to_read", wiki)], rechecked=2, recheck_unavailable=["r1"])
+    )
+    noted = (await handler.handle_search(search)).model_dump(mode="json")["coverage"]
+    assert noted["connect_to_read"] == [wiki.model_dump()]
+    assert (noted["rechecked"], noted["recheck_unavailable"]) == (2, ["r1"])
+    assert not noted["complete"] and "Connect and present your account" in noted["summary"]
+    assert "_coverage_notes" not in json.dumps(noted)
+
+
+def _hit(uri: str, *tags: str) -> Any:
+    from server.knowledge.api.models_knowledge import _SearchHit
+
+    return _SearchHit(
+        source_uri=uri,
+        content=uri,
+        chunk_idx=0,
+        tags=list(tags),
+        distance=0.4,
+        similarity=0.6,
+        score=0.6,
+        namespace=HOME,
+    )
+
+
+def _noted_output(hits: list[Any], ref: str) -> Any:
+    """A knowledge search output serving `hits`, whose one failed recheck is `ref`."""
+    from server.knowledge.api.models_knowledge import KnowledgeSearchOutput
+
+    output = KnowledgeSearchOutput(results=hits, embedding_model="m")
+    output._coverage_notes.add(CoverageNotes(rechecked=1, recheck_unavailable=[ref]))
+    return output
+
+
+@pytest.mark.parametrize(
+    ("drops_a_hit", "widening_fails", "served"),
+    [(True, False, "wider"), (True, True, "first"), (False, False, "first")],
+    ids=["widened", "widening_failed", "nothing_dropped"],
+)
+async def test_the_knowledge_section_takes_the_notes_of_the_search_it_serves(
+    drops_a_hit: bool, widening_fails: bool, served: str
+) -> None:
+    """Fails when the section keeps the first search's notes after a wider search served
+    its hits, takes the wider search's when its hits were not served, or carries the
+    notes in the section it serves."""
+    rule = _hit("rule", "source-kind:assistant_turn", "agent:another-bot")
+    first = _noted_output([rule, _hit("a")] if drops_a_hit else [_hit("a")], "first")
+    wider = _noted_output([rule, _hit("a"), _hit("b")], "wider")
+    asked: list[int] = []
+
+    async def widen(k: int) -> Any:
+        asked.append(k)
+        if widening_fails:
+            raise BackendUnavailableError("the wider search failed")
+        return wider
+
+    section, _, notes = await fanout._filtered_knowledge(first, widen, "support-bot", 2)
+    assert bool(asked) is drops_a_hit
+    assert notes.recheck_unavailable == [served]
+    assert "_coverage_notes" not in section
 
 
 async def test_unread_source_states_leave_the_documents_leg_partial(

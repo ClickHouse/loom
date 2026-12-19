@@ -12,17 +12,23 @@ and an item whose access list excludes the caller is counted nowhere.
 `principal_set_digest` names who asks, so a stored continuation is served to that
 principal set only; the caller-side builder is `server.auth.context.principal_of`.
 
+A read also hands the builder notes (`CoverageNotes`): the sources in scope the caller
+must connect and present an account to read or that an admin withheld, each by name and
+never by item, and the served hits whose access could not be rechecked live, by ref.
+
 `ABSENCE_SENTENCE`, `NARROWING_REASONS`, `LEG_WORDS`, `LIVE_LEG_WORDS`, `REASON_WORDS` and
 `STATE_WORDS` are the one wording of coverage, here and outside the server:
 `scripts/codegen/coverage_words.py` copies them, with ports of `leg_words` and
 `leg_phrase`, to the dashboard's module and to the phrase fixture its ports test against,
-so a change to any of them reruns it.
+so a change to any of them reruns it. The notes' words (`NOTE_WORDS`, `recheck_words`)
+have no port: every view renders them inside `summary`.
 
 No I/O: every plane's domain and api code may import this module.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -70,6 +76,9 @@ HeldBackReason = Literal[
 ]
 CutReason = Literal["deadline", "cap", "limit", "hub", "nodes", "reply_budget", "transport_ceiling"]
 CoverageView = Literal["summary", "full"]
+# Why a source in scope served the caller nothing: the caller must connect and present
+# an account to read it, or an admin has not acknowledged what it exposes.
+NoteReason = Literal["connect_to_read", "source_withheld"]
 
 # not a setting: the summary view's size; test_the_summary_view_fits_its_bound names its case
 SUMMARY_VIEW_MAX_CHARS = 1_000
@@ -162,6 +171,11 @@ _TRIMMED_WORDS: Final = {
     "archived": "archived",
 }
 _ONE_WORDS: Final = {"unverified_copy": "unverified copy", "stale_copy": "stale copy"}
+# The lead of each source note's clause; the names and their links follow.
+NOTE_WORDS: Final[dict[NoteReason, str]] = {
+    "source_withheld": "Withheld until an admin acknowledges what the source exposes",
+    "connect_to_read": "Connect and present your account to read",
+}
 
 
 class NextCall(BaseModel):
@@ -271,6 +285,48 @@ class LegCoverage(_NullsLeftOut):
     tier: str | None = None
 
 
+class SourceNote(_NullsLeftOut):
+    """A source in scope that served the caller nothing, by its name alone.
+
+    A note never carries an item of the source or a count of its items."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+    # The collection that holds the source, which the caller reads.
+    namespace: str
+    # Where the caller connects an account to read it; `connect_to_read` only.
+    link: str | None = None
+
+
+@dataclasses.dataclass
+class CoverageNotes:
+    """What a read hands the coverage builder beside its legs and counts. A producer
+    extends a notes slot with `add` and never assigns it, so every producer's notes on
+    one answer reach it."""
+
+    sources: list[tuple[NoteReason, SourceNote]] = dataclasses.field(default_factory=list)
+    # How many of the top hits the read rechecked live; None when it rechecked none.
+    rechecked: int | None = None
+    # The refs of served hits whose recheck failed, each once.
+    recheck_unavailable: list[str] = dataclasses.field(default_factory=list)
+
+    def add(self, other: CoverageNotes) -> None:
+        """Take `other`'s notes after these: its source notes, the larger `rechecked`,
+        and each ref these do not hold yet."""
+        self.sources += other.sources
+        self.rechecked = _larger(self.rechecked, other.rechecked)
+        self.recheck_unavailable = _merged(self.recheck_unavailable, other.recheck_unavailable)
+
+
+def _larger(held: int | None, more: int | None) -> int | None:
+    return held if more is None else max(held or 0, more)
+
+
+def _merged(held: list[str], more: list[str]) -> list[str]:
+    return list(dict.fromkeys([*held, *more]))
+
+
 class SourceCoverage(_NullsLeftOut):
     """A source a read drew on, and how current its copy is."""
 
@@ -313,6 +369,11 @@ _PRESENT_KEYS: Final = (
     "gaps",
     "facet_counts_scope",
     "delegation",
+    "connect_to_read",
+    "source_withheld",
+    "rechecked",
+    "recheck_unavailable",
+    "source_notes_more",
     "summary",
 )
 _ALWAYS_PRESENT: Final = frozenset(
@@ -340,6 +401,16 @@ class Coverage(BaseModel):
     gaps: list[Gap] = Field(default_factory=list)
     facet_counts_scope: str | None = None
     delegation: str | None = None
+    # Sources in scope the caller must connect and present an account to read.
+    connect_to_read: list[SourceNote] = Field(default_factory=list)
+    # Sources in scope an admin withheld until they acknowledge what the source exposes.
+    source_withheld: list[SourceNote] = Field(default_factory=list)
+    # How many of the top hits were rechecked live.
+    rechecked: int | None = None
+    # The refs of served hits whose access could not be rechecked live; no view cuts it.
+    recheck_unavailable: list[str] = Field(default_factory=list)
+    # How many entries of `connect_to_read` and `source_withheld` the summary view left out.
+    source_notes_more: int | None = None
     # The block in words.
     summary: str
     # Past-time fields, set exactly when the request named a time.
@@ -414,6 +485,22 @@ def coverage_trim(cov: Coverage, reason: TrimmedReason, n: int) -> None:
         cov.trimmed[reason] = cov.trimmed.get(reason, 0) + n
 
 
+def coverage_note(cov: Coverage, reason: NoteReason, note: SourceNote) -> None:
+    """Add `note` to `cov`'s list for `reason`, unless that list names its source."""
+    held = cov.connect_to_read if reason == "connect_to_read" else cov.source_withheld
+    if all((n.namespace, n.name) != (note.namespace, note.name) for n in held):
+        held.append(note)
+
+
+def coverage_notes(cov: Coverage, notes: CoverageNotes) -> None:
+    """Add `notes` to `cov`: each source note (`coverage_note`), the larger `rechecked`,
+    and each ref of a failed recheck once, in order."""
+    for reason, note in notes.sources:
+        coverage_note(cov, reason, note)
+    cov.rechecked = _larger(cov.rechecked, notes.rechecked)
+    cov.recheck_unavailable = _merged(cov.recheck_unavailable, notes.recheck_unavailable)
+
+
 def selected_legs(legs: Iterable[LegCoverage]) -> list[LegCoverage]:
     """The legs the request selected: every leg but those it narrowed away."""
     return [leg for leg in legs if not _narrowed(leg)]
@@ -436,20 +523,25 @@ def finish_coverage(
     cut is left.
 
     The answer is complete exactly when every selected leg was searched, every source
-    is current, nothing was withheld and `past_complete` is not false; a trim never
-    makes it incomplete. `empty` says the answer holds no item. The summary view lists
-    only the sources that are not current, counting the rest in `sources_current`, and
-    only the live sources' legs that were not searched (`_folded_live_sources`), drops
-    the vector entries that used `vector_method` (the configured method) and were not
-    skipped, then cuts names into the `*_more` counts and sources and legs to their
-    codes until the block fits (`_FITTING`). No cut drops a leg or the summary, so more
-    legs, legs not searched or long source names can keep a block above the bound."""
+    is current, no source is left to connect (`connect_to_read`) or withheld by an
+    admin (`source_withheld`), no copy was withheld and `past_complete` is not false; a
+    trim never makes it incomplete, nor does a failed recheck, whose hit its stored
+    access list admitted. `empty` says the answer holds no item. The summary view
+    lists only the sources that are not current, counting the rest in
+    `sources_current`, and only the live sources' legs that were not searched
+    (`_folded_live_sources`), drops the vector entries that used `vector_method` (the
+    configured method) and were not skipped, then cuts names into the `*_more` counts
+    and sources and legs to their codes until the block fits (`_FITTING`). No cut drops
+    a leg, a ref of a failed recheck or the summary, so more legs, legs not searched or
+    long source names can keep a block above the bound."""
     out = cov.model_copy(deep=True)
     out.withheld = {r: n for r, n in out.withheld.items() if n > 0}
     out.trimmed = {r: n for r, n in out.trimmed.items() if n > 0}
     out.complete = (
         all(leg.state == "searched" for leg in selected_legs(out.legs))
         and all(s.state == "current" for s in out.sources)
+        and not out.connect_to_read
+        and not out.source_withheld
         and not out.withheld
         and past_complete is not False
     )
@@ -468,11 +560,13 @@ def present_coverage(
     empty: bool,
     view: CoverageView,
     vector_method: str | None = None,
+    notes: CoverageNotes | None = None,
 ) -> Coverage:
     """The finished coverage (`view`) of a read of the present: `legs` in their order,
     the `sources` it drew on, the copies it `withheld` and the items a request option
-    `trimmed`, by reason. Every read that answers what is held now builds its block
-    here. `empty` says the answer holds no item."""
+    `trimmed`, by reason, and the `notes` its producers handed over. Every read that
+    answers what is held now builds its block here. `empty` says the answer holds no
+    item."""
     cov = Coverage(complete=True, summary="")
     for leg in legs:
         coverage_add_leg(cov, leg)
@@ -481,6 +575,8 @@ def present_coverage(
         coverage_withhold(cov, reason, n)
     for why, n in (trimmed or {}).items():
         coverage_trim(cov, why, n)
+    if notes is not None:
+        coverage_notes(cov, notes)
     return finish_coverage(cov, empty=empty, view=view, vector_method=vector_method)
 
 
@@ -546,6 +642,20 @@ def _keep_sources(n: int) -> Callable[[Coverage], None]:
     return cut
 
 
+def _keep_notes(n: int) -> Callable[[Coverage], None]:
+    # The two lists of sources only: `recheck_unavailable` names served hits, and an
+    # agent that asked for rechecks must tell each one it serves unchecked.
+    def cut(cov: Coverage) -> None:
+        for reason in get_args(NoteReason):
+            held: list[SourceNote] = getattr(cov, reason)
+            rest = len(held) - n
+            if rest > 0:
+                cov.source_notes_more = (cov.source_notes_more or 0) + rest
+                setattr(cov, reason, held[:n])
+
+    return cut
+
+
 def _bare_sources(cov: Coverage) -> None:
     cov.sources = [SourceCoverage(name=s.name, kind=s.kind, state=s.state) for s in cov.sources]
 
@@ -570,9 +680,12 @@ def _bare_legs(cov: Coverage) -> None:
 
 
 # The cuts that fit the summary view, in the order they apply while it is too long. The
-# last three leave each leg its state, its reason and its names, then every name to the
-# counts; no cut drops a leg or the summary.
+# source notes go first, to five and then one per reason; the last three leave each leg
+# its state, its reason and its names, then every name to the counts. No cut drops a
+# leg, a ref of a failed recheck or the summary.
 _FITTING: Final = (
+    _keep_notes(SUMMARY_NAMES_MAX),
+    _keep_notes(1),
     _keep_namespaces(1),
     _keep_sources(SUMMARY_NAMES_MAX),
     _keep_sources(1),
@@ -652,6 +765,24 @@ def _sources_clause(sources: list[SourceCoverage]) -> str:
     return " ".join(parts)
 
 
+def _note_clause(reason: NoteReason, notes: list[SourceNote]) -> str:
+    # The sources of one kind share one link, so the clause names it once per group.
+    by_link: dict[str | None, list[str]] = {}
+    for note in notes:
+        by_link.setdefault(note.link, []).append(note.name)
+    groups = [
+        f"{_names(names)} ({link})" if link else _names(names) for link, names in by_link.items()
+    ]
+    return f"{NOTE_WORDS[reason]}: {'; '.join(groups)}." if groups else ""
+
+
+def recheck_words(n: int) -> str:
+    """The sentence for `n` served hits whose access could not be rechecked live."""
+    if n == 1:
+        return "Access to 1 hit could not be rechecked live; it is served as last synced."
+    return f"Access to {n} hits could not be rechecked live; they are served as last synced."
+
+
 def _counts_clause(lead: str, counts: dict[str, int], words: dict[str, str]) -> str:
     items = [
         f"{n} {_ONE_WORDS.get(r, words[r]) if n == 1 else words[r]}"
@@ -663,16 +794,20 @@ def _counts_clause(lead: str, counts: dict[str, int], words: dict[str, str]) -> 
 
 def summary_sentence(cov: Coverage, *, empty: bool) -> str:
     """The block in fixed words for a person: the legs searched, partly searched, not
-    searched and skipped by the request, the sources that are not current, the
-    withheld and trimmed counts, and `ABSENCE_SENTENCE` when the answer is empty or
-    not complete. It names legs and reasons in words, never as codes, and names only
-    readable things; a live source searched is named only through the `live` leg
-    (`_folded_live_sources`). `empty` says the answer holds no item."""
+    searched and skipped by the request, the sources that are not current, the sources
+    an admin withheld or the caller must connect to read, the hits whose recheck
+    failed, the withheld and trimmed counts, and `ABSENCE_SENTENCE` when the answer is
+    empty or not complete. It names legs and reasons in words, never as codes, and
+    names only readable things; a live source searched is named only through the
+    `live` leg (`_folded_live_sources`). `empty` says the answer holds no item."""
     withheld = {r: cov.withheld.get(r, 0) for r in get_args(WithheldReason)}
     trimmed = {r: cov.trimmed.get(r, 0) for r in get_args(TrimmedReason)}
     clauses = [
         *_legs_clauses(_folded_live_sources(cov.legs)),
         _sources_clause(cov.sources),
+        _note_clause("source_withheld", cov.source_withheld),
+        _note_clause("connect_to_read", cov.connect_to_read),
+        recheck_words(len(cov.recheck_unavailable)) if cov.recheck_unavailable else "",
         _counts_clause("Withheld", withheld, _WITHHELD_WORDS),
         _counts_clause("Trimmed by request options", trimmed, _TRIMMED_WORDS),
         ABSENCE_SENTENCE if empty or not cov.complete else "",

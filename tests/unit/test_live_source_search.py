@@ -16,7 +16,7 @@ import pytest_asyncio
 from server.auth.session_protection import protected_for, request_declaration
 from server.core import request_tail, request_work
 from server.core.diagnostics import codes_only
-from server.core.read_envelope import SUMMARY_VIEW_MAX_CHARS, Coverage
+from server.core.read_envelope import SUMMARY_VIEW_MAX_CHARS, Coverage, CoverageNotes
 from server.knowledge.app import live_search
 from server.knowledge.domain.sources import MIRRORED_ACCESS
 from server.live.domain.model import Limits
@@ -351,7 +351,7 @@ def indexed(monkeypatch):
         return "knowledge"
 
     async def published(*args):
-        return fanout._Knowledge({"results": []}, None)
+        return fanout._Knowledge({"results": []}, None, CoverageNotes())
 
     async def no_rows(*args, **kwargs):
         return []
