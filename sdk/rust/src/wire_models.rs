@@ -34331,6 +34331,7 @@ pub struct SpeakerPreviewNamespace {
 #[non_exhaustive]
 pub struct ErasureSpeakerPreviewOutput {
     pub namespaces: Vec<SpeakerPreviewNamespace>,
+    pub preview_id: String,
     pub preview_sha256: String,
     pub leads_with_unchecked: bool,
     pub as_of: String,

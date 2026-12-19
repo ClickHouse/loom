@@ -29,6 +29,7 @@ from server.knowledge.domain.legal_holds import (
     unreadable_message,
     would_run_sha256,
 )
+from server.observability.event_args import bounded_error
 
 T = datetime(2026, 12, 3, 9, 30)
 REMOTE = "https://git.example/acme/handbook.git"
@@ -133,6 +134,66 @@ def test_a_repository_is_named_by_its_tag_its_id_or_its_remote() -> None:
     for bad in ("repo:xyz", "not a repository", "  "):
         with pytest.raises(ValidationError):
             normalized_targets([("repository", bad)])
+
+
+def _refusal(named: str) -> str:
+    """The whole text a repository target that names no repository is refused with."""
+    return (
+        f"target repository: {named} names no repository; "
+        "name one by its remote (host/owner/name) or its repo:<id> tag"
+    )
+
+
+@pytest.mark.parametrize(
+    ("value", "named"),
+    [
+        ("https://ci:made-up@git.example/api.git", "'git.example/api'"),
+        ("ssh://ci:made-up@git.example:2222/api.git", "'git.example/api'"),
+        ("ci@git.example:api.git", "'git.example/api'"),
+        ("ci:made-up@git.example:api.git", "'git.example/api'"),
+        ("https://git.example/api.git?token=made-up", "the value sent"),
+        ("https://git.example/api.git#made-up", "the value sent"),
+        ("ci@made-up@git.example:api.git", "the value sent"),
+    ],
+)
+def test_a_refused_repository_target_reads_its_quoted_name_or_fixed_words_and_the_remedy(
+    value: str, named: str
+) -> None:
+    """Fails when the refusal of a remote that names no repository is any text but the
+    reference without its user info between quotes, or the fixed words for a value with a
+    query, a fragment or an `@` its reduction keeps, followed by the remedy."""
+    with pytest.raises(ValidationError) as e:
+        normalized_targets([("repository", value)])
+    assert e.value.message == _refusal(named)
+
+
+def test_a_refused_repository_target_with_no_scheme_or_login_is_named_as_typed() -> None:
+    """Fails when the refusal of a value with no scheme and no `@` leaves the value out: a
+    caller that sends several targets reads there which one was refused."""
+    with pytest.raises(ValidationError) as e:
+        normalized_targets([("repository", "not a repository")])
+    assert "'not a repository'" in e.value.message
+
+
+@pytest.mark.parametrize(
+    ("value", "named"),
+    [
+        pytest.param("acme/api", "'acme/api'", id="two-parts"),
+        pytest.param("acme/a\u200bpi", "'acme/a\\u200bpi'", id="zero-width-character"),
+        pytest.param("acme/" + "api" * 681, "(name not shown)", id="2048-characters"),
+    ],
+)
+def test_the_bounded_first_line_of_a_repository_targets_refusal_holds_no_part_of_the_name(
+    value: str, named: str
+) -> None:
+    """Fails when the refusal names a value outside quotes, with a character that renders
+    as nothing, or past the bound on a listed name: the bounded first line of the error
+    then holds a part of the name."""
+    with pytest.raises(ValidationError) as e:
+        normalized_targets([("repository", value)])
+    assert e.value.message == _refusal(named)
+    kept = "'…'" if named.startswith("'") else named
+    assert bounded_error(e.value) == ("ValidationError", _refusal(kept))
 
 
 def test_the_targets_gate_names_its_migration_file() -> None:

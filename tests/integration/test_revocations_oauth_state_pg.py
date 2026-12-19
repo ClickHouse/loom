@@ -413,6 +413,65 @@ async def test_a_write_is_seen_by_another_process_and_at_once(
     assert not [q for q in await _logged(tag) if "revoked_tokens" in q or "oauth_state" in q]
 
 
+async def test_a_listing_by_subject_finds_a_removal_under_every_subject_it_cuts_off(
+    admin: Any,
+) -> None:
+    """An org name from before the DNS-label rule may hold `/`: the removal of `c` in org
+    `<org>/team` shares its key with the removal of `team/c` in `<org>`, and a listing by
+    either subject finds it, read at its first `/`. An org SCIM token's org is a DNS label,
+    so its revocation is listed by its own subject alone."""
+    u = uuid.uuid4().hex[:8]
+    org = unique_org("rev-pg")
+    await revocation.record_cutoff(
+        revocation.org_admin_key(f"{org}/team", f"c-{u}"),
+        issued_before=datetime.now(UTC),
+        reason="",
+        revoked_by="",
+    )
+    await revocation.scim_revoke(
+        f"team/c-{u}", reason="gone", revoked_by="scim", reread=False, org=org
+    )
+
+    async def listed(subject: str) -> list[tuple[str, str, str]]:
+        rows = await revocation.list_active(subject=subject)
+        return [(r["kind"], r["org"], r["jti"]) for r in rows]
+
+    removal = ("org_admin", org, f"team/c-{u}")
+    assert await listed(f"c-{u}") == [removal]
+    assert await listed(f"team/c-{u}") == [("org_scim", org, f"team/c-{u}"), removal]
+    assert await listed(f"team/c-{u}x") == []
+
+
+async def test_the_org_scim_page_leaves_out_the_owners_the_cells_scim_revoked(
+    admin: Any,
+) -> None:
+    """Adoption telemetry's page of an org's own SCIM revocations holds the outright ones
+    whose subject the cell's SCIM did not revoke outright (`pg_revocations`)."""
+    from server.insights.store import pg_revocations
+
+    u = uuid.uuid4().hex[:8]
+    org = unique_org("rev-pg")
+    for subject in (f"ann-{u}", f"bob-{u}", f"cy-{u}"):
+        await revocation.scim_revoke(subject, reason="", revoked_by="scim", reread=False, org=org)
+    await revocation.scim_revoke(f"bob-{u}", reason="", revoked_by="scim", reread=False)
+    await revocation.scim_revoke(
+        f"cy-{u}", reason="", revoked_by="scim", reread=False, issued_before=datetime.now(UTC)
+    )
+    await revocation.scim_revoke(
+        f"dee-{u}",
+        reason="",
+        revoked_by="scim",
+        reread=False,
+        org=org,
+        issued_before=datetime.now(UTC),
+    )
+    assert await pg_revocations.org_scim_revoked_page(None, 10) == [
+        (org, f"ann-{u}"),
+        (org, f"cy-{u}"),
+    ]
+    assert await pg_revocations.org_scim_revoked_page((org, f"ann-{u}"), 10) == [(org, f"cy-{u}")]
+
+
 async def test_an_outage_past_the_max_stale_refuses_every_bearer_and_recovers(
     admin: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -9073,7 +9073,7 @@ fn erasure_speaker_preview() {
         serde_json::from_str("{\"org\":\"sample\",\"namespaces\":[],\"identifiers\":{}}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
-    let value: clickhouse_loom::ErasureSpeakerPreviewOutput = serde_json::from_str("{\"namespaces\":[],\"preview_sha256\":\"sample\",\"leads_with_unchecked\":false,\"as_of\":\"sample\"}").unwrap();
+    let value: clickhouse_loom::ErasureSpeakerPreviewOutput = serde_json::from_str("{\"namespaces\":[],\"preview_id\":\"sample\",\"preview_sha256\":\"sample\",\"leads_with_unchecked\":false,\"as_of\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(

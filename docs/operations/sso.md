@@ -1117,7 +1117,10 @@ it.
 
 `GET /v1/admin/revocations?subject=<subject>` lists a subject's revocations:
 its own, an operator cutoff's, SCIM's and the removals of its org admin role,
-each with the `org` it was removed in (`kind`). Without `subject` it lists
+each with the `org` it was removed in (`kind`). An org name from before the
+DNS-label rule may hold `/`, so the removal of `c` in org `a/b` shares its key
+with the removal of `b/c` in org `a` and cuts off both: a listing by either
+subject finds it, as org `a` and subject `b/c`. Without `subject` it lists
 every unexpired one, newest first. Either way it leaves out a row that names an
 org that refuses the caller (an org admin removal there, or a revocation of one
 of its end users) and a row of a bot registered in such an org, or of one of the
