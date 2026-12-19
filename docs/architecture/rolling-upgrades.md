@@ -10410,19 +10410,22 @@ in ClickHouse as before.
      `failed` with `cache_too_small` as `held`, and checks it again on its next pass;
      the cached state reads its value as `held` too, Postgres's state read selecting the
      detail's `reason` for it. The release after N drops that reading. N-1 writes the
-     sum of every graph of the deployment, every org's, into such a row's `graph_bytes`
-     and keeps the keys it found, N's `loaded_by` among them: N's checks drop that
-     figure and count the parts again, and N's status reports a row's figure only when
-     the row names how it was counted and is not such a row, and the block model of the
-     namespace's own parts otherwise; `cost.summary`'s index memory counts no figure
-     of such a row, nor of a ready row N has not verified yet. N-1 records a graph's
-     serialized bytes, which are smaller than its loaded ones: N's first pass verifies
-     every ready index before any build checks the room, and writes each one's loaded
-     bytes. N-1's cache
-     check reads N's larger figure, so it only holds back sooner. An override of a
-     removed setting is logged and ignored by N, and N-1 keeps reading it; N-1 refuses
-     a change of a setting it does not know, so the new settings are set on an N
-     replica. N-1 with a cap at 0 has that index off: its writers copy no vector into
+     sum of every graph of the deployment, every org's, into such a row's `graph_bytes`:
+     N's checks drop that figure and count the parts again, and N's status reports a
+     row's figure only when the row names how it was counted, and the block model of the
+     namespace's own parts otherwise; `cost.summary`'s index memory counts no figure of
+     such a row, nor of a ready row N has never verified. N-1 records a graph's
+     serialized bytes, which are smaller than its loaded ones. N is the first release
+     after 1.4, whose upgrade is a full stop, so no N-1 pass writes over a row N wrote,
+     and a rollback is the full stop's restore. N's pass takes the fresh ready indexes of
+     the orgs that take work before any other turn, so each one's loaded bytes are written
+     before a build checks the room. A ready index whose stamp is older than ten minutes
+     takes its turn beside the builds under way and writes its figure once its catch-up
+     walk ends, which a pass's budget can cut, and N verifies no index of an org that
+     takes no work: the room counts N-1's figure for both until N verifies them. An
+     override of a removed setting is logged and ignored by N, and N-1 keeps reading it;
+     N-1 refuses a change of a setting it does not know, so the new settings are set on
+     an N replica. N-1 with a cap at 0 has that index off: its writers copy no vector into
      the index, and its worker, while it holds the lease, takes each namespace whose
      method is `hnsw` back to `off` and drops the partitions N built.
      `memory_vector_index_max_namespaces_per_org` is 0 by default, so on most

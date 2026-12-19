@@ -363,8 +363,8 @@ class IndexState(NamedTuple):
         it records none. Only a row this release wrote says how it counted them
         (`LOADED_BY`). A build of the release before this one recorded the serialized
         bytes, and in a row it failed for the index cache the sum of every graph of the
-        deployment, keeping the keys it found, this release's among them."""
-        if self.detail.get(LOADED_BY) is None or self.failed_for_cache():
+        deployment."""
+        if self.detail.get(LOADED_BY) is None:
             return None
         return graph_bytes(self.detail.get(GRAPH_BYTES))
 
