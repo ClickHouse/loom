@@ -2226,17 +2226,17 @@ and session holding the key, and a value that repeats one of those passages at t
 index shares its row. After the retire, the delete reads the key's newest value under its
 own identity and every other row of the key that search serves (live, not expired, inside
 its validity, of a served status, and not `sensitivity: high`) and the delete may read: the
-whole namespace for a token that reads it, the user or session a bounded token reads, and
-the deleter's own user when the `delete_version_check` worker runs the check, since the
-bound of the token that deleted is not kept and a request names the session it reads; a
-check whose run was not marked done thus retires again a passage the request put back for
-another user's row. It puts back the shared chunks any of them cuts, then reads them again
-to retire those chunks once more if a delete or a write landed in between. A `memory.delete`
-whose insert lands after that read can still answer `tombstoned` alongside it, as two racing
-`memory.delete` calls can. Between the tombstone and a write back, the key reads as deleted,
-and a `memory.delete` in that window answers `found=false`. A delete of a decision row, by
-either op, also tombstones the key's decision record unless the record's writer still has a
-live decision row under the key.
+whole namespace for a token that reads it, or the user or session a bounded token reads.
+When the `delete_version_check` worker runs the check, it counts the rows of the deleter's
+own user: the bound of the token that deleted is not kept, and no token is held to one
+session, as a request names the session it reads. A check whose run was not marked done thus
+retires again a passage the request put back for another user's row. It puts back the shared
+chunks any of them cuts, then reads them again to retire those chunks once more if a delete
+or a write landed in between. A `memory.delete` whose insert lands after that read can still
+answer `tombstoned` alongside it, as two racing `memory.delete` calls can. Between the
+tombstone and a write back, the key reads as deleted, and a `memory.delete` in that window
+answers `found=false`. A delete of a decision row, by either op, also tombstones the key's
+decision record unless the record's writer still has a live decision row under the key.
 
 Before its tombstone the delete records the check it owes in `loom.delete_version_checks`,
 and marks it done once the check has run; if its insert fails, the call answers the same

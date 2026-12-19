@@ -960,10 +960,11 @@ async def handle_memory_delete(
     The complete row remains available for history; ordinary reads exclude its
     tombstone, and later intake cannot restore the removed content.
 
-    `expected_version` is the head its caller resolved (memory.apply under Postgres): the
-    key is read under the call's exact identity, 409 when its live head is another version,
-    and only the chunks of the removed value that no other served row of the key holds are
-    retired, as memory.delete_version retires them.
+    `expected_version` is the head its caller resolved (the forget step of
+    memory.set_from_messages, and memory.apply under Postgres): the key is read under the
+    call's exact identity, 409 when its live head is another version, and only the chunks of
+    the removed value that no other served row of the key inside the request's read scope
+    holds are retired, as memory.delete_version retires them.
     """
     import server.memory.store as memory_repo
     from server.observability.otel import traced

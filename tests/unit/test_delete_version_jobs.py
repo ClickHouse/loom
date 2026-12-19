@@ -563,6 +563,33 @@ async def test_clickhouse_only_reads_its_table_and_claims_no_job(
     ]
 
 
+async def test_clickhouse_only_runs_each_owed_check_under_its_own_deleters_user(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owed = [_check(), _check(memory_key="k2", user_id="u2")]
+    scopes: list[ReadFilters] = []
+
+    async def pending(**_: Any) -> list[dict[str, Any]]:
+        return owed
+
+    async def rerun(check: dict[str, Any], **_: Any) -> Any:
+        scopes.append(request_scope())
+        return STANDS
+
+    def hold(*_: str) -> Any:
+        return contextlib.nullcontext()
+
+    monkeypatch.setattr(memory_repo, "pending_delete_checks", pending)
+    monkeypatch.setattr(key_write_lock.key_write_locks, "hold", hold)
+    monkeypatch.setattr(handlers, "rerun_delete_check", rerun)
+    assert await delete_version_check.run_pass() == 2
+    # One pass holds checks of two deleters: each restore counts its own deleter's user.
+    assert scopes == [
+        ReadFilters(scope="own_user", user_id="u1", session_id=None),
+        ReadFilters(scope="own_user", user_id="u2", session_id=None),
+    ]
+
+
 # -------------------------------------------------------------------- the retention
 
 

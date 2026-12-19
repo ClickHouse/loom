@@ -1426,6 +1426,7 @@ _OWN_SESSION = ReadFilters("own_session", "u1", "s1")
         (_OWN_USER, {"user_id": "u2"}, False),
         (_OWN_USER, {"user_id": "-"}, False),
         (_OWN_SESSION, {"session_id": "s2"}, False),
+        (_OWN_SESSION, {"agent": "a2"}, True),
     ],
     ids=[
         "other session",
@@ -1440,6 +1441,7 @@ _OWN_SESSION = ReadFilters("own_session", "u1", "s1")
         "own user, other user",
         "own user, no user",
         "own session, other session",
+        "own session, other agent",
     ],
 )
 @pytest.mark.parametrize("op", ["memory.delete_version", "forget step"])
@@ -1475,7 +1477,7 @@ async def test_a_passage_another_row_of_the_key_serves_stays_live(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("finisher", ["worker", "retry", "namespace retry"])
 @pytest.mark.parametrize(
-    ("other", "served"),
+    ("other", "same_user"),
     [
         ({"agent": "a2"}, True),
         ({"session_id": "s2"}, True),
@@ -1488,7 +1490,7 @@ async def test_a_check_the_worker_finishes_counts_the_deleters_user_and_a_retry_
     ch: KeptCH,
     monkeypatch: pytest.MonkeyPatch,
     other: dict[str, Any],
-    served: bool,
+    same_user: bool,
     finisher: str,
 ) -> None:
     # The worker does not know the bound of the token that deleted, so the restore it runs
@@ -1520,8 +1522,9 @@ async def test_a_check_the_worker_finishes_counts_the_deleters_user_and_a_retry_
         scope = _OWN_USER if finisher == "retry" else WHOLE_NAMESPACE
         with read_filters_bound(None, scope):
             assert (await hm.handle_memory_delete_version(delete)).tombstoned is True
-    if finisher == "namespace retry":
-        served = True
+    # A row of the deleter's own user counts for every finisher, any other row only for a
+    # retry whose token reads the whole namespace.
+    served = same_user or finisher == "namespace retry"
     expected = kept if served else [c for c in kept if c not in shared]
     assert await _live_chunk_contents(ch) == sorted(expected)
 
@@ -1561,6 +1564,38 @@ async def test_the_read_after_the_restore_counts_only_rows_inside_the_scope(
         MemoryDeleteVersionInput(**_DELETER, memory_key=_KEY, version=head)
     )
     assert out.tombstoned is True and len(reads) == 2
+    assert await _live_chunk_contents(ch) == sorted(c for c in kept if c not in shared)
+
+
+@pytest.mark.asyncio
+async def test_the_read_that_decides_the_put_back_counts_only_rows_inside_the_scope(
+    ch: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The read after the restore retires again a passage put back for a row outside the
+    # scope, but that retire may fail and is only logged, so the first read must not put
+    # back a passage only another user's row serves.
+    from server.memory.app import set_chunks
+
+    head, kept, shared = await _seed_beside_another_row(ch, {"user_id": "u2"})
+    restore, retire = set_chunks.restore_set_chunks, set_chunks.tombstone_set_chunks
+    put_back: list[Any] = []
+
+    async def restore_noted(**kw: Any) -> Any:
+        put_back.extend(kw["identities"])
+        return await restore(**kw)
+
+    async def retire_fails_after_a_put_back(**kw: Any) -> Any:
+        if put_back:
+            raise RuntimeError("timeout")
+        return await retire(**kw)
+
+    monkeypatch.setattr(set_chunks, "restore_set_chunks", restore_noted)
+    monkeypatch.setattr(set_chunks, "tombstone_set_chunks", retire_fails_after_a_put_back)
+    with read_filters_bound(None, _OWN_USER):
+        out = await hm.handle_memory_delete_version(
+            MemoryDeleteVersionInput(**_DELETER, memory_key=_KEY, version=head)
+        )
+    assert out.tombstoned is True
     assert await _live_chunk_contents(ch) == sorted(c for c in kept if c not in shared)
 
 
