@@ -3,6 +3,7 @@ privacy record in state `removed` or `purged` naming the document, never `deferr
 
 from __future__ import annotations
 
+import hashlib
 from datetime import UTC, datetime
 
 import pytest
@@ -145,3 +146,46 @@ def test_a_receipt_with_the_optional_keys_keeps_the_required_ones_unchanged() ->
         "hold_ids": [7],
         "copies_reached": [{"store": "chunks", "rows": 3}],
     }
+
+
+def test_a_listing_digest_ignores_order_and_repeats() -> None:
+    digest = removals.listing_digest(["b", "a", "a"])
+    assert digest == removals.listing_digest(["a", "b"])
+    assert digest == hashlib.sha256(b"a\nb\n").hexdigest()
+    assert removals.listing_digest([]) == hashlib.sha256(b"").hexdigest()
+    assert removals.listing_digest(["a"]) != removals.listing_digest(["a", "b"])
+
+
+def test_a_decision_names_a_known_mechanism_with_its_own_fields() -> None:
+    digest = removals.listing_digest(["a"])
+    listing = removals.Decided("listing", 1, digest, "cd" * 32)
+    assert listing.subject() == {
+        "mechanism": "listing",
+        "listing_count": 1,
+        "listing_digest": digest,
+        "profile_digest": "cd" * 32,
+    }
+    assert removals.Decided("lookup").subject() == {"mechanism": "lookup"}
+    # A listing that recorded neither its size nor its digest names neither.
+    assert removals.Decided("listing").subject() == {"mechanism": "listing"}
+    for bad in (
+        lambda: removals.Decided("guess"),  # type: ignore[arg-type]
+        lambda: removals.Decided("lookup", 1),
+        lambda: removals.Decided("lookup", listing_digest=digest),
+        lambda: removals.Decided("listing", -1),
+        lambda: removals.Decided("listing", 1, "not-a-digest"),
+        lambda: removals.Decided("lookup", profile_digest="AB" * 32),
+    ):
+        with pytest.raises(ValueError):
+            bad()
+
+
+def test_every_cause_has_the_mechanism_a_record_written_before_them_takes() -> None:
+    causes = set(removals.PRIVACY_CAUSES) | set(removals.RESTORABLE_CAUSES)
+    assert set(removals.MECHANISM_OF_CAUSE) == causes
+    assert set(removals.MECHANISM_OF_CAUSE.values()) <= set(removals.MECHANISMS)
+
+
+def test_a_record_of_no_mechanism_adds_nothing_to_its_audit_row() -> None:
+    unset = {"listing_count": 0, "listing_digest": "", "profile_digest": ""}
+    assert removals.decision_subject(mechanism="", **unset) == {}

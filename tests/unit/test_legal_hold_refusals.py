@@ -29,6 +29,7 @@ from server.knowledge.api.models_knowledge import (
 )
 from server.knowledge.app import legal_holds, move, restore, source_claims, writes
 from server.knowledge.domain.legal_holds import unreadable_message
+from server.knowledge.domain.removals import Decided
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.knowledge.store import documents
 from server.knowledge.store.documents import DocumentRow
@@ -415,7 +416,8 @@ def test_a_sync_retirement_keeps_a_held_document(
     monkeypatch.setattr(source_sync, "_free", free)
     monkeypatch.setattr(source_sync, "home", lambda src: (NS, None))
     src = SimpleNamespace(org=ORG, namespace=NS, name="a", source_id="id-a")
-    assert asyncio.run(source_sync.retire(src, "docs://a/1")) is False  # type: ignore[arg-type]
+    decided = Decided("lookup")
+    assert asyncio.run(source_sync.retire(src, "docs://a/1", decided=decided)) is False  # type: ignore[arg-type]
     assert delete_refused == ["docs://a/1"]
 
 

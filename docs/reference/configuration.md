@@ -2529,7 +2529,7 @@ The tracker plane: records, duplicate checks, bisect.
 | `LOOM_TRACKER_PATCH_LINE_TIMEOUT_S` | `float` | `3.0` | live | Seconds one git call of the patch-history check may run. |
 | `LOOM_TRACKER_SNAPSHOT_TTL_S` | `float` | `60.0` | live | Seconds a tracker source's status snapshot is reused. |
 | `LOOM_TRACKER_CONTRACT_CHECK_BUDGET_S` | `float` | `3.0` | live | Seconds the tracker source contract check may take when a listing reports it. |
-| `LOOM_TRACKER_FEATURE_SAMPLE_ROWS` | `int` | `1000` | live | Rows of each feature table a contract check samples to tell real data from empty or all-zero values; the first rows read, in no order, within half the check's budget. |
+| `LOOM_TRACKER_FEATURE_SAMPLE_ROWS` | `int` | `1000` | live | Rows of a table a source check samples, the first read in no order: each feature table, to tell real data from empty or all-zero values within half the contract check's budget, and `edges`, where tracker.source.check counts the edges whose end matches no item row. |
 | `LOOM_TRACKER_DUPCHECK_FIT_TTL_S` | `float` | `300.0` | live | Seconds a namespace's stored duplicate-check fit is cached. |
 | `LOOM_TRACKER_DUPCHECK_LINKS_BUDGET_S` | `float` | `1.5` | live | Seconds the duplicate check's links and release reads may take together (measured p50 about 0.3 s). |
 | `LOOM_TRACKER_DUPCHECK_PR_WAIT_S` | `float` | `3.0` | live | Seconds the duplicate check waits for its related-PR search, which starts with the checks, once they finish. |

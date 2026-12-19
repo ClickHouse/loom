@@ -12,7 +12,7 @@ import pytest
 from tests.integration._resources import unique_org
 from tests.integration.test_knowledge_date_filters import _entry, _listed, _search, _uris, _write
 
-pytestmark = [pytest.mark.usefixtures("ch_target_required"), pytest.mark.oldest_clickhouse]
+pytestmark = pytest.mark.oldest_clickhouse
 
 
 @pytest.mark.asyncio

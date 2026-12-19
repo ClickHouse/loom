@@ -311,6 +311,9 @@ Run the record-contract check on a configured tracker source now: the same read 
 | `view_templates` | `dict[str, str]` | The view drafts for each required table the schema fails on |
 | `audiences` | `list[AudienceCheck]` | One audience check per restricted namespace that reads the source. |
 | `readiness` | `list[TemplateReadiness]` | Each tracker.answer template's readiness on the source; `unchecked` when unreachable. |
+| `id_basis` | `Literal['upstream_id', 'source_id', '']` | What item ids follow: upstream_id when the source holds the upstream's own id, else source_id; "" when unreachable. |
+| `id_note` | `str` | What the basis means for moved items; "" for upstream_id. |
+| `dangling_edges` | `DanglingEdges \| None` | Dangling edges in a sample, for an admin of one of the source's namespaces (any caller with auth off); null for anyone else and when unreachable. |
 
 ## `tracker.source.inspect`
 

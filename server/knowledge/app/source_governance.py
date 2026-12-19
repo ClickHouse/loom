@@ -629,6 +629,7 @@ async def _retention_leg(
                 pass_id=pass_id,
                 actor=SYNC_WORKER_ACTOR,
                 held=held,
+                decided=document_removals.decided_for(src, "retention"),
             )
             result.removed += len(out.removed)
             result.deferred += len(out.deferred)
@@ -819,6 +820,7 @@ async def _rewrite_threads(
             pass_id=visit.pass_id,
             actor=SYNC_WORKER_ACTOR,
             held=held,
+            decided=document_removals.decided_for(src, "retention"),
         )
         result.removed += len(out.removed)
         result.deferred += len(out.deferred)
@@ -1021,6 +1023,7 @@ async def _store_leg(
                     pass_id=pass_id,
                     actor=SYNC_WORKER_ACTOR,
                     held=held,
+                    decided=document_removals.decided_for(src, "lookup"),
                     change_id=change_id,
                 )
                 result.removed += len(out.removed)
@@ -1234,6 +1237,7 @@ async def _remove(
         pass_id=pass_id,
         actor=SYNC_WORKER_ACTOR,
         held=held,
+        decided=document_removals.decided_for(src, "rule"),
         rule_id=rule_id,
     )
     result.removed += len(out.removed)

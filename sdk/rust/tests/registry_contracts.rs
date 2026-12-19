@@ -5897,6 +5897,11 @@ fn knowledge_source_inspect() {
         "knowledge.source.inspect:deferred_deletions"
     );
     assert_eq!(
+        encoded["retirements"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:retirements"
+    );
+    assert_eq!(
         encoded["retention_days"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "knowledge.source.inspect:retention_days"
@@ -18744,6 +18749,21 @@ fn tracker_source_check() {
         encoded["readiness"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "tracker.source.check:readiness"
+    );
+    assert_eq!(
+        encoded["id_basis"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "tracker.source.check:id_basis"
+    );
+    assert_eq!(
+        encoded["id_note"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "tracker.source.check:id_note"
+    );
+    assert_eq!(
+        encoded["dangling_edges"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "tracker.source.check:dangling_edges"
     );
 }
 #[test]

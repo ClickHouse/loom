@@ -49359,6 +49359,36 @@ pub struct KnowledgeSourceExclusion {
     pub title: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct RetirementCount {
+    pub mechanism: String,
+    pub cause: String,
+    pub count: Integer,
+    pub last_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ListingDecision {
+    pub at: String,
+    pub pass_id: String,
+    pub listing_count: Integer,
+    pub listing_digest: String,
+    pub profile_digest: String,
+    pub retired: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SourceRetirements {
+    pub days: Integer,
+    #[serde(default = "default_source_retirements_counts")]
+    pub counts: Vec<RetirementCount>,
+    #[serde(default = "default_source_retirements_last_listing")]
+    pub last_listing: Option<ListingDecision>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum EffectiveRetentionOwner {
@@ -49570,6 +49600,8 @@ pub struct KnowledgeSourceInspectOutput {
     pub documents_on_hold: Option<Integer>,
     #[serde(default = "default_knowledge_source_inspect_output_deferred_deletions")]
     pub deferred_deletions: Option<std::collections::HashMap<String, Integer>>,
+    #[serde(default = "default_knowledge_source_inspect_output_retirements")]
+    pub retirements: Option<SourceRetirements>,
     #[serde(default = "default_knowledge_source_inspect_output_retention_days")]
     pub retention_days: Integer,
     #[serde(default = "default_knowledge_source_inspect_output_retention_scope")]
@@ -102103,6 +102135,30 @@ impl TrackerSourceAddInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum TrackerSourceCheckOutputIdBasis {
+    #[serde(rename = "upstream_id")]
+    UpstreamId,
+    #[serde(rename = "source_id")]
+    SourceId,
+    #[serde(rename = "")]
+    Empty,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DanglingEdges {
+    #[serde(default = "default_dangling_edges_sampled")]
+    pub sampled: Integer,
+    #[serde(default = "default_dangling_edges_dangling")]
+    pub dangling: Integer,
+    #[serde(default = "default_dangling_edges_by_reason")]
+    pub by_reason: std::collections::HashMap<String, Integer>,
+    #[serde(default = "default_dangling_edges_note")]
+    pub note: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct TrackerSourceCheckOutput {
@@ -102119,6 +102175,12 @@ pub struct TrackerSourceCheckOutput {
     pub audiences: Vec<AudienceCheck>,
     #[serde(default = "default_tracker_source_check_output_readiness")]
     pub readiness: Vec<TemplateReadiness>,
+    #[serde(default = "default_tracker_source_check_output_id_basis")]
+    pub id_basis: TrackerSourceCheckOutputIdBasis,
+    #[serde(default = "default_tracker_source_check_output_id_note")]
+    pub id_note: String,
+    #[serde(default = "default_tracker_source_check_output_dangling_edges")]
+    pub dangling_edges: Option<DanglingEdges>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -113206,6 +113268,15 @@ fn default_knowledge_source_inspect_output_deferred_deletions(
 ) -> Option<std::collections::HashMap<String, Integer>> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_source_retirements_counts() -> Vec<RetirementCount> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_source_retirements_last_listing() -> Option<ListingDecision> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_retirements() -> Option<SourceRetirements> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_source_inspect_output_retention_days() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -121065,6 +121136,27 @@ fn default_tracker_source_check_output_audiences() -> Vec<AudienceCheck> {
 }
 fn default_tracker_source_check_output_readiness() -> Vec<TemplateReadiness> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_tracker_source_check_output_id_basis() -> TrackerSourceCheckOutputIdBasis {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_tracker_source_check_output_id_note() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_dangling_edges_sampled() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_dangling_edges_dangling() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_dangling_edges_by_reason() -> std::collections::HashMap<String, Integer> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_dangling_edges_note() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_tracker_source_check_output_dangling_edges() -> Option<DanglingEdges> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_tracker_source_inspect_output_tables() -> Vec<std::collections::HashMap<String, Value>> {
     serde_json::from_str("[]").expect("schema default")

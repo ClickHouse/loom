@@ -20,7 +20,7 @@ from server.knowledge.domain.kinds.issues import (
     IssueRecord,
     compose_issue,
 )
-from server.tracker.domain.columns import COLUMNS_READ
+from server.tracker.domain.columns import feed_columns
 
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 SECRET_PURPOSE = "tracker-github-feed"
@@ -150,7 +150,7 @@ def item_row(repo: str, data: dict[str, Any], *, is_pr: bool) -> dict[str, Any]:
     repo = repository(repo)
     number = positive_id(data.get("number"))
     kind = "github_pr" if is_pr else "github_issue"
-    row = {name: column_default(family) for name, family in COLUMNS_READ[kind + "s"].items()}
+    row = {name: column_default(family) for name, family in feed_columns(kind + "s").items()}
     source_id = f"{repo}#{number}"
     user = data.get("user") or {}
     row.update(

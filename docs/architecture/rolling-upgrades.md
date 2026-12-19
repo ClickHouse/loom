@@ -2015,13 +2015,12 @@ in ClickHouse as before.
      `ALTER TABLE loom.chunks MATERIALIZE COLUMN dated_at` and
      `ALTER TABLE loom.documents MATERIALIZE COLUMN source_link, MATERIALIZE COLUMN dated_at`:
      each is a mutation that rewrites the column in every part, and nothing requires
-     it. Migration 292 parses the date at millisecond precision in the range check: at
+     it. After a rollback N-1 keeps the columns and the stored keys and reads neither.
+     Migration 293 parses the date at millisecond precision in the range check: at
      second precision ClickHouse 26.8 reads a date before 1970 as 1970-01-01 and the
-     check passes it. A changed expression rewrites no part: a deployment that wrote
-     documents on ClickHouse 26.8 before migration 292 keeps 1970-01-01 as the date of
-     such a row until the same `MATERIALIZE COLUMN dated_at` rewrites it. On ClickHouse
-     26.11 the stored value is already the write time. After a rollback N-1 keeps the
-     columns and the stored keys and reads neither.
+     check passes it. A changed expression rewrites no part, so a row stored under the
+     old one whose `source_modified_at` is before 1970 may keep the date 1970-01-01
+     until the same `MATERIALIZE COLUMN dated_at` rewrites it.
      `tests/unit/test_document_dated_at.py` runs the migrations' statements over rows
      written before and after them; the mixed-version gate does not check this rule.
 
@@ -10826,7 +10825,6 @@ in ClickHouse as before.
      [rollback note](../operations/upgrades.md#rollback)).
      `tests/unit/test_live_sources.py` checks the refusal; the mixed-version gate does
      not check this rule.
-
 526. **Drive spreadsheets, text files and comments** (`291_gdrive_formats_gate.sql`, no
      statement; `GDRIVE_FORMATS_MIGRATION`). N's `gdrive` sources take the file kinds
      `sheets`, `xlsx`, `md`, `txt`, `csv` and `html` (`GDRIVE_FORMATS`) and the option
@@ -10847,6 +10845,27 @@ in ClickHouse as before.
      it does not know and writes copies without comments.
      `tests/unit/test_knowledge_source_gdrive_gate.py` checks the gate; the mixed-version
      gate does not.
+527. **How a removal was decided** (`292_document_removal_mechanism.sql`, four columns of
+     `loom.document_removals` with defaults): nothing is gated. N names on every removal
+     record its mechanism, a listing's count and digest and the profile digest, and
+     records each page of a source's retirement as restorable records, `candidate` before
+     the deletes and `removed` or `cancelled` after. N-1 writes its records with the
+     defaults, which N reads as naming no mechanism (`-` in the inspect counts), and a
+     rewrite N makes of such a record takes its cause's mechanism. A rewrite N-1 makes of
+     a record N wrote (the purge's `purged`, a release's `removed`) carries only the
+     columns N-1 knows, so the newest version lands the defaults and the record reads as
+     naming no mechanism from then on; the removal itself is unchanged. N-1 retires a
+     source's documents without a record, as before, and no reader of either build takes
+     a restorable `candidate` for a removal or reads one by cause. A removal request on
+     N reads an address's privacy records alone; on N-1 it reads the newest record of
+     either kind, so while N-1 replicas serve, a request waiting on a privacy record of
+     an address N has retired since can be handed back to its assignee with no action,
+     and the assignee resolves it again. N's purge also deletes a restorable
+     `candidate` 120 days after it was written, which an N-1 purge leaves for the next N
+     leader. The inspect field `retirements` is additive. A rollback leaves the records
+     and their columns, which N-1 ignores. `tests/unit/test_retirement_records.py` and
+     `tests/unit/test_document_removals_sql.py` check N's side; the mixed-version gate
+     does not check this rule.
 
 ## What checks them
 

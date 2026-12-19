@@ -28,7 +28,7 @@ from server.core.datetimes import naive_utc_now
 from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
 from server.knowledge.app import document_removals, hold_release, legal_holds, source_sync, writes
 from server.knowledge.app.hold_release import LegResult
-from server.knowledge.domain.removals import Removal
+from server.knowledge.domain.removals import Decided, Removal
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.knowledge.store import retired_purge as purge_store
 from server.knowledge.workers import retired_purge as purge_worker
@@ -139,6 +139,7 @@ def _defer(org: str, ns: str, uri: str, *holds: int) -> None:
             source_name=NAME,
             pass_id="p_test",
             actor=SYNC_WORKER_ACTOR,
+            decided=Decided("source_removed"),
         )
     )
 
@@ -220,9 +221,13 @@ def test_a_removed_sources_held_document_waits_and_a_release_removes_it_for_good
     leg = _leg(org, ns)
     assert (leg.released, leg.cancelled, leg.kept) == (2, 0, 0)
     assert not api.live(held) and not api.live(later)
-    assert sorted((r.source_uri, r.cause) for r in _records(org, ns, "removed")) == sorted(
+    # Every record names the source's removal: the removal for good's of the held and the
+    # free copies, and the release's of the copy deferred after it.
+    removed = _records(org, ns, "removed")
+    assert sorted((r.source_uri, r.cause) for r in removed) == sorted(
         [(u, "source_removed") for u in (held, *free)] + [(later, "source_retired")]
     )
+    assert {r.mechanism for r in removed} == {"source_removed"}
     waiting = api.ok("knowledge.legal_hold.get", hold_id="H-1", waiting_only=True)
     assert waiting["documents"] == []
     # The removal for good is final; the restorable retirement restores.

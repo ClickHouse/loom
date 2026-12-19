@@ -21369,6 +21369,7 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     hold_ids: NotRequired[Optional[list[str]]]
     documents_on_hold: NotRequired[Optional[int]]
     deferred_deletions: NotRequired[Optional[dict[str, int]]]
+    retirements: NotRequired[Optional["SourceRetirements"]]
     retention_days: NotRequired[int]
     retention_scope: NotRequired[str]
     effective_retention: NotRequired[Optional["EffectiveRetention"]]
@@ -21487,6 +21488,30 @@ class KnowledgeSourceExclusion(TypedDict, total=False):
     source_uri: Required[str]
     document_id: NotRequired[str]
     title: NotRequired[str]
+
+
+class SourceRetirements(TypedDict, total=False):
+    "How a source's documents were retired and removed over a window of days."
+
+    days: Required[int]
+    counts: NotRequired[list["RetirementCount"]]
+    last_listing: NotRequired[Optional["ListingDecision"]]
+
+
+class RetirementCount(TypedDict, total=False):
+    mechanism: Required[str]
+    cause: Required[str]
+    count: Required[int]
+    last_at: Required[str]
+
+
+class ListingDecision(TypedDict, total=False):
+    at: Required[str]
+    pass_id: Required[str]
+    listing_count: Required[int]
+    listing_digest: Required[str]
+    profile_digest: Required[str]
+    retired: Required[int]
 
 
 class EffectiveRetention(TypedDict, total=False):
@@ -36557,6 +36582,18 @@ class TrackerSourceCheckOutput(TypedDict, total=False):
     view_templates: NotRequired[dict[str, str]]
     audiences: NotRequired[list["AudienceCheck"]]
     readiness: NotRequired[list["TemplateReadiness"]]
+    id_basis: NotRequired[Literal["upstream_id", "source_id", ""]]
+    id_note: NotRequired[str]
+    dangling_edges: NotRequired[Optional["DanglingEdges"]]
+
+
+class DanglingEdges(TypedDict, total=False):
+    "Edges of a bounded sample whose end matches no item row the source holds."
+
+    sampled: NotRequired[int]
+    dangling: NotRequired[int]
+    by_reason: NotRequired[dict[str, int]]
+    note: NotRequired[str]
 
 
 class TrackerSourceInspectInput(TypedDict, total=False):

@@ -4,12 +4,14 @@ import {
   audienceOf,
   canAdminister,
   contractRows,
+  danglingLine,
   FEED_ERROR_TEXT,
   feedErrorText,
   feedProviderLabel,
   feedUnfilled,
   trackerVerbs,
   freshnessOf,
+  idBasisLine,
   mappingProblems,
   namespaceLabel,
   namespaceState,
@@ -275,6 +277,23 @@ describe("audienceOf", () => {
       ],
     };
     expect(check.audiences?.map((a) => [a.namespace, a.ok])).toEqual([["tracker-priv", false]]);
+  });
+});
+
+describe("idBasisLine and danglingLine", () => {
+  it("says what item ids follow, and nothing for a server that does not say", () => {
+    expect(idBasisLine({ id_basis: "upstream_id", id_note: "" })).toBe("ids follow upstream_id");
+    const note = "ids follow source_id; moves need item_aliases";
+    expect(idBasisLine({ id_basis: "source_id", id_note: note })).toBe(note);
+    expect(idBasisLine({})).toBeNull();
+  });
+
+  it("counts the dangling edges by reason, or says why they are unchecked", () => {
+    const d = { sampled: 9, dangling: 2, by_reason: { issue: 1, change: 1 }, note: "" };
+    expect(danglingLine(d)).toBe("dangling edges: 2 of 9 sampled (change 1, issue 1)");
+    expect(danglingLine({ ...d, dangling: 0, by_reason: {} })).toBe("dangling edges: 0 of 9 sampled");
+    const unchecked = { sampled: 0, dangling: 0, by_reason: {}, note: "unchecked: TimeoutError" };
+    expect(danglingLine(unchecked)).toBe("dangling edges: unchecked: TimeoutError");
   });
 });
 

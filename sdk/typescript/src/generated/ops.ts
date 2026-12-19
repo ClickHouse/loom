@@ -9918,6 +9918,28 @@ export interface KnowledgeSourceExclusion {
   title?: string;
 }
 
+export interface SourceRetirements {
+  days: number;
+  counts?: RetirementCount[];
+  last_listing?: ListingDecision | null;
+}
+
+export interface RetirementCount {
+  mechanism: string;
+  cause: string;
+  count: number;
+  last_at: string;
+}
+
+export interface ListingDecision {
+  at: string;
+  pass_id: string;
+  listing_count: number;
+  listing_digest: string;
+  profile_digest: string;
+  retired: number;
+}
+
 export interface EffectiveRetention {
   /** Days the documents are kept. */
   days: number;
@@ -10043,6 +10065,7 @@ export interface KnowledgeSourceInspectOutput {
   hold_ids?: string[] | null;
   documents_on_hold?: number | null;
   deferred_deletions?: Record<string, number> | null;
+  retirements?: SourceRetirements | null;
   /** Days after an item's own time its copy is deleted for good; 0: none. */
   retention_days?: number;
   /** What retention reaches: discussions or all; '' for a source that takes no retention. */
@@ -20805,6 +20828,13 @@ export interface TrackerSourceCheckInput {
   name: string;
 }
 
+export interface DanglingEdges {
+  sampled?: number;
+  dangling?: number;
+  by_reason?: Record<string, number>;
+  note?: string;
+}
+
 export interface TrackerSourceCheckOutput {
   name: string;
   database?: string;
@@ -20813,6 +20843,9 @@ export interface TrackerSourceCheckOutput {
   view_templates?: Record<string, string>;
   audiences?: AudienceCheck[];
   readiness?: TemplateReadiness[];
+  id_basis?: "upstream_id" | "source_id" | "";
+  id_note?: string;
+  dangling_edges?: DanglingEdges | null;
 }
 
 export interface TrackerSourceInspectInput {
