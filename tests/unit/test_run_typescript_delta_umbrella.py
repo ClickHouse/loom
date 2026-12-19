@@ -428,6 +428,42 @@ def test_a_delta_lists_only_the_failed_members_files_as_failed(tmp_path: Path) -
     assert "packages/other/src/o.ts" not in _failed(log)
 
 
+@pytest.mark.parametrize("broken", [None, "{ not json"], ids=["generated", "unparsed"])
+def test_a_delta_lists_the_files_of_a_failed_member_the_tree_holds_no_files_for(
+    tmp_path: Path, broken: str | None
+) -> None:
+    """The harness writes `packages/lib/tsconfig.scip.json` after the tree is read, and a
+    config that does not parse lists nothing, so ownership holds no file of `lib`. Its
+    directory says which files its failed indexer lost; `other`, not run, still lists none."""
+    repo = _repo(tmp_path)
+    for name in ("lib", "other"):
+        config = repo / f"packages/{name}/tsconfig.json"
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.unlink(missing_ok=True)
+        if broken is not None:
+            config.write_text(broken)
+    (repo / "packages/other/o.ts").write_text("export const o = 1;\n")
+    (repo / "packages/lib/src/c.ts").write_text("export const c = 1;\n")
+    (repo / "packages/lib/package.json").write_text('{"name": "lib"}')
+    commit = ("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm")
+    _git(repo, "add", "-A")
+    _git(repo, *commit, "lib and other")
+    base = _git(repo, "rev-parse", "HEAD")
+    (repo / "packages/app/src/a.ts").write_text("export const a = 2;\n")
+    (repo / "packages/lib/src/b.ts").write_text("export const b = 2;\n")
+    (repo / "packages/lib/package.json").write_text('{"name": "lib", "license": "MIT"}')
+    _git(repo, "add", "-A")
+    _git(repo, *commit, "app and lib")
+    head = _git(repo, "rev-parse", "HEAD")
+    target = "packages/lib/tsconfig.scip.json" if broken is None else "packages/lib"
+    env = {"FAIL_TARGET": target, "SCIP_TS_PROJECTS": "packages/app packages/lib packages/other"}
+    proc, log = _run_status(tmp_path, repo, base, head, env)
+    assert proc.returncode == 0, proc.stderr
+    assert _targets(_runs(log)) == ["packages/app", target]
+    assert {"packages/lib/src/b.ts", "packages/lib/src/c.ts"} <= set(_failed(log))
+    assert "packages/other/o.ts" not in _failed(log)
+
+
 @pytest.mark.parametrize("rc", [134, 137])
 def test_a_member_killed_by_a_signal_fails_the_pass(tmp_path: Path, rc: int) -> None:
     """A V8 heap abort (134) or a SIGKILL (137) says nothing about the member's

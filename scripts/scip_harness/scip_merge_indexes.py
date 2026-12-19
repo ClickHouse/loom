@@ -52,6 +52,8 @@ import argparse
 import importlib.util
 import os
 import tempfile
+from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from typing import Any, BinaryIO
 
@@ -128,7 +130,7 @@ def failed_paths(
     paths: list[str],
     kept: set[bytes] | frozenset[bytes] = frozenset(),
     checkout: Path | None = None,
-    within: set[str] | None = None,
+    within: Callable[[list[str]], set[str] | None] | None = None,
 ) -> list[str]:
     """The paths whose rows a pass with a failed member must keep: every candidate
     and every spelling a tracked symlinked directory gives a source file, that
@@ -137,13 +139,14 @@ def failed_paths(
     so the pass retires it. `within` bounds the list to the failed members' own files:
     a delta did not run the other members, so their absence is no failure."""
     names = dict.fromkeys([*paths, *(_linked_spellings(checkout) if checkout else [])])
-    return [
+    failed = [
         name
         for name in names
         if name.encode("utf-8", "surrogateescape") not in kept
-        and (within is None or name in within)
         and (checkout is None or os.path.lexists(checkout / name))
     ]
+    theirs = within(failed) if within is not None else None
+    return failed if theirs is None else [name for name in failed if name in theirs]
 
 
 def _keeps(
@@ -352,8 +355,12 @@ def main(argv: list[str] | None = None) -> int:
         text = args.paths.read_bytes().decode("utf-8", "surrogateescape") if args.paths else ""
         candidates = [part for part in text.split("\0") if part]
         within = (
-            _ts_projects.files_of_members(
-                tree, args.checkout, known or args.failed_project, args.failed_project
+            partial(
+                _ts_projects.files_of_members,
+                tree,
+                args.checkout,
+                known or args.failed_project,
+                args.failed_project,
             )
             if args.failed_project and tree is not None
             else None

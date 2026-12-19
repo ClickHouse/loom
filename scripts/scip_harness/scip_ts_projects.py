@@ -1553,10 +1553,15 @@ def _window_has_symlink(checkout: Path, base_rev: str, head_rev: str) -> bool:
 
 
 def files_of_members(
-    tree: _Tree, checkout: Path | None, projects: list[str], members: list[str]
+    tree: _Tree,
+    checkout: Path | None,
+    projects: list[str],
+    members: list[str],
+    paths: list[str],
 ) -> set[str] | None:
-    """The files whose change selects one of `members`, as `select_projects_for_delta`
-    does; None when the oracle did not read the tree."""
+    """The `paths` one of `members` indexes: those it owns and, where no config the tree
+    read holds the file (a member with a generated config, a config that did not parse),
+    those in its directory. None when the oracle did not read the tree."""
     owners = ownership_of(tree, checkout, projects)
     if owners is None:
         return None
@@ -1565,7 +1570,17 @@ def files_of_members(
         for owner in set(owners.values())
         if not set(members).isdisjoint(_select_owner_members(tree, owner, projects, checkout))
     }
-    return {path for path, owner in owners.items() if owner in theirs}
+    scopes = {project_scope(member) for member in members}
+    out: set[str] = set()
+    for path in paths:
+        owner = owners.get(path) or owners.get(_canonical_rel(checkout, path) or path)
+        if owner is not None:
+            mine = owner in theirs
+        else:
+            mine = any(project_scope(p) in scopes for p in _scope_owners(projects, path))
+        if mine:
+            out.add(path)
+    return out
 
 
 def directory_links(checkout: Path) -> list[str]:
