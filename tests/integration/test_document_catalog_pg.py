@@ -9,8 +9,8 @@ deletes the catalog row of each original it erases; the Postgres delete of the r
 an object the user step deleted deletes only those; the erasure's Postgres step deletes
 the rows but those another user's write needs or a hold keeps; beside a hold a user's
 step keeps the upload records of the originals the held documents name, and no other, and
-its session and its census's plan each execution with the bound list; and the read of the
-held heads not yet published answers every writer's, the user's told apart
+each page of it and the count of its census are planned with the bound list; and the read
+of the held heads not yet published answers every writer's, the user's told apart
 (server/knowledge/store/pg_blobs.py, server/knowledge/app/blobs_boot.py,
 server/erasure/store/steps_pg.py)."""
 
@@ -458,10 +458,11 @@ async def test_a_users_step_beside_a_hold_on_none_of_their_originals_deletes_eac
 async def test_beside_a_hold_a_users_step_and_census_plan_each_execution_with_the_list(
     ch: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Beside a hold the session of the user's step, and the session of the user's census,
-    are set to plan each execution with its bound values: seven pages of one step are
-    seven plans made with the list of held originals and none made without it. A pooled
-    session keeps the mode it had."""
+    """Beside a hold the session of the user's step is set to plan each execution with its
+    bound values: seven pages of one step are seven plans made with the list of held
+    originals and none made without it. The user's census sends the count once, on a
+    session left in the mode a pooled session has, and that execution is planned with the
+    list too. A pooled session keeps the mode it had."""
     from server.erasure.domain.held_scope import HeldScope
     from server.erasure.store import mutations
 
@@ -499,7 +500,7 @@ async def test_beside_a_hold_a_users_step_and_census_plan_each_execution_with_th
         org, "user_id", "ana", held_namespaces=[NS], held_originals=held
     )
     assert census["pg:loom.document_uploaders"] == 0
-    assert seen[-1] == ("force_custom_plan", [(0, 1)])
+    assert seen[-1] == (pooled, [(0, 1)])
     assert await pg.fetchval("SHOW plan_cache_mode") == pooled != "force_custom_plan"
 
 

@@ -1153,14 +1153,15 @@ def test_a_user_census_counts_a_held_namespaces_upload_records_but_the_held_orig
     ]
 
 
-def test_the_condition_is_planned_with_its_list_on_the_steps_session_and_the_census_s(
+def test_the_steps_session_plans_the_condition_with_its_list_and_a_census_is_sent_no_setting(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A session that sends the condition plans each execution with its bound values: the
-    setting is the first statement of the step's session, before the first page of the
-    delete, and the statement right before a user scope's count. A plan made without the
-    values takes the list of held originals for ten rows. A namespace scope's count binds
-    no such list, and its session is sent no setting."""
+    """The step's session plans each execution with its bound values: the setting is its
+    first statement, before the first page of the delete. A plan made without the values
+    takes the list of held originals for ten rows. A census sends the count once, on a
+    session of its own, where the default plans it with its values: its session is sent
+    no setting in either scope, so its other statements keep the plans they are written
+    for."""
     planned = "SET plan_cache_mode = force_custom_plan"
 
     def census(scope_type: str, scope: Any) -> list[str]:
@@ -1189,9 +1190,9 @@ def test_the_condition_is_planned_with_its_list_on_the_steps_session_and_the_cen
     assert NOT_HELD_ORIGINALS in sent[1]
 
     sent = census("user_id", "u")
-    [at] = [i for i, sql in enumerate(sent) if NOT_HELD_ORIGINALS in sql]
-    assert sent[at].startswith("SELECT count(*) FROM loom.document_uploaders ")
-    assert sent[at - 1] == planned and sent.count(planned) == 1
+    [count] = [sql for sql in sent if NOT_HELD_ORIGINALS in sql]
+    assert count.startswith("SELECT count(*) FROM loom.document_uploaders ")
+    assert planned not in sent
     assert planned not in census("namespace", ["held", "open"])
 
 
