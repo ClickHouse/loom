@@ -5,7 +5,6 @@ activity.
 
 from __future__ import annotations
 
-import asyncio
 from datetime import datetime
 from typing import Any
 
@@ -541,15 +540,20 @@ class PrReads(SourceBase):
     ) -> dict[str, Any]:
         """What one GitHub login merged, was asked to review, and opened in
         the window; escalations they authored when the namespace is
-        restricted, left out and named under `not_provided` when its audience
-        does not reach them."""
+        restricted. Each is a part of the answer: one whose column the source
+        lacks or defaults, or whose table the audience does not reach, is left out
+        and named under `not_provided`."""
         repos = self.repos()
         if not repos or not login:
             return {}
+        assert self.cfg is not None
         lim = max(1, min(int(limit), 100))
         params = {"login": login, "days": self._window(days), "limit": lim}
-        merged, reviewing, opened = await asyncio.gather(
-            self._rows(
+        lacking = await self._parts_lacking("person_activity")
+        if not self.cfg.restricted:
+            lacking.pop("escalated", None)  # not a part of a standard namespace's answer
+        reads = {
+            "merged": lambda: self._rows(
                 "person_merged",
                 f"""
                 SELECT source_id, pr_number, url, title, has_test, minor_version, closed_at
@@ -561,7 +565,7 @@ class PrReads(SourceBase):
                 params,
                 cache_key=["m", params],
             ),
-            self._rows(
+            "reviewing": lambda: self._rows(
                 "person_reviews",
                 f"""
                 SELECT source_id, pr_number, url, title, author, state, closed_at, updated_at
@@ -572,7 +576,7 @@ class PrReads(SourceBase):
                 params,
                 cache_key=["r", params],
             ),
-            self._rows(
+            "opened_issues": lambda: self._rows(
                 "person_issues",
                 f"""
                 SELECT source_id, url, title, severity_level, primary_component, created_at,
@@ -584,11 +588,29 @@ class PrReads(SourceBase):
                 params,
                 cache_key=["i", params],
             ),
-        )
-        out: dict[str, Any] = {
-            "login": login,
-            "days": self._window(days),
-            "merged": [
+        }
+        refused: dict[str, list[str]] = {}
+        if self.cfg.restricted:
+            scope = await self._restricted_scope_or_none("support_cases")
+            if scope is None:
+                refused["escalated"] = ["audience:support_cases"]
+            else:
+                reads["escalated"] = lambda: self._rows(
+                    "person_escalations",
+                    f"""
+                    SELECT source_id, url, title, severity_level, org_name, created_at, closed_at
+                    FROM {self.db}.support_cases FINAL
+                    WHERE {scope} AND author = {{login:String}}
+                      AND created_at >= now64(3) - INTERVAL {{days:UInt32}} DAY
+                    ORDER BY created_at DESC LIMIT {{limit:UInt32}}""",
+                    params,
+                    cache_key=["e", params],
+                )
+        left_out = {**refused, **lacking}
+        got = await self._read_parts(reads, left_out)
+        out: dict[str, Any] = {"login": login, "days": self._window(days)}
+        if "merged" in got:
+            out["merged"] = [
                 {
                     "pr_number": int(r.get("pr_number") or 0),
                     "title": str(r.get("title") or "")[:120],
@@ -597,9 +619,10 @@ class PrReads(SourceBase):
                     "has_test": None if r.get("has_test") is None else bool(int(r["has_test"])),
                     "merged_at": upstream_dt(r.get("closed_at")),
                 }
-                for r in merged
-            ],
-            "reviewing": [
+                for r in got["merged"]
+            ]
+        if "reviewing" in got:
+            out["reviewing"] = [
                 {
                     "pr_number": int(r.get("pr_number") or 0),
                     "title": str(r.get("title") or "")[:120],
@@ -607,26 +630,12 @@ class PrReads(SourceBase):
                     "state": str(r.get("state") or ""),
                     "url": str(r.get("url") or ""),
                 }
-                for r in reviewing
-            ],
-            "opened_issues": [doc_row(r, "github_issue") for r in opened],
-        }
-        assert self.cfg is not None
-        if not self.cfg.restricted:
-            return out
-        scope = await self._restricted_scope_or_none("support_cases")
-        if scope is None:
-            return {**out, "not_provided": {"escalated": ["audience:support_cases"]}}
-        esc = await self._rows(
-            "person_escalations",
-            f"""
-            SELECT source_id, url, title, severity_level, org_name, created_at, closed_at
-            FROM {self.db}.support_cases FINAL
-            WHERE {scope} AND author = {{login:String}}
-              AND created_at >= now64(3) - INTERVAL {{days:UInt32}} DAY
-            ORDER BY created_at DESC LIMIT {{limit:UInt32}}""",
-            params,
-            cache_key=["e", params],
-        )
-        out["escalated"] = [doc_row(r, "support_case") for r in esc]
+                for r in got["reviewing"]
+            ]
+        if "opened_issues" in got:
+            out["opened_issues"] = [doc_row(r, "github_issue") for r in got["opened_issues"]]
+        if "escalated" in got:
+            out["escalated"] = [doc_row(r, "support_case") for r in got["escalated"]]
+        if left_out:
+            out["not_provided"] = left_out
         return out

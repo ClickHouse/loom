@@ -108,6 +108,7 @@ _llm_fallback: Any = None
 _provider_retries: Any = None
 _tracker_sections: Any = None
 _tracker_section_ms: Any = None
+_tracker_not_provided: Any = None
 _llm_response_cache: Any = None
 _worker_passes: Any = None
 _worker_pass_duration: Any = None
@@ -648,7 +649,8 @@ def _init_build_cost_instruments(meter: Any) -> None:
 
 def _init_cost_instruments(meter: Any) -> None:
     """The spend, token, tracker and LLM instruments."""
-    global _op_cost, _op_tokens, _tracker_sections, _tracker_section_ms, _llm_fallback
+    global _op_cost, _op_tokens, _tracker_sections, _tracker_section_ms, _tracker_not_provided
+    global _llm_fallback
     global _llm_response_cache, _budget_backoff_served, _budget_unverified, _listing_tokens
     global _provider_retries
     # --- Cost / tokens ------------------------------------------------
@@ -665,7 +667,7 @@ def _init_cost_instruments(meter: Any) -> None:
         description="Tokens consumed, by kind (embed/llm_input/llm_output)",
         unit="1",
     )
-    _tracker_sections, _tracker_section_ms = _tracker_instruments(meter)
+    _tracker_sections, _tracker_section_ms, _tracker_not_provided = _tracker_instruments(meter)
     # A primary LLM provider gave up after its retries and another model
     # answered (server/llm/fallback.py). Attributes: from/to model, reason.
     _llm_fallback = meter.create_counter(
@@ -1324,12 +1326,13 @@ def record_cost(
         pass
 
 
-def _tracker_instruments(meter: Any) -> tuple[Any, Any]:
+def _tracker_instruments(meter: Any) -> tuple[Any, Any, Any]:
     """One tracker-source read per planned section of tracker.answer: served | empty |
     tracker_unavailable | restricted_required | not_provided, by template — the rate of
     `tracker_unavailable` per template is what says a budget is wrong; `empty` per template
-    says a statement is wrong — and the read's wall time by template (a section that
-    read nothing has none)."""
+    says a statement is wrong — the read's wall time by template (a section that
+    read nothing has none), and each section or part a source could not provide, by
+    template and part, which says what a source's data lacks."""
     sections = meter.create_counter(
         name="loom.tracker.sections",
         description="tracker.answer sections by template and status",
@@ -1340,7 +1343,13 @@ def _tracker_instruments(meter: Any) -> tuple[Any, Any]:
         description="Wall time of one tracker.answer section's read, by template",
         unit="ms",
     )
-    return sections, section_ms
+    not_provided = meter.create_counter(
+        name="loom.tracker.template_not_provided",
+        description="tracker.answer sections and parts a source could not provide, "
+        "by template and part",
+        unit="1",
+    )
+    return sections, section_ms, not_provided
 
 
 @public_only
@@ -1360,6 +1369,21 @@ def record_tracker_section(*, template: str, status: str, ms: float, restricted:
         unread = ("restricted_required", "not_provided", "planned")
         if _tracker_section_ms is not None and status not in unread:
             _tracker_section_ms.record(float(ms), attributes={"loom.tracker.template": template})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_tracker_not_provided(*, template: str, part: str) -> None:
+    """One tracker.answer section (`part` "") or part of one that the source could not
+    provide. Labels are bounded: the template and its parts come from the catalogue;
+    no namespace, no source name."""
+    if _tracker_not_provided is None:
+        return
+    try:
+        _tracker_not_provided.add(
+            1, attributes={"loom.tracker.template": template, "loom.tracker.part": part}
+        )
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

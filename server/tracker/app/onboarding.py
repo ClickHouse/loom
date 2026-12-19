@@ -34,7 +34,7 @@ from typing import Any
 
 from server.core.hosts import vet_host
 from server.settings import settings
-from server.tracker.domain.contract import OPTIONAL, REQUIRED
+from server.tracker.domain.contract import OPTIONAL, REQUIRED, diff, diff_mapped
 from server.tracker.store.source import qa_intel
 
 log = logging.getLogger("loom.tracker.onboarding")
@@ -224,6 +224,9 @@ class ProbeResult:
     # unknown (`contract.describe`)
     refused: list[str] = field(default_factory=list)
     undescribed: list[str] = field(default_factory=list)
+    # Feature → table → what a sample of its rows held (`ContractReport.feature_samples`),
+    # read while connected; the caller's report advertises a feature from it
+    feature_samples: dict[str, dict[str, str]] = field(default_factory=dict)
 
 
 async def probe_credential(
@@ -240,8 +243,9 @@ async def probe_credential(
 ) -> ProbeResult:
     """Connect once with the credential, review its grants and describe the
     contract's tables — or, with a `mapping`, the team's
-    tables it names, reading one row through each rendered projection; with
-    `inspect`, every table of the database too. Raises `ProbeError` when the
+    tables it names, reading one row through each rendered projection — and sample
+    the feature columns it has; with `inspect`, every table of the database instead
+    of the sample. Raises `ProbeError` when the
     service does not answer, `HostRefused` when the host does not pass
     `host_refusal` at connect time.
 
@@ -312,6 +316,17 @@ async def probe_credential(
                 f"probe:{user}", database, budget_s=timeout_s, query=query
             )
             unreadable = await _read_one_row_each(query, database, described, timeout_s)
+        samples: dict[str, dict[str, str]] = {}
+        if not inspect:
+            report = (
+                diff_mapped(f"probe:{user}", database, mapping, described)
+                if mapping is not None
+                else diff(
+                    f"probe:{user}", database, described, refused=refused, undescribed=undescribed
+                )
+            )
+            await contract.sample_features(report, query, budget_s=contract.sample_budget_s())
+            samples = report.feature_samples
     finally:
         try:
             await client.close()
@@ -324,6 +339,7 @@ async def probe_credential(
         tables=tables,
         refused=refused,
         undescribed=undescribed,
+        feature_samples=samples,
     )
 
 

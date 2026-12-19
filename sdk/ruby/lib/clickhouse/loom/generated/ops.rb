@@ -535,7 +535,7 @@ module ClickHouse
         "tracker.answer" => OpSpec.new("tracker.answer", "tracker", "answer", true, true, "viewer", "experimental", %w[org namespace question anchors limit explain_only].freeze, %w[namespace].freeze),
         "tracker.binding" => OpSpec.new("tracker.binding", "tracker", "binding", true, true, "viewer", "experimental", %w[org namespace].freeze, %w[namespace].freeze),
         "tracker.component" => OpSpec.new("tracker.component", "tracker", "component", true, true, "viewer", "experimental", %w[org namespace component limit].freeze, %w[namespace component].freeze),
-        "tracker.contract" => OpSpec.new("tracker.contract", "tracker", "contract", true, true, "viewer", "experimental", %w[org database].freeze, %w[org].freeze),
+        "tracker.contract" => OpSpec.new("tracker.contract", "tracker", "contract", true, true, "viewer", "experimental", %w[org database source].freeze, %w[org].freeze),
         "tracker.duplicate_check" => OpSpec.new("tracker.duplicate_check", "tracker", "duplicate_check", true, true, "viewer", "experimental", %w[org namespace title body frames component version mentions paths symbols issue_number top_k as_of namespaces related_prs rerank].freeze, %w[namespace].freeze),
         "tracker.flaky" => OpSpec.new("tracker.flaky", "tracker", "flaky", true, true, "viewer", "experimental", %w[org namespace test_name limit include_signal window_days].freeze, %w[namespace test_name].freeze),
         "tracker.item" => OpSpec.new("tracker.item", "tracker", "item", true, true, "viewer", "experimental", %w[org namespace numbers].freeze, %w[namespace numbers].freeze),

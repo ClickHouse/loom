@@ -7447,7 +7447,7 @@ OPS: dict[str, OpSpec] = {
         True,
         "viewer",
         "experimental",
-        50,
+        3500,
         False,
         True,
     ),
@@ -35923,6 +35923,7 @@ class TrackerContractInput(TypedDict, total=False):
 
     org: Required[str]
     database: NotRequired[str]
+    source: NotRequired[str]
 
 
 class TrackerContractBody(TypedDict, total=False):
@@ -35930,12 +35931,26 @@ class TrackerContractBody(TypedDict, total=False):
 
     org: NotRequired[str]
     database: NotRequired[str]
+    source: NotRequired[str]
 
 
 class TrackerContractOutput(TypedDict, total=False):
     database: Required[str]
     tables: NotRequired[list[dict[str, Any]]]
     templates: NotRequired[dict[str, str]]
+    readiness: NotRequired[list["TemplateReadiness"]]
+
+
+class TemplateReadiness(TypedDict, total=False):
+    "Whether a source provides what one `tracker.answer` template decides on."
+
+    template: Required[str]
+    access: Required[Literal["public", "restricted"]]
+    status: Required[Literal["ready", "not_provided", "unchecked"]]
+    not_provided: NotRequired[list[str]]
+    parts_not_provided: NotRequired[dict[str, list[str]]]
+    when_not_provided: NotRequired[dict[str, list[str]]]
+    inputs: NotRequired[list[str]]
 
 
 class TrackerDuplicateCheckInput(TypedDict, total=False):
@@ -36260,6 +36275,7 @@ class TrackerSourceCheckOutput(TypedDict, total=False):
     contract: NotRequired[dict[str, Any]]
     view_templates: NotRequired[dict[str, str]]
     audiences: NotRequired[list["AudienceCheck"]]
+    readiness: NotRequired[list["TemplateReadiness"]]
 
 
 class TrackerSourceInspectInput(TypedDict, total=False):

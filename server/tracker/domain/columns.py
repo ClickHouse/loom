@@ -284,9 +284,12 @@ COLUMNS_READ: dict[str, dict[str, str]] = {
     },
 }
 
-# The instance snapshot table (which release each instance runs), named once above:
-# the one table whose first column is `instance_id`.
-(INSTANCES,) = (t for t, cols in COLUMNS_READ.items() if next(iter(cols)) == "instance_id")
+# The instance snapshot table (which release each instance runs): found as the table
+# whose first column read is `instance_id`, so its name is written once, above, beside
+# the columns the readers select. A second table listed first by `instance_id` fails
+# `tests/unit/test_tracker_template_inputs.py`, which pins this to the optional table
+# known by `instance_id` alone.
+INSTANCES = next(t for t, cols in COLUMNS_READ.items() if next(iter(cols)) == "instance_id")
 
 LOGICAL_TABLES: frozenset[str] = frozenset(COLUMNS_READ)
 

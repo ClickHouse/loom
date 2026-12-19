@@ -32,6 +32,8 @@ CELL_LIMIT = 300
 _NEVER = datetime.min
 # the severity order every ranked read shares
 SEVERITY_NAMES = ("critical", "major", "medium", "minor", "low", "unrated")
+
+
 # A release's health row is its counts: one the source defaults reads as none
 _HEALTH = (
     "release_health_snapshot.open_blockers",
@@ -64,6 +66,12 @@ _SEVERITY_RANK = (
     "multiIf(severity_level = 'critical', 0, severity_level = 'major', 1,"
     " severity_level = 'medium', 2, severity_level = 'low', 3, 4)"
 )
+# The board's per-cell counts, each a part of the `severity_board` template
+_BOARD_COUNTS = {
+    "untested": "countIf(coalesce(has_test, 0) = 0)",
+    "flaky": "countIf(is_flaky_test = 1)",
+    "bisected": "countIf(triage_bisect_outcome != '')",
+}
 
 
 class ItemReads(SourceBase):
@@ -425,10 +433,12 @@ class ItemReads(SourceBase):
 
     async def release_blockers_with_fixes(
         self, org: str, ns: str, *, version: str, limit: int = 30
-    ) -> list[dict[str, Any]]:
+    ) -> list[dict[str, Any]] | dict[str, Any]:
         """Open blockers of a release with the PRs that fix them (graph
         `fixes` edges) and whether those merged and in which release —
-        the "blocked but already fixed" list, with assignees."""
+        the "blocked but already fixed" list, with assignees. The fixes are a
+        part: a source whose PRs carry no merge flag gets the blockers alone, as
+        `rows` beside `not_provided` naming the flag."""
         from server.tracker.domain.namespaces import doc_id as _doc_id
 
         repos = self.repos()
@@ -449,11 +459,13 @@ class ItemReads(SourceBase):
         sids = sorted({str(b.get("sid") or "") for b in blockers if b.get("sid")})
         if not sids:
             return []
+        lacking = await self._parts_lacking("release_blockers")
         # the blockers' ids are derived: the issue rows by key
         # and their `fixes` edges read side by side; the fixing PRs by id
         issue_kind = "github_issue_private" if self.cfg.is_private else "github_issue"
         id_of = {_doc_id(issue_kind, sid): sid for sid in sids}
-        fix_spellings = await self._spellings(REL_FIXES)
+        # a lacking `fixes` part reads no edges, nor the registry that spells them
+        fix_spellings = [] if lacking else await self._spellings(REL_FIXES)
         issues, fixes = await asyncio.gather(
             self._rows(
                 "blocker_issues",
@@ -502,28 +514,30 @@ class ItemReads(SourceBase):
                     releases.setdefault(sid, []).append(str(pr["minor_version"]))
             else:
                 open_.setdefault(sid, []).append(ref)
-        out = [
-            {
-                "source_id": str(r.get("source_id") or ""),
+        out = []
+        for r in issues:
+            sid = str(r.get("source_id") or "")
+            row: dict[str, Any] = {
+                "source_id": sid,
                 "url": str(r.get("url") or ""),
                 "title": str(r.get("title") or "")[:140],
                 "severity": str(r.get("severity_level") or ""),
                 "component": str(r.get("primary_component") or ""),
                 "assignees": str_list(r.get("assignees")),
-                "merged_fixes": sorted(set(merged.get(str(r.get("source_id") or ""), []))),
-                "open_fixes": sorted(set(open_.get(str(r.get("source_id") or ""), []))),
-                "fix_releases": sorted(set(releases.get(str(r.get("source_id") or ""), []))),
             }
-            for r in issues
-        ]
+            if not lacking:
+                row["merged_fixes"] = sorted(set(merged.get(sid, [])))
+                row["open_fixes"] = sorted(set(open_.get(sid, [])))
+                row["fix_releases"] = sorted(set(releases.get(sid, [])))
+            out.append(row)
         out.sort(
             key=lambda x: (
-                -len(x["merged_fixes"]),
+                -len(x.get("merged_fixes", ())),
                 _severity_index(str(x["severity"])),
                 x["source_id"],
             )
         )
-        return out[:lim]
+        return {"rows": out[:lim], "not_provided": lacking} if lacking else out[:lim]
 
     async def open_issues_by_component(
         self,
@@ -576,7 +590,7 @@ class ItemReads(SourceBase):
         *,
         components: list[str] | None = None,
         days: int = 0,
-    ) -> list[dict[str, Any]]:
+    ) -> list[dict[str, Any]] | dict[str, Any]:
         """The bug board: open issues of the namespace's
         repositories counted per `(primary_component, severity_level)` cell,
         every component or the ones named (≤ 64), opened in the last `days`
@@ -584,14 +598,17 @@ class ItemReads(SourceBase):
         `github_issues FINAL`, ≤ 2000 cells, components alphabetical and
         the severities most severe first. `untested` counts the cells' issues
         with no linked test (`has_test` is Nullable upstream and NULL on
-        most open issues — no test is known, so none is claimed), None in
-        every cell when the source records no `has_test`; `flaky` the
-        flaky-test issues; `bisected` the ones the triage bot bisected."""
+        most open issues — no test is known, so none is claimed); `flaky` the
+        flaky-test issues; `bisected` the ones the triage bot bisected. A count
+        whose column the source lacks or defaults is None in every cell, and the
+        cells come back as `rows` beside `not_provided` naming it."""
         repos = self.repos()
         if not repos:
             return []
-        # a default `has_test` is NULL on every row: counted, every issue is untested
-        has_test_known = not await self.lacking(("github_issues.has_test",))
+        # a count over a default is no count (a default `has_test` is NULL on every
+        # row: counted, every issue is untested): the source's missing ones are None
+        lacking = await self._parts_lacking("severity_board")
+        held = [part for part in _BOARD_COUNTS if part not in lacking]
         comps = sorted({str(c) for c in (components or []) if c})[:64]
         window = int(days or 0)
         conds = [
@@ -608,12 +625,10 @@ class ItemReads(SourceBase):
         # column, so the contract aliases the name to `severity`
         # (the label class: '', bug, crash, memory, major),
         # so the alias is given in SELECT only
-        count_untested = "countIf(coalesce(has_test, 0) = 0) AS untested," if has_test_known else ""
+        counts = "".join(f", {_BOARD_COUNTS[part]} AS {part}" for part in held)
         sql = f"""
             SELECT primary_component AS component, severity_level AS severity,
-                   count() AS open, {count_untested}
-                   countIf(is_flaky_test = 1) AS flaky,
-                   countIf(triage_bisect_outcome != '') AS bisected
+                   count() AS open{counts}
             FROM {self.db}.github_issues FINAL
             WHERE {" AND ".join(conds)}
             GROUP BY primary_component, severity_level
@@ -622,19 +637,18 @@ class ItemReads(SourceBase):
             LIMIT 2000
         """
         rows = await self._rows(
-            "severity_board", sql, params, cache_key=[comps, params.get("days", 0), has_test_known]
+            "severity_board", sql, params, cache_key=[comps, params.get("days", 0), held]
         )
-        return [
+        cells = [
             {
                 "component": str(r.get("component") or ""),
                 "severity": str(r.get("severity") or "") or "unrated",
                 "open": int(r.get("open") or 0),
-                "untested": int(r.get("untested") or 0) if has_test_known else None,
-                "flaky": int(r.get("flaky") or 0),
-                "bisected": int(r.get("bisected") or 0),
+                **{part: int(r.get(part) or 0) if part in held else None for part in _BOARD_COUNTS},
             }
             for r in rows
         ]
+        return {"rows": cells, "not_provided": lacking} if lacking else cells
 
     async def flaky_issues_matching(
         self, org: str, ns: str, test_name: str, *, limit: int = 10

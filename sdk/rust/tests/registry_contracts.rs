@@ -18501,6 +18501,11 @@ fn tracker_contract() {
         serde_json::from_str::<serde_json::Value>("{}").unwrap(),
         "tracker.contract:templates"
     );
+    assert_eq!(
+        encoded["readiness"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "tracker.contract:readiness"
+    );
 }
 #[test]
 fn tracker_source_inspect() {
@@ -18665,6 +18670,11 @@ fn tracker_source_check() {
         encoded["audiences"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "tracker.source.check:audiences"
+    );
+    assert_eq!(
+        encoded["readiness"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "tracker.source.check:readiness"
     );
 }
 #[test]

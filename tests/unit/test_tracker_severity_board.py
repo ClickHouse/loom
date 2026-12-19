@@ -141,6 +141,8 @@ async def test_a_source_without_has_test_leaves_untested_unknown(monkeypatch) ->
                 for t, cols in described.items()
                 for c, ty in cols.items()
             ]
+        if "AS sampled" in sql:  # the check's feature sample
+            return []
         seen.append(" ".join(sql.split()))
         # the default counts every open issue untested
         return [
@@ -150,7 +152,9 @@ async def test_a_source_without_has_test_leaves_untested_unknown(monkeypatch) ->
 
     monkeypatch.setattr(ct, "_enforce", True)
     monkeypatch.setattr(qi, "query_rows", _q)
-    rows = await src.TrackerSource(ORG, PUB).open_issue_counts_by_severity(ORG, PUB)
+    out = await src.TrackerSource(ORG, PUB).open_issue_counts_by_severity(ORG, PUB)
+    assert out["not_provided"] == {"untested": ["github_issues.has_test"]}
+    rows = out["rows"]
     assert len(seen) == 1 and "coalesce(has_test" not in seen[0] and "AS untested" not in seen[0]
     assert [r["untested"] for r in rows] == [None] * len(BOARD)
     assert [r["open"] for r in rows] == [r["open"] for r in BOARD]
@@ -201,6 +205,9 @@ class _Src:
         self.cfg = type("C", (), {"restricted": restricted})()
         self.rows = rows
         self.calls: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = []
+
+    async def lacking(self, needs, *, any_of=()):
+        return []  # the fake provides every input
 
     async def open_issue_counts_by_severity(self, *a: Any, **k: Any) -> list[dict[str, Any]]:
         self.calls.append(("open_issue_counts_by_severity", a, k))

@@ -9,14 +9,19 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from server.core.ch_errors import error_code
+from server.core.single_flight import SingleFlight
 from server.observability import degradations
+from server.settings import settings
+from server.tracker.domain import feature_sample
 from server.tracker.domain.contract import (
     ALIASES,
     OPTIONAL,
     REQUIRED,
+    UNSAMPLED,
     ContractFailed,
     ContractReport,
     Described,
@@ -136,6 +141,42 @@ async def describe_mapped(
     return out
 
 
+Query = Callable[[str, dict[str, Any]], Awaitable[list[dict[str, Any]]]]
+
+
+def sample_budget_s() -> float:
+    """A feature sample's read gets half the check's budget: a slow one leaves its
+    feature unsampled, and the check still answers inside the budget a card waits on."""
+    return max(0.05, float(settings.tracker_contract_check_budget_s) / 2)
+
+
+async def sample_features(rep: ContractReport, query: Query, *, budget_s: float) -> None:
+    """Sample each table of every feature whose columns are present, through `query`
+    (`async (sql, params) -> rows`), with the report's aliases or mapping applied, and
+    advertise a feature only where a sampled row holds real data. A read that fails
+    leaves its table `unsampled: <error kind>` and the feature unadvertised."""
+
+    async def verdict(table: str, cols: dict[str, str]) -> str:
+        sql = rep.rewrite(feature_sample.sample_sql(rep.database, table, cols), rep.database)
+        n = int(settings.tracker_feature_sample_rows)
+        try:
+            rows = await asyncio.wait_for(query(sql, {"n": n}), timeout=budget_s)
+        except Exception as e:  # noqa: BLE001 — a failed sample leaves its feature unadvertised
+            log.info(
+                "contract[%s] feature sample of %s: %s: %s", rep.source, table, type(e).__name__, e
+            )
+            degradations.partial("tracker", "feature_unsampled", e)
+            return f"{UNSAMPLED}: {type(e).__name__}"
+        return feature_sample.verdict(rows[0] if rows else {}, list(cols))
+
+    plan = feature_sample.planned(rep)
+    verdicts = await asyncio.gather(*(verdict(table, cols) for _, table, cols in plan))
+    samples: dict[str, dict[str, str]] = {}
+    for (name, table, _), v in zip(plan, verdicts, strict=True):
+        samples.setdefault(name, {})[table] = v
+    feature_sample.advertise(rep, samples)
+
+
 # Every deployment gates a source on its contract. Unit tests fake the upstream
 # one statement at a time, so their conftest turns the gate off here.
 _enforce = True
@@ -146,11 +187,12 @@ def enforced() -> bool:
 
 
 async def check(credential: str, database: str) -> ContractReport:
-    """Read the schema and diff it; cache the report for the TTL (a failed
-    one for a minute). A mapped tracker is read through its mapping — the tables it
-    names, not loom's logical ones."""
+    """Read the schema, diff it and sample its feature columns; cache the report for
+    the TTL (a failed one, or one whose feature sample failed, for a minute). A mapped
+    tracker is read through its mapping — the tables it names, not loom's logical ones."""
     from server.tracker.domain import mapping as _mapping
     from server.tracker.domain import sources as _sources
+    from server.tracker.store.source import qa_intel
 
     try:
         mp = _sources.mapping_for(credential)
@@ -178,12 +220,32 @@ async def check(credential: str, database: str) -> ContractReport:
             refused=refused,
             undescribed=undescribed,
         )
+    budget_s = sample_budget_s()
+
+    async def _q(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return await qa_intel.query_rows(
+            sql, params, credential=credential, max_execution_s=budget_s
+        )
+
+    await sample_features(rep, _q, budget_s=budget_s)
     reports.remember(credential, rep)
     if not rep.ok:
         log.error(
             "qa source %r (%s) fails the record contract: %s", credential, database, rep.summary()
         )
     return rep
+
+
+# One check per source at a time: the concurrent reads of a cold answer share it and its
+# feature samples
+_checks: SingleFlight[str, ContractReport] = SingleFlight()
+
+
+async def check_shared(credential: str, database: str) -> ContractReport:
+    """`check`, run once per source at a time: the callers that ask while it runs share
+    its describe and samples, and one that stops waiting (a read past its budget) leaves
+    it running to cache the report the next read finds."""
+    return await _checks.run(credential, lambda: check(credential, database))
 
 
 async def ensure(cfg: Any) -> ContractReport | None:
@@ -202,7 +264,8 @@ async def ensure(cfg: Any) -> ContractReport | None:
         return None
     rep = reports.cached(credential)
     if rep is None:
-        rep = await check(credential, str(getattr(cfg, "database", "") or ""))
+        database = str(getattr(cfg, "database", "") or "")
+        rep = await check_shared(credential, database)
     if not rep.ok:
         raise ContractFailed(f"contract: {rep.summary()}")
     return rep
@@ -234,7 +297,7 @@ async def warm_at_boot(*, timeout_s: float = 20.0) -> dict[str, str]:
         try:
             await asyncio.wait_for(qa_intel._get_client(name), timeout=timeout_s)
             if enforced() or ep.mapping_json:
-                rep = await asyncio.wait_for(check(name, ep.database), timeout=timeout_s)
+                rep = await asyncio.wait_for(check_shared(name, ep.database), timeout=timeout_s)
                 out[name] = "ok" if rep.ok else "contract_failed"
             else:
                 out[name] = "client"
@@ -247,10 +310,13 @@ async def warm_at_boot(*, timeout_s: float = 20.0) -> dict[str, str]:
 
 __all__ = [
     "check",
+    "check_shared",
     "describe",
     "describe_mapped",
     "enforced",
     "ensure",
     "provides",
+    "sample_budget_s",
+    "sample_features",
     "warm_at_boot",
 ]

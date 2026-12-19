@@ -548,6 +548,8 @@ def _checked_source(monkeypatch, described: dict[str, dict[str, str]]) -> list[s
                 for t, cols in described.items()
                 for c, ty in cols.items()
             ]
+        if "AS sampled" in sql:  # the check's feature sample
+            return []
         seen.append(" ".join(sql.split()))
         for table in re.findall(r"qa_intelligence\.(\w+)", sql):
             if table not in described:
