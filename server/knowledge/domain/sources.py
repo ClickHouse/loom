@@ -11,7 +11,9 @@ A `gdrive`, `notion` or `linear` source reads a list of items (`parse_items`);
 items (`items_from_config`) and written alongside them while every item fits in
 it (`config_from_items`). A `recording` source keeps its config and has no items. A
 `slack` source reads channel items, each stamped with the time reading started
-(`read_from`), and keeps `backfill_days` and the workspace's `team_id` in its config.
+(`read_from`), and at most one follow item, whose patterns name the joined channels it
+reads once each one's notice is confirmed; it keeps `backfill_days` and the workspace's
+`team_id` in its config.
 """
 
 from __future__ import annotations
@@ -114,6 +116,14 @@ KIND_OPTIONS_MIGRATION = 287
 GDRIVE_FORMATS_MIGRATION = 291
 # The migration whose build first reads a Slack `backfill_days` above BACKFILL_GATED_ABOVE.
 SLACK_BACKFILL_MIGRATION = 294
+# The migration whose build first reads a Slack source's `follow` item and its
+# `confirm_channels`: an older build's sync reads every item as a channel.
+SLACK_FOLLOW_MIGRATION = 299
+# A follow item's patterns: a channel name's characters, `*` and `?`, and no class.
+MAX_FOLLOW_GLOBS = 20  # not a setting: the add and update ops' wire contract
+MAX_GLOB_CHARS = 100  # not a setting: the add and update ops' wire contract
+MAX_CONFIRM_CHANNELS = 100  # not a setting: the update op's wire contract
+_GLOB_RE = re.compile(rf"[a-z0-9_*?-]{{1,{MAX_GLOB_CHARS}}}")
 
 # A source's items, at most.
 MAX_ITEMS = 300  # not a setting: the add and update ops' wire contract
@@ -136,7 +146,10 @@ ITEM_FIELDS: dict[str, dict[str, frozenset[str]]] = {
     "notion": {"page": frozenset({"id"}), "database": frozenset({"id"})},
     "linear": {"project": frozenset({"id", "slug_id"})},
     # `read_from` is accepted as list answers it and dropped: the server stamps it.
-    "slack": {"channel": frozenset({"id", "read_from"})},
+    "slack": {
+        "channel": frozenset({"id", "read_from"}),
+        "follow": frozenset({"include", "exclude"}),
+    },
 }
 # A filter's fields go into a store query (escaped by the client), so each has a
 # narrow pattern: a name fragment of printable characters and an ISO date.
@@ -541,8 +554,11 @@ def parse_items(kind: str, items: list[Any], where: str = "items") -> list[dict[
     """The stored form of `items` for `kind`, duplicates dropped (a later item of the
     same type and id replaces the earlier one); BadConfigError when unusable, naming
     the field the caller sent them in (`where`). It does not count them: the op does, once
-    short ids are resolved."""
-    return unique_items([_item(kind, raw, f"{where}[{n}]") for n, raw in enumerate(items)])
+    short ids are resolved. A Slack source takes one follow item at most."""
+    parsed = unique_items([_item(kind, raw, f"{where}[{n}]") for n, raw in enumerate(items)])
+    if sum(i["type"] == "follow" for i in parsed) > 1:
+        raise BadConfigError(f"{where}: one follow item per source")
+    return parsed
 
 
 def unique_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -598,6 +614,8 @@ def _item(kind: str, raw: Any, where: str) -> dict[str, Any]:
         return _project_item(raw, where)
     if item_type == "channel":
         return _channel_item(raw, where)
+    if item_type == "follow":
+        return _follow_item(raw, where)
     item_id = raw.get("id")
     if item_type in ("page", "database"):
         normal = _page_store_id(item_id) if isinstance(item_id, str) else ""
@@ -649,6 +667,36 @@ def _channel_item(raw: dict[str, Any], where: str) -> dict[str, Any]:
             "and digits)"
         )
     return {"type": "channel", "id": value}
+
+
+def _follow_item(raw: dict[str, Any], where: str) -> dict[str, Any]:
+    """A Slack follow item: the joined channels whose names an `include` pattern matches
+    (every one without it) and no `exclude` pattern does, each list lower-cased, each
+    pattern once, in the order given."""
+    item: dict[str, Any] = {"type": "follow"}
+    for key in ("include", "exclude"):
+        globs = raw.get(key, [])
+        if (
+            not isinstance(globs, list)
+            or len(globs) > MAX_FOLLOW_GLOBS
+            or not all(isinstance(g, str) and _GLOB_RE.fullmatch(g.strip().lower()) for g in globs)
+        ):
+            raise BadConfigError(
+                f"{where}.{key}: at most {MAX_FOLLOW_GLOBS} patterns of 1 to {MAX_GLOB_CHARS} "
+                "characters: a-z, 0-9, -, _, * and ?"
+            )
+        item[key] = list(dict.fromkeys(g.strip().lower() for g in globs))
+    return item
+
+
+def channel_items(items: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """A Slack source's channel items, in order: every item but its follow item."""
+    return [dict(i) for i in items if i.get("type") == "channel"]
+
+
+def follow_item(items: Iterable[Mapping[str, Any]]) -> dict[str, Any] | None:
+    """A Slack source's follow item, None when it holds none."""
+    return next((dict(i) for i in items if i.get("type") == "follow"), None)
 
 
 def _filter_item(raw: dict[str, Any], where: str) -> dict[str, Any]:

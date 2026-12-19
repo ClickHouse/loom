@@ -859,10 +859,10 @@ def _copy_org_retention(ch: Any, unfinished: Unfinished) -> Step:
 # The one-time steps of the first boot under the Postgres authority, in the order a boot runs
 # them: each step's name and the function that makes its `mode_steps.Step` from the ClickHouse
 # client and the scopes it leaves out, or its `mode_steps.Split` for a step every booting
-# process runs in chunks, importing its plane's module itself. The CLI refuses to run a saga
-# until each has passed (`server.cli._ch.check_mode_steps`). A step named
-# `table_copied:<table>` copies the ClickHouse table <table>, which no server statement but
-# org deletion's, and the erasure reclaim pass's `APPLY DELETED MASK`, which drops rows a
+# process runs in chunks, importing its plane's module itself. A CLI command that must not run
+# before the copies refuses until each has passed (`server.cli._ch.check_mode_steps`). A step
+# named `table_copied:<table>` copies the ClickHouse table <table>, which no server statement
+# but org deletion's, and the erasure reclaim pass's `APPLY DELETED MASK`, which drops rows a
 # delete already masked (such as the step's own), reads or writes once the step passed (the
 # Postgres-mode integration runs check it, tests/integration/_moved_tables.py).
 MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {

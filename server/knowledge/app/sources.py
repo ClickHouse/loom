@@ -1210,7 +1210,9 @@ async def handle_knowledge_source_inspect(
         read = details or domain.is_worker_source(src)  # whether `states` was read above
         views = await _governance(src.org, src.namespace, [src], states if read else None)
         slack = (
-            await slack_sources.listed(src, states.get(src.name), {}, views.get(src.name))
+            await slack_sources.listed(
+                src, states.get(src.name), {}, views.get(src.name), whole=True
+            )
             if details
             else {}
         )
@@ -1506,7 +1508,7 @@ async def _add_shared(
     await _require_source_admin(input.org, input.namespace)
     # Before any Slack request: the notice is what the person must post first.
     await slack_sources.require_attested(
-        input, kind, backfill, retention_days=_retention_days(controls)
+        input, kind, backfill, items, retention_days=_retention_days(controls)
     )
     if not input.credential.strip():
         raise ValidationError("a credential is required", code="CREDENTIAL_REFUSED")
@@ -1933,7 +1935,7 @@ async def _check(
             name=src.name, reachable=False, summary=f"unreachable: {e}", checked_at=checked_at
         )
     plus = "+" if found.more else ""
-    answer = _probe_answer(found, len(checked), len(src.items))
+    answer = _probe_answer(found, len(checked), _probed_of(src))
     if src.kind == "slack":
         from server.knowledge.app.slack_sources import check_summary
 
@@ -1955,6 +1957,12 @@ async def _check(
         participants=answer.participants,
         missing_scope=answer.missing_scope,
     )
+
+
+def _probed_of(src: KnowledgeSource) -> int:
+    """The items a probe of a stored source samples from: a slack source's channel items,
+    since its follow item's channels are checked by each sync turn."""
+    return len(domain.channel_items(src.items)) if src.kind == "slack" else len(src.items)
 
 
 async def _probe_config(src: KnowledgeSource) -> dict[str, Any]:
@@ -1996,7 +2004,7 @@ async def _rotate(
     config = await _probe_config(src)
     with _store_refusals():
         found = await source_probes.probe(src.kind, config, input.credential, items=checked)
-    probe = _probe_answer(found, len(checked), len(src.items))
+    probe = _probe_answer(found, len(checked), _probed_of(src))
     async with sources_lease(input.org, input.namespace):
         # The probe ran outside the lease: the source may have been removed, or removed
         # and added again as another source this credential was not probed against.
@@ -2293,10 +2301,11 @@ async def _source_to_update(input: KnowledgeSourceUpdateInput) -> KnowledgeSourc
     kind, or kind options it does not take, whatever else it asks."""
     src = await _source_or_404(input.org, input.namespace, input.name)
     slack_only = (input.members_notified, input.optout_reaction, input.backfill_days)
-    if src.kind != "slack" and (any(v is not None for v in slack_only) or input.read_again):
+    lists = (input.read_again, input.confirm_channels, input.expected_notice_sha256)
+    if src.kind != "slack" and (any(v is not None for v in slack_only) or any(lists)):
         raise BadConfigError(
-            "members_notified, read_again, optout_reaction and backfill_days: options of a "
-            "slack source"
+            "members_notified, read_again, confirm_channels, expected_notice_sha256, "
+            "optout_reaction and backfill_days: options of a slack source"
         )
     worker = domain.is_worker_source(src)
     if sent_options(input.kind_options) and not kinds.takes_options(
@@ -3553,6 +3562,9 @@ def source_update_audit_subject(input: KnowledgeSourceUpdateInput, response: Any
             attested["notice_sha256"] = sha256_text(response["notice"])
     if input.read_again:
         attested["read_again"] = domain.channel_ids(input.read_again)  # as the update applied them
+    if confirmed := response.get("confirmed"):
+        # The channels a person confirmed the notice of: ids only, never a name.
+        attested["confirmed_channels"] = confirmed
     if input.backfill_days is not None:
         attested["backfill_days"] = response.get("backfill_days")  # the window in force after it
     if (optout := response.get("optout_reaction")) is not None:
