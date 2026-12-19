@@ -146,8 +146,8 @@ is the environment's where no configuration saved in Settings → Models & keys 
 and the saved configuration's where one does: the doctor opens it with its
 `LOOM_JWT_SECRET`, as a server does, and grades its embedder with the keys it holds and
 then the environment's. Where that secret does not open it, or the doctor cannot read
-which serves while the environment's embedder does not embed by meaning, the line is a
-`WARN` saying search by meaning is not checked. With `LOOM_DOCUMENT_S3_BUCKET` set,
+which serves, whatever the environment's embedder, the line is a `WARN` saying search by
+meaning is not checked. With `LOOM_DOCUMENT_S3_BUCKET` set,
 `document_bucket_lifecycle` reads the bucket's versioning, lifecycle and replication rules
 and each replica's lifecycle: `FAIL` when a versioned bucket or a replica keeps erased
 originals with no expiry ([backup and recovery](backup-and-recovery.md)), `WARN` when a
