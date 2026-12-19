@@ -8380,7 +8380,7 @@ in ClickHouse as before.
      and `memory.instructions_plan` (refused with a 422) and of `decision.pr_block`, a
      `loom-repo:` value, a
      repository URL in a memory's text, and the remote of a checkout that
-     `loom ingest-sessions` and `loom import-native-memory` tag by, which then carries
+     `loom ingest-transcript` and `loom import-native-memory` tag by, which then carries
      its `project:` tag alone. The id the two commands tag is the one the coding-agent
      plugins stamp for a remote that holds no `?` or `#` and no `@` but the one that
      ends its login; for any other remote they tag by this rule. N resolves such a
