@@ -224,15 +224,11 @@ async def test_create_refused_between_check_and_send_reads_back_and_sends_nothin
         await state.create("f:k", {"n": 1})
     assert ch.sent == []
 
-    # the first attempt landed earlier: the refusal on the retry still answers "landed"
-    class _Landed(_Racing):
-        async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
-            return {"key": "f:k", "rev": 1, "gen": self.gen, "by": self.by, "body": '{"n":1}'}
-
-    landed = _Landed()
-    st2 = cs.KeeperControlState(landed)
-    real_nonce = cs._nonce
+    # The first read finds no key. The first attempt lands, then the client's own retry is
+    # refused by the deadline: the read-back finds the row at this call's `gen`, so the
+    # original write is recognised and the create answers revision 1.
     nonces: list[str] = []
+    real_nonce = cs._nonce
 
     def nonce() -> str:
         n = real_nonce()
@@ -241,23 +237,24 @@ async def test_create_refused_between_check_and_send_reads_back_and_sends_nothin
 
     monkeypatch.setattr(cs, "_nonce", nonce)
 
-    async def execute(sql: str, params: dict[str, Any] | None = None) -> None:
-        monkeypatch.setattr(write_deadline, "left_s", lambda: -1.0)
-        ch_module._check_attempt()
+    class _Landed(_Ch):
+        landed = False
 
-    landed.execute = execute  # type: ignore[method-assign]
+        async def execute(self, sql: str, params: dict[str, Any] | None = None) -> None:
+            self.sent.append(sql)
+            self.landed = True  # the first attempt wrote the row
+            monkeypatch.setattr(write_deadline, "left_s", lambda: -1.0)
+            ch_module._check_attempt()  # the retry is refused
+
+        async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
+            if not self.landed:
+                return None
+            return {"key": "f:k", "rev": 1, "gen": nonces[1], "by": nonces[0], "body": '{"n":1}'}
+
+    landed = _Landed()
     monkeypatch.setattr(write_deadline, "left_s", lambda: 100.0)
-    landed.by, landed.gen = "", ""
-
-    async def q(sql: str, params: dict[str, Any] | None = None) -> Any:
-        return {"key": "f:k", "rev": 1, "gen": nonces[1], "by": nonces[0], "body": '{"n":1}'}
-
-    landed.query_one = q  # type: ignore[method-assign]
-    try:
-        res = await st2.create("f:k", {"n": 1})
-    except RequestDeadlineError:
-        res = "raised"
-    assert res in (1, "raised")
+    assert await cs.KeeperControlState(landed).create("f:k", {"n": 1}) == 1
+    assert landed.sent == [cs.INSERT]
 
 
 @pytest.mark.parametrize(
