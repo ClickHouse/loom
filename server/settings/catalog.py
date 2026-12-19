@@ -3334,6 +3334,9 @@ class KnowledgeSettings(BaseModel):
     # The share of a namespace's daily LLM cost cap the sync may spend mining changed
     # documents for decisions, counted over its own calls; the rest stays for requests.
     knowledge_source_sync_cap_share: Annotated[float, LIVE] = Field(default=0.25, gt=0.0, le=1.0)
+    # Days a Slack source's token may stay revoked before its copies are deleted for good;
+    # a rotation before then deletes nothing.
+    knowledge_source_revoked_purge_days: Annotated[int, LIVE] = Field(default=10, ge=1, le=14)
 
     # ---- links and relations ----
     # The most `derived_from` sources one document write names (knowledge.add, upsert, a

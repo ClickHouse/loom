@@ -4330,6 +4330,13 @@
           "type": "integer",
           "description": "Documents of stopped mirrored sources retired per cleanup pass, independently of the content-sync budget. Cleanup continues while syncing is switched off. Also the documents one commit of a worker's turn may report as removed, 500 at most."
         },
+        "knowledge_source_revoked_purge_days": {
+          "default": 10,
+          "maximum": 14,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Days a Slack source's token may stay revoked before its copies are deleted for good; a rotation before then deletes nothing."
+        },
         "knowledge_source_self_service_enabled": {
           "default": true,
           "type": "boolean",

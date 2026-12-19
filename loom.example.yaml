@@ -4028,6 +4028,10 @@ settings:
   # [live]
   # knowledge_source_sync_cap_share: 0.25
 
+  # Days a Slack source's token may stay revoked before its copies are deleted for good;
+  # a rotation before then deletes nothing. [live]
+  # knowledge_source_revoked_purge_days: 10
+
   # --- links and relations ---
 
   # The most `derived_from` sources one document write names (knowledge.add, upsert, a

@@ -20394,7 +20394,16 @@ class KnowledgeRestoreOutput(TypedDict, total=False):
     ]
     moved_to: NotRequired[str]
     purge_cause: NotRequired[
-        Literal["", "retention", "store_deleted", "rule", "channel_change", "optout", "erasure"]
+        Literal[
+            "",
+            "retention",
+            "store_deleted",
+            "rule",
+            "channel_change",
+            "optout",
+            "erasure",
+            "credential_revoked",
+        ]
     ]
     purged_at: NotRequired[Optional[str]]
     doc_id: NotRequired[str]
@@ -21155,6 +21164,8 @@ class KnowledgeSourceSync(TypedDict, total=False):
     slack_changes_reflected_at: NotRequired[str]
     slack_reply_edits_reflected_at: NotRequired[str]
     slack_old_reply_edits_reflected_at: NotRequired[str]
+    revoked_since: NotRequired[str]
+    revoked_purge_at: NotRequired[str]
     documents_seen: NotRequired[int]
     changed: NotRequired[int]
     removed: NotRequired[int]
