@@ -372,6 +372,9 @@ class Leg:
     # the registration's own (`broker.budget_prefix`).
     credential_id: str = ""
     upstream: str = ""
+    # The address of the one item a re-read leg reads, whatever its outcome; '' for any
+    # other leg, whose hits name themselves (`LiveItem.locator`).
+    locator: str = ""
 
 
 @dataclass(frozen=True, slots=True)

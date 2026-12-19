@@ -9,6 +9,7 @@ import contextlib
 import time
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import replace
+from datetime import date
 from typing import Any
 
 import httpx
@@ -33,7 +34,9 @@ from server.knowledge.app import (
 )
 from server.knowledge.app.read_item import ItemRead, ReaderEntry, ReadOptions, ReadUnavailable
 from server.knowledge.domain import slack as slack_domain
+from server.knowledge.domain.access_list import AccessList
 from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
+from server.knowledge.store import sources as source_store
 from server.live.app import broker, fresh
 from server.observability import metrics
 from server.operations.base import Role
@@ -48,6 +51,7 @@ MIRROR = "acl-0123456789abcdef01234567"
 CHANNEL = "C0123ABCD"
 PARENT = "1700000000.000100"
 FILE_ID = "file-abc_123"
+URI = "https://issues.example.com/ISSUE-7"
 
 
 class _Statements:
@@ -137,14 +141,15 @@ def upstream(monkeypatch: pytest.MonkeyPatch) -> _Upstream:
 
 @pytest.fixture
 def registry(monkeypatch: pytest.MonkeyPatch) -> dict[str, KnowledgeSource]:
-    """The active sources by name, and the shared credential every one opens."""
+    """The active sources by name, as the read and its sync request read them, and the
+    shared credential every one opens."""
     held: dict[str, KnowledgeSource] = {}
 
     async def source(org: str, namespace: str, name: str) -> KnowledgeSource | None:
         found = held.get(name)
         return found if found is not None and found.namespace == namespace else None
 
-    monkeypatch.setattr(read_item, "source", source)
+    monkeypatch.setattr(source_store, "get_source", source)
     monkeypatch.setattr(sources, "credential_of", lambda src, warn=True: TOKEN)
     return held
 
@@ -183,7 +188,7 @@ def _item(**over: Any) -> FreshItem:
         "synced_at": None,
         "mirrored": False,
         "range": None,
-        "source_uri": "https://issues.example.com/ISSUE-7",
+        "source_uri": URI,
     }
     values.update(over)
     return FreshItem(**values)
@@ -222,8 +227,33 @@ async def test_an_item_closed_upstream_reads_closed_and_changed(
     assert row["event"] == "live.leg" and (row["org"], row["namespace"]) == ("acme", "team")
     subject = row["subject"]
     assert (subject["operation_id"], subject["state"]) == (KIND, "searched")
-    assert subject["locators"] == ["https://issues.example.com/ISSUE-7"]
+    assert subject["locators"] == [URI]
     assert asked == [("issues", False)]
+
+
+@pytest.mark.parametrize(
+    ("failure", "state"),
+    [
+        (ReadUnavailable("rate_limited", 5.0), "rate_limited"),
+        (ReadUnavailable("unavailable"), "unavailable"),  # after the one retry
+        (ReadUnavailable("credential"), "unavailable"),
+        (ReadUnavailable("deadline"), "cut_off"),
+    ],
+)
+async def test_a_read_that_failed_still_names_its_item(
+    upstream: _Upstream,
+    registry: dict[str, KnowledgeSource],
+    rows: list[dict[str, Any]],
+    failure: ReadUnavailable,
+    state: str,
+) -> None:
+    """The leg's row is a fresh read's one record, so it names the item it asked about
+    whether or not the upstream answered."""
+    registry["issues"] = _source()
+    upstream.script(failure)
+    assert isinstance(await _verify(_item()), FreshUnavailable)
+    [row] = rows
+    assert (row["subject"]["state"], row["subject"]["locators"]) == (state, [URI])
 
 
 async def test_an_unchanged_item_asks_no_sync(
@@ -310,7 +340,28 @@ async def test_each_read_is_counted_by_kind_and_outcome(
     await _verify(_item())
     await _verify(_item())
     await _verify(_item(source_name="missing"))
-    assert counted == [(KIND, "gone"), (KIND, "rate_limited"), (KIND, "no_binding")]
+    # A kind with no reader is `other`: the attribute stays a closed set.
+    await _verify(_item(kind="fixture_unknown"))
+    assert counted == [
+        (KIND, "gone"),
+        (KIND, "rate_limited"),
+        (KIND, "no_binding"),
+        ("other", "no_binding"),
+    ]
+
+
+async def test_a_verify_leg_is_counted_under_its_source_kind(
+    monkeypatch: pytest.MonkeyPatch, upstream: _Upstream, registry: dict[str, KnowledgeSource]
+) -> None:
+    kinds: list[str] = []
+
+    def record_live_leg(*, kind: str, state: str, reason: str, seconds: float) -> None:
+        kinds.append(kind)
+
+    monkeypatch.setattr(metrics, "record_live_leg", record_live_leg)
+    registry["issues"] = _source()
+    await _verify(_item())
+    assert kinds == [KIND]
 
 
 # --- a deleted slack thread asks its sync once a minute ----------------------------------
@@ -505,6 +556,26 @@ async def test_a_missing_source_or_reader_reads_no_binding(
     assert upstream.calls == 0
 
 
+async def test_an_address_its_reader_does_not_bind_reads_no_binding(
+    monkeypatch: pytest.MonkeyPatch,
+    registry: dict[str, KnowledgeSource],
+    rows: list[dict[str, Any]],
+) -> None:
+    """A slack channel-day has no reader of its own: no leg runs and nothing is sent."""
+    slack = FakeSlack().install(monkeypatch)
+    registry["chat"] = _source(
+        "chat", kind="slack", items=[{"type": "channel", "id": CHANNEL, "read_from": ""}]
+    )
+    item = _item(
+        source_name="chat",
+        kind="slack",
+        upstream_id=f"{CHANNEL}/2026-03-01",
+        source_uri=slack_domain.day_address(TEAM, CHANNEL, date(2026, 3, 1)),
+    )
+    assert await _verify(item) == FreshUnavailable(reason="no_binding")
+    assert (slack.requests, rows) == ([], [])
+
+
 async def test_a_namespace_the_caller_may_not_read_says_nothing(
     upstream: _Upstream, registry: dict[str, KnowledgeSource]
 ) -> None:
@@ -533,10 +604,19 @@ class _Authority:
 
 @pytest.fixture
 def connected(
-    monkeypatch: pytest.MonkeyPatch, registry: dict[str, KnowledgeSource]
+    monkeypatch: pytest.MonkeyPatch, registry: dict[str, KnowledgeSource], upstream: _Upstream
 ) -> KnowledgeSource:
-    src = registry["issues"] = _source(
-        credential_mode="connected", owner_subject="alice@example.com", connection_id="conn-1"
+    """A person's connected drive source, its copies in the mirror as every connected
+    source's are, read through the fixture upstream. The owner has a verified identity
+    and is their own canonical subject."""
+    monkeypatch.setitem(read_item.READERS, "gdrive", read_item.READERS[KIND])
+    src = registry["drive"] = _source(
+        "drive",
+        kind="gdrive",
+        access=MIRRORED_ACCESS,
+        credential_mode="connected",
+        owner_subject="alice@example.com",
+        connection_id="conn-1",
     )
 
     async def own_subject(auth: Any) -> tuple[str, str]:
@@ -547,8 +627,16 @@ def connected(
     async def resolve(org: str, namespace: str, name: str, **kw: Any) -> _Authority:
         return _Authority(src)
 
+    async def resolve_reader(org: str, subject: str) -> ReaderIdentity | None:
+        return ReaderIdentity(subject, frozenset(), frozenset())
+
+    async def canonical_subject(org: str, subject: str, **kw: Any) -> str:
+        return subject
+
     monkeypatch.setattr(connected_accounts, "own_subject", own_subject)
     monkeypatch.setattr(connected_accounts, "resolve", resolve)
+    monkeypatch.setattr(source_access, "resolve_reader", resolve_reader)
+    monkeypatch.setattr(source_access, "canonical_subject", canonical_subject)
     return src
 
 
@@ -569,24 +657,46 @@ def _signed_in(subject: str) -> Iterator[None]:
         context.current_auth_var.reset(token)
 
 
+async def _read_connected(subject: str) -> Fresh | FreshUnavailable:
+    with _signed_in(subject), request_work.bind(request_work.begin()):
+        return await _verify(_mirrored_item(), reader=subject)
+
+
 async def test_a_connected_source_reads_for_its_owner_only(
-    upstream: _Upstream, connected: KnowledgeSource
+    upstream: _Upstream, connected: KnowledgeSource, rows: list[dict[str, Any]]
 ) -> None:
-    with _signed_in("bob@example.com"):
-        assert await _verify(_item()) == FreshUnavailable(reason="not_permitted")
+    assert await _read_connected("bob@example.com") == FreshUnavailable(reason="not_permitted")
     assert upstream.calls == 0
     # A person's own account is read as their private work, inside a request.
     with _signed_in("alice@example.com"), request_work.bind(request_work.begin()):
-        got = await _verify(_item())
+        got = await _verify(_mirrored_item(), reader="alice@example.com")
         assert request_work.mirror_marked()
     assert isinstance(got, Fresh) and got.state == "present"
     assert isinstance(upstream.opts[0].credential, CheckedAccess)
+    assert "locators" not in rows[-1]["subject"]
+
+
+@pytest.mark.parametrize(
+    "access",
+    [
+        None,  # the store withholds the share list
+        AccessList(emails=("bob@example.com",)),  # shared with someone else
+    ],
+)
+async def test_the_owner_passes_their_own_accounts_list(
+    upstream: _Upstream, connected: KnowledgeSource, access: AccessList | None
+) -> None:
+    """Read through the owner's own account, the list admits the owner, as the sync
+    writes it."""
+    upstream.script(ItemRead("present", access=access))
+    got = await _read_connected("alice@example.com")
+    assert isinstance(got, Fresh) and got.state == "present"
 
 
 async def test_a_headless_caller_reads_not_permitted(
     upstream: _Upstream, connected: KnowledgeSource
 ) -> None:
-    assert await _verify(_item()) == FreshUnavailable(reason="not_permitted")
+    assert await _verify(_mirrored_item()) == FreshUnavailable(reason="not_permitted")
     assert upstream.calls == 0
 
 
@@ -594,7 +704,8 @@ async def test_a_private_read_outside_a_request_reads_unavailable(
     upstream: _Upstream, connected: KnowledgeSource
 ) -> None:
     with _signed_in("alice@example.com"):
-        assert await _verify(_item()) == FreshUnavailable(reason="unavailable")
+        got = await _verify(_mirrored_item(), reader="alice@example.com")
+    assert got == FreshUnavailable(reason="unavailable")
     assert upstream.calls == 0
 
 
@@ -656,9 +767,11 @@ def _mirrored_item(**over: Any) -> FreshItem:
     return _item(**{**values, **over})
 
 
-async def _read_mirrored(item: FreshItem) -> Fresh | FreshUnavailable:
+async def _read_mirrored(
+    item: FreshItem, reader: str = "alice@example.com"
+) -> Fresh | FreshUnavailable:
     with request_work.bind(request_work.begin()):
-        return await _verify(item, reader="alice@example.com")
+        return await _verify(item, reader=reader)
 
 
 async def test_a_mirrored_file_reads_for_a_reader_its_list_admits(
@@ -698,6 +811,20 @@ async def test_a_mirrored_file_the_caller_may_no_longer_read_reads_no_access(
         "text": None,
     }
     assert asked == []
+
+
+@pytest.mark.parametrize(
+    ("reader", "identity"),
+    [("alice@example.com", None), ("", None)],  # no verified identity; no person at all
+)
+async def test_a_file_open_to_anyone_reads_for_a_caller_with_no_identity(
+    drive: dict[str, Any], reader: str, identity: ReaderIdentity | None
+) -> None:
+    """As a mirror read serves it: only a list open to anyone admits no identity."""
+    drive["permissions"] = [{"type": "anyone", "role": "reader", "allowFileDiscovery": True}]
+    drive["identity"] = identity
+    got = await _read_mirrored(_mirrored_item(), reader=reader)
+    assert isinstance(got, Fresh) and got.state == "present"
 
 
 async def test_a_mirrored_copy_of_an_earlier_source_reads_no_binding(

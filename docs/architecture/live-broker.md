@@ -217,7 +217,8 @@ rows of one run go in one fail-open insert per namespace, answered once ClickHou
 them, and awaited through a shield so a late cancel never drops one.
 
 A [fresh read](#fresh-reads)'s `verify` leg also names the one item it read, as
-`locators`: the copy's address. A search leg's hits are named by its receipts instead.
+`locators`: the copy's address, whether or not the upstream answered. A search leg's hits
+are named by its receipts instead.
 
 A leg run under [private work](#private-work) leaves the same row with only the fields
 that name its registration and operation (`source_id`, `source_name`, `engine`,
@@ -272,15 +273,15 @@ sync wrote, under the source's tag, or for a mirrored copy under its registratio
 `source-id:` tag and address. `fresh.verify` reads it in one `verify` leg and answers
 `Fresh`, or `FreshUnavailable` with the reason none was read.
 
-Each kind registers one reader (`server/knowledge/app/read_item.py`), and the live plane
-reaches the knowledge plane only through that module, imported inside its functions:
+Each kind registers one reader (`server/knowledge/app/read_item.py`). The live plane
+imports the knowledge app inside its functions:
 
-| Kind     | Re-reads                                                                                                                              | `gone` on                                                          |
-| -------- | ------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
-| `slack`  | a thread, its newest reply's time as the revision; a channel-day has no reader                                                        | not found, confirmed by the channel's history, or a deleted parent |
-| `linear` | a document's state, then its last update, link and text while it is in one of the source's projects; in another project it is `moved` | trashed, archived or not found                                     |
-| `notion` | a page's last edit, title and link; its blocks only when the text is asked for and the revision differs from the copy's               | in the trash or not found                                          |
-| `gdrive` | a file's last change, name and link, a native document's text as above, and for a mirrored source the file's current permissions      | trashed or not found                                               |
+| Kind     | Re-reads                                                                                                                                                         | `gone` on                                                          |
+| -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| `slack`  | a thread's parent in one request: its newest reply's time, as the sync stamps the revision, and its reply count; a channel-day has no reader                     | not found, confirmed by the channel's history, or a deleted parent |
+| `linear` | a document's state, last update and link in one request; its text as for `notion`, while it is in one of the source's projects; in another project it is `moved` | trashed, archived or not found                                     |
+| `notion` | a page's last edit, title and link; its blocks only when the text is asked for and the revision differs from the copy's                                          | in the trash or not found                                          |
+| `gdrive` | a file's last change, name and link, a native document's text as above, and for a mirrored source the file's current permissions                                 | trashed or not found                                               |
 
 A not-found the kind's evidence does not confirm reads `unknown`, which answers
 `unavailable`, never `gone`. A reader maps only its client's typed errors and logs
@@ -296,22 +297,25 @@ nothing.
 - **A mirrored copy.** A present item is shown only when its current access list, read
   now, admits the caller (`source_access.current_access_admits`): by the caller's
   verified identity, the list's owner and the source's group evidence within
-  `knowledge_source_acl_stale_seconds`, as a mirror read admits a copy. A list the store
-  withholds, or evidence that cannot be read, admits nobody. Otherwise the answer is
-  `no_access` with every other field empty. A mirrored or connected item is read as
-  [private work](#private-work), in a request that carries the privacy flag.
+  `knowledge_source_acl_stale_seconds`, as a mirror read admits a copy. A caller with no
+  verified identity passes only a list open to anyone. A connected source's list also
+  admits its owner, whose own account read it, even when the store withholds the share
+  list; any other withheld list, and evidence that cannot be read, admit nobody.
+  Otherwise the answer is `no_access` with every other field empty. A mirrored or
+  connected item is read as [private work](#private-work), in a request that carries the
+  privacy flag.
 - **Budget and failures.** The leg draws on the budget its source's sync turns draw on
   (`source_draw.key_parts`), so a sync's pause holds the read too: an upstream 429 or a
   budget that refuses reads `rate_limited` with `retry_after_s`. An upstream failure runs
   once more and then counts against the breaker. A credential that does not open, or that
   the upstream refuses, reads `unavailable` and frees the breaker, since it is the
   source's alone. A read is never answered from the cache.
-- **The copy.** A fresh read never writes the copy: the leg's audit row is its only
-  record. An item that is gone, moved or changed asks its source's sync to run after the
-  reply, under the namespace's sources lease and while the source is active under the
-  same id, at most once a source every `FRESH_SYNC_SPACING_S` (60 s) in a process. The
-  request stamps no delivery time, and retiring the copy stays with the sync's own
-  evidence.
+- **The copy.** A fresh read never writes the copy: the leg's audit row and the sync
+  request below are its only writes. An item that is gone, moved or changed asks its
+  source's sync to run after the reply, under the namespace's sources lease and while the
+  source is active under the same id, at most once a source every `FRESH_SYNC_SPACING_S`
+  (60 s) in a process. The request stamps no delivery time, and retiring the copy stays
+  with the sync's own evidence.
 
 ## Registrations
 

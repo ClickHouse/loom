@@ -426,7 +426,7 @@ async def request_sync(src: KnowledgeSource, *, delivered: bool = True) -> None:
     A delivery that finds a request no marker waits on (a turn is running on it, or it
     was left to the sync worker's pass) joins it with no state write, and the marker it
     writes renews the request when that turn ends (`source_sync._write_state`). A request
-    that is no delivery (`delivered=False`, a fresh read's) stamps no delivery time."""
+    that is no delivery (`delivered=False`, from `ask_sync`) stamps no delivery time."""
     with sequential_reads():
         if await request_markers.read(src.org, src.namespace, src.name):
             return
@@ -440,6 +440,17 @@ async def request_sync(src: KnowledgeSource, *, delivered: bool = True) -> None:
             await sources._update_state(src, state, changes)
             uncertain(False)
     await sources.start_soon(src, state)
+
+
+async def ask_sync(src: KnowledgeSource) -> None:
+    """Request a sync of `src` that no delivery proves, such as a fresh read's of an item
+    it found gone, moved or changed: under the namespace's sources lease, while the
+    source is still active under the same id. No delivery time is stamped."""
+    async with sources.sources_lease(src.org, src.namespace):
+        with sequential_reads():
+            current = await source_store.get_source(src.org, src.namespace, src.name)
+        if current is not None and current.source_id == src.source_id:
+            await request_sync(current, delivered=False)
 
 
 async def _stop_channels(token: str, channels: list[dict[str, Any]]) -> None:

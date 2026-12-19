@@ -17,8 +17,9 @@ can re-read. `verify` reads it:
   within `FRESH_SYNC_SPACING_S`. The copy itself is never written: retiring it stays
   with the sync's own evidence.
 
-The leg's audit row is the only record a fresh read writes. A mirrored or connected
-item is read as private work, so its row names neither the item nor its outcome.
+The leg's audit row and, for an item gone, moved or changed, its source's sync request
+are the only writes a fresh read makes. A mirrored or connected item is read as private
+work, so its row names neither the item nor its outcome.
 """
 
 from __future__ import annotations
@@ -26,7 +27,6 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Mapping
-from dataclasses import replace
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Final
 
@@ -49,7 +49,7 @@ from server.core.hashing import sha256_text
 from server.core.naming import is_mirror_name
 from server.core.ttl_cache import TtlCache
 from server.knowledge.domain import document_access
-from server.knowledge.domain.access_list import UNREAD, AccessList
+from server.knowledge.domain.access_list import UNREAD, owned_by
 from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
     SYNC_WORKER_ACTOR,
@@ -65,7 +65,6 @@ from server.live.domain.model import (
     LegContext,
     LegFailure,
     LegResult,
-    LiveItem,
     Operation,
     Registration,
 )
@@ -144,6 +143,10 @@ async def verify(
         deadline = time.monotonic() + settings.knowledge_live_search_timeout_s
     entry = read_item.reader_for(item.kind)
     if entry is None:
+        # Counted as `other`, so the metric's kind stays a registered reader's.
+        metrics.record_live_verify(kind="other", outcome="no_binding")
+        return FreshUnavailable(reason="no_binding")
+    if not entry.binds(item.source_uri):
         return _done(item, FreshUnavailable(reason="no_binding"))
     # Before the registry is read, so a namespace the caller may not read says nothing.
     if reach.unreadable:
@@ -218,13 +221,7 @@ async def _verify(
         if isinstance(got, read_item.ReadUnavailable):
             raise _failure(got)
         box[:] = [got]
-        return EngineAnswer(
-            items=(
-                LiveItem(
-                    id=item.upstream_id, title="", url=None, kind=item.kind, locator=item.source_uri
-                ),
-            )
-        )
+        return EngineAnswer()
 
     credential_id, upstream = source_draw.key_parts(src)
     leg = Leg(
@@ -251,6 +248,7 @@ async def _verify(
         named=True,
         credential_id=credential_id,
         upstream=upstream,
+        locator=item.source_uri,
     )
     (res,) = await broker.run([leg], deadline, reach)
     if res.state != "searched" or not box:
@@ -297,9 +295,8 @@ async def _fresh(
     if item.mirrored and read.state == "present":
         access = read.access or UNREAD
         if src.credential_mode == "connected":
-            # Being read through the owner's own account proves the owner arm, as the
-            # sync writes it, even when the store withholds the share list.
-            access = replace(access if not access.unread else AccessList(), owner=src.owner_subject)
+            # Read through the owner's own account, as the sync writes the list.
+            access = owned_by(access, src.owner_subject)
         if not await source_access.current_access_admits(
             item.org, item.copy_namespace, src.source_id, access, reader=reach.reader
         ):
@@ -355,10 +352,10 @@ def _ask_sync(src: KnowledgeSource) -> None:
 
 
 async def _request_sync(src: KnowledgeSource) -> None:
-    from server.knowledge.app import read_item
+    from server.knowledge.app import source_push
 
     set_query_tag("live.fresh.sync")
     try:
-        await read_item.request_sync(src)
+        await source_push.ask_sync(src)
     except Exception as e:  # noqa: BLE001 — a sync request never fails the read
         log.warning("fresh read: the sync request failed: %s", type(e).__name__)

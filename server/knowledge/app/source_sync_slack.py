@@ -1468,7 +1468,7 @@ async def _listing_meta(
         return meta, None
     read_at = utc_now()
     try:
-        messages = await all_replies(t.token, cid, meta.thread_ts)
+        messages = await _all_replies(t, cid, meta.thread_ts)
     except (slack.ThreadNotFound, slack.TooLarge):
         return meta, None  # the fetch answers it as any thread gone or too large
     except slack.VendorError as e:
@@ -1506,12 +1506,12 @@ def _needs_participants(t: _Turn, meta: ItemMeta) -> bool:
     )
 
 
-async def all_replies(token: str, cid: str, ts: str) -> list[dict[str, Any]]:
+async def _all_replies(t: _Turn, cid: str, ts: str) -> list[dict[str, Any]]:
     """A thread's parent and replies, every page; TooLarge past MAX_ITEM_MESSAGES."""
     found: list[dict[str, Any]] = []
     cursor = ""
     while True:
-        page = await slack.replies(token, cid, ts, cursor=cursor)
+        page = await slack.replies(t.token, cid, ts, cursor=cursor)
         found += page.messages
         if len(found) > MAX_ITEM_MESSAGES:
             raise slack.TooLarge(f"conversations.replies: over {MAX_ITEM_MESSAGES} messages")
@@ -1555,7 +1555,7 @@ async def _fetch_thread(
     ts = str(f["id"]).split("/", 1)[1]
     read_at = utc_now()
     try:
-        messages = await all_replies(t.token, cid, ts)
+        messages = await _all_replies(t, cid, ts)
     except slack.ThreadNotFound:
         if prior is not None and (gone := await thread_gone(t.token, cid, ts)):
             t.remove(uri, cause="store_deleted", shown=gone == "tombstone")
@@ -2670,7 +2670,7 @@ async def _recheck_thread(t: _Turn, d: dict[str, str]) -> str:
         return "kept"  # retention or a `document` rule: the stored copy is governance's
     read_at = utc_now()
     try:
-        messages = await all_replies(t.token, cid, ts)
+        messages = await _all_replies(t, cid, ts)
     except slack.ThreadNotFound:
         gone = await thread_gone(t.token, cid, ts)
         if gone == "tombstone":
@@ -2892,7 +2892,6 @@ __all__ = [
     "RETURNS_ROUND_S",
     "SLACK_TURN_SHARE",
     "ParticipantsUnreadable",
-    "all_replies",
     "lane_of",
     "thread_gone",
     "turn",

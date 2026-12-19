@@ -52,8 +52,9 @@ def slack_thread(address: str) -> bool:
 async def slack_thread_item(
     src: KnowledgeSource, address: str, opts: ReadOptions
 ) -> ItemRead | ReadUnavailable:
-    """A thread's newest reply time, as its sync stamps the copy's revision, and its
-    replies. A thread outside the source's channels is read nothing of."""
+    """A thread's newest reply time, stamped as its sync stamps the copy's revision, and
+    its reply count, both from its parent: one request, however long the thread. A thread
+    outside the source's channels is read nothing of."""
     parsed = slack_domain.parse_address(address)
     if parsed is None or not parsed.thread_ts:
         return _UNKNOWN
@@ -65,7 +66,7 @@ async def slack_thread_item(
     try:
         token = slack.parse_credential(opts.credential)
         try:
-            messages = await source_sync_slack.all_replies(token, cid, ts)
+            page = await slack.replies(token, cid, ts, limit=1)
         except (slack.ThreadNotFound, slack.ChannelNotFound):
             return _GONE if await source_sync_slack.thread_gone(token, cid, ts) else _UNKNOWN
     except slack.Throttled as e:
@@ -76,17 +77,20 @@ async def slack_thread_item(
         return _UNKNOWN
     except slack.VendorError:
         return _UNAVAILABLE
-    if not messages:
+    if not page.messages:
         return _UNKNOWN
-    if messages[0].get("subtype") == "tombstone":
+    parent = page.messages[0]
+    if parent.get("subtype") == "tombstone":
         return _GONE
-    newest = max((str(m.get("ts") or "") for m in messages), key=slack_domain.ts_key)
-    at = slack_domain.parse_ts(newest)
+    at = slack_domain.parse_ts(
+        max(ts, str(parent.get("latest_reply") or ts), key=slack_domain.ts_key)
+    )
+    replies = parent.get("reply_count")
     return ItemRead(
         state="present",
         revision=sync.stamp_of(at) if at is not None else None,
         source_modified_at=at,
-        fields={"replies": len(messages) - 1},
+        fields={"replies": replies if isinstance(replies, int) else 0},
     )
 
 
@@ -98,8 +102,9 @@ async def linear_document_item(
     src: KnowledgeSource, address: str, opts: ReadOptions
 ) -> ItemRead | ReadUnavailable:
     """A document's state and, while it is in one of the source's projects, its last
-    update, link and text. A document moved to another project reads `moved`, and its
-    sync judges its retirement."""
+    update and link; its text only when asked and its revision differs from the copy's,
+    so an unchanged document costs one request. A document moved to another project
+    reads `moved`, and its sync judges its retirement."""
     document_id, key = opts.upstream_id, opts.credential
     if not linear.valid_id(document_id):
         return _UNKNOWN
@@ -114,9 +119,15 @@ async def linear_document_item(
         project = state.get("project")
         if not isinstance(project, dict) or project.get("id") not in item_ids(src.items, "project"):
             return ItemRead(state="moved")
-        doc = await linear.document(
-            key, document_id, max_bytes=settings.knowledge_source_sync_max_file_bytes
-        )
+        revision = _value(state.get("updatedAt"))
+        text = None
+        if opts.text and revision != opts.stored_revision:
+            # A document past what one read takes keeps its state, with no text.
+            with contextlib.suppress(linear.TooLarge):
+                doc = await linear.document(
+                    key, document_id, max_bytes=settings.knowledge_source_sync_max_file_bytes
+                )
+                text = str(doc.get("content") or "")
     except linear.NotFound:
         return _GONE
     except linear.RateLimited:
@@ -125,13 +136,12 @@ async def linear_document_item(
         return _CREDENTIAL
     except linear.LinearError as e:
         return _NO_ACCESS if e.refused else _UNAVAILABLE
-    revision = _value(doc.get("updatedAt"))
     return ItemRead(
         state="present",
         revision=revision,
         source_modified_at=parse_iso_aware(revision),
-        permalink=_value(doc.get("url")),
-        text=str(doc.get("content") or "") if opts.text else None,
+        permalink=_value(state.get("url")),
+        text=text,
     )
 
 

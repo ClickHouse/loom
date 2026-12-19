@@ -318,23 +318,13 @@ class ReadPlan:
         ]
         rows = await store.group_members(self.org, wanted) if wanted else []
         found: dict[tuple[str, str], dict[str, datetime]] = {}
-        requested = set(wanted)
+        requested, at = set(wanted), now()
         # A group read past the bound is kept with its time under `keeps_stale`:
         # `current` leaves it out and `readable` counts it.
         for row in rows:
-            key = (row["namespace"], row["source_id"], row["group"])
-            if (
-                key not in requested
-                or row["deleted"]
-                or not (
-                    self.keeps_stale
-                    or fresh(row["read_at"], now(), settings.knowledge_source_acl_stale_seconds)
-                )
-            ):
-                continue
-            members = {email.strip().lower() for email in row["members"]}
-            if reader.emails.intersection(members):
-                found.setdefault(key[:2], {})[row["group"]] = row["read_at"]
+            if _member_evidence(row, requested, reader.emails, at, keep_stale=self.keeps_stale):
+                key = (row["namespace"], row["source_id"])
+                found.setdefault(key, {})[row["group"]] = row["read_at"]
         return found
 
 
@@ -343,21 +333,42 @@ def _address(item: Admitted) -> tuple[str, str]:
     return item.candidate["namespace"], item.candidate["source_uri"]
 
 
+def _member_evidence(
+    row: dict[str, Any],
+    requested: set[tuple[str, str, str]],
+    emails: frozenset[str],
+    at: datetime,
+    *,
+    keep_stale: bool = False,
+) -> bool:
+    """Whether a `group_members` row proves a reader with `emails` is in its group: a
+    (namespace, source_id, group) asked for, not deleted, read within
+    `knowledge_source_acl_stale_seconds` of `at` (or at any time with `keep_stale`), and
+    listing one of `emails`."""
+    return (
+        (row["namespace"], row["source_id"], row["group"]) in requested
+        and not row["deleted"]
+        and (keep_stale or fresh(row["read_at"], at, settings.knowledge_source_acl_stale_seconds))
+        and not emails.isdisjoint(email.strip().lower() for email in row["members"])
+    )
+
+
 async def current_access_admits(
     org: str, copy_namespace: str, source_id: str, access: AccessList, *, reader: str
 ) -> bool:
     """Whether `reader` passes `access`, an item's list as its upstream reads it now, as a
     mirror read admits a copy: by the reader's verified identity, the list's canonical
     owner and the source's group evidence read within `knowledge_source_acl_stale_seconds`.
-    An empty reader, an unread list or any failure to read the evidence answers False."""
-    if not reader or access.unread:
+    An empty reader, or one with no verified identity, passes only a list open to anyone.
+    An unread list or any failure to read the evidence answers False."""
+    if access.unread:
         return False
     try:
         # Decision statements: a wrong read admits an item to a reader.
         with sequential_reads(), private_work(), decision_reads():
-            identity = await resolve_reader(org, reader)
+            identity = await resolve_reader(org, reader) if reader else None
             if identity is None:
-                return False
+                return allows(access, subject="")
             owner = await canonical_subject(org, access.owner) if access.owner else ""
             groups: frozenset[str] = frozenset()
             if access.groups and identity.emails:
@@ -366,10 +377,7 @@ async def current_access_admits(
                 groups = frozenset(
                     row["group"]
                     for row in await store.group_members(org, sorted(wanted))
-                    if (row["namespace"], row["source_id"], row["group"]) in wanted
-                    and not row["deleted"]
-                    and fresh(row["read_at"], at, settings.knowledge_source_acl_stale_seconds)
-                    and identity.emails.intersection(m.strip().lower() for m in row["members"])
+                    if _member_evidence(row, wanted, identity.emails, at)
                 )
     except Exception:  # noqa: BLE001 — unreadable access evidence admits nobody
         return False

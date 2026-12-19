@@ -8,8 +8,8 @@ and `ReadOptions`, and answers the item's current state (`ItemRead`) or why it r
 a shared source's own or the owner's connected account, and never writes the copy.
 
 The live plane calls these through `server.live.app.fresh`, which runs each read as one
-leg of the live broker; this module is its one way into the knowledge plane, so the live
-plane imports no knowledge module at import time.
+leg of the live broker and imports the knowledge app inside its functions. It reads no
+knowledge store itself, so the source a fresh read re-reads with is read here (`source`).
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ from server.clients._checked_access import CheckedAccess, Credential
 from server.core.ch import sequential_reads
 from server.core.errors import AuthInsufficientError, ValidationError
 from server.core.fresh import FreshState
-from server.knowledge.app import connected_accounts, source_push, sources
+from server.knowledge.app import connected_accounts, sources
 from server.knowledge.domain.access_list import AccessList
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import sources as source_store
@@ -147,13 +147,3 @@ async def read_once(
         return ReadUnavailable("credential")
     except TimeoutError:
         return ReadUnavailable("deadline")
-
-
-async def request_sync(src: KnowledgeSource) -> None:
-    """Ask for a sync of `src`, whose cited item a fresh read found gone, moved or
-    changed: under the namespace's sources lease, when the source is still active under
-    the same id. A fresh read is no delivery, so no delivery time is stamped."""
-    async with sources.sources_lease(src.org, src.namespace):
-        current = await source(src.org, src.namespace, src.name)
-        if current is not None and current.source_id == src.source_id:
-            await source_push.request_sync(current, delivered=False)

@@ -936,7 +936,8 @@ async def _audit(
     row of a leg on another org's registration goes to `caller_org` under no namespace and
     names none of the registration, so that org never learns of the call and the caller's
     log never holds its names. The rows of a `private` run hold no outcome or work
-    figure (`_subject`). A re-read leg's row names the item it read (`locators`)."""
+    figure (`_subject`). A re-read leg's row names the item it read (`locators`), whether
+    or not its upstream answered."""
     groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for leg, r in zip(legs, results, strict=True):
         subject = _subject(r, private=private)
@@ -946,7 +947,7 @@ async def _audit(
             subject.update(dict.fromkeys(_REGISTRATION_FIELDS, ""))
         elif leg.kind == "verify" and not private:
             # A re-read names the one item it read; a search's hits are named by receipts.
-            subject["locators"] = list(r.locators)
+            subject["locators"] = [leg.locator] if leg.locator else []
         groups.setdefault(scope, []).append(subject)
     await asyncio.gather(
         *(

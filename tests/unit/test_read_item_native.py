@@ -10,7 +10,7 @@ from typing import Any
 import httpx
 import pytest
 
-from server.clients import gdrive, linear, notion
+from server.clients import gdrive, linear, notion, slack
 from server.clients._checked_access import CheckedAccess
 from server.clients.upstream_draw import DrawScope
 from server.knowledge.app import read_item_native as native
@@ -59,9 +59,12 @@ def fake(monkeypatch: pytest.MonkeyPatch, draw_scope: DrawScope) -> FakeSlack:
 # --- slack -------------------------------------------------------------------------------
 
 
-async def test_a_thread_reads_its_newest_reply(fake: FakeSlack) -> None:
+async def test_a_thread_reads_its_newest_reply_from_its_parent(fake: FakeSlack) -> None:
+    """The parent says the newest reply and the count, as the sync stamps the copy: one
+    message of one request, however long the thread."""
     fake.threads[(CHANNEL, PARENT)] = [
-        {"ts": PARENT, "text": "question"},
+        {"ts": PARENT, "text": "question", "reply_count": 2, "latest_reply": REPLY},
+        {"ts": "1700000100.000100", "text": "first answer"},
         {"ts": REPLY, "text": "answer"},
     ]
     got = await native.slack_thread_item(_source("slack"), THREAD, _opts(credential=TOKEN))
@@ -71,7 +74,22 @@ async def test_a_thread_reads_its_newest_reply(fake: FakeSlack) -> None:
         state="present",
         revision=source_sync.stamp_of(at),
         source_modified_at=at,
-        fields={"replies": 1},
+        fields={"replies": 2},
+    )
+    [request] = fake.requests
+    assert request.url.params["limit"] == "1"
+
+
+async def test_a_thread_with_no_reply_reads_its_parents_time(fake: FakeSlack) -> None:
+    fake.threads[(CHANNEL, PARENT)] = [{"ts": PARENT, "text": "question"}]
+    got = await native.slack_thread_item(_source("slack"), THREAD, _opts(credential=TOKEN))
+    at = slack_domain.parse_ts(PARENT)
+    assert at is not None
+    assert got == ItemRead(
+        state="present",
+        revision=source_sync.stamp_of(at),
+        source_modified_at=at,
+        fields={"replies": 0},
     )
 
 
@@ -118,6 +136,27 @@ async def test_a_refused_token_reads_credential(fake: FakeSlack, error: str) -> 
     assert got == ReadUnavailable("credential")
 
 
+async def test_a_thread_past_the_answer_bound_reads_unknown(
+    fake: FakeSlack, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake.threads[(CHANNEL, PARENT)] = [{"ts": PARENT, "text": "question"}]
+    monkeypatch.setattr(slack, "_MAX_BODY", 8)
+    got = await native.slack_thread_item(_source("slack"), THREAD, _opts(credential=TOKEN))
+    assert got == ItemRead(state="unknown")
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [httpx.Response(500), refused("fatal_error"), refused("internal_error")],
+)
+async def test_a_failing_thread_read_reads_unavailable(
+    fake: FakeSlack, answer: httpx.Response
+) -> None:
+    fake.queue("conversations.replies", answer)
+    got = await native.slack_thread_item(_source("slack"), THREAD, _opts(credential=TOKEN))
+    assert got == ReadUnavailable("unavailable")
+
+
 async def test_a_thread_without_a_token_reads_credential(fake: FakeSlack) -> None:
     got = await native.slack_thread_item(_source("slack"), THREAD, _opts(credential=None))
     assert got == ReadUnavailable("credential")
@@ -130,7 +169,7 @@ async def test_a_thread_without_a_token_reads_credential(fake: FakeSlack) -> Non
 def _linear(
     monkeypatch: pytest.MonkeyPatch,
     state: dict[str, Any] | Exception,
-    doc: dict[str, Any] | None = None,
+    doc: dict[str, Any] | Exception | None = None,
 ) -> list[str]:
     calls: list[str] = []
 
@@ -142,6 +181,8 @@ def _linear(
 
     async def document(key: Any, document_id: str, *, max_bytes: int) -> dict[str, Any]:
         calls.append("document")
+        if isinstance(doc, Exception):
+            raise doc
         return doc or {}
 
     monkeypatch.setattr(linear, "document_state", document_state)
@@ -149,26 +190,59 @@ def _linear(
     return calls
 
 
+_LINEAR_STATE = {
+    "project": {"id": PROJECT},
+    "updatedAt": "2026-02-01T10:00:00.000Z",
+    "url": "https://linear.example.com/acme/document/plan",
+}
+
+
 async def test_a_linear_document_reads_its_update_and_text(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    doc = {
-        "updatedAt": "2026-02-01T10:00:00.000Z",
-        "url": "https://linear.example.com/acme/document/plan",
-        "content": "# Plan",
-    }
-    _linear(monkeypatch, {"project": {"id": PROJECT}}, doc)
+    calls = _linear(monkeypatch, _LINEAR_STATE, {"content": "# Plan"})
     got = await native.linear_document_item(
-        _source("linear"), doc["url"], _opts(text=True, upstream_id=DOC_ID)
+        _source("linear"), _LINEAR_STATE["url"], _opts(text=True, upstream_id=DOC_ID)
     )
     assert isinstance(got, ItemRead)
     assert (got.state, got.revision, got.permalink, got.text) == (
         "present",
         "2026-02-01T10:00:00.000Z",
-        doc["url"],
+        _LINEAR_STATE["url"],
         "# Plan",
     )
     assert got.source_modified_at is not None
+    assert calls == ["state", "document"]
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {},  # no text asked for: a permission recheck
+        {"text": True, "stored_revision": "2026-02-01T10:00:00.000Z"},  # unchanged
+    ],
+)
+async def test_a_linear_document_reads_no_content_it_does_not_need(
+    monkeypatch: pytest.MonkeyPatch, over: dict[str, Any]
+) -> None:
+    calls = _linear(monkeypatch, _LINEAR_STATE, {"content": "# Plan"})
+    got = await native.linear_document_item(
+        _source("linear"), _LINEAR_STATE["url"], _opts(upstream_id=DOC_ID, **over)
+    )
+    assert isinstance(got, ItemRead)
+    assert (got.state, got.revision, got.text) == ("present", "2026-02-01T10:00:00.000Z", None)
+    assert calls == ["state"]
+
+
+async def test_a_linear_document_past_the_size_bound_keeps_its_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _linear(monkeypatch, _LINEAR_STATE, linear.TooLarge("document", "too_large"))
+    got = await native.linear_document_item(
+        _source("linear"), _LINEAR_STATE["url"], _opts(text=True, upstream_id=DOC_ID)
+    )
+    assert isinstance(got, ItemRead)
+    assert (got.state, got.revision, got.text) == ("present", "2026-02-01T10:00:00.000Z", None)
 
 
 @pytest.mark.parametrize(

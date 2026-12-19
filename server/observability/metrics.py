@@ -1718,8 +1718,9 @@ def record_live_cache(*, outcome: str) -> None:
 
 @public_only
 def record_live_verify(*, kind: str, outcome: str) -> None:
-    """One tick of `loom.live.verifies`: `kind` is a registered reader's source kind,
-    `outcome` an item state or a `FreshUnavailableReason`. Never raises."""
+    """One tick of `loom.live.verifies`: `kind` is a registered reader's source kind, or
+    `other` for a kind with none, `outcome` an item state or a `FreshUnavailableReason`.
+    Never raises."""
     if _live_verifies is None:
         return
     try:
