@@ -294,7 +294,11 @@ async def rebuild_batch(
     # One call carries one org's texts, of one identity: a model call names a single
     # customer and identity.
     writers = await memory_writers([rows[index] for index, _ in slots])
-    groups = await customer.groups(attribution_for(rows[index], writers) for index, _ in slots)
+    # The target can differ from every configured or observed endpoint. Its first
+    # call needs the namespace to judge which rows it may embed.
+    groups = await customer.groups(
+        (attribution_for(rows[index], writers) for index, _ in slots), apart=True
+    )
     vectors: list[list[float]] = [[] for _ in texts]
     left: set[int] = set()
     retry_after_s = 0.0

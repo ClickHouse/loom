@@ -534,3 +534,30 @@ async def test_a_rebuild_holds_a_mirrors_chunks_and_embeds_the_orgs_others(
     assert out.rows[1]["embedding"] == []
     assert [r["embedding"] for r in (out.rows[0], out.rows[2])] == [[0.5, 0.5]] * 2
     assert [json.loads(r.content)["input"] for r in sent] == [["text of docs"], ["text of notes"]]
+
+
+@pytest.mark.parametrize("table", ["code_chunks", "memory_embeddings"])
+async def test_first_rebuild_call_keeps_the_namespace_before_the_target_is_active(
+    plain_http_embedder, monkeypatch, table
+) -> None:
+    from server.insights.app.provider_rebuild_batch import rebuild_batch
+    from server.llm import endpoint_posture
+    from tests.unit.test_provider_rebuild_batch import row_for
+
+    embedder, sent = plain_http_embedder
+    # The candidate has served no calls and the active embedder runs locally.
+    monkeypatch.setattr(settings, "embedding_base_url", "")
+    monkeypatch.setattr(endpoint_posture, "observed", lambda: {})
+    column = "context_text" if table == "code_chunks" else "content_excerpt"
+    rows = [
+        {**row_for(table), "org": "acme", "namespace": ns, column: f"text of {ns}"}
+        for ns in ("open", "secret")
+    ]
+    result = await rebuild_batch(table, rows, embedder)
+    assert (result.rows_waiting, result.retry_after_s) == (1, endpoint_posture.HOLD_S)
+    assert result.rows[0]["embedding"] == [0.5, 0.5]
+    assert result.rows[1]["embedding"] == []
+    assert len(sent) == 1
+    inputs = json.loads(sent[0].content)["input"]
+    assert "text of open" in inputs
+    assert "text of secret" not in inputs
