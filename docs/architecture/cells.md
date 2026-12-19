@@ -828,6 +828,9 @@ that count. Standalone deployments retain their existing configured-token behavi
 - A token copied into another cell's settings, or an identity provider application
   pointed at the wrong cell's host, therefore fails closed, and no cell ever compares
   its tokens with another's.
+- An org's own SCIM token (`lsco_…`, [security](security.md#an-orgs-own-scim-token)) is no
+  cell's: it is a row of the cell that holds the org, taken only on the org's host, which
+  the router sends to that cell.
 
 ## Preparing a cell
 

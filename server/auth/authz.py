@@ -355,10 +355,10 @@ async def check_acted_for(auth: AuthorizationClaims | None, org: str | None) -> 
         raise ActedForRefused(_ACTED_FOR_NO_BOT)
     if bot:
         spellings.add(machines.subject(bot))  # a revoked bot refuses its agents, as their mint does
-    if any(revocation.revoked_outright_any_case(s) for s in spellings):
+    if any(revocation.revoked_outright_any_case(s, acting_org) for s in spellings):
         raise ActedForRefused(_ACTED_FOR_REVOKED)
     for email in {s.lower() for s in spellings if "@" in s}:
-        if await _scim_deactivated(email):
+        if await _scim_deactivated(email, acting_org):
             raise ActedForRefused(_ACTED_FOR_REVOKED)
     if bot and await _remembered(("bot", bot), _bot_ended):
         raise ActedForRefused(_ACTED_FOR_NO_BOT)
@@ -395,11 +395,13 @@ def _forgets_of(key: tuple[Hashable, ...]) -> int:
 
 
 def forget_ended(kind: str, key: str) -> None:
-    """Drop the memo of a SCIM user ("scim", email) or bot ("bot", name) this process
-    just wrote, so its own write takes effect here at once. Every org's person decisions
-    go too: a deactivated email or a disabled bot can refuse a person in any org."""
+    """Drop the memo of a SCIM user ("scim", org, email), in every org, or bot ("bot", name)
+    this process just wrote, so its own write takes effect here at once. Every org's person
+    decisions go too: a deactivated email or a disabled bot can refuse a person in any
+    org."""
     global _epoch
-    _ENDED.pop((kind, key.lower()))
+    folded = key.lower()
+    _ENDED.pop_where(lambda k, _: k[0] == kind and k[-1] == folded)
     _ENDED.pop_where(lambda k, _: _person_decision(k))
     _epoch += 1
 
@@ -451,14 +453,14 @@ async def _read_and_keep(
     return ended
 
 
-async def _scim_deactivated(email: str) -> bool:
-    """Whether SCIM deactivated `email`, kept under the memo key and read that
+async def _scim_deactivated(email: str, org: str) -> bool:
+    """Whether SCIM deactivated `email` for `org`, kept under the memo key and read that
     `refuses_subject` uses, so the two join one read."""
     from server.auth import login, scim
     from server.core.errors import BackendUnavailableError, LoomServerError
 
     try:
-        return await _remembered(("scim", email), scim.deactivated)
+        return await scim.remembered_deactivated(email, org)
     except login.SignInUnavailable as e:
         if isinstance(e.__cause__, LoomServerError):
             raise e.__cause__ from None  # its own code and Retry-After, as _bot_ended does

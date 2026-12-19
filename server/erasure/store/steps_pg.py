@@ -3004,7 +3004,8 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     "loom.scim_users": (
         "the people the identity provider provisions (email, the emails list it sent, "
-        "userName, active) and the subjects a deactivation revoked; no memory content."
+        "userName, active) and the subjects a deactivation revoked, the cell's under org '' "
+        "and an org's own token's under the org; no memory content."
     ),
     "loom.sso_links": (
         "which accounts a person's single sign-on email is linked to, who linked each and "
@@ -3039,6 +3040,11 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "auth plane: an org's own OIDC sign-in connections (issuer, client id, the sealed "
         "client secret, email domains, roles, admin group), which the org's admin writes "
         "with org.sso.set; no memory content; deleted with the org. Move class: fenced."
+    ),
+    "loom.org_scim_tokens": (
+        "auth plane: the hashes of an org's own SCIM tokens and when each was issued or "
+        "revoked, which the org's admin writes with org.scim.issue and org.scim.revoke; no "
+        "memory content; deleted with the org. Move class: fenced."
     ),
     "loom.org_token_issuers": (
         "auth plane: an org's own end-user token issuers (issuer, the URL of its keys, "

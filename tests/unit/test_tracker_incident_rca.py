@@ -377,8 +377,9 @@ async def test_a_records_links_answer_relation_names_and_the_limit_counts_links(
                     "other_id": "id-4242",
                 }
             ]
-        if "id IN {ids:Array(UUID)}" in sql:
-            return [{"id": "id-4242", "source_id": f"{PREPO}#4242", "url": "u", "title": "Port"}]
+        if "IN {ids:Array(UUID)}" in sql:
+            row = {"id": "id-4242", "source_id": f"{PREPO}#4242", "url": "u", "title": "Port"}
+            return [{**row, "end_id": "id-4242"}]
         return []
 
     monkeypatch.setattr(qi, "query_rows", _q)

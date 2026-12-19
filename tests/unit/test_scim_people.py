@@ -13,6 +13,7 @@ from server.auth import (
     authz,
     login,
     machines,
+    org_scim_tokens,
     pg_machines,
     pg_service_accounts,
     pg_sso_links,
@@ -164,8 +165,12 @@ class People:
             texts = {name: [pg.unescape_text(v) for v in held] for name, held in names.items()}
             row = await self.query_one(sql, {"ids": ids, **texts})
             return [{"a": pg.escape_text(address)} for address in row["qualified"]]
+        if sql == org_scim_tokens._LIVE_ORGS:
+            return []  # no org here holds a SCIM token of its own
         if "FROM loom.scim_users" in sql:
-            return await self.query_all(sql, {"ids": args[1]})
+            # The cell's users, read alone or beside the org's own, of which there are none.
+            ids = args[0] if isinstance(args[0], list) else args[1]
+            return await self.query_all(sql, {"ids": ids})
         if "FROM loom.machine_identities" in sql:
             row = await self.query_one(sql, {"name": args[0]})
             return [row] if row else []
@@ -230,7 +235,10 @@ def arm(request: pytest.FixtureRequest, people: People, monkeypatch) -> Iterator
         other = _OtherStore("Postgres")
         monkeypatch.setattr(settings, "storage_authority", "clickhouse")
         monkeypatch.setattr(pg, "fetch", other.refuse)
+    # The orgs that hold a SCIM token of their own are read again by each case.
+    org_scim_tokens._INDEX._reset_for_tests(None, read_age_s=None, due_in_s=0)
     yield request.param
+    org_scim_tokens._INDEX._reset_for_tests(None, read_age_s=None, due_in_s=0)
     assert other.sent == []
 
 

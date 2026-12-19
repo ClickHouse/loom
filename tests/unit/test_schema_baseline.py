@@ -357,6 +357,7 @@ def test_the_journal_files() -> None:
         "295_source_rule_kinds_gate.sql",
         "296_keep_out_upstream_ids.sql",
         "297_authority_copy_gate.sql",
+        "298_decision_lineage.sql",
     ]
 
 

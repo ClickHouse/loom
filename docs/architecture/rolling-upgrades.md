@@ -11063,7 +11063,59 @@ in ClickHouse as before.
      file name, and the mixed-version gate does not check this rule
      ([speaker erasure](speaker-erasure.md#rolling-upgrade)).
 
-536. **An org other than a token's own decides the token's names by the person's
+536. **Analyst and live reads under the operator's settings profiles** (no migration; the
+     settings `ch_profile_analyst`, `ch_analyst_host` and `ch_profile_live`; the live
+     checklist's item `profile`): with `ch_profile_analyst` set, N's analyst main profile
+     and both SQL-surface profiles start with `INHERIT` of the operator's profile. The
+     main profile's text changes, so the analyst entity version is 11, and N-1, at
+     version 10, never writes its own profile over N's (rule 108). While both builds
+     serve:
+     - N-1 reads neither analyst setting, so its `insights.query` statements run on the
+       serving compute under the inherited profile N wrote, until it is replaced.
+     - `loom sql-access grant` from an N-1 CLI writes both SQL-surface profiles without
+       the inheritance, and N's next `grant` puts it back; run grants from N during the
+       roll.
+     - N's checklist runs item 11, `profile`, when `ch_profile_live` is set, and moves
+       the golden item from 11 to 12. N-1 runs no item 11, so a registration N-1 checks
+       again holds no `profile` result, and one refused for it alone becomes ready on
+       N-1 until N checks it again. Both builds keep only the stored golden result when
+       they merge, and N reads a stored known item by its own number, so a golden result
+       N-1 stored as item 11 sorts as 12.
+
+     A rollback leaves the entities at version 11, the operator's profile inherited, and
+     N-1 answering on them; a stored `profile` result stays in `check_items` until N-1
+     checks the registration again.
+     `tests/unit/test_analysis_boundary.py`, `tests/unit/test_sql_surface.py`,
+     `tests/unit/test_live_checklist_unit.py` and `tests/integration/test_analyst_profile.py`
+     check N's side; the mixed-version gate does not check this rule.
+
+537. **Decision people tags carry through every write** (migration
+     `298_decision_lineage.sql`, `DECISION_LINEAGE_MIGRATION` in
+     `server/memory/domain/decision_schema.py`): the migration adds the
+     `loom.decision_sources` columns `said_at`, `speaker`, `speaker_keys`, `record_ids`,
+     `scope` and `stance`, each with a default, and the table `loom.decision_proposals`;
+     N-1 inserts the defaults and reads past them, and no writer of N sets a column or
+     writes a proposal. N's `SCHEMA_FIELDS` holds the decision record's people and version
+     keys as optional fields, which N's next decision write adds to a namespace's schema
+     and writes `absent`. From this build on, N keeps a head's tags under
+     `decision:owner:` and `decision:maker:` in exact case through every write that sets
+     tags (`memory.set`, `memory.update`, `memory.update_by_id`, `memory.bulk_set`,
+     `memory.append_batch`, `memory.import`) and drops a caller's tag under one of them in
+     any case: a lowercase tag a client stored there on an older build stays on its row,
+     and the people read of N reads it as the row's people tag; a mixed-case one is
+     dropped at the row's next write that sets its tags. A decision holding one is a
+     decision holding a reserved tag, which `memory.consolidate` of N leaves unmerged. A
+     writer of the new columns, the proposals, the record keys or the people tags waits
+     for `fleet_at(ch, DECISION_LINEAGE_MIGRATION)`, since N-1's edge rewrites copy a fixed
+     column list and its record writes keep only the keys its schema names. The erasure
+     stamp of N empties `speaker` and `speaker_keys` with the quotes, and the census of N
+     counts an edge holding either, and the proposals of a namespace and of a user's
+     documents; N-1 writes neither, so it leaves none behind. **Rollback**: the columns
+     and the table stay and are ignored; an older build serves the people tags as plain
+     tags, and its write with tags replaces the whole list. The mixed-version gate does
+     not check this rule.
+
+538. **An org other than a token's own decides the token's names by the person's
      account** (`scim.refuses_auth`, on a cell that requires SCIM provisioning; no
      migration, no stored form): on N an org other than a token's own decides a name of
      the token (its subject, creator, parents and bearer, where one is neither an
@@ -11077,7 +11129,7 @@ in ClickHouse as before.
      `tests/unit/test_org_decision_follows_the_person.py` check N's side; the
      mixed-version gate does not check this rule.
 
-537. **An org other than a token's own admits only a token issued after the person's
+539. **An org other than a token's own admits only a token issued after the person's
      newest link, and a session ends at its refresh once its account names another
      address** (`scim.refuses_auth` and `scim.refuses_subject`, on a cell that requires
      SCIM provisioning; no migration, no stored form): on N an org other than a token's

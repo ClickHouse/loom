@@ -1078,9 +1078,10 @@ class DirectoryReconcilingError(LoomServerError):
 
 class OrgRegistryUnavailableError(LoomServerError):
     """503 — the org ops need the router's org directory, which the first cell of a router
-    serves (`LOOM_CELL` set, under the Postgres authority), and an org's own cell for its
-    `remove_org_admin`. Here an org is the claim its tokens carry. Not retried: only the
-    deployment's configuration changes it."""
+    serves (`LOOM_CELL` set, under the Postgres authority), an org's own cell for its
+    `remove_org_admin`, and `org.scim.*` the Postgres authority, which holds an org's SCIM
+    tokens. Here an org is the claim its tokens carry. Not retried: only the deployment's
+    configuration changes it."""
 
     code = "ORG_REGISTRY_UNAVAILABLE"
     status_code = 503

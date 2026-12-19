@@ -228,6 +228,11 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "default gives is in namespace.get's effective retention",
     ),
     dict.fromkeys(
+        ("org.scim.issue", "org.scim.revoke"),
+        "an org admin issues the org's SCIM token once, from the API or an SDK, and pastes it "
+        "into their identity provider's provisioning settings",
+    ),
+    dict.fromkeys(
         ("org.sso.delete", "org.sso.get", "org.sso.set"),
         "an org admin sets up the org's own sign-in connection once, from the API or an SDK, "
         "with values from their identity provider's console",
