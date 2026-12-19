@@ -17,8 +17,12 @@ describe("serverShown", () => {
     ["https://ci:made-up@loom.example/base?key=word#frag", S],
     ["not a url", "not a url"],
     ["https://loom.example/%40team", "https://loom.example/%40team"],
+    // `URL` ends the host at a backslash: a %40 after it stands in the path.
+    ["https://git.example\\%40acme", "https://git.example\\%40acme"],
     ["https://ci:made-up@LOOM.example:443/Base", "https://LOOM.example:443/Base"],
     ["HTTPS://ci:made-up@loom.example/base", "HTTPS://loom.example/base"],
+    // A %40 inside the user:password@ is cut with it.
+    ["https://me%40corp:made-up@loom.example/base", S],
   ])("shows %s without user:password@, query or fragment", (given, shown) => {
     expect(serverShown(given)).toBe(shown);
   });
@@ -34,6 +38,13 @@ describe("serverShown", () => {
     "https://one.example\\@two.example",
     "https://a.example\\b@c.example/base",
     "https://CORP\\ci:made-up@loom.example",
+    // A %40 in the host part reads as an @ there.
+    "https://ci:made-up%40git.example",
+    "https://ci%40git.example/acme",
+    "//ci%40git.example",
+    // `URL` skips every slash and backslash before the authority: the host part starts after them.
+    "https://\\ci:made-up%40git.example",
+    "https:////ci:made-up%40git.example",
   ])("shows the placeholder for %s, which it cannot tell an address in", (given) => {
     expect(serverShown(given)).toBe(SERVER_PLACEHOLDER);
   });
@@ -45,6 +56,8 @@ describe("serverShown", () => {
       "https://loom.example/@team",
       "https://ci:made-up@LOOM.example:443/Base",
       "not a url",
+      // What is left of it once its query is cut holds %40 after a `//`.
+      "https:/git.example//a%40b?x",
     ])
       expect(serverShown(serverShown(given))).toBe(serverShown(given));
   });
@@ -67,6 +80,10 @@ describe("checkBaseUrl", () => {
 
   it.each([
     ["https://ci:made-up@loom.example/base", ""],
+    // A %40 inside the user:password@ is no @ of a path.
+    ["https://me%40corp:made-up@loom.example/base", ""],
+    // Nor is a %40 in the host part.
+    ["https://ci:made-up%40git.example", ""],
     ["https://loom.example/base?key=word", ""],
     ["https://loom.example/base#frag", ""],
     ["not a url", ""],

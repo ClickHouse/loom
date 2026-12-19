@@ -13,11 +13,12 @@
  *
  * `login()` takes the server's address alone, an `@` in its path written
  * `%40`, and refuses any other before it sends a request: one that holds a
- * `user:password@`, a query or a fragment. Every message here that names a
- * server, and the `server` that `whoami()` answers, show the address without
- * them (`serverShown`). A session stored under an address that holds an `@` is
- * sent nothing: its token is not read, renewed or revoked, and the error names
- * the sign-in command.
+ * `user:password@`, a query or a fragment, or `%40` in its host part, where it
+ * would read as an `@`. Every message here that names a server, and the
+ * `server` that `whoami()` answers, show the address without them
+ * (`serverShown`). A session stored under an address that holds an `@`, or
+ * `%40` in its host part, is sent nothing: its token is not read, renewed or
+ * revoked, and the error names the sign-in command.
  *
  * No sign-in request follows a redirect: one answered a redirect raises its
  * sign-in's error with the transport's sentence for one, which holds nothing of
@@ -40,7 +41,7 @@
  * pulls them; in a browser a client never looks for a stored login.
  */
 
-import { checkBaseUrl, SERVER_PLACEHOLDER, serverShown } from "./address.js";
+import { atInHostPart, checkBaseUrl, SERVER_PLACEHOLDER, serverShown } from "./address.js";
 import {
   AuthError,
   BackendUnavailable,
@@ -869,10 +870,10 @@ function hex(n: NodeModules, bytes: number): string {
 }
 
 /**
- * Refuse to sign in at an address a text would not show as given: the address a
- * session is stored under is then the one every text names. The refusal names the
- * address to give where it can tell one, and otherwise says how to write an `@`
- * the value holds.
+ * Refuse to sign in at an address a text would not show as given, one whose host
+ * part holds `%40` included: the address a session is stored under is then the one
+ * every text names. The refusal names the address to give where it can tell one, and
+ * otherwise says how to write an `@` the value holds.
  */
 function checkAddress(server: string): void {
   const shown = serverShown(server);
@@ -892,8 +893,8 @@ function checkAddress(server: string): void {
  * rejects when it is denied or expires (ten minutes). Answers what `whoami()` does.
  *
  * `server` is the server's address alone, an `@` in its path written `%40`: an
- * address with a `user:password@`, a query or a fragment is refused before any
- * request is sent.
+ * address with a `user:password@`, a query or a fragment, or with `%40` in its host
+ * part, is refused before any request is sent.
  */
 export async function login(server?: string, opts: LoginOptions = {}): Promise<WhoAmI & { profile: string }> {
   const n = nodeOrThrow();
@@ -1013,14 +1014,20 @@ function usable(entry: Entry, refused: string): boolean {
   return Number(entry.expires_at) - REFRESH_MARGIN_S > Date.now() / 1000 && entry.access_token !== refused;
 }
 
-/** Whether a session's stored address holds an `@`: user information, or an `@` no text can tell from one. No request goes to it. */
+/**
+ * Whether a session's stored address holds an `@` (user information, or an `@` no text
+ * can tell from one), or `%40` in its host part, where it would read as an `@`. No
+ * request goes to it.
+ */
 function addressRefused(server: string): boolean {
-  return String(server).includes("@");
+  const stored = String(server);
+  return stored.includes("@") || atInHostPart(stored);
 }
 
 /**
- * Refuse the session `profile` stored under `server` when that address holds an `@`: the
- * profile is told to sign in again, before a token is read or a client is built on it.
+ * Refuse the session `profile` stored under `server` when that address holds an `@`, or
+ * `%40` in its host part: the profile is told to sign in again, before a token is read
+ * or a client is built on it.
  */
 export function checkStoredAddress(profile: string, server: string): void {
   if (addressRefused(server))
@@ -1035,8 +1042,8 @@ export function checkStoredAddress(profile: string, server: string): void {
  * given): a profile signed in again to another server never lends its
  * token to a client made for the first. A profile that holds none is told to
  * sign in at `server`, the one its client was built for. A session stored under
- * an address that holds an `@` hands no token: its profile is told to sign in
- * again, and the stored entry stays as it is.
+ * an address that holds an `@`, or `%40` in its host part, hands no token: its
+ * profile is told to sign in again, and the stored entry stays as it is.
  */
 function entryFor(n: NodeModules, profile: string, server?: string): Entry {
   const entry = read(n).profiles[profile];
@@ -1169,7 +1176,8 @@ export async function logout(profile?: string, opts: CredentialOptions = {}): Pr
 
 /**
  * End the session `profile` stored as `entry` at the server it signed in to; whether it
- * confirmed. A session stored under an address that holds an `@` is asked nothing.
+ * confirmed. A session stored under an address that holds an `@`, or `%40` in its host
+ * part, is asked nothing.
  */
 async function endSession(f: FetchFn | undefined, entry: Entry, profile: string): Promise<boolean> {
   if (addressRefused(entry.server)) return false;

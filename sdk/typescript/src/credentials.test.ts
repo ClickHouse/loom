@@ -1566,6 +1566,12 @@ describe("a server address in the sign-in's texts", () => {
     ["https://one.example\\@two.example", WRITTEN],
     // A value with no @ has none to write as %40.
     ["localhost:7777?x=1", ""],
+    // A %40 in the host part reads as an @ there.
+    ["https://ci:made-up%40git.example", ""],
+    ["https://ci%40git.example", ""],
+    // `URL` skips every slash and backslash before the authority: the host part starts after them.
+    ["https://\\ci:made-up%40git.example", ""],
+    ["https:///ci:made-up%40git.example", ""],
   ])("login takes the server's address alone: %s sends no request and stores nothing", async (given, named) => {
     const srv = fakeServer();
     expect((await refusedLogin(srv, given)).message).toBe(`${REFUSAL}${named}`);
@@ -1643,6 +1649,7 @@ describe("a server address in the sign-in's texts", () => {
       ["ci:", "made"],
     ],
     ["an @ in its path", "https://loom.example/@team", "'<server-url>'", ["@", "team"]],
+    ["%40 in its host part", "https://ci:made-up%40git.example", "'<server-url>'", ["ci:", "made-up", "%40"]],
   ])(
     "a session stored under an address with %s names the sign-in command and is asked nothing",
     async (_, server, named, parts) => {
@@ -1663,6 +1670,11 @@ describe("a server address in the sign-in's texts", () => {
       store("p", { server, expires_at: now() - 1 });
       const expired = readFileSync(credentialsPath(), "utf8");
       await refusedSession(accessToken("p", opts), named, parts);
+      // A client given the profile is told to sign in again, whatever is passed beside the profile.
+      for (const beside of [{}, { baseUrl: S }, { apiKey: "key-1" }]) {
+        const built = Promise.resolve().then(() => readEnv({ profile: "p", fetch: srv.fetch, ...beside }));
+        await refusedSession(built, named, parts);
+      }
       expect(readFileSync(credentialsPath(), "utf8")).toBe(expired);
       expect(srv.sent).toEqual([]);
       // Sign-out forgets the session here and asks the server nothing.
@@ -1671,6 +1683,33 @@ describe("a server address in the sign-in's texts", () => {
       expect(srv.sent).toEqual([]);
     },
   );
+
+  // The host part ends at a `?` or a `#`: a %40 after one is no @ of an authority.
+  it.each([
+    ["%40 in its query", "https://git.example?to=a%40b"],
+    ["%40 in its fragment", "https://git.example#a%40b"],
+  ])("a session stored under an address with %s is still asked", async (_, server) => {
+    const srv = fakeServer();
+    store("p", { server });
+    srv.queue("/", { status: 200, body: { subject: "ada", org: "acme" } });
+    const asked = await whoami("p", { fetch: srv.fetch });
+    expect(asked).toEqual({ profile: "p", server: "https://git.example", subject: "ada", org: "acme" });
+    expect(srv.sent.map((c) => c.url)).toEqual([`${server}/v1/whoami`]);
+  });
+
+  it("whoami at another server shows the placeholder for a session's address with %40 in its host part", async () => {
+    const srv = fakeServer();
+    store("default", { server: "https://ci:made-up%40git.example" });
+    const before = readFileSync(credentialsPath(), "utf8");
+    vi.stubEnv("LOOM_BASE_URL", "https://git.example");
+    const err = (await whoami(undefined, { fetch: srv.fetch }).catch((e: unknown) => e)) as LoomError;
+    expect(err).toBeInstanceOf(AuthError);
+    const begins = "profile 'default' is signed in to <server-url>, not https://git.example; ";
+    expect(err.message.slice(0, begins.length)).toBe(begins);
+    holdsNoPart(err, ["ci:", "made-up", "%40"]);
+    expect(srv.sent).toEqual([]);
+    expect(readFileSync(credentialsPath(), "utf8")).toBe(before);
+  });
 
   it("a client on the server's address alone does not use the session stored with user:password@", async () => {
     const srv = fakeServer();
