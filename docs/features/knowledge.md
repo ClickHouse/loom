@@ -3262,9 +3262,9 @@ a request can only ask for the more exact method.
 | `failed`     | a read of the index failed, passed its one-second limit or could not fill the page; the index is left for 30 s | yes           |
 
 A filtered search is always ranked by the scan, which filters before it ranks and is
-exact. The filters are `tags`, `exclude_tags`, `since_seconds`, `since`, `until`, `uri_prefix`,
-`session_ids`, `source_classes`, `formats`, `block_types`, `match: "all"` and
-`contains`: an index would apply
+exact. The filters are `tags`, `exclude_tags`, `since_seconds`, `since`, `until`,
+`uri_prefix`, `session_ids`, `source_classes`, `formats`, `block_types`, `match: "all"`
+and `contains`: an index would apply
 them to the rows its graph returned and give short pages. The vector leg reads more
 rows than `top_k`: three times as many with `collapse_sections`, three times that
 again in hybrid mode, and at least a reranker's head. A hybrid search with the default
@@ -3642,8 +3642,9 @@ while True:
   bounds a statement that reads none of that namespace's rows. Nothing is stored for a
   cursor, and it does not expire.
 - **What must stay the same.** The query's words, `namespace`, `namespace_scope`,
-  `namespaces`, `tags`, `tags_every`, `exclude_tags`, `since_seconds`, `since`, `until`, `uri_prefix`,
-  `session_ids`, `source_classes`, `formats`, `block_types`, `match` and `contains`.
+  `namespaces`, `tags`, `tags_every`, `exclude_tags`, `since_seconds`, `since`, `until`,
+  `uri_prefix`, `session_ids`, `source_classes`, `formats`, `block_types`, `match` and
+  `contains`.
   `since_seconds` is
   compared as sent, so its window moves with the clock between pages. `top_k` may change
   from page to page.

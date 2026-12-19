@@ -436,8 +436,8 @@ searched under `tags` or `exclude_tags`. A search under either records no
 tag fields or none: the parked memory page holds the rows the first page's filter kept,
 and another filter leaves the memory section `unavailable`.
 
-The coding tier's `loom_search` schema does not list `tags_every` or `exclude_tags`; a
-call that sends them is served. A server that does not know them names them in
+The coding and tasks tiers' `loom_search` schemas do not list `tags_every` or
+`exclude_tags`; a call that sends them is served. A server that does not know them names them in
 `ignored_args` and answers as if they were not sent, with any one of `tags` and nothing
 left out; the Python, TypeScript, Go, Ruby and Rust SDKs raise `NotAppliedError` on such
 an answer.

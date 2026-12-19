@@ -124,11 +124,20 @@ async def test_a_search_at_another_time_carries_the_tag_filter(
     assert [_filter(i) for i in asked] == [ASKED]
 
 
-@pytest.mark.parametrize("fields", [{"exclude_tags": ["wip"]}, {"tags_every": True}])
-def test_at_most_64_tags_are_excluded_and_the_switch_alone_is_taken(
-    fields: dict[str, Any],
-) -> None:
-    assert _input(**fields)
+def test_the_every_tag_switch_is_taken_without_tags() -> None:
+    """Fails when `tags_every` without `tags`, which a client may send from a default,
+    is refused: it narrows nothing, so the search answers as without it."""
+    assert _input(tags_every=True).tags_every
+    assert _filter(loom_plan._knowledge_input(_input(tags_every=True), "all_mine")) == (
+        [],
+        True,
+        [],
+    )
+
+
+def test_at_most_64_tags_are_excluded() -> None:
+    """Fails when the request takes more excluded tags than `memory.search` and
+    `knowledge.search` accept, which would refuse the leg instead of the request."""
     assert len(_input(exclude_tags=[f"t{i}" for i in range(64)]).exclude_tags) == 64
     with pytest.raises(ValidationError):
         _input(exclude_tags=[f"t{i}" for i in range(65)])

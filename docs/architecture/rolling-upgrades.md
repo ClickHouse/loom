@@ -11219,12 +11219,16 @@ in ClickHouse as before.
      names them in `ignored_args`, on which the Python, TypeScript, Go, Ruby and Rust SDKs
      raise their not-applied error (`APPLIED_FIELDS`); the Java and .NET SDKs return the
      rows as served. A `search.query` page call reaches the memory page `memory.search`
-     parked (rule 523). An N call sends the page its tag filter: a page N-1 parked carries
-     no `tag_filter` key, so under `exclude_tags`, or `tags_every` over two tags or more,
-     `memory.search` refuses it and the memory section reads `unavailable` while the
-     other sections answer. An N-1 call drops the fields and reads any page as parked, so
-     a page N parked under them serves the rows its first page's filter kept, while the
-     knowledge leg leaves no tag out. A `knowledge.search` cursor's digest holds
+     parked (rule 523). This rule assumes rule 523 and this one ship in the same release,
+     so N-1 neither reads nor writes a page's `tag_filter` key. An N call sends the page
+     its tag filter: a page N-1 parked carries no key, so under `exclude_tags`, or
+     `tags_every` over two tags or more, `memory.search` refuses it and the memory section
+     reads `unavailable` while the other sections answer. An N-1 call drops the fields and
+     reads any page as parked, so a page N parked under them serves the rows its first
+     page's filter kept, while the knowledge leg leaves no tag out. Between a build with
+     rule 523 and not this one and N, that N-1 call is refused instead: it sends the page
+     `tags` alone, which is not the filter N parked under `tags_every` or `exclude_tags`,
+     so its memory section reads `unavailable`. A `knowledge.search` cursor's digest holds
      `exclude_tags` only when the request sets it, so N-1 refuses with
      `CURSOR_FILTERS_CHANGED` the cursor N issued under the field and N refuses N-1's for
      the same request, while a request without it pages across both. After a rollback
