@@ -148,7 +148,7 @@ def test_eight_puts_of_one_document_with_different_tags_leave_one_live_version(
 
     async def wait_by_deadline(event: asyncio.Event) -> None:
         """`event`, waited for until one deadline shared by every wait; past it, every
-        waiter goes on, so uploads that cannot overlap fail the sentinel at once."""
+        waiter goes on, so uploads that cannot overlap fail the sentinel within it."""
         nonlocal deadline
         if deadline is None:
             deadline = asyncio.get_running_loop().time() + 5
