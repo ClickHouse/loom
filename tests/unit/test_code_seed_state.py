@@ -10,8 +10,6 @@ import pytest
 
 from server.code.app.index import seed_state
 from server.core import control_state as cs
-from server.core import election_fence
-from server.settings import settings
 
 pytestmark = pytest.mark.asyncio
 
@@ -149,30 +147,6 @@ async def test_complete_keeps_the_seed_and_releases_the_carried_state(seed_contr
     assert "carried_from" not in body
 
 
-async def test_the_sweep_takes_a_done_document_of_a_namespace_with_no_head(
-    seed_control: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    import time
-
-    heads: dict[str, str] = {"code-built": "a" * 40}
-
-    class _Repo:
-        async def get_state(self, org: str, ns: str, key: str) -> str:
-            return heads.get(ns, "")
-
-    monkeypatch.setattr("server.code.store.index.CodeRepo", _Repo)
-    old = int(time.time()) - 2 * 3600
-    seed_control.seed(ORG, "code-gone", phase="done", chunk_id_seed="b", at=old)
-    seed_control.seed(ORG, "code-built", phase="done", chunk_id_seed="b", at=old)
-    seed_control.seed(ORG, "code-young", phase="done", chunk_id_seed="b", at=int(time.time()))
-    seed_control.seed(ORG, "code-live", phase="heal", at=old)
-
-    assert await cs.sweep_dead(term=election_fence.UNFENCED) == 1
-    assert seed_control.doc(ORG, "code-gone") == {}
-    for kept in ("code-built", "code-young", "code-live"):
-        assert seed_control.doc(ORG, kept), kept
-
-
 async def test_the_publication_generation_differs_across_erase_and_recreate(
     seed_control: Any,
 ) -> None:
@@ -240,111 +214,6 @@ async def test_the_erasure_census_counts_seed_documents_and_reopens_the_purge_st
     assert key in erasure_census.step_owners("namespace")["code_index.purge"]
     assert "code_index.purge" in erasure_census.steps_to_reopen({key: 1}, "namespace")
     assert key == "control_state.seed_documents" and state.PREFIX == "seed/"
-
-
-async def test_the_sweep_caches_live_heads_and_bounds_head_reads(
-    seed_control: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    import time
-
-    calls: list[str] = []
-
-    class _Repo:
-        async def get_state(self, org: str, ns: str, key: str) -> str:
-            calls.append(ns)
-            return "a" * 40
-
-    monkeypatch.setattr("server.code.store.index.CodeRepo", _Repo)
-    old = int(time.time()) - 2 * 3600
-    seed_control.seed(ORG, "code-live", phase="done", chunk_id_seed="b", at=old)
-    assert await cs.sweep_dead(term=election_fence.UNFENCED) == 0
-    assert calls == ["code-live"]
-    assert await cs.sweep_dead(term=election_fence.UNFENCED) == 0
-    assert calls == ["code-live"], "a live head is cached across sweeps"
-    for i in range(40):
-        seed_control.seed(ORG, f"code-many-{i}", phase="done", chunk_id_seed="b", at=old)
-    before = len(calls)
-    assert await cs.sweep_dead(term=election_fence.UNFENCED) == 0
-    fresh = calls[before:]
-    assert "code-live" not in fresh
-    assert 0 < len(fresh) <= settings.code_seed_head_query_budget
-
-
-async def test_the_sweep_keeps_the_key_the_head_budget_did_not_judge(
-    seed_control: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The first 32 done documents consume the head-read budget; the 33rd missing its head
-    is not judged, so it is kept (never passed as dead)."""
-    import time
-
-    from server.core.control_state import sweep_dead
-
-    clock = {"now": 1000.0}
-    monkeypatch.setattr(time, "monotonic", lambda: clock["now"])
-    heads: dict[str, str] = {}
-
-    class _Repo:
-        async def get_state(self, org: str, ns: str, key: str) -> str:
-            return heads.get(ns, "")
-
-    monkeypatch.setattr("server.code.store.index.CodeRepo", _Repo)
-    old = int(time.time()) - 2 * 3600
-    for i in range(32):
-        ns = f"code-{i:02d}"
-        seed_control.seed(ORG, ns, phase="done", chunk_id_seed="b", at=old)
-        heads[ns] = "a" * 40
-    seed_control.seed(ORG, "code-33", phase="done", chunk_id_seed="b", at=old)
-    seed_state.reset()
-    cs._sweep_cursor = (0, None)
-    cs._sweep_registry = cs._DEAD
-    cs._sweep_retry.clear()
-    cs._sweep_defer.clear()
-
-    assert await sweep_dead(term=election_fence.UNFENCED) == 0
-    assert seed_control.doc(ORG, "code-33"), "the unjudged key was not deleted"
-
-    seed_state.reset()
-
-
-async def test_a_spent_head_budget_defers_the_sweep_at_the_unjudged_key(
-    seed_control: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The head-read budget spent: `_is_dead` raises `SweepDeferred` for the key it did
-    not judge, and the sweep leaves the key for the next pass instead of passing it on."""
-    import time
-
-    from server.core.control_state import sweep_dead
-
-    clock = {"now": 1000.0}
-    monkeypatch.setattr(time, "monotonic", lambda: clock["now"])
-    heads: dict[str, str] = {}
-
-    class _Repo:
-        async def get_state(self, org: str, ns: str, key: str) -> str:
-            return heads.get(ns, "")
-
-    monkeypatch.setattr("server.code.store.index.CodeRepo", _Repo)
-    old = int(time.time()) - 2 * 3600
-    for i in range(settings.code_seed_head_query_budget):
-        ns = f"code-{i:02d}"
-        seed_control.seed(ORG, ns, phase="done", chunk_id_seed="b", at=old)
-        heads[ns] = "a" * 40
-    seed_control.seed(ORG, "code-tail", phase="done", chunk_id_seed="b", at=old)
-    seed_state.reset()
-    cs._sweep_cursor = (0, None)
-    cs._sweep_registry = cs._DEAD
-    cs._sweep_retry.clear()
-    cs._sweep_defer.clear()
-
-    assert await sweep_dead(term=election_fence.UNFENCED) == 0, "the budget pass"
-
-    doc = await seed_state.read(ORG, "code-tail")
-    assert doc is not None
-    with pytest.raises(cs.SweepDeferred):
-        await seed_state._is_dead(doc)
-    assert seed_control.doc(ORG, "code-tail"), "the deferred key was not deleted"
-
-    seed_state.reset()
 
 
 async def test_offer_does_not_move_a_running_build_back_to_choose(seed_control: Any) -> None:

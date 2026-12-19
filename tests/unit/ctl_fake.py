@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import copy
 import secrets
-from typing import Any
+from typing import Any, Literal
 
 from server.core.control_state import Versioned
 
@@ -21,24 +21,22 @@ class FakeControlState:
         hit = self.docs.get(key)
         return None if hit is None else Versioned(key, hit[0], hit[1], "", copy.deepcopy(hit[2]))
 
-    async def read_prefix(
-        self, prefix: str, *, limit: int | None = None, after_key: str | None = None
-    ) -> list[Versioned]:
+    async def read_prefix(self, prefix: str, *, limit: int | None = None) -> list[Versioned]:
         out = [
             Versioned(k, rev, gen, "", copy.deepcopy(body))
             for k, (rev, gen, body) in sorted(self.docs.items())
-            if k.startswith(prefix) and (after_key is None or k > after_key)
+            if k.startswith(prefix)
         ]
         return out if limit is None else out[:limit]
 
-    async def create(self, key: str, body: dict[str, Any]) -> bool:
+    async def create(self, key: str, body: dict[str, Any]) -> int | Literal[False]:
         if self.fail_writes:
             raise RuntimeError("keeper down")
         if key in self.docs:
             return False
         self.docs[key] = (1, secrets.token_hex(8), copy.deepcopy(body))
         self.writes.append((key, 1, copy.deepcopy(body)))
-        return True
+        return 1
 
     async def cas(self, key: str, rev: int, gen: str, body: dict[str, Any]) -> bool:
         if self.fail_writes:
@@ -50,7 +48,7 @@ class FakeControlState:
         self.writes.append((key, rev + 1, copy.deepcopy(body)))
         return True
 
-    async def delete_if(self, key: str, rev: int, gen: str, *, term: Any = None) -> bool:
+    async def delete_if(self, key: str, rev: int, gen: str) -> bool:
         if self.fail_writes:
             raise RuntimeError("keeper down")
         hit = self.docs.get(key)

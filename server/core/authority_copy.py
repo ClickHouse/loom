@@ -50,17 +50,8 @@ TABLE_CLASSES: Mapping[str, str] = {
     "memory_deliveries": "empty by design",
     "memory_unconfirmed": "empty by design",
     "memory_journal": "empty by design",
-    # The mover copies no control-state document: the Postgres authority starts with
-    # this table empty, and no document lands in it. Two kinds of seed document hold
-    # something the move would then lose, so the move refuses while one exists
-    # (`authority_mover.check_pending_seeds`, the pre-copy pass in this build): a
-    # PENDING one names rows the copy already holds that no reader may see until the
-    # build publishes (its reconciliation reads a missing document as published, and the
-    # rows would stay in ClickHouse with nothing left to retire them), and a finished
-    # one that holds an INHERITED chunk-id seed is the only record of it (a fresh process
-    # would compute the namespace's chunk ids from its own name). A finished document
-    # with no inherited seed is a watermark and is simply not carried.
-    "control_state": "empty by design; refused while a seed document is pending or inherited",
+    # The mover copies no control documents: the feature writes its document again in Postgres.
+    "control_state": "empty by design",
     "memory_journal_floor": "derived at the switch",
     "memory_vector_stage": "empty by design",
     "memory_redactions": "empty by design",
@@ -169,38 +160,6 @@ TABLE_CLASSES: Mapping[str, str] = {
     "authority_mover_scopes": "mover state",
     "authority_mover_copy": "mover state",
 }
-
-# The control-state keys of in-flight base builds (`seed/<org>:<namespace>`), and the
-# phases whose document names copied rows no reader may see until the build publishes
-# (the seed build's own UNPUBLISHED set, `server/code/app/index/seed_state.py`): a copy
-# paused before its first watermark sits in `copy`. `choose` and `done` are not pending:
-# a `choose` document has copied nothing, a `done` one is a published branch's watermark.
-SEED_PREFIX = "seed/"
-PENDING_SEED_PHASES = ("copy", "heal", "edges", "dependents", "finish", "giving_up")
-
-
-def pending_seed_documents(docs: Sequence[Any]) -> list[Any]:
-    """The `read_prefix(SEED_PREFIX)` documents whose phase is pending: the switch
-    refuses the move while this is not empty (`authority_mover.check_pending_seeds`)."""
-    return [d for d in docs if str(d.body.get("phase") or "") in PENDING_SEED_PHASES]
-
-
-def inherited_seed_documents(docs: Sequence[Any]) -> list[Any]:
-    """The `read_prefix(SEED_PREFIX)` documents of a finished build that still hold a
-    chunk-id seed other than their own namespace's: no table of the Postgres authority
-    carries that document, so a fresh process would compute the namespace's chunk ids
-    from its own name and the copied chunk rows would no longer match them. The move
-    refuses while this is not empty (`authority_mover.check_pending_seeds`)."""
-    out = []
-    for d in docs:
-        if str(d.body.get("phase") or "") in PENDING_SEED_PHASES:
-            continue
-        seed = str(d.body.get("chunk_id_seed") or "")
-        namespace = str(d.key).removeprefix(SEED_PREFIX).partition(":")[2]
-        if seed and seed != namespace:
-            out.append(d)
-    return out
-
 
 # The tables a scope's copy replaces and an erasure, a redaction or a privacy purge removes
 # from the copy, each keyed by (org, namespace) with a user_id. Refusals are an org unit and

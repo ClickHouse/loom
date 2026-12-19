@@ -1351,19 +1351,6 @@ class CodeSettings(BaseModel):
     # differing ones, which past about a tenth of the files costs as much as the full
     # build. 0 builds every branch in full; 1 builds from the base whatever the distance.
     code_seed_max_differing_share: float = Field(default=0.10, ge=0.0, le=1.0)
-    # A `done` seed document of a namespace with no `git_head` is swept after this many
-    # seconds: the namespace was erased or never finished its first index and holds no
-    # copied rows (server/code/app/index/seed_state.py `_is_dead`).
-    code_seed_done_grace_s: int = Field(default=3600, ge=0)
-    # How many namespaces' heads one sweep may read from ClickHouse before it stops
-    # checking and leaves the rest for the next window; each read is a point read.
-    code_seed_head_query_budget: int = Field(default=32, ge=1)
-    # Seconds of one head-read budget window for the seed sweep. `0` would divide the
-    # sweep's window continuously; the bound keeps it a real pace.
-    code_seed_head_query_window_s: int = Field(default=60, ge=1)
-    # Seconds a published namespace's live head answers the seed sweep's cache, so a
-    # sweep does not query ClickHouse for every done document on each pass.
-    code_seed_head_check_ttl_s: float = Field(default=600.0, gt=0)
     # Seconds between re-reads of loom.code_repos; under the Postgres authority each
     # re-read reads only the orgs whose repository entries changed.
     code_repos_refresh_seconds: int = 30
