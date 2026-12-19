@@ -668,7 +668,8 @@ def test_a_repository_the_hold_does_not_name_is_refused_by_its_id(corpus: HoldsW
         assert refusal.extra["reason"] == "unknown_target"
 
 
-# ---- a refusal names the namespace as a quoted name, and a hold id in fixed words ----
+# ---- a refusal names the namespace as a quoted name, and a hold id that is not
+# H-<number> is refused in fixed words ----
 
 # A namespace and the quoted name a refusal writes for it.
 _NAMESPACES = pytest.mark.parametrize(
@@ -755,7 +756,7 @@ def test_update_and_release_name_the_namespace_of_a_missing_hold_as_a_quoted_nam
 @pytest.mark.parametrize(
     "sent",
     ["7", ADDRESS, BOTH_QUOTE_MARKS, "https://ci:made-up@git.example/" + "team/" * 2000],
-    ids=["number", "address", "both quote marks", "10031 characters"],
+    ids=["digits", "address", "both quote marks", "10031 characters"],
 )
 def test_a_hold_id_that_is_not_h_number_is_refused_in_fixed_words(
     model: type[pydantic.BaseModel], sent: str
