@@ -15,15 +15,17 @@ read serves it. The sources that write maps are in
 
 A discussion document has a kind:
 
-| Kind      | Documents                                                             | Test                              |
-| --------- | --------------------------------------------------------------------- | --------------------------------- |
-| `meeting` | a transcript: a Zoom recording's, a recognized Meet export, an upload | `ingested_format` is `transcript` |
-| `chat`    | a Slack thread or channel-day                                         | `source_kind` is `slack`          |
+| Kind      | Documents                                                             | Test                                                              |
+| --------- | --------------------------------------------------------------------- | ----------------------------------------------------------------- |
+| `meeting` | a transcript: a Zoom recording's, a recognized Meet export, an upload | `ingested_format` is `transcript`                                 |
+| `chat`    | a Slack thread or channel-day, or an issue with its comments          | `source_kind` is `slack`, or `source_item_type` is `issue_thread` |
 
 `discussion_kind(metadata)` is the one test of whether a document is a discussion; any
 other document has no map and reads no `discussion` field.
 
-A **turn** is one speaker's contiguous speech, or one chat message. It holds:
+A **turn** is one speaker's contiguous speech, or one chat message. In an issue thread
+the issue's body is one turn, cited by the issue's link, and each comment is one more,
+cited by its own link when the tracker gives one. A turn holds:
 
 - `speaker`: the label the text shows, `''` when the store gives none, and
   `speaker_ref`, the index of the one participant whose name is the label's (`-1` for
@@ -114,15 +116,15 @@ A store of meetings or chats is read through the `DiscussionSource` contract:
 `ItemMeta` is what a listing and a per-item read say of one item before its text is
 fetched:
 
-| Fields                                                             | What they hold                                                                                                            |
-| ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------- |
-| `item_id`, `address`, `item_type`                                  | the store's id, the document's address, and `meeting_transcript`, `slack_thread`, `slack_channel_day` or `other_document` |
-| `item_time`, `starts_at`                                           | when the item happened (the document's source date) and a meeting instance's start                                        |
-| `title`, `topic`                                                   | the document's title and the meeting's topic as the store names it, `''` for none                                         |
-| `participant_emails`, `participant_slack_ids`, `participant_names` | who took part, as the store names them                                                                                    |
-| `participants_known`                                               | whether the store has participant data for the item (below)                                                               |
-| `meeting_id`, `channel_id`, `thread_ts`, `reactions`               | the store's own keys of the item, and a chat's first message's reactions                                                  |
-| `first_line`, `item_rules_only`                                    | a chat's first 200 characters, and true for a channel-day judged by item rules alone; neither is stored                   |
+| Fields                                                             | What they hold                                                                                                                            |
+| ------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `item_id`, `address`, `item_type`                                  | the store's id, the document's address, and `meeting_transcript`, `slack_thread`, `slack_channel_day`, `issue_thread` or `other_document` |
+| `item_time`, `starts_at`                                           | when the item happened (the document's source date) and a meeting instance's start                                                        |
+| `title`, `topic`                                                   | the document's title and the meeting's topic as the store names it, `''` for none                                                         |
+| `participant_emails`, `participant_slack_ids`, `participant_names` | who took part, as the store names them                                                                                                    |
+| `participants_known`                                               | whether the store has participant data for the item (below)                                                                               |
+| `meeting_id`, `channel_id`, `thread_ts`, `reactions`               | the store's own keys of the item, and a chat's first message's reactions                                                                  |
+| `first_line`, `item_rules_only`                                    | a chat's first 200 characters, and true for a channel-day judged by item rules alone; neither is stored                                   |
 
 `participants_known` is true when the participant fields hold the store's participant
 data. A store sets it false when it has none for the credential: none readable, none
@@ -358,8 +360,10 @@ of whitespace one space, the ends trimmed. Speaker refs and `name:` keys use it.
 A **speaker key** names one person in one form: `email:` or `slack_id:` and the value
 trimmed and lower-cased, or `name:` and the normalized name; an empty value has no key.
 A map's `speaker_keys` are the distinct, sorted keys of its participants (name, email
-and, in a chat, the Slack id) and of its turns' labels, so a participant match is one
-bloom-served `hasAny(speaker_keys, ...)`.
+and, in a Slack thread or channel-day, the Slack id) and of its turns' labels, so a
+participant match is one bloom-served `hasAny(speaker_keys, ...)`. Only a Slack item's
+store ids are Slack ids (`TurnMap.slack_keyed`): an issue thread's are its tracker's,
+which key nothing, and a speaker erasure matches them only by email or name.
 
 ## Erasure and retention
 
@@ -388,4 +392,6 @@ read. A build that predates hit turns names
 no `turn_author_kind`, which reads as unknown, and ignores a participant's `non_human`;
 it also renders a Slack message's text alone, so while it runs Slack turns beside a
 newer build, a channel-day whose attachments or blocks add a line is written again by
-each in turn ([rule 511](rolling-upgrades.md#the-rules)).
+each in turn ([rule 511](rolling-upgrades.md#the-rules)). Readers know the `issue_thread`
+item type before any source writes one, so a build that predates it never meets an
+issue thread's map.

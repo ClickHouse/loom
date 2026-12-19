@@ -247,11 +247,11 @@ channel refused for its size
 
 ## The sitemap reader
 
-`SitemapReader` reads a public documentation site: the listing is the site's sitemap,
-a document is one HTML page, and the reach is one `https` origin. It needs no mapping
-and no `ToolCaller`. `SitemapSite` is its reader class in the service worker's
-`READERS`, under the name `sitemap`: it admits a profile and answers a new
-`SitemapReader` for each turn. The profile's keys, the network rules and what the
+`SitemapReader` reads a public documentation site: the listing is the site's sitemap, a
+document is one HTML page or its Markdown source, and the reach is one `https` origin.
+It needs no mapping and no `ToolCaller`. `SitemapSite` is its reader class in the
+service worker's `READERS`, under the name `sitemap`: it admits a profile and answers a
+new `SitemapReader` for each turn. The profile's keys, the network rules and what the
 reader does not read are in the
 [guide](../guides/document-worker-as-a-service.md#a-public-documentation-site-from-its-sitemap).
 
@@ -277,16 +277,49 @@ answered 200, parsed to its end, stayed under the reader's bounds and named a pa
 file was left unread, and the listing named fewer than `max_pages` pages. A `gone` list
 is always empty.
 
-**Fetch.** One GET of the page. A status other than 200, a redirect and a 500
-included, a body that is not `text/html` and a `Content-Type` character set other than
-UTF-8, US-ASCII, ISO-8859-1 or Windows-1252 refuse with `protocol`; a body over
-`max_page_bytes` refuses with `too_large`. `to_markdown` gives the title and the text.
-A list item is indented by the lists around it, eight levels at most, so the text
-stays within a small multiple of the page's size. The revision is the listed
-`<lastmod>`, and the SHA-256 of the text when the listing gave none. The document's
-media type is `text/markdown`. Its tags are `path:<segment>` for each of the first
-`path_tag_segments` segments of its path, in lower case, without a segment whose tag
-would be over 64 characters: none at the profile's default of 0.
+**Fetch.** With `markdown_alternate`, the page's Markdown source first: one GET with a
+Markdown `Accept`, of the page's path with `root_document` or `suffix` added. A 200 in
+a Markdown media type within `max_page_bytes` is the document, its text as sent and its
+title the first level-one heading outside a fence; every other answer that does not end
+the turn, a 500, a redirect and a compressed answer included, leaves the page to be
+read. In `llms_txt` mode the index is read once a turn, for the sources it links on the
+origin: a page whose source in its own form the index does not link, but whose source
+in the other form it does (`<page>/<root_document>` for a page that does not end in
+`/`, `<page><suffix>` without the closing `/` for one that does), reads that one. No
+page is listed from the index, and an index that is not found or fails, a 5xx included,
+links nothing. Then one GET of the page. With `follow_redirects: same_origin`, a 301,
+302, 303, 307 or 308 whose `Location` resolves to a path of the origin that the
+profile's prefixes and `robots.txt` admit is read as a listed page is, its Markdown
+source first, at the same pinned address; the document's id and link are that path. The
+reader is then a `FollowsMoves`: `follows_moves` answers true, and `moved_to` answers
+the path a page's followed redirect named, also when the page failed there, unless
+that path answered 404 or 410 or redirected again. `locate` follows a page's redirect
+the same way from the page's own answers alone: one GET that reads no body, one more
+at the path a redirect names, and no Markdown source. A redirect
+to another origin, to a path not admitted, or to a second redirect refuses with
+`protocol`, as does every redirect under `never`. A status other
+than 200, a 500 included, a body that is not `text/html` and a `Content-Type` character
+set other than UTF-8, US-ASCII, ISO-8859-1 or Windows-1252 refuse with `protocol`; a
+body over `max_page_bytes` refuses with `too_large`. `to_markdown` gives the title and
+the text. With `drop_leading_blockquote_prefix`, a quoted block at the top of a
+Markdown source, after blank lines and one level-one heading, whose first line starts
+with the prefix is removed with the blank lines after it, before the revision is taken.
+The conversion writes no `>` for a quote, so the rule never reads a page's HTML, and
+`_Config` refuses the prefix without `markdown_alternate`. A list
+item is indented by the lists around it, eight levels at most, so the text stays within
+a small multiple of the page's size. The revision is the listed `<lastmod>`, and the
+SHA-256 of the text when the listing gave none. The document's media type is
+`text/markdown`. Its tags are `path:<segment>` for each of the first `path_tag_segments`
+segments of its path, in lower case, without a segment whose tag would be over 64
+characters: none at the profile's default of 0.
+
+**Report.** `options` answers the profile's options a person reads on the source, the
+prefix lists and the note's text left out, and `counters` the turn's counts above 0:
+Markdown sources read and fallen back from, index links to another origin and an
+index not read, redirects followed and refused by cause, pages `locate` was asked
+about and leading notes removed. A reader with both
+methods is a `ReportsOptions`, and the engine sends what they answer with the turn's
+last commit.
 
 **Removal.** `removed` answers `gone` for a page that answers 404 or 410, when this
 reader's listing read the sitemap before that answer and the sitemap answers again
@@ -294,8 +327,9 @@ after it. A reader that listed nothing, any other status and every failure answe
 `unknown`, and a 200 answers `present`.
 
 **Failures.** A 429, or a 503 with `Retry-After`, raises `rate_limited`. Any other 5xx
-but a page's 500, a connection that fails, a name that resolves to no public address
-and a sitemap path that serves no sitemap raise `upstream_unavailable`. A page's 500
+but a page's or a Markdown source's 500 and any of the index's, a connection that fails,
+a name that resolves to no public address and a sitemap path that serves no sitemap
+raise `upstream_unavailable`. A page's 500
 is that page's failure: `fetch` raises `protocol`, which the engine counts against the
 page, so a page that fails on every turn does not hold the pages after it. A sitemap
 with a document type declaration or an entity declaration, and a `robots.txt` that
@@ -449,15 +483,20 @@ A turn, in order:
 4. **List.** `list_since` is given the claim's checkpoint and `full`. A listed document
    whose copy is searchable and has the listed revision is skipped. Any other is
    fetched, and uploaded with `put` unless its copy is searchable and has the fetched
-   revision. A text over 64 KiB is sent as one gzip member. A `put` declares the
-   document's `mime_type`, `text/plain` unless the reader set `text/markdown`, and
-   carries the document's `tags`. A `put` the server refuses for the one document, as
-   for a tag it does not store, is counted `failed`. Before each `put` the engine
-   asks `backend.still_bound`; `false` ends the turn with `reconnect_required`. After
-   each page, one `commit` carries the next `seq`, the page's checkpoint and the counts
-   so far.
+   revision. A document the reader fetched under another id, a page that redirected, is
+   compared with the copy at that id and never with the listed id's; once the source
+   holds it at its revision, the listed id's copy is reported `gone`, and the full
+   listing's absence check counts the new id as listed. A new id on the exclusion list
+   is not uploaded, and the listed id's copy is reported `gone` at once. A text over
+   64 KiB is sent as one gzip member. A `put` declares the document's `mime_type`,
+   `text/plain` unless the reader set `text/markdown`, and carries the document's
+   `tags`. A `put` the server refuses for the one document, as for a tag it does not
+   store, is counted `failed`. Before each `put` the engine asks `backend.still_bound`;
+   `false` ends the turn with `reconnect_required`. After each page, one `commit`
+   carries the next `seq`, the page's checkpoint and the counts so far.
 5. **Bounds.** The turn stops reading after `SyncLimits.documents_per_turn` uploads (40),
-   or 30 seconds before the claim ends. The page that was cut is not committed, so the
+   or 30 seconds before the claim ends, also when that time cuts a reader's request
+   after a commit of the turn landed. The page that was cut is not committed, so the
    next turn lists it again, and the turn ends with `listing: partial`. A reader that
    stops at its own bound leaves `more` true on its last page. That page is committed,
    and the turn ends with `listing: partial` too, so the source is due again at once and
@@ -468,15 +507,36 @@ A turn, in order:
    next turn lists that page, and reports its removals, again. `absent` observations
    follow the last page.
 7. **Done.** The last commit is `done`, with `listing: complete` when the listing reached
-   its end and, when the turn failed, its `error`.
+   its end and, when the turn failed, its `error`. From a bound reader that is a
+   `ReportsOptions` it also carries `reader_options` and `reader_stats`, and it carries
+   `absence_cut` when the turn's time cut the absence check; a server that does not
+   read them names them in `ignored_args` and records the rest.
 
 The engine reports a removal only for a copy the source holds, and only on evidence:
 
-| Observation | Evidence                                                                                         |
-| ----------- | ------------------------------------------------------------------------------------------------ |
-| `gone`      | A page's `gone` list names the id, or its fetch failed with `protocol` and `removed` answered so |
-| `denied`    | Its fetch failed with `denied`                                                                   |
-| `absent`    | A listing that this turn read whole, of a `listed` source in a `full` turn, did not name the id  |
+| Observation | Evidence                                                                                                                                                                     |
+| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `gone`      | A page's `gone` list names the id, its fetch failed with `protocol` and `removed` answered so, or its fetch answered the document under another id that the source now holds |
+| `denied`    | Its fetch failed with `denied`                                                                                                                                               |
+| `absent`    | A listing that this turn read whole, of a `listed` source in a `full` turn, did not name the id                                                                              |
+
+A reader that is a `FollowsMoves`, and whose `follows_moves` answers true, may fetch a
+listed document under an id the listing does not name, and only the upstream tells
+which. The absence check counts each id a fetch named as listed, and a fetch that
+failed after the move still names the id through `moved_to`. After `over_cap` or
+`over_budget` a listed document that holds no copy is not fetched. When a full listing
+leaves a copy unnamed, the engine asks the reader's `locate` about those documents, one
+at a time in listing order, and counts each id it names as listed, until no unnamed
+copy is left. The questions follow the listing and not what the turn stores, so the
+turn's deadline bounds them: a turn whose time ends first, before a question or inside
+one, reports no `absent` and still ends `complete`. The listing named every document,
+and a turn due again at once would ask the same questions. Its last commit carries
+`absence_cut`, so the server reads the listing as no evidence about the copies it did
+not name: a retirement the share guard holds stays held. The turn still answers its
+request, an acceptance included, and the source waits its interval: a request kept
+for the next turn would start it at once, to be cut at the same place. The commit op
+refuses `absence_cut` on a commit that is not `done` with `listing: complete` and no
+`error`, and on a turn that reported a copy `absent`.
 
 A listing is read whole when one call of `list_since` read it from its start to its
 end, its last page is `complete` and it named at least one document. A time-out, a
@@ -496,7 +556,7 @@ What is counted and what ends the turn:
 | -------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
 | A fetch fails with `protocol` or `denied`, or `put` is refused with `SOURCE_ADDRESS_TAKEN` or as invalid input | `failed` counts the document and the turn goes on                                                |
 | A fetch fails with `too_large`, `put` answers `too_large`, or the `put` is over `SyncLimits.max_put_bytes`     | `too_large` counts the document and the turn goes on; a `put` over the bound is not sent         |
-| `put` answers `over_cap`                                                                                       | `over_cap` counts it and each later document with no copy, which is not fetched                  |
+| `put` answers `over_cap`                                                                                       | `over_cap` counts it and each later document with no copy, which is not fetched and gets no put  |
 | `put` answers `over_budget`                                                                                    | `over_budget` counts it and each later document that needs an upload; no `put` is sent           |
 | `bind`, the listing or a fetch fails with any other code that a commit's `error` can name                      | The turn ends with that `error` and `listing: partial`                                           |
 | `bind` or the listing fails with `too_large` or `denied`                                                       | The turn ends with `protocol`                                                                    |
@@ -505,6 +565,10 @@ What is counted and what ends the turn:
 | An op is answered `CLAIM_LOST`                                                                                 | No further op is sent                                                                            |
 | An op after the claim is answered `UNKNOWN_OP`                                                                 | No further op is sent, the turn's last commit included; the claim ends by its age                |
 
+A `timeout` at or past the turn's deadline, once a commit of the turn landed, is the
+bound of step 5, not a failure. Before any commit it ends the turn with `timeout`, so a
+request that never answers backs the source off instead of cutting every turn at the
+same place.
 A fetched text that is not UTF-8 also counts its document `failed`. After `over_cap` and
 `over_budget` the turn still updates what it can, reports removals and ends without an
 error. When an answer that asks for a wait ends the turn, the last commit has

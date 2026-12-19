@@ -15,7 +15,6 @@ On Windows a job and an AppContainer confine it before its first instruction.
 from __future__ import annotations
 
 import ctypes
-import errno
 import json
 import logging
 import os
@@ -99,7 +98,8 @@ _CLONE3 = 435
 CLONE_THREAD = 0x00010000
 _LD_W_ABS, _JEQ, _JGE, _JSET, _RET = 0x20, 0x15, 0x35, 0x45, 0x06
 _ALLOW, _KILL = 0x7FFF0000, 0x80000000
-_EPERM, _ENOSYS = 0x00050000 | errno.EPERM, 0x00050000 | errno.ENOSYS
+# The filter encodes Linux error numbers even when built on another platform.
+_EPERM, _ENOSYS = 0x00050000 | 1, 0x00050000 | 38
 
 
 def _bpf(code: int, k: int, jt: int = 0, jf: int = 0) -> bytes:

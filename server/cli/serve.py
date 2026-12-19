@@ -76,7 +76,7 @@ def _lite_location(parser: argparse.ArgumentParser) -> None:
 
 def _add_lite_service(parser: argparse.ArgumentParser) -> None:
     service = parser.add_subparsers().add_parser(
-        "service", help="Run Lite at login with launchd or systemd for this user."
+        "service", help="Run Lite at login for this user on Windows, macOS or Linux."
     )
     service.set_defaults(func=_cmd_lite_service)
     commands = service.add_subparsers(dest="subcommand", required=True)

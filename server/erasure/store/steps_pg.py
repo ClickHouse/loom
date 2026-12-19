@@ -2942,8 +2942,9 @@ def pg_census(scope_type: str) -> dict[str, str]:
 # The governance outbox, in Postgres and in ClickHouse (`census.NO_MEMORY_CONTENT`).
 GOVERNANCE_OUTBOX_REASON = (
     "One row per removal or governance change: ids, org-salted person hashes, offsets and "
-    "replay values, never memory content. Actor, user, subject and pattern ids and a "
-    "keep-out entry's person hashes stay plain until the row is journalled and sealed. "
+    "replay values, never memory content. Actor, user and subject ids, an erasure's scope, "
+    "a blacklist pattern and a keep-out entry's person hashes stay plain until the row is "
+    "journalled and sealed. "
     "Nothing journals, seals or drops outbox rows yet, so an erased person's ids stay here "
     "with no bound; once rows are journalled, they stay for at most the keep period (the "
     "longest backup interval plus 7 days) after it, when the row's day leaves the outbox."

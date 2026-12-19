@@ -360,7 +360,7 @@ def served(monkeypatch: pytest.MonkeyPatch) -> _Served:
     monkeypatch.setattr(blacklist_app.blacklist_repo, "tombstone_pattern", reaches("write"))
     monkeypatch.setattr(blacklist_app, "_bump_version", reaches("version marker"))
     monkeypatch.setattr(blacklist_app.blacklist_repo, "insert_row", reaches("write"))
-    monkeypatch.setattr(blacklist_app, "invalidate_cache", lambda: None)
+    monkeypatch.setattr(blacklist_app, "invalidate_cache", lambda org: None)
     monkeypatch.setattr("server.memory.app.blacklist_sweep.sweep_pattern", _swept)
     # A served `blacklist.add` or `blacklist.sweep` writes its op audit row.
     monkeypatch.setattr("server.observability.audit.emit_unawaited", _nothing)

@@ -454,6 +454,24 @@ def _no_removal_requests() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _no_removals_for_good() -> Iterator[None]:
+    """A removed source's retirement, in a sync pass and in the retirement queue, first
+    reads whether it was removed for good (`source_retirements.removal_change_of`). The
+    unit fakes hold no such removal, so each read finds none and the retirement is
+    restorable unless a test answers it. No `monkeypatch`, as above."""
+    from server.knowledge.app import source_retirements
+
+    before = source_retirements.removal_change_of
+
+    async def _none(*_args: Any, **_kwargs: Any) -> None:
+        return None
+
+    source_retirements.removal_change_of = _none  # type: ignore[assignment]
+    yield
+    source_retirements.removal_change_of = before  # type: ignore[assignment]
+
+
+@pytest.fixture(autouse=True)
 def _no_legal_holds(request: pytest.FixtureRequest) -> Iterator[None]:
     """A delete, move, exclusion, retag, source retirement, a turn of namespace
     retention on and an admin's document or source read read the active legal holds

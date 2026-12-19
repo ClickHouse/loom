@@ -58,9 +58,13 @@ class _NoCH:
 def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Store]:
     from server.core.vectors.index import state as index_state
     from server.knowledge.store import blobs
+    from server.knowledge.store import chunks as chunks_repo
 
     async def _no_index(spec: object, org: str) -> frozenset[str]:
         return frozenset()
+
+    async def _no_stored(*args: object, **kwargs: object) -> dict[str, list[float]]:
+        return {}
 
     s = _Store()
     s.ch = _NoCH()  # type: ignore[attr-defined]
@@ -68,6 +72,8 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Store]:
     monkeypatch.setattr(blobs, "delete", s.delete)
     # A chunk insert asks which namespaces have a vector index: none here.
     monkeypatch.setattr(index_state, "indexed_namespaces", _no_index)
+    # A write reads the stored vectors it can reuse: none here.
+    monkeypatch.setattr(chunks_repo, "vectors_by_input", _no_stored)
     monkeypatch.setattr("server.core.ch.get_client", lambda: s.ch)
     yield s
     assert s.ch.calls == []  # type: ignore[attr-defined]
