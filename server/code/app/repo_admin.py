@@ -1479,10 +1479,12 @@ async def handle_code_repo_set_shard_group(
     moved = [c.namespace for c in entries]
     if not await reg.set_shard_groups(input.org, entries, group, same_repo=same_repo):
         async with accounts_change(input.org, moved):
-            current_rows = [(c, await reg.live_row(c)) for c in entries]
-            for c, current in current_rows:
+            current_rows: list[tuple[Any, dict[str, Any]]] = []
+            for c in entries:
+                current = await reg.live_row(c)
                 if current is None:
                     raise ValidationError(f"{c.namespace} was removed", code="NOT_A_REPO")
+                current_rows.append((c, current))
             for c, current in current_rows:
                 await reg.set_shard_group(c, group, current=current)
     await reg.refresh_db_repos(force=True)
