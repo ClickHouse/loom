@@ -813,6 +813,40 @@ grows with namespace size. Quantized codes shrink the scan where the codec can b
 ([gated settings](clickhouse.md#gated-clickhouse-settings)).
 Details are in [ClickHouse](clickhouse.md#vector-storage).
 
+A knowledge write embeds only the windows its namespace does not already hold
+(`server/knowledge/app/vector_reuse.py`). A window whose embedding input (its context and
+text) a live chunk of the same org, namespace and embedding model holds keeps that chunk's
+vector, found by the input's sha256 (`embed_input_sha256`). Every write path does this: an
+add or upsert, a bulk add, a source sync or a worker's put, an ingest job and a re-chunk.
+
+- **Where it looks.** The write's own addresses first, those that hold a document, which
+  answers a re-send, a new revision, an edit and a re-chunk: the read is a prefix of the
+  sort key. Then the whole namespace, only for at most 16 inputs still missing (a text
+  moved to another address), because past a few digests the bloom filter on
+  `embed_input_sha256` skips few granules. A batch of new documents with more inputs
+  than that sends no lookup at all.
+- **What the namespace-wide probe costs.** It reads the granules the bloom filter keeps,
+  twice (once for the vectors, once for the addresses whose retired ingestions it
+  checks), so its cost grows with the namespace's chunk rows under the model. Over
+  1,000,000 rows it read 66,372 rows (5.1 MiB) for one digest, 89,352 (6.9 MiB) for two
+  and 684,646 (52.6 MiB, 1.8 s) for 16. A probe that would read more than 100,000 rows
+  (`chunks.PROBE_ROWS_READ`) stops at its index analysis, before reading a granule, and
+  finds nothing: there its 16 digests stopped after 368 KiB, mostly the bloom filter,
+  which holds about a byte a chunk row. So a probe of two digests runs in a namespace of
+  up to about 1,100,000 chunk rows under the model and one of 16 up to about 150,000;
+  past that, a write at a new address embeds every window.
+- **What it never reads.** A retired, erased or held chunk's vector, or another org's,
+  namespace's or model's. A reused vector is copied into the new chunk row, which erasure
+  covers like any other.
+- **A failed lookup** embeds what it did not find, as a write with nothing stored does,
+  and logs a warning.
+- **The model name is the key.** An endpoint that serves another model under the same name
+  reuses the old vectors, so a model change takes a new model name.
+
+`loom.embed.reuse` and `loom.embed.calls_saved` count hits, misses and the provider calls
+saved, by write path and model ([telemetry](../features/observability/telemetry.md)). An
+unchanged re-sync books no embedding spend to its source in `cost.summary`.
+
 ### Search cost per tenant
 
 With no vector index a search costs the size of the namespaces it reads, so one org can take

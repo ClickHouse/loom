@@ -691,6 +691,25 @@ def test_a_second_ingest_is_the_next_revision_and_reuses_identical_vectors(world
     assert world.embedded == [], "the same inputs under the same model reuse their vectors"
 
 
+def test_an_ingest_reads_stored_vectors_at_its_own_address_once_it_holds_a_document(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.knowledge.app import vector_reuse
+
+    seen: list[tuple[Any, ...]] = []
+    reusing = vector_reuse.embed_reusing
+
+    async def recorded(*args: Any, **kwargs: Any) -> Any:
+        seen.append((*args[:2], kwargs["source_uris"], kwargs["path"]))
+        return await reusing(*args, **kwargs)
+
+    monkeypatch.setattr(vector_reuse, "embed_reusing", recorded)
+    _run(world, _ingest(world, _upload(world)))
+    _run(world, _ingest(world, _upload(world)))
+    # A new source's address holds no live chunk, so the first ingest reads none.
+    assert seen == [("o", "ns", [], "ingest"), ("o", "ns", ["repo://retention.sql"], "ingest")]
+
+
 def test_an_extractor_that_cannot_be_reached_leaves_the_job_to_retry(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1041,11 +1060,13 @@ def test_a_pending_job_cancels_at_once_and_a_running_one_before_it_publishes(wor
     running = _ingest(world, _upload(world))
     real_vectors = ingest_run._vectors
 
-    async def cancel_while_embedding(job: dict[str, Any], inputs: list[str], embedder: Any) -> Any:
+    async def cancel_while_embedding(
+        job: dict[str, Any], inputs: list[str], embedder: Any, **kw: Any
+    ) -> Any:
         await ingest.handle_knowledge_ingest_cancel(
             KnowledgeIngestCancelInput(org="o", namespace="ns", ingestion_id=running)
         )
-        return await real_vectors(job, inputs, embedder)
+        return await real_vectors(job, inputs, embedder, **kw)
 
     ingest_run._vectors = cancel_while_embedding  # type: ignore[assignment]
     try:
@@ -2722,7 +2743,7 @@ def test_under_postgres_a_run_that_lost_its_job_retires_nothing_of_the_run_that_
     so that version stays."""
     job_id = _ingest(world, _upload(world))
 
-    async def taken_meanwhile(job: dict[str, Any], inputs: list[str], embedder: Any) -> Any:
+    async def taken_meanwhile(job: dict[str, Any], inputs: list[str], *_: Any, **__: Any) -> Any:
         taker = world.held[job_id]
         taker["token"] += 1
         taker["row"] = {**taker["row"], "doc_version": 777}  # the taker's chunk version

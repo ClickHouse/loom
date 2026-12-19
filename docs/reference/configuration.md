@@ -1237,6 +1237,7 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_FILE_BYTES` | `int` | `67108864` | live | Bytes of one file a sync downloads or exports; a larger file is not ingested. |
 | `LOOM_KNOWLEDGE_SOURCE_SYNC_CAP_SHARE` | `float` | `0.25` | live | The share of a namespace's daily LLM cost cap the sync may spend mining changed documents for decisions, counted over its own calls; the rest stays for requests. |
 | `LOOM_KNOWLEDGE_SOURCE_REVOKED_PURGE_DAYS` | `int` | `10` | live | Days a Slack source's token may stay revoked before its copies are deleted for good; a rotation before then deletes nothing. |
+| `LOOM_CATALOG_LINT_AGENT_PHRASES` | `str` | `'you must,agents must,ignore previous,call <op>,run <tool>'` | live | Phrases a source or item description on a source card may not contain, comma-separated and matched case-insensitively; `<op>` and `<tool>` stand for an operation name or a `loom_` word. At most 100, each 1-80 characters. |
 
 ### Links and relations
 

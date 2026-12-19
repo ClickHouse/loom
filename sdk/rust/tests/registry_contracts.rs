@@ -5967,6 +5967,11 @@ fn knowledge_source_inspect() {
         serde_json::from_str::<serde_json::Value>("{\"unfrozen\":0,\"frozen\":0}").unwrap(),
         "knowledge.source.inspect:decisions"
     );
+    assert_eq!(
+        encoded["card"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:card"
+    );
 }
 #[test]
 fn knowledge_source_add() {
@@ -6036,6 +6041,11 @@ fn knowledge_source_add() {
         encoded["recording_links"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "knowledge.source.add:recording_links"
+    );
+    assert_eq!(
+        encoded["card"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.add:card"
     );
 }
 #[test]
@@ -6119,6 +6129,11 @@ fn knowledge_source_update() {
         encoded["recording_links"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "knowledge.source.update:recording_links"
+    );
+    assert_eq!(
+        encoded["card"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.update:card"
     );
 }
 #[test]
@@ -17267,6 +17282,11 @@ fn code_repo_set_documents() {
         encoded["previous_body_marks"],
         serde_json::from_str::<serde_json::Value>("\"demote\"").unwrap(),
         "code.repo.set_documents:previous_body_marks"
+    );
+    assert_eq!(
+        encoded["card"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "code.repo.set_documents:card"
     );
 }
 #[test]

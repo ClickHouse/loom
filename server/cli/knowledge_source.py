@@ -14,8 +14,9 @@ with 1. `add --retention-days` and `--retention-scope` set the retention a sourc
 with, `add --rule-json` the exclusion rules, and `--follow-store` makes a recording
 source delete what Zoom deleted, read back with `knowledge.source.inspect` after the add;
 the SDK CLI's `loom sources retention` and `loom sources rules` change them later.
-`update --pause` and
-`--resume` pause and resume a worker source. `sync-now` records a sync request and
+`update --pause` and `--resume` pause and resume a worker source, and `update
+--description`, `--tag`, `--item-description`, `--item-tag` and `--authority` set a
+source's card, alone in their call. `sync-now` records a sync request and
 prints when its sync pass starts; `list` names on stderr each source whose sync pass held
 a retirement, which `sync-now --accept-absent` accepts, and for a Slack source how far it
 follows Slack's deletions and edits, until when Slack limited it, each channel it
@@ -334,7 +335,8 @@ def _register_update(ssub: Any) -> None:
         "update",
         help="Add and remove a source's items, read a Slack channel again, change its file "
         "kinds or turn its decision mining on or off, the added items probed with the stored "
-        "credential; or pause or resume a worker source (knowledge.source.update).",
+        "credential; pause or resume a worker source; or set a source's card "
+        "(knowledge.source.update).",
     )
     _common(p_update)
     p_update.add_argument("--name", required=True, help="The source's name in the namespace")
@@ -352,6 +354,7 @@ def _register_update(ssub: Any) -> None:
     _mining(p_update)
     _pausing(p_update)
     _attesting(p_update)
+    _carding(p_update)
     p_update.set_defaults(func=_cmd_update)
 
 
@@ -641,6 +644,58 @@ def _pausing(p: argparse.ArgumentParser) -> None:
         action="store_false",
         default=None,
         help="Resume a paused worker source. Given alone.",
+    )
+
+
+_AUTHORITIES = ("primary", "authoritative", "corroborating", "unrated")
+
+
+def _carding(p: argparse.ArgumentParser) -> None:
+    """The card options: given alone, with no other change."""
+    p.add_argument(
+        "--description",
+        default=None,
+        help="The card's description: what the source holds, what its dates mean and where "
+        "it stops, at most 500 characters; '' clears it",
+    )
+    p.add_argument(
+        "--tag",
+        action="append",
+        default=None,
+        help="A tag of the card, <prefix>:<value>; repeatable. The tags given replace the "
+        "stored list",
+    )
+    p.add_argument(
+        "--add-tag", action="append", default=[], help="A tag to add to the card's; repeatable"
+    )
+    p.add_argument(
+        "--remove-tag",
+        action="append",
+        default=[],
+        help="A tag to remove from the card's; repeatable",
+    )
+    p.add_argument("--clear-tags", action="store_true", help="Remove every tag of the card")
+    p.add_argument(
+        "--item-description",
+        action="append",
+        default=[],
+        metavar="KEY=TEXT",
+        help="An item's description, by its item key such as channel:<id>; KEY= removes it; "
+        "repeatable",
+    )
+    p.add_argument(
+        "--item-tag",
+        action="append",
+        default=[],
+        metavar="KEY=TAG",
+        help="Tag an item, KEY=TAG; repeat for more tags on one item. The tags given for an "
+        "item replace its stored tags; KEY= removes them.",
+    )
+    p.add_argument(
+        "--authority",
+        choices=_AUTHORITIES,
+        default=None,
+        help="How far readers may rely on the source",
     )
 
 
@@ -1595,7 +1650,150 @@ def _pause(args: argparse.Namespace) -> int:
     return _call(args, "knowledge.source.update", body, show=show, refused=_control_refusal)
 
 
+def _card_asked(args: argparse.Namespace) -> bool:
+    """Whether the run sets a card option; `--description ''` counts."""
+    named = (args.description, args.tag, args.authority)
+    lists = (args.add_tag, args.remove_tag, args.clear_tags, args.item_description, args.item_tag)
+    return any(v is not None for v in named) or any(lists)
+
+
+def _pairs(values: list[str], flag: str) -> list[tuple[str, str]] | None:
+    """Each `KEY=VALUE` of a flag, in order; None once it has printed a malformed one."""
+    pairs = []
+    for value in values:
+        key, eq, text = value.partition("=")
+        if not eq or not key:
+            print(f"{flag} takes KEY=VALUE, such as channel:C123=...", file=sys.stderr)
+            return None
+        pairs.append((key, text))
+    return pairs
+
+
+def _stored_card(args: argparse.Namespace) -> dict[str, Any] | None:
+    """The source's card as `knowledge.source.inspect` answers it, or None once it has
+    printed why there is none."""
+    principal = _principal(args)
+    if principal is None:
+        return None
+    token, org = principal
+    body = {"org": org, "namespace": args.namespace, "name": args.name}
+    status, out = post_op(args.server_url, "knowledge.source.inspect", body, token)
+    if status != 200:
+        line = detail_line(status, _phrase(status), answered_detail(out))
+        print(f"knowledge.source.inspect → {line}", file=sys.stderr)
+        return None
+    card = out.get("card")
+    if isinstance(card, dict):
+        return card
+    if "card" in out:  # null: the server keeps cards but could not read them (cards_unread)
+        print("The source's card could not be read; try again.", file=sys.stderr)
+    else:
+        print("The server that answered keeps no source card.", file=sys.stderr)
+    return None
+
+
+def _card_misuse(args: argparse.Namespace) -> str:
+    """Why the card options cannot be sent as given; '' when they can."""
+    others = (args.item_json, args.link, args.remove_item_json, args.remove_link, args.include)
+    asked = (args.read_again, args.mining is not None, getattr(args, "members_notified", False))
+    if any(others) or any(asked) or args.paused is not None:
+        return "card options go alone"
+    merges = args.add_tag or args.remove_tag
+    if args.tag is not None and merges:
+        return "--tag replaces the list; use --add-tag and --remove-tag to change it"
+    if args.clear_tags and (args.tag is not None or merges):
+        return "--clear-tags goes without --tag, --add-tag and --remove-tag"
+    return ""
+
+
+def _item_tags(pairs: list[tuple[str, str]]) -> dict[str, list[str]]:
+    """Each item's tags in flag order, without duplicates; `KEY=` alone gives []."""
+    tags: dict[str, list[str]] = {}
+    for key, tag in pairs:
+        listed = tags.setdefault(key, [])
+        if tag and tag not in listed:
+            listed.append(tag)
+    return tags
+
+
+def _card_body(
+    args: argparse.Namespace, texts: list[tuple[str, str]], tagged: list[tuple[str, str]]
+) -> dict[str, Any]:
+    body: dict[str, Any] = {"name": args.name}
+    if args.description is not None:
+        body["description"] = args.description
+    if args.tag is not None or args.clear_tags:
+        body["tags"] = list(dict.fromkeys(args.tag or []))
+    if texts:
+        body["item_descriptions"] = dict(texts)
+    if tagged:
+        body["item_tags"] = _item_tags(tagged)
+    if args.authority is not None:
+        body["authority"] = args.authority
+    return body
+
+
+def _card_lines(body: Mapping[str, Any], out: Mapping[str, Any]) -> list[str]:
+    """The card an update answered, for a person: its advice, the stored texts it hides,
+    and the tags now stored after a tag option. Nothing from an answer without a card,
+    which the not-applied line names."""
+    card = out.get("card")
+    if not isinstance(card, dict):
+        return []
+    lines = [
+        f"advice: {f.get('field')}: {f.get('rule')}"
+        if f.get("action") == "advise"
+        else f"hidden: {f.get('field')}: {f.get('rule')} {f.get('detail')}"
+        for f in card.get("card_lint") or []
+    ]
+    if "tags" in body:
+        lines.append(f"tags now: {', '.join(card.get('tags') or []) or 'none'}")
+    stored = card.get("item_tags") or {}
+    for key in body.get("item_tags") or {}:
+        lines.append(f"item tags now: {key}={','.join(stored.get(key) or []) or 'none'}")
+    return lines
+
+
+def _card_refusal(args: argparse.Namespace, line: str, detail: dict[str, Any]) -> list[str]:
+    """A refused card: the message, then each refusing finding."""
+    found = detail.get("findings") or []
+    return [line, *(f"{f.get('field')}: {f.get('rule')} {f.get('detail')}" for f in found)]
+
+
+def _card_update(args: argparse.Namespace) -> int:
+    """The card options of `update`, sent alone. `--add-tag` and `--remove-tag` change the
+    stored tags, read first through `knowledge.source.inspect`."""
+    if why := _card_misuse(args):
+        print(why, file=sys.stderr)
+        return 2
+    texts = _pairs(args.item_description, "--item-description")
+    tagged = _pairs(args.item_tag, "--item-tag")
+    if texts is None or tagged is None:
+        return 2
+    body = _card_body(args, texts, tagged)
+    if args.add_tag or args.remove_tag:
+        stored = _stored_card(args)
+        if stored is None:
+            return 1
+        dropped = set(args.remove_tag)
+        kept = dict.fromkeys([*(stored.get("tags") or []), *args.add_tag])
+        body["tags"] = [t for t in kept if t not in dropped]
+    check = _AppliedCheck(body)
+
+    def show(out: dict[str, Any]) -> None:
+        check(out)
+        for line in _card_lines(body, out):
+            print(line, file=sys.stderr)
+
+    code = _call(
+        args, "knowledge.source.update", body, show=show, refused=_card_refusal, whole=True
+    )
+    return check.exit_code(code)
+
+
 def _cmd_update(args: argparse.Namespace) -> int:
+    if _card_asked(args):
+        return _card_update(args)
     if args.paused is not None:
         return _pause(args)
     added = _item_objects(args.item_json)

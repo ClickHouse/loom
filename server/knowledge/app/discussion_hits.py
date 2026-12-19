@@ -79,6 +79,7 @@ def wire_turn(t: discussion.Turn, *, base: int = 0, limit: int | None = None) ->
     return Turn(
         turn_id=t.turn_id,
         speaker=t.speaker,
+        author_kind=t.author_kind,
         offset_start_ms=t.offset_start_ms,
         offset_end_ms=t.offset_end_ms,
         recording_file=t.recording_file,

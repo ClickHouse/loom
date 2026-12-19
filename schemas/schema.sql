@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 274 tables + 6 views + 26 materialized views.
+-- Counts: 275 tables + 6 views + 26 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (274)
+-- Tables (275)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -2171,6 +2171,7 @@ CREATE TABLE IF NOT EXISTS loom.discussion_turns
     `turn_char_start` Array(UInt32),
     `turn_char_end` Array(UInt32),
     `turn_permalink` Array(String),
+    `turn_author_kind` Array(LowCardinality(String)) DEFAULT [],
     `turn_confidence` Array(Float32),
     `low_confidence` Array(Tuple(
         UInt32,
@@ -3537,6 +3538,31 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_source_archive_imports
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, source_name, job_id, row_kind)
+SETTINGS index_granularity = 256, non_replicated_deduplication_window = 1000;
+
+-- loom.knowledge_source_cards
+CREATE TABLE IF NOT EXISTS loom.knowledge_source_cards
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `card_key` String,
+    `source_id` String DEFAULT '',
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `actor` String DEFAULT '',
+    `source_class` LowCardinality(String) DEFAULT 'asserted',
+    `description` String DEFAULT '',
+    `tags` Array(String) DEFAULT [],
+    `item_descriptions` Map(String, String),
+    `item_tags` Map(String, Array(String)),
+    `authority` LowCardinality(String) DEFAULT 'unrated',
+    `updated_by` String DEFAULT '',
+    `updated_at` DateTime64(3, 'UTC') DEFAULT now64(3),
+    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9)))
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, namespace, card_key, source_id)
 SETTINGS index_granularity = 256, non_replicated_deduplication_window = 1000;
 
 -- loom.knowledge_source_changes

@@ -343,6 +343,8 @@ def test_the_journal_files() -> None:
         "281_source_max_documents_gate.sql",
         "282_revoked_purge_gate.sql",
         "283_relation_registry.sql",
+        "284_knowledge_source_cards.sql",
+        "285_discussion_turn_author_kind.sql",
     ]
 
 

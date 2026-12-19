@@ -2827,8 +2827,9 @@ A readable channel has two legs, each listing whole UTC days of `conversations.h
   reply count or last reply changed is fetched (`conversations.replies`) and written as a
   thread; the day's unthreaded messages are written as one channel-day. A channel-day
   whose listing key equals the stored copy's (`listing_sha256`: the title and each
-  written message's ts, author id, bot name, raw text and file names; no display name,
-  edit mark, reaction or reply count) writes nothing and looks up no name. A thread's
+  written message's ts, author id, bot name, raw text and file names, and the lines a
+  message's attachments and blocks add to its text; no display name, edit mark,
+  reaction or reply count) writes nothing and looks up no name. A thread's
   reply count is compared on its own, and an edit shows as a changed text. An item that
   only grew is rewritten at most once an hour (`REWRITE_MIN_S`), so a busy thread costs
   one write an hour.
@@ -2843,18 +2844,53 @@ A readable channel has two legs, each listing whole UTC days of `conversations.h
   `slack_changes_reflected_at`.
 
 Every write goes through one funnel, `discussion_writes.write_item`, which stores the text
-with its turn map (a speaker, time and permalink per message) and is where a suppressor
-hooks in. The revision `sync_item` compares is the newest reply's time for a thread and
-the last message's time for a channel-day; the item time stored as the source date is the
-last written message's. The description is a fixed sentence, `Slack thread in #<channel>`
-or `Slack messages in #<channel>`: one taken from the text would hold the first message
-and its author. The metadata holds ids, counts and keys, never text, a first line or a
-person: `source_item_type` (`slack_thread` or `slack_channel_day`), `source_team_id`,
-`source_channel_id`, `source_channel_name`, `source_thread_ts` or `source_day`,
-`source_first_message_at`, `source_message_count`, `source_last_message_ts`,
-`source_reply_count`, `source_listing_sha256`, `read_at` and `text_sha256`. `every_copy`
-reads them back, so the next turn compares a listing with the stored copy without reading
-its text.
+with its turn map (a speaker, time, permalink and author kind per message) and is where a
+suppressor hooks in. The revision `sync_item` compares is the newest reply's time for a
+thread and the last message's time for a channel-day; the item time stored as the source
+date is the last written message's. The description is a fixed sentence,
+`Slack thread in #<channel>` or `Slack messages in #<channel>`: one taken from the text
+would hold the first message and its author. The metadata holds ids, counts and keys,
+never text, a first line or a person: `source_item_type` (`slack_thread` or
+`slack_channel_day`), `source_team_id`, `source_channel_id`, `source_channel_name`,
+`source_thread_ts` or `source_day`, `source_first_message_at`, `source_message_count`,
+`source_last_message_ts`, `source_reply_count`, `source_listing_sha256`, `read_at` and
+`text_sha256`. `every_copy` reads them back, so the next turn compares a listing with the
+stored copy without reading its text.
+
+A message's paragraph (`slack_domain.render`) holds its text, then each attachment that
+is not a link preview (one with `from_url`, `original_url` or `is_app_unfurl`, whose words
+are the linked page's): its pretext, its title with its link, its text, each field as
+`title: value`, its footer, its blocks when its text is empty, and its fallback only when
+nothing else renders. Under an empty text it then holds its blocks: a section's text and
+fields, a header, a context's texts, and a rich text block's sections, lists (`• ` and
+`1. `, indented by level), quotes and preformatted code, whose lines keep their
+indentation; a blank line of code is dropped, since it would end the message's
+paragraph. A message whose text is not empty renders no block, since a client repeats
+the text as one. A line that an earlier part of the message already shows (a fallback
+that repeats the text) is left out; lines within one part, and every line of code, stay.
+A message renders at most `MAX_MESSAGE_CHARS` (40,000) characters and then
+`[message cut at 40,000 characters]`. Each turn of a message that carries a bot id or the
+bot subtype, or whose member `users.info` calls a bot, has author kind `bot`, the others
+`person`. A participant carries `non_human` when it is a bot account: a member
+`users.info` calls a bot, or a bot or webhook message that names no member. A turn
+writes into the source's sync state row how many messages' attachments or blocks added
+a line (`slack_rendered_rich`) and the block types that rendered nothing
+(`slack_skipped_block_types`, at most 50 types). They are the worker's own figures: no
+op serves them, `knowledge.source.list` and `knowledge.source.inspect` included, and an
+operator reads them from the row. A thread's first line, which a `title_contains` rule
+reads, is its first message as rendered, so an alert with no text is judged by its
+attachment's or blocks' words, and the members those name are looked up for it.
+
+The listing key of a day covers only the lines attachments and blocks add, with each
+member named by id, so a colour, a button or a block that renders nothing never moves
+it, and a day without such lines keeps the key it was stored with. A day holding a
+message whose attachments or blocks add a line is written again at its next listing, and
+a thread holding one at its next fetch or reply round;
+`loom knowledge sync --source <name> --full` starts every channel's walk at once. A day
+whose key moved while its text did not is written once more to store the key, so its
+next listing renders nothing. A day or thread stored before turns kept their author,
+such as one of plain-text bot messages, keeps its key and serves author kind `''` until
+it is written again.
 
 Both legs compare each completed day with the stored copies of that day: a stored thread
 or channel-day the listing no longer shows is looked up once more (`conversations.replies`

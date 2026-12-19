@@ -2599,6 +2599,7 @@ async def write_document(
             review_route="internal:source-sync",
             hidden=hidden,
             turn_map=turn_map,
+            embed_path="discussion" if turn_map is not None else "sync",
         )
     return True
 

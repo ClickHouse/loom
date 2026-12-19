@@ -129,6 +129,7 @@ _DATA_TABLES = frozenset(
         "loom.knowledge_mirrors",
         "loom.knowledge_reports",
         "loom.knowledge_source_archive_imports",
+        "loom.knowledge_source_cards",
         "loom.knowledge_source_changes",
         "loom.knowledge_source_controls",
         "loom.knowledge_source_kept_items",

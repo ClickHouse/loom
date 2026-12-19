@@ -46,7 +46,6 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
-import hashlib
 import json
 import logging
 from collections.abc import Sequence
@@ -87,6 +86,7 @@ from server.knowledge.app import (
     legal_holds,
     source_claims,
     suppression,
+    vector_reuse,
     window_settings,
 )
 from server.knowledge.app.document_effects import WriteContext
@@ -755,24 +755,25 @@ async def _admitted(job: dict[str, Any], content: str) -> DocumentAdmission:
 
 
 async def _vectors(
-    job: dict[str, Any], inputs: list[str], embedder: Embedder
+    job: dict[str, Any], inputs: list[str], embedder: Embedder, *, live: bool
 ) -> tuple[list[list[float]], int]:
     """A vector per embedding input by `embedder`, the one that counted its windows, and
-    how many were reused: an input this namespace already embedded under that model keeps
-    its stored vector."""
+    how many were reused: an input the namespace's live chunks hold under that model keeps
+    its stored vector (`vector_reuse.embed_reusing`), read at the source's address when it
+    holds a `live` document. Each window fits the embedder's limit by its own count, so
+    none is cut."""
     from server.core.vectors import codes_state
-    from server.knowledge.store import chunks as chunks_repo
 
     await codes_state.refuse_width("chunks", embedder.dim)
-    shas = [hashlib.sha256(i.encode()).hexdigest() for i in inputs]
-    stored = await chunks_repo.vectors_by_input(
-        job["org"], job["namespace"], embedder.model_name, embedder.dim, sorted(set(shas))
+    got = await vector_reuse.embed_reusing(
+        job["org"],
+        job["namespace"],
+        embedder,
+        inputs,
+        source_uris=[job["source_uri"]] if live else [],
+        path="ingest",
     )
-    missing = sorted({i for i, sha in zip(inputs, shas, strict=True) if sha not in stored})
-    # Each window fits the embedder's limit by its own count, so none is cut.
-    fresh = dict(zip(missing, await embedder.embed_many(missing), strict=True)) if missing else {}
-    out = [stored[sha] if sha in stored else fresh[i] for i, sha in zip(inputs, shas, strict=True)]
-    return out, len(inputs) - sum(1 for sha in shas if sha not in stored)
+    return got.vectors, got.reused
 
 
 def _revision_for(job: dict[str, Any], prior: DocumentRow | None) -> int:
@@ -1121,21 +1122,22 @@ async def _insert_document(
     return True
 
 
-async def _refuse_early(job: dict[str, Any]) -> None:
+async def _refuse_early(job: dict[str, Any]) -> DocumentRow | None:
     """End the job before anything is extracted or embedded when the review refuses it
     over the source's newest row (advisory: the publish judges again under the claim),
-    or when it is a new source of an org at its documents limit."""
+    or when it is a new source of an org at its documents limit. Returns that row."""
     # not served: a write's prior row; the write serves no text
     org, ns, uri = job["org"], job["namespace"], job["source_uri"]
     prior = await documents_repo.get_one(org, ns, uri, include_superseded=True)
     await _judge(job, prior)
     room = await org_quota.room(org, org_quota.DOCUMENTS)
     if room is None or room > 0:
-        return
+        return prior
     try:
         org_quota.refuse_past_room(org, org_quota.DOCUMENTS, documents_repo.new_source(prior), room)
     except QuotaExceededError as e:
         raise JobFailed("quota_exceeded", e.message) from e
+    return prior
 
 
 def _due_after(attempts: int) -> datetime:
@@ -1223,7 +1225,7 @@ async def run(job: dict[str, Any], lease: Any) -> str:
     if _is_recheck(job):
         return await _run_recheck(job, lease)
     try:
-        await _refuse_early(job)
+        prior = await _refuse_early(job)
         parsed = await _parse(job)
         job = await _save(
             job,
@@ -1236,7 +1238,8 @@ async def run(job: dict[str, Any], lease: Any) -> str:
             warnings=list(parsed.artifact.warnings),
         )
         inputs = [embedding_text(c.context, c.text) for c in parsed.chunks]
-        vectors, reused = await _vectors(job, inputs, parsed.embedder)
+        live = prior is not None and prior.superseded_at is None
+        vectors, reused = await _vectors(job, inputs, parsed.embedder, live=live)
         job, revision = await _publish(job, parsed, vectors, lease)
     except Exception as e:  # noqa: BLE001 — every failure ends in a job state (`_after_failure`)
         return await _after_failure(job, e)
@@ -1390,7 +1393,7 @@ async def _recut_rows(
         shape=shape,
         counter=embedder,
     )
-    vectors, _ = await _vectors(job, embedding_texts(chunks), embedder)
+    vectors, _ = await _vectors(job, embedding_texts(chunks), embedder, live=True)
     ranges = [(c.char_start, c.char_start + len(c.text)) for c in chunks]
     rows = chunks_repo.build_chunk_rows(
         org=live.org,
