@@ -1511,7 +1511,8 @@ async def test_a_writers_group_and_grant_after_an_erasure_still_refuse_the_recon
 ) -> None:
     """A writer adds the second user to a group and gives them a grant after their erasure
     completed: running that erasure again would undo both, so the reconcile refuses and
-    names it, and not the first user's. With `rewritten`, a first run already took the
+    names it, and not the first user's, on a dry run and on an `--apply` run, which
+    changes no row naming either user. With `rewritten`, a first run already took the
     first user out of the group both were in and was cut off at the second user's
     removal: the writer's group still counts."""
     from datetime import timedelta
@@ -1550,3 +1551,8 @@ async def test_a_writers_group_and_grant_after_an_erasure_still_refuse_the_recon
     if not rewritten:
         # The writer's group and grant; the rows the restore put back are dated before it.
         assert f"{erased.ids['u2']} (user_id, 2 rows)" in said
+    # An `--apply` run refuses the same way, before it writes.
+    named = await erased.named()
+    rc, said = await _ran(erased.point, stores)
+    assert rc == 2 and f"{erased.ids['u2']} (user_id, " in said
+    assert await erased.named() == named
