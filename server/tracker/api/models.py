@@ -21,6 +21,7 @@ from pydantic import (
 
 from server.core.read_envelope import Coverage
 from server.operations.base import CREDENTIAL, MCP_HIDDEN
+from server.tracker.domain.current import VERSION_RULE, TierFilter
 from server.tracker.domain.scope import Audience
 
 # One frame, symbol, trace line or path: a deep template frame runs to a few thousand
@@ -783,6 +784,26 @@ class TrackerContractInput(BaseModel):
     )
 
 
+class CurrentRuleView(BaseModel):
+    """How the reads count one snapshot table: each key once, from its latest row."""
+
+    # The contract table the rule applies to.
+    table: str
+    # The column a row is counted once per.
+    key: str
+    # The column that orders a key's rows; the latest in the window is current.
+    snapshot_time: str
+    # The column whose 1 on the current row leaves the key out; null when none.
+    retired: str | None = None
+    # The environment column and the values counted; a row with '' counts too, and a
+    # source without the column counts every environment. Null when none.
+    tier: TierFilter | None = None
+    # How many days back from now the latest row is looked for.
+    window_days: int
+    # The rule in words.
+    text: str
+
+
 class TrackerContractOutput(BaseModel):
     # The database name the templates use (the placeholder `<database>` when none valid
     # was given).
@@ -793,6 +814,10 @@ class TrackerContractOutput(BaseModel):
     templates: dict[str, str] = Field(default_factory=dict)
     # Each tracker.answer template's inputs; with `source`, its readiness on that source.
     readiness: list[TemplateReadiness] = Field(default_factory=list)
+    # The current-state rule of each snapshot table.
+    current: list[CurrentRuleView] = Field(default_factory=list)
+    # How a version a question names matches the versions a source stores.
+    version_rule: str = VERSION_RULE
 
 
 class TrackerSourceInspectInput(BaseModel):

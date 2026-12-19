@@ -25,7 +25,9 @@ async def _release_sql(monkeypatch, report: rc.ContractReport) -> str:
     rel = await src.TrackerSource(ORG, PUB).release_items(ORG, PUB, "26.3")
     sql, params, _ = up.calls[-1]
     assert rel == [] and "release_items FINAL" in sql
-    assert params == {"v": "26.3", "repos": [REPO]}
+    # the health row's current-state window is bound only when the row is read
+    window = {"cur_window": 365} if "_k AS release_version" in sql else {}
+    assert params == {"v": "26.3", "repos": [REPO], **window}
     return sql
 
 
@@ -49,6 +51,8 @@ async def test_a_health_table_without_its_counts_drops_the_health_row(monkeypatc
 async def test_present_or_mapped_health_table_is_still_read(monkeypatch) -> None:
     sql = await _release_sql(monkeypatch, rc.diff("qa", "qa_intelligence", _full_schema()))
     assert "FROM qa_intelligence.release_health_snapshot" in sql
+    # the release's latest snapshot in the window
+    assert "FROM (SELECT _k AS release_version, _t AS snapshot_at" in sql
     mapped = rc.ContractReport(
         source="qa",
         database="qa_intelligence",

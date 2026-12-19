@@ -101113,6 +101113,27 @@ pub struct TemplateReadiness {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct TierFilter {
+    pub column: String,
+    pub keep: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CurrentRuleView {
+    pub table: String,
+    pub key: String,
+    pub snapshot_time: String,
+    #[serde(default = "default_current_rule_view_retired")]
+    pub retired: Option<String>,
+    #[serde(default = "default_current_rule_view_tier")]
+    pub tier: Option<TierFilter>,
+    pub window_days: Integer,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct TrackerContractOutput {
     pub database: String,
     #[serde(default = "default_tracker_contract_output_tables")]
@@ -101121,6 +101142,10 @@ pub struct TrackerContractOutput {
     pub templates: std::collections::HashMap<String, String>,
     #[serde(default = "default_tracker_contract_output_readiness")]
     pub readiness: Vec<TemplateReadiness>,
+    #[serde(default = "default_tracker_contract_output_current")]
+    pub current: Vec<CurrentRuleView>,
+    #[serde(default = "default_tracker_contract_output_version_rule")]
+    pub version_rule: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -120913,6 +120938,18 @@ fn default_template_readiness_inputs() -> Vec<String> {
 }
 fn default_tracker_contract_output_readiness() -> Vec<TemplateReadiness> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_current_rule_view_retired() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_current_rule_view_tier() -> Option<TierFilter> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_tracker_contract_output_current() -> Vec<CurrentRuleView> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_tracker_contract_output_version_rule() -> String {
+    serde_json::from_str("\"A version matches itself and every version that extends it at a dot: 3.4 matches 3.4 and 3.4.1.7, never 3.40.\"").expect("schema default")
 }
 fn default_tracker_duplicate_check_output_verdict() -> String {
     serde_json::from_str("\"none\"").expect("schema default")

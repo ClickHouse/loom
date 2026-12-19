@@ -92,6 +92,8 @@ The record contract as the register page shows it before anyone connects: every 
 | `tables` | `list[dict[str, Any]]` | [{table, required, note, columns: [{name, family, type, must_map, note}]}] |
 | `templates` | `dict[str, str]` | Table name -> a `CREATE OR REPLACE VIEW` template with every column at its typed default. |
 | `readiness` | `list[TemplateReadiness]` | Each tracker.answer template's inputs; with `source`, its readiness on that source. |
+| `current` | `list[CurrentRuleView]` | The current-state rule of each snapshot table. |
+| `version_rule` | `str` | How a version a question names matches the versions a source stores. |
 
 ## `tracker.duplicate_check`
 

@@ -214,16 +214,20 @@ _LIVE = {
 
 
 def _without(need: str) -> rc.Described:
-    """A source with every column the statements read, except `need`."""
+    """A source with every column the statements read, except `need` and every column an
+    alias of it reads, which would serve it."""
     described = _full_schema()
     for table in rc.REQUIRED:
         for col, family in COLUMNS_READ[table].items():
             described[table].setdefault(col, _LIVE[family])
     table, _, col = need.partition(".")
-    if col:
-        del described[table][col]
-    else:
+    if not col:
         del described[table]
+        return described
+    del described[table][col]
+    for alias in rc.ALIASES.get(table, {}).get(col, ()):
+        for live in alias.needs:
+            described[table].pop(live, None)
     return described
 
 

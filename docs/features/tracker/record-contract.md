@@ -360,27 +360,27 @@ default would answer "nothing exists". A part of an answer whose input is lackin
 out and named, and the rest is served. A column a template only displays, such as a title,
 a URL or an excerpt, renders blank when it is a default and never decides a row or a count.
 
-| Template             | Needs                                                                                           | Needs one of, or with a parameter                                                                                                                                   | Parts left out and named                                                                                                                                                         |
-| -------------------- | ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `escalation_context` | `support_cases`; `LOOM_TRACKER_RESTRICTED_REPOS_JSON.escalation`                                | —                                                                                                                                                                   | `instances`: `rel_instance_mentions`                                                                                                                                             |
-| `incident_context`   | —                                                                                               | one of: `core_incidents` and `LOOM_TRACKER_RESTRICTED_REPOS_JSON.incident`, or `slack_incidents`                                                                    | `rca`: `core_incidents` (`rca_confidence`, `rca_caused_by_prs`, `rca_fix_prs`); `lifecycle`: `slack_incidents`; `instances`: `rel_instance_mentions`                             |
-| `customer_state`     | —                                                                                               | one of its parts                                                                                                                                                    | `escalations`: `support_cases` (`org_name`, `created_at`); `instances`: the instance table (`org_name`, `state`); `incidents`: `slack_incidents` (`affected_orgs`, `created_at`) |
-| `area_incidents`     | `core_incidents`                                                                                | with `component`: `core_incidents` (`primary_component`)<br>with `path_prefix`: `core_incidents` (`top_function`)<br>with `untested`: `core_incidents` (`has_test`) | —                                                                                                                                                                                |
-| `area_escalations`   | `support_cases` (`created_at`)                                                                  | with `component`: `support_cases` (`primary_component`, `body`)<br>with `term`: `support_cases` (`body`)                                                            | —                                                                                                                                                                                |
-| `customers_in_area`  | `support_cases` (`org_name`, `created_at`, `severity_level`, `closed_at`)                       | with `component`: `support_cases` (`primary_component`, `body`)<br>with `term`: `support_cases` (`body`)                                                            | —                                                                                                                                                                                |
-| `similar_bugs`       | `qa_bugs` (`body`)                                                                              | with `component`: `qa_bugs` (`primary_component`)<br>with `version`: `qa_bugs` (`affected_versions`)                                                                | —                                                                                                                                                                                |
-| `area_open_issues`   | `github_issues` (`primary_component`)                                                           | with `severities`: `github_issues` (`severity_level`)                                                                                                               | —                                                                                                                                                                                |
-| `component_risk`     | `component_risk_snapshot` (`total_bugs`, `gap_ratio`)                                           | —                                                                                                                                                                   | —                                                                                                                                                                                |
-| `release_blockers`   | `release_items` (`issue_repo`, `status`, `issue_state`)                                         | —                                                                                                                                                                   | `fixes`: `github_prs` (`is_merged`)                                                                                                                                              |
-| `changelog`          | `github_prs` (`is_merged`, `changelog_category`, `minor_version`)                               | with `term`: `github_prs` (`changelog_entry`)                                                                                                                       | —                                                                                                                                                                                |
-| `prs_touching`       | `github_prs` (`affected_file_paths`, `is_merged`)                                               | —                                                                                                                                                                   | —                                                                                                                                                                                |
-| `person_activity`    | —                                                                                               | one of: `github_issues` (`author`), or `github_prs` (`author`)                                                                                                      | `merged`: `github_prs` (`author`); `reviewing`: `github_prs` (`reviewers`); `opened_issues`: `github_issues` (`author`); `escalated`: `support_cases` (`author`, `created_at`)   |
-| `test_gaps`          | `component_risk_snapshot` (`total_bugs`, `gap_ratio`, `bugs_without_test`)                      | —                                                                                                                                                                   | —                                                                                                                                                                                |
-| `flaky`              | `github_issues` (`is_flaky_test`)                                                               | —                                                                                                                                                                   | —                                                                                                                                                                                |
-| `slack_threads`      | `slack_threads` (`created_at`, `is_bot`)                                                        | with `channel`: `slack_threads` (`channel_name`)                                                                                                                    | —                                                                                                                                                                                |
-| `version_exposure`   | the instance table (`clickhouse_version`, `org_id`)                                             | —                                                                                                                                                                   | `running`: the instance table (`state`); `by_tier`: the instance table (`tier`, `cloud`, `state`); `top_orgs`: the instance table (`org_name`)                                   |
-| `version_limits`     | the instance table (`has_version_limit`, `version_limit_max`, `version_limit_reason`, `org_id`) | —                                                                                                                                                                   | —                                                                                                                                                                                |
-| `severity_board`     | `github_issues` (`primary_component`)                                                           | —                                                                                                                                                                   | `untested`: `github_issues` (`has_test`); `flaky`: `github_issues` (`is_flaky_test`); `bisected`: `github_issues` (`triage_bisect_outcome`)                                      |
+| Template             | Needs                                                                                                                           | Needs one of, or with a parameter                                                                                                                                   | Parts left out and named                                                                                                                                                                                         |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `escalation_context` | `support_cases`; `LOOM_TRACKER_RESTRICTED_REPOS_JSON.escalation`                                                                | —                                                                                                                                                                   | `instances`: `rel_instance_mentions`                                                                                                                                                                             |
+| `incident_context`   | —                                                                                                                               | one of: `core_incidents` and `LOOM_TRACKER_RESTRICTED_REPOS_JSON.incident`, or `slack_incidents`                                                                    | `rca`: `core_incidents` (`rca_confidence`, `rca_caused_by_prs`, `rca_fix_prs`); `lifecycle`: `slack_incidents`; `instances`: `rel_instance_mentions`                                                             |
+| `customer_state`     | —                                                                                                                               | one of its parts                                                                                                                                                    | `escalations`: `support_cases` (`org_name`, `created_at`); `instances`: the instance table (`snapshotted_at`, `is_retired`, `org_name`, `state`); `incidents`: `slack_incidents` (`affected_orgs`, `created_at`) |
+| `area_incidents`     | `core_incidents`                                                                                                                | with `component`: `core_incidents` (`primary_component`)<br>with `path_prefix`: `core_incidents` (`top_function`)<br>with `untested`: `core_incidents` (`has_test`) | —                                                                                                                                                                                                                |
+| `area_escalations`   | `support_cases` (`created_at`)                                                                                                  | with `component`: `support_cases` (`primary_component`, `body`)<br>with `term`: `support_cases` (`body`)                                                            | —                                                                                                                                                                                                                |
+| `customers_in_area`  | `support_cases` (`org_name`, `created_at`, `severity_level`, `closed_at`)                                                       | with `component`: `support_cases` (`primary_component`, `body`)<br>with `term`: `support_cases` (`body`)                                                            | —                                                                                                                                                                                                                |
+| `similar_bugs`       | `qa_bugs` (`body`)                                                                                                              | with `component`: `qa_bugs` (`primary_component`)<br>with `version`: `qa_bugs` (`affected_versions`)                                                                | —                                                                                                                                                                                                                |
+| `area_open_issues`   | `github_issues` (`primary_component`)                                                                                           | with `severities`: `github_issues` (`severity_level`)                                                                                                               | —                                                                                                                                                                                                                |
+| `component_risk`     | `component_risk_snapshot` (`computed_at`, `total_bugs`, `gap_ratio`)                                                            | —                                                                                                                                                                   | —                                                                                                                                                                                                                |
+| `release_blockers`   | `release_items` (`issue_repo`, `status`, `issue_state`)                                                                         | —                                                                                                                                                                   | `fixes`: `github_prs` (`is_merged`)                                                                                                                                                                              |
+| `changelog`          | `github_prs` (`is_merged`, `changelog_category`, `minor_version`)                                                               | with `term`: `github_prs` (`changelog_entry`)                                                                                                                       | —                                                                                                                                                                                                                |
+| `prs_touching`       | `github_prs` (`affected_file_paths`, `is_merged`)                                                                               | —                                                                                                                                                                   | —                                                                                                                                                                                                                |
+| `person_activity`    | —                                                                                                                               | one of: `github_issues` (`author`), or `github_prs` (`author`)                                                                                                      | `merged`: `github_prs` (`author`); `reviewing`: `github_prs` (`reviewers`); `opened_issues`: `github_issues` (`author`); `escalated`: `support_cases` (`author`, `created_at`)                                   |
+| `test_gaps`          | `component_risk_snapshot` (`computed_at`, `total_bugs`, `gap_ratio`, `bugs_without_test`)                                       | —                                                                                                                                                                   | —                                                                                                                                                                                                                |
+| `flaky`              | `github_issues` (`is_flaky_test`)                                                                                               | —                                                                                                                                                                   | —                                                                                                                                                                                                                |
+| `slack_threads`      | `slack_threads` (`created_at`, `is_bot`)                                                                                        | with `channel`: `slack_threads` (`channel_name`)                                                                                                                    | —                                                                                                                                                                                                                |
+| `version_exposure`   | the instance table (`snapshotted_at`, `is_retired`, `clickhouse_version`, `org_id`)                                             | —                                                                                                                                                                   | `running`: the instance table (`state`); `by_tier`: the instance table (`tier`, `cloud`, `state`); `top_orgs`: the instance table (`org_name`)                                                                   |
+| `version_limits`     | the instance table (`snapshotted_at`, `is_retired`, `has_version_limit`, `version_limit_max`, `version_limit_reason`, `org_id`) | —                                                                                                                                                                   | —                                                                                                                                                                                                                |
+| `severity_board`     | `github_issues` (`primary_component`)                                                                                           | —                                                                                                                                                                   | `untested`: `github_issues` (`has_test`); `flaky`: `github_issues` (`is_flaky_test`); `bisected`: `github_issues` (`triage_bisect_outcome`)                                                                      |
 
 The instance table is the optional table keyed by `instance_id`
 ([optional tables](#optional-tables)). `item` and `duplicates` read only required columns.
@@ -451,6 +451,70 @@ Those tables and `qa_bugs` may carry an `audience` column (`String`): a restrict
 namespace reads a row whose value its audience declares. Without the column a declared
 value admits nothing there, and the check notes it. A view whose rows all belong to one
 audience can add the column as a constant, such as `'acme' AS audience`.
+
+### Current-state rule
+
+A snapshot table holds a row per key per snapshot run, so the reads count each key once,
+from its latest row. Per key they take the row with the latest snapshot time within a
+window measured back from now, and every column they read comes from that row. A
+snapshot pipeline that stopped therefore answers empty, never with old rows presented as
+current. The rules are part of the contract, one per table (`CURRENT` in
+`server/tracker/domain/current.py`):
+
+| Table                     | Counted once per  | Latest by        | Window   | Left out                                                                                 |
+| ------------------------- | ----------------- | ---------------- | -------- | ---------------------------------------------------------------------------------------- |
+| the instance table        | `instance_id`     | `snapshotted_at` | 7 days   | a key whose latest row has `is_retired = 1`, or an `environment` other than `production` |
+| `component_risk_snapshot` | `component`       | `computed_at`    | 7 days   | —                                                                                        |
+| `release_health_snapshot` | `release_version` | `computed_at`    | 365 days | —                                                                                        |
+
+The instance table has two optional columns for the rule:
+
+| Column        | Family | Meaning                                                                                                                                                                                                                                     |
+| ------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `is_retired`  | UInt   | `1` for an instance that no longer runs. A source without it and with a `state` column reads `1` for `deleted`, `terminated` and `retired` (an alias, see [Aliases](#aliases)); a `stopped` instance resumes on the same version and counts |
+| `environment` | String | the deployment tier, such as `production` or `staging`; `''` counts as any                                                                                                                                                                  |
+
+The filters apply to a key's latest row, so an instance retired at its latest snapshot is
+left out even when an older snapshot shows it running. A source without `environment`
+counts every environment, and each answer says so. A source without the snapshot time,
+or without both `is_retired` and `state`, cannot say which rows are current: the
+templates over the table answer `not_provided` naming the column
+([optional tables](#optional-tables)). A mapped source derives `is_retired` from a mapped
+`state` in the same way.
+
+Each fleet answer (`version_exposure`, `version_limits` and a customer's `instances`)
+gives `snapshot_at`, the newest snapshot it counted, and `counted`, what it counted:
+
+```json
+{
+  "version": "3.4",
+  "instances": 1,
+  "running": 1,
+  "orgs": 1,
+  "snapshot_at": "2026-09-15T06:00:00",
+  "counted": {
+    "latest_per": "instance_id",
+    "window_days": 7,
+    "retired": "left out",
+    "environments": ["production"]
+  }
+}
+```
+
+```text
+Release 3.4: 1 instance(s) (1 running) across 1 org(s) at 2026-09-15; counted: latest per instance_id in 7 days, retired left out, environments production or unset.
+```
+
+Without an `environment` column, `environments` reads
+`any (the source has no environment column)`.
+
+**Versions.** A version a question names matches the stored version that equals it and
+every version that extends it at a dot: `3.4` matches `3.4` and `3.4.1.7`, never `3.40`. A
+trailing dot is dropped (`3.4.` is `3.4`). `version_exposure` matches the instance's
+`clickhouse_version` this way, and `version_limits` its `version_limit_max`, where one is
+set. `tracker.contract` states the rule under `version_rule` and each table's rule under
+`current`, and the check prints a `current:` line per snapshot table the source provides
+([checking a source](#checking-a-source)).
 
 ### Issue documents of a feed record
 
@@ -538,6 +602,7 @@ alias with no columns of its own is a **default** (`defaulted`): every row reads
 | `github_prs`, `core_incidents`    | `severity_level`                                                                             | `''`                                                                       |
 | `core_incidents`                  | `rca_confidence`, `rca_caused_by_prs`, `rca_fix_prs`, `rca_notes`                            | `root_cause_confidence`, `caused_by_prs`, `fix_prs`, `root_cause_notes`    |
 | `qa_bugs`                         | `severity_level`, `has_test`                                                                 | `severity`; `toUInt8(metadata.has_test.:Bool)`, else `NULL`                |
+| the instance table                | `is_retired`                                                                                 | `toUInt8(lower(toString(state)) IN ('deleted', 'terminated', 'retired'))`  |
 
 The root-cause columns have no default: a source without them, under either name, does
 not provide an incident's `rca` part, and the incident is served without it.
@@ -637,11 +702,16 @@ vector, reads:
   not provided: area_escalations, it needs support_cases, support_cases.created_at
   not provided: customers_in_area, it needs support_cases, support_cases.org_name, support_cases.created_at, support_cases.severity_level, support_cases.closed_at
   not provided: person_activity, it needs support_cases, support_cases.author, support_cases.created_at (part escalated)
+  current: component_risk_snapshot latest per component in 7 days
+  current: release_health_snapshot latest per release_version in 365 days
   features: vector=no (github_issues zero, github_prs empty), bisect=yes, merge_time=yes
 ```
 
 The count is of templates not provided; a line ending in `(part ...)` names a part a
-ready template leaves out.
+ready template leaves out. A `current:` line says how the reads count a snapshot table
+([current-state rule](#current-state-rule)); the instance table's line, left out above,
+ends `latest per instance_id in 7 days, retired left out, environments production or unset`.
+`tracker.source.check` returns the same text under its report's `current`.
 
 `--json` adds `readiness`. `tracker.source.check` returns it as a list, and
 `tracker.contract` with `source` returns the same list for a caller in the tracker org
@@ -682,7 +752,8 @@ operation.
 - `tracker.contract` ([reference](../../reference/operations/tracker.md#trackercontract)):
   the contract, its view templates and each template's inputs; with `source`, each
   template's readiness on that source and the inputs it lacks. In the dashboard, the
-  Trackers list on the Repositories page shows readiness under Check now, and a
+  Trackers list on the Repositories page shows readiness under Check now, with each
+  snapshot table's counting beside it, and a
   repository card's Details count the templates ready and not provided; from a terminal,
   `loom call tracker.contract source=<name>`; over MCP, through `loom_op`.
 - `tracker.source.set_audience` ([reference](../../reference/operations/tracker.md#trackersourceset_audience)):

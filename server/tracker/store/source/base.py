@@ -25,6 +25,7 @@ from server.settings import settings
 from server.tracker.domain import sources as _sources
 from server.tracker.domain.catalogue import TEMPLATES, parts_lacking
 from server.tracker.domain.contract import ContractFailed, ContractReport, lacking_in
+from server.tracker.domain.current import CurrentRead
 from server.tracker.domain.errors import AudienceRequired, TrackerUnavailable
 from server.tracker.domain.item_ids import (
     EARLIER_MAX,
@@ -37,6 +38,7 @@ from server.tracker.domain.relation_names import RelationNames
 from server.tracker.domain.scope import (
     CONTAINER_TABLES,
     ITEM_TABLES,
+    RESTRICTED_ONLY,
     ScopeClause,
     bugs_scope,
     scope_sql,
@@ -324,6 +326,20 @@ class SourceBase:
         await self._admit()
         rep = contract_reports.cached(self._cfg().credential)
         return rep is not None and rep.has_column(table, "audience")
+
+    async def _current(self, table: str) -> CurrentRead:
+        """`table`'s current rows on this source (`current.CURRENT`): the tier filter
+        applies where the source holds the tier column, and a restricted-only table's
+        rows carry the `audience` column its scope clause reads where the source holds
+        one, so the clause applies to each key's current row."""
+        report, _ = await self._inputs()
+        audience = table in RESTRICTED_ONLY and await self._audience_column(table)
+        return CurrentRead(
+            table,
+            self.db,
+            tier_applies=report is not None and report.tier_applies(table),
+            carry=("audience",) if audience else (),
+        )
 
     async def _restricted_clause(self, table: str, alias: str, what: str) -> ScopeClause:
         self._require_restricted(what or table)

@@ -1415,6 +1415,9 @@ type CuratorStewardship = wire.CuratorStewardship
 // CuratorWithheldOpinion is a model used by Loom operations.
 type CuratorWithheldOpinion = wire.CuratorWithheldOpinion
 
+// CurrentRuleView is a model used by Loom operations.
+type CurrentRuleView = wire.CurrentRuleView
+
 // DanglingEdges is a model used by Loom operations.
 type DanglingEdges = wire.DanglingEdges
 
@@ -5500,6 +5503,9 @@ type TestedHypothesis = wire.TestedHypothesis
 
 // TextOwner is a model used by Loom operations.
 type TextOwner = wire.TextOwner
+
+// TierFilter is a model used by Loom operations.
+type TierFilter = wire.TierFilter
 
 // TimelineStep is a model used by Loom operations.
 type TimelineStep = wire.TimelineStep

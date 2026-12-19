@@ -36246,6 +36246,8 @@ class TrackerContractOutput(TypedDict, total=False):
     tables: NotRequired[list[dict[str, Any]]]
     templates: NotRequired[dict[str, str]]
     readiness: NotRequired[list["TemplateReadiness"]]
+    current: NotRequired[list["CurrentRuleView"]]
+    version_rule: NotRequired[str]
 
 
 class TemplateReadiness(TypedDict, total=False):
@@ -36258,6 +36260,25 @@ class TemplateReadiness(TypedDict, total=False):
     parts_not_provided: NotRequired[dict[str, list[str]]]
     when_not_provided: NotRequired[dict[str, list[str]]]
     inputs: NotRequired[list[str]]
+
+
+class CurrentRuleView(TypedDict, total=False):
+    "How the reads count one snapshot table: each key once, from its latest row."
+
+    table: Required[str]
+    key: Required[str]
+    snapshot_time: Required[str]
+    retired: NotRequired[Optional[str]]
+    tier: NotRequired[Optional["TierFilter"]]
+    window_days: Required[int]
+    text: Required[str]
+
+
+class TierFilter(TypedDict, total=False):
+    "The environments a rule keeps: a row whose `column` holds one of `keep`, or ''."
+
+    column: Required[str]
+    keep: Required[list[str]]
 
 
 class TrackerDuplicateCheckInput(TypedDict, total=False):

@@ -20604,11 +20604,28 @@ export interface TemplateReadiness {
   inputs?: string[];
 }
 
+export interface CurrentRuleView {
+  table: string;
+  key: string;
+  snapshot_time: string;
+  retired?: string | null;
+  tier?: TierFilter | null;
+  window_days: number;
+  text: string;
+}
+
+export interface TierFilter {
+  column: string;
+  keep: string[];
+}
+
 export interface TrackerContractOutput {
   database: string;
   tables?: Array<Record<string, unknown>>;
   templates?: Record<string, string>;
   readiness?: TemplateReadiness[];
+  current?: CurrentRuleView[];
+  version_rule?: string;
 }
 
 export interface TrackerDuplicateCheckInput {

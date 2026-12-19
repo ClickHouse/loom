@@ -10,7 +10,8 @@ from typing import Any
 
 from server.tracker.domain.catalogue import RISK_SNAPSHOT
 from server.tracker.domain.contract import REL_DUPLICATE_OF, REL_FIXES, REL_REFERENCES
-from server.tracker.store.source.base import SourceBase
+from server.tracker.domain.current import rule_needs
+from server.tracker.store.source.base import SourceBase, no_rows
 from server.tracker.store.source.rows import (
     ISSUE_COLS,
     PR_COLS,
@@ -31,11 +32,41 @@ CELL_LIMIT = 300
 _NEVER = datetime.min
 # the severity order every ranked read shares
 SEVERITY_NAMES = ("critical", "major", "medium", "minor", "low", "unrated")
-# A release's health row is its counts: one the source defaults reads as none
+_RISK, _HEALTH_TABLE = "component_risk_snapshot", "release_health_snapshot"
+# A release's health row is its counts, read from its current snapshot: a count the
+# source defaults reads as none
 _HEALTH = (
-    "release_health_snapshot.open_blockers",
-    "release_health_snapshot.critical_untested",
-    "release_health_snapshot.total_items",
+    *rule_needs(_HEALTH_TABLE),
+    f"{_HEALTH_TABLE}.open_blockers",
+    f"{_HEALTH_TABLE}.critical_untested",
+    f"{_HEALTH_TABLE}.total_items",
+)
+# The columns a component's risk row shows, and those a test-gap row shows
+_RISK_ROW = (
+    "total_bugs",
+    "critical_bugs",
+    "open_bugs",
+    "bugs_with_test",
+    "bugs_without_test",
+    "gap_ratio",
+    "risk_score",
+    "trend_delta",
+    "core_incident_count",
+    "support_case_count",
+    "reviewer_no_test_count",
+    "avg_time_to_fix_days",
+)
+_GAP_ROW = (
+    "total_bugs",
+    "bugs_without_test",
+    "gap_ratio",
+    "risk_score",
+    "trend_delta",
+    "open_bugs",
+    "critical_bugs",
+    "core_incident_count",
+    "support_case_count",
+    "reviewer_no_test_count",
 )
 
 
@@ -336,39 +367,35 @@ class ItemReads(SourceBase):
     async def component_risk_latest(
         self, org: str, ns: str, components: list[str], *, unknown_lacks: bool = False
     ) -> dict[str, dict[str, Any]]:
-        """The newest nightly snapshot row per component (≤ 64). Snapshots
-        are repository-agnostic aggregates (counts, ratios); any tracker namespace
-        serves them. An empty dict when the source lacks the snapshot's counts:
-        `tracker.component` and the ask route call this outside the router's
+        """Each component's current snapshot row (≤ 64): its latest within the rule's
+        window (`current.CURRENT`), so a component without a recent snapshot has none.
+        Snapshots are repository-agnostic aggregates (counts, ratios); any tracker
+        namespace serves them. An empty dict when the source lacks the snapshot's
+        counts: `tracker.component` and the ask route call this outside the router's
         `needs`, as a part of their answer (`unknown_lacks`, see `lacking`)."""
         comps = sorted({str(c) for c in components if c})[:64]
         if not comps or await self.lacking(RISK_SNAPSHOT, unknown_lacks=unknown_lacks):
             return {}
+        cur = await self._current(_RISK)
+        current = cur.sql(*_RISK_ROW, key_filter="component IN {comps:Array(String)}")
         sql = f"""
-            SELECT component, toDate(computed_at) AS snapshot_date, computed_at, total_bugs,
-                   critical_bugs, open_bugs, bugs_with_test, bugs_without_test, gap_ratio,
-                   risk_score, trend_delta, core_incident_count, support_case_count,
-                   reviewer_no_test_count, avg_time_to_fix_days
-            FROM {self.db}.component_risk_snapshot
-            WHERE component IN {{comps:Array(String)}}
-            ORDER BY component, computed_at DESC
-            LIMIT 1 BY component
+            SELECT component, toDate(snapshot_at) AS snapshot_date, snapshot_at AS computed_at,
+                   {", ".join(_RISK_ROW)}
+            FROM {current}
         """
-        rows = await self._rows("risk", sql, {"comps": comps}, cache_key=comps)
+        rows = await self._rows("risk", sql, {"comps": comps, **cur.params}, cache_key=comps)
         return {str(r["component"]): r for r in rows}
 
     async def test_gap_components(
         self, org: str, ns: str, *, limit: int = 10, min_bugs: int = 20, days: int = 365
     ) -> list[dict[str, Any]]:
-        """Components by untested-bug ratio from the latest nightly snapshot
-        (the QA team's own gap formula), at least `min_bugs` bugs."""
+        """Components by untested-bug ratio, each from its current snapshot row
+        (`current.CURRENT`), at least `min_bugs` bugs."""
+        cur = await self._current(_RISK)
         sql = f"""
-            SELECT component, total_bugs, bugs_without_test, gap_ratio, risk_score, trend_delta,
-                   open_bugs, critical_bugs, core_incident_count, support_case_count,
-                   reviewer_no_test_count, toDate(computed_at) AS snapshot_date
-            FROM {self.db}.component_risk_snapshot
-            WHERE computed_at = (SELECT max(computed_at) FROM {self.db}.component_risk_snapshot)
-              AND total_bugs >= {{min_bugs:UInt32}}
+            SELECT component, {", ".join(_GAP_ROW)}, toDate(snapshot_at) AS snapshot_date
+            FROM {cur.sql(*_GAP_ROW)}
+            WHERE total_bugs >= {{min_bugs:UInt32}}
             ORDER BY gap_ratio DESC, total_bugs DESC
             LIMIT {{limit:UInt32}}
         """
@@ -376,7 +403,7 @@ class ItemReads(SourceBase):
         rows = await self._rows(
             "test_gaps",
             sql,
-            {"min_bugs": max(1, int(min_bugs)), "limit": lim},
+            {"min_bugs": max(1, int(min_bugs)), "limit": lim, **cur.params},
             cache_key=[min_bugs, lim],
         )
         return [
@@ -394,21 +421,22 @@ class ItemReads(SourceBase):
         # The health row reads an optional table; a source without it, not
         # known to have it, or without its counts, answers the blockers alone
         # instead of failing the read or claiming no blocker.
-        health = (
-            f"""
+        params: dict[str, Any] = {"v": version, "repos": repos}
+        health = ""
+        if not await self.lacking(_HEALTH, unknown_lacks=True):
+            cur = await self._current(_HEALTH_TABLE)
+            snapshot = cur.sql(
+                "open_blockers",
+                "critical_untested",
+                "total_items",
+                key_filter="release_version = {v:String}",
+            )
+            health = f"""
             UNION ALL
-            SELECT 'health', 'health', '', '', '', computed_at,
-                   open_blockers, critical_untested, total_items, toDate(computed_at)
-            FROM (
-                SELECT computed_at, open_blockers, critical_untested, total_items
-                FROM {self.db}.release_health_snapshot
-                WHERE release_version = {{v:String}}
-                ORDER BY computed_at DESC
-                LIMIT 1
-            )"""
-            if not await self.lacking(_HEALTH, unknown_lacks=True)
-            else ""
-        )
+            SELECT 'health', 'health', '', '', '', snapshot_at,
+                   open_blockers, critical_untested, total_items, toDate(snapshot_at)
+            FROM {snapshot}"""
+            params.update(cur.params)
         sql = f"""
             SELECT 'blocker' AS item_kind,
                    concat(issue_repo, '#', toString(issue_number)) AS item_ref,
@@ -418,9 +446,7 @@ class ItemReads(SourceBase):
             FROM {self.db}.release_items FINAL
             WHERE release_version = {{v:String}} AND issue_repo IN {{repos:Array(String)}}{health}
         """
-        rows = await self._rows(
-            "release", sql, {"v": version, "repos": repos}, cache_key=[version, repos]
-        )
+        rows = await self._rows("release", sql, params, cache_key=[version, repos])
         return sorted(rows, key=lambda r: (str(r.get("item_kind")), str(r.get("item_ref"))))
 
     async def release_blockers_with_fixes(

@@ -26,6 +26,7 @@ from typing import Any
 
 from server.tracker.app import source as tsource
 from server.tracker.domain import catalogue as cat
+from server.tracker.domain.current import counted_text
 from server.tracker.domain.errors import NotProvided, TrackerUnavailable
 from server.tracker.store.source import TrackerSource
 
@@ -389,6 +390,20 @@ def _d(v: Any) -> str:
     return str(v or "")[:10]
 
 
+def _as_of(d: dict[str, Any]) -> str:
+    """When the newest current row a fleet read counted was snapshotted ("at 2026-09-15"),
+    or that its window holds none."""
+    return (
+        f"at {_d(d['snapshot_at'])}" if d.get("snapshot_at") else "with no snapshot in the window"
+    )
+
+
+def _counted(d: dict[str, Any], sep: str) -> str:
+    """What a read over a snapshot table's current rows counted, after `sep`; "" for any
+    other read."""
+    return f"{sep}counted: {counted_text(d['counted'])}" if d.get("counted") else ""
+
+
 def render_lines(ans: TrackerAnswer, *, max_rows: int = 5) -> list[str]:
     """Prose lines a record answer can carry: a head per served section and
     up to `max_rows` cited rows; a `restricted_required` section is one line
@@ -423,8 +438,10 @@ def _served_lines(s: Section, max_rows: int) -> list[str]:
         return _render_dict(s, rows, max_rows)
     if s.template == "severity_board":
         return _render_board(s, rows, max_rows)
+    # rows read over a snapshot table's current rows say what they counted
+    counted = _counted(rows[0], "; ") if rows and isinstance(rows[0], dict) else ""
     return [
-        f"{s.title} ({len(rows)} shown; searched {s.template}):",
+        f"{s.title} ({len(rows)} shown; searched {s.template}{counted}):",
         *("- " + _row_line(s.template, r) for r in rows[:max_rows]),
     ]
 
@@ -604,9 +621,9 @@ def _render_dict(s: Section, d: dict[str, Any], max_rows: int) -> list[str]:
         if "instances" in d:
             inst = d["instances"] or {}
             said.append(
-                f"{inst.get('count', 0)} instance(s) ({inst.get('running', 0)} running; versions "
-                f"{', '.join(inst.get('versions') or []) or 'n/a'}; "
-                f"tiers {', '.join(inst.get('tiers') or []) or 'n/a'})"
+                f"{inst.get('count', 0)} instance(s) {_as_of(inst)} ({inst.get('running', 0)} "
+                f"running; versions {', '.join(inst.get('versions') or []) or 'n/a'}; "
+                f"tiers {', '.join(inst.get('tiers') or []) or 'n/a'}{_counted(inst, '; ')})"
             )
         if "incidents" in d:
             said.append(f"{len(d['incidents'])} incident(s) affecting them")
@@ -623,7 +640,7 @@ def _render_dict(s: Section, d: dict[str, Any], max_rows: int) -> list[str]:
         running = f"({d['running']} running) " if "running" in d else ""
         lines.append(
             f"Release {d.get('version')}: {d.get('instances')} instance(s) {running}"
-            f"across {d.get('orgs')} org(s), snapshot {_d(d.get('snapshot'))}."
+            f"across {d.get('orgs')} org(s) {_as_of(d)}{_counted(d, '; ')}."
         )
         for r in (d.get("by_tier") or [])[:max_rows]:
             lines.append(

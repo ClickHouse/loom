@@ -6125,6 +6125,17 @@ type CuratorWithheldOpinion struct {
 	Title     string `json:"title"`
 }
 
+// CurrentRuleView is a model used by Loom operations.
+type CurrentRuleView struct {
+	Table        string               `json:"table"`
+	Key          string               `json:"key"`
+	SnapshotTime string               `json:"snapshot_time"`
+	Retired      Optional[string]     `json:"retired,omitempty"`
+	Tier         Optional[TierFilter] `json:"tier,omitempty"`
+	WindowDays   int64                `json:"window_days"`
+	Text         string               `json:"text"`
+}
+
 // DanglingEdges is a model used by Loom operations.
 type DanglingEdges struct {
 	Sampled  *int64            `json:"sampled,omitempty"`
@@ -22416,6 +22427,12 @@ type TextOwner struct {
 	Redraft    *string `json:"redraft,omitempty"`
 }
 
+// TierFilter is a model used by Loom operations.
+type TierFilter struct {
+	Column string   `json:"column"`
+	Keep   []string `json:"keep"`
+}
+
 // TimelineStep is a model used by Loom operations.
 type TimelineStep struct {
 	Kind          string    `json:"kind"`
@@ -22544,6 +22561,8 @@ type TrackerContractOutput struct {
 	Tables      *[]map[string]json.RawMessage `json:"tables,omitempty"`
 	Templates   *map[string]string            `json:"templates,omitempty"`
 	Readiness   *[]TemplateReadiness          `json:"readiness,omitempty"`
+	Current     *[]CurrentRuleView            `json:"current,omitempty"`
+	VersionRule *string                       `json:"version_rule,omitempty"`
 }
 
 // TrackerDuplicateCheckInput is the request to tracker.duplicate_check.
