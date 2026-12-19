@@ -8,6 +8,15 @@ from uuid import UUID, uuid4
 from fastapi import HTTPException
 
 from server.core.model_work_gate import get_model_work_gate
+from server.core.provider_keys import environment_provider_key
+from server.embedding.embedder import (
+    LOCAL_EXTRA_FIX,
+    KeysMissing,
+    LocalExtraMissing,
+    cannot_embed,
+    local_extra_missing_reason,
+    missing_key_reason,
+)
 from server.insights.api.models_provider_setup import ProviderResetInput, ProviderSaveResult
 from server.insights.app.provider_activation import _open_active, rebuild_required
 from server.insights.app.provider_runtime import (
@@ -47,6 +56,8 @@ async def _reset_locked(request: ProviderResetInput) -> ProviderSaveResult:
         return ProviderSaveResult(
             config_id=str(active["config_id"]) if active else "", state="active"
         )
+    if refusal := environment_embedder_refusal():
+        raise HTTPException(409, refusal)
     saved = _open_active(active["envelope"])
     current = (
         saved.embedding.provider,
@@ -82,3 +93,29 @@ async def _reset_locked(request: ProviderResetInput) -> ProviderSaveResult:
     ):
         apply_environment_configuration()
     return ProviderSaveResult(config_id=str(config_id), state="queued" if rebuild else "active")
+
+
+def environment_embedder_refusal() -> str:
+    """Why a reset to the environment's settings would leave nothing embedding: the reset
+    drops the saved keys (`apply_environment_configuration`), so the environment's
+    embedder needs its key in this process's environment, as a save needs one for its
+    provider, and a local one needs `fastembed` here. It judges the environment's
+    embedder, not the saved one this process serves. '' when it can embed."""
+    provider, model = environment_embedding()[:2]
+    provider = provider.strip().lower()
+    consequence = (
+        "after a reset nothing would embed, and the server and workers would refuse to start"
+    )
+    reason = cannot_embed(provider, environment_provider_key)
+    if isinstance(reason, KeysMissing):
+        return (
+            f"{missing_key_reason(model, reason.keys)}, which this server's environment does "
+            f"not set: {consequence}. Set it in the environment of every server and workers "
+            "process first, or keep the saved configuration."
+        )
+    if isinstance(reason, LocalExtraMissing):
+        return (
+            f"{local_extra_missing_reason(model)}: {consequence}. {LOCAL_EXTRA_FIX} Or keep "
+            "the saved configuration."
+        )
+    return ""

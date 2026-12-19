@@ -370,6 +370,124 @@ Without it, the new pods stop at their preflight:
   no background loop runs (erasure recovery, retention, embeddings, code indexing) until
   an admin grants it.
 
+## Embedding key at boot
+
+Every Loom server and workers process refuses to boot when the embedder it serves needs a
+key it does not have: `text-embedding-3-*` without `OPENAI_API_KEY` (and no keyless
+inference gateway), or `gemini-embedding-001` without `GEMINI_API_KEY` or
+`GOOGLE_API_KEY`, neither in its environment nor in the configuration saved in Settings →
+Models & keys, except while the gateway check refuses the saved configuration, whose hold
+stops model work. The Helm chart's default embedder is `text-embedding-3-large`. An older
+build served such a process with the fake n-gram embedder and wrote its vectors under
+`fake-ngram-<LOOM_EMBEDDING_DIM>`, while its code-index reads asked for the configured
+model's label and found none of them
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 541).
+
+Before the upgrade, check the running deployment: `/v1/health` lists
+`embedder_key_missing`, and `fake_embedding` is true. Or run `loom doctor` from the new
+image with the deployment's settings, `LOOM_JWT_SECRET` included. Where no configuration
+saved in Settings → Models & keys serves, its `problem:embedder_key_missing` line fails
+for the environment's embedder, with the key to set. Where one serves, the doctor opens
+it with that secret, as a server does, and reads its embedder and which keys it holds. A
+dashboard save keeps only the keys typed in the form or saved before, never the
+environment's, so the line fails, naming the saved configuration, when neither it nor
+the environment holds the key its embedder needs, and when it saves that key empty,
+which the environment's key does not replace. The line warns when the saved embedder has
+its key but the environment's embedder lacks one, as a reset to the environment's
+settings would be refused, when that secret does not open the saved configuration, when
+the doctor cannot read the saved configurations, naming what stopped the read, and while
+the gateway check refuses the saved configuration, which
+`problem:model_configuration_refused` names. A `local` model without the `fastembed`
+package (a server installed without its `local-embedder` extra) refuses to boot the same
+way, whether the environment or the saved configuration names it, and the doctor grades
+its `problem:local_embedder_extra_missing` line as it grades the key, except that the
+line fails in each of those cases where a search rerank default names `builtin:local`:
+the server refuses that default before it reads any saved configuration. The running
+deployment
+does not show this case: an older build boots
+without the package, fails each call that embeds, and its `/v1/health` shows
+`fake_embedding: false`. Check the environment the processes run in instead:
+`python -c "import fastembed"` in the new image, or the new build's `loom doctor` there.
+
+Without the key, the new pods stop at boot, with the key named in their log:
+
+- A rolling update of the web Deployment stalls while the old pods keep serving, until its
+  `progressDeadlineSeconds` marks the rollout failed.
+- With `cache.volume: existingClaim` the web Deployment uses the `Recreate` strategy: the
+  old pod stops first, and no op is served until the key is set.
+- With `workers.enabled` the workers StatefulSet has no progress deadline. Its pods are
+  replaced one at a time and the first new one stops, and with `workers.replicaCount: 1`
+  no background loop runs until the key is set.
+- A Compose stack's single server stops; nothing is served until the key is set.
+
+With no configuration saved in Settings → Models & keys, or a reset to the environment's,
+a process refuses before it enrolls as a provider participant, so these restarts leave
+nothing for a later model change to wait on. A saved configuration that lacks the key is
+refused only once it loads, after the process enrolled: each such boot leaves a
+participant row that the next model change waits on until it is retired
+([where a stopped participant can be retired](../architecture/provider-reconfiguration.md#where-a-stopped-participant-can-be-retired)).
+
+Two ways through:
+
+- Set the key (`secrets.extra.OPENAI_API_KEY` in the chart, the `.env` under Compose), or
+  save it in Settings → Models & keys on a server that still runs. The environment's key
+  does not replace a key the saved configuration saves empty, which a save accepts only
+  behind a keyless inference gateway: save that one in Settings → Models & keys on a
+  server that still runs, or, where none runs, start one with the gateway that
+  configuration was saved under (`LOOM_INFERENCE_TOKEN_URL`, or
+  `LOOM_INFERENCE_WORKLOAD_TOKEN_MODE=bearer`;
+  [through an inference gateway](../getting-started/models-and-keys.md#through-an-inference-gateway)),
+  which needs no key, and save it there. The embedding settings do not change, so the
+  release rolls with no publication. Then rebuild the vectors the older build wrote under
+  `fake-ngram-<dim>`, as below; some stores have no command.
+- Keep serving those vectors as they are: set `LOOM_EMBEDDING_MODEL=fake-ngram-<dim>` at
+  the width the tables store. That is a change of embedding space, so a Compose deployment
+  publishes it (`loom deployment publish --yes`) and a Helm upgrade carries a new
+  `mustMatchChange.publish` token ([kubernetes](./kubernetes.md)). Search ranks by
+  character overlap until a real embedder replaces it. Choosing that embedder in
+  Settings → Models & keys runs the provider rebuild, which embeds every store searched
+  by meaning again under it, the `fake-ngram-<dim>` rows included
+  ([rebuild staging](../architecture/provider-reconfiguration.md#rebuild-staging)): this
+  is the way that rebuilds every such store. The dashboard refuses an embedding change while a
+  vector table is not a local MergeTree table.
+
+A search by meaning reads only the vectors of the model it serves. After the first way,
+these rebuild the stores they cover
+([maintenance](./maintenance.md#re-embed-and-re-extract)):
+
+- `loom reembed`: memory, entity and conversation vectors.
+- `loom code backfill --org <org> --namespace <ns> --embed`: a code index, read again at
+  its branch tip, each chunk without a vector of the served model embedded
+  ([code index operations](./code-index-operations.md#first-index)).
+- `loom rechunk --org <org> --namespace <ns> --apply`: the namespace's text documents.
+  It skips each file `knowledge.ingest` stored and names it under `to ingest again:`; a
+  new `knowledge.ingest` of its original (`GET /v1/knowledge.download` serves it)
+  embeds it again
+  ([re-chunking](../features/knowledge.md#re-chunking-stored-documents)).
+- `loom rechunk --org <org> --namespace <ns> --source <name> --apply`, for each source
+  `loom knowledge source list --namespace <ns>` shows with `access: mirrored`: that
+  source's copies. They live in the namespace's
+  [mirror](../architecture/document-sources.md#the-mirror), which the namespace-wide run
+  does not read, and the source's sync leaves an unchanged copy's chunks as they are.
+  Only a deployment with mirrored sources (`LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED`, off
+  by default) has such copies.
+
+No command rebuilds the other stores the older build wrote under `fake-ngram-<dim>`. The
+verbatim conversation chunks (`loom.memory_chunks`), session and entity summaries,
+categories and code summaries stay out of every search by meaning until a write replaces
+them under the served model, and a cached code answer is computed again. The tracker
+embedding pass embeds the items of its window again.
+
+A `compatible` embedder with no `LOOM_EMBEDDING_API_KEY` starts on the new build and is
+called without a key, where an older build served the fake n-gram embedder for it. At a
+host that is not loopback, a restricted namespace's embedding calls are then refused, a
+request with 503 `MODEL_ENDPOINT_INSECURE` and a background job by holding its batch, until
+`LOOM_MODEL_ENDPOINT_INSECURE_ALLOWED` lists the host or, at an https endpoint,
+`LOOM_EMBEDDING_API_KEY` is set
+([model endpoint posture](../architecture/security.md#model-endpoint-posture)). Once the
+rollout ends, the same steps rebuild the vectors the older build wrote under
+`fake-ngram-<dim>` in the stores they cover.
+
 ## The document extractor
 
 The extractor holds no state, and a server reads only the capabilities and artifact fields it knows. When a release
@@ -704,7 +822,9 @@ Upgrading to the first release after 1.4 does not roll: it is
    the mirror's packs through a tier checkout (rule 64). Save a local embedder in Admin ›
    Models only then as well, when the previous build cannot read one: a process of that
    build refuses to start on one, and one already running stops applying model changes
-   (rule 177).
+   (rule 177). The same holds for a `compatible` embedder saved without a key, when the
+   previous build requires one: its processes apply the configuration and serve the fake
+   n-gram embedder for it (rule 541).
 9. A deployment with `LOOM_CODE_ASK_MEMORY_NAMESPACE` set, now or at any time before,
    that moves from a build whose cached `code.ask` answers do not name the memory they
    quoted (one before `086_code_answer_memory_scope.sql`) to one that does, a roll
@@ -1713,13 +1833,15 @@ DELETE FROM loom.memory_usage_events
 WHERE credited_at < now() - INTERVAL (<days> - 1) DAY
 ```
 
-Before rolling back to a build that
-cannot read a local embedder saved in Admin › Models, reset the model settings to the
-environment (Admin › Models, or `POST /v1/admin/models/reset`), once any model change in
-progress has finished: a queued, validating, rebuilding or failed change refuses the
-reset. A failed one is retried (Retry rebuild in Admin › Models, or
-`POST /v1/admin/models/retry`) until it commits, or discarded when it never switched
-stored vectors (Discard change, or `POST /v1/admin/models/discard`). The reset compares the saved model with
+Before rolling back to a build that cannot read a local embedder saved in Admin › Models,
+reset the model settings to the environment (Admin › Models, or
+`POST /v1/admin/models/reset`), once any model change in progress has finished: a queued,
+validating, rebuilding or failed change refuses the reset, and so does an environment
+whose embedder lacks its key, or names the local embedder where the server's environment
+lacks the fastembed package of the local-embedder extra. A failed change is retried
+(Retry rebuild in Admin › Models, or `POST /v1/admin/models/retry`) until it commits, or
+discarded when it never switched stored vectors (Discard change, or
+`POST /v1/admin/models/discard`). The reset compares the saved model with
 the environment each process started with, not an edited `.env` file. Where that
 environment already names the saved local model and its width (the standalone stack's
 `LOOM_EMBEDDING_MODEL=local`), the reset rebuilds nothing; otherwise it queues a rebuild

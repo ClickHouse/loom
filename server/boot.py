@@ -13,7 +13,7 @@ import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NoReturn
 
 from server.core.background import register_deferred_task
 from server.core.logging_config import log_value
@@ -92,6 +92,10 @@ def run_boot_migrations_if_enabled(
 
 class InsecureBindRefused(RuntimeError):
     """A server others can reach would start without its safeguards."""
+
+
+class EmbedderRefused(RuntimeError):
+    """The served embedder cannot embed in this process, so the process does not start."""
 
 
 def require_safe_bind(
@@ -377,12 +381,8 @@ def require_local_rerank_package() -> None:
     such search would go without its rerank. The settings load leaves this to the server,
     so a script that only reads the settings runs without the package. Settings only: run
     before anything touches a store."""
-    from server.settings import local_rerank_refusal
-
-    served = settings.local_reranker_aliases()
-    for env, name in settings.rerank_defaults().items():
-        if refusal := local_rerank_refusal(name, served):
-            raise RuntimeError(f"refusing to start: {env}={name}: {refusal}")
+    if refusal := settings.rerank_default_refusal():
+        raise RuntimeError(f"refusing to start: {refusal}")
 
 
 def warn_body_pools(memory: float | None = None) -> bool:
@@ -1177,24 +1177,52 @@ async def _provider_configuration_exists(ch: Any) -> bool:
     return bool(exists["n"] == 1)
 
 
+async def held_configurations(ch: Any) -> tuple[list[dict[str, Any]], bool]:
+    """The model provider configurations, newest first, from the store that holds them
+    now, and whether that is ClickHouse under the Postgres authority: until
+    `COPY_PROVIDERS` has passed, the Postgres table holds none of them, so a saved or
+    pending configuration would read as absent there."""
+    from server.core import mode_steps, pg
+    from server.core.ch import sequential_reads
+    from server.insights.store import provider_configuration
+
+    uncopied = pg.enabled() and bool(await mode_steps.open_steps([COPY_PROVIDERS]))
+    # In order: a replica that has not seen a committed or pending row would answer as if
+    # there were none.
+    with sequential_reads():
+        if uncopied:
+            return await provider_configuration.clickhouse_configurations(ch), True
+        return await provider_configuration.configurations(ch=ch), False
+
+
+async def held_configuration_rows(ch: Any) -> list[dict[str, Any]]:
+    """The rows of `held_configurations`; an empty list when there is no table or database
+    yet, as before the first migrations nothing is saved. Any other failure is raised, for
+    the caller to grade. The boot's early embedder check (`require_environment_embedder`)
+    and `loom doctor` both read them."""
+    from server.core.ch import BEFORE_MIGRATIONS_CODES
+    from server.core.ch_errors import error_code
+
+    try:
+        rows, _ = await held_configurations(ch)
+    except Exception as e:
+        if error_code(e) in BEFORE_MIGRATIONS_CODES:
+            return []
+        raise
+    return rows
+
+
 async def _admit(ch: Any, *, discard_failed: bool) -> dict[str, Any] | None:
     """Refuse the files while a model change is pending; with `discard_failed`, return one
     that failed before publication for the caller to discard. Under Postgres, until
     `COPY_PROVIDERS` has passed, admit on the ClickHouse rows and copy them only once
     admitted."""
-    from server.core import mode_steps, pg
-    from server.core.ch import query_tag, sequential_reads
+    from server.core import mode_steps
+    from server.core.ch import query_tag
     from server.erasure.domain.scopes import Unfinished
     from server.insights.domain.provider_setup import pending_configuration
-    from server.insights.store import provider_configuration
 
-    uncopied = pg.enabled() and bool(await mode_steps.open_steps([COPY_PROVIDERS]))
-    # In order: a replica that has not seen the pending row would let the DDL through.
-    with sequential_reads():
-        if uncopied:
-            rows = await provider_configuration.clickhouse_configurations(ch)
-        else:
-            rows = await provider_configuration.configurations(ch=ch)
+    rows, uncopied = await held_configurations(ch)
     pending = pending_configuration(rows)
     if pending is not None and not (discard_failed and _before_publication(pending)):
         raise RuntimeError(
@@ -1336,9 +1364,9 @@ async def provider_report() -> None:
     One INFO line naming the LLM provider/model an unset
     LOOM_LLM_PROVIDER was inferred to and from what (silent when explicit).
     Then the embedder dim probe, which catches a LOOM_EMBEDDING_MODEL vs
-    LOOM_EMBEDDING_DIM mismatch; it falls back gracefully for a fake/keyless
-    embedder. Last, a warning per knowledge window setting past the embedder's
-    limit, which its windows are cut at instead.
+    LOOM_EMBEDDING_DIM mismatch; when the probe fails, the width stays
+    LOOM_EMBEDDING_DIM. Last, a warning per knowledge window setting past the
+    embedder's limit, which its windows are cut at instead.
     """
     from server.embedding import embedder as _embedder_mod
     from server.llm.client import log_conflict_resolver_resolution, log_llm_provider_resolution
@@ -1877,6 +1905,98 @@ def install_drain_on_sigterm() -> bool:
 
     signal.signal(signal.SIGTERM, _handler)
     return True
+
+
+def embedder_refusal() -> Exception | None:
+    """Why the configured embedder cannot embed in this process: a provider that needs a
+    key this process lacks (`EmbedderKeyMissing`; an OpenAI model behind a keyless
+    inference gateway needs none), or the local embedder without the `fastembed` package
+    of the local-embedder extra. None when it can, and for a model name no provider
+    serves, which is left to its build, raising on each use."""
+    from server.embedding.embedder import (
+        LOCAL_EXTRA_FIX,
+        EmbedderKeyMissing,
+        KeysMissing,
+        LocalExtraMissing,
+        cannot_embed,
+        local_extra_missing_reason,
+        provider_for,
+        served_model_label,
+    )
+
+    model = settings.embedding_model
+    try:
+        label = served_model_label(model)
+        provider = provider_for(label)
+    except ValueError:
+        return None
+    reason = cannot_embed(provider)
+    if isinstance(reason, KeysMissing):
+        # What building the served model raises, naming its stored label.
+        return EmbedderKeyMissing(label, provider)
+    if isinstance(reason, LocalExtraMissing):
+        return EmbedderRefused(f"{local_extra_missing_reason(model)}. {LOCAL_EXTRA_FIX}")
+    return None
+
+
+def _refuse_embedder(refused: Exception) -> NoReturn:
+    """Logged first, so the reason heads the startup failure's traceback."""
+    logging.getLogger(__name__).error("Embedder: %s", refused)
+    raise refused
+
+
+async def require_environment_embedder(ch: Any) -> None:
+    """Raise `embedder_refusal` before this process enrolls as a provider participant, when
+    the environment's embedder cannot embed and the environment's model settings and keys
+    are the ones served (`held_configuration_rows`): no configuration saved in Settings →
+    Models & keys is committed, a reset to the environment's is, or there is no table or
+    database yet. Return otherwise: a committed saved configuration, or rows that cannot
+    be read, leave the refusal to `require_embedder`. Under the Postgres authority it
+    reads Postgres before `require_storage_authority`, so it first refuses a Postgres that
+    is not the deployment ClickHouse records, as `start_postgres` does: another
+    deployment's configurations would decide the refusal. Neither writes. Why it runs
+    before enrolling: docs/architecture/llm-architecture.md#selection."""
+    from server.core import pg_profile
+    from server.insights.domain.provider_setup import environment_serves
+
+    if (refused := embedder_refusal()) is None:
+        return
+    await pg_profile.check_recorded_deployment(ch)
+    try:
+        rows = await held_configuration_rows(ch)
+    except Exception:  # noqa: BLE001 — rows that cannot be read leave the refusal to require_embedder
+        return
+    if environment_serves(rows):
+        _refuse_embedder(refused)
+
+
+def require_embedder() -> None:
+    """Refuse to start a process whose served embedder cannot embed (`embedder_refusal`),
+    rather than serve with every embedding call failing. Runs once the saved model
+    configuration is loaded, the first point its keys are known. In the server,
+    `require_environment_embedder` has refused before enrolling where none is committed.
+    Where a saved configuration is applied, the refusal names it, with the cause and fix
+    `loom doctor` prints (`saved_embedder_gap`): the environment's key does not replace
+    one it saves empty.
+
+    Skipped while the gateway check refuses the committed configuration: its keys are
+    not installed, model work is held until a replacement is saved, so nothing embeds,
+    and the process has to start for the dashboard that saves the replacement."""
+    from server.embedding.embedder import saved_embedder_gap
+    from server.insights.app.provider_runtime import applied_saved_embedder, refused_configuration
+
+    if refusal := refused_configuration():
+        logging.getLogger(__name__).warning(
+            "Embedder not checked: model work is held, as the saved model configuration "
+            "is not applied: %s",
+            refusal,
+        )
+        return
+    if (saved := applied_saved_embedder()) and (gap := saved_embedder_gap(saved)):
+        _, cause, fix = gap
+        _refuse_embedder(EmbedderRefused(f"{cause[:1].upper()}{cause[1:]}. {fix}"))
+    if (refused := embedder_refusal()) is not None:
+        _refuse_embedder(refused)
 
 
 def build_embedder() -> None:
