@@ -3113,6 +3113,7 @@ pub(crate) const NO_REPLAY_OPS: &[&str] = &[
     "namespace.list",
     "org.create",
     "org.delete",
+    "org.scim.issue",
     "org.sso.set",
     "org.update",
     "question.ask",

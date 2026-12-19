@@ -6523,6 +6523,7 @@ OPS: dict[str, OpSpec] = {
         100,
         True,
         False,
+        replays=False,
     ),
     "org.scim.revoke": OpSpec(
         "org.scim.revoke",
