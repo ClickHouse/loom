@@ -1966,8 +1966,9 @@ process recounts a namespace's live rows), in [configuration: auth](../reference
 - A `breadth_within` leaf keyed by agent, user or session reads the marked calls recorded under the two labels of the
   judged call, so a marked call recorded under a third does not make it unknown: an HTTP call that sent no agent is
   recorded under `-`, and a call that sends the agent `*` reads `*` for both labels. For a leaf keyed by user or
-  session the two labels are the one without the white space around it (`-` when nothing is left) and the one the call
-  is recorded under. A leaf keyed by `actor` reads the marked calls of the token's subject, whatever labels they carry.
+  session the two labels are the one the call's exposure rows carry, which has no white space around it (`-` when
+  nothing is left), and the one the call is recorded under. A leaf keyed by `actor` reads the marked calls of the
+  token's subject, whatever labels they carry.
 - `$args.<field>` reads the call's own arguments. A call addressed by a row's id carries `memory_id` and no
   `memory_key`, so a rule for such an op references `$args.memory_id`. A leaf that references a field the call does
   not carry is unresolved and does not hold: a `require` rule over it denies the call and a `forbid` rule does not.

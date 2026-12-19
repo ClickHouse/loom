@@ -232,7 +232,8 @@ def test_a_pin_by_agent_user_or_session_reads_the_marked_calls_under_both_labels
                 assert part.count(pin) == 1, (key, read, pin)
         assert (c.params["p_org"], c.params["p_ns"]) == ("acme", "shop"), key
         assert c.params["p_ops"] == ["memory.search"], key
-        # A call judged in its handler has one label for both reads.
+        # A call judged in its handler has one label for both reads where the label has no
+        # white space around it and is not empty.
         c = rules.compile_breadth(leaf, _ctx(**own))
         assert c is not None and c.params["p_recorded"] == [filed[at]] == [c.params[parameter]], key
         # A label sent empty: the count is bound to `-`, which an exposure row holds for an
@@ -258,6 +259,29 @@ def test_a_pin_by_agent_user_or_session_reads_the_marked_calls_under_both_labels
     assert c is not None and "p_recorded" not in c.params
     marker, _, exposures = c.sql.partition(") AS protected_history")
     assert "subject = {p_actor:String}" in marker and "actor = {p_actor:String}" in exposures
+
+
+@pytest.mark.parametrize(
+    ("recorded", "counted", "both"),
+    [(" ada ", "ada", [" ada ", "ada"]), ("", "-", ["", "-"])],
+    ids=["space on both sides", "empty"],
+)
+def test_a_call_judged_in_its_handler_reads_the_marked_calls_under_both_labels(
+    recorded, counted, both
+):
+    """Fails when a breadth leaf keyed by user or session, in a context with no
+    `exposed_as` (a call judged in its handler) whose ledger row is filed under a label
+    with white space around it or under an empty one, reads the marked calls under
+    another pair than the label the row is filed under and the label the leaf counts
+    under: the one without the white space, `-` when nothing is left. Fails also when a
+    leaf keyed by agent counts under, or reads the marked calls under, another label than
+    the agent the row is filed under."""
+    ctx = _ctx(agent=recorded, user_id=recorded, session_id=recorded)
+    for key, _column, parameter in _KEYED:
+        leaf = rules.BreadthWithin(op="breadth_within", within="1h", cmp="gt", value=1, key=key)
+        c = rules.compile_breadth(leaf, ctx)
+        expected = (recorded, [recorded]) if key == "agent" else (counted, both)
+        assert c is not None and (c.params[parameter], c.params["p_recorded"]) == expected, key
 
 
 class _Marked(_CH):

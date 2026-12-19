@@ -493,12 +493,13 @@ async def _policy(op: str, query: Any) -> bool:
     enforcing rule denies. The leg is judged under the agent, user and session the ledger
     row of the call that asked for it is filed under (`policy_gate.kept_labels`), as that
     call is. A `breadth_within` leaf is bound to the leg query's agent and user, `-` for
-    an empty one, and to `-` for the session (`exposed_as`): the three a call of `op`
-    sent directly binds it to. Where the request holds no kept call (a pipeline, or the
-    mode `off`) those three are the labels too. The deny is returned, not raised: the
-    gate is shielded and may end after the wall cancelled its leg, when nothing awaits it
-    (`asyncio.shield` drops its callback once the outer wait is done), and an exception
-    there would be left unretrieved."""
+    an empty one, and to `-` for the session (`exposed_as`), the user without the white
+    space around it: the three a call of `op` sent directly binds it to. Where the
+    request holds no kept call (a pipeline, or the mode `off`) the three of `exposed_as`
+    are the labels too. The deny is returned, not raised: the gate is shielded and may
+    end after the wall cancelled its leg, when nothing awaits it (`asyncio.shield` drops
+    its callback once the outer wait is done), and an exception there would be left
+    unretrieved."""
     from server.identity.app.policy_gate import PolicyForbiddenError, gate, kept_labels
     from server.operations.registry import OPERATIONS_BY_NAME
 
