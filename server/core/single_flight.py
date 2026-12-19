@@ -5,18 +5,22 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import math
+import time
 from collections.abc import Callable, Coroutine, Hashable
 from contextvars import Context
 from typing import Any
 
 
 class SingleFlight[K: Hashable, T]:
-    """One caller's tasks by key, each answering a `T`. A caller keeps its own instance,
-    so its keys and answers are its own."""
+    """One caller's tasks by key, each answering a `T`, and when each started on `clock`.
+    A caller keeps its own instance, so its keys and answers are its own."""
 
-    def __init__(self) -> None:
-        # The task running for each key; an entry leaves when its task ends.
-        self._running: dict[K, asyncio.Future[T]] = {}
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+        # The task running for each key and the clock's reading when it started; an entry
+        # leaves when its task ends or a newer task for its key replaces it.
+        self._running: dict[K, tuple[asyncio.Future[T], float]] = {}
+        self._clock = clock
 
     async def run(
         self,
@@ -38,26 +42,38 @@ class SingleFlight[K: Hashable, T]:
         make: Callable[[], Coroutine[Any, Any, T]],
         *,
         context: Context | None = None,
+        max_age_s: float = math.inf,
     ) -> asyncio.Future[T]:
-        """The task running for `key`, else `make()` started now as one in `context`; for a
-        caller that does not wait for the answer (a refresh behind a cached one)."""
-        if self.running(key):
-            return self._running[key]
+        """The task running for `key` (`running`), else `make()` started now as one in
+        `context`; for a caller that does not wait for the answer (a refresh behind a cached
+        one). A task too old to join runs on to its end, and the new one is the key's task
+        for the callers after this one."""
+        if (task := self.running(key, max_age_s=max_age_s)) is not None:
+            return task
         task = asyncio.get_running_loop().create_task(make(), context=context)
-        self._running[key] = task
+        self._running[key] = (task, self._clock())
         task.add_done_callback(functools.partial(self._finished, key))
         return task
 
-    def running(self, key: K) -> bool:
-        """Whether a task for `key` runs on this event loop: `start` joins it rather than
-        starting another."""
-        task = self._running.get(key)
-        return (
-            task is not None and not task.done() and task.get_loop() is asyncio.get_running_loop()
-        )
+    def running(self, key: K, *, max_age_s: float = math.inf) -> asyncio.Future[T] | None:
+        """The task for `key` that runs on this event loop and started less than
+        `max_age_s` ago, which `start` joins rather than starting another; None when there
+        is none."""
+        entry = self._running.get(key)
+        if entry is None:
+            return None
+        task, began = entry
+        if (
+            task.done()
+            or task.get_loop() is not asyncio.get_running_loop()
+            or self._clock() - began >= max_age_s
+        ):
+            return None
+        return task
 
     def _finished(self, key: K, task: asyncio.Future[T]) -> None:
-        if self._running.get(key) is task:
+        entry = self._running.get(key)
+        if entry is not None and entry[0] is task:
             del self._running[key]
         if not task.cancelled():
             # Retrieved: a task every caller left must not log "never retrieved".

@@ -1,6 +1,7 @@
-"""Identical live legs that miss the cache share one upstream call in a process: a leg that
-joins it never cancels it, and runs it once more, as a second call the later legs share,
-only when the first leg's own cut, not the registration's bound, ended it."""
+"""Identical live legs that miss the cache share one upstream call in a process, asked
+within each one's serve bound: a leg that joins it never cancels it, counts its wait as a
+wait on the upstream, and runs it once more, as a second call the later legs share, only
+when the first leg's own time, not the registration's bound, ended it."""
 
 from __future__ import annotations
 
@@ -9,10 +10,12 @@ import time
 
 import pytest
 
+from server.core import request_work
 from server.live.app import broker
-from server.live.domain.model import Leg
+from server.live.domain.model import Leg, LegResult
 from tests.fixtures.live.engine import Answer, Hang, ScriptedEngine
 from tests.fixtures.live.registrations import leg, operation, reach, registration
+from tests.unit.clock_fake import ManualClock
 
 REG = registration("events")
 OP = operation(cache_ttl_s=60)
@@ -100,3 +103,101 @@ async def test_leaving_waiter_does_not_cancel_leader(engine: ScriptedEngine) -> 
     assert (answered.state, answered.rows) == ("searched", 2)
     assert "leader" not in engine.cancelled
     assert engine.calls == {"leader": 1}
+
+
+async def test_a_cancelled_first_leg_leaves_the_call_to_the_others(
+    engine: ScriptedEngine,
+) -> None:
+    engine.script("first", Answer(delay_s=0.3, items=2))
+    began = time.monotonic()
+    first = asyncio.create_task(broker.run([_leg(engine, "first")], began + 3, reach()))
+    await asyncio.sleep(0.05)
+    joined = asyncio.create_task(broker.run([_leg(engine, "joined")], began + 3, reach()))
+    await asyncio.sleep(0.05)
+    first.cancel()
+    [answered] = await joined
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    assert (answered.state, answered.rows) == ("searched", 2)
+    assert engine.calls == {"first": 1} and not engine.cancelled
+    assert len(broker._cache()) == 1
+
+
+async def test_a_joining_request_counts_its_wait_as_an_upstream_wait(
+    engine: ScriptedEngine,
+) -> None:
+    """The call runs in the first leg's context; the request of a leg that joins it counts
+    its own wait, so its latency budget leaves the upstream's time out too."""
+    engine.script("first", Answer(delay_s=0.5, items=1))
+
+    async def request(leg_id: str, after_s: float) -> int:
+        request_work.begin()
+        await asyncio.sleep(after_s)
+        await broker.run([_leg(engine, leg_id)], time.monotonic() + 3, reach())
+        return request_work.provider_wait_ms()
+
+    first, joined = await asyncio.gather(request("first", 0), request("joined", 0.05))
+    assert engine.calls == {"first": 1}
+    assert first >= 450 and joined >= 300
+
+
+async def test_a_leg_joins_only_a_call_asked_within_its_bound(
+    engine: ScriptedEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A shared answer is never older than a cached one could be: a leg the running call
+    is too old for makes its own call, which the legs after it join instead, and a leg
+    that asks `max_age_s` 0 joins none."""
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr(broker, "_cache_clock", clock.monotonic)
+    reg = registration("events", permission_lag_s=30)
+
+    def run(leg_id: str, max_age_s: float | None = None) -> asyncio.Task[list[LegResult]]:
+        one = leg(reg, engine, leg_id=leg_id, op=OP, params={"service": "api"}, max_age_s=max_age_s)
+        return asyncio.create_task(broker.run([one], began + 3, reach()))
+
+    engine.script("first", Answer(delay_s=0.4, items=1))
+    engine.script("fresh", Answer(delay_s=0.3, items=2))
+    engine.script("unasked", Answer(items=3))
+    began = time.monotonic()
+    first = run("first")
+    await asyncio.sleep(0.05)
+    clock.advance(30)
+    fresh = run("fresh")
+    await asyncio.sleep(0.05)
+    joined = run("joined")
+    await asyncio.sleep(0.05)
+    unasked = run("unasked", max_age_s=0)
+    results = [r for [r] in await asyncio.gather(first, fresh, joined, unasked)]
+    assert engine.calls == {"first": 1, "fresh": 1, "unasked": 1}
+    assert [(r.id, r.rows) for r in results] == [
+        ("first", 1),
+        ("fresh", 2),
+        ("joined", 2),
+        ("unasked", 3),
+    ]
+    assert results[2].stats is not None and results[2].stats.upstream_calls == 0
+
+
+async def test_a_later_leg_with_time_runs_its_own_call_after_a_budget_skip(
+    engine: ScriptedEngine,
+) -> None:
+    """The first leg gave up waiting for a slot at its own cut less `live_leg_min_ms`; a
+    later leg with more time waits for one itself."""
+    reg = registration("events", max_in_flight=1)
+    engine.script("holder", Answer(delay_s=0.8))
+    engine.script("later", Answer(items=1))
+    began = time.monotonic()
+    holder = asyncio.create_task(
+        broker.run([leg(reg, engine, leg_id="holder")], began + 3, reach())
+    )
+    await asyncio.sleep(0.02)
+    one = leg(reg, engine, leg_id="first", op=OP, params={"service": "api"})
+    first = asyncio.create_task(broker.run([one], began + 0.6, reach()))
+    await asyncio.sleep(0.05)
+    later = leg(reg, engine, leg_id="later", op=OP, params={"service": "api"})
+    [answered] = await broker.run([later], began + 3, reach())
+    [skipped] = await first
+    await holder
+    assert (skipped.state, skipped.reason) == ("skipped", "budget")
+    assert (answered.state, answered.rows) == ("searched", 1)
+    assert engine.calls == {"holder": 1, "later": 1}

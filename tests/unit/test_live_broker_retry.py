@@ -1,7 +1,7 @@
 """A live leg runs once more after a transient failure, a runner's or a dropped
 connection under whatever error its client raised, while `live_leg_min_ms` is left; it is
-still one leg with one audit row. A permanent failure, a timeout, a rate limit and a
-deadline are never run again."""
+still one leg with one audit row. A permanent failure, a timeout, any other OS error, a
+rate limit and a deadline are never run again."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from typing import Any
 
 import httpx
 import pytest
+from clickhouse_connect.driver.exceptions import OperationalError
 
 from server.clients import _vendor, linear
 from server.knowledge.app import live_provider_search
@@ -116,14 +117,24 @@ async def test_a_dropped_connection_is_retried(error: Callable[[], BaseException
     "error",
     [
         lambda: _raised_from(_vendor.Unreachable("live search"), httpx.ReadTimeout("slow")),
+        # The ClickHouse driver raises this for its own read timeout as well: its runner
+        # marks a dropped connection transient itself.
+        lambda: OperationalError("Network Error: timed out reading the response"),
+        lambda: FileNotFoundError("no such file"),
         lambda: LegFailure("rate_limited", None, transient=True, retry_after_s=5),
         lambda: _raised_from(
             _vendor.RateLimited("live search", status=429), ConnectionResetError("reset")
         ),
     ],
-    ids=["timeout", "transient-rate-limit", "rate-limit-after-reset"],
+    ids=[
+        "timeout",
+        "driver-network-error",
+        "other-os-error",
+        "transient-rate-limit",
+        "rate-limit-after-reset",
+    ],
 )
-async def test_a_timeout_or_rate_limit_is_not_retried(
+async def test_a_timeout_another_error_or_a_rate_limit_is_not_retried(
     error: Callable[[], BaseException],
 ) -> None:
     runner, calls = _failing_once(error)

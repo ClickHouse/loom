@@ -86,7 +86,7 @@ def leg(
         query=None if op is not None else "question",
         fields=fields,
         max_rows=max_rows,
-        cache_ttl_s=max_age_s,
+        max_age_s=max_age_s,
     )
 
 

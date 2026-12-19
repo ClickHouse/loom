@@ -66,7 +66,8 @@ cancel is sent and confirmed before the broker cuts the runner. A runner that ig
 `deadline` is cut at `request_deadline`, never earlier, and reads `cut_off: deadline`.
 At the cut a leg still running gets 100 ms to end by its own deadline, which records its
 failure in the breaker; one that does not is cancelled without a wait. A caller's own
-cancellation cancels every leg, writes each leg's row, and is re-raised.
+cancellation cancels every leg, writes each leg's row, and is re-raised, but a call later
+legs share runs on to its own deadline ([shared calls](#shared-calls)).
 
 ## In-flight shares
 
@@ -121,7 +122,7 @@ another. Search legs, which their hits' renewal keeps current, and Loom's own le
 cached.
 
 A kept result answers a leg while its age, counted from before the call it came from, is
-within the leg's serve bound, the lowest of:
+under the leg's serve bound, the lowest of:
 
 - the operation's `cache_ttl_s`;
 - the registration's `permission_lag_s` (60 s unless it declares another), so a cached
@@ -145,21 +146,32 @@ nothing, reads `from_cache: true` in its audit row and counts no upstream call.
 Legs of the same cache key that miss share one upstream call in this process. The first
 makes it, under its own deadline, and stores its result; a later one waits for it until
 its own cut at most, never cancels it, and answers with its result and no upstream call
-of its own. The call runs on to its own deadline when the first leg's run is cancelled.
-When the first leg's cut, not the registration's `max_execution_s`, ended the call, a
-later leg whose cut is at least `live_leg_min_ms` past it runs the call once more, and the
-other later legs share that second call as they did the first.
+of its own. A leg joins only a call asked less than its serve bound ago, the bound a kept
+result answers it under, so a shared answer is never older than a cached one could be: a
+leg whose bound the running call is past, or whose request asks `max_age_s` 0, makes its
+own call, which the legs after it join instead. The call runs on to its own deadline when
+the first leg's run is cancelled. Each leg's request counts its wait for the call as a
+wait on the upstream, which its latency budget leaves out.
+
+When the first leg's own time, not the registration's `max_execution_s`, ended the call,
+a later leg with more time runs the call once more: after a `cut_off: deadline`, when its
+cut is at least `live_leg_min_ms` past the first leg's, and after a `skipped: budget`,
+when its cut is at least `live_leg_min_ms` past the first leg's last instant of waiting
+for a slot. The other later legs share that second call as they did the first.
 
 ## Retry
 
 A runner's failure it marks transient (`LegFailure(transient=True)`), or a dropped
 connection, runs the leg once more while `live_leg_min_ms` is left, with
 `LegContext.attempt` 1 and a new nonce, in the same slot, breaker probe and budget scope;
-the retry draws on the budget again. A dropped connection is found along the error's
-cause chain, so a client's own error raised from a reset or refused connection counts,
-and a timeout does not. A second failure, a failure the runner does not mark transient, a
-rate limit, even one marked transient, and a cut at the deadline are not retried. The
-breaker judges the final outcome only.
+the retry draws on the budget again. A dropped connection is a `ConnectionError` (a reset,
+refused or aborted connection, a broken pipe) or an HTTP client's network or protocol
+error, found along the error's cause chain, so a client's own error raised from one
+counts. A runner whose driver wraps a dropped connection in an error of its own, such as
+the ClickHouse driver's `Network Error`, which a read timeout raises too, marks a dropped
+connection transient itself. A second failure, a failure the runner does not mark
+transient, a timeout, any other `OSError`, a rate limit, even one marked transient, and a
+cut at the deadline are not retried. The breaker judges the final outcome only.
 
 ## Breakers
 
@@ -318,5 +330,5 @@ this build, since an older replica refuses the value. A `search.query` request's
 ([rolling upgrades](rolling-upgrades.md)).
 The cache, the shared calls and the per-registration limit live in each process and
 start empty, so builds side by side share none of them; the upstream budget is the
-deployment's, and every build that draws on it shares it. A leg's `retry_after_s` is a new
-optional field that a build before it leaves out.
+deployment's, and every build that draws on it shares it. A leg's `retry_after_s` is
+optional; a build that does not know it leaves it out.

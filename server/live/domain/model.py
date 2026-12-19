@@ -357,9 +357,9 @@ class Leg:
     fields: tuple[str, ...] | None = None
     # Named by the request: never dropped by selection.
     named: bool = False
-    # The oldest cached result in seconds the request accepts (its `max_age_s`); 0 reads
-    # the upstream, None asks nothing beyond the operation's own bound.
-    cache_ttl_s: float | None = None
+    # The age in seconds of the oldest result the request accepts; 0 reads the upstream,
+    # None asks nothing beyond the operation's own bound.
+    max_age_s: float | None = None
     # The budget a native leg draws on, its source's credential and kind; "" draws on
     # the registration's own (`broker.budget_prefix`).
     credential_id: str = ""

@@ -15,8 +15,8 @@ from typing import Any
 import pytest
 
 from server import boot
-from server.clients import upstream_draw
-from server.core import web_workers
+from server.clients import _vendor, upstream_draw
+from server.core import upstream_budget, web_workers
 from server.core.read_envelope import LegCoverage
 from server.knowledge.app import live_search, source_draw
 from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
@@ -70,6 +70,27 @@ async def test_budget_store_unavailable_sends_nothing(
         assert (result.state, result.reason) == ("unavailable", None)
         assert result.stats is not None and result.stats.upstream_calls == 0
     assert engine.calls["live:docs"] == 0
+    assert broker._breaker(reg).state == "CLOSED"
+
+
+async def test_a_client_error_from_the_budget_store_sends_nothing(
+    upstream_budgets: FakeBudgets,
+) -> None:
+    """A client that raises its own error from the store's failure still sent nothing."""
+    upstream_budgets.down = True
+
+    async def runner(one: Leg, ctx: LegContext) -> EngineAnswer:
+        try:
+            await upstream_draw.draw()
+        except upstream_budget.Unavailable as e:
+            raise _vendor.Unreachable("live search") from e
+        return EngineAnswer()
+
+    reg = registration()
+    for _ in range(settings.live_breaker_failures + 1):
+        [result] = await broker.run([leg(reg, runner)], time.monotonic() + 2, reach())
+        assert (result.state, result.reason) == ("unavailable", None)
+        assert result.stats is not None and result.stats.upstream_calls == 0
     assert broker._breaker(reg).state == "CLOSED"
 
 
