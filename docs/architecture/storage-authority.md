@@ -3227,7 +3227,7 @@ authority, chosen where the server starts (`control_state()`, `pg.enabled()`):
 
 A write that carries a lease or a deadline (`mutate` with `before_write`, a seeder's entry
 lease, the write deadline) runs that check before every HTTP send of the statement under
-ClickHouse authority, the driver's own resends and a redirect the HTTP client follows included: clickhouse-connect sends a request
+ClickHouse authority, the driver's own resends included: clickhouse-connect sends a request
 again after a connection timeout or a dropped connection whatever `query_retries` says, so
 `server/core/ch.py` hooks the driver's aiohttp session (`_install_send_fence`, one place, for
 every client it builds) and the check's own error comes out of the call with nothing more sent.
@@ -3238,12 +3238,13 @@ wait or a connect) is seen at the next send only. Ordinary inserts under the wri
 (`write_deadline.check`) and the retention stamp check run once per attempt of ours, not per
 driver send.
 
-A fenced write follows an HTTP redirect only where the method and the body are sent again, 307
-and 308 (the lease or deadline check runs again before that send). aiohttp answers a 301, 302 or
-303 with a GET and no statement, and the target can answer 200 for a write nobody ran, so any
-other redirect fails the write as not done (`WriteRedirectRefused`, a 503, from the same
-session hook): no document is reported written that no row holds. A `create` has no read-back
-of its own after a plain success, so this refusal is what keeps its answer true.
+A fenced write follows no HTTP redirect. aiohttp answers a 301, 302 or 303 with a GET and no
+statement, and a 307 or 308 can point at a Location that lost the query carrying the statement
+(a document sent as a table does), so the target can answer 200 for a write nobody ran: any
+redirect fails the write as not done (`WriteRedirectRefused`, a 503, from the same session
+hook), without comparing the two requests. No document is reported written that no row holds.
+A `create` has no read-back of its own after a plain success, so this refusal is what keeps its
+answer true. Reads follow redirects as the client does.
 
 A key is checked before either store is reached (`check_key`), for a write, a read, a delete
 and the prefix or cursor of a prefix selector: it holds no NUL character (KeeperMap stores one,

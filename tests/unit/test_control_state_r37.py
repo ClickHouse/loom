@@ -1,5 +1,4 @@
-"""R37: a fenced write follows a redirect only where the method and body are sent again
-(reviews 4988411463, 4988419112); one key check before either store is reached (4988411465);
+"""R37: a fenced write follows no redirect (reviews 4988411463, 4988419112, 4988821050); one key check before either store is reached (4988411465);
 a document over the form field limit goes as an external table (4988427136, 4988545859); and
 the refusal path of `create` is tried (4988546242)."""
 
@@ -13,7 +12,7 @@ from yarl import URL
 
 from server.core import ch, pg
 from server.core import control_state as cs
-from server.core.errors import BackendUnavailableError, LoomServerError
+from server.core.errors import BackendUnavailableError
 
 
 class _Resp:
@@ -45,33 +44,15 @@ def _hooked() -> _Driver:
     return d
 
 
-@pytest.mark.parametrize("status", [301, 302, 303])
-async def test_a_fenced_write_refuses_a_redirect_that_turns_it_into_a_get(status: int) -> None:
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+async def test_a_fenced_write_refuses_every_redirect(status: int) -> None:
     d = _hooked()
     ran: list[int] = []
     with ch.checked_attempts(lambda: ran.append(1)), ch._wire_fence(d):
         with pytest.raises(ch.WriteRedirectRefused, match=f"HTTP {status}"):
             await _redirect(d._backend.session, status)
-    assert not ran, "refused on the status before any other check"
+    assert not ran, "refused on the redirect itself, whatever the lease says"
     assert issubclass(ch.WriteRedirectRefused, BackendUnavailableError)
-
-
-@pytest.mark.parametrize("status", [307, 308])
-async def test_a_fenced_write_follows_a_redirect_that_sends_it_again_and_checks_the_lease(
-    status: int,
-) -> None:
-    d = _hooked()
-    ran: list[int] = []
-
-    def check() -> None:
-        ran.append(1)
-        if len(ran) > 1:
-            raise LoomServerError("lease moved")
-
-    with ch.checked_attempts(check), ch._wire_fence(d):
-        await _redirect(d._backend.session, status)
-        with pytest.raises(LoomServerError, match="lease moved"):
-            await _redirect(d._backend.session, status)
 
 
 @pytest.mark.parametrize("status", [301, 302, 303, 307, 308])

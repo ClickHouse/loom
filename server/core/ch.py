@@ -614,7 +614,8 @@ def statement_timeout(seconds: float) -> Iterator[None]:
 # `_check_attempt()` before an attempt is built (chDB has no HTTP layer, so a refusal there happens
 # before any work), and at the HTTP session before every send the driver makes
 # (`_install_send_fence`), the resend the driver makes on its own after a connection timeout or a
-# dropped connection and a redirect aiohttp follows included, which no call of ours sees. A send
+# dropped connection, which no call of ours sees; a redirect of a fenced write is refused there
+# too (`WriteRedirectRefused`), so none is followed. A send
 # already on the wire when a lease ends is not recalled. A lease that ends while the connection is
 # being opened (a pool wait, a connect) is seen at the next send only: aiohttp's connection hooks
 # cannot refuse without leaking the connection they have already taken from its pool.
@@ -662,10 +663,11 @@ class SendFenceUnavailable(BackendUnavailableError):
 
 
 class WriteRedirectRefused(BackendUnavailableError):
-    """A fenced write was answered with a redirect that would not repeat it. aiohttp follows
-    301, 302 and 303 with a GET and no body, so the statement is dropped and the redirect
-    target answers 200 for a write nobody ran; only 307 and 308 repeat the method and the
-    body. The write is refused as not done."""
+    """A fenced write was answered with a redirect, and it follows none. aiohttp follows 301,
+    302 and 303 with a GET and no body, and a 307 or 308 repeats the request to a Location
+    that may have lost the query that carries the statement (the form of a document sent as a
+    table): either way the target can answer 200 for a write nobody ran. The write is refused
+    as not done."""
 
 
 _SEND_FENCE_MISSING = "_loom_send_fence_missing"
@@ -679,27 +681,22 @@ def _wire_trace_config() -> aiohttp.TraceConfig:
     async def before_send(*_: Any) -> None:
         # Runs in the sending task, so the ContextVar is the caller's. At a request's start it
         # fires before the connection is taken, so a refusal leaves aiohttp's pool and the
-        # driver's session lease as they were. A redirect (a 307 or 308 sends the body again)
-        # is followed inside one request, which starts once: there it fires on the redirect's
-        # answer, before the next send, and aiohttp closes that answer on a refusal.
+        # driver's session lease as they were.
         if (check := _wire_check.get()) is not None:
             check()
 
     async def before_redirect(
         _session: Any, _ctx: Any, params: aiohttp.TraceRequestRedirectParams
     ) -> None:
-        # Fires on the redirect's answer, before aiohttp changes the method: 301, 302 and 303
-        # turn a POST into a GET without the body, which the target may answer 200 for a
-        # statement it never saw. A fenced write follows a redirect only where the method and
-        # the body are sent again (307, 308); any other status fails the write as not done.
-        if _wire_check.get() is None:
-            return
-        if (status := params.response.status) not in (307, 308):
+        # Fires on any redirect's answer, before aiohttp follows it. A fenced write follows none:
+        # 301, 302 and 303 turn the POST into a GET without the statement, and a 307 or 308 can
+        # point at a Location that dropped the query, so the target answers 200 for a statement
+        # it never saw. aiohttp closes the answer when this raises. A read follows redirects.
+        if _wire_check.get() is not None:
             raise WriteRedirectRefused(
-                f"ClickHouse answered a write with HTTP {status}, a redirect that would send "
-                "it again as a GET without its statement; the write was not done"
+                f"ClickHouse answered a write with a redirect (HTTP {params.response.status}), "
+                "which a write does not follow; the write was not done"
             )
-        await before_send()
 
     trace = aiohttp.TraceConfig()
     trace.on_request_start.append(before_send)

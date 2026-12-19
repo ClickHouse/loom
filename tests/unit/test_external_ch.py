@@ -63,6 +63,7 @@ async def test_leased_insert_measures_its_own_target_clock(monkeypatch, deployme
     monkeypatch.setattr(rmt_carry, "_server_anchor", (deployment, time.monotonic()))
     monkeypatch.setattr(rmt_carry, "_skew_at", time.monotonic())
     client = ch.CHClient()
+    client._client = object()  # type: ignore[assignment]  # a driver: the send fence reads it
     client.query_one = AsyncMock(return_value={"ms": int(external * 1000)})
     client._column_type_names = AsyncMock(return_value=None)
     client._fenced_insert = AsyncMock()

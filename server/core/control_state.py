@@ -429,10 +429,10 @@ class KeeperControlState:
         return _client(self._arg)
 
     async def _read_raw(self, key: str) -> Versioned | None:
-        from server.core.ch import sequential_reads
+        from server.core.ch import decision_reads, sequential_reads
 
         check_key(key)
-        with sequential_reads():
+        with sequential_reads(), decision_reads():
             row = await self.ch.query_one(f"{READ} WHERE key = {{key:String}}", {"key": key})
         return None if row is None else _versioned(row)
 
@@ -443,7 +443,7 @@ class KeeperControlState:
     async def read_prefix(
         self, prefix: str, *, limit: int | None = None, after_key: str | None = None
     ) -> list[Versioned]:
-        from server.core.ch import sequential_reads
+        from server.core.ch import decision_reads, sequential_reads
 
         check_key(prefix)
         if after_key is not None:
@@ -457,7 +457,7 @@ class KeeperControlState:
         if limit is not None:
             sql += " LIMIT {limit:UInt64}"
             params["limit"] = int(limit)
-        with sequential_reads():
+        with sequential_reads(), decision_reads():
             rows = await self.ch.query_all(sql, params)
         live = []
         for r in rows:
