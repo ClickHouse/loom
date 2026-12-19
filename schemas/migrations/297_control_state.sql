@@ -14,7 +14,7 @@
 -- loom._migration_lock).
 --
 -- A Keeper key per subject: a change is one Keeper write and no part. The table knows no
--- feature; a feature that lets its keys die registers how with `control_state.register_dead`.
+-- feature.
 CREATE TABLE IF NOT EXISTS loom.control_state
 (
     `key` String,

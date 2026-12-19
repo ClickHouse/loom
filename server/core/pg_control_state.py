@@ -25,7 +25,7 @@ import json
 import secrets
 from typing import Any, Literal
 
-from server.core import election_fence, pg, write_deadline
+from server.core import pg, write_deadline
 from server.core.control_state import (
     TOMBSTONE_BODY,
     Versioned,
@@ -52,18 +52,6 @@ REVIVE = (
 TOMBSTONE_UPDATE = (
     "UPDATE loom.control_state SET rev = rev + 1, body = $4 "
     "WHERE key = $1 AND rev = $2 AND gen = $3 AND body <> $5::jsonb RETURNING rev"
-)
-# The sweep's delete additionally carries the leader's captured term in the same
-# statement's WHERE (form (a) of the election-fence contract): the fence's FOR KEY SHARE
-# lock and the deletion share one transaction, so a delete whose term ended matches no
-# row — a former leader's detached sweep cannot tombstone a key its successor holds live.
-# `fence(6, 7)` is true for an unfenced term; $6/$7 are the term's (unfenced, token) pair —
-# `fence_args()`'s shape, drawn from the sweep's captured term, after the five value args.
-# A feature's delete (no captured term) stays unfenced: it is not leader-only code.
-TOMBSTONE_UPDATE_FENCED = (
-    "UPDATE loom.control_state SET rev = rev + 1, body = $4 "
-    "WHERE key = $1 AND rev = $2 AND gen = $3 AND body <> $5::jsonb "
-    f"AND {election_fence.fence(6, 7)} RETURNING rev"
 )
 
 
@@ -164,23 +152,13 @@ class PgControlState:
                 is not None
             )
 
-    async def delete_if(self, key: str, rev: int, gen: str, *, term: Any = None) -> bool:
-        """Tombstone while the row is at `rev` and `gen`. A sweep's delete (a captured
-        `term`) is additionally fenced by that term in the same statement: when the term
-        has ended, the fence matches no row and the read-back decides — a live key (the
-        new leader's) answers False, the row stays live. A feature's delete is not
-        leader-only code: no captured term (None) sends the unfenced statement, and
-        `election_fence.UNFENCED` (`on` mode's term) rides the fenced statement with
-        its unfenced arg true — true for every term, so it deletes without reading a
-        token. `NO_TERM` is neither: fenced with no token, it matches no row."""
+    async def delete_if(self, key: str, rev: int, gen: str) -> bool:
+        """Tombstone while the row is at `rev` and `gen`."""
         check_key(key)
         write_deadline.check("a control-state delete")
-        args: tuple[Any, ...] = (key, rev, gen, TOMBSTONE_BODY, TOMBSTONE_BODY)
+        args = (key, rev, gen, TOMBSTONE_BODY, TOMBSTONE_BODY)
         with pg.send_check(lambda: write_deadline.check("a control-state delete")):
-            if term is None:
-                row = await pg.fetchrow(TOMBSTONE_UPDATE, *args)
-            else:
-                row = await pg.fetchrow(TOMBSTONE_UPDATE_FENCED, *args, not term.fenced, term.token)
+            row = await pg.fetchrow(TOMBSTONE_UPDATE, *args)
         if row is not None:
             return True
         return await self.read(key) is None
