@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import time
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -300,3 +301,55 @@ async def test_a_build_that_died_after_its_head_is_completed_by_the_next_read_of
     assert await ingest_pass._seeding_head(org, ns) is False, "the next commits are walked"
     assert await repo.seed_write_mark(org, ns) == mark
     await _assert_parity(repo, seeded, full)
+
+
+@pytest.mark.parametrize("extra", ["", "Cyd@example.com"], ids=["same-readers", "one-more"])
+async def test_a_branch_with_a_reader_its_sibling_lacks_is_built_in_full(
+    env,  # noqa: F811
+    world,
+    extra,
+) -> None:
+    """The grants are read where the authority keeps them, in any spelling of a subject."""
+    from server.code.app.index import seed
+    from server.core.datetimes import naive_utc_now_seconds
+    from server.identity.store import grants
+
+    repo, entries, work = env
+    base, seeded = entries["base"], entries["seeded"]
+    org, ns = seeded.org, seeded.namespace
+    feat_sha = await _branch_and_base(repo, entries, work)
+
+    async def grant(namespace: str, subject: str) -> None:
+        await grants.insert_row(
+            {
+                "org": org,
+                "namespace": namespace,
+                "subject": subject,
+                "role": "viewer",
+                "status": "active",
+                "granted_by": "ann@example.com",
+                "granted_at": naive_utc_now_seconds(),
+                "version": time.time_ns(),
+            }
+        )
+
+    await grant(base.namespace, "ann@example.com")
+    await grant(ns, "Ann@example.com")
+    if extra:
+        await grant(ns, extra)
+    await seed.offer(org, ns, [base.namespace])
+    progress = await _step(repo, seeded, feat_sha)
+    doc = await seed_state.body(org, ns)
+    if extra:
+        assert progress is None, "the branch takes the full build"
+        assert doc["full"].endswith("the branch has readers it has not")
+        assert await _rows(_client(), "code_files", seeded, "path") == []
+    else:
+        assert progress is not None and progress["stage"] in ("ready", "embedding")
+        assert doc["built_from"] == base.namespace
+
+
+def _client() -> Any:
+    from server.core.ch import get_client
+
+    return get_client()

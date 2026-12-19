@@ -34,22 +34,10 @@ async def reach(cfg: Any) -> Reach:
     through the gate's own `is_org_readable_code_namespace`), its directory row (the
     classification and join rule a maintainer set) and its live grants."""
     from server.auth.authz import is_org_readable_code_namespace
-    from server.core.ch import get_client
-    from server.core.grant_sql import LIVE_GRANT
+    from server.identity.app.registration import live_grantees, namespace_row
     from server.identity.domain.join_policy import effective_join_policy
 
-    ch = get_client()
-    params = {"org": cfg.org, "ns": cfg.namespace}
-    row = await ch.query_one(
-        "SELECT classification, join_policy, visibility, requires_approval"
-        " FROM loom.namespaces FINAL WHERE org = {org:String} AND namespace = {ns:String}",
-        params=params,
-    )
-    grants = await ch.query_all(
-        "SELECT DISTINCT lower(subject) AS subject FROM loom.namespace_grants FINAL"
-        f" WHERE org = {{org:String}} AND namespace = {{ns:String}} AND {LIVE_GRANT}",
-        params=params,
-    )
+    row = await namespace_row(cfg.org, cfg.namespace)
     # A namespace with no directory row is joined as its entry says: a public repository
     # at once, any other by approval (`repo_admin`).
     rule = effective_join_policy(row or {"join_policy": "open" if cfg.public else "approval"})
@@ -60,7 +48,7 @@ async def reach(cfg: Any) -> Reach:
         restricted=restricted,
         org_readable=await is_org_readable_code_namespace(cfg.org, cfg.namespace),
         join=_JOIN_RANK[rule],
-        grantees=frozenset(str(g["subject"]) for g in grants),
+        grantees=await live_grantees(cfg.org, cfg.namespace),
     )
 
 

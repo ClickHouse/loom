@@ -71,6 +71,11 @@ async def classifications(
     return await namespaces_repo.classifications(org, namespaces, ch=ch)
 
 
+async def live_grantees(org: str, namespace: str) -> frozenset[str]:
+    """The subjects with a live grant on (org, namespace), lower-cased."""
+    return frozenset(s.lower() for s in await grants_repo.lineage_reach(org, [namespace]))
+
+
 async def namespace_retention_days(org: str, namespace: str, *, ch: _CHClient | None = None) -> int:
     """The retention the namespace's rows follow over the table's global one: its own
     `retention_days`, else its org's default; 0 when neither is set."""
