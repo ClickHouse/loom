@@ -148,9 +148,10 @@ its content. Views use the most restrictive classification from the repository, 
 and stored comments for `is_private`. A replica that learns new content before
 repository metadata therefore cannot label a private publication public. No
 classification enters the contract UUID: it follows the item's upstream id, else its
-`source_id` ([Item ids](#item-ids)), so a change of visibility keeps it. The standard tracker's existing predicate excludes those rows. Restricted
-namespaces retain their live direct-grant check. Visibility is a polling observation,
-not an instant permission mirror.
+`source_id` ([Item ids](#item-ids)), so a change of visibility keeps it. The standard
+tracker's existing predicate excludes those rows. Restricted namespaces retain their
+live direct-grant check. Visibility is a polling observation, not an instant permission
+mirror.
 A validated identity mismatch or private observation can hide the current record even
 when another turn changed its revision; this preserves current credentials and cursors.
 Generic failures from an older credential retain the revision check. Stale public
@@ -436,8 +437,10 @@ every version from 1 to its own and refuses a record ahead of it.
 Rerunning `init` upgrades an older record: it creates every missing table and view,
 adds `upstream_id` to the item tables, replaces the item views, and then writes the
 owner row of the current version, 7. The writer therefore needs `ALTER ADD COLUMN` and
-`DROP VIEW` on the record, which `CREATE OR REPLACE VIEW` asks for. An upgrade from a
-version below 6 first writes every repository row of the organization again with its
+`DROP VIEW` on the record, which `CREATE OR REPLACE VIEW` asks for. A build that reads
+only version 6 or earlier refuses a writer that holds either grant, so the grants follow
+the upgrade of every scheduled feed job and precede the rerun of `init`. An upgrade from
+a version below 6 first writes every repository row of the organization again with its
 `documents` cursor at 0, so the next `sync` of each repository composes its documents
 again with the head lines, the hygiene and the repository tag. A cut upgrade therefore
 leaves the older marker and the next `init` repeats it. Configuration writes a

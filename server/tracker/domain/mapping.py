@@ -37,7 +37,12 @@ from typing import Any
 from server.tracker.domain.columns import INSTANCES
 from server.tracker.domain.contract import concrete_type, default_expr, family_ok, uuid5_sql
 from server.tracker.domain.current import retired_from_state
-from server.tracker.domain.item_ids import FAMILY_OF_TABLE, end_id_sql, item_id_sql
+from server.tracker.domain.item_ids import (
+    FAMILY_OF_TABLE,
+    edge_type_sql,
+    end_id_sql,
+    item_id_sql,
+)
 
 MAPPING_VERSION = 1
 
@@ -363,7 +368,7 @@ def table_sql(logical: str, tmap: TableMap, database: str, live: Live, *, final:
             parts.append(f"{end_id_sql(typ, ref)} AS `{col}`")
         elif logical == "edges" and col in ("from_type", "to_type"):
             typ = _column_sql(logical, col, "String", tmap, cols)
-            parts.append(f"replaceRegexpOne({typ}, '_private$', '') AS `{col}`")
+            parts.append(f"{edge_type_sql(typ)} AS `{col}`")
         else:
             parts.append(f"{_column_sql(logical, col, want, tmap, cols)} AS `{col}`")
     fin = " FINAL" if final and tmap.final else ""

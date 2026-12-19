@@ -153,7 +153,8 @@ def test_an_item_row_answers_an_edge_end_under_its_source_id_form_where_ids_foll
     assert end_forms_sql("github_issues", upstream=True) == f"arrayDistinct([id, {form}])"
     assert end_forms_sql("github_issues", upstream=False) == "[id]"
     assert end_forms_sql("support_cases", upstream=True) == "[id]"
+    # one `IN` over both forms, so the subquery's set is built once
     assert end_in_sql("github_prs", "SELECT x", upstream=True) == (
-        f"(id IN (SELECT x) OR {item_id_sql('change', 'source_id')} IN (SELECT x))"
+        f"arrayExists(form -> form IN (SELECT x), [id, {item_id_sql('change', 'source_id')}])"
     )
     assert end_in_sql("github_prs", "SELECT x", upstream=False) == "id IN (SELECT x)"

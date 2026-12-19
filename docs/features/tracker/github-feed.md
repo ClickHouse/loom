@@ -154,10 +154,12 @@ it ([item ids](record-contract.md#item-ids)). The item tables hold the node id a
 `upstream_id`. A row written before the record held that column reads `''` there, and its
 id follows its `source_id` until `sync` fetches the item again.
 
-Item ids need a record of schema version 7. After upgrading, grant the writer
-`DROP VIEW` and `ALTER ADD COLUMN` as above and run the same `init` command once: it adds
-`upstream_id` to the item tables and replaces the item views. Until then `sync` writes
-items without the node id, and their ids follow `source_id` in the older form.
+Item ids need a record of schema version 7. Once every scheduled feed job runs the
+current build, grant the writer `DROP VIEW` and `ALTER ADD COLUMN` as above and run the
+same `init` command once: it adds `upstream_id` to the item tables and replaces the item
+views. A feed job of an earlier build refuses a writer that holds either grant, as it
+refuses the upgraded record. Until `init` runs, `sync` writes items without the node id,
+and their ids follow `source_id` in the older form.
 
 ## Visibility and erasure
 

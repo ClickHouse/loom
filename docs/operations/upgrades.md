@@ -485,11 +485,14 @@ mapped source and the tracker feeds derive it so, and an edge end is the id over
    of a mapped source or an upgraded feed record.
 2. Roll out this release. During the rollout each replica derives a mapped source's ids
    in its own process, so a replica of either release reads a mapped source whole.
-3. For each [feed record](../features/tracker/github-feed.md#item-ids), grant the writer `DROP VIEW` and `ALTER ADD COLUMN` on the record's database, then,
-   once every scheduled feed job runs this release, run `loom tracker-feed init` once with
-   the record's usual flags. Until then `sync` writes items without their upstream id, and
-   their ids keep the earlier `source_id` form. A feed job of the earlier release refuses
-   the upgraded record.
+3. For each [feed record](../features/tracker/github-feed.md#item-ids), once every
+   scheduled feed job runs this release, grant the writer `DROP VIEW` and
+   `ALTER ADD COLUMN` on the record's database, then run `loom tracker-feed init` once
+   with the record's usual flags. A feed job of the earlier release refuses a writer that
+   holds either grant, as it refuses the upgraded record, and its repositories drop out of
+   the record's views once their visibility observation expires. Until `init` runs,
+   `sync` writes items without their upstream id, and their ids keep the earlier
+   `source_id` form.
 4. A team whose own views write the earlier id formula may move them to the templates
    `tracker.contract` returns only once every replica runs this release: an earlier
    replica resolves an edge's far end by row id, and drops it when the row's id follows

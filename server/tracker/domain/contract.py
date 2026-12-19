@@ -865,16 +865,15 @@ def derived_id_sql(table: str, *, upstream: bool) -> str | None:
 
 def _end_id_template(end: str) -> str:
     """An edge end's `id` in a view template, from its type and the `<end>_source_id`
-    placeholder the view's author replaces: the item id over `source_id` for an issue or
-    PR, the older formula for every other type (`item_ids.end_id_sql`)."""
-    from server.tracker.domain.item_ids import ITEM_ID_FUNCTION, LEGACY_KIND
+    placeholder the view's author replaces: `item_ids.end_id_sql`, written with the
+    functions a team's views call."""
+    from server.tracker.domain.item_ids import ITEM_ID_FUNCTION, end_id_sql
 
-    typ, ref = f"{end}_type", f"<{end}_source_id>"
-    issue, pr = LEGACY_KIND["issue"], LEGACY_KIND["change"]
-    return (
-        f"if({typ} IN ('{issue}', '{pr}'), "
-        f"{ITEM_ID_FUNCTION}(if({typ} = '{issue}', 'issue', 'change'), {ref}), "
-        f"{UUID5_FUNCTION}(concat({typ}, ':', {ref})))"
+    return end_id_sql(
+        f"{end}_type",
+        f"<{end}_source_id>",
+        item=lambda family, key: f"{ITEM_ID_FUNCTION}('{family}', {key})",
+        other=lambda name: f"{UUID5_FUNCTION}({name})",
     )
 
 
@@ -1039,6 +1038,8 @@ def view_templates(
     default would make the row wrong (identity, text, an edge's ends) rather
     than merely empty. `<your_table>` is the owner's to fill in; loom never
     runs this SQL."""
+    from server.tracker.domain.item_ids import edge_type_sql
+
     out: dict[str, str] = {}
     failing = (
         tables
@@ -1063,7 +1064,11 @@ def view_templates(
             if col in covered:
                 continue  # an alias loom applies itself
             if col in have and family_ok(fam, have[col]):
-                items.append((col, ""))
+                if table == "edges" and col in ("from_type", "to_type"):
+                    # a private issue or PR type names the public type's item
+                    items.append((f"{edge_type_sql(col)} AS {col}", "drops a `_private` suffix"))
+                else:
+                    items.append((col, ""))
             elif col in have:
                 items.append(
                     (

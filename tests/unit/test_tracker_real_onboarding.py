@@ -24,6 +24,7 @@ from server.core.errors import ValidationError
 from server.tracker.app.sources import handle_tracker_source_add
 from server.tracker.domain import contract as rc
 from server.tracker.domain.item_ids import item_id
+from tests.read_parity import vectors
 from tests.unit.clickhouse_local import CLICKHOUSE, run
 from tests.unit.test_tracker_source_add import (  # noqa: F401 — _cfg is the autouse fixture
     RO_GRANTS,
@@ -141,13 +142,33 @@ def test_templates_are_definer_views_with_derived_ids() -> None:
     # no visibility enters an item's id: a private row is the public row's item
     assert "loom_item_id('issue', source_id) AS id," in issues and "'_private" not in issues
     assert "loom_item_id('change', source_id) AS id," in t["github_prs"]
+    # an issue or PR end, its type with or without `_private`, is the item id over its ref
     assert (
-        "if(from_type IN ('github_issue', 'github_pr'), loom_item_id(if(from_type = "
-        "'github_issue', 'issue', 'change'), <from_source_id>), "
+        "multiIf(replaceRegexpOne(from_type, '_private$', '') = 'github_issue', "
+        "loom_item_id('issue', <from_source_id>), "
+        "replaceRegexpOne(from_type, '_private$', '') = 'github_pr', "
+        "loom_item_id('change', <from_source_id>), "
         "loom_uuid5(concat(from_type, ':', <from_source_id>))) AS from_id,"
     ) in t["edges"]
     # only the tables that carry ids declare the functions they call
     assert "loom_uuid5" not in issues and "CREATE FUNCTION" not in t["checks"]
+
+
+def test_the_read_parity_vector_holds_what_the_op_answers() -> None:
+    """The `tracker.contract` vector every SDK round-trips holds the catalogue's entries for
+    the tables it names, as the op answers them."""
+    answer = vectors()["tracker.contract"]["answer"]
+    catalogue = rc.catalogue(answer["database"])
+    names = {t["table"] for t in answer["tables"]}
+    assert answer["tables"] == [t for t in catalogue["tables"] if t["table"] in names]
+    assert answer["templates"] == {n: catalogue["templates"][n] for n in answer["templates"]}
+
+
+def _statements(template: str, **names: str) -> list[str]:
+    """A view template's statements, each `<placeholder>` replaced as `names` says."""
+    for placeholder, name in names.items():
+        template = template.replace(f"<{placeholder}>", name)
+    return [s for s in template.rstrip().rstrip(";").split(";\n") if s.strip()]
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -165,7 +186,7 @@ def test_an_item_template_runs_and_derives_the_id_loom_does(upstream: bool) -> N
         **({"upstream_id": "String"} if upstream else {}),
     }
     rep = rc.diff("s", "loom_tracker", {**_full_schema(), "github_issues": issues})
-    sql = rc.view_templates(rep)["github_issues"].replace("<your_table>", "loom_tracker.raw")
+    sql = rc.view_templates(rep)["github_issues"]
     assert ("upstream_id," in sql) is upstream
     columns = ", ".join(f"{name} {kind}" for name, kind in issues.items())
     values = "'acme/widgets#7', 7, '', '', '', now64(3)" + (", 'U7'" if upstream else "")
@@ -174,12 +195,70 @@ def test_an_item_template_runs_and_derives_the_id_loom_does(upstream: bool) -> N
             "CREATE DATABASE loom_tracker",
             f"CREATE TABLE loom_tracker.raw ({columns}) ENGINE = Memory",
             f"INSERT INTO loom_tracker.raw SELECT {values}",
-            *(s for s in sql.rstrip().rstrip(";").split(";\n") if s.strip()),
+            *_statements(sql, your_table="loom_tracker.raw"),
         ],
         "SELECT toString(id) AS id, is_private FROM loom_tracker.github_issues",
     )
     assert rows == [
         {"id": str(item_id("issue", "U7" if upstream else "acme/widgets#7")), "is_private": 0}
+    ]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_an_edge_template_names_a_private_issue_end_by_the_issue_rows_id() -> None:
+    """A team's edge to an issue typed `github_issue_private`, run through the edges and the
+    issue templates as written, names the issue by its row's id, and its type drops the
+    suffix: the far end resolves as through a mapping."""
+    issues = {
+        "source_id": "String",
+        "number": "UInt64",
+        "url": "String",
+        "title": "String",
+        "body": "String",
+        "created_at": "DateTime64(3)",
+        "is_private": "UInt8",
+    }
+    edges = {
+        "from_type": "String",
+        "from_ref": "String",
+        "to_type": "String",
+        "to_ref": "String",
+        "rel_type": "String",
+        "created_at": "DateTime64(3)",
+    }
+    rep = rc.diff("s", "loom_tracker", {**_full_schema(), "github_issues": issues, "edges": edges})
+    templates = rc.view_templates(rep)
+    assert "replaceRegexpOne(from_type, '_private$', '') AS from_type" in templates["edges"]
+    rows = run(
+        [
+            "CREATE DATABASE loom_tracker",
+            "CREATE TABLE loom_tracker.raw_issues"
+            f" ({', '.join(f'{n} {k}' for n, k in issues.items())}) ENGINE = Memory",
+            "INSERT INTO loom_tracker.raw_issues SELECT 'acme/widgets#1', 1, '', '', '',"
+            " now64(3), 1",
+            "CREATE TABLE loom_tracker.raw_edges"
+            f" ({', '.join(f'{n} {k}' for n, k in edges.items())}) ENGINE = Memory",
+            "INSERT INTO loom_tracker.raw_edges SELECT 'github_pr', 'acme/widgets#10',"
+            " 'github_issue_private', 'acme/widgets#1', 'fixes', now64(3)",
+            *_statements(templates["github_issues"], your_table="loom_tracker.raw_issues"),
+            *_statements(
+                templates["edges"],
+                your_table="loom_tracker.raw_edges",
+                from_source_id="from_ref",
+                to_source_id="to_ref",
+            ),
+        ],
+        "SELECT e.to_type AS to_type, toString(e.to_id) AS to_id, toString(i.id) AS id,"
+        " toString(e.from_id) AS from_id"
+        " FROM loom_tracker.edges AS e, loom_tracker.github_issues AS i",
+    )
+    assert rows == [
+        {
+            "to_type": "github_issue",
+            "to_id": str(item_id("issue", "acme/widgets#1")),
+            "id": str(item_id("issue", "acme/widgets#1")),
+            "from_id": str(item_id("change", "acme/widgets#10")),
+        }
     ]
 
 

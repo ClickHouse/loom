@@ -301,12 +301,12 @@ A source without these does not serve.
 
 **`edges`**: links between items.
 
-| Column                 | Family   | Meaning                                                                                                                                                       |
-| ---------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `from_id`, `to_id`     | UUID     | the end's id over its `source_id`: `loom_item_id` for an issue or pull request, `uuid5(NAMESPACE_DNS, type \|\| ':' \|\| source_id)` otherwise                |
-| `from_type`, `to_type` | String   | `github_issue`, `github_pr`, `core_incident`, `support_case`                                                                                                  |
-| `rel_type`             | String   | `fixes`, `references`, `duplicate_of`, `caused_by`, `backport_of` (from the backport PR to the PR it repeats), `reverts`, or an alias the namespace registers |
-| `created_at`           | DateTime |                                                                                                                                                               |
+| Column                 | Family   | Meaning                                                                                                                                                                                   |
+| ---------------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `from_id`, `to_id`     | UUID     | the end's id over its `source_id`: `loom_item_id` for an issue or pull request, its type read without a `_private` suffix, `uuid5(NAMESPACE_DNS, type \|\| ':' \|\| source_id)` otherwise |
+| `from_type`, `to_type` | String   | `github_issue`, `github_pr`, `core_incident`, `support_case`; the template drops a `_private` suffix                                                                                      |
+| `rel_type`             | String   | `fixes`, `references`, `duplicate_of`, `caused_by`, `backport_of` (from the backport PR to the PR it repeats), `reverts`, or an alias the namespace registers                             |
+| `created_at`           | DateTime |                                                                                                                                                                                           |
 
 Each `rel_type` value is a relation of the namespace's relation registry
 (`namespace.register_ontology`, [relation registry](../../architecture/links.md#relation-registry)):
@@ -358,9 +358,9 @@ where the row's id follows `upstream_id`, by its stable id over `source_id`, or 
 that resolves to nothing is dropped with its edge. A link held under two ids of an item is
 answered once.
 
-A view that still writes the older ids is read as before: its rows and its edges hold the
-same form. An end written under the other visibility form of a current row (while the
-item was private, read now that it is public) resolves to nothing, and [the
+A view that writes the older ids keeps resolving: its rows and its edges hold the same
+form. An end written under the other visibility form of a current row (while the item was
+private, read now that it is public) resolves to nothing, and [the
 check](#checking-a-source) counts it as dangling. A view moves to the stable id by
 replacing its `id` expression and its edges' end expressions with the template's; do it
 once every replica runs a release that derives ids from `upstream_id`

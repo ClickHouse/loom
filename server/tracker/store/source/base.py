@@ -338,7 +338,7 @@ class SourceBase:
 
     def _end_in(self, table: str, subquery: str) -> str:
         """Whether a row of `table` is an edge end among the ids `subquery` selects, over
-        the forms `_end_forms` gives."""
+        the forms `_end_forms` gives, under one `IN` (`item_ids.end_in_sql`)."""
         return end_in_sql(table, subquery, upstream=self._ids_follow_upstream(table))
 
     async def _audience_column(self, table: str) -> bool:

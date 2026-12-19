@@ -15,7 +15,7 @@ both older forms, and the forms of each earlier `source_id` a moved item had
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Final, Literal
 from uuid import NAMESPACE_DNS, UUID, uuid5
 
@@ -52,17 +52,29 @@ def item_id_function_sql() -> str:
     return f"CREATE FUNCTION IF NOT EXISTS {ITEM_ID_FUNCTION} AS (family, key) -> {body};"
 
 
-def end_id_sql(type_expr: str, ref_expr: str) -> str:
-    """An edge end's id from its type and its `source_id`: the id over `source_id` for an
-    issue or PR type, with or without the `_private` suffix, and the older formula for
-    every other type."""
-    base = f"replaceRegexpOne({type_expr}, '_private$', '')"
+def edge_type_sql(type_expr: str) -> str:
+    """An edge type without a `_private` suffix: a team's own views may still write the
+    private issue and PR types, which name the same items as the public ones."""
+    return f"replaceRegexpOne({type_expr}, '_private$', '')"
+
+
+def end_id_sql(
+    type_expr: str,
+    ref_expr: str,
+    *,
+    item: Callable[[Family, str], str] = item_id_sql,
+    other: Callable[[str], str] = uuid5_sql,
+) -> str:
+    """An edge end's id from its type and its `source_id`: `item`, the id over `source_id`,
+    for an issue or PR type, with or without the `_private` suffix, and `other`, the older
+    formula over `<type>:<source_id>`, for every other type. A view template passes the
+    SQL functions a team's views call for the two."""
+    base = edge_type_sql(type_expr)
     items = "".join(
-        f"{base} = '{kind}', {item_id_sql(family, ref_expr)}, "
-        for family, kind in LEGACY_KIND.items()
+        f"{base} = '{kind}', {item(family, ref_expr)}, " for family, kind in LEGACY_KIND.items()
     )
-    other = f"concat({type_expr}, ':', {ref_expr})"
-    return f"multiIf({items}{uuid5_sql(other)})"
+    name = f"concat({type_expr}, ':', {ref_expr})"
+    return f"multiIf({items}{other(name)})"
 
 
 def _source_form_sql(table: str, *, upstream: bool) -> str | None:
@@ -84,10 +96,12 @@ def end_forms_sql(table: str, *, upstream: bool) -> str:
 
 def end_in_sql(table: str, subquery: str, *, upstream: bool) -> str:
     """Whether a row of `table` is an edge end among the ids `subquery` selects, over the
-    forms `end_forms_sql` gives; ClickHouse builds the subquery's set once."""
+    forms `end_forms_sql` gives. The forms share one `IN`: ClickHouse may build the set of
+    each `IN` over the same subquery apart, running the subquery once per form."""
     form = _source_form_sql(table, upstream=upstream)
-    match = f"id IN ({subquery})"
-    return match if form is None else f"({match} OR {form} IN ({subquery}))"
+    if form is None:
+        return f"id IN ({subquery})"
+    return f"arrayExists(form -> form IN ({subquery}), [id, {form}])"
 
 
 def legacy_id(kind: str, source_id: str) -> UUID:
@@ -148,6 +162,7 @@ __all__ = [
     "LEGACY_KIND",
     "TRACKER_ITEM_NS",
     "Family",
+    "edge_type_sql",
     "end_forms_sql",
     "end_id_sql",
     "end_in_sql",
