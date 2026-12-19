@@ -2748,18 +2748,28 @@ in ClickHouse as before.
 
 140. **The authority mover's tables** (`loom.authority_mover_scopes` and
      `loom.authority_mover_copy`, Postgres migration `018_authority_mover.sql`, and
-     `loom.authority_copy`, migration `162_authority_copy.sql`): N-1's erasure saga and
-     redaction do not reach a `loom authority migrate` pre-copy. So `--precopy` refuses
-     while a live process of any deployment sharing the database reports a schema
-     version below 162, every replica runs N with `LOOM_PG_DSN` set to the mover's
-     Postgres before the first pass, and every other CLI command runs from N until the
-     move ends ([authority migration](authority-migration.md)). Apart from any move,
-     N-1's `loom cell` scan refuses a Postgres N migrated, whose
-     `loom.authority_mover_scopes` has an `org` column its classification lacks, so
-     `loom cell` runs from N from then on; the ClickHouse marker has no `org` column,
-     which the scan does not list. N-1 reads neither table.
-     `tests/unit/test_authority_copy.py` checks the erasure step and
-     `tests/unit/test_authority_mover.py` the refusal; the mixed-version gate does not.
+     `loom.authority_copy`, migration `162_authority_copy.sql`, and the gate
+     `297_authority_copy_gate.sql`, no statement): N-1's org deletion, document purge,
+     release of a held document and erasure of a user's name in another writer's document do
+     not reach a `loom authority migrate` pre-copy, and no removal of a build before 162
+     reaches it. So `--precopy` refuses while a live process of any deployment sharing the
+     database reports a schema version below 297, every replica runs N with `LOOM_PG_DSN`
+     set to the mover's Postgres before the first pass, and every other CLI command runs
+     from N until the move ends ([authority migration](authority-migration.md)). The gate's
+     file takes the number one above the highest on `origin/main` when it merges, as rule
+     295's does. Apart from any move, N-1's `loom cell` scan refuses a Postgres N migrated,
+     whose `loom.authority_mover_scopes` has an `org` column its classification lacks, so
+     `loom cell` runs from N from then on; the ClickHouse marker has no `org` column, which
+     the scan does not list. N-1 reads neither table. A document head the mover copies
+     records no chunks (`chunks_revision` and `chunks_version` NULL) until its next write
+     that inserts chunks, a state that lasts: every later build serves such a head by its
+     revision alone (`server/knowledge/domain/serving.py`).
+     `tests/unit/test_authority_copy.py` checks the erasure step and the org's removal,
+     `tests/unit/test_document_purge_store.py` the purge's,
+     `tests/unit/test_hold_waits_release.py` the release's,
+     `tests/unit/test_authority_mover.py` the refusal and
+     `tests/unit/test_authority_mover_knowledge.py` the migrated head; the mixed-version
+     gate does not.
 
 141. **A namespace's document vector search method** (`knowledge.vector_search_set` and
      `knowledge.vector_search_status`, the `method` rows of `loom.chunk_vector_state`,
@@ -11054,7 +11064,7 @@ in ClickHouse as before.
      ([speaker erasure](speaker-erasure.md#rolling-upgrade)).
 
 536. **An erasure's audit rows around its ledger rows** (migration
-     `297_erasure_receipts.sql`, no schema change: its number tells N's heartbeats
+     `298_erasure_receipts.sql`, no schema change: its number tells N's heartbeats
      from N-1's): N writes a session saga's `erasure.started` audit row before its
      `in_progress` row and fails the request when the write fails, another before the
      steps of each run again, failing that run, then that run's `in_progress` row, and its
@@ -11088,13 +11098,13 @@ in ClickHouse as before.
      both after those rows and passes a failed write, so a session erasure N-1 ran may have
      neither once the ledger's 6 days have passed, and the export neither carries nor names
      it. N-1 here is a build from migration `205_session_erasure.sql`, which brought the
-     session scope, to 296: a deployment upgraded from 1.4 by the full stop ran none
+     session scope, to 297: a deployment upgraded from 1.4 by the full stop ran none
      before N. Every build before N writes any other saga's receipt after its completed
      row and passes a failed write, so an erasure it completed whose request is older
      than the export's ledger may have no receipt once the ledger's TTL drops its row, and
      the export does not name it. The export's file holds erasures from the last beat of
      a process of any build before N in `loom.instances`, plus a live window and the
-     shutdown drain, or from when N's first process applied migration 297 when that is
+     shutdown drain, or from when N's first process applied migration 298 when that is
      later, or from when the last `loom` command of a build before N stopped when that is
      later, which beats into no row and which the export refuses to go without
      (`--older-commands-stopped`) once a process of such a build beat (`receipts_from`),

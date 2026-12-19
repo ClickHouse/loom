@@ -734,12 +734,15 @@ async def _delete_source(doc: DocumentRow) -> bool:
             actor=writer_actor(),
             in_pg_commit=pg.enabled(),
         ):
+            # The stamp first: a writer's tombstone is never stamped after its version's
+            # second, which is how `loom authority migrate` tells it from an erasure's stamp.
+            deleted_at = naive_utc_now()
             try:
                 await documents_repo.insert_one(
                     documents_repo.build_document_row(
                         doc,
                         version=documents_repo.version_past(doc.version),
-                        superseded_at=naive_utc_now(),
+                        superseded_at=deleted_at,
                     ),
                     admission=NO_NEW_TEXT,
                     over=doc.version,

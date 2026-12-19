@@ -172,6 +172,16 @@ _DATASETS = frozenset({"loom.datasets", "loom.dataset_rows", "pg:loom.knowledge_
 _DOCUMENT_REMOVAL = _DOCUMENTS | _DATASETS
 _SOURCES = _DOCUMENT_REMOVAL | {"loom.knowledge_sources", "loom.knowledge_source_listings"}
 _EVERY = frozenset({ALL})
+# The Postgres tables an authority migration's pre-copy holds of a scope
+# (`authority_copy.SCOPE_TABLES`).
+_AUTHORITY_COPY = frozenset(
+    {
+        "pg:loom.knowledge_datasets",
+        "pg:loom.knowledge_heads",
+        "pg:loom.memory_current",
+        "pg:loom.memory_revisions",
+    }
+)
 
 
 def _removal(
@@ -364,11 +374,12 @@ _PATHS: dict[str, PathRule] = {
     ),
     "authority.move": PathRule(
         "replace",
-        frozenset({"pg:loom.memory_current", "pg:loom.memory_revisions"}),
+        _AUTHORITY_COPY,
         "cli",
         reason=(
-            "replaces a scope's Postgres heads and revisions with the copy ClickHouse holds, "
-            "which serves in their place, run by the authority mover"
+            "replaces a scope's Postgres memory and document heads, revisions and datasets "
+            "with the copy ClickHouse holds, which serves in their place, run by the "
+            "authority mover"
         ),
     ),
     "instance.import": PathRule(
@@ -412,6 +423,16 @@ _PATHS: dict[str, PathRule] = {
         reason=(
             "reads already skip an expired row; a restored one keeps its past expires_at "
             "and the next pass expires it again"
+        ),
+    ),
+    "authority.copy_forget": PathRule(
+        "housekeeping",
+        _AUTHORITY_COPY,
+        "worker",
+        reason=(
+            "takes namespaces out of an authority migration's pre-copy, which serves no "
+            "reader, for its next pass to copy again, run by whichever op, worker or "
+            "command makes the removal that reaches the copy"
         ),
     ),
     "knowledge.retired_purge": PathRule(

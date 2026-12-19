@@ -15,9 +15,10 @@ authority, where the ClickHouse table is the head's mirror without the sealed to
 - `mention`: a table list, no statement on it.
 
 A site is keyed `<path>::<function>`, a nested function by its enclosing functions
-(`insert_code_repo_row.write`). A new site fails until it is listed: under Postgres no
-ClickHouse statement reads the mirror for a column it does not hold, or behind no
-barrier."""
+(`insert_code_repo_row.write`), and makes its kind's marking call (`pg.enabled()`,
+`source_read`, the `orgs` scope) in its own body, not in a nested function. A new site
+fails until it is listed: under Postgres no ClickHouse statement reads the mirror for a
+column it does not hold, or behind no barrier."""
 
 from __future__ import annotations
 
@@ -178,6 +179,24 @@ def _outside_governed_writes(site: _Site) -> list[str]:
     return [ast.unparse(n) for n in site.naming if id(n) not in tables]
 
 
+# The start of the call that marks a site of each kind; `pg`, `journal` and `mention` carry
+# no marker.
+_MARKERS = {
+    "ch_only": "pg.enabled()",
+    "copy": "pg_mirrors.source_read()",
+    "orgs": "pg_mirrors.reading(pg_mirrors.orgs(",
+}
+
+
+def _marked(site: _Site, kind: str) -> bool:
+    """Whether the site makes its kind's marking call itself: a call inside a nested
+    function is that function's, never the site's."""
+    marker = _MARKERS.get(kind)
+    return marker is None or any(
+        isinstance(n, ast.Call) and ast.unparse(n).startswith(marker) for n in _own(site.fn)
+    )
+
+
 def test_every_statement_on_the_registry_is_listed() -> None:
     found = _sites()
     assert sorted(found.keys() - SITES.keys()) == [], (
@@ -193,14 +212,8 @@ def test_a_clickhouse_statement_runs_behind_a_mode_branch_or_a_barrier() -> None
     assert TABLE_KEYS["loom.code_repos"].in_postgres
     found = _sites()
     for site, kind in SITES.items():
-        source = ast.unparse(found[site].fn)
-        if kind == "ch_only":
-            assert "pg.enabled()" in source, site
-        elif kind == "orgs":
-            assert "pg_mirrors.reading(pg_mirrors.orgs(" in source, site
-        elif kind == "copy":
-            assert "pg_mirrors.source_read()" in source, site
-        elif kind == "journal":
+        assert _marked(found[site], kind), site
+        if kind == "journal":
             assert _outside_governed_writes(found[site]) == [], site
 
 
@@ -225,6 +238,14 @@ async def insert(self, row):
 
     await governance_journal.governed_write("loom.code_repos", [row], write)
 """
+_NESTED_MARKER = """
+async def rows(self, org):
+    async def head():
+        {marker}
+            return await pg_code_repos.registry_rows()
+
+    return await self._ch.query_all("SELECT * FROM loom.code_repos")
+"""
 
 
 def test_a_journal_site_wraps_its_statement_in_a_site_of_its_own() -> None:
@@ -239,7 +260,29 @@ def test_a_journal_site_wraps_its_statement_in_a_site_of_its_own() -> None:
     nested_form = _file_sites(ast.parse(_NESTED_WRITE), "m.py")
     assert sorted(nested_form) == ["m.py::insert", "m.py::insert.write"]
     assert _outside_governed_writes(nested_form["m.py::insert"]) == []
-    assert "pg.enabled()" in ast.unparse(nested_form["m.py::insert.write"].fn)
+    assert _marked(nested_form["m.py::insert.write"], "ch_only")
+
+
+@pytest.mark.parametrize(
+    ("kind", "marker"),
+    [
+        ("ch_only", "if pg.enabled():"),
+        ("copy", "with pg_mirrors.source_read():"),
+        ("orgs", "with pg_mirrors.reading(pg_mirrors.orgs([org])):"),
+    ],
+)
+def test_a_marker_in_a_nested_function_does_not_mark_the_enclosing_one(
+    kind: str, marker: str
+) -> None:
+    """A ClickHouse read whose marking call sits only in a nested function runs outside it,
+    so the census refuses the read's site; the nested function, which makes the call in its
+    own body, is marked."""
+    tree = ast.parse(_NESTED_MARKER.format(marker=marker))
+    sites = _file_sites(tree, "m.py")
+    assert list(sites) == ["m.py::rows"]
+    assert not _marked(sites["m.py::rows"], kind)
+    head = dict(_functions(tree))["rows.head"]
+    assert _marked(_Site(head, []), kind)
 
 
 _TWO_CLASSES = """
