@@ -3461,6 +3461,42 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::LiveSourceRow>, crate::CallFailure> {
         self.call("live.source.check", &request, options).await
     }
+    /// Call `live.source.set_spec`.
+    pub async fn live_source_set_spec(
+        &self,
+        request: crate::LiveSourceSetSpecInput,
+    ) -> Result<crate::LiveSourceSetSpecOutput, crate::Error> {
+        self.live_source_set_spec_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `live.source.set_spec` with per-request options and metadata.
+    pub async fn live_source_set_spec_with_options(
+        &self,
+        request: crate::LiveSourceSetSpecInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::LiveSourceSetSpecOutput>, crate::CallFailure> {
+        self.call("live.source.set_spec", &request, options).await
+    }
+    /// Call `live.source.approve`.
+    pub async fn live_source_approve(
+        &self,
+        request: crate::LiveSourceApproveInput,
+    ) -> Result<crate::LiveSourceRow, crate::Error> {
+        self.live_source_approve_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `live.source.approve` with per-request options and metadata.
+    pub async fn live_source_approve_with_options(
+        &self,
+        request: crate::LiveSourceApproveInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::LiveSourceRow>, crate::CallFailure> {
+        self.call("live.source.approve", &request, options).await
+    }
     /// Call `help.search`.
     pub async fn help_search(
         &self,

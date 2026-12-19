@@ -50,6 +50,8 @@ _LOGIN = "<login>"
 _OBJECT = "<db>.<table>"
 _DETAIL = "{detail}"
 _PROFILE = "<profile>"
+# The golden item's refusal names the operation that failed.
+_OPERATION = "{operation}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,7 +62,8 @@ class CheckItem:
     # What a passing item says.
     title: str
     # What a failing item says: one capitalised sentence with no number, where `{detail}`
-    # stands for the host's refusal or the login's fixed sentence.
+    # stands for the host's refusal, the login's fixed sentence or the golden check's
+    # failure, and `{operation}` for the operation it failed on.
     refusal: str
     # The statement or setting the owner runs to fix it; "" when none.
     fix: str = ""
@@ -141,8 +144,11 @@ CHECK_ITEMS: Final[Mapping[str, CheckItem]] = {
         CheckItem(
             "golden",
             12,
-            "Every approved operation returns its declared columns",
-            "An approved operation does not return its declared columns.",
+            "Every operation's golden parameters return its declared columns",
+            f"Operation {_OPERATION} did not return its declared columns with its golden "
+            "parameters ({detail}).",
+            "Run the operation's statement with its golden parameters as the registered user, "
+            "and declare the columns and types it returns.",
         ),
     )
 }
@@ -205,6 +211,19 @@ def merge(old: Sequence[CheckResult], new: Sequence[CheckResult]) -> list[CheckR
     return sorted([*(r for r in old if r.code not in fresh), *new], key=lambda r: r.item)
 
 
+def merge_items(
+    stored: str, new: Sequence[CheckResult], *, login: str = ""
+) -> list[dict[str, Any]]:
+    """A stored `check_items` value with the item of each code `new` holds replaced by its
+    new result, in item order. A kept item keeps its stored words, which name what it
+    found when it ran."""
+    fresh = {r.code for r in new}
+    kept = [
+        {**d, "item": _stored(d).item} for d in json.loads(stored or "[]") if d["code"] not in fresh
+    ]
+    return sorted([*kept, *items_of(new, login=login)], key=lambda d: d["item"])
+
+
 def registration_state(results: Sequence[CheckResult], *, spec_ready: bool) -> CheckState:
     """`refused` when any result fails; `ready` when every one passes, an approved spec
     holds (`spec_ready`) and its golden check passed; `pending` otherwise."""
@@ -217,7 +236,9 @@ def registration_state(results: Sequence[CheckResult], *, spec_ready: bool) -> C
 
 def _sentence(r: CheckResult) -> str:
     item = CHECK_ITEMS[r.code]
-    return item.title if r.ok else item.refusal.replace(_DETAIL, r.detail)
+    if r.ok:
+        return item.title
+    return item.refusal.replace(_DETAIL, r.detail).replace(_OPERATION, r.operation)
 
 
 def refusal_text(results: Sequence[CheckResult]) -> str:
@@ -253,6 +274,48 @@ def items_of(results: Sequence[CheckResult], *, login: str = "") -> list[dict[st
         }
         for r in results
     ]
+
+
+# ---- the golden item (12)
+
+# A column name or type as a failing golden item names it, cut to this length.
+_COLUMN_CHARS: Final = 128
+
+
+def golden_result(
+    columns: Sequence[tuple[str, str]], header: Sequence[tuple[str, str]]
+) -> str | None:
+    """`columns_mismatch` when a statement's header, its (name, type) pairs as the target
+    reports them, differs from an operation's declared columns, in order and as exact
+    strings; None when they are the same."""
+    same = [tuple(c) for c in columns] == [tuple(h) for h in header]
+    return None if same else "columns_mismatch"
+
+
+def column_difference(columns: Sequence[tuple[str, str]], header: Sequence[tuple[str, str]]) -> str:
+    """The first difference between declared `columns` and a statement's `header`, in
+    words an admin copies into the spec: the type the target reports for a column, its
+    name at a position, or how many columns it returns; "" when they are the same."""
+
+    def cut(text: str) -> str:
+        return text[:_COLUMN_CHARS]
+
+    for at, ((name, declared), (reported_name, reported)) in enumerate(
+        zip(columns, header, strict=False), start=1
+    ):
+        if name != reported_name:
+            return (
+                f"column {at}: the target returns {cut(reported_name)}, the spec declares "
+                f"{cut(name)}"
+            )
+        if declared != reported:
+            return (
+                f"column {cut(name)}: the target reports {cut(reported)}, the spec declares "
+                f"{cut(declared)}"
+            )
+    if len(columns) != len(header):
+        return f"the target returns {len(header)} columns, the spec declares {len(columns)}"
+    return ""
 
 
 # ---- the read-only items (4 to 10)

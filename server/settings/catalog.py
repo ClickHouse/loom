@@ -8784,8 +8784,17 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # The namespace's claim, one head, the spec's operation count, and with `apply` the
     # fleet read, the erasure ledger and one waited insert.
     "live.source.remove": 1000,
-    # The admin verdict and one page of the namespace's registrations.
+    # The admin verdict, one page of the namespace's registrations and one read of their
+    # approved operations.
     "live.source.list": 250,
+    # The fleet read, one head, the spec's checks and the approved spec's read, then the
+    # namespace's claim, a second head, the superseded pending spec's read, the erasure
+    # ledger and two waited inserts under the writer fence.
+    "live.source.set_spec": 1000,
+    # The head and the pending spec's read, the golden check on the target within its
+    # 60 s bound, then the namespace's claim, a second head, the approved spec's read,
+    # the erasure ledger and two waited inserts.
+    "live.source.approve": 65000,
     "memory.agents_list": 80,
     # One JSONExtract query over loom.memory FINAL; budget covers large group-by
     # cardinality.

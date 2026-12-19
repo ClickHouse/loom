@@ -20,34 +20,45 @@ one; a statement that fails for any reason but the refusal its item expects fail
 with its fixed sentence, and only the statement and its code are logged. The connection
 sends no `readonly`, and no check depends on the client library's own setting checks,
 which another module of the process may change.
+
+The golden check (item 12, `check_spec`) runs when an admin approves a spec, on the stored
+registration: each operation's statement, bound to its golden parameters, must answer
+the operation's declared columns, names and types exactly, in a read of no rows.
 """
 
 from __future__ import annotations
 
 import asyncio
 import ipaddress
+import json
 import logging
+import time
 import uuid
 from collections.abc import Mapping
 from collections.abc import Set as AbstractSet
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Final
 
 from clickhouse_connect.driver.exceptions import DatabaseError
 
 from server.core import remote_ch
 from server.core.background import bounded_gather
 from server.core.ch_errors import UNKNOWN_DATABASE_CODE, UNKNOWN_TABLE_CODE, error_code
+from server.core.datetimes import utc_now
 from server.core.errors import ValidationError
+from server.core.secrets_at_rest import unseal
 from server.live.app import registrations
 from server.live.domain import checks, digests
 from server.live.domain.checks import CheckResult
-from server.live.domain.model import Limits, SourceRow
+from server.live.domain.model import Limits, Operation, SourceRow, Spec
+from server.live.domain.outcomes import upstream_class
+from server.live.domain.spec import ParamRefusal, bind, statement_of
 from server.live.store import remote_clickhouse
 from server.live.store.remote_clickhouse import (
     COLUMNS_READ_MAX,
     COLUMNS_SQL,
+    CREDENTIAL_PURPOSE,
     ENABLED_ROLES_SQL,
     GRANTS_SQL,
     MODE_SQL,
@@ -397,3 +408,94 @@ async def run_read_only_checks(
     if profile := settings.ch_profile_live:
         results.append(await _profile(client, profile))
     return results, objects_json
+
+
+# ---- the golden check (item 12)
+
+# The longest one golden statement runs on the target, in seconds.
+# not a setting: a protocol bound, alike on every deployment
+GOLDEN_STATEMENT_S: Final = 10
+_UNOPENED = "The stored credential cannot be opened."
+
+
+def _golden_settings(op: Operation, principal: str) -> dict[str, Any]:
+    """What a golden statement sends: its bound and its tag on the target (the item and
+    the operation, never a value), and the transport settings, sent as URL parameters,
+    that name the statement and the principal set it runs for."""
+    return {
+        "max_execution_time": GOLDEN_STATEMENT_S,
+        "log_comment": json.dumps({"loom_check": checks.CHECK_ITEMS["golden"].number, "op": op.id}),
+        "query_id": f"loom_check_{uuid.uuid4().hex}_golden",
+        "quota_key": digests.principal_tag(principal, secret=settings.jwt_secret),
+    }
+
+
+async def _golden(
+    client: Any, op: Operation, row: SourceRow, principal: str
+) -> tuple[str, str] | None:
+    """(code, subject) of one operation that fails the golden check; None when it passes.
+    Its statement reads no rows, and only the header is compared."""
+    bound = bind(op, op.golden_params, utc_now(), limits=row.limits)
+    if isinstance(bound, ParamRefusal):
+        return "golden_params_invalid", ""
+    try:
+        header = await remote_clickhouse.columns(
+            client,
+            # On lines of its own: a statement that ends in a comment still closes.
+            f"SELECT * FROM (\n{statement_of(op)}\n) LIMIT 0",
+            bound.values,
+            settings=_golden_settings(op, principal),
+        )
+    except TimeoutError:
+        return "timeout", ""
+    except Exception as e:  # noqa: BLE001 — one operation fails the check by its code; the driver's text can name the target
+        code = error_code(e)
+        log.info("live source golden check: operation %s failed with code %s", op.id, code)
+        return upstream_class(code), ""
+    if checks.golden_result(op.columns, header) is not None:
+        return "columns_mismatch", checks.column_difference(op.columns, header)
+    return None
+
+
+async def check_spec(row: SourceRow, spec: Spec, *, deadline: float, principal: str) -> CheckResult:
+    """The golden check of `spec` on the stored registration `row`: each operation, at
+    most `limits.max_in_flight` at once on one connection to the pinned host, until
+    `deadline` (monotonic). A failure names the first operation by id that failed and its
+    fixed code (`golden_params_invalid`, `columns_mismatch` with the column at fault in
+    `subject`, or the target's error class), an operation not reached by the deadline
+    reading `timeout`. `principal`: the principal set the check runs for, whose tag the
+    target counts its statements under."""
+    ops = [spec.operations[i] for i in sorted(spec.operations)]
+    pinned = await registrations.pin(row)
+    password = unseal(CREDENTIAL_PURPOSE, row.credential_enc)
+    first = ops[0].id
+    if pinned.refusal:
+        return checks.result(
+            "golden", False, detail="other", operation=first, subject=pinned.refusal
+        )
+    if not password:
+        return checks.result(
+            "golden", False, detail="access_denied", operation=first, subject=_UNOPENED
+        )
+    outcomes: dict[str, tuple[str, str] | None] = {}
+
+    async def run(client: Any, op: Operation) -> None:
+        outcomes[op.id] = await _golden(client, op, row, principal)
+
+    try:
+        async with asyncio.timeout(max(0.0, deadline - time.monotonic())):
+            async with remote_clickhouse.connection(
+                candidate_of(row).connection(), password=password, address=pinned.address
+            ) as client:
+                await bounded_gather(row.limits.max_in_flight, (run(client, op) for op in ops))
+    except TimeoutError:
+        pass  # the operations not reached read `timeout`
+    except Exception as e:  # noqa: BLE001 — a failed login fails the check by its code; the driver's text can name the target
+        login = error_code(e)
+        log.info("live source golden check: the login failed with code %s", login)
+        return checks.result("golden", False, detail=upstream_class(login), operation=first)
+    for op in ops:
+        if (outcome := outcomes.get(op.id, ("timeout", ""))) is not None:
+            failure, subject = outcome
+            return checks.result("golden", False, detail=failure, operation=op.id, subject=subject)
+    return checks.result("golden", True)

@@ -1,7 +1,13 @@
-"""A namespace admin's live source registration; no credential is returned."""
+"""A namespace admin's live source registration and its spec; no credential is
+returned."""
+
+from typing import Final
 
 from server.live.api.models_sources import (
+    APPROVE_COMMAND,
+    APPROVE_PLACE,
     LiveSourceAddInput,
+    LiveSourceApproveInput,
     LiveSourceCheckInput,
     LiveSourceListInput,
     LiveSourceListOutput,
@@ -9,16 +15,25 @@ from server.live.api.models_sources import (
     LiveSourceRemoveOutput,
     LiveSourceRotateInput,
     LiveSourceRow,
+    LiveSourceSetSpecInput,
+    LiveSourceSetSpecOutput,
 )
 from server.live.app.sources import (
     audit_subject,
     handle_add,
+    handle_approve,
     handle_check,
     handle_list,
     handle_remove,
     handle_rotate,
+    handle_set_spec,
+    spec_audit_subject,
 )
 from server.operations.base import Operation, Role
+
+# The HTTP role refusal of an approval names the place and the command the MCP refusal
+# names.
+APPROVE_INSTEAD: Final = f"Approve it {APPROVE_PLACE}, or with {APPROVE_COMMAND}."
 
 live_source_add = Operation(
     name="live.source.add",
@@ -83,10 +98,40 @@ live_source_check = Operation(
     audit_subject=audit_subject,
     client_timeout_s=60,
 )
+live_source_set_spec = Operation(
+    name="live.source.set_spec",
+    maturity="experimental",
+    input_model=LiveSourceSetSpecInput,
+    output_model=LiveSourceSetSpecOutput,
+    handler=handle_set_spec,
+    # The same spec set again stores the same pending digest.
+    idempotent=True,
+    writes=True,
+    required_role=Role.ADMIN,
+    audit=True,
+    audit_subject=spec_audit_subject,
+)
+live_source_approve = Operation(
+    name="live.source.approve",
+    maturity="experimental",
+    input_model=LiveSourceApproveInput,
+    output_model=LiveSourceRow,
+    handler=handle_approve,
+    idempotent=False,
+    writes=True,
+    required_role=Role.ADMIN,
+    audit=True,
+    audit_subject=spec_audit_subject,
+    refused_instead=APPROVE_INSTEAD,
+    # The golden check runs within `sources.APPROVE_CHECK_S` (60 s), below this.
+    client_timeout_s=90,
+)
 OPERATIONS = [
     live_source_add,
     live_source_rotate,
     live_source_remove,
     live_source_list,
     live_source_check,
+    live_source_set_spec,
+    live_source_approve,
 ]
