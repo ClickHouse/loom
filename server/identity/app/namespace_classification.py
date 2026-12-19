@@ -220,14 +220,14 @@ async def restricted_sets(orgs: Sequence[str]) -> dict[str, frozenset[str]]:
             _closed[org] = frozenset()
             out[org] = frozenset()
         return out
-    named, params = one_of("org", cold, "orgs")
+    in_orgs, params = one_of("org", cold, "orgs")
     try:
         rows = await client.query_all(
             f"""
             SELECT org, namespace, classification = 'restricted' AS restricted,
                    join_policy = 'closed' AS closed
             FROM loom.namespaces FINAL
-            WHERE {named} AND (classification = 'restricted' OR join_policy = 'closed')
+            WHERE {in_orgs} AND (classification = 'restricted' OR join_policy = 'closed')
             """,
             params=params,
         )

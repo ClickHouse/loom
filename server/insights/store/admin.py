@@ -27,9 +27,9 @@ def _orgs_terms(orgs: Sequence[str], hidden: Hidden) -> tuple[list[str], dict[st
     another org's too). Each list is bound in as many parameters as it needs, the pair
     list when it is empty too, so two reads whose lists each fit one parameter send one
     statement text."""
-    in_orgs, named = one_of("org", list(orgs), "orgs")
+    in_orgs, params = one_of("org", list(orgs), "orgs")
     not_hidden, pairs = none_of("(org, namespace)", hidden, "ns_hidden", of="Tuple(String, String)")
-    return [in_orgs, not_hidden], {**named, **pairs}
+    return [in_orgs, not_hidden], {**params, **pairs}
 
 
 def _orgs_filter(orgs: Sequence[str] | None, hidden: Hidden = ()) -> tuple[str, dict[str, Any]]:
