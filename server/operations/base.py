@@ -80,7 +80,8 @@ class _ExampleHidden:
 # An input field whose value the example of a refused call does not repeat: the example
 # shows `…` there (`server.transport.arg_feedback.masked`). Written
 # `Annotated[T, EXAMPLE_HIDDEN]` and read by identity from the field's metadata, so the
-# mark changes neither validation nor the schema.
+# mark changes neither validation nor the schema. An optional field writes
+# `Annotated[T | None, EXAMPLE_HIDDEN]`: a mark inside a union is not in the metadata.
 EXAMPLE_HIDDEN = _ExampleHidden()
 
 # The `client_timeout_s` of an op that, under the Postgres storage authority, first
