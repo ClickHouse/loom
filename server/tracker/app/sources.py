@@ -65,7 +65,7 @@ from server.tracker.api.models import (
 from server.tracker.app import contract
 from server.tracker.domain import catalogue, feature_sample
 from server.tracker.domain import contract as record_contract
-from server.tracker.domain.current import CURRENT, rule_text
+from server.tracker.domain.current import CURRENT, VERSION_RULE, rule_text
 from server.tracker.domain.scope import (
     RESTRICTED_ONLY,
     Audience,
@@ -1553,6 +1553,7 @@ async def handle_tracker_contract(input: TrackerContractInput) -> TrackerContrac
             CurrentRuleView(table=table, **rule.model_dump(), text=rule_text(table))
             for table, rule in CURRENT.items()
         ],
+        version_rule=VERSION_RULE,
     )
 
 

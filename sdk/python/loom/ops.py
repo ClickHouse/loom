@@ -36275,7 +36275,7 @@ class CurrentRuleView(TypedDict, total=False):
 
 
 class TierFilter(TypedDict, total=False):
-    "The environments a rule keeps: a row whose `column` is one of `keep`, '' or NULL."
+    "The environments a rule keeps: `column` among `keep` in any case, '' or NULL."
 
     column: Required[str]
     keep: Required[list[str]]

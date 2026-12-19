@@ -10,7 +10,7 @@ from typing import Any
 
 from server.tracker.domain.catalogue import RISK_SNAPSHOT
 from server.tracker.domain.contract import REL_DUPLICATE_OF, REL_FIXES, REL_REFERENCES
-from server.tracker.domain.current import rule_needs
+from server.tracker.domain.current import CurrentRead, rule_needs
 from server.tracker.store.source.base import SourceBase, no_rows
 from server.tracker.store.source.rows import (
     ISSUE_COLS,
@@ -32,7 +32,7 @@ CELL_LIMIT = 300
 _NEVER = datetime.min
 # the severity order every ranked read shares
 SEVERITY_NAMES = ("critical", "major", "medium", "minor", "low", "unrated")
-_RISK, _HEALTH_TABLE = "component_risk_snapshot", "release_health_snapshot"
+_RISK_TABLE, _HEALTH_TABLE = "component_risk_snapshot", "release_health_snapshot"
 # A release's health row is its counts, read from its current snapshot: a count the
 # source defaults reads as none
 _HEALTH = (
@@ -368,16 +368,16 @@ class ItemReads(SourceBase):
         self, org: str, ns: str, components: list[str], *, unknown_lacks: bool = False
     ) -> dict[str, dict[str, Any]]:
         """Each component's current snapshot row (≤ 64): its latest within the rule's
-        window (`current.CURRENT`), so a component without a recent snapshot has none,
-        with `snapshot_at` and what it counted. Snapshots are repository-agnostic
-        aggregates (counts, ratios); any tracker namespace serves them. An empty dict
-        when the source lacks the snapshot's counts: `tracker.component` and the ask
-        route call this outside the router's `needs`, as a part of their answer
-        (`unknown_lacks`, see `lacking`)."""
+        window (`current.CURRENT`), with `snapshot_date`, `snapshot_at` and what it
+        counted; a component without a recent snapshot maps to what the read counted
+        alone. Snapshots are repository-agnostic aggregates (counts, ratios); any tracker
+        namespace serves them. An empty dict when the source lacks the snapshot's counts:
+        `tracker.component` and the ask route call this outside the router's `needs`, as
+        a part of their answer (`unknown_lacks`, see `lacking`)."""
         comps = sorted({str(c) for c in components if c})[:64]
         if not comps or await self.lacking(RISK_SNAPSHOT, unknown_lacks=unknown_lacks):
             return {}
-        cur = await self._current(_RISK)
+        cur = await self._current(_RISK_TABLE)
         current = cur.sql(*_RISK_ROW, key_filter="component IN {comps:Array(String)}")
         sql = f"""
             SELECT component, toDate(snapshot_at) AS snapshot_date, snapshot_at,
@@ -385,7 +385,8 @@ class ItemReads(SourceBase):
             FROM {current}
         """
         rows = await self._rows("risk", sql, {"comps": comps, **cur.params}, cache_key=comps)
-        return {str(r["component"]): {**r, "counted": cur.counted} for r in rows}
+        found = {str(r["component"]): r for r in rows}
+        return {c: {**found.get(c, {}), "counted": cur.counted} for c in comps}
 
     async def test_gap_components(
         self, org: str, ns: str, *, limit: int = 10, min_bugs: int = 20, days: int = 365
@@ -393,7 +394,7 @@ class ItemReads(SourceBase):
         """Components by untested-bug ratio, each from its current snapshot row
         (`current.CURRENT`) with `snapshot_at` and what it counted, at least `min_bugs`
         bugs."""
-        cur = await self._current(_RISK)
+        cur = await self._current(_RISK_TABLE)
         sql = f"""
             SELECT component, {", ".join(_GAP_ROW)}, toDate(snapshot_at) AS snapshot_date,
                    snapshot_at
@@ -418,9 +419,9 @@ class ItemReads(SourceBase):
         ]
 
     async def release_items(self, org: str, ns: str, version: str) -> list[dict[str, Any]]:
-        """Blocker rows of one release version for the namespace's
-        repositories, plus the latest health snapshot as an `item_kind =
-        health` row."""
+        """Blocker rows of one release version for the namespace's repositories, plus its
+        current health snapshot as an `item_kind = health` row with what the read counted;
+        a release without one in the window has a health row of what was counted alone."""
         repos = self.repos()
         if not repos:
             return []
@@ -429,6 +430,7 @@ class ItemReads(SourceBase):
         # instead of failing the read or claiming no blocker.
         params: dict[str, Any] = {"v": version, "repos": repos}
         health = ""
+        cur: CurrentRead | None = None
         if not await self.lacking(_HEALTH, unknown_lacks=True):
             cur = await self._current(_HEALTH_TABLE)
             snapshot = cur.sql(
@@ -453,6 +455,14 @@ class ItemReads(SourceBase):
             WHERE release_version = {{v:String}} AND issue_repo IN {{repos:Array(String)}}{health}
         """
         rows = await self._rows("release", sql, params, cache_key=[version, repos])
+        if cur is not None:
+            # the health row says what it counted; without a current snapshot, a health
+            # row says only that
+            if not any(r.get("item_kind") == "health" for r in rows):
+                rows = [*rows, {"item_kind": "health", "item_ref": "health"}]
+            rows = [
+                {**r, "counted": cur.counted} if r.get("item_kind") == "health" else r for r in rows
+            ]
         return sorted(rows, key=lambda r: (str(r.get("item_kind")), str(r.get("item_ref"))))
 
     async def release_blockers_with_fixes(

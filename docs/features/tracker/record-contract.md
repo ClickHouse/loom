@@ -472,7 +472,7 @@ The instance table has two optional columns for the rule:
 | Column        | Family | Meaning                                                                                                                                                                                                                                                        |
 | ------------- | ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `is_retired`  | UInt   | `1` for an instance that no longer runs; NULL reads as `0`. A source without it and with a `state` column reads `1` for `deleted`, `terminated` and `retired` (an alias, see [Aliases](#aliases)); a `stopped` instance resumes on the same version and counts |
-| `environment` | String | the deployment tier, such as `production` or `staging`; `''` or NULL counts as any                                                                                                                                                                             |
+| `environment` | String | the deployment tier, such as `production` or `staging`, compared in any case; `''` or NULL counts as any                                                                                                                                                       |
 
 The filters apply to a key's latest row, so an instance retired at its latest snapshot is
 left out even when an older snapshot shows it running. A source without `environment`
@@ -514,6 +514,10 @@ row to say what it counted, so the section carries `counted` itself:
 ```text
 Components by untested-bug ratio: none (searched test_gaps; counted: latest per component in 7 days).
 ```
+
+In the same way, the `risk` of `tracker.component` and the `health` of `tracker.release`
+hold `counted` alone when the component or release has no snapshot in the window, and the
+`memory.ask` answer says so (`Widgets: no risk snapshot (counted: latest per component in 7 days).`).
 
 **Versions.** A version a question names matches the stored version that equals it and
 every version that extends it at a dot: `3.4` matches `3.4` and `3.4.1.7`, never `3.40`. A

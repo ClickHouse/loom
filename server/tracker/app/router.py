@@ -226,7 +226,7 @@ async def _run_step(
     sec.rows = _jsonable(rows)
     sec.status = "empty" if _empty(rows) else "served"
     if sec.status == "empty" and (table := cat.current_table(t)):
-        sec.counted = await source.counted(table)
+        sec.counted = source.counted(table)
     sec.ms = round((time.monotonic() - started) * 1000.0, 1)
     _record(sec, sec.ms, restricted)
     return sec
@@ -294,9 +294,10 @@ async def _call_reader(
         return await reader(org, ns, p["test_name"], limit=lim)
     if t.name == "component_risk":
         rows = await reader(org, ns, p.get("components") or [])
-        return [
+        return [  # a component without a current row maps to what was counted alone
             {"component": k, **{kk: _jsonable(vv) for kk, vv in v.items() if kk != "component"}}
             for k, v in rows.items()
+            if v.get("snapshot_date")
         ]
     if t.name == "area_open_issues":
         # The board's cell — its severities ride along and the

@@ -15,6 +15,8 @@ from tests.unit.test_tracker_contract_aliases import minimum
 from tests.unit.test_tracker_source import ORG, PUB, REPO, _cfg, _Upstream  # noqa: F401
 from tests.unit.test_tracker_sources import _full_schema
 
+_HEALTH = {"latest_per": "release_version", "window_days": 365}
+
 
 async def _release_sql(monkeypatch, report: rc.ContractReport) -> str:
     """The statement a release read sends on a source whose cached report is `report`."""
@@ -24,10 +26,14 @@ async def _release_sql(monkeypatch, report: rc.ContractReport) -> str:
     src.reset_cache_for_tests()
     rel = await src.TrackerSource(ORG, PUB).release_items(ORG, PUB, "26.3")
     sql, params, _ = up.calls[-1]
-    assert rel == [] and "release_items FINAL" in sql
-    # the health row's current-state window is bound only when the row is read
-    window = {"cur_window": 365} if "_k AS release_version" in sql else {}
-    assert params == {"v": "26.3", "repos": [REPO], **window}
+    assert "release_items FINAL" in sql
+    # the health row's current-state window is bound only when the row is read, and a
+    # release without a current snapshot then has a health row of what was counted
+    read = "_k AS release_version" in sql
+    assert params == {"v": "26.3", "repos": [REPO], **({"cur_window": 365} if read else {})}
+    assert rel == (
+        [{"item_kind": "health", "item_ref": "health", "counted": _HEALTH}] if read else []
+    )
     return sql
 
 

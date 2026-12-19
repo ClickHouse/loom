@@ -15,6 +15,7 @@ from server.tracker.domain.current import (
     CurrentRule,
     TierFilter,
     counted_text,
+    current_keys_sql,
     current_params,
     current_sql,
     normalise_version,
@@ -39,8 +40,8 @@ def test_the_latest_row_carries_every_column_and_the_filters_read_it_by_position
         " WHERE snapshotted_at >= now64(3) - INTERVAL {cur_window:UInt16} DAY"
         " GROUP BY instance_id)"
         " WHERE ifNull(tupleElement(_r, 3), 0) = 0"
-        " AND (ifNull(tupleElement(_r, 4), '') = ''"
-        " OR ifNull(tupleElement(_r, 4), '') IN {cur_keep:Array(String)}))"
+        " AND (lower(ifNull(tupleElement(_r, 4), '')) = ''"
+        " OR lower(ifNull(tupleElement(_r, 4), '')) IN {cur_keep:Array(String)}))"
     )
 
 
@@ -63,6 +64,14 @@ def test_a_key_filter_narrows_the_keys_before_the_latest_row_is_picked() -> None
     )
     # a rule without a retired column or a tier filters nothing on the latest row
     assert sql.endswith("GROUP BY component))")
+
+
+def test_a_key_filter_keeps_the_keys_with_a_matching_row_in_the_window() -> None:
+    assert current_keys_sql(INSTANCES, "db", "org_id = {o:String}") == (
+        f"instance_id IN (SELECT instance_id FROM db.{INSTANCES}"
+        " WHERE snapshotted_at >= now64(3) - INTERVAL {cur_window:UInt16} DAY"
+        " AND org_id = {o:String})"
+    )
 
 
 def test_the_rule_binds_its_window_and_the_environments_it_keeps() -> None:
@@ -207,6 +216,25 @@ def test_current_rows_on_clickhouse_local() -> None:
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_a_key_filter_on_a_matching_row_keeps_the_same_current_rows_on_clickhouse_local() -> None:
+    """A predicate applied again on the current rows keeps the same rows with the key
+    filter as without it: key 1 ran 3.3 only before its latest row, and stays out."""
+    match = version_match_sql("clickhouse_version")
+    keys = current_keys_sql(INSTANCES, "loom", match)
+    setup = [_TABLE, f"INSERT INTO loom.{INSTANCES} VALUES {', '.join(_ROWS)}"]
+
+    def matching(v: str, key_filter: str) -> list[int]:
+        cur = current_sql(
+            INSTANCES, "loom", ["clickhouse_version"], key_filter=key_filter, tier_applies=True
+        )
+        sql = f"SELECT instance_id FROM {cur} WHERE {match} ORDER BY instance_id"
+        return [r["instance_id"] for r in run(setup, sql, {**current_params(INSTANCES), "v": v})]
+
+    for v, want in (("3.3", []), ("3.4", [1, 4])):
+        assert matching(v, "") == matching(v, keys) == want
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 def test_an_unset_retired_flag_or_environment_counts_on_clickhouse_local() -> None:
     """A view may declare both columns `Nullable`: a NULL reads as live and as any
     environment, as 0 and '' do, and never drops the instance."""
@@ -220,6 +248,8 @@ def test_an_unset_retired_flag_or_environment_counts_on_clickhouse_local() -> No
         "(3, now64(3), 0, NULL)",
         "(4, now64(3), 1, NULL)",
         "(5, now64(3), NULL, 'staging')",
+        # the environment compares in any case
+        "(6, now64(3), 0, 'Production')",
     ]
     rows = run(
         [table, f"INSERT INTO loom.{INSTANCES} VALUES {', '.join(values)}"],
@@ -227,7 +257,7 @@ def test_an_unset_retired_flag_or_environment_counts_on_clickhouse_local() -> No
         " ORDER BY instance_id",
         current_params(INSTANCES),
     )
-    assert [r["instance_id"] for r in rows] == [1, 2, 3]
+    assert [r["instance_id"] for r in rows] == [1, 2, 3, 6]
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

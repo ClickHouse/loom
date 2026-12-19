@@ -138,11 +138,35 @@ async def test_a_fleet_read_matches_the_version_and_says_what_it_counted(
 
 
 @pytest.mark.asyncio
+async def test_the_instance_reads_group_only_the_instances_their_predicate_matches(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Before it picks each instance's latest row, every instance statement narrows the
+    instances to those with a row in the window that its version, cap or customer
+    predicate matches, and it applies the predicate again on the latest row."""
+    _report()
+    keys = f"instance_id IN (SELECT instance_id FROM {h.DATABASE}.{INSTANCES} WHERE "
+    predicates = {
+        "version_exposure": "startsWith(clickhouse_version, concat({v:String}, '.'))",
+        "version_limits": "has_version_limit = 1",
+        "customer_state": "hasAnyTokens(org_name, {t0:Array(String)})",
+    }
+    for reader, predicate in predicates.items():
+        statements, _ = await _read(monkeypatch, reader)
+        over = [c.sql for c in statements if f"{h.DATABASE}.{INSTANCES}" in c.sql]
+        assert over, reader
+        for sql in over:
+            grouped, latest = sql.split(" GROUP BY instance_id)", 1)
+            assert predicate in grouped.split(keys, 1)[1] and predicate in latest, reader
+
+
+@pytest.mark.asyncio
 async def test_the_instance_reads_run_under_the_range_scan_budget(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Each instance statement groups every instance's rows in the window before it
-    filters: a range scan, never held to a point read's budget."""
+    """Each instance statement scans every row in the window to find the instances it
+    counts, and again to read their latest rows: a range scan, never held to a point
+    read's budget."""
     _report()
     budgets: dict[str, int | None] = {}
     rows = base.SourceBase._rows

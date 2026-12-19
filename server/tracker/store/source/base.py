@@ -25,7 +25,7 @@ from server.settings import settings
 from server.tracker.domain import sources as _sources
 from server.tracker.domain.catalogue import TEMPLATES, parts_lacking
 from server.tracker.domain.contract import ContractFailed, ContractReport, lacking_in
-from server.tracker.domain.current import CurrentRead
+from server.tracker.domain.current import CurrentRead, rule_counted
 from server.tracker.domain.errors import AudienceRequired, TrackerUnavailable
 from server.tracker.domain.item_ids import (
     EARLIER_MAX,
@@ -332,19 +332,25 @@ class SourceBase:
         applies where the source holds the tier column, and a restricted-only table's
         rows carry the `audience` column its scope clause reads where the source holds
         one, so the clause applies to each key's current row."""
-        report, _ = await self._inputs()
+        await self._admit()
         audience = table in RESTRICTED_ONLY and await self._audience_column(table)
         return CurrentRead(
             table,
             self.db,
-            tier_applies=report is not None and report.tier_applies(table),
+            tier_applies=self._tier_applies(table),
             carry=("audience",) if audience else (),
         )
 
-    async def counted(self, table: str) -> dict[str, Any]:
-        """What a read over `table`'s current rows counts on this source, for an answer
-        with no row to say it (`CurrentRead.counted`)."""
-        return (await self._current(table)).counted
+    def _tier_applies(self, table: str) -> bool:
+        """Whether the source holds `table`'s tier column, from its cached contract report."""
+        rep = contract_reports.cached(self.cfg.credential) if self.cfg is not None else None
+        return rep is not None and rep.tier_applies(table)
+
+    def counted(self, table: str) -> dict[str, Any]:
+        """What a read over `table`'s current rows counted on this source, for an answer
+        with no row to say it (`current.rule_counted`). It reads the contract report the
+        read was admitted with, so it neither admits again nor fails once the read served."""
+        return rule_counted(table, tier_applies=self._tier_applies(table))
 
     async def _restricted_clause(self, table: str, alias: str, what: str) -> ScopeClause:
         self._require_restricted(what or table)
@@ -406,9 +412,9 @@ class SourceBase:
     @staticmethod
     def _text_budget() -> int:
         """Budget of a range scan — a text-index read (160–730 ms live), the edge graph
-        read, or a read of the instance table's current rows, which groups every
-        instance's rows in the window before any filter: 300 ms is a point read's budget,
-        and none of these is a point read."""
+        read, or a read of the instance table's current rows, which scans every row in
+        the window to find the instances it counts and again to read their latest rows:
+        300 ms is a point read's budget, and none of these is a point read."""
         return int(settings.tracker_live_text_budget_ms)
 
     async def _rows(

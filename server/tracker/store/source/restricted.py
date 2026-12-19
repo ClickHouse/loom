@@ -484,7 +484,6 @@ class RestrictedReads(SourceBase):
         org_match = all_tokens("org_name", toks, tp)
         org_any = all_tokens("o", toks, tp)
         window = {**tp, "days": self._window(days), "limit": lim}
-        cur = await self._current(INSTANCES)
         # an absent part is never an empty one: "no escalations" is not stated from a
         # read the source lacks or the audience refused
         left_out = {**refused, **await self._parts_lacking("customer_state")}
@@ -506,19 +505,7 @@ class RestrictedReads(SourceBase):
                 window,
                 cache_key=["cases", toks, days, lim],
             ),
-            "instances": lambda: self._rows(
-                "customer_instances",
-                f"""SELECT count() AS instances, countIf(state = 'running') AS running,
-                           arrayDistinct(groupArray({INSTANCE_VERSION})) AS versions,
-                           arrayDistinct(groupArray(tier)) AS tiers,
-                           arrayDistinct(groupArray(cloud)) AS clouds,
-                           max(snapshot_at) AS snapshot_at
-                    FROM {cur.sql("org_name", "state", INSTANCE_VERSION, "tier", "cloud")}
-                    WHERE {scopes["instances"]} AND {org_match}""",
-                {**tp, **cur.params},
-                cache_key=["instances", toks, cur.tier_applies],
-                budget_ms=self._text_budget(),
-            ),
+            "instances": lambda: self._customer_instances(scopes["instances"], org_match, tp, toks),
             "incidents": lambda: self._rows(
                 "customer_incidents",
                 f"""SELECT incident_id, title, status, created_at, resolved_at, url
@@ -535,13 +522,41 @@ class RestrictedReads(SourceBase):
         if "escalations" in got:
             out["escalations"] = [doc_row(r, "support_case") for r in got["escalations"]]
         if "instances" in got:
-            rows = got["instances"]
-            out["instances"] = _instances_view(rows[0], cur.counted) if rows else {}
+            out["instances"] = got["instances"][0] if got["instances"] else {}
         if "incidents" in got:
             out["incidents"] = [_incident_row(r) for r in got["incidents"]]
         if left_out:
             out["not_provided"] = left_out
         return out
+
+    async def _customer_instances(
+        self, scope: str | None, org_match: str, tp: dict[str, Any], toks: list[str]
+    ) -> list[dict[str, Any]]:
+        """The customer's instances part (`_instances_view`) from one aggregate row over
+        the current rows of the instances whose `org_match` holds."""
+        cur = await self._current(INSTANCES)
+        current = cur.sql(
+            "org_name",
+            "state",
+            INSTANCE_VERSION,
+            "tier",
+            "cloud",
+            key_filter=cur.keys_where(org_match),
+        )
+        rows = await self._rows(
+            "customer_instances",
+            f"""SELECT count() AS instances, countIf(state = 'running') AS running,
+                       arrayDistinct(groupArray({INSTANCE_VERSION})) AS versions,
+                       arrayDistinct(groupArray(tier)) AS tiers,
+                       arrayDistinct(groupArray(cloud)) AS clouds,
+                       max(snapshot_at) AS snapshot_at
+                FROM {current}
+                WHERE {scope} AND {org_match}""",
+            {**tp, **cur.params},
+            cache_key=["instances", toks, cur.tier_applies],
+            budget_ms=self._text_budget(),
+        )
+        return [_instances_view(r, cur.counted) for r in rows]
 
     async def slack_threads_matching(
         self,
@@ -614,16 +629,19 @@ class RestrictedReads(SourceBase):
         lacking = await self._parts_lacking("version_exposure")
         cur = await self._current(INSTANCES)
         match = version_match_sql(INSTANCE_VERSION)
+        # only the instances with a matching row in the window are grouped
+        keys = cur.keys_where(match)
         params = {"v": v, **cur.params}
         held = "running" not in lacking
         running = "countIf(state = 'running') AS running, " if held else ""
+        totals = [INSTANCE_VERSION, "org_id", *(["state"] if held else [])]
         reads = {
             "totals": lambda: self._rows(
                 "exposure_totals",
                 f"""
                 SELECT count() AS instances, {running}
                        uniqExact(org_id) AS orgs, max(snapshot_at) AS snapshot_at
-                FROM {cur.sql(INSTANCE_VERSION, "org_id", *(("state",) if held else ()))}
+                FROM {cur.sql(*totals, key_filter=keys)}
                 WHERE {scope} AND {match}""",
                 params,
                 cache_key=["exp_t", v, held, cur.tier_applies],
@@ -633,7 +651,7 @@ class RestrictedReads(SourceBase):
                 "exposure_tiers",
                 f"""
                 SELECT tier, cloud, state, count() AS instances
-                FROM {cur.sql(INSTANCE_VERSION, "tier", "cloud", "state")}
+                FROM {cur.sql(INSTANCE_VERSION, "tier", "cloud", "state", key_filter=keys)}
                 WHERE {scope} AND {match}
                 GROUP BY tier, cloud, state ORDER BY instances DESC LIMIT 24""",
                 params,
@@ -644,7 +662,7 @@ class RestrictedReads(SourceBase):
                 "exposure_orgs",
                 f"""
                 SELECT org_name, count() AS instances, arrayDistinct(groupArray(tier)) AS tiers
-                FROM {cur.sql(INSTANCE_VERSION, "org_name", "tier")}
+                FROM {cur.sql(INSTANCE_VERSION, "org_name", "tier", key_filter=keys)}
                 WHERE {scope} AND {match} AND org_name != ''
                 GROUP BY org_name ORDER BY instances DESC LIMIT {{limit:UInt32}}""",
                 {**params, "limit": lim},
@@ -698,20 +716,25 @@ class RestrictedReads(SourceBase):
         scope = await self._restricted_scope(INSTANCES)
         cur = await self._current(INSTANCES)
         v = normalise_version(version)
-        # `version_limit_max` is empty on most capped instances (the reason text
-        # carries the link); a version narrows only where it is set
-        cond = (
-            f"AND (version_limit_max = '' OR {version_match_sql('version_limit_max')})" if v else ""
-        )
+        capped = "has_version_limit = 1"
+        if v:
+            # `version_limit_max` is empty on most capped instances (the reason text
+            # carries the link); a version narrows only where it is set
+            capped += f" AND (version_limit_max = '' OR {version_match_sql('version_limit_max')})"
         current = cur.sql(
-            "has_version_limit", "version_limit_max", "version_limit_reason", "org_id", "org_name"
+            "has_version_limit",
+            "version_limit_max",
+            "version_limit_reason",
+            "org_id",
+            "org_name",
+            key_filter=cur.keys_where(capped),
         )
         sql = f"""
             SELECT version_limit_reason, version_limit_max, count() AS instances,
                    uniqExact(org_id) AS orgs, arrayDistinct(groupArray(3)(org_name)) AS examples,
                    max(snapshot_at) AS snapshot_at
             FROM {current}
-            WHERE {scope} AND has_version_limit = 1 {cond}
+            WHERE {scope} AND {capped}
             GROUP BY version_limit_reason, version_limit_max
             ORDER BY instances DESC
             LIMIT {{limit:UInt32}}

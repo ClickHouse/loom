@@ -6,7 +6,7 @@ are gone. Every statement over one reads its current rows instead (`current_sql`
 key, the row with the latest snapshot time within a window measured from now, so a
 stalled snapshot pipeline answers empty, never with stale rows presented as current. On
 the instance table a key whose latest row is retired, or names an environment the rule
-does not keep, is left out; an unset environment ('' or NULL) counts as any.
+does not keep (in any case), is left out; an unset environment ('' or NULL) counts as any.
 
 The rules are declared here, one per table, as part of the record contract. A source
 supplies the columns they name through its views, its `columns` renames or its mapping;
@@ -30,7 +30,7 @@ _IDENT = r"^[A-Za-z_][A-Za-z0-9_]{0,63}$"
 
 
 class TierFilter(ClosedModel):
-    """The environments a rule keeps: a row whose `column` is one of `keep`, '' or NULL."""
+    """The environments a rule keeps: `column` among `keep` in any case, '' or NULL."""
 
     column: str = Field(..., pattern=_IDENT)
     keep: tuple[str, ...] = Field(..., min_length=1, max_length=16)
@@ -98,10 +98,11 @@ def current_sql(
     and each of `cols`, every column from the key's latest row in the window. The
     retired and tier filters apply to that latest row, so a key whose latest row is
     retired is left out even when an older one was not. `key_filter`, a predicate on the
-    key column alone, narrows the keys before the latest row is picked; a predicate on
-    any other column would pick an older row as the latest, so it applies outside, on
-    the current rows. The tier filter applies only when `tier_applies` (the source holds
-    the column). Binds `cur_window` and `cur_keep` (`current_params`).
+    key column alone (such as `current_keys_sql`), narrows the keys before the latest row
+    is picked; a predicate on any other column would pick an older row as the latest, so
+    it applies outside, on the current rows. The tier filter applies only when
+    `tier_applies` (the source holds the column), and compares the environment in any
+    case. Binds `cur_window` and `cur_keep` (`current_params`).
 
     One `argMax` over a tuple takes every column from the same row, and the aggregates
     are named `_k`, `_t` and `_r`, so none shadows a stored column a filter reads."""
@@ -116,7 +117,7 @@ def current_sql(
         kept.append(f"ifNull(tupleElement(_r, {len(carried)}), 0) = 0")
     if rule.tier is not None and tier_applies:
         carried.append(rule.tier.column)
-        env = f"ifNull(tupleElement(_r, {len(carried)}), '')"
+        env = f"lower(ifNull(tupleElement(_r, {len(carried)}), ''))"
         kept.append(f"({env} = '' OR {env} IN {{cur_keep:Array(String)}})")
     select = [
         f"_k AS {rule.key}",
@@ -126,7 +127,7 @@ def current_sql(
     inner = [f"{rule.key} AS _k", f"max({rule.snapshot_time}) AS _t"]
     if carried:
         inner.append(f"argMax(tuple({', '.join(carried)}), {rule.snapshot_time}) AS _r")
-    where = f"{rule.snapshot_time} >= now64(3) - INTERVAL {{cur_window:UInt16}} DAY"
+    where = _in_window(rule)
     if key_filter:
         where += f" AND {key_filter}"
     outer = f" WHERE {' AND '.join(kept)}" if kept else ""
@@ -136,12 +137,28 @@ def current_sql(
     )
 
 
+def current_keys_sql(table: str, db: str, predicate: str) -> str:
+    """A `key_filter` for `current_sql`: the keys of `table` with a row in the window where
+    `predicate` holds. A key whose current row matches has such a row, that one, so a
+    read that applies `predicate` again on the current rows keeps the same rows, and
+    groups only these keys' rows instead of every key's."""
+    rule = CURRENT[table]
+    return (
+        f"{rule.key} IN (SELECT {rule.key} FROM {db}.{table}"
+        f" WHERE {_in_window(rule)} AND {predicate})"
+    )
+
+
+def _in_window(rule: CurrentRule) -> str:
+    return f"{rule.snapshot_time} >= now64(3) - INTERVAL {{cur_window:UInt16}} DAY"
+
+
 def current_params(table: str) -> dict[str, Any]:
     """The parameters `current_sql` binds for `table`."""
     rule = CURRENT[table]
     params: dict[str, Any] = {"cur_window": rule.window_days}
     if rule.tier is not None:
-        params["cur_keep"] = list(rule.tier.keep)
+        params["cur_keep"] = [k.lower() for k in rule.tier.keep]
     return params
 
 
@@ -215,6 +232,11 @@ class CurrentRead:
             tier_applies=self.tier_applies,
         )
 
+    def keys_where(self, predicate: str) -> str:
+        """A key filter for `sql`: the keys with a row in the window where `predicate`
+        holds (`current_keys_sql`)."""
+        return current_keys_sql(self.table, self.db, predicate)
+
     @property
     def params(self) -> dict[str, Any]:
         return current_params(self.table)
@@ -253,6 +275,7 @@ __all__ = [
     "CurrentRule",
     "TierFilter",
     "counted_text",
+    "current_keys_sql",
     "current_params",
     "current_sql",
     "normalise_version",

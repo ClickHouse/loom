@@ -120949,7 +120949,7 @@ fn default_tracker_contract_output_current() -> Vec<CurrentRuleView> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_tracker_contract_output_version_rule() -> String {
-    serde_json::from_str("\"A version matches itself and every version that extends it at a dot: 3.4 matches 3.4 and 3.4.1.7, never 3.40.\"").expect("schema default")
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_tracker_duplicate_check_output_verdict() -> String {
     serde_json::from_str("\"none\"").expect("schema default")

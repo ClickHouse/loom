@@ -18585,7 +18585,11 @@ fn tracker_contract() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "tracker.contract:current"
     );
-    assert_eq!(encoded["version_rule"], serde_json::from_str::<serde_json::Value>("\"A version matches itself and every version that extends it at a dot: 3.4 matches 3.4 and 3.4.1.7, never 3.40.\"").unwrap(), "tracker.contract:version_rule");
+    assert_eq!(
+        encoded["version_rule"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "tracker.contract:version_rule"
+    );
 }
 #[test]
 fn tracker_source_inspect() {

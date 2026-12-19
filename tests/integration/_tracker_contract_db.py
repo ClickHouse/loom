@@ -15,7 +15,9 @@ The instances table (with an `audience` column, and a `state` that stands in for
 `is_retired`) holds three snapshots of each of five instances of the `billing` audience,
 each instance's latest snapshot deciding what it is now (`INSTANCE_ROWS`): one live
 production instance on 3.4.1.7, one deleted, one moved to staging, one on 3.40.1.1 and one
-whose snapshots are all older than the window. `component_risk_snapshot` holds three
+whose snapshots are all older than the window. Two live instances on 3.5 changed audience
+(`MOVED_ROWS`): one carried `billing` before its latest snapshot, the other carries it at
+its latest. `component_risk_snapshot` holds three
 components (`RISK_ROWS`): one with two snapshots, one whose only snapshot is older than
 the other's latest, and one past the window. A `caused_by` edge
 runs from the private widgets issue to the billing case, and a `fixes` edge from the
@@ -82,6 +84,14 @@ INSTANCE_ROWS: tuple[tuple[int, str, str, str, str, str, int, int], ...] = (
     (5, "o1", "Example Corp", "3.4.3.3", "running", "production", 1, 24 * 10),
     (5, "o1", "Example Corp", "3.4.3.3", "running", "production", 1, 24 * 9),
     (5, "o1", "Example Corp", "3.4.3.3", "running", "production", 1, 24 * 8),
+)
+# (instance_id, org_id, org_name, version, audience, hours ago) per snapshot of two live
+# production instances that changed audience, the last one of each the latest
+MOVED_ROWS: tuple[tuple[int, str, str, str, str, int], ...] = (
+    (6, "o4", "Moved Out Corp", "3.5.1.1", "billing", 48),
+    (6, "o4", "Moved Out Corp", "3.5.1.1", "other", 2),
+    (7, "o5", "Moved In Corp", "3.5.2.2", "other", 48),
+    (7, "o5", "Moved In Corp", "3.5.2.2", "billing", 2),
 )
 # (component, total_bugs, bugs_without_test, gap_ratio, hours ago) per snapshot
 RISK_ROWS: tuple[tuple[str, int, int, float, int], ...] = (
@@ -313,6 +323,34 @@ def _fill(ch_client: Any, database: str) -> datetime:
             "has_version_limit",
             "version_limit_max",
             "version_limit_reason",
+            "audience",
+            "snapshotted_at",
+        ],
+    )
+    ch_client.insert(
+        f"{database}.{INSTANCES}",
+        [
+            [
+                key,
+                org_id,
+                org_name,
+                version,
+                "running",
+                "production",
+                "standard",
+                audience,
+                now - timedelta(hours=age),
+            ]
+            for key, org_id, org_name, version, audience, age in MOVED_ROWS
+        ],
+        column_names=[
+            "instance_id",
+            "org_id",
+            "org_name",
+            "clickhouse_version",
+            "state",
+            "environment",
+            "tier",
             "audience",
             "snapshotted_at",
         ],

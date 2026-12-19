@@ -48,6 +48,15 @@ async def test_a_release_counts_each_live_instance_once(tracker_contract_db) -> 
     assert (other["version"], other["instances"], other["running"]) == ("3.40", 1, 0)
 
 
+async def test_the_audience_reads_each_instance_s_latest_row(tracker_contract_db) -> None:
+    """The scope clause applies to each instance's latest row: billing reaches the instance
+    that carries its audience now, never the one that carried it before."""
+    db = tracker_contract_db
+    out = await _billing(db).version_exposure(db.org, db.billing, version="3.5")
+    assert (out["instances"], out["orgs"]) == (1, 1)
+    assert out["top_orgs"] == [{"org_name": "Moved In Corp", "instances": 1, "tiers": ["standard"]}]
+
+
 async def test_version_limits_count_live_capped_instances_only(tracker_contract_db) -> None:
     db = tracker_contract_db
     rows = await _billing(db).version_limits(db.org, db.billing, version="3.4")
@@ -77,10 +86,12 @@ async def test_each_component_reads_its_own_latest_snapshot(tracker_contract_db)
         ("Widgets", 25, 0.2),
     ]
     risk = await _billing(db).component_risk_latest(db.org, db.billing, ["Widgets", "Legacy"])
-    assert list(risk) == ["Widgets"] and risk["Widgets"]["bugs_without_test"] == 5
-    # each row says when its snapshot was taken and what it counted
+    assert risk["Widgets"]["bugs_without_test"] == 5
+    # each row says when its snapshot was taken and what it counted, and Legacy, with no
+    # snapshot in the window, what the read counted alone
     counted = {"latest_per": "component", "window_days": 7}
-    assert all(r["counted"] == counted for r in (*gaps, *risk.values()))
+    assert all(r["counted"] == counted for r in (*gaps, risk["Widgets"]))
+    assert risk["Legacy"] == {"counted": counted}
     # Widgets' latest snapshot is as old as the newest instance snapshot
     assert risk["Widgets"]["snapshot_at"] == db.snapshot_at.replace(tzinfo=None)
     assert gaps[1]["snapshot_at"] == db.snapshot_at.replace(tzinfo=None).isoformat()
