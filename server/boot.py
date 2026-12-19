@@ -371,6 +371,20 @@ def require_identity_settings() -> None:
     org_host.require_settings()
 
 
+def require_local_rerank_package() -> None:
+    """Refuse to start when a code or knowledge search default names `builtin:local` and
+    fastembed (the `local-embedder` extra) is missing: the reranker fails open, so every
+    such search would go without its rerank. The settings load leaves this to the server,
+    so a script that only reads the settings runs without the package. Settings only: run
+    before anything touches a store."""
+    from server.settings import local_rerank_refusal
+
+    served = settings.local_reranker_aliases()
+    for env, name in settings.rerank_defaults().items():
+        if refusal := local_rerank_refusal(name, served):
+            raise RuntimeError(f"refusing to start: {env}={name}: {refusal}")
+
+
 def warn_body_pools(memory: float | None = None) -> bool:
     """Warn, and still start, when the request-body pools could take more than half of
     this process's memory: the limit over the web workers on a server, half of it on chDB,

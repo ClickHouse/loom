@@ -408,7 +408,9 @@ async def test_list_active_reads_a_subjects_org_admin_removals_in_every_org(
         ("scim", "bob", None),
     ]
     (sql, args), *_ = postgres.sent
-    assert "kind IN ('org_admin', 'org_scim') AND substr(key, strpos(key, '/') + 1) = $3" in sql
+    assert "kind = 'org_scim' AND substr(key, strpos(key, '/') + 1) = $3" in sql
+    # An org admin removal's org may hold `/`: each key ending in `/bob` cuts bob off.
+    assert "kind = 'org_admin' AND right(key, length($3::text) + 1) = '/' || $3::text" in sql
     assert args[2:] == ("bob", 5)
 
 
@@ -719,7 +721,11 @@ async def test_registered_users_take_off_the_scim_revoked_owners_page_by_page(
         rest = [s for s in revoked if after is None or s > after]
         return rest[:limit]
 
+    async def org_scim_revoked_page(after: Any, limit: int) -> list[tuple[str, str]]:
+        return []
+
     monkeypatch.setattr(pg_revocations, "scim_revoked_page", scim_revoked_page)
+    monkeypatch.setattr(pg_revocations, "org_scim_revoked_page", org_scim_revoked_page)
     pairs = {"a@x": 2, "b@x": 1, "d@x": 1, "e@x": 3}
 
     class _CH:
@@ -727,6 +733,8 @@ async def test_registered_users_take_off_the_scim_revoked_owners_page_by_page(
             assert "loom.revoked_tokens" not in sql
             # The registry is read from the patched source, its rows bound beside the owners.
             assert "FROM patched_source WHERE" in sql and params["patch0"] == ["row"]
+            # ClickHouse cannot bind a NUL: the unstorable subject is skipped, never sent.
+            assert not pg.unstorable(params.get("owners", []))
             owners = params.get("owners")
             n = sum(pairs.values()) if owners is None else sum(pairs.get(o, 0) for o in owners)
             return [{"registered_users": n}]
@@ -747,6 +755,70 @@ def test_the_revoked_owner_page_is_read_escaped(monkeypatch: pytest.MonkeyPatch)
     fake.answers["kind = 'scim'"] = [{"key": pg.escape_text("b\x00")}]
     assert asyncio.run(pg_revocations.scim_revoked_page("a\x00", 10)) == ["b\x00"]
     assert fake.sent[0][1] == (pg.escape_text("a\x00"), 10)
+
+
+async def test_registered_users_take_off_the_owners_an_orgs_scim_revoked_in_that_org(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    monkeypatch.setattr(adoption_telemetry, "_REVOKED_PAGE", 2)
+    registered = {
+        ("acme", "a@x"),
+        ("beta", "a@x"),
+        ("acme", "b@x"),
+        ("globex", "b@x"),
+        ("beta", "b@x"),
+        ("acme", "d@x"),
+    }
+    # What Postgres answers: no owner the cell's SCIM revoked (a@x) is among the pairs.
+    org_revoked = [("acme", "b@x"), ("acme", "c\x00"), ("globex", "b@x")]
+    pages: list[Any] = []
+
+    async def scim_revoked_page(after: str | None, limit: int) -> list[str]:
+        return ["a@x"] if after is None else []
+
+    async def org_scim_revoked_page(after: Any, limit: int) -> list[tuple[str, str]]:
+        pages.append(after)
+        return [p for p in org_revoked if after is None or p > after][:limit]
+
+    monkeypatch.setattr(pg_revocations, "scim_revoked_page", scim_revoked_page)
+    monkeypatch.setattr(pg_revocations, "org_scim_revoked_page", org_scim_revoked_page)
+
+    class _CH:
+        async def query_all(self, sql: str, params: dict[str, Any], **_: Any) -> list[Any]:
+            assert "loom.revoked_tokens" not in sql
+            # ClickHouse cannot bind a NUL: the unstorable pair is skipped, never sent.
+            assert not pg.unstorable(params.get("pairs", []))
+            if "owners" in params:
+                n = sum(owner in params["owners"] for _, owner in registered)
+            elif "pairs" in params:
+                assert "(org, owner_email) IN {pairs:Array(Tuple(String, String))}" in sql
+                n = len(registered & set(params["pairs"]))
+            else:
+                n = len(registered)
+            return [{"registered_users": n}]
+
+    got = await adoption_telemetry._registered_users(
+        SCIM_PREFIX,
+        _CH(),  # type: ignore[arg-type]
+        "loom.namespaces FINAL",
+        {},
+    )
+    assert got == {"registered_users": 2}  # (beta, b@x) and (acme, d@x)
+    assert pages == [None, ("acme", "c\x00")]
+
+
+def test_the_org_scim_page_is_read_escaped_and_split_at_its_org(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = _Postgres()
+    fake.install(monkeypatch)
+    fake.answers["kind = 'org_scim'"] = [{"key": pg.escape_text("acme/b\x00/c")}]
+    got = asyncio.run(pg_revocations.org_scim_revoked_page(("acme", "a\x00"), 10))
+    assert got == [("acme", "b\x00/c")]
+    sql, args = fake.sent[0]
+    assert args == (pg.escape_text("acme/a\x00"), 10)
+    assert "NOT EXISTS" in sql and "s.kind = 'scim'" in sql
 
 
 async def test_the_export_reads_revoked_subjects_from_postgres_folded(
