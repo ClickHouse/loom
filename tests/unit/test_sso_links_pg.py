@@ -204,6 +204,22 @@ async def test_an_unlink_rewrites_the_rows_and_moves_the_generations(
     assert postgres.changed == ["acme", "beta"]
 
 
+async def test_a_view_with_closed_orgs_leaves_out_their_links_and_accounts_alike(
+    postgres: _Postgres,
+) -> None:
+    # Each read's two branches leave out the same orgs, so a read of links alone (`reached`)
+    # names no row its accounts leave out.
+    reach = sso_links._own_idp_view(closed=("beta", "zeta"))
+    await pg_sso_links.reaching("a@x.io", reach)
+    await pg_sso_links.unlinked("a@x.io", reach)
+    await pg_sso_links.reached(["a@x.io"], reach)
+    sent = _sent(postgres, "FROM loom.namespaces AS n")
+    assert len(sent) == 3
+    for sql, args in sent:
+        assert "n.org <> ALL($3::text[])" in sql and "l.org <> ALL($3::text[])" in sql, sql
+        assert args[2] == ["beta", "zeta"]
+
+
 async def test_a_connections_view_reads_its_orgs_links_alone(postgres: _Postgres) -> None:
     await pg_sso_links.reached(["a@x.io"], pg_sso_links.Reach(org="acme"))
     ((sql, args),) = _sent(postgres, "FROM loom.sso_links AS l")

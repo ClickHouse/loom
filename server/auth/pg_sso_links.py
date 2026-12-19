@@ -46,8 +46,8 @@ class Reach:
     """Which accounts and links a read sees: those of `org` alone ('' for every org); with
     `env`, the deployment IdP's filters, which leave out the accounts tagged `tag` and the
     links of an issuer not in `issuers`; and, for its sign-ins (`sso_links.reach`), the
-    accounts of the `closed` orgs. A link read beside its account (`_linked`) goes with the
-    account."""
+    accounts and links of the `closed` orgs. A link read beside its account (`_linked`) goes
+    with the account."""
 
     org: str = ""
     env: bool = False
@@ -68,7 +68,7 @@ class Reach:
             at += 1
         if self.env:
             rows += f" AND NOT (${at}::text = ANY(n.tags)) AND n.org <> ALL(${at + 1}::text[])"
-            links += f" AND l.issuer = ANY(${at + 2}::text[])"
+            links += f" AND l.issuer = ANY(${at + 2}::text[]) AND l.org <> ALL(${at + 1}::text[])"
             values += [self.tag, list(self.closed), list(self.issuers)]
         return rows, links, values
 
