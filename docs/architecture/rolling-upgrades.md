@@ -11081,7 +11081,9 @@ The CI job runs the gate twice, each on its own empty ClickHouse:
 
 - The first run takes `HEAD~1` as the base build and boots in the order above. It also
   checks that the base build creates its schema on an empty ClickHouse and restarts on
-  this build's schema.
+  this build's schema. A pull request's run checks its change against its base. On
+  `main` a push whose run is replaced by a newer push is not checked against its parent,
+  so two changes that each pass beside their own base are not checked together.
 - The second run takes a published release as the base build and passes
   `--schema-from-head`: this build boots first on the empty ClickHouse and applies its
   migrations, and the published build starts once, on that schema. It checks that the

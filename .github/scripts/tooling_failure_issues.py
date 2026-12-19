@@ -96,7 +96,8 @@ def recent_runs(api: Api, workflow: str) -> list[dict[str, Any]]:
     # A push to main that waits behind a running ci.yml run is cancelled by the next
     # push, so the newest completed runs are mostly cancelled ones, which report
     # nothing. One page of 50 reaches past them while fewer than 50 pushes land during
-    # one run; a full page with no finished run fails the sweep instead.
+    # the running run and the last finished one; a full page with no finished run
+    # fails the sweep instead.
     query = urlencode({"branch": "main", "status": "completed", "per_page": PAGE})
     # Ask for each trusted event directly so PR runs cannot crowd out a scheduled run.
     matches: list[dict[str, Any]] = []

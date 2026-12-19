@@ -16,9 +16,10 @@ on:
 # A new push to a pull request cancels its superseded run. On main or a
 # release/X.Y line one run at a time runs to completion, and the newest waiting
 # push replaces an older waiting one, so runs keep pace with the merge rate and a
-# failure names the merges since the last finished run. A dispatched run, and a
-# re-run of a push run, checks its own commit in its own group, so it neither
-# takes a waiting push's place nor is cancelled by the next push.
+# failure names the merges since the last finished run. A dispatched run (the
+# translation publisher reads the run for its exact commit) and a re-run of a
+# push run (which must neither take a waiting push's place nor be cancelled by
+# the next push) each keep a group of their commit's own.
 concurrency:
   group: ${{ github.workflow }}-${{ (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.run_attempt != '1')) && github.sha || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
