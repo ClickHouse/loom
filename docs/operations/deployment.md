@@ -1015,21 +1015,25 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
   finished in the process, a search scores only the run of first candidates that the rate
   of the last one says ends within what is left of its rerank timeout when it takes the
   slot, keeps the rest after them in fused order, and names `partly_reranked` with the
-  count in `degraded`. A search that finds the slot free scores at least its first
-  candidate, so the rate stays current; one that finds the slot taken and fits none,
-  before its wait or after it, keeps its order as `busy`, since an inference ending past
-  its deadline would hold the slot from the next search. Before its wait the time left
-  counts from when the running inference should end, and the rate is the one before that
-  inference's, so a search that would fit were the running inference faster can still keep
-  its order; waiting on that chance, it would keep other searches from the wait. The wait
-  goes to
+  count in `degraded`. An inference that runs slower than that rate, as on denser text,
+  stops short of the timeout and keeps the scores it has, named the same way. A search
+  that finds the slot free scores at least its first candidate, so the rate stays
+  current; one that finds the slot taken and fits none, before its wait or after it,
+  keeps its order as `busy`, since an inference ending past its deadline would hold the
+  slot from the next search. Before its wait the time left counts from when the running
+  inference should end at its alias's last rate, so a search that would fit were the
+  running inference faster can still keep its order; waiting on that chance, it would
+  keep other searches from the wait. A search of another org than the running inference's
+  keeps its order before its wait too when that inference should end later than 500 ms
+  before its `search.query` section deadline, which it does not move. The wait goes to
   another org than the running inference's when one asks: a search of another org takes
   it from a waiting search of the inference's org (a `search.query` section waiting for
   its other section's inference included), and the search it displaced keeps its fused
   order as `busy` at once. So one org's steady stream of reranked searches keeps another
   org's waiting for one inference at most; a wait held by a third org is kept, so with
-  three orgs reranking at once one can still keep its order as `busy`. A `code.search`
-  `deadline_ms` that ends first cuts the rerank as it cuts any stage, named in
+  three orgs reranking at once one can still keep its order as `busy`. In `code.search`
+  the head fits the rerank timeout or what `deadline_ms` leaves the stage, whichever ends
+  first, and that deadline cuts the rerank as it cuts any stage, named in
   `partial_reason`. Text dense in tokens costs more than prose: hashes and symbols run to
   a token every character or two, and code is denser than prose too. The aliases share a
   tokenizer that reads about seven dashes a token (27 for a table rule of 190), so docs

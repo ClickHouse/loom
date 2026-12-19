@@ -12,6 +12,7 @@ import threading
 import time
 import types
 import weakref
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -319,9 +320,10 @@ class _StubCrossEncoder:
     """Stands in for fastembed's TextCrossEncoder: scores a passage by the number after
     its last space, a batch of `batch_size` at a time as fastembed runs them; records each
     construction, call and batch size. `hold` blocks an inference until
-    it is set; `delay_s` makes each inference take that long; `fail` makes it raise. Each
-    is read once as the inference starts, so a thread that outlives its test reads none
-    a later test sets."""
+    it is set; `delay_s` makes each inference take that long; `fail` makes it raise;
+    `clock` makes it answer score by score, advancing `clock` by `pair_s` before each, as
+    fastembed runs a batch as its first score is read. Each is read once as the inference
+    starts, so a thread that outlives its test reads none a later test sets."""
 
     made: list[dict[str, Any]] = []
     calls: list[tuple[str, list[str]]] = []
@@ -329,17 +331,21 @@ class _StubCrossEncoder:
     fail: BaseException | None = None
     hold: threading.Event | None = None
     delay_s = 0.0
+    clock: ManualClock | None = None
+    pair_s = 0.0
 
     def __init__(self, model_name: str, specific_model_path: str, threads: int) -> None:
         _StubCrossEncoder.made.append(
             {"model_name": model_name, "path": specific_model_path, "threads": threads}
         )
 
-    def rerank(self, query: str, documents: list[str], batch_size: int = 64) -> list[float]:
-        hold, delay_s, fail = (
+    def rerank(self, query: str, documents: list[str], batch_size: int = 64) -> Iterable[float]:
+        hold, delay_s, fail, clock, pair_s = (
             _StubCrossEncoder.hold,
             _StubCrossEncoder.delay_s,
             _StubCrossEncoder.fail,
+            _StubCrossEncoder.clock,
+            _StubCrossEncoder.pair_s,
         )
         _StubCrossEncoder.calls.append((query, list(documents)))
         _StubCrossEncoder.batch_sizes.append(batch_size)
@@ -349,7 +355,15 @@ class _StubCrossEncoder:
         if fail is not None:
             raise fail
         batches = [documents[i : i + batch_size] for i in range(0, len(documents), batch_size)]
-        return [float(d.rsplit(" ", 1)[-1]) for batch in batches for d in batch]
+        scores = [float(d.rsplit(" ", 1)[-1]) for batch in batches for d in batch]
+        return scores if clock is None else _ticking(scores, clock, pair_s)
+
+
+def _ticking(scores: list[float], clock: ManualClock, step_s: float) -> Iterator[float]:
+    """`scores` one at a time, `clock` advanced by `step_s` before each."""
+    for s in scores:
+        clock.advance(step_s)
+        yield s
 
 
 @pytest.fixture
@@ -361,6 +375,7 @@ def stub_model(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> type[_StubCro
     _StubCrossEncoder.batch_sizes = []
     _StubCrossEncoder.fail, _StubCrossEncoder.hold = None, None
     _StubCrossEncoder.delay_s = 0.0
+    _StubCrossEncoder.clock, _StubCrossEncoder.pair_s = None, 0.0
     root = types.ModuleType("fastembed")
     rerank_pkg = types.ModuleType("fastembed.rerank")
     cross = types.ModuleType("fastembed.rerank.cross_encoder")
@@ -1125,6 +1140,64 @@ async def test_a_search_that_could_not_run_after_the_running_inference_takes_no_
 
 
 @pytest.mark.asyncio
+async def test_a_search_of_another_org_whose_cut_comes_before_the_running_inference_ends_takes_no_seat(
+    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another org's inference does not move a search's cut, so a search of another org than
+    the holder's is judged on its wait's end too: org a's inference should take 6 s, and org
+    b's search, with 30 s of rerank deadline but 1 s of cut, would be refused at its cut
+    before that inference ends. It keeps its order as busy at once and takes no seat, and
+    a's waiter keeps the seat and runs."""
+    await _loaded()
+    monkeypatch.setattr(local_rerank, "_RECHECK_S", 30.0)
+    alias = catalog.DEFAULT_LOCAL_RERANK_MODEL
+    reranker = local_rerank.reranker(alias)
+    turns = local_rerank._turns()
+    pair = len("q") + len("x 1") + local_rerank.PAIR_CHARS
+    turns.rate[alias] = 1.0 / pair  # a pair takes 1 s
+    stub_model.hold = threading.Event()
+    try:
+        held = asyncio.create_task(reranker.scores("q", [f"h {i}" for i in range(6)], 30, org="a"))
+        await _until(lambda: len(stub_model.calls) == 1)
+        waiting = asyncio.create_task(reranker.scores("q", ["s 1"], 8, org="a"))
+        await _until(lambda: turns.seat is not None)
+        seat = turns.seat
+        with cut_deadline.cut_by(lambda: 1.0), pytest.raises(local_rerank.Busy):
+            await asyncio.wait_for(reranker.scores("q", ["o 1"], 30, org="b"), 0.1)
+        assert turns.seat is seat and seat is not None and not seat.displaced
+    finally:
+        stub_model.hold.set()
+    assert await held == [float(i) for i in range(6)]
+    assert await waiting == [1.0]
+
+
+@pytest.mark.asyncio
+async def test_a_search_whose_deadline_comes_before_the_running_inference_ends_takes_no_seat(
+    stub_model: type[_StubCrossEncoder],
+) -> None:
+    """A search whose deadline comes before the running inference should end keeps its order
+    as busy at once and takes no seat, with no rate for its alias here too, as when the
+    running inference is another alias's."""
+    await _loaded()
+    alias = catalog.DEFAULT_LOCAL_RERANK_MODEL
+    reranker = local_rerank.reranker(alias)
+    turns = local_rerank._turns()
+    pair = len("q") + len("x 1") + local_rerank.PAIR_CHARS
+    turns.rate[alias] = 1.0 / pair  # a pair takes 1 s
+    stub_model.hold = threading.Event()
+    try:
+        held = asyncio.create_task(reranker.scores("q", [f"h {i}" for i in range(6)], 30, org="a"))
+        await _until(lambda: len(stub_model.calls) == 1)
+        del turns.rate[alias]  # the running inference should end in 6 s, at a rate now gone
+        with pytest.raises(local_rerank.Busy):
+            await asyncio.wait_for(reranker.scores("q", ["s 1"], 2, org="a"), 0.1)
+        assert turns.seat is None
+    finally:
+        stub_model.hold.set()
+    assert await held == [float(i) for i in range(6)]
+
+
+@pytest.mark.asyncio
 async def test_a_search_is_judged_on_arrival_by_the_last_finished_inference_not_the_running_one(
     stub_model: type[_StubCrossEncoder],
 ) -> None:
@@ -1524,6 +1597,121 @@ async def test_a_search_scores_the_head_its_estimate_fits_and_keeps_the_rest_in_
 
 
 @pytest.mark.asyncio
+async def test_an_inference_slower_than_the_rate_keeps_the_scores_it_has_by_its_deadline(
+    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The head fits the last inference's rate, and a denser one runs slower: the inference
+    stops between batches before one that would end past the deadline, and the search keeps
+    the scores it has. The rate fits five of eight pairs in 5.5 s, and each pair takes 2 s
+    on the inference's clock, so after the second the third would end at 6 s: two are
+    scored and served before the rest, with no timeout and no provider failure."""
+    successes: list[str] = []
+    failures: list[str] = []
+    monkeypatch.setattr(R.provider_health, "record_success", successes.append)
+    monkeypatch.setattr(
+        R.provider_health, "record_failure", lambda provider, err: failures.append(provider)
+    )
+    await _loaded()
+    clock = ManualClock(t=0.0)
+    monkeypatch.setattr(local_rerank, "_clock", clock.monotonic)
+    stub_model.clock, stub_model.pair_s = clock, 2.0
+    local_rerank._turns().rate[catalog.DEFAULT_LOCAL_RERANK_MODEL] = _pair_rate("a 1", 1.0)
+    texts = ["a 1", "b 2", "c 3", "d 4", "e 5", "f 6", "g 7", "h 8"]
+    degradations.begin()
+    out = await _local(_cands(*texts), timeout_s=5.5)
+    assert stub_model.calls == [("q", texts[:5])]
+    assert [c.content_excerpt for c in out] == ["b 2", "a 1", *texts[2:]]
+    assert degradations.current() == ["rerank:local: partly_reranked (first 2 of 8 scored)"]
+    assert successes == ["rerank:local"] and failures == []
+    assert not local_rerank._turns().slot.locked()
+
+
+@pytest.mark.asyncio
+async def test_a_partly_reranked_search_records_what_it_scored_on_its_span(
+    stub_model: type[_StubCrossEncoder], in_memory_spans: Any
+) -> None:
+    """The `rerank.local` span records the candidates the search sent and those it scored."""
+    await _loaded()
+    local_rerank._turns().rate[catalog.DEFAULT_LOCAL_RERANK_MODEL] = _pair_rate("a 1", 2.0)
+    await _local(_cands("a 1", "b 2", "c 3", "d 4"), timeout_s=5)
+    (span,) = [s for s in in_memory_spans.get_finished_spans() if s.name == "rerank.local"]
+    assert span.attributes is not None
+    assert (span.attributes["candidates"], span.attributes["scored"]) == (4, 2)
+
+
+@pytest.mark.asyncio
+async def test_a_search_of_another_org_takes_the_seat_for_the_head_that_fits_after_the_running_one(
+    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A search that finds the slot taken takes the seat when its head fits after the
+    running inference, not only all of it: org a's inference of six 1 s pairs should end
+    in 6 s, and org b's search of three, with 8 s, fits two after it. It takes the seat
+    from a's waiter, which keeps its order as busy, and scores two. The end then counted is
+    that of b's two: org c's search, with 3.5 s, fits one pair after them, and none after
+    all three. The loop's clock moves only when the test moves it."""
+    await _loaded()
+    monkeypatch.setattr(local_rerank, "_RECHECK_S", 30.0)
+    alias = catalog.DEFAULT_LOCAL_RERANK_MODEL
+    reranker = local_rerank.reranker(alias)
+    turns = local_rerank._turns()
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr(asyncio.get_running_loop(), "time", clock.monotonic)
+    turns.rate[alias] = _pair_rate("x 1", 1.0)
+    first, second = threading.Event(), threading.Event()
+    stub_model.hold = first
+    try:
+        held = asyncio.create_task(reranker.scores("q", [f"h {i}" for i in range(6)], 30, org="a"))
+        await _until(lambda: len(stub_model.calls) == 1)
+        waiting = asyncio.create_task(reranker.scores("q", ["s 1"], 8, org="a"))
+        await _until(lambda: turns.seat is not None)
+        other = asyncio.create_task(reranker.scores("q", ["o 1", "o 2", "o 3"], 8, org="b"))
+        await asyncio.sleep(0)  # up to its wait, or its refusal
+        assert turns.seat is not None and turns.seat.org == "b"
+        with pytest.raises(local_rerank.Busy):
+            await waiting
+        stub_model.hold = second
+        clock.advance(6.0)
+        first.set()
+        assert await held == [float(i) for i in range(6)]
+        await _until(lambda: len(stub_model.calls) == 2)
+        third = asyncio.create_task(reranker.scores("q", ["c 1"], 3.5, org="c"))
+        await asyncio.sleep(0)
+        assert turns.seat is not None and turns.seat.org == "c"
+    finally:
+        first.set()
+        second.set()
+    assert await other == [1.0, 2.0]
+    assert await third == [1.0]
+
+
+@pytest.mark.asyncio
+async def test_the_running_inference_should_end_after_its_head_not_after_every_pair(
+    stub_model: type[_StubCrossEncoder],
+) -> None:
+    """A search counts from the end of the head the running inference scores: a holder
+    whose rate fits two of its four 2 s pairs in 5 s should end in 4 s, so a one-pair search
+    of another org with 7 s fits after it and takes the seat, where all four would end at
+    8 s, past its deadline."""
+    await _loaded()
+    alias = catalog.DEFAULT_LOCAL_RERANK_MODEL
+    reranker = local_rerank.reranker(alias)
+    turns = local_rerank._turns()
+    turns.rate[alias] = _pair_rate("x 1", 2.0)
+    stub_model.hold = threading.Event()
+    try:
+        held = asyncio.create_task(reranker.scores("q", ["h 1", "h 2", "h 3", "h 4"], 5, org="a"))
+        await _until(lambda: len(stub_model.calls) == 1)
+        assert stub_model.calls[0][1] == ["h 1", "h 2"]
+        waiting = asyncio.create_task(reranker.scores("q", ["o 1"], 7, org="b"))
+        await asyncio.sleep(0)  # up to its wait, or its refusal
+        assert turns.seat is not None and turns.seat.org == "b"
+    finally:
+        stub_model.hold.set()
+    assert await held == [1.0, 2.0]
+    assert await waiting == [1.0]
+
+
+@pytest.mark.asyncio
 async def test_a_search_that_waited_scores_the_head_that_fits_the_time_it_has_left(
     stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1891,7 +2079,9 @@ async def test_code_search_names_only_the_units_builtin_local_scored(
 
 def _fit(monkeypatch: pytest.MonkeyPatch, n: int) -> None:
     """Every search scores its first `n` candidates (`_Turns.fits`)."""
-    monkeypatch.setattr(local_rerank._Turns, "fits", lambda self, alias, deadline, sizes: n)
+    monkeypatch.setattr(
+        local_rerank._Turns, "fits", lambda self, alias, deadline, sizes, starts=None: n
+    )
 
 
 @pytest.mark.asyncio
@@ -1917,6 +2107,35 @@ async def test_code_search_names_only_the_head_builtin_local_scored_in_time(
         *(f"u{i}" for i in range(12, 60)),
     ]
     assert result.score_explanation_extra == "rerank=builtin"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("left_ms", "scored"), [(None, 8), (2_600.0, 2), (20_000.0, 8)], ids=["none", "2.5s", "20s"]
+)
+async def test_code_search_fits_the_head_to_what_its_deadline_leaves_the_rerank(
+    stub_model: type[_StubCrossEncoder],
+    monkeypatch: pytest.MonkeyPatch,
+    left_ms: float | None,
+    scored: int,
+) -> None:
+    """code.search's builtin:local head fits LOOM_MEMORY_SEARCH_RERANK_TIMEOUT_S, or what its
+    `deadline_ms` leaves the stage when that comes first: at 0.9 s a pair, 8 of 10 units
+    fit the 8 s timeout, and 2 fit the 2.5 s a request budget leaves it."""
+    from server.code.app.search import rerank as code_rerank
+    from server.code.domain.units import CodeUnit
+
+    await _loaded()
+    monkeypatch.setattr(settings, "memory_search_rerank_timeout_s", 8.0)
+    units = [CodeUnit(unit_id=f"u{i}", path=f"p{i}.py", body=f"body {i}") for i in range(10)]
+    excerpt = "p0.py \nbody 0"  # what each unit sends, digits aside (`_rerank_units`)
+    local_rerank._turns().rate[catalog.DEFAULT_LOCAL_RERANK_MODEL] = _pair_rate(excerpt, 0.9)
+    budget = None if left_ms is None else SimpleNamespace(left_ms=lambda: left_ms)
+    plan = code_rerank._rerank_plan("builtin:local", units, {}, prose=False)
+    result = SimpleNamespace(budget=budget, score_explanation_extra="", pick_confidence="")
+    _, ordered = await code_rerank._rerank_stage(plan, "q", units, {}, result, org="o")
+    assert len(stub_model.calls[0][1]) == scored
+    assert ordered == {f"u{i}" for i in range(scored)}
 
 
 @pytest.mark.asyncio

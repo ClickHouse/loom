@@ -13,10 +13,10 @@ nothing. Loom owns the data plane, not the model.
 Built-in rerankers (no separate service to run): `builtin:openai` (or
 `builtin:openai:gpt-4o-mini`) routes through Loom's LLM client;
 `builtin:cohere` (or `builtin:cohere:rerank-english-v3.0`) calls Cohere;
-`builtin:local` (or `builtin:local:jina-v1-turbo`) scores the first 30 candidates
-(`LOCAL_RERANK_TOP`), the rest after them in input order, with a pinned cross-encoder
-in this process (`server.embedding.local_rerank`), with no key and no call out once its
-files are on disk.
+`builtin:local` (or `builtin:local:jina-v1-turbo`) scores at most the first 30
+candidates (`LOCAL_RERANK_TOP`), as many of them as its time fits, the rest after them in
+input order, with a pinned cross-encoder in this process (`server.embedding.local_rerank`),
+with no key and no call out once its files are on disk.
 
 Contract — request body:
 {
@@ -438,10 +438,12 @@ async def _rerank_with_builtin_local(
     passages = [c.content_excerpt[:excerpt_chars] for c in head]
     budget = settings.memory_search_rerank_timeout_s if timeout_s is None else timeout_s
     try:
-        with traced("rerank.local", model=alias, candidates=len(head)):
+        with traced("rerank.local", model=alias, candidates=len(head)) as span:
             # not provider_health.recording: it would count a loading model as a failure
             try:
                 scores = await local_rerank.reranker(alias).scores(query, passages, budget, org=org)
+                if span is not None:
+                    span.set_attribute("scored", len(scores))
             # caught inside the span: a loading model, a busy slot (a deadline passed while
             # waiting for it included) or an inference the caller's own deadline cut is a
             # kept order, not a failed span or call

@@ -11,6 +11,7 @@ from unittest.mock import patch
 from server.code.app import search as cs
 from server.code.app.search import rerank as cs_rerank
 from server.llm.client import LLMResult
+from server.memory.app import rerank as memory_rerank
 from server.settings import settings
 
 _UNIT = dict(
@@ -57,7 +58,7 @@ class _Embedder:
 def _run(query: str, default: str, kinds: str = "responsibility", **kw: Any):
     calls: list[tuple[str, int]] = []
 
-    async def fake_rerank(endpoint, query, units, *, org, top=50, excerpt_chars=300):
+    async def fake_rerank(endpoint, query, units, *, org, top=50, excerpt_chars=300, left_s=None):
         calls.append((endpoint, top))
         return list(reversed(units)), min(len(units), top)
 
@@ -80,13 +81,14 @@ def _run(query: str, default: str, kinds: str = "responsibility", **kw: Any):
 
 
 def test_the_reranker_gets_the_org_the_search_addresses() -> None:
-    """The org code.search is called for reaches the reranker, through the ranking and the
-    rerank stage: builtin:local takes its turn at the process's one inference under it."""
+    """The org code.search is called for reaches the rerank service, through the ranking, the
+    rerank stage and its call: builtin:local takes its turn at the process's one inference
+    under it."""
     orgs: list[str] = []
 
-    async def fake_rerank(endpoint, query, units, *, org, top=50, excerpt_chars=300):
+    async def fake_rerank(*, candidates, org, **_kw):
         orgs.append(org)
-        return units, True
+        return list(reversed(candidates))
 
     with (
         patch.multiple(
@@ -96,7 +98,7 @@ def test_the_reranker_gets_the_org_the_search_addresses() -> None:
             code_search_concept_expand_model="",
             code_search_rerank_default="",
         ),
-        patch.object(cs_rerank, "_rerank_units", fake_rerank),
+        patch.object(memory_rerank, "rerank", fake_rerank),
     ):
         asyncio.run(
             cs.search(
@@ -171,7 +173,7 @@ def test_the_functions_first_table_ranks_a_report_unless_a_reranker_reads_it() -
     )
     read: list[list[str]] = []
 
-    async def fake_rerank(endpoint, query, units, *, org, top=50, excerpt_chars=300):
+    async def fake_rerank(endpoint, query, units, *, org, top=50, excerpt_chars=300, left_s=None):
         read.append([u.unit_id for u in units])
         return units, min(len(units), top)
 
@@ -266,7 +268,7 @@ def _stage(outcome: bool, extra: str) -> Any:
     from server.code.app.search.state import CodeSearchResult
     from server.code.domain.units import CodeUnit
 
-    async def fake_rerank(endpoint, query, units, *, org, top=50, excerpt_chars=300):
+    async def fake_rerank(endpoint, query, units, *, org, top=50, excerpt_chars=300, left_s=None):
         return units, min(len(units), top) if outcome else 0
 
     result = CodeSearchResult(score_explanation_extra=extra)
@@ -285,7 +287,7 @@ def test_the_stage_names_the_units_the_reranker_ordered() -> None:
     units = [CodeUnit(unit_id=f"u{i}", path=f"{i}.py", score=1.0 - i / 10) for i in range(3)]
 
     def stage(outcome: bool) -> Any:
-        async def swap_head(endpoint, query, units, *, org, top=50, excerpt_chars=300):
+        async def swap_head(endpoint, query, units, *, org, top=50, excerpt_chars=300, left_s=None):
             return [*reversed(units[:top]), *units[top:]], min(len(units), top) if outcome else 0
 
         with (

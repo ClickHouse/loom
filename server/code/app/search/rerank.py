@@ -20,7 +20,7 @@ from server.llm import customer, endpoint_posture
 from server.llm.traits import is_complete_stop
 from server.memory.domain.rerank_names import BUILTIN_PICK, scored_top
 from server.observability import degradations
-from server.settings import settings
+from server.settings import local_rerank_alias, settings
 
 logger = logging.getLogger(__name__)
 
@@ -64,6 +64,7 @@ async def _rerank_stage(
                         org=org,
                         top=top,
                         excerpt_chars=chars,
+                        left_s=None if left_ms is None else left_ms / 1000.0,
                     )
                     said = ""
         except TimeoutError:
@@ -157,12 +158,22 @@ async def _rerank_units(
     org: str,
     top: int = 50,
     excerpt_chars: int = 300,
+    left_s: float | None = None,
 ) -> tuple[list[CodeUnit], int]:
     """Re-order the top-`top` units via the shared rerank service (fail-open).
     Returns the units and how many of the first ones the reranker ordered: 0 when the
     call failed and the fused order was kept, so the caller counts only real rerank
-    assists, and fewer than `top` when builtin:local scored only the head its time fits."""
+    assists, and fewer than `top` when builtin:local scored only the head its time fits.
+    `left_s` is what the request's budget leaves the stage, which cuts the call there."""
     from server.memory.app.rerank import RerankCandidate, rerank_scored
+
+    # builtin:local fits the head it scores to its timeout: the stage's cut when that comes
+    # before LOOM_MEMORY_SEARCH_RERANK_TIMEOUT_S, and then the caller's own deadline, which
+    # counts no provider failure. Other rerankers are cut by the stage alone.
+    timeout_s, own_deadline = None, False
+    if left_s is not None and local_rerank_alias(endpoint) is not None:
+        if left_s < settings.memory_search_rerank_timeout_s:
+            timeout_s, own_deadline = left_s, True
 
     head, tail = units[:top], units[top:]
     by_id = {u.unit_id: u for u in head}
@@ -189,6 +200,8 @@ async def _rerank_units(
                 candidates=candidates,
                 org=org,
                 excerpt_chars=excerpt_chars,
+                timeout_s=timeout_s,
+                own_deadline=own_deadline,
             )
     except customer.HOLDS:
         raise  # a refusal or an unread switch, not a provider fault
@@ -204,7 +217,7 @@ async def _rerank_units(
     reordered = [by_id[c.memory_key] for c in reranked.order if c.memory_key in by_id]
     seen = {u.unit_id for u in reordered}
     reordered += [u for u in head if u.unit_id not in seen]
-    return reordered + tail, min(len(head), reranked.scored)
+    return reordered + tail, reranked.scored
 
 
 # ---- the listwise pick -------------------------------------------------------------
