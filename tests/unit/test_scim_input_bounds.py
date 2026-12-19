@@ -128,7 +128,7 @@ async def test_an_invalid_token_org_refuses_before_memo_or_reads(
     "issued_at", ["1700000000", 1700000000.0, True], ids=["string", "float", "bool"]
 )
 async def test_an_issue_time_that_is_no_integer_refuses_before_memo_or_reads(
-    people, monkeypatch, issued_at, home, required
+    people, arm, monkeypatch, issued_at, home, required
 ):
     monkeypatch.setattr(settings, "cell", "first" if required else "")
 

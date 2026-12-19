@@ -15,6 +15,7 @@ from server.auth import (
     machines,
     pg_machines,
     pg_service_accounts,
+    pg_sso_links,
     revocation,
     scim,
     scim_people,
@@ -153,6 +154,10 @@ class People:
                     "verified": [verified for _, verified in row["accounts"]] or None,
                 }
             ]
+        if sql == pg_sso_links._LINKED_SINCE:
+            names = ("org", "owner", "addresses", "issued", "margin")
+            row = await self.query_one(sql, dict(zip(names, args, strict=True)))
+            return [row] if row else []
         if "unnest(work_addresses)" in sql:
             _, ids, witnesses, missing, _ = args
             names = {"witnesses": witnesses, "missing": missing}
@@ -215,8 +220,9 @@ def arm(request: pytest.FixtureRequest, people: People, monkeypatch) -> Iterator
     if request.param == "postgres":
         other = _OtherStore("ClickHouse")
         monkeypatch.setattr(settings, "storage_authority", "postgres")
-        # The copies of the bots and the service accounts have passed.
-        monkeypatch.setattr(mode_steps, "_passed", {pg_machines.STEP, pg_service_accounts.STEP})
+        # The copies of the bots, the service accounts and the links have passed.
+        passed = {pg_machines.STEP, pg_service_accounts.STEP, pg_sso_links.STEP}
+        monkeypatch.setattr(mode_steps, "_passed", passed)
         monkeypatch.setattr(pg, "fetch", people.fetch)
         for module in (ch, scim, machines):
             monkeypatch.setattr(module, "get_client", lambda: other)
@@ -988,24 +994,34 @@ async def test_a_decision_in_another_org_reads_a_bounded_number_of_statements(
 
 
 async def test_each_account_read_of_another_orgs_decision_names_the_org_it_reads(people, arm):
-    """The person's account is read in the token's org, the owner that holds their address
-    and that owner's accounts in the org asked. Under the Postgres authority the four
-    reads are the statements on the registry's head, and ClickHouse is sent none."""
+    """The person's account and the newest link of their password accounts are read in
+    the token's org, the owner that holds their address and that owner's accounts in the
+    org asked. Under the Postgres authority the five reads are the statements on the
+    registry's and the links' heads, and ClickHouse is sent none."""
     people.accounts.append(("acme", "pat", _PAT, True))
     people.accounts.append(("globex", "patricia", _PAT, True))
     people.provision(_PAT)
     assert not await scim.refuses_auth(_person(), org="globex")
-    asked = [(p["org"], p.get("sub") or p.get("owner") or p["addresses"]) for p in people.reads[:4]]
-    assert asked == [("acme", "pat"), ("acme", "pat"), ("globex", [_PAT]), ("globex", "patricia")]
+    asked = [(p["org"], p.get("sub") or p.get("owner") or p["addresses"]) for p in people.reads[:5]]
+    assert asked == [
+        ("acme", "pat"),
+        ("acme", "pat"),
+        ("globex", [_PAT]),
+        ("acme", "pat"),
+        ("globex", "patricia"),
+    ]
     # The owner read of the org asked is bounded by the bytes the person's account left.
     assert people.reads[2]["bytes"] == scim_people.MAX_BYTES - len("pat") - len(_PAT)
+    link_time = people.reads[3]
+    assert (link_time["addresses"], link_time["issued"]) == ([_PAT], _ISSUED)
     heads = [
         scim_people._PG_OWNER,
         scim_people._PG_CONTACTS,
         scim_people._PG_HOLDER,
+        pg_sso_links._LINKED_SINCE,
         scim_people._PG_CONTACTS,
     ]
-    assert people.heads[:4] == (heads if arm == "postgres" else [])
+    assert people.heads[:5] == (heads if arm == "postgres" else [])
 
 
 async def test_the_persons_addresses_past_the_parameter_bound_refuse_before_the_read(people, arm):
@@ -1074,12 +1090,12 @@ def _issued(origin: str, after: int) -> int:
     ],
 )
 async def test_another_org_admits_only_a_token_issued_after_the_persons_newest_link(
-    people, origin, after, refused
+    people, arm, origin, after, refused
 ):
     """`globex` admits `acme/pat` through their shared address only on a token issued
     after the newest link of the person's password accounts in `acme`: whole seconds,
     from the end of the link's margin on (`link_margin_seconds`). `acme` admits every
-    one of them."""
+    one of them. The link time is read from the store the authority keeps the links in."""
     _shared_address(people)
     people.linked_at[("acme", "pat")] = _LINKED
     issued = _issued(origin, after)
@@ -1089,6 +1105,7 @@ async def test_another_org_admits_only_a_token_issued_after_the_persons_newest_l
     (read,) = _link_time_reads(people)
     assert (read["org"], read["owner"], read["addresses"]) == ("acme", "pat", [_PAT])
     assert (read["issued"], read["margin"]) == (issued, scim_people.link_margin_seconds())
+    assert (pg_sso_links._LINKED_SINCE in people.heads) is (arm == "postgres")
 
 
 @pytest.mark.parametrize(
@@ -1111,7 +1128,9 @@ def test_the_margin_of_a_link_covers_a_decision_another_process_still_answers(
 
 
 @pytest.mark.parametrize("ttl", [float("inf"), float("nan")], ids=["inf", "nan"])
-async def test_a_memo_that_never_expires_admits_no_token_in_another_org(people, monkeypatch, ttl):
+async def test_a_memo_that_never_expires_admits_no_token_in_another_org(
+    people, arm, monkeypatch, ttl
+):
     """A `grant_cache_ttl_seconds` that is not finite keeps a decision for good, so no
     token is past a link's margin: another org refuses the person, and the token's own
     org decides as ever."""
@@ -1129,7 +1148,7 @@ async def test_a_memo_that_never_expires_admits_no_token_in_another_org(people, 
     [{"creator": "lee"}, {"parent_subjects": ("lee",)}, {"impersonated_by": "lee"}],
     ids=["creator", "parent", "bearer"],
 )
-async def test_a_name_behind_a_token_is_decided_by_the_tokens_issue_time(people, behind, past):
+async def test_a_name_behind_a_token_is_decided_by_the_tokens_issue_time(people, arm, behind, past):
     """The creator, a parent and the bearer of a token are decided with the token's
     issue time: `globex` refuses a token of `pat` with `acme/lee` behind it issued before
     the newest link of `acme/lee`'s account and admits one issued past that link's
@@ -1145,7 +1164,7 @@ async def test_a_name_behind_a_token_is_decided_by_the_tokens_issue_time(people,
     assert await scim.refuses_auth(token, org="globex") is not past
 
 
-async def test_another_org_refuses_a_principal_with_no_issue_time(people):
+async def test_another_org_refuses_a_principal_with_no_issue_time(people, arm):
     """A principal with no issue time is refused by every org but its own, with no read
     of a link time."""
     _shared_address(people)
@@ -1155,7 +1174,28 @@ async def test_another_org_refuses_a_principal_with_no_issue_time(people):
     assert not _link_time_reads(people)
 
 
-async def test_the_tokens_own_org_does_not_read_the_link_time(people):
+@pytest.mark.parametrize("arm", ["postgres"], indirect=True)
+async def test_a_decision_in_another_org_before_the_links_are_copied_admits_no_one(
+    people, arm, monkeypatch
+):
+    """Under the Postgres authority the link time is read from the links' head, which the
+    upgrade's one-time step fills. Until that step has passed, a decision in another org
+    answers that sign-in is unavailable, sends no link-time read and is not kept."""
+    _shared_address(people)
+    monkeypatch.setattr(mode_steps, "_passed", {pg_machines.STEP, pg_service_accounts.STEP})
+
+    async def still_open(steps):
+        return list(steps)
+
+    monkeypatch.setattr(mode_steps, "open_steps", still_open)
+    with pytest.raises(login.SignInUnavailable) as unavailable:
+        await scim.refuses_auth(_person(), org="globex")
+    assert isinstance(unavailable.value.__cause__, mode_steps.StepOpen)
+    assert not _link_time_reads(people)
+    assert _decision_keys() == []
+
+
+async def test_the_tokens_own_org_does_not_read_the_link_time(people, arm):
     """The token's own org decides a token older than the newest link as any other,
     and reads no link time."""
     _shared_address(people)
@@ -1167,7 +1207,9 @@ async def test_the_tokens_own_org_does_not_read_the_link_time(people):
 
 
 @pytest.mark.parametrize("later_first", [True, False], ids=["later first", "earlier first"])
-async def test_tokens_issued_either_side_of_a_link_do_not_share_a_memo_entry(people, later_first):
+async def test_tokens_issued_either_side_of_a_link_do_not_share_a_memo_entry(
+    people, arm, later_first
+):
     """In another org a kept decision answers for one issue time: the token issued after
     the link is admitted and the one issued before it refused, whichever is asked first.
     In the token's own org the two share one entry, and the second sends no statement."""
@@ -1186,7 +1228,7 @@ async def test_tokens_issued_either_side_of_a_link_do_not_share_a_memo_entry(peo
 # ---- a session and the address it signed in with ------------------------------------
 
 
-async def test_a_session_is_refused_once_its_account_names_another_address(people):
+async def test_a_session_is_refused_once_its_account_names_another_address(people, arm):
     """A sign-in, a token issue and a refresh carry the address the session verified.
     Once the account under the subject names another address, the decision that carries
     the earlier one is refused, both addresses provisioned; the one that carries the
@@ -1221,7 +1263,9 @@ _SESSIONS_ADMITTED: dict[str, tuple[list[tuple[str, str, str, bool]], str, dict[
 
 
 @pytest.mark.parametrize("case", _SESSIONS_ADMITTED, ids=list(_SESSIONS_ADMITTED))
-async def test_a_session_whose_address_the_account_names_is_decided_by_provisioning(people, case):
+async def test_a_session_whose_address_the_account_names_is_decided_by_provisioning(
+    people, arm, case
+):
     """The address a session verified is asked of the account under its primary subject
     alone, and only where the org holds one: an account that names the address
     unverified or is owned by it, no account, no address and another root are decided

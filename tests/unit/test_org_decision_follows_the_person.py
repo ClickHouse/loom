@@ -13,12 +13,14 @@ place, which the last case holds.
 Another org admits the person only on a token issued after the newest link of their
 password accounts in the token's org, and a session ends at its next refresh once its
 account no longer names the address it signed in with: the cases under "a token and a
-session issued before a link"."""
+session issued before a link". Those that take `stored` run under each storage authority,
+their decision reading the store that authority keeps the accounts and the links in."""
 
 from __future__ import annotations
 
 import ast
 import time
+from collections.abc import Iterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -44,7 +46,7 @@ from server.auth import (
     tenancy,
 )
 from server.auth.jwt import AuthInfo, mint_token, verify_token
-from server.core import cell, ch, leases, ttl_cache
+from server.core import cell, ch, leases, pg, ttl_cache
 from server.core.paths import REPO_ROOT
 from server.identity.app import account_admin
 from server.identity.app import admin_account_routes as routes
@@ -63,7 +65,7 @@ from tests.unit.test_admin_listings_keep_to_admitted_orgs import (
 from tests.unit.test_platform_admin_bots import _REFUSED_BY_AN_ORG
 from tests.unit.test_platform_admin_bots import made as made
 from tests.unit.test_platform_admin_bots import registry as registry
-from tests.unit.test_scim_people import People
+from tests.unit.test_scim_people import People, _OtherStore
 from tests.unit.test_scim_people import arm as arm
 from tests.unit.test_scim_people import people as people
 
@@ -353,6 +355,21 @@ def directory(two_orgs: People, monkeypatch: pytest.MonkeyPatch) -> Directory:
     return world
 
 
+@pytest.fixture
+def stored(arm: str, directory: Directory, monkeypatch: pytest.MonkeyPatch) -> Iterator[Directory]:
+    """`directory` under the authority `arm` names, each in turn. Under Postgres the
+    decision's statements on the registry's and the links' heads are answered from its
+    rows, and a ClickHouse statement fails the test."""
+    other = _OtherStore("ClickHouse")
+    if arm == "postgres":
+        monkeypatch.setattr(pg, "fetch", directory.fetch)
+        for module in (ch, scim, machines, login, sso_links):
+            monkeypatch.setattr(module, "get_client", lambda: other)
+    yield directory
+    assert other.sent == []
+    assert bool(directory.heads) is (arm == "postgres")
+
+
 async def test_a_sign_in_on_a_linked_account_is_decided_by_that_accounts_address(
     directory: Directory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -584,17 +601,17 @@ def _linked_by_another_process(world: Directory, email: str) -> None:
 
 
 async def test_a_refresh_answered_from_a_decision_kept_across_a_link_is_inside_its_margin(
-    directory: Directory, sessions: MemoryOAuthStore, clock: ManualClock
+    stored: Directory, sessions: MemoryOAuthStore, clock: ManualClock
 ) -> None:
     """A process keeps a session's decision for `grant_cache_ttl_seconds` from its read,
     and a link another process writes does not drop it. A refresh answered from the kept
     decision in its last second mints a token: `globex` refuses it, its issue time being
     inside the link's margin. Once the margin is past, `globex` admits a token issued
     then, and the session's next refresh is refused."""
-    _linked_account(directory)
+    _linked_account(stored)
     refresh = await _session(_PAT)  # this process keeps the session's decision from here
-    _linked_by_another_process(directory, _SECOND)
-    _globex_holds(directory, _SECOND)
+    _linked_by_another_process(stored, _SECOND)
+    _globex_holds(stored, _SECOND)
 
     kept = settings.grant_cache_ttl_seconds - 1
     clock.advance(kept)
@@ -628,14 +645,14 @@ async def test_the_first_link_of_a_password_account_admits_its_earlier_token_at_
 
 
 async def test_tokens_kept_by_an_adopt_act_in_their_own_org_only(
-    directory: Directory, clock: ManualClock
+    stored: Directory, clock: ManualClock
 ) -> None:
     """An adopt that keeps the owners' tokens links `acme/pat` to the address it names.
     The token issued before it acts in `acme` only, `globex` holding the address; a
     token issued once the link is past its margin acts in both."""
-    directory.account("acme", "pat", _PAT, password=True)
-    directory.account("globex", "second", _PAT)
-    directory.provision(_PAT)
+    stored.account("acme", "pat", _PAT, password=True)
+    stored.account("globex", "second", _PAT)
+    stored.provision(_PAT)
     kept = _password_login(ago=600)
     plan = [{"email": _PAT, "org": "acme", "owner": "pat", "namespace": "pat", "skip": ""}]
     assert await account_admin.adopt(plan, by="cli:operator", keep_tokens=True) == 1
@@ -645,14 +662,14 @@ async def test_tokens_kept_by_an_adopt_act_in_their_own_org_only(
 
 
 async def test_the_sign_in_that_links_an_account_is_refused_by_another_org_until_its_refresh(
-    directory: Directory, sessions: MemoryOAuthStore, clock: ManualClock
+    stored: Directory, sessions: MemoryOAuthStore, clock: ManualClock
 ) -> None:
     """A link written during a sign-in is inside its margin for the first token of that
     session, so `globex` refuses it. The session refreshes, and `globex` admits a token
     it is issued once the link is past its margin."""
-    directory.account("acme", "pat", _PAT, password=True)
-    directory.account("globex", "second", _PAT)
-    directory.provision(_PAT)
+    stored.account("acme", "pat", _PAT, password=True)
+    stored.account("globex", "second", _PAT)
+    stored.provision(_PAT)
     await sso_links.link_live(_PAT, [("acme", "pat")], "self")
     now = int(time.time())
     grant: Any = {
@@ -674,28 +691,28 @@ async def test_the_sign_in_that_links_an_account_is_refused_by_another_org_until
 
 
 async def test_a_released_accounts_session_is_refused_at_its_refresh(
-    directory: Directory, sessions: MemoryOAuthStore
+    stored: Directory, sessions: MemoryOAuthStore
 ) -> None:
     """A claim release clears the account and forgets its links, and its owner keeps
     another namespace. The session signed in under the account's address is refused at
     its next refresh: no active account of the owner names that address."""
-    _linked_account(directory)
-    directory.account("acme", "notes", "", owner="pat")
+    _linked_account(stored)
+    stored.account("acme", "notes", "", owner="pat")
     refresh = await _session(_PAT)
     with authz.identity_write("acme"):
-        directory.rows[("acme", "pat")]["active"] = False
-        del directory.links[(_PAT, "acme", "pat")]
-        directory.fold()
+        stored.rows[("acme", "pat")]["active"] = False
+        del stored.links[(_PAT, "acme", "pat")]
+        stored.fold()
     await _refresh_refused(refresh)
 
 
 async def test_an_unlink_leaves_the_session_refreshing_and_refuses_its_tokens(
-    directory: Directory, sessions: MemoryOAuthStore
+    stored: Directory, sessions: MemoryOAuthStore
 ) -> None:
     """An unlink ends no session: the account still names the address, so the refresh
     answers. The account holds it unverified, so no org admits its tokens."""
-    _linked_account(directory)
-    directory.account("globex", "second", _PAT)
+    _linked_account(stored)
+    stored.account("globex", "second", _PAT)
     token = _password_login(ago=600)
     refresh = await _session(_PAT)
     assert not await scim.refuses_auth(token)

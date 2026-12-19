@@ -163,6 +163,30 @@ async def reader_rows(org: str, subject: str, owner: str) -> list[dict[str, Any]
     )
 
 
+# The second of a link `l` plus $5, past $4: whole seconds, as ClickHouse's toUnixTimestamp.
+_SINCE = (
+    " AND l.email = ANY($3::text[])"
+    " AND floor(extract(epoch FROM l.linked_at))::bigint + $5::bigint > $4::bigint"
+)
+_LINKED_SINCE = (
+    "SELECT 1 AS newer FROM loom.namespaces AS n "
+    f"WHERE n.org = $1 AND {equals(folded('n.owner_email'), '$2')} AND n.active "
+    f"AND n.password_hash <> '' AND {_linked(_SINCE)} LIMIT 1"
+)
+
+
+async def linked_since(
+    org: str, owner: str, addresses: Sequence[str], issued: int, margin: int
+) -> bool:
+    """`scim_people._Decision.linked_since` on the heads: whether an active password
+    account of `owner` (lower-cased) in `org` holds a live link to one of `addresses` whose
+    second, plus `margin`, is past `issued`. A row refuses a token, so the statement is
+    always sent (`pg.fetch`): text Postgres cannot store fails the read, where
+    `pg.fetch_rows` would answer no link."""
+    await mode_steps.ready(STEP)
+    return bool(await pg.fetch(_LINKED_SINCE, org, owner, list(addresses), issued, margin))
+
+
 async def linked(email: str) -> list[tuple[str, str]]:
     """The (org, namespace) accounts linked to `email`."""
     await mode_steps.ready(STEP)

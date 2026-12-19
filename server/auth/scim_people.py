@@ -9,8 +9,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
-from server.auth import pg_machines, pg_scim
-from server.core import cell, ch, pg, pg_grants, pg_mirrors, pg_registry
+from server.auth import pg_machines, pg_scim, pg_sso_links
+from server.core import cell, ch, pg, pg_grants, pg_registry
 from server.core.datetimes import as_aware_utc
 from server.core.grant_sql import VERIFIED_EMAIL_SQL
 from server.core.scim_tokens import tokens
@@ -486,26 +486,29 @@ class _Decision:
         such link. A passwordless account is verified without a link and its rows do
         not count. `addresses` are the verified addresses of `owner`'s accounts in the
         token's org, so every link that counts is of one of them."""
-        with pg_mirrors.reading(pg_mirrors.orgs([self.home])):
-            # `email IN` and the inner `org` change no answer: they narrow
-            # `loom.sso_links` and `loom.namespaces` by their keys.
-            row = await self.query(
-                """SELECT 1 AS newer FROM loom.sso_links FINAL
-                WHERE org = {org:String} AND linked = 1 AND email IN {addresses:Array(String)}
-                  AND toUnixTimestamp(linked_at) + {margin:UInt32} > {issued:Int64}
-                  AND (org, namespace, email) IN (
-                      SELECT org, namespace, contact_email FROM loom.namespaces FINAL
-                      WHERE org = {org:String} AND lower(owner_email) = {owner:String}
-                        AND ifNull(active, true) = true AND password_hash != '')
-                LIMIT 1""",
-                {
-                    "org": self.home,
-                    "owner": owner,
-                    "addresses": addresses,
-                    "issued": self.issued_at,
-                    "margin": link_margin_seconds(),
-                },
-            )
+        params: dict[str, Any] = {
+            "org": self.home,
+            "owner": owner,
+            "addresses": addresses,
+            "issued": self.issued_at,
+            "margin": link_margin_seconds(),
+        }
+        if pg.enabled():
+            self.bounded(params)
+            return await pg_sso_links.linked_since(**params)
+        # `email IN` and the inner `org` change no answer: they narrow
+        # `loom.sso_links` and `loom.namespaces` by their keys.
+        row = await self.query(
+            """SELECT 1 AS newer FROM loom.sso_links FINAL
+            WHERE org = {org:String} AND linked = 1 AND email IN {addresses:Array(String)}
+              AND toUnixTimestamp(linked_at) + {margin:UInt32} > {issued:Int64}
+              AND (org, namespace, email) IN (
+                  SELECT org, namespace, contact_email FROM loom.namespaces FINAL
+                  WHERE org = {org:String} AND lower(owner_email) = {owner:String}
+                    AND ifNull(active, true) = true AND password_hash != '')
+            LIMIT 1""",
+            params,
+        )
         return row is not None
 
     async def person_refused(self, subject: str) -> bool:

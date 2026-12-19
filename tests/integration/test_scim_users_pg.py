@@ -9,13 +9,14 @@ holds is copied, written and found; SCIM's create, patch, deactivation, reactiva
 delete write Postgres alone; the person check of a SCIM-enforced cell admits a person
 provisioned after the copy and refuses one deactivated after it, and admits a token's handle
 in an org other than the token's own through the account there that holds its person's
-verified address, read from the registry's and the links' heads; `_held_by_another_inactive`
-answers from the registry's, the links' and the users' heads, escaping the registry's emails
-in SQL as `pg.escape_text` does; the export carries a person deactivated after the upgrade;
-the cell token's deactivation still reaches every org; and the reads use their indexes
-(`server/auth/pg_scim.py`). Every server statement here runs under the Postgres authority:
-the run's moved-table check counts any on a copied ClickHouse table but the copy step's
-own."""
+verified address, and only on a token issued after the newest link of the person's password
+accounts in the token's org, read from the registry's and the links' heads;
+`_held_by_another_inactive` answers from the registry's, the links' and the users' heads,
+escaping the registry's emails in SQL as `pg.escape_text` does; the export carries a person
+deactivated after the upgrade; the cell token's deactivation still reaches every org; and
+the reads use their indexes (`server/auth/pg_scim.py`). Every server statement here runs
+under the Postgres authority: the run's moved-table check counts any on a copied ClickHouse
+table but the copy step's own."""
 
 from __future__ import annotations
 
@@ -23,9 +24,10 @@ import contextlib
 import json
 import re
 import secrets
+import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -33,7 +35,9 @@ import pytest
 from server.auth import (
     account_lifecycle,
     authz,
+    login,
     pg_scim,
+    pg_sso_links,
     revocation,
     scim,
     scim_people,
@@ -441,7 +445,8 @@ async def test_another_org_admits_a_handle_through_the_account_that_holds_its_pe
     async def refused(org: str) -> bool:
         """What `scim.refuses_auth` asks of `org` for a token of `home` named `handle`."""
         authz._ENDED.clear()  # a decision is remembered for a moment
-        answers.append(await scim.refuses_subject(handle, org=org, home=home))
+        issued = int(time.time())
+        answers.append(await scim.refuses_subject(handle, org=org, home=home, issued_at=issued))
         return answers[-1]
 
     await _account(ch, home, handle, address)
@@ -456,10 +461,11 @@ async def test_another_org_admits_a_handle_through_the_account_that_holds_its_pe
     await sso_links.link(address, [(asked, linked)], "test")
     sent = await _statements(lambda: refused(asked))
     assert answers[-1] is False
-    assert [(sql, args[:2]) for sql, args in sent[:4]] == [
+    assert [(sql, args[:2]) for sql, args in sent[:5]] == [
         (scim_people._PG_OWNER, (home, handle)),
         (scim_people._PG_CONTACTS, (home, handle)),
         (scim_people._PG_HOLDER, (asked, [address])),
+        (pg_sso_links._LINKED_SINCE, (home, handle)),
         (scim_people._PG_CONTACTS, (asked, f"patricia-{u}")),
     ]
     # The org that holds the name for another person's address admits no one.
@@ -476,6 +482,115 @@ async def test_another_org_admits_a_handle_through_the_account_that_holds_its_pe
     await _account(ch, asked, f"second-{u}", address.upper())
     assert await refused(asked)
     assert strayed == []
+
+
+async def test_another_org_admits_only_a_token_issued_after_the_persons_newest_link(
+    admin: Any, ch: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another org admits a name of the token's org only on a token issued after every
+    live link of an active password account of the person in the token's org: whole
+    seconds of the link's time, from the end of its margin on
+    (`scim_people.link_margin_seconds`), read by one statement on the registry's and the
+    links' heads for the token's org, and by none in ClickHouse. A link of an account
+    stored under another letter case of its owner counts, and so does one the server
+    writes. A row unlinked, a live row of an address its account does not name, a
+    passwordless account's row, another owner's, an inactive account's and another org's
+    refuse no token. The token's own org reads no link time, and an org asked before the
+    links' copy has passed admits no one."""
+    monkeypatch.setattr(settings, "cell", "first")
+    monkeypatch.setattr(settings, "scim_token", "lsc_first_" + "a" * 64)
+    monkeypatch.setattr(cell, "mode", lambda: "enforced")
+    monkeypatch.setattr(cell, "deployment_id", lambda: "it-deployment")
+    await _boot_scim(ch)
+    strayed: list[str] = []  # the ClickHouse statements a decision sent
+    newer: list[tuple[Any, ...]] = []  # each link-time read: its org, its owner, its rows
+
+    def watched(read: Any) -> Any:
+        async def recorded(sql: str, *a: Any, **k: Any) -> Any:
+            if current_query_tag() == "auth.scim_people":
+                strayed.append(sql)
+            return await read(sql, *a, **k)
+
+        return recorded
+
+    async def fetch(sql: str, *args: Any) -> list[Any]:
+        rows = await stored(sql, *args)
+        if sql == pg_sso_links._LINKED_SINCE:
+            newer.append((*args[:2], len(rows)))
+        return rows
+
+    for method in ("query_all", "query_one"):
+        monkeypatch.setattr(ch, method, watched(getattr(ch, method)))
+    stored = pg.fetch
+    monkeypatch.setattr(pg, "fetch", fetch)
+    u = uuid.uuid4().hex[:8]
+    home, asked, third = (unique_org(f"scim-{org}") for org in ("home", "asked", "third"))
+    handle = f"pat-{u}"
+    address, old, more = (f"{name}-{u}@example.com" for name in ("linked", "old", "more"))
+    margin = scim_people.link_margin_seconds()
+    second = int(time.time()) - 5000
+    newest = datetime.fromtimestamp(second + 0.9, UTC)
+    never = datetime.fromtimestamp(second + 100_000, UTC)  # past every token asked below
+
+    async def password_account(org: str, owner: str, email: str, **kw: Any) -> str:
+        return await _account(ch, org, owner, email, password="argon2-hash", **kw)
+
+    async def link(email: str, org: str, namespace: str, at: datetime, linked: bool = True) -> None:
+        """One row of the links' head: `email` to the account `namespace` of `org`, at `at`."""
+        await admin.execute(
+            "INSERT INTO loom.sso_links (org, namespace, email, linked, linked_by, linked_at) "
+            "VALUES ($1, $2, $3, $4, 'test', $5)",
+            org,
+            namespace,
+            email,
+            linked,
+            at,
+        )
+
+    async def refused(org: str, after: int) -> bool:
+        """Whether `org` refuses a token of `home` named `handle` that was issued `after`
+        seconds past the second of the newest link."""
+        authz._ENDED.clear()  # a decision is remembered for a moment
+        newer.clear()
+        return await scim.refuses_subject(handle, org=org, home=home, issued_at=second + after)
+
+    account = await password_account(home, f"Pat-{u}", address)
+    await link(address, home, account, newest)
+    earlier = await password_account(home, handle, more)
+    await link(more, home, earlier, newest - timedelta(seconds=5000))
+    await _account(ch, asked, f"patricia-{u}", address)
+    for email in (address, old, more):
+        await _create(email)
+
+    await link(address, home, await password_account(home, handle, address), never, linked=False)
+    await link(old, home, account, never)  # the account names `address`, not `old`
+    await link(old, home, await _account(ch, home, handle, old), never)
+    await link(address, home, await password_account(home, f"lee-{u}", address), never)
+    await link(address, home, await password_account(home, handle, address, active=False), never)
+    await link(address, third, await password_account(third, handle, address), never)
+
+    assert not await refused(home, -600)
+    assert newer == []
+    for after in (-600, -1, 0, 1, margin - 1):
+        assert await refused(asked, after), after
+        assert newer == [(home, handle, 1)], after
+    for after in (margin, margin + 300):
+        assert not await refused(asked, after), after
+        assert newer == [(home, handle, 0)], after
+    # A link the server writes is stamped by the links' store: the token admitted above
+    # was issued before it.
+    await sso_links.link(address, [(home, account)], "test")
+    assert await refused(asked, margin + 300)
+    assert newer == [(home, handle, 1)]
+    assert not await refused(home, margin + 300)
+    assert strayed == []
+    # A read of the links before their copy has passed fails, and the org admits no one.
+    monkeypatch.setattr(mode_steps, "_passed", set())
+    await admin.execute("DELETE FROM loom.mode_step_passes WHERE step = $1", sso_links.STEP)
+    with pytest.raises(login.SignInUnavailable) as unread:
+        await refused(asked, margin + 300)
+    assert isinstance(unread.value.__cause__, mode_steps.StepOpen)
+    assert newer == [] and strayed == []
 
 
 async def test_another_inactive_user_holds_the_subject_its_email_reaches(
