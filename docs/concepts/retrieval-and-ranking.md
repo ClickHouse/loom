@@ -168,9 +168,9 @@ root filesystem that takes a derived image or a writable directory ([local
 reranker](../operations/deployment.md#providers)). Searches keep their fused order until
 it lands. While a model loads, or while one search's inference runs and another waits
 for it, a search keeps its fused order at once and says so in `degraded`, unless the
-waiting search is of the running one's org and the new one is not: the new one then waits
-in its place, and that one keeps its order. The query an inference reads is cut to its
-first 2,000 characters.
+waiting search is of the running one's org and the new one is not, and could run once that
+inference ends: the new one then waits in its place, and that one keeps its order. The
+query an inference reads is cut to its first 2,000 characters.
 
 Pass `rerank` when the order of the pool matters more than one more call per search. To
 measure that on your own queries, run each query with `rerank` and with `rerank="none"`

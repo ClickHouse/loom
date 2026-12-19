@@ -215,11 +215,14 @@ class _Turns:
         passes during the wait; or when a search that finds the slot taken could not start
         in time. Before the wait that is a search with no time left to wait, with `deadline`
         before the running inference should end (`ends`), or for another org than the
-        holder's with its wait's end before then, as another org's inference does not move
-        the caller's cut (`BudgetDeadline`); or one that fits no pair in what is left after
-        `ends`. The rate is then the one before the running inference's, which is not known
-        until it ends, so a search the running inference's rate would have let start can
-        still be refused. After the wait it is a search that fits no pair in what is left."""
+        holder's with its wait's end before then; or one that fits no pair in what is left
+        after `ends`. Those are bets: another org's inference does not move the caller's cut,
+        but the caller's own provider waits meanwhile can (`BudgetDeadline`), and the rate is
+        the one before the running inference's, which is not known until it ends. So a
+        search whose cut would have moved out, or that the running inference's rate would
+        have let start, can still be refused: seated on that chance, it would keep other
+        searches from the seat, the holder's org's next one included, which cannot take it.
+        After the wait it is a search that fits no pair in what is left."""
         loop = asyncio.get_running_loop()
 
         def wait_left() -> float:
@@ -237,7 +240,7 @@ class _Turns:
             n = max(1, self.fits(alias, deadline, sizes))
             self._hold(alias, sum(sizes[:n]), org)
             return n
-        # Before the seat: a search that could only wait to be refused would keep other
+        # Before the seat: a search likely to wait only to be refused would keep other
         # searches from the wait meanwhile, a seated one of the holder's org included. The
         # holder's org is judged on `deadline` alone, since the running inference may be its
         # request's other section, whose wait moves the cut out.
