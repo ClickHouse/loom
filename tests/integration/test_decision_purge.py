@@ -197,7 +197,8 @@ async def test_a_vector_send_held_over_a_purged_key_leaves_no_vector(org: str) -
         key_text="",
         excerpt=excerpt,
     )
-    stripes = [n for group in refusals.fence_slots([document]) for n in group.slots]
+    forget = refusals.forget_fence([document])
+    stripes = [*forget.names, *(n for group in forget.slots for n in group.slots)]
     held = HeldInsert(get_client(), "loom.memory_embeddings")
     sending = asyncio.create_task(inserts.insert_embedding_rows([document], ch=held))
     purging: asyncio.Task[list[int]] | None = None

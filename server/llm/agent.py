@@ -61,16 +61,24 @@ class Turn:
 
     def check(self) -> None:
         if self.reported_usage() is None:
-            raise AssistantUpstreamError("the model ended without complete usage")
+            raise AssistantUpstreamError(
+                "the model ended without complete usage", reason="model_failed"
+            )
         if self.stop not in ("stop", "tool_calls"):
-            raise AssistantUpstreamError("the model refused or cut the answer")
+            raise AssistantUpstreamError(
+                "the model refused or cut the answer", reason="model_failed"
+            )
         if bool(self.calls) != (self.stop == "tool_calls"):
-            raise AssistantUpstreamError("the model's tool frame is incomplete")
+            raise AssistantUpstreamError(
+                "the model's tool frame is incomplete", reason="model_failed"
+            )
         if not self.calls and not self.text.strip():
-            raise AssistantUpstreamError("the model returned no answer")
+            raise AssistantUpstreamError("the model returned no answer", reason="model_failed")
         ids = [call.id for call in self.calls]
         if len(set(ids)) != len(ids) or any(not i for i in ids):
-            raise AssistantUpstreamError("the model repeated or omitted a tool call id")
+            raise AssistantUpstreamError(
+                "the model repeated or omitted a tool call id", reason="model_failed"
+            )
 
 
 class AgentModel(Protocol):
@@ -101,7 +109,7 @@ async def model_stream(client: Any, *args: Any, **kwargs: Any) -> AsyncGenerator
 
 def count(raw: Any) -> int:
     if type(raw) is not int or raw < 0:
-        raise AssistantUpstreamError("the model returned invalid usage")
+        raise AssistantUpstreamError("the model returned invalid usage", reason="model_failed")
     return raw
 
 
@@ -112,7 +120,9 @@ async def sse(response: Any) -> AsyncGenerator[dict[str, Any] | None]:
     async for chunk in response.aiter_bytes():
         pending += chunk
         if len(pending) > 262144:
-            raise AssistantUpstreamError("the model returned an oversized stream frame")
+            raise AssistantUpstreamError(
+                "the model returned an oversized stream frame", reason="model_failed"
+            )
         while b"\n" in pending:
             line, pending = pending.split(b"\n", 1)
             line = line.rstrip(b"\r")
@@ -125,12 +135,16 @@ async def sse(response: Any) -> AsyncGenerator[dict[str, Any] | None]:
             try:
                 frame = json.loads(data)
             except (ValueError, UnicodeError) as e:
-                raise AssistantUpstreamError("the model returned a malformed stream frame") from e
+                raise AssistantUpstreamError(
+                    "the model returned a malformed stream frame", reason="model_failed"
+                ) from e
             if not isinstance(frame, dict) or frame.get("error"):
-                raise AssistantUpstreamError("the model returned a stream error")
+                raise AssistantUpstreamError(
+                    "the model returned a stream error", reason="model_failed"
+                )
             yield frame
     if pending.strip():
-        raise AssistantUpstreamError("the model stream ended inside a frame")
+        raise AssistantUpstreamError("the model stream ended inside a frame", reason="model_failed")
 
 
 class FakeAgentModel:

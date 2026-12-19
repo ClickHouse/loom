@@ -1,8 +1,9 @@
 """`memory.set_aside` over stubbed stores: the refusals in their order, each before any
 write (a note's before any read), the rows it may change (a team row and the caller's
-own, never another person's), the tags and trace of every version it writes, and a repeat
-that writes nothing. The write stub applies `skip` and `update` to the rows the write
-re-reads, as `write_versions_by_ids` does."""
+own, never another person's), the tags and trace of every version it writes, a repeat
+that writes nothing, and the notes a set-aside settles and a restore ends. The write
+stub applies `skip` and `update` to the rows the write re-reads, as
+`write_versions_by_ids` does."""
 
 from __future__ import annotations
 
@@ -20,7 +21,9 @@ from server.core.errors import AuthInsufficientError, OverloadedError, Validatio
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, row_in_read_scope
 from server.memory.api.models_kinds import MemorySetAsideInput
 from server.memory.app import kind_records
-from server.memory.domain.record_kinds import KindHead
+from server.memory.app.upstream import RowNotes, RowRef
+from server.memory.domain.record_kinds import KindHead, with_set_aside
+from server.memory.domain.upstream import Change, Edge, Note, Version
 from server.memory.store.lifecycle import CONTENDED_TRIES
 from server.memory.store.pg_memory import AdmissionContendedError
 from tests.unit._fake_credentials import AWS_KEY_ID
@@ -43,6 +46,7 @@ class _World:
         self.blacklisted = False
         self.contended = 0  # writes that answer ADMISSION_CONTENDED before one lands
         self.written: list[dict[str, Any]] = []
+        self.notes: dict[RowRef, RowNotes] = {}  # each row's open upstream notes
 
     def add(self, memory_id: str, *, tags: tuple[str, ...] = STATUS, **over: Any) -> KindHead:
         row = replace(
@@ -83,6 +87,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
             if h.memory_key in keys and row_in_read_scope(scope, h.user_id, h.session_id)
         ]
 
+    async def key_notes(org: str, ns: str, key: str, *, scope: ReadFilters, op: str):
+        w.events.append("notes")
+        assert op == "memory.set_aside"
+        return {r: n for r, n in w.notes.items() if r.memory_key == key}
+
     async def write(
         org: str,
         ids: list[str],
@@ -120,6 +129,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(kind_records, "kinds_open", kinds_open)
     monkeypatch.setattr(blacklist_guard, "enforce_on_insert", enforce_on_insert)
     monkeypatch.setattr(kind_records, "kind_heads", kind_heads)
+    monkeypatch.setattr(kind_records, "key_notes", key_notes)
     monkeypatch.setattr(kind_records, "write_versions_by_ids", write)
     monkeypatch.setattr(kind_records, "request_scope", lambda: w.scope)
     monkeypatch.setattr(kind_records, "writer_actor", lambda: "human:ana")
@@ -162,7 +172,7 @@ def test_other_needs_a_note(world: _World) -> None:
 
 
 def test_a_blacklisted_note_is_refused_before_any_write(world: _World) -> None:
-    world.add("m-1")
+    world.add("m-1", tags=())
     world.blacklisted = True
     with pytest.raises(HTTPException) as e:
         _set_aside(reason="constraint", note="project Bluebird budget")
@@ -171,7 +181,7 @@ def test_a_blacklisted_note_is_refused_before_any_write(world: _World) -> None:
     # No note, nothing to check.
     world.events.clear()
     _set_aside(reason="constraint")
-    assert world.events == ["gate", "read", "write"]
+    assert world.events == ["gate", "read", "notes", "write"]
 
 
 def test_a_secret_note_is_refused(world: _World) -> None:
@@ -267,6 +277,65 @@ def test_a_repeat_writes_nothing(world: _World) -> None:
     world.written.clear()
     assert [r.changed for r in _set_aside(restore=True).rows] == [False]
     assert world.written == []
+
+
+def _note(memory_id: str, agent: str, user_id: str = "-") -> tuple[RowRef, RowNotes]:
+    """A row at the key with an open `revised` note on its edge to `fact:sla`."""
+    e = Edge(KEY, "fact:sla", "depends_on", datetime(2026, 12, 1, tzinfo=UTC))
+    up = Version("fact:sla", "m-up", "a", "-", "-", 2, datetime(2026, 12, 10, tzinfo=UTC))
+    born = datetime(2026, 11, 1, tzinfo=UTC)
+    dependent = Version(KEY, memory_id, agent, user_id, "-", 1, born)
+    change = Change(e, up, "revised", up.stamped_at, "human:eli", None)
+    note = Note(dependent, e, e.written_at, (change,))
+    return RowRef("n", agent, user_id, "-", KEY), RowNotes("changed", (note,))
+
+
+def test_setting_aside_answers_the_notes_it_settles(world: _World) -> None:
+    """Fails when the answer leaves out a note the set-aside settled, or lists one on a row
+    whose state it did not change (a refuted row stays refuted, another person's row is not
+    written), or any on a restore."""
+    world.add("m-req", memory_type="requirement", tags=())
+    world.add("m-hyp", agent="b")
+    world.add("m-other", memory_type="requirement", tags=(), user_id="u-2")
+    world.notes = dict([_note("m-req", "a"), _note("m-hyp", "b"), _note("m-other", "a", "u-2")])
+    out = _set_aside(reason="premise", note="fact:sla")
+    assert [r.changed for r in out.rows] == [True, True]
+    [settled] = out.notes_settled
+    assert (settled.upstream_key, settled.change) == ("fact:sla", "revised")
+    assert [r.memory_id for r in settled.rows] == ["m-req"]
+    # The same reason and note again write nothing and settle nothing; with no row left to
+    # start a state run (set aside, or refuted), the notes are not read.
+    world.events.clear()
+    assert _set_aside(reason="premise", note="fact:sla").notes_settled == []
+    assert _set_aside(reason="scope").notes_settled == []
+    assert _set_aside(restore=True).notes_settled == []
+    assert "notes" not in world.events
+
+
+def test_a_restore_answers_only_the_reinstated_notes_it_ends(world: _World) -> None:
+    """Fails when a restore answers a note other than a `reinstated` one, or one on a row it
+    did not restore, or reads the notes when no row was set aside for its premise."""
+    premise = tuple(with_set_aside((), "premise", "fact:sla", TODAY.date()))
+    world.add("m-req", memory_type="requirement", tags=premise)
+    world.add("m-other", memory_type="requirement", tags=premise, user_id="u-2")
+    world.notes = {}
+    for memory_id, user_id in (("m-req", "-"), ("m-other", "u-2")):
+        ref, notes = _note(memory_id, "a", user_id)
+        [note] = notes.notes
+        # The premise returned before the newer revision, which the restore leaves open.
+        back = Change(note.edge, note.changes[0].row, "reinstated", TODAY, "human:eli", None)
+        newer = replace(note.changes[0], changed_at=datetime(2026, 12, 16, tzinfo=UTC))
+        world.notes[ref] = RowNotes("changed", (replace(note, changes=(back, newer)),))
+    out = _set_aside(restore=True)
+    assert [r.changed for r in out.rows] == [True]
+    [settled] = out.notes_settled
+    assert (settled.upstream_key, settled.change) == ("fact:sla", "reinstated")
+    assert [r.memory_id for r in settled.rows] == ["m-req"]
+    # A row set aside for another reason hears no premise return: its restore reads nothing.
+    _set_aside(reason="scope")
+    world.events.clear()
+    assert _set_aside(restore=True).notes_settled == []
+    assert "notes" not in world.events
 
 
 def test_team_and_own_rows_are_both_written(world: _World) -> None:

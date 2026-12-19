@@ -148,6 +148,23 @@ async def test_the_org_scope_never_asks_the_namespace_check(admin: dict[str, Any
 
 
 @pytest.mark.asyncio
+async def test_an_org_admin_token_of_every_org_reads_no_orgs_rules() -> None:
+    """A token of `*` that holds org_admin is the org admin of no org
+    (`authz.org_admin_of`): `extraction_policy.get` of the org's rules refuses it whatever
+    its claim, as it refuses anyone but the org's admin, who reads them."""
+    from dataclasses import replace
+
+    from server.auth.context import set_current_auth
+
+    set_current_auth(replace(_caller(Role.ORG_ADMIN), org="*", namespaces=("*",)))
+    assert await ep._org_admin("o") is False
+    with pytest.raises(AuthInsufficientError):
+        await ep.handle_extraction_policy_get(_get("org"))
+    set_current_auth(_caller(Role.ORG_ADMIN))
+    assert await ep._org_admin("o") is True
+
+
+@pytest.mark.asyncio
 async def test_get_notes_a_restricted_read_only_when_admitted(admin: dict[str, Any]) -> None:
     """Fails when a refused read, or a read of the org's rules, leaves the note or files
     the call's row in a namespace; when the org admin's read of a namespace's rules

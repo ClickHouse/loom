@@ -248,18 +248,22 @@ async def _facts(
     each shown hypothesis row's assessments, read at once."""
     keys = list(rows)
     shown = [h for at_key in rows.values() for h in at_key]
+    # A state counts only in a run reaching a row's newest version (`state_run_start`), so
+    # only the keys of rows that hold one are read, beside the ladder rather than after it.
     held = sorted({h.memory_key for h in shown if record_kinds.state_value(h.memory_type, h.tags)})
     hypotheses = [h for h in shown if h.memory_type == "hypothesis"]
     (ladder, cut), states, assessed = await asyncio.gather(
-        ladder_versions(org, namespace, keys, scope=scope),
+        ladder_versions(org, namespace, keys, scope=scope, states=False),
         version_states(org, namespace, held, scope=scope),
         _assessments(org, namespace, hypotheses, scope),
     )
     by_id: dict[str, list[Version]] = {}
     # Each row's states in version order; a refuted or set-aside version carries its state.
     for v in event_times([v for at_key in ladder.values() for v in at_key])[0]:
-        state = states.get((v.memory_id, v.version))
-        by_id.setdefault(v.memory_id, []).append(replace(v, state=state) if state else v)
+        kind_state = states.get((v.memory_id, v.version))
+        by_id.setdefault(v.memory_id, []).append(
+            replace(v, state=kind_state.state) if kind_state else v
+        )
     return _Facts(by_id, cut, assessed)
 
 
@@ -370,7 +374,9 @@ def _row(org: str, h: KindHead, facts: _Facts) -> ChainRow:
         written_by=written.actor if written else "",
         written_at=written.at if written else None,
         state_by=since.actor if since else "",
-        state_at=since.at if since else None,
+        # The stamp, as an upstream note dates the state: a redaction of an older version
+        # moves every later event time.
+        state_at=since.stamped_at if since else None,
         assessments=facts.assessments.get(h.memory_id, []),
         kind_state=kind_state(h.memory_type, h.tags),
     )

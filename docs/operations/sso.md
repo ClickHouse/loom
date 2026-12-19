@@ -121,9 +121,10 @@ account keeps its subject, grants, namespaces and data; no new one is made.
   below). `--keep-tokens` keeps them, and with them any tokens a squatter made.
   That revocation holds in every org, so `/v1/admin/sso.adopt` applies without
   `keep_tokens` only with auth off or for a caller every org of the namespace
-  directory admits: any other caller is answered 403 `AUTH_INSUFFICIENT`, the
-  same for every body, with nothing linked or revoked, and sends it with
-  `keep_tokens` or runs `loom sso adopt` on the host.
+  directory, and on a cell every org the cell holds, admits: any other caller is
+  answered 403 `AUTH_INSUFFICIENT`, the same for every body, with nothing linked
+  or revoked, and sends it with `keep_tokens` or runs `loom sso adopt` on the
+  host.
   A bot that signed up with a password at the domain is in the list too:
   leave it out with `--skip <its email>` (repeatable), so it keeps the tokens
   it runs on until it moves to `loom bot`. A `--skip` that matches no unlinked
@@ -661,7 +662,8 @@ or an operator on the host sets the flag: the route refuses it to every service
 account's token, a platform-admin bot's included, so a leaked token never mints
 itself a lasting successor, and a third-party MCP client's session reaches no
 admin route at all. The bot's tokens act in every org, so over the API the route
-registers it only for a person every org of the namespace directory admits: any
+registers it only for a person every org of the namespace directory, and on a
+cell every org the cell holds, admits: any
 other caller is answered 403 `AUTH_INSUFFICIENT`, the same for every body whose
 org admits the caller, with no key generated and nothing saved, and 503 while the
 orgs or a decision cannot be read. The host command
@@ -955,12 +957,13 @@ revoked. Only `--scim` changes SCIM's revocation of a subject.
 
 Loom keeps each SCIM user's row in `loom.scim_users` (the userName, the email,
 the `emails` list the provider sent, the subjects it revoked and whether it is
-active) for as long as the deployment does, deleted users included: that row
-is what keeps a deactivated person out. A `DELETE` clears the `emails` list;
-the email stays. Requests are idempotent, so the provider's retries are safe,
-and they run side by side: only those for people who reach a shared account
-wait on each other (a busy one answers 503 and the provider retries it). The
-filters served are `userName eq "<userName>"` and, on the email,
+active), a Postgres table under the Postgres authority, for as long as the
+deployment does, deleted users included: that row is what keeps a deactivated
+person out. A `DELETE` clears the `emails` list; the email stays. Requests are
+idempotent, so the provider's retries are safe, and they run side by side: only
+those for people who reach a shared account wait on each other (a busy one
+answers 503 and the provider retries it). The filters served are
+`userName eq "<userName>"` and, on the email,
 `emails[type eq "work"].value eq "<email>"` (or `emails.value eq`), which
 match every user with an `emails` entry holding the address, in any case (a
 `work` entry for the first), not only the one keyed on it. `GET /Users`,
@@ -1078,9 +1081,12 @@ after the revocations landed (marking the tokens did not finish) is finished by
 the retry.
 
 Because the revocation holds in every org, Loom writes it with auth off, or for
-a caller every org of the namespace directory admits. A platform admin that one
-of those orgs refuses (on a cell that requires SCIM provisioning, a person who is
-not provisioned in each of them) is answered 403 `AUTH_INSUFFICIENT`, the same
+a caller every org of the namespace directory, and on a cell every org the cell
+holds, admits. A platform admin that one
+of those orgs refuses (on a cell that requires SCIM provisioning, a person whose
+subject is a handle and who has no account in one of them:
+[which orgs a cell asks](../architecture/cells.md#the-tenancy-check-and-placement))
+is answered 403 `AUTH_INSUFFICIENT`, the same
 for every subject, and nothing is revoked; while the orgs or one org's decision
 cannot be read the answer is 503. To revoke a subject, send the request as a
 caller every org admits, such as a platform-admin bot, or run
@@ -1299,13 +1305,33 @@ org's own OIDC provider, apart from the deployment's:
    `org.sso.set` with that id changes only the fields it names. `org.sso.get` shows whether
    it serves, and why not.
 
-From then on the org host offers only that provider, and the org's passwords,
-self-signup, set-password links, agent claims and password invites are refused. A
-change reaches every replica within `LOOM_ORG_IDENTITY_CACHE_S`. Disabling or deleting
-the connection ends its sessions at their next refresh and reopens the org's other ways
-in. On a cell that requires SCIM provisioning for every person, connections do not
-serve. The rules are in
+From then on the org host offers only that provider, and the org's passwords, self-signup,
+set-password links, agent claims and password invites are refused. A change reaches every
+replica within `LOOM_ORG_IDENTITY_CACHE_S`. Disabling or deleting the connection ends its
+sessions at their next refresh and reopens the org's other ways in. On a cell that requires
+SCIM provisioning for every person, a connection serves only while the org holds a SCIM
+token of its own (below). The rules are in
 [security](../architecture/security.md#an-orgs-own-sign-in-connection).
+
+### An org's own SCIM token
+
+The org's admin can also let the org's own provider deprovision the org's people:
+
+1. Call `org.scim.issue` with the org. The answer carries the token, shown only this once,
+   its `token_id` and the `scim_url`, `https://<org>.<LOOM_ORG_HOST_SUFFIX>/scim/v2`.
+2. At the provider, point the org's SCIM application at that URL with the token as its
+   bearer. Loom takes the token on the org's host alone.
+3. To rotate, issue a second token, switch the provider to it, then call `org.scim.revoke`
+   with the first one's `token_id`. With no `token_id` it revokes every token of the org. A
+   revoked token is refused at its next request.
+
+The token reads and writes only the org's own SCIM users. A deactivation or delete through
+it revokes the person's subjects and stops their connected accounts in that org alone; the
+deployment's `LOOM_SCIM_TOKEN` keeps reaching every org. A person is refused in the org
+while either the deployment's provider or the org's has them inactive. On a cell that
+requires SCIM provisioning for every person, the org's active users admit its people while
+the org holds a live token, beside the deployment's users. With ClickHouse alone both ops
+answer 503. The rules are in [security](../architecture/security.md#an-orgs-own-scim-token).
 
 ## Turning SSO off
 

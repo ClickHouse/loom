@@ -1,4 +1,13 @@
-"""Bounded active-person decisions for a cell's complete admission ancestry."""
+"""Bounded active-person decisions for a cell's complete admission ancestry.
+
+A decision is for one org (the sign-in's, the token's or the request's) and reads the
+cell's SCIM users and, under the Postgres authority, that org's own (`revocation.scim_org`),
+never another org's: an inactive or deleted user in either refuses. Where provisioning is
+required, an email counts as provisioned by the cell's active user, or by the org's own
+active user while the org holds a live SCIM token (`org_scim_tokens`): an org without one
+keeps needing the cell's users, and once its tokens are all revoked its active users admit
+nobody while its inactive ones still refuse.
+"""
 
 from __future__ import annotations
 
@@ -6,11 +15,12 @@ import asyncio
 import json
 import math
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from server.auth import pg_machines
-from server.core import cell, ch, pg, pg_mirrors
+from server.auth import org_scim_tokens, pg_machines, pg_scim, revocation
+from server.core import cell, ch, pg, pg_grants, pg_registry
 from server.core.datetimes import as_aware_utc
 from server.core.grant_sql import VERIFIED_EMAIL_SQL
 from server.core.scim_tokens import tokens
@@ -76,7 +86,7 @@ async def refuses_subject(
     required = requires_provisioning()
     if not required:
         for address in {scim.normalized(s) for s in (subject, email, *extra) if "@" in s}:
-            if await authz._remembered(("scim", address), scim.deactivated):
+            if await scim.remembered_deactivated(address, org):
                 return True
         return False
     key = ("scim_people", cell.deployment_id(), settings.cell, org, email, extra, subject)
@@ -96,6 +106,29 @@ async def refuses_subject(
     return await authz._remembered(key, read)
 
 
+# `owner` and `contacts` on the registry's and the links' heads: a length counts bytes and
+# lower() folds ASCII letters alone, as ClickHouse's do.
+_OWNER = pg_registry.folded("n.owner_email")
+_CONTACT = pg_registry.folded("n.contact_email")
+_PG_OWNER = f"""SELECT DISTINCT
+    CASE WHEN octet_length({_OWNER}) <= $3::bigint THEN {_OWNER} ELSE '' END AS owner,
+    octet_length({_OWNER}) > $3::bigint AS oversized
+FROM loom.namespaces AS n
+WHERE n.org = $1 AND n.active
+  AND ({pg_registry.equals(_OWNER, "$2")}
+       OR ({pg_registry.equals(_CONTACT, "$2")} AND {pg_grants.VERIFIED_EMAIL}))
+LIMIT 2"""
+_WITHIN = "count(*) <= $3::bigint AND coalesce(sum(octet_length(n.contact_email)), 0) <= $4::bigint"
+_PG_CONTACTS = f"""SELECT count(*) AS account_count,
+    coalesce(sum(octet_length(n.contact_email)), 0) AS account_bytes,
+    CASE WHEN {_WITHIN} THEN array_agg(
+        CASE WHEN octet_length(n.contact_email) <= $4::bigint THEN {_CONTACT} ELSE '' END)
+    END AS emails,
+    CASE WHEN {_WITHIN} THEN array_agg({pg_grants.VERIFIED_EMAIL}) END AS verified
+FROM loom.namespaces AS n
+WHERE n.org = $1 AND {pg_registry.equals(_OWNER, "$2")} AND n.active"""
+
+
 @dataclass
 class _Decision:
     org: str
@@ -108,6 +141,8 @@ class _Decision:
     edges: int = 0
     accounts: int = 0
     transferred: int = 0
+    # Whether the org holds a live SCIM token of its own, read once, when first needed.
+    holds: bool | None = None
 
     def remaining(self) -> float:
         seconds = self.deadline - _now()
@@ -121,9 +156,13 @@ class _Decision:
         if self.transferred > MAX_BYTES:
             raise _Refused
 
-    async def query(self, sql: str, params: dict[str, Any], *, many: bool = False) -> Any:
+    def bounded(self, params: dict[str, Any]) -> None:
+        """Refuse a read whose parameters pass their supported size."""
         if _encoded(params) > MAX_BYTES:
             raise _Refused
+
+    async def query(self, sql: str, params: dict[str, Any], *, many: bool = False) -> Any:
+        self.bounded(params)
         with ch.statement_timeout(self.remaining()):
             client = ch.get_client()
             if many:
@@ -226,7 +265,11 @@ class _Decision:
         return mandatory, witnesses
 
     async def owner(self, subject: str) -> str | None:
-        with pg_mirrors.reading(pg_mirrors.orgs([self.org])):
+        params = {"org": self.org, "sub": subject, "bytes": MAX_BYTES - self.transferred}
+        if pg.enabled():
+            self.bounded(params)
+            rows = await pg.fetch_rows(_PG_OWNER, self.org, subject, params["bytes"])
+        else:
             rows = await self.query(
                 f"""SELECT DISTINCT
                     if(length(lower(owner_email)) <= {{bytes:UInt32}}, lower(owner_email), '')
@@ -237,7 +280,7 @@ class _Decision:
                   AND (lower(owner_email) = {{sub:String}}
                     OR (lower(contact_email) = {{sub:String}} AND {VERIFIED_EMAIL_SQL}))
                 LIMIT 2""",
-                {"org": self.org, "sub": subject, "bytes": MAX_BYTES - self.transferred},
+                params,
                 many=True,
             )
         if len(rows) > 1 or any(r["oversized"] for r in rows):
@@ -253,7 +296,26 @@ class _Decision:
     async def contacts(self, owner: str, mandatory: set[str], witnesses: set[str]) -> None:
         from server.auth import scim
 
-        with pg_mirrors.reading(pg_mirrors.orgs([self.org])):
+        params = {
+            "org": self.org,
+            "owner": owner,
+            "items": MAX_ITEMS - self.accounts,
+            "bytes": MAX_BYTES - self.transferred,
+        }
+        if pg.enabled():
+            self.bounded(params)
+            rows = await pg.fetch_rows(
+                _PG_CONTACTS, self.org, owner, params["items"], params["bytes"]
+            )
+            found = rows[0] if rows else {}
+            row: dict[str, Any] = {
+                "account_count": found.get("account_count") or 0,
+                "account_bytes": found.get("account_bytes") or 0,
+                "accounts": list(
+                    zip(found.get("emails") or [], found.get("verified") or [], strict=True)
+                ),
+            }
+        else:
             row = await self.query(
                 f"""SELECT count() AS account_count, sum(length(contact_email)) AS account_bytes,
                     if(account_count <= {{items:UInt32}} AND account_bytes <= {{bytes:UInt32}},
@@ -264,12 +326,7 @@ class _Decision:
                 WHERE org = {{org:String}} AND lower(owner_email) = {{owner:String}}
                   AND ifNull(active, true) = true
                 LIMIT 1""",
-                {
-                    "org": self.org,
-                    "owner": owner,
-                    "items": MAX_ITEMS - self.accounts,
-                    "bytes": MAX_BYTES - self.transferred,
-                },
+                params,
             )
         self.accounts += int(row["account_count"])
         if self.accounts > MAX_ITEMS:
@@ -288,31 +345,81 @@ class _Decision:
         mandatory, witnesses = await self.account_emails(subject)
         if not witnesses:
             return True
+        scope = revocation.scim_org(self.org)
         by_id = {scim.user_id(email): email for email in mandatory}
-        rows = await self.query(
-            """SELECT id, active, deleted FROM loom.scim_users FINAL
-               WHERE id IN {ids:Array(String)} LIMIT 1024""",
-            {"ids": list(by_id)},
-            many=True,
-        )
-        found = set()
-        for row in rows:
+        own_ids = {scim.user_id(email, scope): email for email in mandatory} if scope else {}
+        found, own_found = set(), set()
+        for row in await self.scim_rows(list(by_id), scope, list(own_ids)):
             if not row["active"] or row["deleted"]:
                 return True
-            found.add(by_id[row["id"]])
+            if row.get("org"):
+                own_found.add(own_ids[row["id"]])
+            else:
+                found.add(by_id[row["id"]])
         missing = mandatory - found
+        if missing & own_found and await self.holds_token():
+            missing -= own_found
         if not missing:
             return False
+        ids = [scim.user_id(email) for email in witnesses]
+        own: list[str] = []
+        if scope and await self.holds_token():
+            own = [scim.user_id(email, scope) for email in witnesses]
+        qualified = await self.qualified(ids, sorted(witnesses), sorted(missing), scope, own)
+        return not missing.issubset(qualified)
+
+    async def holds_token(self) -> bool:
+        """Whether the decision's org holds a live SCIM token of its own, read once a
+        decision."""
+        if self.holds is None:
+            self.holds = await org_scim_tokens.holds_token(revocation.scim_org(self.org))
+        return self.holds
+
+    async def scim_rows(
+        self, ids: list[str], org: str = "", org_ids: Sequence[str] = ()
+    ) -> list[Any]:
+        """The id, `active` and `deleted` of the cell's SCIM users `ids`, and with `org` the
+        org, id, `active` and `deleted` of its own users `org_ids` too."""
+        if pg.enabled():
+            if org:
+                self.bounded({"ids": ids, "org": org, "org_ids": org_ids})
+                return await pg_scim.states_in(ids, org, org_ids, 2 * MAX_ITEMS)
+            self.bounded({"ids": ids})
+            return await pg_scim.states(ids, MAX_ITEMS)
+        rows: list[Any] = await self.query(
+            """SELECT id, active, deleted FROM loom.scim_users FINAL
+               WHERE id IN {ids:Array(String)} LIMIT 1024""",
+            {"ids": ids},
+            many=True,
+        )
+        return rows
+
+    async def qualified(
+        self,
+        ids: list[str],
+        witnesses: list[str],
+        missing: list[str],
+        org: str = "",
+        org_ids: Sequence[str] = (),
+    ) -> set[str]:
+        """The addresses of `missing` among the work entries of the cell's live SCIM users
+        `ids`, and of `org`'s own live users `org_ids`, whose email is one of
+        `witnesses`."""
+        params = {"ids": ids, "witnesses": witnesses, "missing": missing}
+        if pg.enabled():
+            if org_ids:
+                self.bounded({**params, "org": org, "org_ids": org_ids})
+                return await pg_scim.work_addresses_in(
+                    ids, org, org_ids, witnesses, missing, MAX_ITEMS + 1
+                )
+            self.bounded(params)
+            return await pg_scim.work_addresses_among(ids, witnesses, missing, MAX_ITEMS + 1)
         row = await self.query(
             """SELECT groupUniqArray(1025)(address) AS qualified FROM (
                 SELECT arrayJoin(arrayIntersect(work_addresses, {missing:Array(String)})) AS address
                 FROM loom.scim_users FINAL WHERE id IN {ids:Array(String)}
                   AND active = 1 AND deleted = 0 AND email IN {witnesses:Array(String)}
             ) LIMIT 1""",
-            {
-                "ids": [scim.user_id(email) for email in witnesses],
-                "witnesses": sorted(witnesses),
-                "missing": sorted(missing),
-            },
+            params,
         )
-        return not missing.issubset(row["qualified"])
+        return set(row["qualified"])

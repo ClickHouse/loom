@@ -21,7 +21,7 @@ pub const TOOL_NAMES: [&str; 6] = [
     "loom_recall",
     "loom_ask",
     "loom_offload",
-    "loom_fetch",
+    "loom_read_parked",
     "loom_note",
 ];
 
@@ -174,7 +174,7 @@ impl AgentTools {
             }
             "loom_ask" => "memory.ask",
             "loom_offload" => "context.offload",
-            "loom_fetch" => "context.fetch",
+            "loom_read_parked" => "context.fetch",
             "loom_note" => "working_memory.append",
             _ => unreachable!("enabled tool"),
         };
@@ -194,7 +194,7 @@ impl AgentTools {
             "loom_recall" => validate_response::<crate::MemorySearchOutput>(&result)?,
             "loom_ask" => validate_response::<crate::MemoryAskOutput>(&result)?,
             "loom_offload" => validate_response::<crate::ContextOffloadOutput>(&result)?,
-            "loom_fetch" => validate_response::<crate::ContextFetchOutput>(&result)?,
+            "loom_read_parked" => validate_response::<crate::ContextFetchOutput>(&result)?,
             "loom_note" => validate_response::<crate::WorkingMemoryMutationOutput>(&result)?,
             _ => unreachable!("enabled tool"),
         }
@@ -408,11 +408,11 @@ fn model_result(name: &str, body: &Map<String, Value>, mut result: Value) -> Val
             "cited": result.get("memory_keys").filter(|v| !v.is_null()).cloned().unwrap_or(json!([])),
         }),
         "loom_offload" => json!(result["pointer"].as_str().unwrap_or_default()),
-        "loom_fetch" if result["found"] != true => json!(format!(
+        "loom_read_parked" if result["found"] != true => json!(format!(
             "no parked text under blob_key={} (expired or never stored)",
             body["blob_key"].as_str().unwrap()
         )),
-        "loom_fetch" => json!({
+        "loom_read_parked" => json!({
             "content": result["content"].as_str().unwrap_or_default(),
             "next_offset": result.get("next_offset").cloned().unwrap_or(json!(-1)),
             "matched_lines": result["matched_lines"],

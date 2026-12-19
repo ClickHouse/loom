@@ -3,8 +3,9 @@
 from dataclasses import dataclass
 from typing import Any
 
+from server.auth import pg_sso_links
 from server.auth.jwt import AuthInfo
-from server.core import pg_mirrors
+from server.core import pg
 from server.settings import settings
 
 
@@ -37,7 +38,8 @@ class ReaderIdentity:
 
 
 async def resolve_reader(org: str, subject: str, *, ch: Any = None) -> ReaderIdentity | None:
-    """Resolve actual verified contact rows uncached; an alias alone proves nothing."""
+    """Resolve actual verified contact rows uncached; an alias alone proves nothing. Under
+    Postgres from the registry's and the links' heads."""
     from server.auth.aliases import canonical_subject
     from server.auth.sso_links import hosted_domain
     from server.core.ch import get_client, own_write_reads
@@ -48,7 +50,9 @@ async def resolve_reader(org: str, subject: str, *, ch: Any = None) -> ReaderIde
     ch = ch or get_client()
     with own_write_reads():
         canonical = await canonical_subject(org, subject, ch=ch)
-        with pg_mirrors.reading(pg_mirrors.orgs([org])):
+        if pg.enabled():
+            rows = await pg_sso_links.reader_rows(org, subject, canonical)
+        else:
             rows = await ch.query_all(
                 f"""
                 SELECT n.namespace, n.owner_email, n.contact_email, n.password_hash,

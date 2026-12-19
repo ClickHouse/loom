@@ -10,7 +10,9 @@ holds the writer role, the role the turn's commit needs. A commit names its name
 so the gate requires the writer role there first, and the handler then requires the
 assignment; `stored` and `put` are gated as a commit is.
 Anyone else is answered as for a source that does not exist. Only `stored`, a read, is
-idempotent: a cached answer of another would keep a claim or repeat a write."""
+idempotent. `claim` and `put` keep no replay (`replays=False`), so their answers stay
+out of every store and a resend runs again; a resend of `commit` under the same
+idempotency key is answered with the first call's answer."""
 
 from __future__ import annotations
 
@@ -44,6 +46,9 @@ knowledge_source_worker_claim = Operation(
     required_role=Role.WRITER,
     row_scoped=True,
     retains_no_payload=True,
+    # The answer stays out of every store, the idempotency cache's included.
+    replays=False,
+    criticality="background",
 )
 # The audit row names the source, the caller, the outcome and how many copies were
 # retired, never the claim, the checkpoint or a document.
@@ -57,6 +62,7 @@ knowledge_source_worker_commit = Operation(
     required_role=Role.WRITER,
     audit=True,
     audit_subject=worker_commit_audit_subject,
+    criticality="background",
 )
 
 # A read of ids, revisions and hashes of the caller's own source: no text. Not
@@ -69,6 +75,7 @@ knowledge_source_worker_stored = Operation(
     handler=handle_knowledge_source_worker_stored,
     idempotent=True,
     required_role=Role.WRITER,
+    criticality="background",
 )
 # The body is a document's text: no diagnostic keeps the arguments. Not audited: the
 # turn's commit carries the counts.
@@ -81,6 +88,9 @@ knowledge_source_worker_put = Operation(
     idempotent=False,
     required_role=Role.WRITER,
     retains_no_payload=True,
+    # The answer stays out of every store, the idempotency cache's included.
+    replays=False,
+    criticality="background",
 )
 
 OPERATIONS: list[Operation] = [

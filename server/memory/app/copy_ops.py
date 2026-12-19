@@ -13,10 +13,13 @@ from typing import TYPE_CHECKING, Any
 
 from server.core import pg, pg_lease
 from server.core.datetimes import naive_utc_now
+from server.core.errors import ValidationError
 from server.core.listed_names import quoted_name, quoted_scope
+from server.core.naming import WILDCARD_REFUSED
 from server.core.vectors import codes_state
 from server.embedding import get_embedder
 from server.embedding.documents import document_vectors
+from server.identity.app.namespace_autoregister import refuse_new_name
 from server.identity.app.policy_gate import gate_row
 from server.identity.app.request_scope import request_scope
 from server.memory.api.models_lifecycle import (
@@ -29,7 +32,7 @@ from server.memory.app import after_write
 from server.memory.app.provenance import acting_actor
 from server.memory.domain import lock, trust
 from server.memory.domain.copy_outcome import Outcome, destination_outcome, source_exclusion
-from server.memory.domain.delete_marks import copied_trace, copy_rule_of
+from server.memory.domain.delete_marks import copied_trace, copy_rule_of, set_aside_marked
 from server.memory.domain.embed_text import embedding_texts
 from server.memory.domain.grounding import CITED
 from server.memory.domain.memory_types import is_embedded
@@ -102,7 +105,8 @@ def copied_memory_row(
     namespace. `proposed` stores the copy as a proposal, which is served only once a
     review accepts it. `origin` is stored as the copy's
     `source_trace`; without it the source's trace is carried, less a marker only the
-    server writes (`copied_trace`)."""
+    server writes (`copied_trace`). A set-aside decision's trace takes memory.set_aside's
+    prefix (`set_aside_marked`), which tells the upstream rule to read its state."""
     from server.memory.store import build_memory_version_row, uuid_or_none
 
     stamp = now or naive_utc_now()
@@ -116,6 +120,7 @@ def copied_memory_row(
         # its namespace keeps them and the grade.
         review.update(grounding="", evidence="")
     trace = copied_trace(getattr(src, "source_trace", "")) if origin is None else origin
+    trace = set_aside_marked(trace, src.memory_type, src.tags)
     return build_memory_version_row(
         src,
         org=org,
@@ -149,7 +154,9 @@ async def _search_document(row: dict[str, Any], value: Any) -> dict[str, Any] | 
     excerpt, embed_text, key_text = embedding_texts(
         row["memory_type"], value, row["value"], row["memory_key"]
     )
-    vectors = await document_vectors(embedder, [embed_text, key_text] if key_text else [embed_text])
+    vectors = await document_vectors(
+        embedder, [embed_text, key_text] if key_text else [embed_text], path="memory"
+    )
     document = search_document_row(
         row,
         embedding_model=embedder.model_name,
@@ -311,6 +318,8 @@ async def handle_memory_cross_promote(
     from server.core.errors import NotFoundError
     from server.memory.app.blacklist_guard import enforce_on_insert
 
+    if input.to_namespace == "*":
+        raise ValidationError(WILDCARD_REFUSED)
     ch = _get_client()
     caller = _resolve_subject_local()
 
@@ -327,6 +336,8 @@ async def handle_memory_cross_promote(
                 input.from_org,
                 ns,
             )
+    # A copy starts its target as a first write does, judged once the caller may write it.
+    await refuse_new_name(input.from_org, input.to_namespace)
     await gate_row("memory.cross_promote")
 
     # In from_namespace, the one the ADMIN check above covered: a row of the id in any
@@ -429,6 +440,8 @@ async def handle_memory_copy_to(
     from server.memory.app.blacklist_guard import enforce_on_insert
     from server.observability import audit as _audit
 
+    if input.to_namespace == "*":
+        raise ValidationError(WILDCARD_REFUSED)
     ch = _get_client()
     caller = _resolve_subject_local()
 
@@ -451,6 +464,8 @@ async def handle_memory_copy_to(
             input.from_org,
             input.to_namespace,
         )
+    # A copy starts its target as a first write does, judged once the caller may write it.
+    await refuse_new_name(input.from_org, input.to_namespace)
     await gate_row("memory.copy_to")
 
     identity = memory_repo.Identity(
@@ -529,7 +544,6 @@ def _resolve_subject_local() -> str:
     """The caller's subject (`acting_subject`: the token's, or the single user of a
     single-user server only this machine reaches); refuses a caller with none."""
     from server.auth.single_user import acting_subject
-    from server.core.errors import ValidationError
 
     subject = acting_subject()
     if subject:

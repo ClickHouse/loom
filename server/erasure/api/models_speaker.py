@@ -15,7 +15,9 @@ from server.core.input_bounds import ClosedModel
 from server.erasure.domain.person_hash import name_tokens, strong_tokens
 from server.erasure.domain.scopes import MAX_PREVIEW_DOCUMENTS, MAX_SPEAKER_NAMESPACES
 
-MatchBasis = Literal["email", "slack_id", "name_only"]
+# How a document names the person, strongest first (`speaker_match.STRONG_BASES`, then a
+# name alone).
+MatchBasis = Literal["email", "uid", "slack_id", "name_only"]
 UncheckedReason = Literal[
     "no_participant_emails",
     "no_participants_stored",
@@ -89,7 +91,9 @@ class ErasureSpeakerPreviewInput(BaseModel):
     """Preview one person's words in the meetings and chats of one or more namespaces:
     the documents and turns that match, what could not be checked, names the person may
     appear under, titles that name them, documents on legal hold, and the decisions that
-    quote or name them. Writes nothing but an audit row with hashed identifiers."""
+    quote or name them. Writes nothing but an audit row with hashed identifiers. A later
+    minor release stops serving it over MCP: a person previews on the dashboard's Erasures
+    tab or with `loom erasure speaker preview`."""
 
     org: str
     namespaces: list[Annotated[str, Field(min_length=1, max_length=256)]] = Field(
@@ -264,6 +268,9 @@ class SuppressionIdentifierCounts(BaseModel):
     emails: int
     slack_user_ids: int
     speaker_names: int
+    # The person's upstream author ids the entry keeps out (a login and a numeric id count
+    # as two).
+    upstream_ids: int = 0
 
 
 class SuppressionEntryOut(BaseModel):
@@ -278,6 +285,11 @@ class SuppressionEntryOut(BaseModel):
     # Each document counted once, at its largest drop; drops in a mirrored source's copies
     # are counted for nobody.
     turns_dropped: int
+    # Change-history rows written without their text: a change's or an issue's own text
+    # once, and its review comments, each counted at its largest drop. Not in
+    # `documents_dropped`.
+    comments_dropped: int = 0
+    # The documents it kept turns out of.
     documents_dropped: int
     last_dropped_at: datetime | None = None
     retitle_later: bool

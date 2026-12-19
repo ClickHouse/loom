@@ -137,11 +137,11 @@ async def test_extract_auth_trusted_caller_without_obo_header_is_noop() -> None:
     assert out.impersonated_by == ""
 
 
-@pytest.mark.parametrize("header", ["-", " - ", "user:u-1"])
+@pytest.mark.parametrize("header", ["-", " - ", "user:u-1", "unmapped:U1"])
 async def test_extract_auth_refuses_a_header_that_names_no_loom_subject(header: str) -> None:
-    """Fails when a trusted caller that names `-` or a grant principal is acted for, or
-    served as itself: the request answers 403 AUTH_INSUFFICIENT with the subject rule's
-    reason."""
+    """Fails when a trusted caller that names `-`, a grant principal or an unmapped person
+    is acted for, or served as itself: the request answers 403 AUTH_INSUFFICIENT with the
+    subject rule's reason."""
     from fastapi import HTTPException
 
     from server.core import principals
@@ -390,7 +390,7 @@ def test_a_cutoff_on_a_revoked_key_refolds_the_snapshot(
     monkeypatch.setattr(revocation, "_revoked_before", {})
     monkeypatch.setattr(revocation, "_recent", [])
     revocation._apply_locally(cutoff_on, 2_000_000_000)
-    assert revocation.revoked_outright_any_case("bob") is refused
+    assert revocation.revoked_outright_any_case("bob", "") is refused
 
 
 @pytest.fixture
@@ -400,7 +400,7 @@ def _scim(monkeypatch: pytest.MonkeyPatch) -> set[str]:
 
     gone: set[str] = set()
 
-    async def deactivated(email: str) -> bool:
+    async def deactivated(email: str, *, org: str = "") -> bool:
         return email in gone
 
     monkeypatch.setattr(scim, "deactivated", deactivated)
@@ -441,7 +441,7 @@ def test_an_unread_scim_deactivation_refuses(
     async def grant_map(org: str, subject: str) -> grant_cache.GrantMap:
         return grant_cache.GrantMap(ranks={}, held=(subject,))
 
-    async def unreadable(email: str) -> bool:
+    async def unreadable(email: str, *, org: str = "") -> bool:
         raise login.SignInUnavailable from cause
 
     monkeypatch.setattr(grant_cache, "grant_map", grant_map)
@@ -467,8 +467,8 @@ def test_a_refreshed_snapshot_folds_a_revocation_written_in_another_case(
 
     monkeypatch.setattr("server.core.ch.get_client", lambda: _CH())
     asyncio.run(revocation.refresh())
-    assert revocation.revoked_outright_any_case("bob")
-    assert not revocation.revoked_outright_any_case("carol")
+    assert revocation.revoked_outright_any_case("bob", "")
+    assert not revocation.revoked_outright_any_case("carol", "")
 
 
 def _bots(active: Callable[[str], Awaitable[bool]]) -> Callable[..., Awaitable[Any]]:
@@ -584,6 +584,7 @@ def test_an_op_refuses_acting_for_a_tokens_own_subject(
     assert r.json()["detail"] == {
         "code": "AUTH_INSUFFICIENT",
         "message": "an sa: subject is acted for only while it names an active bot or its agent",
+        "reason": "subject_refused",
         "category": "auth",
         "retryable": False,
     }
@@ -606,6 +607,7 @@ def test_an_op_refuses_a_revoked_acted_for_subject_with_no_index_reason(
     assert r.json()["detail"] == {
         "code": "AUTH_INSUFFICIENT",
         "message": "the subject this request acts for is revoked or deprovisioned",
+        "reason": "subject_refused",
         "category": "auth",
         "retryable": False,
     }
@@ -899,7 +901,7 @@ def test_a_scim_deactivation_on_this_process_refuses_at_once(
     async def nothing(*_: Any) -> None:
         return None
 
-    async def deactivated(email: str) -> bool:
+    async def deactivated(email: str, *, org: str = "") -> bool:
         return email in gone
 
     async def grant_map(org: str, subject: str) -> grant_cache.GrantMap:
@@ -989,7 +991,7 @@ def test_a_check_that_joins_a_failed_scim_read_raises_its_own_error(
 
     reads: list[str] = []
 
-    async def deactivated(email: str) -> bool:
+    async def deactivated(email: str, *, org: str = "") -> bool:
         reads.append(email)
         await asyncio.sleep(0)
         raise login.SignInUnavailable("SCIM cannot be read") from cause

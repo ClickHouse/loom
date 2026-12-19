@@ -22,7 +22,8 @@ import {
   type MyNamespaceEntry,
   type WhoAmI,
 } from "./api";
-import { hasPlatformAdminClaim } from "./lib/role";
+import { hasOwnReach, readsOrg } from "./lib/role";
+import { openedOrg } from "./lib/openedOrg";
 import {
   authOffLanding,
   canReadNamespace,
@@ -56,6 +57,7 @@ import { VIEW_LOADERS, preloadView } from "./views/registry";
 import {
   useStore,
   pathnameView,
+  missingPage,
   linkedNamespace,
   addressPageNamespace,
   collectionLinkView,
@@ -179,6 +181,7 @@ const SKIP =
 // The assistant panel and its behaviour load the first time it opens (lib/assistantDock.ts).
 const AssistantPanel = lazy(() => import("./layout/AssistantPanel").then((m) => ({ default: m.AssistantPanel })));
 
+const PageNotFound = lazy(() => import("./components/PageNotFound"));
 const NamespaceNoAccess = lazy(() =>
   import("./components/NamespaceNoAccess").then((m) => ({ default: m.NamespaceNoAccess })),
 );
@@ -304,6 +307,7 @@ export default function App() {
       // (the sheet put the focus back on its launcher), and an overlay closes on Back.
       if (assistantPopstate(e.state)) return;
       const v = pathnameView();
+      useStore.setState({ pageMissing: missingPage(v) });
       if (!v) {
         // A /help entry an earlier build pushed: its page on the docs site.
         const docs = helpAddressDocs(window.location);
@@ -391,6 +395,8 @@ export default function App() {
 
         // A link that names a collection as its namespace opens it in the Library instead.
         const initial = collectionLinkView(pathnameView());
+        // An address no page answers says so, over the landing page, and stays as it came.
+        useStore.setState({ pageMissing: missingPage(initial) });
 
         // Auth-disabled mode (LOOM_AUTH_REQUIRED=false): no TokenGate, and no whoami (it
         // answers unauthenticated without a token). The page acts as the server's single
@@ -482,7 +488,8 @@ export default function App() {
         const saved = getSavedNamespace();
         const linked = linkedNamespace();
         const claims = w.namespaces || [];
-        const effectiveOrg = w.org || "dev";
+        // A platform admin works in the org it opened from Admin → Orgs, for this tab.
+        const effectiveOrg = openedOrg(w) || w.org || "dev";
         // The boot joins the membership read that started before whoami when the token's org
         // claim is the verified one. The list read beside it is this boot's where its key is the
         // one whoami gives; under another (a session whoami names no subject for) it is read now.
@@ -523,22 +530,23 @@ export default function App() {
         // says its access could not be checked.
         const known = useStore.getState().myNamespaces;
         let readable = linked !== null && (canReadNamespace(linked, claims, known) || (!known && linked === saved));
-        // A platform admin's link no claim or active grant opens, and the saved pick the
-        // landing rule would pass over behind no link or a denied one, read namespace.get
-        // first (`reachAtBoot`). Loaded on demand, as `collectionPlaces` is: only such a boot
-        // needs it, and a failed load leaves the link as the claims and grants decided.
+        // The link no claim or active grant opens of a token the server admits past them
+        // (`readsOrg`: an org or platform admin, a `*` claim), and the saved pick the landing
+        // rule would pass over behind no link or a denied one, read namespace.get first
+        // (`reachAtBoot`). Loaded on demand, as `collectionPlaces` is: only such a boot needs
+        // it, and a failed load leaves the link as the claims and grants decided.
         const savedUnreached =
           !!known &&
           !!saved &&
           !isCollectionName(saved) &&
           !reachableNamespaces(landableClaims(claims, known), known).has(saved);
-        if (known && hasPlatformAdminClaim(w) && !readable && (linked !== null || savedUnreached)) {
-          readable = await import("./lib/platformReach").then(
+        if (known && readsOrg(w) && !readable && (linked !== null || savedUnreached)) {
+          readable = await import("./lib/ownReach").then(
             (m) => m.reachAtBoot(effectiveOrg, linked, savedUnreached ? saved : null),
             () => false,
           );
         }
-        // With the rows platform reach added: this boot's, or an earlier boot's whose
+        // With the rows the reach added: this boot's, or an earlier boot's whose
         // namespace.get has already answered.
         mine = useStore.getState().myNamespaces ?? mine;
         // A Library link to a collection is the collection's: one its namespace denies the
@@ -583,6 +591,13 @@ export default function App() {
           bootIdentity({ org: effectiveOrg, namespace: target.namespace ?? "", agent: "loom-ui" }, denied, opened);
           bootView(target.view ?? "memories");
         }
+        // An org admin's picker lists the org's namespaces (`reachOrg`), read once the page is
+        // up: a link to one opens through namespace.get above, a pick as that link would.
+        if (hasOwnReach(w))
+          void import("./lib/ownReach").then(
+            (m) => m.reachOrg(effectiveOrg),
+            () => undefined,
+          );
 
         // A request gone from the waiting list since the last visit was decided, and the
         // membership list says what is left: no row after a rejected or withdrawn request that
@@ -602,7 +617,7 @@ export default function App() {
             const me = w.subject || "";
             for (const { namespace: ns, asked } of ended) {
               const row = mine.find((m) => m.namespace === ns && m.status !== "pending" && !m.pending_role);
-              // A token's claim, a row platform reach added (`reachedNamespaces`) and the
+              // A token's claim, a row the reach added (`reachedNamespaces`) and the
               // creator's grant a client token inherits (`inherited`) are no grant of its own.
               if (!row || row.role === "jwt" || row.inherited) continue;
               // The row's granter, which only grants.list names, on any page `allGrants` reads
@@ -795,6 +810,8 @@ export function ViewSwitch({ view }: { view: ReturnType<typeof useStore.getState
   const namespace = useStore((s) => s.identity?.namespace ?? "");
   const mine = useStore((s) => s.myNamespaces);
   const denied = useStore((s) => s.deniedNamespace);
+  const missing = useStore((s) => s.pageMissing);
+  if (missing) return <PageNotFound />;
   // A link to a namespace the account cannot read shows that, never the view: on the
   // namespace under it the view would read data the link did not ask for.
   if (denied && view !== "connected-accounts" && view !== "worker-connect")

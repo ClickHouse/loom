@@ -22,9 +22,10 @@ from server.auth.fanout import knowledge_search_reads_collections
 from server.code.domain.scope import current_code_scope
 from server.core import request_work
 from server.core.listed_names import quoted_name
+from server.core.request_ids import bind_request
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.operations.toolsets import resolve_toolset, toolset_parts
-from server.transport._common import begin_call, bind_request
+from server.transport._common import begin_call
 from server.transport.mcp_config import (
     _LOOM_PRIMER_RESOURCE_URI,
     _LOOM_PROMPT_NAME,

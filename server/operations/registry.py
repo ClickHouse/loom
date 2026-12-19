@@ -18,6 +18,7 @@ from server.code.api import ops_diagram as code_diagram
 from server.code.api import ops_draft_doc as code_draft_doc
 from server.code.api import ops_rename as code_rename
 from server.code.api import ops_repo_groups as code_repo_groups
+from server.core.admission import Criticality
 from server.erasure.api import ops as erasure
 from server.help.api import ops as help_docs
 from server.identity.api import ops_admin_users as admin_users
@@ -31,6 +32,7 @@ from server.identity.api import ops_org_admins as org_admins
 from server.identity.api import ops_org_domains as org_domains
 from server.identity.api import ops_org_issuers as org_issuers
 from server.identity.api import ops_org_retention as org_retention
+from server.identity.api import ops_org_scim as org_scim
 from server.identity.api import ops_org_sso as org_sso
 from server.identity.api import ops_policy as policy
 from server.identity.api import ops_skills as skills
@@ -43,6 +45,7 @@ from server.insights.api import ops_ops as ops
 from server.insights.api import ops_sql_access as sql_access
 from server.insights.api import ops_ui as ui
 from server.insights.api import ops_usage as usage
+from server.knowledge.api import ops_archive_import as knowledge_archive_import
 from server.knowledge.api import ops_citations as knowledge_citations
 from server.knowledge.api import ops_connections as connections
 from server.knowledge.api import ops_conversations as conversations
@@ -63,6 +66,7 @@ from server.knowledge.api import ops_sources as knowledge_sources
 from server.knowledge.api import ops_suites as knowledge_suites
 from server.knowledge.api import ops_vector_search as knowledge_vector_search
 from server.knowledge.api import ops_worker_setup as knowledge_worker_setup
+from server.live.api import ops_sources as live_sources
 from server.memory.api import ops_blacklist as blacklist
 from server.memory.api import ops_brief as memory_brief
 from server.memory.api import ops_calibration as calibration
@@ -104,6 +108,7 @@ _OPERATION_MODULES = (
     knowledge,
     knowledge_source_worker,
     knowledge_sources,
+    knowledge_archive_import,
     knowledge_legal_holds,
     knowledge_source_live,
     knowledge_worker_setup,
@@ -115,6 +120,7 @@ _OPERATION_MODULES = (
     knowledge_citations,
     query_history,
     schema_checks,
+    live_sources,
     help_docs,
     conversations,
     context,
@@ -147,6 +153,7 @@ _OPERATION_MODULES = (
     org_admins,
     model_calls,
     org_retention,
+    org_scim,
     org_sso,
     org_issuers,
     org_domains,
@@ -217,4 +224,17 @@ def retains_no_payload(name: str) -> bool:
     return op is not None and op.retains_no_payload
 
 
-__all__ = ["ALL_OPERATIONS", "OPERATIONS_BY_NAME", "index_by_name", "retains_no_payload"]
+def criticality(name: str) -> Criticality:
+    """`Operation.criticality` for a caller holding only the op's name; interactive for
+    a name no op has."""
+    op = OPERATIONS_BY_NAME.get(name)
+    return op.criticality if op is not None else "interactive"
+
+
+__all__ = [
+    "ALL_OPERATIONS",
+    "OPERATIONS_BY_NAME",
+    "criticality",
+    "index_by_name",
+    "retains_no_payload",
+]

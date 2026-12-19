@@ -34,10 +34,11 @@ STAMPED_SITES = {
 # Statements whose target table is computed, by (file, function): what they reach.
 COMPUTED_TARGETS = {
     ("server/cli/authority_mover.py", "_staging"): "a Postgres staging table",
+    ("server/cli/authority_mover.py", "_scope_insert"): "the Postgres knowledge heads and datasets",
     ("server/cli/cell_prepare.py", "write_nonces"): "the lease table",
     ("server/code/store/index/prefix_twin.py", "fill_sql"): "a code index table",
     ("server/core/ch.py", "_fenced_statement"): "ch.insert's own statement, rows stamped",
-    ("server/core/chdb.py", "_command_with"): "the embedded client under ch.insert",
+    ("server/core/chdb.py", "_with_tables"): "a statement's external data, a temporary table",
     ("server/core/chdb.py", "_fenced_insert"): "the embedded client under ch.insert",
     ("server/core/instances.py", "<module>"): "Postgres cell heartbeats",
     ("server/core/leases.py", "<module>"): "the lease table",
@@ -47,6 +48,7 @@ COMPUTED_TARGETS = {
     ("server/core/schema/table_rebuild.py", "copy_sql"): (
         "a table rebuild's copy into its twin and back: every row keeps its scope and stamps"
     ),
+    ("server/core/store/governance_outbox.py", "<module>"): "the Postgres governance outbox",
     ("server/core/unconfirmed.py", "<module>"): "the Postgres unconfirmed markers",
     ("server/core/vectors/index/state.py", "sql"): "a vector index's state table",
     ("server/core/vectors/index/state.py", "write_layered_sql"): "a vector index's state table",
@@ -73,9 +75,27 @@ COMPUTED_TARGETS = {
     ("server/knowledge/store/pg_blobs.py", "put"): "the Postgres document catalog",
     ("server/knowledge/store/pg_blobs.py", "copy_catalog"): "the Postgres document catalog",
     ("server/knowledge/store/pg_blobs.py", "copy_uploaders"): "the Postgres upload records",
+    ("server/knowledge/store/pg_knowledge_mirrors.py", "write"): "the Postgres mirror registry",
+    ("server/knowledge/store/pg_knowledge_mirrors.py", "copy"): "the Postgres mirror registry",
     ("server/knowledge/store/pg_schema_checks.py", "<module>"): (
         "the Postgres schema check definitions"
     ),
+    ("server/knowledge/store/pg_source_exclusions.py", "write"): (
+        "the Postgres source exclusion lists"
+    ),
+    ("server/knowledge/store/pg_source_exclusions.py", "copy"): (
+        "the Postgres source exclusion lists"
+    ),
+    ("server/knowledge/store/pg_source_push.py", "put"): "the Postgres source push setups",
+    ("server/knowledge/store/pg_source_push.py", "copy"): "the Postgres source push setups",
+    ("server/knowledge/store/pg_source_retirements.py", "<module>"): (
+        "the Postgres source retirement queue"
+    ),
+    ("server/knowledge/store/pg_source_retirements.py", "copy"): (
+        "the Postgres source retirement queue"
+    ),
+    ("server/knowledge/store/pg_sources.py", "<module>"): "the Postgres source registry",
+    ("server/knowledge/store/pg_sources.py", "copy"): "the Postgres source registry",
     ("server/knowledge/store/pg_suites.py", "_insert_sql"): "the Postgres suite tables",
     ("server/memory/app/reembed.py", "in_database_sql"): (
         "loom.memory_embeddings re-embedded in place: every row keeps its scope and stamps"
@@ -85,6 +105,7 @@ COMPUTED_TARGETS = {
         "its row's sort key in its own (org, namespace)"
     ),
     ("server/memory/store/graph_projections.py", "<module>"): "graph projections",
+    ("server/memory/store/pg_calibration.py", "copy"): "the Postgres calibration tables",
     ("server/memory/store/pg_memory.py", "_mark_sql"): "the Postgres unconfirmed markers",
     ("server/memory/store/restore_backlog.py", "insert"): (
         "a reconcile's scratch table, outside namespace retention and dropped when it ends"

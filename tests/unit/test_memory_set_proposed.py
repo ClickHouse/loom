@@ -95,12 +95,12 @@ async def test_a_plain_write_that_is_not_a_proposal_lands_active(
     store: MemoryStore, announced: list[str], fields: dict[str, str]
 ) -> None:
     """Fails when a plain write that sent no `proposed` is stored pending, answers a
-    status or is not announced."""
+    status other than its row's or is not announced."""
     out = await _set("drinks", "likes oolong tea", **fields)
     head = store.head(memory_key="drinks", agent="a")
     assert head is not None
     assert (head["status"], head["requires_review"]) == ("active", 0)
-    assert out.status == "" and announced == ["memory.written"]
+    assert out.status == "active" and announced == ["memory.written"]
 
 
 @pytest.mark.parametrize("memory_type", ["semantic", "episodic"])

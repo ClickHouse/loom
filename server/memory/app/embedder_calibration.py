@@ -592,9 +592,9 @@ async def calibrate_embedder(
             with customer.system():
                 async with asyncio.TaskGroup() as calls:
                     va = calls.create_task(
-                        embedder.embed(a) if query else embed_shrinking(embedder, a)
+                        embedder.embed(a) if query else embed_shrinking(embedder, a, path="memory")
                     )
-                    vb = calls.create_task(embed_shrinking(embedder, b))
+                    vb = calls.create_task(embed_shrinking(embedder, b, path="memory"))
         return _cosine(va.result(), vb.result())
 
     # Code calibration passes its positives as both positive corpora: each pair is

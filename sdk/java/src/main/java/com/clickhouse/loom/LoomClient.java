@@ -231,19 +231,27 @@ public final class LoomClient {
 
   /**
    * {@code given} as the server's address, one last {@code /} dropped, once the runtime reads it
-   * as a URI and its request builder takes it: an http(s) URL with a host. The refusal's message
-   * is a constant and it has no cause: it holds no part of the address.
+   * as a URI and its request builder takes it: an http(s) URL with a host. Such an address that
+   * holds an {@code @} is refused too: user information, or an {@code @} in a path, which is
+   * written {@code %40}. Each refusal's message is a constant and it has no cause: it holds no
+   * part of the address.
    */
   private static URI serverAddress(String given) {
     String base = given.endsWith("/") ? given.substring(0, given.length() - 1) : given;
+    URI address;
     try {
-      URI address = URI.create(base);
+      address = URI.create(base);
       HttpRequest.newBuilder(address);
-      return address;
     } catch (IllegalArgumentException e) {
       throw new IllegalArgumentException(
           "baseUrl (or LOOM_BASE_URL) must be an http(s) URL with a host");
     }
+    if (base.contains("@")) {
+      throw new IllegalArgumentException(
+          "baseUrl (or LOOM_BASE_URL) must be an http(s) URL without user:password@"
+              + (address.getRawUserInfo() == null ? "; an @ in its path is written %40" : ""));
+    }
+    return address;
   }
 
   /**
@@ -653,8 +661,10 @@ public final class LoomClient {
   }
 
   /**
-   * Throws when the request asked the op for another time and the answer has no coverage block:
-   * a server that did not read the time field served today's state.
+   * Throws when the request asked the op for another time and the answer has no past-time
+   * coverage block, one whose {@code clock} is set: a server that did not read the time field
+   * served today's state. Some ops answer a present-time block on every request, so the block
+   * alone proves nothing.
    */
   private static void requireCoverage(String op, ObjectNode body, JsonNode answer, String requestId) {
     List<String> sent = new ArrayList<>();
@@ -663,17 +673,16 @@ public final class LoomClient {
         sent.add(field);
       }
     }
-    boolean covered =
-        "knowledge.get".equals(op)
-            ? answer.hasNonNull("history_coverage")
-            : answer.hasNonNull("coverage");
-    if (sent.isEmpty() || covered) {
+    JsonNode block =
+        "knowledge.get".equals(op) ? answer.path("history_coverage") : answer.path("coverage");
+    if (sent.isEmpty() || block.hasNonNull("clock")) {
       return;
     }
     String message =
-        op + " was sent " + String.join(", ", sent) + " and its answer carries no coverage: the"
-            + " server that answered did not read the time field and served today's state. Send"
-            + " the request again; during a rolling upgrade an older build answers this way.";
+        op + " was sent " + String.join(", ", sent) + " and its answer carries no coverage for"
+            + " that time: the server that answered did not read the time field and served"
+            + " today's state. Send the request again; during a rolling upgrade an older build"
+            + " answers this way.";
     throw new LoomException(
         op, 200, PAST_TIME_NOT_ANSWERED, message, "dependency", true, null, requestId, null, null);
   }
@@ -784,7 +793,10 @@ public final class LoomClient {
       return this;
     }
 
-    /** A preconfigured {@link HttpClient} (proxy, TLS, executor). */
+    /**
+     * A preconfigured {@link HttpClient} (proxy, TLS, executor). It keeps its own redirect policy;
+     * the client built without one follows no redirect.
+     */
     public Builder httpClient(HttpClient httpClient) {
       this.httpClient = httpClient;
       return this;

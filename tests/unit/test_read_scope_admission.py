@@ -253,6 +253,7 @@ def test_a_read_naming_another_user_is_refused_at_admission() -> None:
         "memory.set",
         "memory.bulk_set",
         "memory.delete",
+        "memory.delete_version",
         "memory.pin",
         "memory.lock",
         "memory.touch",
@@ -267,7 +268,7 @@ def test_a_read_naming_another_user_is_refused_at_admission() -> None:
 def test_a_pinned_token_never_names_another_user_on_any_op(name: str) -> None:
     op = OPERATIONS_BY_NAME[name]
     for other in ("u2", "*"):
-        with pytest.raises(AuthInsufficientError):
+        with pytest.raises(AuthInsufficientError, match="pinned to user_id"):
             gates.read_scope(op, PINNED, SimpleNamespace(user_id=other, session_id="-"))
 
 
@@ -285,6 +286,16 @@ def test_a_write_naming_no_user_writes_as_the_pinned_one() -> None:
     assert (out.user_id, out.session_id) == ("u1", "s1")
     # A namespace-scoped token writes what the body says.
     assert gates.read_scope(OPERATIONS_BY_NAME["memory.set"], _auth(), body) is body
+
+
+def test_a_versioned_delete_under_a_pinned_token_deletes_as_the_pinned_user() -> None:
+    """memory.delete_version serves a token pinned to one user, as memory.delete does: a
+    body naming no user deletes the pinned user's row, at the version it names."""
+    from server.memory.api.models_crud import MemoryDeleteVersionInput
+
+    body = MemoryDeleteVersionInput(org="o", namespace="n", agent="a", memory_key="k", version=7)
+    out = gates.read_scope(OPERATIONS_BY_NAME["memory.delete_version"], PINNED, body)
+    assert (out.user_id, out.session_id, out.version) == ("u1", "-", 7)
 
 
 def test_a_write_under_an_unresolved_scope_is_refused() -> None:
@@ -315,6 +326,7 @@ _ACTS_AS_A_USER = [
     "memory.append_batch",
     "memory.bulk_set",
     "memory.delete",
+    "memory.delete_version",
     "memory.import",
     "memory.lock",
     "memory.outcome",
@@ -665,14 +677,19 @@ async def test_recall_thread_cannot_lift_an_own_session_read() -> None:
 
 async def test_the_conversation_leg_answers_nothing_under_a_bounded_scope(monkeypatch) -> None:
     from server.knowledge.app import conversations
-    from server.memory.app.loom_search import fanout
+    from server.memory.app.loom_search.sections import run_sections
+    from tests.unit._search_plan import NO_DEADLINE, search_plan
 
     async def _boom(_input: Any, **_: Any) -> Any:
         raise AssertionError("the conversation search ran under a bounded scope")
 
     monkeypatch.setattr(conversations, "handle_conversation_search", _boom)
-    out = await fanout._conversation_leg(SimpleNamespace(), U1)
-    assert out.hits == []
+    _bind(PINNED, U1)
+    plan = await search_plan(
+        org="o", namespace="n", query="q", namespace_scope="this", sections=["conversations"]
+    )
+    [result] = await run_sections(plan, NO_DEADLINE)
+    assert (result.leg.state, result.leg.reason) == ("skipped", "identity")
 
 
 def test_a_conflict_verdict_names_only_peers_inside_the_scope() -> None:

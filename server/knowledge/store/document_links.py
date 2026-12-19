@@ -18,8 +18,10 @@ from server.core.datetimes import naive_utc_now_ms
 from server.core.key_range import after_key_params, after_key_sql, key_range_where
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain import document_links as rules
+from server.knowledge.domain.decision_links import DECISIONS_MAX
 from server.knowledge.domain.document_links import EdgeFacts, Kind
 from server.knowledge.store.documents import version_past
+from server.settings.catalog import DERIVED_FROM_CEILING, REPLACES_CEILING
 
 TABLE = "loom.document_links"
 TARGETS_TABLE = "loom.document_link_targets"
@@ -50,8 +52,11 @@ COLUMNS = (
 _DERIVED_FROM: tuple[Kind, ...] = ("derived_from",)
 BOTH_KINDS: tuple[Kind, ...] = ("derived_from", "replaces")  # the edges between documents
 RESTS_ON: tuple[Kind, ...] = ("rests_on",)
-# not a setting: 50 derived_from, 10 replaces and 20 rests_on a document
-EDGES_PER_DOCUMENT = 80
+# not a setting: the most derived_from, replaces and rests_on edges a document can hold,
+# from the ceilings of their settings, so a lowered setting never cuts the read of edges
+# stored under a higher one. Replaces counts twice: the field and the frontmatter each
+# name up to the setting, and the document holds both, by address (`plan_replaces`).
+EDGES_PER_DOCUMENT = DERIVED_FROM_CEILING + 2 * REPLACES_CEILING + DECISIONS_MAX
 NAMING_MAX = 10_000  # not a setting: the edges naming some documents one read takes
 _HISTORY_MAX = 10_000  # not a setting: every version of one document's edges
 # the reverse table's sort key after its org, typed as its columns so a keyed read matches

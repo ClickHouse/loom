@@ -18,6 +18,13 @@ class _Source:
     namespace: str
     name: str
     token: str
+    org: str = "acme"
+    kind: str = "slack"
+    connection_id: str = ""
+
+    @property
+    def source_id(self) -> str:
+        return f"{self.namespace}/{self.name}"
 
 
 def _srcs(*sources: _Source) -> docs.SpeakerSources:

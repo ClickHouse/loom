@@ -55,7 +55,8 @@ from typing import Any
 
 from loom import cli_output
 from loom.cli_curator import _line, _session_options
-from loom.cli_repo_groups import _agent, _mappings
+from loom.cli_default_namespace import code_agent
+from loom.cli_repo_groups import _mappings
 from loom.errors import NotFound
 
 AMBIGUOUS, NOTHING = 3, 4
@@ -229,7 +230,7 @@ _LOOKUPS: dict[str, tuple[str, Callable[[str], dict[str, Any]], _Render]] = {
 
 async def _run(args: argparse.Namespace, base_url: str | None) -> int:
     op, request, render = _LOOKUPS[args.lookup]
-    async with _agent(args, base_url) as agent:
+    async with code_agent(args, base_url) as agent:
         if not args.org and not agent.transport.has_credential:
             hint = cli_output.sign_in(args)
             print(f"loom lookup: not signed in; {hint}, or pass --org", file=sys.stderr)

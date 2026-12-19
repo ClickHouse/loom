@@ -15,7 +15,9 @@ import {
 } from "../api/knowledgeSources";
 import { toast } from "../components/Toast";
 import { ApiError } from "../lib/errors";
+import { ROLLOUT_LINE } from "../lib/errorWords";
 import type { KnowledgeSourceDetail, RuleOut, RulePreview, WouldDelete } from "../lib/knowledgeSources";
+import { RULE_WORDS } from "../lib/sourceRules";
 import { axeViolations, unlabeledControls } from "../test/axe";
 import { retentionChange, SourcePrivacyDialog } from "./SourcePrivacyDialog";
 
@@ -220,6 +222,35 @@ describe("SourcePrivacyDialog: retention", () => {
     await screen.findByRole("heading", { name: `Apply retention to ${NAME}?` });
     expect(dialog()).toHaveTextContent("They and at least 37 decisions mined only from them");
     expect(dialog()).toHaveTextContent("At least 5 decisions a person kept");
+  });
+
+  // Fails when a change that cuts older messages from chat threads is saved without the
+  // typed name and the hash, or its toast says no document is deleted and nothing of them.
+  it("confirms a change that only cuts older messages from threads with the source's name", async () => {
+    vi.mocked(inspectKnowledgeSource).mockResolvedValue(detail({ kind: "slack" }));
+    const change = { ...PENDING, documents: 0, by_type: {} };
+    vi.mocked(setSourceRetention)
+      .mockResolvedValueOnce(
+        answer({
+          would_delete: would({ documents: 0, by_type: {}, decisions_deleted: 0, decisions_kept: 0, shortened: 2 }),
+        }),
+      )
+      .mockResolvedValueOnce(answer({ changed: true, pending_change: change }));
+    const { user, onClose } = open("slack");
+    await user.click(await screen.findByRole("switch", { name: "Delete automatically" }));
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await screen.findByRole("heading", { name: `Apply retention to ${NAME}?` });
+    expect(dialog()).toHaveTextContent(
+      "2 threads keep their newer messages. Their messages older than 30 days will be deleted 1 hour after you confirm, from every earlier version too, and cannot be restored. Until then, Cancel on the source's row stops it.",
+    );
+    await user.type(screen.getByRole("textbox", { name: `Type ${NAME} to confirm` }), NAME);
+    await user.click(screen.getByRole("button", { name: "Delete and save" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(sent()[1]).toEqual({ retention_days: 30, confirm: NAME, preview_sha256: HASH });
+    expect(toast).toHaveBeenCalledWith(
+      "Retention set to 30 days. Older messages of 2 threads will be deleted at 14:00 UTC (in 1 hour). Until then, Cancel on the source's row stops it.",
+      "ok",
+    );
   });
 
   // Fails when a change that deletes nothing asks for the name, or its save carries a
@@ -499,14 +530,14 @@ describe("SourcePrivacyDialog: retention", () => {
     await user.click(screen.getByRole("button", { name: "Save" }));
     expect(await screen.findByText(new RegExp(line.replace(/[.]/g, "\\.")))).toBeInTheDocument();
     expect(screen.getByRole("switch", { name: "Delete automatically" })).toBeChecked();
-    expect(screen.queryByText(/Not every Loom server/)).toBeNull();
+    expect(screen.queryByText(ROLLOUT_LINE)).toBeNull();
   });
 
   // Fails when the fleet gate's refusal of a save reads as a busy server, or a busy sources
-  // lease reads as the fleet gate.
+  // lease that asks for the same wait reads as the fleet gate: the reason tells them apart.
   it.each([
-    [refused(503, "OVERLOADED", { retry_after_s: 30 }), "Not every Loom server runs this version yet."],
-    [refused(503, "OVERLOADED", { retry_after_s: 1 }, "busy"), "Loom is busy right now"],
+    [refused(503, "OVERLOADED", { reason: "rollout_incomplete", retry_after_s: 30 }), ROLLOUT_LINE],
+    [refused(503, "OVERLOADED", { retry_after_s: 30 }, "busy"), "Loom is busy right now"],
   ])("words a refused save: %s", async (error, line) => {
     vi.mocked(inspectKnowledgeSource).mockResolvedValue(detail());
     vi.mocked(setSourceRetention)
@@ -605,7 +636,11 @@ describe("SourcePrivacyDialog: links", () => {
   // Fails when a links change that was not applied is toasted or flips the switch, or a
   // refusal is worded as one of retention.
   it.each([
-    ["an answer that did not apply it", null, "does not support recording links yet"],
+    [
+      "an answer that did not apply it",
+      null,
+      "Not applied by this server: recording links. Try again after the upgrade.",
+    ],
     ["BAD_KIND", refused(422, "BAD_KIND"), "does not support recording links yet"],
     ["AUTH_INSUFFICIENT", refused(403, "AUTH_INSUFFICIENT"), "Only a namespace admin can change recording links."],
   ])("words links not changed: %s", async (_case, error, line) => {
@@ -619,6 +654,27 @@ describe("SourcePrivacyDialog: links", () => {
     const { user, onChanged } = open();
     await user.click(await screen.findByRole("switch", { name: "Recording links" }));
     expect(await screen.findByText(new RegExp(line.replace(/[.]/g, "\\.")))).toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: "Recording links" })).not.toBeChecked();
+    expect(toast).not.toHaveBeenCalled();
+    expect(onChanged).not.toHaveBeenCalled();
+  });
+
+  // Fails when a confirmed links change the server did not apply closes the step, flips
+  // the switch, toasts or tells the parent it changed, or its line names the confirm.
+  it("keeps the confirm step open when the confirmed change was not applied", async () => {
+    vi.mocked(inspectKnowledgeSource).mockResolvedValue(detail());
+    vi.mocked(updateKnowledgeSource)
+      .mockRejectedValueOnce(refused(422, "CONFIRM_REQUIRED", { transcripts: 1030 }))
+      .mockResolvedValueOnce({ name: NAME, ignored_args: ["recording_links", "confirm"] } as never);
+    const { user, onChanged } = open();
+    await user.click(await screen.findByRole("switch", { name: "Recording links" }));
+    await user.type(await screen.findByRole("textbox", { name: `Type ${NAME} to confirm` }), NAME);
+    await user.click(screen.getByRole("button", { name: "Turn on links" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Not applied by this server: recording links. Try again after the upgrade.",
+    );
+    expect(screen.getByRole("heading", { name: `Turn on recording links for ${NAME}?` })).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: `Type ${NAME} to confirm` })).toHaveValue(NAME);
     expect(screen.getByRole("switch", { name: "Recording links" })).not.toBeChecked();
     expect(toast).not.toHaveBeenCalled();
     expect(onChanged).not.toHaveBeenCalled();
@@ -803,6 +859,7 @@ describe("SourcePrivacyDialog: exclusion rules", () => {
       "Never read meetings attended by…",
       "Never read this series…",
       "Never read one occurrence…",
+      "Never keep transcripts shorter than…",
     ]);
     await user.click(within(rules).getByRole("radio", { name: "Never read this series…" }));
     expect(within(rules).getByRole("textbox", { name: "Meeting ID" })).toHaveAccessibleDescription(
@@ -1084,11 +1141,7 @@ describe("SourcePrivacyDialog: a Slack source", () => {
       refused(422, "BAD_CONFIG", { reason: "scope_missing", scope: "reactions:read" }),
       "This token lacks reactions:read. Add the scope to the app, reinstall it, then rotate the credential.",
     ],
-    [
-      "an older build",
-      null,
-      "The server that answered did not apply optout_reaction: a Loom process runs an older build; retry once the rollout is done.",
-    ],
+    ["an older build", null, "Not applied by this server: the opt-out reaction. Try again after the upgrade."],
     [
       "an invalid name",
       refused(
@@ -1111,6 +1164,26 @@ describe("SourcePrivacyDialog: a Slack source", () => {
     await user.click(screen.getByRole("button", { name: "Save reaction" }));
     expect(await screen.findByText(line)).toBeInTheDocument();
     expect(field()).toHaveValue("x");
+    expect(onChanged).not.toHaveBeenCalled();
+  });
+
+  // Fails when a confirmed reaction the server did not apply closes the step, toasts or
+  // tells the parent it changed, or its line names the confirm.
+  it("keeps the confirm step open when the confirmed reaction was not applied", async () => {
+    vi.mocked(updateKnowledgeSource)
+      .mockRejectedValueOnce(refused(422, "CONFIRM_REQUIRED", { documents: 1234 }))
+      .mockResolvedValueOnce({ name: NAME, ignored_args: ["confirm", "optout_reaction"] } as never);
+    const { user, onChanged } = await openSlack();
+    await user.type(field(), "no_entry_sign");
+    await user.click(screen.getByRole("button", { name: "Save reaction" }));
+    await user.type(await screen.findByRole("textbox", { name: `Type ${NAME} to confirm` }), NAME);
+    await user.click(screen.getByRole("button", { name: "Set reaction" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Not applied by this server: the opt-out reaction. Try again after the upgrade.",
+    );
+    expect(screen.getByRole("heading", { name: "Set :no_entry_sign: as the opt-out reaction?" })).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: `Type ${NAME} to confirm` })).toHaveValue(NAME);
+    expect(toast).not.toHaveBeenCalled();
     expect(onChanged).not.toHaveBeenCalled();
   });
 
@@ -1187,7 +1260,7 @@ describe("SourcePrivacyDialog: a Slack source", () => {
       within(rules)
         .getAllByRole("radio")
         .map((r) => r.getAttribute("aria-label") ?? r.textContent),
-    ).toHaveLength(3);
+    ).toHaveLength(6);
     await user.click(within(rules).getByRole("radio", { name: "Never read threads with a message from…" }));
     expect(within(rules).getByText(/Matching by email needs the users:read\.email scope\./)).toBeInTheDocument();
     await user.type(
@@ -1237,5 +1310,59 @@ describe("SourcePrivacyDialog: a Slack source", () => {
       add: [{ kind: "thread", value: { permalink: link } }],
       dry_run: true,
     });
+  });
+
+  // Fails when a Slack author rule cannot match any bot, a channel or a length rule is sent
+  // in another shape, or Preview is offered before a length reads as 1 to 1,000,000.
+  it("adds a Slack author, channel or length rule", async () => {
+    vi.mocked(setSourceRules).mockResolvedValue({
+      name: NAME,
+      rules: [],
+      previews: [],
+      would_delete: null,
+      returns_now: 0,
+      returns_now_exact: true,
+      pending_changes: [],
+      removed: "",
+      changed: false,
+    });
+    const { user } = await openSlack();
+    const rules = (await screen.findByRole("heading", { name: "Exclusion rules" })).closest("section") as HTMLElement;
+    const sent = () => vi.mocked(setSourceRules).mock.calls.map(([, , body]) => body);
+    const restart = async () => {
+      await user.click(await within(rules).findByRole("button", { name: /^Cancel/ }));
+      await user.click(within(rules).getByRole("button", { name: "Add a rule" }));
+    };
+
+    await user.click(within(rules).getByRole("button", { name: "Add a rule" }));
+    await user.click(within(rules).getByRole("radio", { name: "Never read threads started by…" }));
+    expect(within(rules).getByRole("textbox", { name: "Member ID" })).toHaveAccessibleDescription(
+      RULE_WORDS.authorHelp,
+    );
+    await user.click(within(rules).getByRole("radio", { name: "Any bot or integration" }));
+    expect(within(rules).queryByRole("textbox", { name: "Member ID" })).not.toBeInTheDocument();
+    await user.click(within(rules).getByRole("button", { name: "Preview" }));
+    await waitFor(() => expect(sent()).toHaveLength(1));
+
+    await restart();
+    await user.click(within(rules).getByRole("radio", { name: "Never read this channel…" }));
+    await user.type(within(rules).getByRole("textbox", { name: "Channel ID" }), "C0123ABCD");
+    await user.click(within(rules).getByRole("button", { name: "Preview" }));
+    await waitFor(() => expect(sent()).toHaveLength(2));
+
+    await restart();
+    await user.click(within(rules).getByRole("radio", { name: "Never keep threads shorter than…" }));
+    const chars = within(rules).getByRole("textbox", { name: "Fewer characters than" });
+    await user.type(chars, "1000001");
+    expect(within(rules).getByRole("button", { name: "Preview" })).toBeDisabled();
+    await user.clear(chars);
+    await user.type(chars, "200");
+    await user.click(within(rules).getByRole("button", { name: "Preview" }));
+    await waitFor(() => expect(sent()).toHaveLength(3));
+    expect(sent()).toEqual([
+      { add: [{ kind: "author", value: { non_human: "true" } }], dry_run: true },
+      { add: [{ kind: "container", value: { container_id: "C0123ABCD" } }], dry_run: true },
+      { add: [{ kind: "min_length", value: { chars: "200" } }], dry_run: true },
+    ]);
   });
 });

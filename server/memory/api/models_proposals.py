@@ -101,6 +101,10 @@ class ProposalChecks(BaseModel):
     # True when the suite is required: `memory.proposal_decide` then accepts the proposal
     # only in the state `satisfied`.
     required: bool = False
+    # The current revision's cases whose pinned evidence changed or is gone, with or
+    # without a deciding set, left out of its counts; with no failing case the content
+    # cannot read `satisfied` until the suite pins the current evidence.
+    drifted: int = 0
 
 
 class CitedDocument(BaseModel):
@@ -149,11 +153,13 @@ class ProposalSource(BaseModel):
     # `derived`, `imported` or `external`; "" for a row with none.
     source_class: str = ""
     # What the trace names: `conversation`, `learning`, `run`, `contrast` (two sessions
-    # compared), `document`, `extracted`, `observed`, `consolidated`, `app` (an
-    # application's own `<scheme>://` trace), `other`, or `manual` for a row with no trace.
+    # compared), `document`, `memory` (a memory of another namespace), `extracted`,
+    # `observed`, `consolidated`, `app` (an application's own `<scheme>://` trace),
+    # `other`, or `manual` for a row with no trace.
     kind: str = ""
-    # The ids the trace names, in its order: a thread, a candidate, a run, two sessions
-    # or a document address. Empty unless `state` is `readable`.
+    # The ids the trace names, in its order: a thread, a candidate, a run, two sessions,
+    # a document address or a memory's `<namespace>/<key>`. Empty unless `state` is
+    # `readable`.
     refs: list[str] = Field(default_factory=list, max_length=2)
     # `readable`: the caller can read every id of `refs`. `unavailable`: at least one
     # does not exist or the caller may not read it; the two are not told apart.
@@ -241,11 +247,12 @@ class MemoryProposal(BaseModel):
     # `checks_unread`), and for a token narrowed below the namespace.
     checks: ProposalChecks | None = None
     # The namespace a copy rule's run copied the proposal's text from, as stored on its
-    # row. "" for a proposal no rule's run wrote, and for text proposed again or revised
-    # at the key of a run's proposal.
+    # row. "" for a proposal no rule's run wrote, for text proposed again or revised at the
+    # key of a run's proposal, and for a source the caller does not read.
     copied_from: str = ""
-    # `<rule_id>@<revision>` of the copy rule whose run wrote the proposal's text. Set
-    # and "" with `copied_from`.
+    # `<rule_id>@<revision>` of the copy rule whose run wrote the proposal's text. "" for
+    # a proposal no rule's run wrote, and set without `copied_from` for a source the
+    # caller does not read.
     copy_rule: str = ""
     # The proposal's citations, checked now under the caller's token. None for a
     # proposal that cites nothing and for a `high` row; a proposal whose text the
@@ -325,11 +332,12 @@ class MemoryProposalDecideInput(BaseModel):
     # on trial); `reject` sets it `rejected`; `reopen` sets a rejected proposal waiting
     # again.
     decision: Literal["accept", "reject", "reopen"]
-    # Binds the decision to the text the reviewer read: for each key the
-    # `content_sha256` of that read, from `memory.get_by_id` to accept, from it or from
-    # `memory.proposals` to reject; a reopen names the hash the proposal held when it was
-    # rejected (the `content_sha256` the listing served). A key with no hash is left
-    # undecided (`hash_required`); among several rows of a key, the hash names the one.
+    # Required to decide a key: its `content_sha256` for the text the reviewer read, as
+    # `memory.get_by_id` or `memory.proposals` served it; a key with no hash is left
+    # undecided (`hash_required`). An accept takes the hash `memory.get_by_id` served, a
+    # reject that one or the one `memory.proposals` served, and a reopen the hash the
+    # proposal held when it was rejected (the `content_sha256` the listing served).
+    # Among several rows of a key, the hash names the one.
     approved_sha256: dict[str, str] = Field(default_factory=dict, max_length=500, fail_fast=True)
     # Why; stored as the rejection reason on `reject` ("proposal rejected" when empty).
     reason: str = Field(default="", max_length=512)

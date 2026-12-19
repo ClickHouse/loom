@@ -13,7 +13,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from server.core.past_time import Coverage
+from server.core.read_envelope import Coverage
 from server.memory.api.models_identity import IdentityEntry, OmitsEmptyIdentity
 
 _MAX_LIMIT = 500

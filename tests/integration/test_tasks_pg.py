@@ -87,6 +87,17 @@ async def _create(**over: Any) -> Any:
         return await pg_tasks.create(w, _row(**over))
 
 
+async def _create_retrying(**over: Any) -> Any:
+    """A create that retries the store's 503, as its caller is told to: a statement the
+    database holds past the stamp's age (a loaded runner) is refused before it commits."""
+    for _ in range(4):
+        try:
+            return await _create(**over)
+        except pg.PostgresUnavailableError:
+            continue
+    return await _create(**over)
+
+
 async def _claim(task: Any, owner: str = "bot") -> Any:
     async with pg_tasks.writing() as w:
         return await pg_tasks.claim(
@@ -316,7 +327,9 @@ async def test_text_no_task_can_hold_matches_nothing(dsn: str) -> None:
 async def test_two_creates_under_one_key_store_one_task(dsn: str) -> None:
     for round_ in range(10):
         key = f"k-{round_}"
-        got = await asyncio.gather(_create(idempotency_key=key), _create(idempotency_key=key))
+        got = await asyncio.gather(
+            _create_retrying(idempotency_key=key), _create_retrying(idempotency_key=key)
+        )
         assert sum(t is not None for t in got) == 1
         stored = await pg_tasks.fetch_task_by_key(ORG, "work", "alice@example.com", key)
         assert stored is not None and stored == next(t for t in got if t is not None)

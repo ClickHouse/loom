@@ -1473,8 +1473,8 @@ interval has passed, or one whose stored row's metadata has no `source_document_
 turn's read of its copies returns that with each row), is read through the worker's live
 path; a reply with the stored digest writes nothing unless the row lacks that key. A copy
 written without the keys, a snapshot's included, gains them on one further read: that read
-is a copy request, so it spends the pass's document bound, and the rewrite chunks and embeds
-the copy again (`knowledge.upsert` embeds every write, unchanged text included). A snapshot
+is a copy request, so it spends the pass's document bound, and the rewrite chunks the copy
+again and embeds only the windows whose text changed. A snapshot
 copy whose resource changed upstream since it was copied takes the current text on that
 read, and its `copied_at` moves. A source with more such copies than the bound takes several
 passes, its turns marking `pass bound reached` (the dashboard's Incomplete) meanwhile. A

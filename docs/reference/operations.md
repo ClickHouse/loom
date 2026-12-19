@@ -19,15 +19,17 @@ carries:
 | `input_model`, `output_model`           | Pydantic models: the request body and the 200 response.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `handler`                               | The async function that runs the op, in its domain's `app/` package (`server/<domain>/app/`).                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `required_role`                         | The minimum role the caller's token must hold on the namespace.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `idempotent`                            | Safe to retry. Idempotent ops accept an idempotency key; see [HTTP API](./http-api.md#idempotency).                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `idempotent`                            | Safe to retry with no key. Any op that is not `read` and not declared `replays=False` takes an idempotency key; see [HTTP API](./http-api.md#idempotency).                                                                                                                                                                                                                                                                                                                                                                                               |
 | `audit`                                 | A successful call writes a row to `loom.audit_log`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `writes`                                | Set on the few viewer-callable, idempotent ops that still change stored state (a feedback row, a watch), so they are not read-only.                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `maturity`                              | `stable` or `experimental`. It decides the [MCP `all` listing](#mcp-all-listing), and `op_reach_census.py --check` fails a stable op nothing reaches.                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `contract`                              | The op's contract number, 0 until its schema is pinned. The op's line in its group page and in the offline `loom call <op> --help` ends with `contract <n> (<maturity>)` once it is set, and with the maturity alone while it is 0.                                                                                                                                                                                                                                                                                                                      |
 | `budget_p99_ms`, `shape_budgets_p99_ms` | The target p99 latency, overall and per request shape. A successful call over budget emits a `budget.violated` event.                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `skip_namespace_authz`                  | The op acts _on_ a namespace (join, leave, register) rather than in one, or its target is one only the handler can resolve (an id, an erasure scope); the handler enforces its own rules. The role check still runs.                                                                                                                                                                                                                                                                                                                                     |
 | `deployment_scoped`                     | The gate has no namespace to check: the op reads facts about the deployment or the org (build, registry, incidents, an org-wide aggregate its handler authorizes), or only its handler can authorize the namespaces it names (`memory.copy_to`, `namespace.register`, `namespace.join`). A namespace-scoped token passes the gate on its best role in its own org, and the handler acts for it only where its role map reaches ([security](../architecture/security.md#operations-whose-handler-checks-the-namespaces)).                                 |
 | `row_scoped`                            | The op is addressed by an org-wide id (`memory_id`, `erasure_id`, `pattern_id`), or names a namespace only its handler can authorize (`extraction_policy.get`; an op addressed by id or by key, such as `memory.verify`, whose `namespace` a transport may fill on a call by id), or lists rows of every namespace the caller reads (`audit.list`, `erasure.list`), where the handler scopes the statement. The handler authorizes the row's scope and hides a foreign row ([row-scoped operations](../architecture/security.md#row-scoped-operations)). |
 | `client_timeout_s`                      | The attempt timeout in seconds the TypeScript and Python SDKs give the op while its caller set none; 0 keeps their 60 s.                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `criticality`                           | How the op's requests are shed as a process nears its request limit: `batch` (bulk writes, imports, re-embeds) first, `background` (the source worker protocol, work handed off after a session) next, `interactive` (the default) only when the pool is full. See [process admission](../architecture/failure-and-recovery.md#criticality).                                                                                                                                                                                                             |
 
 [Adding an operation](../development/adding-an-operation.md) walks through declaring one.
 
@@ -62,7 +64,11 @@ name, so a `GROUP BY operation` lines up with this page.
     answer of it, so a call repeated with one [idempotency key](./http-api.md#idempotency)
     runs again.
   - `write`: a state transition; a blind retry can apply it twice unless the op takes a
-    content-hash precondition (`if_match_sha256`).
+    content-hash precondition (`if_match_sha256`) or the call sends an
+    [idempotency key](./http-api.md#idempotency), whose retry with the same input replays
+    the first answer.
+  - `write, no replay`: a `write` declared `replays=False`. The server stores no answer of
+    it, so a call repeated with one idempotency key runs again.
 - **Listed under `all`** is `yes` when an MCP connection on the `all` toolset lists the op,
   and `hidden` when MCP hides it.
 - **Audit** is `yes` when a successful call leaves an `audit_log` row.
@@ -106,6 +112,16 @@ turn. A hidden field is still accepted by name. See
 output, and [HTTP API](./http-api.md#discovering-what-a-deployment-serves) for reading the
 catalogue at start-up.
 
+## Announced changes
+
+Each change below is announced in the release notes of a minor release before the one that makes
+it ([removing something](../operations/supported-versions.md#removing-something)), and is not made
+yet:
+
+| Operation         | Change                                                                                                                                                                                                                                                                      | Notice                                                                               |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `erasure.request` | The `speaker` scope is refused over MCP, takes `preview_id`, `mirrors` and `added_left_out`, ignores `preview_turns`, is confirmed only from a preview Loom still holds, erases more of what the preview lists, and `include_naming_decisions` covers every derived record. | [the speaker erasure request](../operations/upgrades.md#the-speaker-erasure-request) |
+
 ## How the table is generated
 
 `scripts/codegen/docs_reference.py` imports `ALL_OPERATIONS`, groups ops by the text before
@@ -128,11 +144,11 @@ python scripts/codegen/docs_reference.py --check  # exit 1 when a region is stal
 <!-- Generated by `python scripts/codegen/docs_reference.py`; edit the source, not this region. -->
 <!-- prettier-ignore-start -->
 
-548 operations in 53 groups. Every op is served at `POST /v1/<op>` and, unless its line says otherwise, as the MCP tool `loom_<op>` (dots become underscores).
+557 operations in 54 groups. Every op is served at `POST /v1/<op>` and, unless its line says otherwise, as the MCP tool `loom_<op>` (dots become underscores).
 
-Columns: **Role** is the minimum role (`viewer` < `writer` < `admin` < `org_admin` < `platform_admin`); **Kind** is `read` (idempotent, viewer, unaudited, writes nothing — MCP `readOnlyHint`), `idempotent` (safe to retry), `idempotent, no replay` (safe to retry, and the server stores no answer of it) or `write`; only an `idempotent` op answers a call repeated with one [idempotency key](http-api.md#idempotency) from its stored answer, and an op of any other kind runs again; **Listed under `all`** says whether an MCP connection on the `all` toolset lists the op in `tools/list` (`code.*` ops only with `LOOM_MCP_CODE_TOOLS=true`); an op marked `no` is still callable by name or through `loom_op`; an op marked `hidden` is not served over MCP, except where its line on its group's page names the one place that serves it; **Audit** marks ops that leave an `audit_log` row.
+Columns: **Role** is the minimum role (`viewer` < `writer` < `admin` < `org_admin` < `platform_admin`); **Kind** is `read` (idempotent, viewer, unaudited, writes nothing — MCP `readOnlyHint`), `idempotent` (safe to retry), `idempotent, no replay` (safe to retry, and the server stores no answer of it), `write` or `write, no replay` (the server stores no answer of it); an `idempotent` or `write` op answers a call repeated with one [idempotency key](http-api.md#idempotency) from its stored answer, and an op of any other kind runs again; **Listed under `all`** says whether an MCP connection on the `all` toolset lists the op in `tools/list` (`code.*` ops only with `LOOM_MCP_CODE_TOOLS=true`); an op marked `no` is still callable by name or through `loom_op`; an op marked `hidden` is not served over MCP, except where its line on its group's page names the one place that serves it; **Audit** marks ops that leave an `audit_log` row.
 
-Groups: [`admin`](#admin) · [`agents`](#agents) · [`assistant`](#assistant) · [`audit`](#audit) · [`blacklist`](#blacklist) · [`calibration`](#calibration) · [`code`](#code) · [`collection`](#collection) · [`conflicts`](#conflicts) · [`connection`](#connection) · [`consolidations`](#consolidations) · [`context`](#context) · [`conversation`](#conversation) · [`cost`](#cost) · [`curator`](#curator) · [`decision`](#decision) · [`entity`](#entity) · [`erasure`](#erasure) · [`experiment`](#experiment) · [`extraction_policy`](#extraction_policy) · [`facts`](#facts) · [`grants`](#grants) · [`help`](#help) · [`hypothesis`](#hypothesis) · [`inbox`](#inbox) · [`insights`](#insights) · [`instance`](#instance) · [`knowledge`](#knowledge) · [`learnings`](#learnings) · [`memory`](#memory) · [`memory_schema`](#memory_schema) · [`mentor`](#mentor) · [`namespace`](#namespace) · [`observe`](#observe) · [`ops`](#ops) · [`org`](#org) · [`policy`](#policy) · [`procedure`](#procedure) · [`profile`](#profile) · [`profile_schema`](#profile_schema) · [`question`](#question) · [`requirement`](#requirement) · [`run`](#run) · [`search`](#search) · [`session`](#session) · [`skill`](#skill) · [`stewardship`](#stewardship) · [`task`](#task) · [`tracker`](#tracker) · [`ui`](#ui) · [`usage`](#usage) · [`webhook`](#webhook) · [`working_memory`](#working_memory)
+Groups: [`admin`](#admin) · [`agents`](#agents) · [`assistant`](#assistant) · [`audit`](#audit) · [`blacklist`](#blacklist) · [`calibration`](#calibration) · [`code`](#code) · [`collection`](#collection) · [`conflicts`](#conflicts) · [`connection`](#connection) · [`consolidations`](#consolidations) · [`context`](#context) · [`conversation`](#conversation) · [`cost`](#cost) · [`curator`](#curator) · [`decision`](#decision) · [`entity`](#entity) · [`erasure`](#erasure) · [`experiment`](#experiment) · [`extraction_policy`](#extraction_policy) · [`facts`](#facts) · [`grants`](#grants) · [`help`](#help) · [`hypothesis`](#hypothesis) · [`inbox`](#inbox) · [`insights`](#insights) · [`instance`](#instance) · [`knowledge`](#knowledge) · [`learnings`](#learnings) · [`live`](#live) · [`memory`](#memory) · [`memory_schema`](#memory_schema) · [`mentor`](#mentor) · [`namespace`](#namespace) · [`observe`](#observe) · [`ops`](#ops) · [`org`](#org) · [`policy`](#policy) · [`procedure`](#procedure) · [`profile`](#profile) · [`profile_schema`](#profile_schema) · [`question`](#question) · [`requirement`](#requirement) · [`run`](#run) · [`search`](#search) · [`session`](#session) · [`skill`](#skill) · [`stewardship`](#stewardship) · [`task`](#task) · [`tracker`](#tracker) · [`ui`](#ui) · [`usage`](#usage) · [`webhook`](#webhook) · [`working_memory`](#working_memory)
 
 ### admin
 
@@ -156,7 +172,7 @@ Fields for every `assistant` op: [operations/assistant.md](operations/assistant.
 
 | Operation | Summary | Role | Kind | Listed under `all` | Audit |
 | --- | --- | --- | --- | --- | --- |
-| [`assistant.ask`](operations/assistant.md#assistantask) | Ask the Loom assistant one question about this namespace and get one cited answer: what it holds, how it is used, counts over its rows, and how to write it better. | viewer | write | no |  |
+| [`assistant.ask`](operations/assistant.md#assistantask) | Ask the Loom assistant one question about this namespace and get one cited answer: what it holds, how it is used, counts over its rows, and how to write it better. | viewer | write, no replay | no |  |
 
 ### audit
 
@@ -243,7 +259,7 @@ Fields for every `code` op: [operations/code.md](operations/code.md).
 | [`code.repo.set_access`](operations/code.md#codereposet_access) | A maintainer sets a repository's access — its classification (`standard` \| `restricted`) and join policy (`open` \| `approval` \| `closed`). | admin | idempotent | hidden | yes |
 | [`code.repo.set_documents`](operations/code.md#codereposet_documents) | A maintainer turns a repository's Markdown files into documents, or off again. | admin | idempotent | no | yes |
 | [`code.repo.set_pr_decisions`](operations/code.md#codereposet_pr_decisions) | A maintainer turns decision offers or read-back on or off for one repository. | admin | idempotent | no | yes |
-| [`code.repo.set_source`](operations/code.md#codereposet_source) | A maintainer sets the trackers this repository reads (records of issues, PRs, tests and incidents registered with `tracker.source.add`), in order. | admin | idempotent | no | yes |
+| [`code.repo.set_source`](operations/code.md#codereposet_source) | A maintainer sets the trackers this repository reads (the registered records of its issues, PRs, tests and incidents), in order. | admin | idempotent | no | yes |
 | [`code.repo_group.delete`](operations/code.md#coderepo_groupdelete) | A maintainer (admin) of every member deletes a repository group. | viewer | idempotent | hidden | yes |
 | [`code.repo_group.list`](operations/code.md#coderepo_grouplist) | The repository groups the caller can see: those with a member the caller reads. | viewer | read | no |  |
 | [`code.repo_group.set`](operations/code.md#coderepo_groupset) | A maintainer (admin) of every member, old and new, creates or replaces a repository group: a named set of 2 to 16 code namespaces of one org. | viewer | idempotent | hidden | yes |
@@ -389,7 +405,7 @@ Fields for every `erasure` op: [operations/erasure.md](operations/erasure.md).
 
 | Operation | Summary | Role | Kind | Listed under `all` | Audit |
 | --- | --- | --- | --- | --- | --- |
-| [`erasure.export`](operations/erasure.md#erasureexport) | Export the rows about a user or namespace, each section capped at `section_limit`. | admin | idempotent | yes | yes |
+| [`erasure.export`](operations/erasure.md#erasureexport) | Export the rows about a user, a namespace or a list of namespaces, each section capped at `section_limit`. | admin | idempotent | yes | yes |
 | [`erasure.list`](operations/erasure.md#erasurelist) | Audit-shaped roll-up of the org's erasures the caller may see: the org-wide view for an org admin, the namespace sagas of the caller's own namespaces otherwise. | viewer | read | no |  |
 | [`erasure.request`](operations/erasure.md#erasurerequest) | Erase the rows about a user or namespace (the audit trail is kept). | writer | idempotent | yes | yes |
 | [`erasure.speaker_preview`](operations/erasure.md#erasurespeaker_preview) | Preview one person's words in the meetings and chats of one or more namespaces: the documents and turns that match, what could not be checked, names the person may appear under, titles that name them… | writer | idempotent, no replay | no | yes |
@@ -437,7 +453,7 @@ Fields for every `grants` op: [operations/grants.md](operations/grants.md).
 | [`grants.approve`](operations/grants.md#grantsapprove) | Approve (or reject) a pending grant request. | admin | idempotent | no | yes |
 | [`grants.cancel_invite`](operations/grants.md#grantscancel_invite) | Cancel an open invitation, so its link admits nobody. | admin | idempotent | no | yes |
 | [`grants.create`](operations/grants.md#grantscreate) | Grant another subject (user or service-account) viewer / writer / admin role on a namespace. | admin | idempotent | yes | yes |
-| [`grants.invite`](operations/grants.md#grantsinvite) | Give a person a role on a namespace by login handle or email. | admin | write | no | yes |
+| [`grants.invite`](operations/grants.md#grantsinvite) | Give a person a role on a namespace by login handle or email. | admin | write, no replay | no | yes |
 | [`grants.list`](operations/grants.md#grantslist) | List active grants on a namespace — who has access, at which role. | viewer | read | yes |  |
 | [`grants.list_invites`](operations/grants.md#grantslist_invites) | List a namespace's open invitations. | admin | idempotent | no |  |
 | [`grants.pending_for_me`](operations/grants.md#grantspending_for_me) | The pending requests the caller can decide, newest first. | viewer | read | no |  |
@@ -492,8 +508,8 @@ Fields for every `instance` op: [operations/instance.md](operations/instance.md)
 | --- | --- | --- | --- | --- | --- |
 | [`instance.bundle.get_part`](operations/instance.md#instancebundleget_part) | One part of a stored bundle's tar, base64 (platform admin). | platform_admin | idempotent, no replay | hidden | yes |
 | [`instance.bundle.put_part`](operations/instance.md#instancebundleput_part) | Store one part of an uploaded bundle's tar; the last queues its check (platform admin). | platform_admin | idempotent, no replay | hidden | yes |
-| [`instance.export`](operations/instance.md#instanceexport) | Queue an export of whole orgs into a bundle the server stores (platform admin). | platform_admin | write | hidden | yes |
-| [`instance.import`](operations/instance.md#instanceimport) | Queue an import of a stored bundle: a plan, or the reviewed plan written (platform admin). | platform_admin | write | hidden | yes |
+| [`instance.export`](operations/instance.md#instanceexport) | Queue an export of whole orgs into a bundle the server stores (platform admin). | platform_admin | write, no replay | hidden | yes |
+| [`instance.import`](operations/instance.md#instanceimport) | Queue an import of a stored bundle: a plan, or the reviewed plan written (platform admin). | platform_admin | write, no replay | hidden | yes |
 | [`instance.transfer.delete`](operations/instance.md#instancetransferdelete) | Drop an instance transfer's stored bundle, map and result (platform admin). | platform_admin | idempotent, no replay | hidden | yes |
 | [`instance.transfer.get`](operations/instance.md#instancetransferget) | One instance transfer, with its map and result (platform admin). | platform_admin | idempotent, no replay | hidden |  |
 | [`instance.transfer.list`](operations/instance.md#instancetransferlist) | The newest instance transfers first, without maps or results (platform admin). | platform_admin | idempotent, no replay | hidden |  |
@@ -533,14 +549,14 @@ Fields for every `knowledge` op: [operations/knowledge.md](operations/knowledge.
 | [`knowledge.inspect`](operations/knowledge.md#knowledgeinspect) | Report a namespace's documents, read-only. | viewer | read | no |  |
 | [`knowledge.legal_hold.get`](operations/knowledge.md#knowledgelegal_holdget) | One legal hold, released ones too, and with `documents` a page of the documents it covers. | admin | idempotent | no |  |
 | [`knowledge.legal_hold.list`](operations/knowledge.md#knowledgelegal_holdlist) | A namespace's legal holds, newest first, with what each covers. | admin | idempotent | no |  |
-| [`knowledge.legal_hold.place`](operations/knowledge.md#knowledgelegal_holdplace) | Preserve a namespace's documents for a legal matter: the documents of each source target (now and while it writes) and each document target stay undeletable and unmovable until a namespace admin… | admin | write | no | yes |
+| [`knowledge.legal_hold.place`](operations/knowledge.md#knowledgelegal_holdplace) | Preserve a namespace's documents for a legal matter: the documents of each source target (now and while it writes, a mirrored source's copies in the namespace's mirror included), each document target… | admin | write | no | yes |
 | [`knowledge.legal_hold.release`](operations/knowledge.md#knowledgelegal_holdrelease) | Release a legal hold: its documents can be deleted and moved again. | admin | write | hidden | yes |
 | [`knowledge.legal_hold.update`](operations/knowledge.md#knowledgelegal_holdupdate) | Add or remove a hold's targets, or change its matter. | admin | write | hidden | yes |
 | [`knowledge.list`](operations/knowledge.md#knowledgelist) | Paginated listing of the documents of one namespace or several, for curation tools. | viewer | read | yes |  |
 | [`knowledge.move`](operations/knowledge.md#knowledgemove) | Move documents to another namespace of the org: a collection, `@me` (an end user's own collection), or a namespace. | writer | idempotent | no | yes |
 | [`knowledge.outline`](operations/knowledge.md#knowledgeoutline) | A document's table of contents, as recorded on its chunks at ingest, and optionally one section's assembled text. | viewer | read | no |  |
 | [`knowledge.query`](operations/knowledge.md#knowledgequery) | Calculate over the live snapshots of ingested datasets with a typed plan: filters, inner joins, groups and aggregates, or the rows themselves. | viewer | read | no |  |
-| [`knowledge.query_history.add`](operations/knowledge.md#knowledgequery_historyadd) | Register a read-only ClickHouse source: for definition drafts from its query log, or with `query_log` false for schema checks only. | admin | write | no | yes |
+| [`knowledge.query_history.add`](operations/knowledge.md#knowledgequery_historyadd) | Register a read-only ClickHouse source: for definition drafts from its query log, or with `query_log` false for schema checks only. | admin | write | hidden | yes |
 | [`knowledge.query_history.list`](operations/knowledge.md#knowledgequery_historylist) | List the namespace's registered query-history sources. | admin | idempotent | no |  |
 | [`knowledge.query_history.remove`](operations/knowledge.md#knowledgequery_historyremove) | Remove a query-history source registration from the namespace. | admin | idempotent | no | yes |
 | [`knowledge.reads`](operations/knowledge.md#knowledgereads) | How often agents opened each document over the last `days` (`knowledge.get` ledger rows; dashboard, assistant and bench traffic left out). | viewer | read | hidden |  |
@@ -556,42 +572,43 @@ Fields for every `knowledge` op: [operations/knowledge.md](operations/knowledge.
 | [`knowledge.schema_checks.run`](operations/knowledge.md#knowledgeschema_checksrun) | Run the schema check attached to a shared memory or a document against its source now. | writer | write | no |  |
 | [`knowledge.schema_checks.set`](operations/knowledge.md#knowledgeschema_checksset) | Attach a schema check to a shared memory or a document: the tables and columns of a registered source its content depends on. | admin | idempotent | no | yes |
 | [`knowledge.search`](operations/knowledge.md#knowledgesearch) | Search the user's uploaded document library — bills, contracts, receipts, resumes, policies, manuals, technical docs. | viewer | read | yes |  |
-| [`knowledge.source.add`](operations/knowledge.md#knowledgesourceadd) | Register a document source on a namespace, read with a shared credential, the caller's connected account, or a delegated Workspace crawl. | writer | write | no | yes |
+| [`knowledge.source.add`](operations/knowledge.md#knowledgesourceadd) | Register a document source on a namespace, read with a shared credential, the caller's connected account, or a delegated Workspace crawl. | writer | write | hidden | yes |
 | [`knowledge.source.check`](operations/knowledge.md#knowledgesourcecheck) | Probe a registered document source with its stored credential or its owner's connection now (a check of every item, or of the 20 added last, and a listing), nothing written. | writer | idempotent | no |  |
 | [`knowledge.source.exclude`](operations/knowledge.md#knowledgesourceexclude) | Keep documents of one source out of it, or let them back in. | writer | write | no | yes |
+| [`knowledge.source.import_archive`](operations/knowledge.md#knowledgesourceimport_archive) | Preview or cancel a chat source's import of its platform's workspace export: one mode per request, `dry_run` with `upload_ids` or `cancel_job`. | admin | write | hidden |  |
 | [`knowledge.source.inspect`](operations/knowledge.md#knowledgesourceinspect) | One document source: its items, sync state, documents and who reads its copies. | viewer | read | no |  |
 | [`knowledge.source.list`](operations/knowledge.md#knowledgesourcelist) | A namespace's document sources, each with its sync state and who reads its copies. | viewer | read | no |  |
 | [`knowledge.source.live`](operations/knowledge.md#knowledgesourcelive) | Read one selected resource through the caller's current worker connection. | viewer | read | no |  |
 | [`knowledge.source.parse_links`](operations/knowledge.md#knowledgesourceparse_links) | Read pasted links as a source's items, with no request to any store and nothing written: each link answers its kind and item, or why it is unreadable. | viewer | read | no |  |
-| [`knowledge.source.push_configure`](operations/knowledge.md#knowledgesourcepush_configure) | Enable provider sync hints for an existing source, or disable its setup. | admin | write | no | yes |
-| [`knowledge.source.push_confirm`](operations/knowledge.md#knowledgesourcepush_confirm) | Activate the exact pending setup. | admin | write | no | yes |
-| [`knowledge.source.push_status`](operations/knowledge.md#knowledgesourcepush_status) | Read push setup as a namespace admin. | admin | write | no |  |
+| [`knowledge.source.push_configure`](operations/knowledge.md#knowledgesourcepush_configure) | Enable provider sync hints for an existing source, or disable its setup. | admin | write, no replay | no | yes |
+| [`knowledge.source.push_confirm`](operations/knowledge.md#knowledgesourcepush_confirm) | Activate the exact pending setup. | admin | write, no replay | hidden | yes |
+| [`knowledge.source.push_status`](operations/knowledge.md#knowledgesourcepush_status) | Read push setup as a namespace admin. | admin | idempotent, no replay | no |  |
 | [`knowledge.source.remove`](operations/knowledge.md#knowledgesourceremove) | Retire a registered document source: its registry row goes inactive and its credential is cleared. | writer | write | no | yes |
-| [`knowledge.source.rotate`](operations/knowledge.md#knowledgesourcerotate) | Replace a registered document source's credential. | admin | write | no | yes |
+| [`knowledge.source.rotate`](operations/knowledge.md#knowledgesourcerotate) | Replace a registered document source's credential. | admin | write | hidden | yes |
 | [`knowledge.source.set_retention`](operations/knowledge.md#knowledgesourceset_retention) | Set, preview or cancel one source's retention: a partial update. | admin | write | hidden | yes |
 | [`knowledge.source.set_rules`](operations/knowledge.md#knowledgesourceset_rules) | Add, preview, remove or cancel one source's exclusion rules. | admin | write | hidden | yes |
 | [`knowledge.source.sync_now`](operations/knowledge.md#knowledgesourcesync_now) | Record a request to sync one document source in its sync state. | writer | idempotent | no | yes |
 | [`knowledge.source.update`](operations/knowledge.md#knowledgesourceupdate) | Add items to a registered document source or remove them, change a gdrive source's file kinds, turn a shared source's decision mining on or off (`mine_decisions`), a recording source's recording… | writer | write | no | yes |
-| [`knowledge.source.worker.claim`](operations/knowledge.md#knowledgesourceworkerclaim) | Ask for one turn of one document source assigned to the calling worker subject. | writer | write | no |  |
+| [`knowledge.source.worker.claim`](operations/knowledge.md#knowledgesourceworkerclaim) | Ask for one turn of one document source assigned to the calling worker subject. | writer | write, no replay | no |  |
 | [`knowledge.source.worker.commit`](operations/knowledge.md#knowledgesourceworkercommit) | Record a claimed turn's progress, and with `done` its outcome, which ends the turn. | writer | write | no | yes |
-| [`knowledge.source.worker.put`](operations/knowledge.md#knowledgesourceworkerput) | Upload one document of a claimed source: its text becomes the source's copy of `document_id`, an imported document every reader of the namespace can search. | writer | write | no |  |
+| [`knowledge.source.worker.put`](operations/knowledge.md#knowledgesourceworkerput) | Upload one document of a claimed source: its text becomes the source's copy of `document_id`, an imported document every reader of the namespace can search. | writer | write, no replay | no |  |
 | [`knowledge.source.worker.stored`](operations/knowledge.md#knowledgesourceworkerstored) | Read one page of what a claimed source holds: for each copy the host's document id, the revision it was uploaded at, its stored hash and whether it is searchable. | writer | idempotent | no |  |
 | [`knowledge.source.worker_accounts`](operations/knowledge.md#knowledgesourceworker_accounts) | List the worker profiles the collection approves, with the caller's own account. | viewer | read | no |  |
 | [`knowledge.source.worker_approve`](operations/knowledge.md#knowledgesourceworker_approve) | Set or revoke the collection's approval of one provisioned worker profile. | admin | write | no | yes |
 | [`knowledge.source.worker_assign`](operations/knowledge.md#knowledgesourceworker_assign) | Assign a document source to a worker subject, or change that assignment: the subject's own token then syncs the source into this namespace, where every reader of the namespace reads its copies. | admin | write | no | yes |
-| [`knowledge.source.worker_assign_preview`](operations/knowledge.md#knowledgesourceworker_assign_preview) | Preview an assignment of a document source to a worker subject and write nothing. | admin | write | no |  |
+| [`knowledge.source.worker_assign_preview`](operations/knowledge.md#knowledgesourceworker_assign_preview) | Preview an assignment of a document source to a worker subject and write nothing. | admin | idempotent, no replay | no |  |
 | [`knowledge.source.worker_capabilities`](operations/knowledge.md#knowledgesourceworker_capabilities) | Read what the server behind the caller's own worker account supports; nothing is stored. | viewer | read | no |  |
 | [`knowledge.source.worker_disconnect`](operations/knowledge.md#knowledgesourceworker_disconnect) | Disconnect the caller's own worker accounts on one profile of a collection. | viewer | idempotent | no | yes |
-| [`knowledge.source.worker_enroll`](operations/knowledge.md#knowledgesourceworker_enroll) | Link the caller's own operator-provisioned worker account to an approved profile. | viewer | write | no | yes |
-| [`knowledge.source.worker_link`](operations/knowledge.md#knowledgesourceworker_link) | Link the caller's own enrolled worker account to a collection's team worker source. | viewer | write | no | yes |
-| [`knowledge.source.worker_preview`](operations/knowledge.md#knowledgesourceworker_preview) | Preview a worker source on the caller's linked account; nothing is written. | writer | write | no |  |
+| [`knowledge.source.worker_enroll`](operations/knowledge.md#knowledgesourceworker_enroll) | Link the caller's own operator-provisioned worker account to an approved profile. | viewer | write, no replay | no | yes |
+| [`knowledge.source.worker_link`](operations/knowledge.md#knowledgesourceworker_link) | Link the caller's own enrolled worker account to a collection's team worker source. | viewer | write, no replay | no | yes |
+| [`knowledge.source.worker_preview`](operations/knowledge.md#knowledgesourceworker_preview) | Preview a worker source on the caller's linked account; nothing is written. | writer | write, no replay | no |  |
 | [`knowledge.source.worker_profiles`](operations/knowledge.md#knowledgesourceworker_profiles) | List provisioned source worker profiles and their current collection approval. | admin | idempotent | no |  |
-| [`knowledge.source.worker_register`](operations/knowledge.md#knowledgesourceworker_register) | Register the worker source a preview showed, with its fingerprint and evidence. | writer | write | no | yes |
+| [`knowledge.source.worker_register`](operations/knowledge.md#knowledgesourceworker_register) | Register the worker source a preview showed, with its fingerprint and evidence. | writer | write, no replay | no | yes |
 | [`knowledge.source.worker_resources`](operations/knowledge.md#knowledgesourceworker_resources) | List or search the resources of the caller's own worker account; nothing is stored. | writer | idempotent, no replay | no |  |
 | [`knowledge.source.worker_unlink`](operations/knowledge.md#knowledgesourceworker_unlink) | Unlink a reader's worker account from a worker source. | viewer | idempotent | no | yes |
 | [`knowledge.suites.add_draft`](operations/knowledge.md#knowledgesuitesadd_draft) | File a draft case for the regression suite that covers a memory key. | writer | idempotent | no | yes |
 | [`knowledge.suites.dismiss_drafts`](operations/knowledge.md#knowledgesuitesdismiss_drafts) | Dismiss pending drafts of one suite. | admin | idempotent | hidden | yes |
-| [`knowledge.suites.get`](operations/knowledge.md#knowledgesuitesget) | One revision of a suite with its cases; the current one by default, and with it the suite's pending drafts. | admin | idempotent | hidden |  |
+| [`knowledge.suites.get`](operations/knowledge.md#knowledgesuitesget) | One revision of a suite with its cases; the current one by default, and with it the suite's pending drafts, and the ids of its cases whose pinned evidence drifted. | admin | idempotent | hidden |  |
 | [`knowledge.suites.list`](operations/knowledge.md#knowledgesuiteslist) | The current revision of every suite of the namespace and how many drafts of it are pending, with no case text or id. | admin | idempotent | hidden |  |
 | [`knowledge.suites.publish`](operations/knowledge.md#knowledgesuitespublish) | Publish one frozen revision of a namespace's regression suite: the memory keys, key prefixes and documents it covers, and the cases a change to them must not break. | admin | idempotent | hidden | yes |
 | [`knowledge.suites.results`](operations/knowledge.md#knowledgesuitesresults) | The state of one content of a memory key or of a document under the suite that covers it, with the newest result set for that content at the suite's current revision. | admin | idempotent | hidden |  |
@@ -611,6 +628,18 @@ Fields for every `learnings` op: [operations/learnings.md](operations/learnings.
 | [`learnings.list`](operations/learnings.md#learningslist) | List learnings candidates by status (pending by default, promoted, rejected). | viewer | read | hidden |  |
 | [`learnings.quality`](operations/learnings.md#learningsquality) | Per-namespace approve-ratio rollup of the learnings queue. | viewer | read | no |  |
 | [`learnings.review`](operations/learnings.md#learningsreview) | Approve or reject a pending learning. | admin | idempotent | hidden | yes |
+
+### live
+
+Fields for every `live` op: [operations/live.md](operations/live.md).
+
+| Operation | Summary | Role | Kind | Listed under `all` | Audit |
+| --- | --- | --- | --- | --- | --- |
+| [`live.source.add`](operations/live.md#livesourceadd) | Register a ClickHouse database for live reads, or re-add one to change it. | admin | write | hidden | yes |
+| [`live.source.check`](operations/live.md#livesourcecheck) | Run a live source's checklist again with its stored credential, and store what it found: a passing run keeps the source serving for live_registration_check_max_age_s, a failing one refuses it until a… | admin | write | no | yes |
+| [`live.source.list`](operations/live.md#livesourcelist) | List the namespace's live sources. | viewer | read | no |  |
+| [`live.source.remove`](operations/live.md#livesourceremove) | Remove a live source and its stored credential; without `apply`, say what would be removed. | admin | write | hidden | yes |
+| [`live.source.rotate`](operations/live.md#livesourcerotate) | Replace a live source's credential. | admin | write | hidden | yes |
 
 ### memory
 
@@ -638,9 +667,9 @@ Fields for every `memory` op: [operations/memory.md](operations/memory.md).
 | [`memory.consolidate_apply`](operations/memory.md#memoryconsolidate_apply) | Write the clusters a `memory.consolidate` dry run previewed, with no model call. | writer | idempotent | no | yes |
 | [`memory.copy_rule.delete`](operations/memory.md#memorycopy_ruledelete) | Delete a copy rule. | writer | idempotent | hidden | yes |
 | [`memory.copy_rule.list`](operations/memory.md#memorycopy_rulelist) | List the namespace's copy rules by id, or the one named. | viewer | read | no |  |
-| [`memory.copy_rule.run`](operations/memory.md#memorycopy_rulerun) | Preview a copy rule memory by memory, or with `dry_run: false` propose each new match. | writer | write | no | yes |
+| [`memory.copy_rule.run`](operations/memory.md#memorycopy_rulerun) | Preview a copy rule memory by memory, or with `dry_run: false` propose each new match for review. | writer | write | no | yes |
 | [`memory.copy_rule.set`](operations/memory.md#memorycopy_ruleset) | Save a copy rule in the namespace it writes into, or consent to its schedule; a field left out stores its default, except `schedule_hours`, which keeps the schedule. | writer | idempotent | hidden | yes |
-| [`memory.copy_to`](operations/memory.md#memorycopy_to) | Self-service copy of a memory into another namespace. | writer | write | no | yes |
+| [`memory.copy_to`](operations/memory.md#memorycopy_to) | Write a live copy of a memory into another namespace now, with no review. | writer | write | no | yes |
 | [`memory.cross_promote`](operations/memory.md#memorycross_promote) | Cross-namespace promotion with provenance. | viewer | write | no | yes |
 | [`memory.dedup_collapse`](operations/memory.md#memorydedup_collapse) | Collapse every duplicate pair of a namespace onto its canonical — no LLM, every key kept, nothing tombstoned. | writer | idempotent | hidden | yes |
 | [`memory.dedup_list`](operations/memory.md#memorydedup_list) | List clusters of status='duplicate' rows in a namespace. | admin | idempotent | hidden |  |
@@ -696,7 +725,7 @@ Fields for every `memory` op: [operations/memory.md](operations/memory.md).
 | [`memory.resolve_orphan_duplicates`](operations/memory.md#memoryresolve_orphan_duplicates) | Scan (org, namespace) for orphaned duplicate rows and re-activate them. | writer | idempotent | yes | yes |
 | [`memory.restore`](operations/memory.md#memoryrestore) | Reverse automatic retirement when no deletion or erasure refusal blocks the value. | writer | idempotent | yes | yes |
 | [`memory.search`](operations/memory.md#memorysearch) | Search the namespace's memories. | viewer | read | hidden |  |
-| [`memory.search_trace`](operations/memory.md#memorysearch_trace) | Same shape as memory.search; returns the vector leg's per-candidate scoring breakdown (no fusion, assembly or reranker). | viewer | read | hidden |  |
+| [`memory.search_trace`](operations/memory.md#memorysearch_trace) | Same shape as memory.search, less `coverage`; returns the vector leg's per-candidate scoring breakdown (no fusion, assembly or reranker). | viewer | read | hidden |  |
 | [`memory.search_trace_log`](operations/memory.md#memorysearch_trace_log) | Read loom.search_trace_log for a namespace (requires the telemetry flag). | viewer | read | yes |  |
 | [`memory.set`](operations/memory.md#memoryset) | Save a durable fact to Loom, which teammates and the user's other tools share. | writer | idempotent | yes |  |
 | [`memory.set_aside`](operations/memory.md#memoryset_aside) | Set aside a requirement, hypothesis, experiment or decision the team no longer pursues, with a reason (priority, constraint, scope, premise, other) and a note. | writer | idempotent | no | yes |
@@ -761,9 +790,9 @@ Fields for every `namespace` op: [operations/namespace.md](operations/namespace.
 | [`namespace.list`](operations/namespace.md#namespacelist) | List the org's namespaces with their settings, but for the collections and the restricted namespaces the caller cannot read. | org_admin | idempotent, no replay | hidden |  |
 | [`namespace.list_categories`](operations/namespace.md#namespacelist_categories) | Enumerate registered categories with item counts. | viewer | read | no |  |
 | [`namespace.list_mine`](operations/namespace.md#namespacelist_mine) | List namespaces the caller is a member of (own + granted). | viewer | read | yes |  |
-| [`namespace.list_ontology`](operations/namespace.md#namespacelist_ontology) | List the ontology terms (entity and relation kinds) registered for a namespace. | viewer | read | no |  |
+| [`namespace.list_ontology`](operations/namespace.md#namespacelist_ontology) | List the ontology terms (entity and relation kinds) registered for a namespace, with the seed relations the namespace does not register itself. | viewer | read | no |  |
 | [`namespace.mark_seen`](operations/namespace.md#namespacemark_seen) | Record a visit to a namespace, clearing its new mark. | viewer | idempotent | no |  |
-| [`namespace.register`](operations/namespace.md#namespaceregister) | Create a shared memory workspace within an org; caller (a delegated token: its creator) becomes admin. | viewer | idempotent | yes | yes |
+| [`namespace.register`](operations/namespace.md#namespaceregister) | Create a shared memory workspace within an org; on a new name the caller (a delegated token: its creator) becomes admin. | viewer | idempotent | yes | yes |
 | [`namespace.register_category`](operations/namespace.md#namespaceregister_category) | Register a category in a namespace. | writer | write | no | yes |
 | [`namespace.register_ontology`](operations/namespace.md#namespaceregister_ontology) | Register an entity type or relation verb for a namespace. | admin | idempotent | yes | yes |
 | [`namespace.restore`](operations/namespace.md#namespacerestore) | Restore a snapshot payload into a target namespace. | viewer | idempotent | hidden | yes |
@@ -820,11 +849,13 @@ Fields for every `org` op: [operations/org.md](operations/org.md).
 | [`org.list`](operations/org.md#orglist) |  | platform_admin | idempotent | hidden |  |
 | [`org.model_calls`](operations/org.md#orgmodel_calls) | The org's current setting; enabled and unlocked when it was never set. | org_admin | idempotent | no |  |
 | [`org.retention`](operations/org.md#orgretention) | The org's default retention; 0 when it was never set. | org_admin | idempotent | no |  |
+| [`org.scim.issue`](operations/org.md#orgscimissue) |  | org_admin | write, no replay | hidden | yes |
+| [`org.scim.revoke`](operations/org.md#orgscimrevoke) |  | org_admin | idempotent | hidden | yes |
 | [`org.set_model_calls`](operations/org.md#orgset_model_calls) | Switch the org's model calls off or on. | org_admin | idempotent | no | yes |
 | [`org.set_retention`](operations/org.md#orgset_retention) | Set the org's default retention. | org_admin | idempotent | no | yes |
 | [`org.sso.delete`](operations/org.md#orgssodelete) | Remove one of the org's OIDC sign-in connections; a platform admin, or an org admin on a token of their own, may call it. | org_admin | idempotent | no | yes |
 | [`org.sso.get`](operations/org.md#orgssoget) | The org's own OIDC sign-in connections, each with whether it signs people in now and never its client secret; for the org's admins. | org_admin | idempotent | no |  |
-| [`org.sso.set`](operations/org.md#orgssoset) | A field left out keeps its stored value on a change, or takes its default on a create. | org_admin | idempotent, no replay | no | yes |
+| [`org.sso.set`](operations/org.md#orgssoset) | A field left out keeps its stored value on a change, or takes its default on a create. | org_admin | idempotent, no replay | hidden | yes |
 | [`org.update`](operations/org.md#orgupdate) | At its version: rename an org's display name, reissue its owner claim, make an account of the org an org admin, revoke an org admin, ending its org admin tokens in the org, or suspend or reactivate… | platform_admin | idempotent, no replay | hidden | yes |
 
 ### policy
@@ -1004,12 +1035,13 @@ Fields for every `tracker` op: [operations/tracker.md](operations/tracker.md).
 | [`tracker.links`](operations/tracker.md#trackerlinks) | Which PR probably fixed this issue — or which issue this PR probably fixed — when nobody wrote the link down. | viewer | read | no |  |
 | [`tracker.release`](operations/tracker.md#trackerrelease) | Release readiness for one version (`26.3`): the blocker rows with their status and the latest health snapshot. | viewer | read | no |  |
 | [`tracker.similar`](operations/tracker.md#trackersimilar) | The reports that already say it: duplicate and related issues / PRs for a pasted report (`text`), an existing item (`issue_number` — its own title, body, component, versions and error code become the… | viewer | read | no |  |
-| [`tracker.source.add`](operations/tracker.md#trackersourceadd) | Register a tracker source: a ClickHouse endpoint and database holding the record contract (docs/features/tracker/record-contract.md), a read-only credential, and the tracker namespaces that read it. | writer | write | no | yes |
+| [`tracker.source.add`](operations/tracker.md#trackersourceadd) | Register a tracker source: a ClickHouse endpoint and database holding the record contract (docs/features/tracker/record-contract.md), a read-only credential, and the tracker namespaces that read it. | writer | write | hidden | yes |
 | [`tracker.source.check`](operations/tracker.md#trackersourcecheck) | Run the record-contract check on a configured tracker source now: the same read the boot gate runs, its verdict cached. | viewer | read | no |  |
-| [`tracker.source.inspect`](operations/tracker.md#trackersourceinspect) | Connect with a read-only credential and say what the database holds — every table the user can read, its columns and types — plus a first mapping of it onto loom's logical model. | viewer | read | no |  |
+| [`tracker.source.inspect`](operations/tracker.md#trackersourceinspect) | Connect with a read-only credential and say what the database holds — every table the user can read, its columns and types — plus a first mapping of it onto loom's logical model. | viewer | read | hidden |  |
 | [`tracker.source.list`](operations/tracker.md#trackersourcelist) | The tracker sources of an org: every configured source with its contract verdict, breaker and freshness, and the tracker namespaces reading it — each with the directory row's effective join rule and… | viewer | read | no |  |
 | [`tracker.source.remove`](operations/tracker.md#trackersourceremove) | Retire a registered tracker source and its namespaces. | writer | idempotent | no | yes |
-| [`tracker.source.rotate`](operations/tracker.md#trackersourcerotate) | Replace a registered source's credential. | writer | write | no | yes |
+| [`tracker.source.rotate`](operations/tracker.md#trackersourcerotate) | Replace a registered source's credential. | writer | write | hidden | yes |
+| [`tracker.source.set_audience`](operations/tracker.md#trackersourceset_audience) | Declare which restricted rows one restricted namespace of a registered tracker source serves. | writer | idempotent | hidden | yes |
 | [`tracker.source.set_mapping`](operations/tracker.md#trackersourceset_mapping) | Change a registered tracker's mapping, with the same checks as add; `mapping: null` returns it to the views case. | writer | idempotent | no | yes |
 | [`tracker.test_signal`](operations/tracker.md#trackertest_signal) | Flaky, regression or infrastructure? | viewer | read | no |  |
 

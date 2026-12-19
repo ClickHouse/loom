@@ -68,8 +68,12 @@ def test_revoking_the_jti_kills_exactly_that_token(monkeypatch: pytest.MonkeyPat
     a = mint_token("sa:bot", "acme", ["shop"], ["viewer"], secret=_SECRET)
     b = mint_token("sa:bot", "acme", ["shop"], ["viewer"], secret=_SECRET)
     monkeypatch.setattr(revocation, "_revoked_jtis", frozenset({_claims(a)["jti"]}))
-    with pytest.raises(TokenError, match="jti .* is revoked"):
+    with pytest.raises(TokenError, match="jti .* is revoked") as refused:
         verify_token(a, secret=_SECRET)
+    # The refusal says what to do: the token never works again.
+    assert str(refused.value).endswith(
+        "is revoked; it no longer signs in: sign in again or use another token"
+    )
     assert verify_token(b, secret=_SECRET).subject == "sa:bot"
 
 
@@ -95,8 +99,12 @@ def test_verify_kills_the_old_mint_and_keeps_the_re_mint(monkeypatch: pytest.Mon
     payload = {**_claims(fresh), "iat": cutoff - 3600, "jti": new_jti()}  # minted an hour before
     old = pyjwt.encode(payload, _SECRET, algorithm="HS256", headers={"kid": "override"})
     monkeypatch.setattr(revocation, "_revoked_before", {"sa:clickgap": cutoff})
-    with pytest.raises(TokenError, match="sub 'sa:clickgap' is revoked"):
+    with pytest.raises(TokenError, match="sub 'sa:clickgap' is revoked") as refused:
         verify_token(old, secret=_SECRET)
+    # A principal revoked outright gets no new token either, so the next step names both.
+    assert str(refused.value).endswith(
+        "is revoked; get a new token, or ask an org admin if a new one is refused too"
+    )
     assert verify_token(fresh, secret=_SECRET).subject == "sa:clickgap"
 
 

@@ -262,6 +262,23 @@ class TestStateDelta:
         cleared = sc.apply_state_delta(row, SID, SID, StateDelta(retention_after={}))
         assert sc.retention_after_of(cleared, 7) is None
 
+    def test_an_owed_purge_keeps_its_highest_revision_until_a_purge_covers_it(self) -> None:
+        """Fails when a settled purge of an older revision drops a newer one still owed,
+        when another writer's delta (a change id, the counts) loses the owed purges, or
+        when an entry that does not read stays to make the source due at every pass."""
+        a, b = "slack://T1/C1/1.0", "slack://T1/C1/2.0"
+        row = sc.apply_state_delta(None, "", SID, StateDelta(owed_add={a: 2, b: 3}))
+        row = sc.apply_state_delta(row, SID, SID, StateDelta(owed_add={a: 4, b: 1}))
+        assert sc.purge_owed(row) == {a: 4, b: 3}
+        row = sc.apply_state_delta(row, SID, SID, StateDelta(add_unsettled=("pc_1",)))
+        row = sc.apply_state_delta(row, SID, SID, StateDelta(owed_drop={a: 2, b: 3}))
+        assert sc.purge_owed(row) == {a: 4} and row["unsettled"] == ["pc_1"]
+        row = sc.apply_state_delta(row, SID, SID, StateDelta(owed_drop={a: 4}))
+        assert "purge_owed" not in row
+        odd = {"purge_owed": {a: "2", b: True, "": 3, "slack://T1/C1/3.0": 0}}
+        assert sc.purge_owed(odd) == {}
+        assert "purge_owed" not in sc.apply_state_delta(odd, SID, SID, StateDelta())
+
     def test_one_id_is_no_sequence_of_ids(self) -> None:
         with pytest.raises(TypeError):
             StateDelta(add_unsettled="pc_1")  # type: ignore[arg-type]

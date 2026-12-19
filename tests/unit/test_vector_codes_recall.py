@@ -20,7 +20,7 @@ from scripts.ops import vector_codes_recall as vcr
 from server.core import runtime_overrides, secrets_at_rest, settings_overrides
 from server.core.embedding_space import fingerprint
 from server.core.schema.vector_codec_ddl import CODED_TABLES
-from server.core.vectors import code_tables, quantized_setting
+from server.core.vectors import code_tables
 from server.insights.api.models_provider_setup import ProviderSetupInput
 from server.insights.app import provider_runtime
 from server.insights.app.provider_credentials import seal_configuration
@@ -48,7 +48,6 @@ class FakeCH:
     def __init__(self, dim: int = 3072) -> None:
         self.calls: list[tuple[str, dict[str, Any], dict[str, Any] | None]] = []
         self.configs: list[dict[str, Any]] = []
-        self.replicas = (1, 1)
         self.labels: list[tuple[str, int, int]] = [(CACHE, dim, 100)]
         self.codecs = {
             (t, c): f"CODEC(Quantized('rabitq', {dim}, 0))"
@@ -71,8 +70,6 @@ class FakeCH:
         if "loom.provider_configuration" in sql:
             cols = ["config_id", "parent_id", "state", "envelope", "progress", "version"]
             return _Result(cols, [tuple(r.get(c, "") for c in cols) for r in self.configs])
-        if "clusterAllReplicas" in sql:
-            return _Result(["replicas", "with_setting"], [self.replicas])
         if "GROUP BY model, dim" in sql:
             return _Result(["model", "dim", "n"], list(self.labels))
         if sql.startswith("SELECT key FROM loom.embedding_cache"):
@@ -139,7 +136,6 @@ def fresh(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setattr(settings, "code_search_vector_models", "")
     monkeypatch.setattr(settings, "code_search_vector_model_default", "")
     monkeypatch.setattr(provider_runtime, "_environment_settings", None)
-    monkeypatch.setattr(quantized_setting, "_quantized_codes_supported", None)
     monkeypatch.setattr(runtime_overrides, "load", _snapshot({}))
     monkeypatch.setattr(
         secrets_at_rest.settings, "jwt_secret", "a-test-signing-secret-of-40-chars-x"
@@ -190,18 +186,11 @@ def test_distance_recall_counts_by_distance_against_the_exact_rows() -> None:
 # -- the statements and their settings -----------------------------------------------
 
 
-def test_reads_state_their_codes_setting_without_the_boot_probe(
-    capsys: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    async def every_replica(ch: Any) -> bool:
-        return True  # the precondition holds; the module global stays unset
-
-    quantized_setting.set_quantized_codes_supported(None)
-    monkeypatch.setattr(quantized_setting, "probe_vector_search_settings", every_replica)
+def test_reads_state_their_codes_setting(capsys: Any) -> None:
     ch = FakeCH()
     counting(ch)
     rc, _ = run(ch, "--read", "fact_leg", capsys=capsys)
-    assert rc == 0 and quantized_setting.quantized_codes_state() is None
+    assert rc == 0
     coded, exact = ch.probes(1), ch.probes(0)
     assert len(coded) == len(exact) == vcr.PROBES
     assert coded[0][2] == {
@@ -720,15 +709,6 @@ def test_a_plain_column_is_reported_and_does_not_block(capsys: Any) -> None:
     assert rc == 0
 
 
-def test_a_replica_without_the_codes_setting_exits_2(capsys: Any) -> None:
-    ch = FakeCH()
-    ch.replicas = (3, 2)
-    counting(ch)
-    rc, out = run(ch, capsys=capsys)
-    assert rc == 2 and "vector_search_use_quantized_codes" in out
-    assert not any("cosineDistance" in c[0] for c in ch.calls)
-
-
 def test_a_codec_of_another_width_exits_2(capsys: Any) -> None:
     ch = FakeCH()
     ch.codecs[("memory_embeddings", "embedding")] = "CODEC(Quantized('rabitq', 1536, 0))"
@@ -1023,6 +1003,7 @@ def test_the_unprobed_entries_hold_their_reasons() -> None:
         "tie_group": "reinterpretAsUInt64({score_sql()}) = {{bits:UInt64}}",
         "keys_tie_group": "{KEYS_MATCHED_N} = {{matched_n:UInt32}}",
         "group_nearest": "reinterpretAsUInt64({score_sql(tokens)}) = {{bits:UInt64}}",
+        "level_nearest": "{LEX_SCORE} = {{level:Float64}}",
     }
     for site in (*vcr.SKIPPED_SHAPES, *vcr.BOUNDED_READS):
         assert shapes[site.function] in _function_source(site.file, site.function), site.name
@@ -1236,9 +1217,8 @@ def test_the_conflict_read_limits_are_the_ones_the_sites_bind() -> None:
     from server.memory.store import conflict_resolver
 
     ch = _Capture()
-    asyncio.run(
-        conflicts.nearest_peer_rows(ch, {"max_dist": 0.5}, write_scope=fact_scope.EVERYWHERE_KEY)
-    )
+    params = {"org": "o", "ns": "n", "max_dist": 0.5}
+    asyncio.run(conflicts.nearest_peer_rows(ch, params, write_scope=fact_scope.EVERYWHERE_KEY))
     assert ch.sent[0]["k"] == _limit("memory_set_peer_scan")
 
     ch = _Capture()

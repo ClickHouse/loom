@@ -721,7 +721,7 @@ async def test_a_user_export_shows_an_erasure_row_as_audit_list_does() -> None:
     assert kept(rows) == sorted(holding & set(_kept(["vault"], col_read=False, namespace=None)))
     assert {("erasure.started", "e-hidden"), ("erasure.exported", "x-user")} <= holding
     unread = exports.Shown(hidden=("*",))
-    rows = await exports.export_audit_namespace(
-        "dev", "-", limit=1000, shown=unread, ch=_AuditLog()
+    rows = await exports.export_audit_namespaces(
+        "dev", ["-"], limit=1000, shown=unread, ch=_AuditLog()
     )
     assert kept(rows) == [("org.update", "o-1")]

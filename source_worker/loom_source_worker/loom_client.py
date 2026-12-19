@@ -57,8 +57,9 @@ class RateLimited(LoomError):
 
 _RAISED: dict[str, type[LoomError]] = {"CLAIM_LOST": ClaimLost, "UNKNOWN_OP": OpsUnavailable}
 # The answers that ask the caller to wait `retry_after_s`: the op's rate class is
-# spent, or the model gateway paces the embedding call of a put.
-_WAIT = frozenset({"RATE_LIMITED", "MODEL_CALL_DEFERRED"})
+# spent, the server process sheds the worker protocol to keep room for interactive
+# requests, or the model gateway paces the embedding call of a put.
+_WAIT = frozenset({"RATE_LIMITED", "SERVER_BUSY", "MODEL_CALL_DEFERRED"})
 # The code of an HTTP refusal whose body names none: a limiter or a request cap in
 # front of the server, and the transport's own check of a request body.
 _UNCODED = {429: "RATE_LIMITED", 413: "PAYLOAD_TOO_LARGE", 422: "VALIDATION_FAILED"}

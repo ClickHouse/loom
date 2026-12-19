@@ -1,11 +1,13 @@
 """The cause words of legal holds: the server's literals, the SDK's copy and the
 dashboard's copy say the same, and the SDK and the dashboard add the same by-clauses.
-The dashboard's literals are read from `frontend/src/lib/legalHolds.ts`."""
+The dashboard's mirrored sources a hold may name are the server's too. The dashboard's
+literals are read from `frontend/src/lib/legalHolds.ts`."""
 
 from __future__ import annotations
 
 import re
 from pathlib import Path
+from typing import get_args
 
 from loom import cli_holds
 
@@ -27,6 +29,55 @@ def _ts_list(name: str) -> tuple[str, ...]:
     body = re.search(rf"export const {name}: readonly string\[\] = \[(.*?)\];", text, re.S)
     assert body, name
     return tuple(re.findall(r'"([^"]+)"', body.group(1)))
+
+
+def _ts_lists(name: str) -> dict[str, tuple[str, ...]]:
+    """A `export const NAME: Record<string, readonly string[]> = {...};` literal."""
+    text = TS.read_text()
+    body = re.search(
+        rf"export const {name}: Record<string, readonly string\[\]> = \{{(.*?)\}};", text, re.S
+    )
+    assert body, name
+    return {
+        key: tuple(re.findall(r'"([^"]+)"', values))
+        for key, values in re.findall(r"^\s*(\w+): \[(.*?)\],$", body.group(1), re.M)
+    }
+
+
+def test_the_dashboard_offers_the_mirrored_sources_the_server_holds() -> None:
+    """The Place hold dialog enables a mirrored source exactly when the server's
+    `mirror_synced` lets a hold name it; a drift would offer one the server refuses
+    with `source_not_held`, or hide one it accepts."""
+    from server.knowledge.api.models_sources import KnowledgeSourceAddInput
+    from server.knowledge.domain.sources import (
+        KINDS,
+        MIRRORED_ACCESS,
+        KnowledgeSource,
+        mirror_synced,
+    )
+
+    modes = get_args(KnowledgeSourceAddInput.model_fields["credential_mode"].annotation)
+
+    def synced(kind: str, mode: str) -> bool:
+        src = KnowledgeSource(
+            org="acme",
+            namespace="eng",
+            name="s",
+            kind=kind,
+            source_id="id-s",
+            credential_mode=mode,
+            access=MIRRORED_ACCESS,
+            mirror="m",
+        )
+        return mirror_synced(src)
+
+    server = {
+        kind: synced_modes
+        for kind in KINDS
+        if (synced_modes := tuple(m for m in modes if synced(kind, m)))
+    }
+    assert _ts_lists("MIRROR_SYNCED_MODES") == server
+    assert server  # the table is read, not empty on both sides
 
 
 def test_the_three_copies_say_the_same() -> None:

@@ -75,8 +75,14 @@ describe("the rail reads as groups", () => {
       "profile",
     ]);
     expect(RAIL_GROUPS[1].items.map((i) => i.id)).toEqual(["sessions", "runs", "tasks", "sharing"]);
-    expect(RAIL_GROUPS[2].items.map((i) => i.id)).toEqual(["code"]);
+    expect(RAIL_GROUPS[2].items.map((i) => i.label)).toEqual(["Repositories", "Document sources"]);
     expect(SETTINGS_ITEM).toMatchObject({ id: "setup", label: "Settings" });
+  });
+
+  // Fails when two entries share a React key: Documents and Document sources open one view.
+  it("keys every entry apart", () => {
+    const keys = MAIN.map((m) => m.key ?? m.id);
+    expect(new Set(keys).size).toBe(keys.length);
   });
 
   it("Recall, Copy rules, Namespaces in your org and Graph are not rail destinations but stay resolvable views", () => {

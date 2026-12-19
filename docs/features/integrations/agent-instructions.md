@@ -176,8 +176,9 @@ a section of it.
 
 `loom instructions sync` copies one instruction file into the files the other coding
 agents read, so a repository keeps its rules in one place. It is a command of the Python
-SDK (`pip install clickhouse-loom`; the server's `loom` command hands it over), and it
-reads and writes files only: no server, no sign-in.
+SDK (`pip install clickhouse-loom`, which runs it as `python -m loom instructions sync`;
+the server package's `loom` command hands it over), and it reads and writes files only:
+no server, no sign-in.
 
 ```bash
 loom instructions sync --client copilot,cursor            # dry run: each file's diff

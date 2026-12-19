@@ -1019,6 +1019,7 @@ describe("identifying headers and the response envelope", () => {
       serverTimingMs: 12.5,
       rateLimit: { limit: 100, remaining: 99, resetAtMs: 6000 },
       attempts: 1,
+      replayed: false,
     });
     const client = new LoomClient(t);
     const r2 = await client.callWithResponse("memory.get", { org: "o", namespace: "n", agent: "a", memory_key: "k" });

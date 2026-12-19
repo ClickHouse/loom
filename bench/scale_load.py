@@ -97,17 +97,23 @@ def _env(path: str) -> dict[str, str]:
     return out
 
 
+def ch_kwargs(env: dict[str, str]) -> dict[str, Any]:
+    """The connection arguments of the harness's ClickHouse, for `get_client` and
+    `get_async_client` alike."""
+    return {
+        "host": env.get("LOOM_CH_HOST", "localhost"),
+        "port": int(env.get("LOOM_CH_PORT", "8123")),
+        "username": env.get("LOOM_CH_USER", "loom"),
+        "password": env.get("LOOM_CH_PASSWORD", "loomdev"),
+        "send_receive_timeout": 3600,
+    }
+
+
 def ch_client(env: dict[str, str]) -> Any:
     import clickhouse_connect
 
     return clickhouse_connect.get_client(
-        host=env.get("LOOM_CH_HOST", "localhost"),
-        port=int(env.get("LOOM_CH_PORT", "8123")),
-        username=env.get("LOOM_CH_USER", "loom"),
-        password=env.get("LOOM_CH_PASSWORD", "loomdev"),
-        database="loom",
-        send_receive_timeout=3600,
-        settings={"max_execution_time": 0},
+        **ch_kwargs(env), database="loom", settings={"max_execution_time": 0}
     )
 
 
@@ -200,10 +206,11 @@ async def own_pg_stores(pg: Any) -> None:
         )
 
 
-def _insert_keys(ch: Any, keys: str) -> None:
+def _insert_keys(ch: Any, keys: str, *, vectors: bool = True) -> None:
     """Insert the keys of `keys` (`_key_cte`): every version into `loom.memory`, which its
     views `memory_versions_mv` and `memory_code_link_queue_mv` copy (the table's own part
-    keeps each key's head alone), and the head's vectors into `loom.memory_embeddings`."""
+    keeps each key's head alone), and, with `vectors`, the head's vectors into
+    `loom.memory_embeddings`."""
     ch.command(
         f"""
         INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,
@@ -218,6 +225,8 @@ def _insert_keys(ch: Any, keys: str) -> None:
         """,
         settings={"max_insert_threads": 8, "max_threads": 16},
     )
+    if not vectors:
+        return
     # The head's vectors; one row per key (the sort key holds no version).
     ch.command(
         f"""
@@ -240,9 +249,10 @@ def _insert_keys(ch: Any, keys: str) -> None:
     )
 
 
-def load_ch(args: argparse.Namespace, ch: Any = None) -> None:
+def load_ch(args: argparse.Namespace, ch: Any = None, *, vectors: bool = True) -> None:
     """Load `args.rows` keys. `ch`: the client of a ClickHouse the caller started, in
-    place of the one the env file names."""
+    place of the one the env file names. `vectors=False` loads the versions alone, for a
+    run that reads no memory vector."""
     ch = ch or ch_client(_env(args.env))
     own_stores(ch)
     batch = args.batch
@@ -260,7 +270,7 @@ def load_ch(args: argparse.Namespace, ch: Any = None) -> None:
             args.users,
             args.versions,
         )
-        _insert_keys(ch, keys)
+        _insert_keys(ch, keys, vectors=vectors)
         done = start + count - args.offset
         rate = done / (time.monotonic() - t0)
         print(f"loaded {done:,}/{args.rows:,} keys ({rate:,.0f}/s)", flush=True)
@@ -604,16 +614,17 @@ def active_parts(ch: Any) -> dict[str, Any]:
     return {r[0]: {"parts": r[1], "rows": r[2], "bytes": r[3], "uncompressed": r[4]} for r in rows}
 
 
-def flush_logs(ch: Any, attempts: int = 10, log: str = "") -> None:
+def flush_logs(ch: Any, attempts: int = 10, log: str = "", cluster: str = "") -> None:
     """`SYSTEM FLUSH LOGS`, waiting out a ClickHouse that is short of memory right after a
     load (code 241) for up to `attempts` tries, 5 s apart. `log` flushes that system log
     alone: after a heavy read load a flush of every log can outlast ClickHouse's 180 s
-    limit on the trace log."""
+    limit on the trace log. `cluster` flushes it on every replica of that cluster."""
     from clickhouse_connect.driver.exceptions import DatabaseError
 
+    on = f" ON CLUSTER '{cluster}'" if cluster else ""
     for attempt in range(attempts):
         try:
-            ch.command(f"SYSTEM FLUSH LOGS {log}".rstrip())
+            ch.command(f"SYSTEM FLUSH LOGS{on} {log}".rstrip())
             return
         except DatabaseError as e:
             if "Code: 241." not in str(e) or attempt == attempts - 1:

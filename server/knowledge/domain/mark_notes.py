@@ -26,7 +26,7 @@ from server.core.invisible_chars import json_literal
 from server.erasure.domain.scopes import ERASED
 from server.knowledge.domain import marks as marks_domain
 from server.knowledge.domain.decision_links import DECISIONS_MAX, ChangeKind, parse_ref
-from server.knowledge.domain.document_links import REPLACES_MAX, UNVERIFIED
+from server.knowledge.domain.document_links import UNVERIFIED
 from server.knowledge.domain.frontmatter import MULTILINE, PROPERTY
 from server.knowledge.domain.sections import ALT_SEPARATOR
 from server.knowledge.domain.sources import SOURCE_METADATA_OWNERS
@@ -700,11 +700,6 @@ REFUSALS: dict[str, str] = {
     "hidden_visible_person_only": (
         "Only a person can choose which hidden passages agents read. Tell the user."
     ),
-    # A write every live replica must understand, before every replica runs its migration
-    # (503, retried after 30 s).
-    "rollout_incomplete": (
-        "Not every replica runs this version yet. Finish the rollout, then retry."
-    ),
     # A `hidden_visible` entry that is not a passage the document holds now (422).
     "hidden_passage_unknown": (
         "Entry {index} of hidden_visible names no hidden passage this document holds now; "
@@ -743,6 +738,17 @@ REFUSALS: dict[str, str] = {
     # cannot write, malformed, the document itself or named twice (422); `{field}` is the
     # entry's field path. One text for every case.
     "replaces_unknown": "Not written: {field} names no document you can write.",
+    # A `derived_from` list longer than knowledge_derived_from_max (422); `{field}` is the
+    # list's path (`derived_from`, `entries[2].derived_from`).
+    "derived_from_limit": (
+        "Not written: {field} names {n} sources; a write may name at most {max} "
+        "(setting knowledge_derived_from_max)."
+    ),
+    # A `replaces` list longer than knowledge_replaces_max (422); `{field}` as above.
+    "replaces_limit": (
+        "Not written: {field} names {n} documents; a write may replace at most {max} "
+        "(setting knowledge_replaces_max)."
+    ),
     # A built-from confirm whose `seen_source` is not the source's live revision (or its
     # last one, deleted); nothing of the call was written.
     "confirm_source_moved_on": (
@@ -1083,10 +1089,13 @@ def replaced_line(replacer: ServedReplacer) -> str:
     return TEMPLATES["replaced.readable"].format(named=named)
 
 
-def link_warning_text(w: LinkWarning) -> str:
-    """Why a frontmatter replaces entry was stored but not linked, in one sentence."""
+def link_warning_text(w: LinkWarning, *, replaces_max: int) -> str:
+    """Why a frontmatter replaces entry was stored but not linked, in one sentence. A
+    `limit_exceeded` warning names `replaces_max`, the setting as it is now, which may
+    differ from the one in force when the warning was stored; its `detail` keeps the
+    count it was raised on."""
     if w.code == "limit_exceeded":
-        return TEMPLATES["link_warning.limit_exceeded"].format(max=REPLACES_MAX)
+        return TEMPLATES["link_warning.limit_exceeded"].format(max=replaces_max)
     if w.code == "replaces_unknown" and w.detail == UNVERIFIED:
         return TEMPLATES["link_warning.replaces_unverified"].format(key=w.key, declared=w.declared)
     return TEMPLATES[f"link_warning.{w.code}"].format(

@@ -25,6 +25,7 @@
 // closed sets the verdicts name in code-contract.mjs, the GitHub issue search
 // in tracker-shunt.mjs.
 
+import { withoutTrailing, withoutTrailingSlashes } from "./end-strip.mjs";
 import { INVISIBLE_RANGES } from "./invisible-ranges.mjs";
 
 export const DEFAULT_MAX_LINES = 800;
@@ -123,22 +124,6 @@ const INVISIBLE = new RegExp(`[${INVISIBLE_CLASS}]`, "gu");
 const SPACE = "[\\s\\x1c-\\x1f\\x85]";
 const LEADING_SPACE = new RegExp(`^${SPACE}+`);
 const A_SPACE = new RegExp(SPACE);
-const A_SLASH = /\//;
-
-/** `value` without the run of characters `one` matches at its end. An index
- *  walks back from the end: a pattern anchored at the end is tried again from
- *  each character of a run that does not end the value, which costs the
- *  square of that run. */
-function withoutTrailing(value, one) {
-  let end = value.length;
-  while (end > 0 && one.test(value[end - 1])) end--;
-  return value.slice(0, end);
-}
-
-/** `value` without the slashes at its end. */
-export function withoutTrailingSlashes(value) {
-  return withoutTrailing(value, A_SLASH);
-}
 
 /** The end of `pattern` matched at `at` in `value`, -1 when it does not match there. */
 function endAt(pattern, value, at) {
@@ -154,9 +139,8 @@ function endAt(pattern, value, at) {
  *  authority up to its last `@`; while what remains holds a `:` followed by
  *  anything but a port, it takes the text through the next `@` (a user info
  *  that holds a raw `/`, `?` or `#`). A value that does not start with a
- *  scheme is read as given, the login of `user@host:path` included. The
- *  plugin's reductions (`repoSlug`, `repoIdentity` in lib/loom-client.mjs, the
- *  candidates of lib/repo-scope.mjs) reduce the value read here. */
+ *  scheme is read as given, the login of `user@host:path` included. A value
+ *  of any length is read, in one pass: a server address is read here too. */
 export function withoutUserInfo(remoteUrl) {
   const value = withoutTrailing(
     String(remoteUrl || "")
@@ -177,10 +161,35 @@ export function withoutUserInfo(remoteUrl) {
   return value.slice(0, scheme) + value.slice(at);
 }
 
-/** owner/name from any git remote URL shape, read without its user info,
- *  lower-cased, without a trailing `/` or `.git`; "" if unparseable. */
+// The most characters of a repository reference the server takes
+// (`REFERENCE_CHARS_MAX` in server/code/domain/index/remote.py), counted as
+// the server counts them: a character outside the BMP is one.
+export const REFERENCE_CHARS_MAX = 1024;
+
+/** A repository reference (a remote's URL, `LOOM_REPO_REMOTE`, the configured
+ *  repository, a `--repo` value) as the plugin's reductions take it: the value
+ *  `withoutUserInfo` reads, or "" for one of more than REFERENCE_CHARS_MAX
+ *  characters, which names no repository. The bound is counted on the value
+ *  read, since the plugin sends reductions of that value alone: the characters
+ *  that render as nothing, the white space at the ends and the user info of a
+ *  URL are not counted. The count stops one past the bound, so no reduction's
+ *  pattern reads a longer value. `repoSlug`, `repoIdentity` in
+ *  lib/loom-client.mjs and the candidates of lib/repo-scope.mjs reduce the
+ *  value read here. */
+export function readReference(value) {
+  const read = withoutUserInfo(value);
+  // No more characters than UTF-16 units.
+  if (read.length <= REFERENCE_CHARS_MAX) return read;
+  let characters = 0;
+  for (const _ of read) if (++characters > REFERENCE_CHARS_MAX) return "";
+  return read;
+}
+
+/** owner/name from any git remote URL shape, read as a repository reference
+ *  (`readReference`: without its user info, "" over the bound), lower-cased,
+ *  without a trailing `/` or `.git`; "" if unparseable. */
 export function repoSlug(remoteUrl) {
-  const u = withoutTrailingSlashes(withoutUserInfo(remoteUrl)).replace(/\.git$/, "");
+  const u = withoutTrailingSlashes(readReference(remoteUrl)).replace(/\.git$/, "");
   const m = u.match(/[:/]([^/:]+)\/([^/]+)$/);
   return m ? `${m[1]}/${m[2]}`.toLowerCase() : "";
 }

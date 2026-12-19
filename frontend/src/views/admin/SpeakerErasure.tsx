@@ -37,6 +37,7 @@ const ITEM_NOUNS: Record<string, [string, string]> = {
 };
 const BASIS: Record<SpeakerPreviewDocument["match_basis"], string> = {
   email: "email",
+  uid: "account",
   slack_id: "Slack ID",
   name_only: "name only",
 };
@@ -44,7 +45,7 @@ const TIMED_OUT = "The preview took too long. Preview fewer namespaces, or try a
 const STALE =
   "This person's words in a selected document changed since the preview. Preview again; your choices are kept.";
 const STARTED = "Erasure started; it shows below as in progress until it ends";
-const ALSO_USER = "Also erase this user's memories…";
+const ALSO_USER = "Also erase what is filed under this email…";
 /** The word the admin types to erase. */
 export const CONFIRM_WORD = "erase";
 
@@ -238,13 +239,22 @@ export function confirmSummary(answer: SpeakerPreview, choices: Choices): string
  *  preview with the choices kept. */
 export function erasureRefusal(e: unknown): { text: string; stale: boolean } {
   if (e instanceof ApiError) {
-    const reason = typeof e.detail["reason"] === "string" ? e.detail["reason"] : "";
+    const field = (key: string): string => {
+      const v = e.detail[key];
+      return typeof v === "string" ? v : "";
+    };
+    const reason = field("reason");
     if (reason === "preview_stale") return { text: STALE, stale: true };
-    if (reason === "suppressions_full")
+    if (reason === "suppressions_full") {
+      // The bound is a live setting: the refusal names it rather than a number.
+      const setting = field("setting") || "erasure_keep_out_max_entries";
       return {
-        text: "This namespace already keeps the words of 10,000 erased people out of later syncs. Remove entries no longer needed under Words kept out, then erase again.",
+        text:
+          `${field("namespace") || "This namespace"} already keeps out of later syncs as many erased people as ${setting} allows. ` +
+          `Remove entries no longer needed under Words kept out, or have a platform admin raise ${setting}, then erase again.`,
         stale: false,
       };
+    }
     if (e.code === "OVERLOADED") return { text: e.serverMessage || e.message, stale: false };
     if (e.code === "AUTH_INSUFFICIENT") return { text: "Erasing across namespaces needs an org admin.", stale: false };
   }

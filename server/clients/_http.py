@@ -17,13 +17,23 @@ no request goes there: a caller reads it as it reads any status that is no
 success. A call that passes `follow_redirects=False` follows none, and a client
 for a caller-supplied address (webhook delivery) builds its own.
 
+Every server client is built here: the shared ones by `_build`, a client of its own
+(its transport, TLS or redirect rule) by `new_client`, and a core module, which cannot
+import this package, builds one with `server.core.hosts.egress_client`, which
+`new_client` is. Each runs `hosts.egress_hook` before any other request hook, so a
+request to a host the outbound host allowlist does not list is reported, or refused
+before any byte is sent (`EgressRefused`, never an httpx error that a retry would
+resend), as `outbound_hosts_mode` says.
+
 The model client runs `_on_request` before every request it sends: while the
 gateway is required no model call leaves for a host
-LOOM_INFERENCE_GATEWAY_HOSTS does not list, the identity headers go only to a
-host it lists, and a job's call for an identity the gateway holds is refused
-unsent (`server.llm.gateway.sending`). `_on_response` runs after every answer,
-which tells the gateway's bearer and its identity holds what it said
-(`server.llm.gateway.answered`).
+LOOM_INFERENCE_GATEWAY_HOSTS does not list; a restricted scope's call goes to a
+plain-HTTP or keyless endpoint only at a loopback host or one
+LOOM_MODEL_ENDPOINT_INSECURE_ALLOWED lists (`server.llm.endpoint_posture`); the
+identity headers go only to a host the gateway list names; and a job's call for an
+identity the gateway holds is refused unsent (`server.llm.gateway.sending`).
+`_on_response` runs after every answer, which tells the gateway's bearer and its
+identity holds what it said (`server.llm.gateway.answered`).
 """
 
 from __future__ import annotations
@@ -34,6 +44,7 @@ from typing import Any
 
 import httpx
 
+from server.core import hosts
 from server.core.errors import GatewayRequiredError
 from server.settings import settings
 from server.settings.catalog import url_host
@@ -104,6 +115,9 @@ def refuse_off_gateway(url: str) -> None:
 
 async def _on_request(request: httpx.Request) -> None:
     refuse_off_gateway(str(request.url))
+    from server.llm import endpoint_posture
+
+    await endpoint_posture.check_request(request)
     identity = settings.identity_headers()
     if identity and url_host(str(request.url)) not in settings.gateway_hosts():
         # Whom a call is for is the gateway's to know: a reranker, a classifier or a
@@ -124,7 +138,14 @@ async def _on_response(response: httpx.Response) -> None:
     await gateway.answered(response)
 
 
+def new_client(**kwargs: Any) -> httpx.AsyncClient:
+    """A one-off server client (its own transport, TLS or redirect rule): a plain
+    `httpx.AsyncClient` with the egress hook first (`hosts.egress_client`)."""
+    return hosts.egress_client(**kwargs)
+
+
 def _build(**extra: Any) -> httpx.AsyncClient:
+    extra["event_hooks"] = hosts.egress_hooks(extra.get("event_hooks"))
     return _ProviderClient(
         timeout=httpx.Timeout(
             settings.http_client_timeout_s, connect=settings.http_client_connect_timeout_s

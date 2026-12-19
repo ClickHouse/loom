@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 from pydantic import BaseModel
 
+from server.core import governance_journal
 from server.core.ch import get_client
 from server.core.ch_params import chunks, fitting
 from server.core.datetimes import utc_now
@@ -36,6 +37,7 @@ from server.memory.api.models_facts import (
 )
 from server.memory.app import identity as identity_app
 from server.memory.app.identity import EntityIdentity
+from server.memory.app.provenance import writer_actor
 from server.memory.domain.entity_identity import not_current_across_names
 from server.memory.domain.graph_quality import entity_spellings, fits_entity
 from server.memory.store import entity_type_rows, fact_relations
@@ -711,21 +713,11 @@ async def _handle_facts_traverse_uncached(input: FactsTraverseInput) -> FactsTra
     typed = bool(input.labeled or input.relations)
     if input.as_of is not None:
         params["as_of"] = input.as_of
-    if typed:
-        # A relation's interval is half-open, as `facts.list` reads it.
-        interval = fact_relations.interval_sql(past=input.as_of is not None)
-        validity_predicate = f"""
-                  AND {interval}
-        """
-    elif input.as_of is not None:
-        validity_predicate = """
-                  AND (valid_from IS NULL OR valid_from <= {as_of:DateTime})
-                  AND (valid_to IS NULL OR valid_to >= {as_of:DateTime})
-        """
-    else:
-        validity_predicate = """
-                  AND (valid_to IS NULL OR valid_to >= now())
-        """
+    # Both typed and untyped edges use half-open validity intervals.
+    interval = fact_relations.interval_sql(past=input.as_of is not None)
+    validity_predicate = f"""
+              AND {interval}
+    """
     # Typed walk: the edge set comes from entity_triples, carrying the
     # relation and its direction, with an optional label filter. Same
     # aggregation, same trim — only the edge source changes.
@@ -1134,15 +1126,12 @@ async def _path_search(
         "min_co": int(input.min_co_occur),
     }
     if input.as_of is not None:
-        validity_predicate = """
-                  AND (valid_from IS NULL OR valid_from <= {as_of:DateTime})
-                  AND (valid_to IS NULL OR valid_to >= {as_of:DateTime})
-        """
         params["as_of"] = input.as_of
-    else:
-        validity_predicate = """
-                  AND (valid_to IS NULL OR valid_to >= now())
-        """
+
+    interval = fact_relations.interval_sql(past=input.as_of is not None)
+    validity_predicate = f"""
+              AND {interval}
+    """
     typed = bool(input.labeled or input.relations)
     relation_predicate = ""
     if input.relations:
@@ -1261,26 +1250,33 @@ async def handle_facts_expire_by_adapter(
     t_count = int(cnt_row["t_count"] if cnt_row else 0)
     tm_count = int(cnt_row["tm_count"] if cnt_row else 0)
 
-    if t_count > 0:
-        await ch.execute(
-            "ALTER TABLE loom.entity_triples "
-            "DELETE WHERE org = {org:String} "
-            "  AND namespace = {ns:String} "
-            "  AND adapter_name = {adapter:String} "
-            "  AND confidence < {conf:Float32}",
-            params=params,
-        )
-    if tm_count > 0:
-        await ch.execute(
-            "ALTER TABLE loom.entity_triple_memories "
-            "DELETE WHERE org = {org:String} "
-            "  AND namespace = {ns:String} "
-            "  AND adapter_name = {adapter:String} "
-            "  AND confidence < {conf:Float32}",
-            params=params,
-        )
-
-    if t_count > 0 or tm_count > 0:
+    if t_count == 0 and tm_count == 0:
+        return FactsExpireByAdapterOutput(expired_triples=0, expired_triple_memories=0)
+    async with governance_journal.removal(
+        "facts.expire_by_adapter",
+        org=input.org,
+        namespace=input.namespace,
+        body={"adapter": input.adapter_name, "below_confidence": conf_threshold},
+        actor=writer_actor(),
+    ):
+        if t_count > 0:
+            await ch.execute(
+                "ALTER TABLE loom.entity_triples "
+                "DELETE WHERE org = {org:String} "
+                "  AND namespace = {ns:String} "
+                "  AND adapter_name = {adapter:String} "
+                "  AND confidence < {conf:Float32}",
+                params=params,
+            )
+        if tm_count > 0:
+            await ch.execute(
+                "ALTER TABLE loom.entity_triple_memories "
+                "DELETE WHERE org = {org:String} "
+                "  AND namespace = {ns:String} "
+                "  AND adapter_name = {adapter:String} "
+                "  AND confidence < {conf:Float32}",
+                params=params,
+            )
         # A mutation is no INSERT, so the client's graph-write mark does not see it; without
         # the mark a walk remembered before the delete keeps serving the expired triples.
         from server.memory.app import graph_write_marks as _graph_marks

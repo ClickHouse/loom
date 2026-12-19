@@ -1,5 +1,6 @@
 {
-  "about": "A repository reference as a person types it or as an op takes it, and as Loom reads it (without_user_info in server/code/domain/index/remote.py). The server's rule, the Python SDK's (loom/_checkout.py) and the coding-agent plugins' (withoutUserInfo in integrations/claude-code-plugin/lib/code-shunt.mjs) each read every row as it says. A row is [typed, read]; every character outside printable ASCII is written as an escape.",
+  "about": "A repository reference as a person types it or as an op takes it, and as Loom reads it (without_user_info in server/code/domain/index/remote.py). The server's rule, the Python SDK's (loom/_checkout.py) and the coding-agent plugins' (withoutUserInfo in integrations/claude-code-plugin/lib/code-shunt.mjs) each read every row as it says. A row is [typed, read]; every character outside printable ASCII is written as an escape. `bounds` holds what the server takes and the plugins hold a checkout to: the characters of a reference (REFERENCE_CHARS_MAX), and the entries of a `code.repos` lookup and the characters of one (CodeReposInput in server/code/api/models_repos.py).",
+  "bounds": { "reference_chars": 1024, "lookup_entry_chars": 256, "lookup_entries": 8 },
   "rows": [
     ["https://ci:made-up@github.com/acme/widgets.git", "https://github.com/acme/widgets.git"],
     ["https://made-up@git.example/api.git", "https://git.example/api.git"],

@@ -222,16 +222,16 @@ async def changes_after(cursor: int) -> list[tuple[str, int]]:
     return [(str(r["org"]), int(r["change_seq"])) for r in rows]
 
 
-async def active_count(org: str) -> int:
-    """The org's active rows but a maintainer's access rows."""
+async def active_counts(orgs: Sequence[str]) -> dict[str, int]:
+    """The active rows but a maintainer's access rows of each of `orgs` holding one, in
+    one statement."""
     await _copied()
-    if pg.unstorable(org):
-        return 0
-    n = await pg.fetchval(
-        "SELECT count(*) FROM loom.code_repos WHERE org = $1 AND active AND row_kind <> 'access'",
-        org,
+    rows = await pg.fetch(
+        "SELECT org, count(*) AS n FROM loom.code_repos "
+        "WHERE org = ANY($1::text[]) AND active AND row_kind <> 'access' GROUP BY org",
+        pg.storable(orgs),
     )
-    return int(n or 0)
+    return {str(r["org"]): int(r["n"]) for r in rows}
 
 
 async def row(org: str, namespace: str) -> dict[str, Any] | None:

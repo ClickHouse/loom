@@ -4,6 +4,7 @@ places a suggestion's ends."""
 from __future__ import annotations
 
 from collections.abc import Collection, Iterable, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -14,7 +15,7 @@ from server.memory.app import chain
 from server.memory.app.chain import UPSTREAM_AT_FROM, UPSTREAM_AT_TO, walk
 from server.memory.domain.edge_relations import CANONICAL_RELATIONS
 from server.memory.domain.record_kinds import KindHead
-from server.memory.domain.upstream import Edge, Version
+from server.memory.domain.upstream import Edge, Version, event_times
 from server.memory.store import operator_edges
 from server.memory.store.operator_edges import CHAIN_LEG_ROWS, ChainEdgeRead, chain_edges
 
@@ -331,3 +332,27 @@ def test_a_row_cut_short_names_no_writer_its_run_may_start_before() -> None:
     # The oldest version read starts both runs: an older one may start them.
     cut = chain._row("o", head, chain._Facts({"m": versions[1:]}, {head.identity}, {}))
     assert (cut.written_by, cut.written_at, cut.state_by, cut.state_at) == ("", None, "", None)
+
+
+def test_a_state_is_dated_by_its_stamp_after_an_older_version_is_redacted() -> None:
+    head = KindHead(
+        namespace="n",
+        agent="a",
+        user_id="-",
+        session_id="-",
+        memory_key="hyp:x",
+        memory_id="m",
+        memory_type="hypothesis",
+        tags=("kind-status:refuted",),
+        actor="w10",
+        created_at=_AT,
+        version=1,
+        sensitivity="low",
+        text="t",
+    )
+    # Refuted at 10; the version of 0 redacted at 30 moves every later event time to 30.
+    redacted = replace(_version(0, "h0"), redacted_at=_AT + timedelta(minutes=30))
+    versions, _ = event_times([redacted, _version(10, state="refuted")])
+    assert versions[-1].at == _AT + timedelta(minutes=30)
+    row = chain._row("o", head, chain._Facts({"m": versions}, set(), {}))
+    assert (row.state_by, row.state_at) == ("w10", _AT + timedelta(minutes=10))

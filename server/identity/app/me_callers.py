@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 from fastapi import Request
 
 from server.auth.aliases import lowered
+from server.core import pg, pg_grants
 from server.core.grant_sql import LIVE_GRANT
 from server.operations.base import grant_rank
 from server.settings import settings
@@ -26,6 +27,14 @@ async def caller_admin_of(org: str, namespace: str, subject: str) -> bool:
     from server.core.ch import get_client
 
     subs = await lowered_aliases(org, subject)
+    if pg.enabled():
+        return await pg_grants.exists(
+            "org = $1 AND namespace = $2 AND lower(subject) = ANY($3) AND role = 'admin'"
+            f" AND {LIVE_GRANT}",
+            org,
+            namespace,
+            subs,
+        )
     row = await get_client().query_one(
         """
         SELECT 1 AS x FROM loom.namespace_grants FINAL
@@ -62,19 +71,30 @@ async def caller_role_on(org: str, namespace: str, subject: str) -> str | None:
     from server.core.grant_sql import GRANT_RANK_SQL
 
     subs = await lowered_aliases(org, subject)
-    row = await get_client().query_one(
-        """
-        SELECT role
-        FROM loom.namespace_grants FINAL
-        WHERE org = {org:String}
-          AND namespace = {ns:String}
-          AND lower(subject) IN {subs:Array(String)}
-          AND {live}
-        ORDER BY {rank} DESC
-        LIMIT 1
-        """.replace("{live}", LIVE_GRANT).replace("{rank}", GRANT_RANK_SQL),
-        params={"org": org, "ns": namespace, "subs": subs},
-    )
+    if pg.enabled():
+        rows = await pg.fetch_rows(
+            "SELECT role FROM loom.namespace_grants"
+            f" WHERE org = $1 AND namespace = $2 AND lower(subject) = ANY($3) AND {LIVE_GRANT}"
+            f" ORDER BY {pg_grants.RANK} DESC LIMIT 1",
+            org,
+            namespace,
+            subs,
+        )
+        row = rows[0] if rows else None
+    else:
+        row = await get_client().query_one(
+            """
+            SELECT role
+            FROM loom.namespace_grants FINAL
+            WHERE org = {org:String}
+              AND namespace = {ns:String}
+              AND lower(subject) IN {subs:Array(String)}
+              AND {live}
+            ORDER BY {rank} DESC
+            LIMIT 1
+            """.replace("{live}", LIVE_GRANT).replace("{rank}", GRANT_RANK_SQL),
+            params={"org": org, "ns": namespace, "subs": subs},
+        )
     if row is None:
         return None
     r = str(row.get("role") or "")

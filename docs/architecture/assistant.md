@@ -13,6 +13,10 @@ user and assistant messages, with streaming or whole responses. The op accepts a
 and history. Callers provide history; Loom stores no conversation for these interfaces.
 A system message, file, tool result or model supplied by a client cannot override the
 server's runtime. The namespace header and existing op identity tuple keep their meaning.
+The chat route takes the caller's `X-Request-Id` as the answer's request id, as an op
+does: 1 to 64 letters, digits, `.`, `_` or `-`, else a fresh UUID. The answer's ledger
+row, its log lines and the route's ClickHouse statements carry it, and every response
+echoes it: a stream, a whole answer, a refusal and a 401 alike.
 
 ```mermaid
 flowchart LR
@@ -136,6 +140,49 @@ What each of the three may change:
 A retry is the caller's choice. Model requests are sent once per logical turn; an
 uncertain stream is never replayed automatically. There is no fallback provider.
 
+### Failures and next steps
+
+Every error the assistant answers carries `detail.outcome`, what happened in the terms a
+client acts on, and `detail.next_step`, one fixed sentence for the person asking, with
+`detail.reason` where the refusal names one. That holds for `assistant.ask` over HTTP and
+MCP, the transports' own refusals included (the op's `error_detail`), and for the chat
+route before its headers and as its stream's last event. Loom keeps the one copy of the
+table, `server/assistant/domain/outcomes.py`: a client shows `next_step` as sent and maps
+no code to words of its own, and Ask AI shows it with the request id. Where a row names
+`retryable` and `category` they replace the error's own, on every surface alike; other
+rows keep the error's. A message is fixed text: no provider body, tool result, exception
+text, statement or path reaches a client.
+
+| Code                                                                                                       | `detail.reason`                                                                                                                   | `outcome`       | `next_step`                                                                                            | Retryable       |
+| ---------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- | --------------- | ------------------------------------------------------------------------------------------------------ | --------------- |
+| `RATE_LIMITED`                                                                                             | `daily_cap`                                                                                                                       | `rate_limited`  | Today's answer budget is spent; try again later.                                                       | yes             |
+| `RATE_LIMITED`                                                                                             | any other                                                                                                                         | `rate_limited`  | Too many questions right now; try again in N s.                                                        | yes             |
+| `OVERLOADED`                                                                                               | any, `answer_slots` for the assistant's own                                                                                       | `rate_limited`  | The assistant is busy; try again in N s.                                                               | yes             |
+| `ASSISTANT_UPSTREAM_FAILED`                                                                                | `step_budget`, `tool_budget`, `cost_ceiling`, `token_budget`, `context_bound`, `output_bound`, `output_token_cap`, `result_bound` | `too_broad`     | This question needs more reading than one answer allows; narrow it to a source, channel or date range. | no              |
+| `ASSISTANT_UPSTREAM_FAILED`                                                                                | `deadline`                                                                                                                        | `timeout`       | This answer took too long; narrow the question or try again.                                           | yes             |
+| `ASSISTANT_UPSTREAM_FAILED`                                                                                | `provider_refused`                                                                                                                | `misconfigured` | The assistant is misconfigured; the team has been told.                                                | no              |
+| `ASSISTANT_UPSTREAM_FAILED`                                                                                | `tool_failed`, `model_failed` or any other                                                                                        | `error`         | A search or the model failed; try again in a minute.                                                   | yes             |
+| `ASSISTANT_UNAVAILABLE`, `BACKEND_UNAVAILABLE`, `SCHEMA_PENDING`                                           | any, such as `not_configured` or `spend_unread`                                                                                   | `error`         | The assistant is unavailable right now; try again in a minute.                                         | the error's own |
+| `AUTH_INSUFFICIENT`                                                                                        | `subject_refused`                                                                                                                 | `refused`       | You don't have access to these sources.                                                                | no              |
+| `MODEL_CALLS_DISABLED`                                                                                     | any                                                                                                                               | `disabled`      | Answers are switched off right now.                                                                    | no              |
+| `AUTH_INSUFFICIENT`, over MCP `NAMESPACE_NOT_ACCESSIBLE`                                                   | `token_expires_soon`, `narrowed`, `org_wide`, `no_read` or any other                                                              | `misconfigured` | The assistant is misconfigured; the team has been told.                                                | no              |
+| `VALIDATION_FAILED`                                                                                        | `question_too_long`                                                                                                               | `too_long`      | Your message is over 20,000 characters; send the relevant part.                                        | no              |
+| `ASSISTANT_SELF_CALL`, `AUTH_INVALID`, `VALIDATION_FAILED`, over MCP `ORG_MISMATCH` and `UNKNOWN_ARGUMENT` | any other                                                                                                                         | `misconfigured` | The assistant is misconfigured; the team has been told.                                                | no              |
+| any other                                                                                                  | any                                                                                                                               | `error`         | The assistant is unavailable right now; try again in a minute.                                         | the error's own |
+
+N is the error's `retry_after_s`, at least 1; an `ASSISTANT_UPSTREAM_FAILED` names a wait
+only where it is retryable. An access refusal whose check ran and that names no reason
+reads as `no_read`, and a question over its length refused by the op's input model as
+`question_too_long`. An access check that could not run is the server's fault, not a
+missing grant: it names no reason, keeps `retryable: true` and reads as unavailable. A
+spend that could not be read (`spend_unread`) is refused before anything runs, so it is
+retryable on the op as on the chat route. The misconfigured sentence fits a client whose
+configured token cannot read; Ask AI shows a person missing their own read "You can't
+read this namespace; ask one of its admins for access." instead, as a line of the turn,
+and a refused credential (a 401) as its own session that ended. `loom.assistant.refusals`
+counts each error once by its reason
+([telemetry](../features/observability/telemetry.md)).
+
 ## The agent definition
 
 `server/assistant/domain/instructions.py` holds the instructions. The host selects
@@ -173,26 +220,29 @@ bound on one tool result, the tune card reads them itself, and no chat turn wait
 entity-type model call.
 
 An assistant call of `namespace.worklist` lists one kind at most, five rows of it, with
-every kind's total, so the widest answer stays under the default bound on one tool result
-(`LOOM_ASSISTANT_MAX_TOOL_RESULT_CHARS`, 20,000) however many kinds the worklist holds,
-and still says how many wait. The tool's one input is `kinds`, an array of at most one
-name. A call that names no kind is sent with an empty list and answers the totals alone,
-which is what the host's first call of a "what waits" question reads; the model lists a
-kind with a second call that names it. A call that names two kinds is refused before the
-handler: over MCP with `VALIDATION_FAILED`, ledgered under the assistant's consumer, and
-in the built-in chat as an input outside the tool's schema. The worklist tool is offered
-on every question, so one the rule misses can still read it. The op has no citation form:
-a row carries a key and a version and no value, so the instructions have the model name
-it by key and version in plain words, and a memory citation written from a row is marked
-unverified. What an answer says from the op counts as uncited support. A call found
-something when a kind it read has a total above 0, so an answer of totals alone is a find
-where something waits; an answer whose kinds all have a total of 0 is a miss, and a kind
-that was not read is no find. The worklist names an open report by its id, kind and
-state and holds no word of it, and it holds decisions that wait, not the curator's
-findings, so for an admin the instructions end the answer with two fixed sentences:
-"Reports that a fact is missing, incorrect or outdated are on the Review queue's Reports
-tab. Facts reported as harmful or out of date are on the Review queue's Curator tab."
-The answer reads nothing for them.
+every kind's total. A row can still outgrow its share of the bound on one tool result
+(`LOOM_ASSISTANT_MAX_TOOL_RESULT_CHARS`, 20,000): an `upstream_changed` entry carries the
+upstream change and a ready keep call, and a `stale_section` entry its document's open
+drafts. So the connection drops listed rows from the end until the answer fits, and marks
+their kind `truncated`; every kind's total still says how many wait. A kind whose first
+row alone is over the bound comes back with no rows. The tool's one input is `kinds`, an
+array of at most one name. A call that names no kind is sent with an empty list and
+answers the totals alone, which is what the host's first call of a "what waits" question
+reads; the model lists a kind with a second call that names it. A call that names two
+kinds is refused before the handler: over MCP with `VALIDATION_FAILED`, ledgered under
+the assistant's consumer, and in the built-in chat as an input outside the tool's schema.
+The worklist tool is offered on every question, so one the rule misses can still read it.
+The op has no citation form: a row carries a key and a version and no value, so the
+instructions have the model name it by key and version in plain words, and a memory
+citation written from a row is marked unverified. What an answer says from the op counts
+as uncited support. A call found something when a kind it read has a total above 0, so an
+answer of totals alone is a find where something waits; an answer whose kinds all have a
+total of 0 is a miss, and a kind that was not read is no find. The worklist names an open
+report by its id, kind and state and holds no word of it, and it holds decisions that
+wait, not the curator's findings, so for an admin the instructions end the answer with
+two fixed sentences: "Reports that a fact is missing, incorrect or outdated are on the
+Review queue's Reports tab. Facts reported as harmful or out of date are on the Review
+queue's Curator tab." The answer reads nothing for them.
 
 ## Loom's documentation
 
@@ -472,6 +522,16 @@ keeps:
   access management also writes them alone when the stored ones differ from its
   settings and the stored version is not newer than its own; nothing else does. Their
   own profile and digest keep them out of the version. They are read at boot, not live.
+- **The operator's profile first.** With `LOOM_CH_PROFILE_ANALYST` set, the main
+  profile's settings start with `INHERIT` of the operator's profile, so its workload,
+  priority and other settings apply and every pin and cap Loom writes after it wins. The
+  name is a setting, not part of the version: a write at the same version repairs a
+  profile written without it, and the probe reads the analyst's enabled profiles and
+  finds a missing one, which a write repairs. A profile that does not exist in
+  ClickHouse fails the write with code 180, named as the setting's profile; a pin in the
+  operator's profile that conflicts with Loom's (a `CONST` it cannot override) fails the
+  write too, and analysis stays unavailable until the operator's profile changes. Every
+  replica must hold the same value, or each repairs the profile to its own.
 - **No granted table without its policy.** By default ClickHouse lets a user with no
   policy on a table read every row of it, so each policy is replaced in place, every
   other user's before the analyst's, before any grant is given; then every grant and
@@ -609,11 +669,34 @@ analyst user, so fairness between orgs comes from Loom: `insights.query` and
 `assistant.ask` each get their own rate-limit class (`server/core/ratelimit.py`; the
 chat route draws from `assistant.ask`'s), so neither spends the budget of the ops filed
 under `default`, and the profile's `max_concurrent_queries_for_user` bounds the analyst
-user's share of ClickHouse. Each replica also runs at most a set number of statements
-per org at once (a catalog setting, default 2). That limit is per replica, so one org
-can hold that many times the replica count; with the defaults (8 for the user, 2 per
-org) an org holds half the share on two replicas and all of it on four, and a deployment
-with more replicas lowers the per-org setting or raises the user's.
+user's share of ClickHouse. Each replica also runs at most that many statements across
+orgs at once, and at most a set number per org (a catalog setting, default 2). The
+per-org limit is per replica, so one org can hold that many times the replica count; with
+the defaults (8 for the user, 2 per org) an org holds half the share on two replicas and
+all of it on four, and a deployment with more replicas lowers the per-org setting or
+raises the user's.
+
+The probe runs as the analyst too, so with the user's cap of statements running,
+ClickHouse refuses the probe's with code 202. The probe sends a refused step again every
+quarter second for up to one probe interval, and while it waits its replica admits one
+statement fewer, so the next of the replica's own statements to finish leaves it the slot.
+Only a refusal that outlasts the interval counts as no answer.
+
+The analyst's statements share the serving compute unless `LOOM_CH_ANALYST_HOST` names
+another: then every statement run as the analyst, the probe's and each `insights.query`
+statement, goes to that host over a client of its own with one slot past the analyst
+user's concurrency cap, for the probe's statement, while the entity writes and every
+other read and write stay on `LOOM_CH_HOST`. The host must share storage and access
+entities with the serving one (a second compute group on the same service), since the
+entities are written there once and the analyst reads the same tables. When that host
+refuses the analyst's login, the probe tries the same login on the serving ClickHouse: one
+it refuses too is a missing user or another password, which the probe's write repairs on
+both; one it accepts is a finding that names the setting, and the probe writes nothing for
+it. A host
+that does not answer makes `insights.query` answer 503 `BACKEND_UNAVAILABLE`, and
+`OVERLOADED` until a probe reaches it, both of which a client retries; the calls queued
+behind a failed connect fail with it rather than each trying the host again, and Loom
+never falls back to the serving compute.
 
 Each call writes one `agent_events` row with its row count and latency (identifier keys
 in `server/observability/event_args.py`) and the statement's digest and length. The
@@ -740,6 +823,11 @@ verified. Keep mirrored-source creation unavailable until all serving builds and
 consumers enforce its publication boundaries. Do not restart a retired runtime to
 roll back: its durable queues may execute work. The [cutover procedure](../operations/assistant.md#retention-and-cutover)
 requires an approved maintenance window and a separately reviewed rollback plan.
+
+The analyst's main profile is at version 11, whose statements start with the operator's
+profile. A build at version 10 never writes over it, so during the roll the inherited
+profile stays in force, and that build's `insights.query` statements run on the serving
+compute until it is replaced, since it does not read `LOOM_CH_ANALYST_HOST`.
 
 ## Source entry points
 

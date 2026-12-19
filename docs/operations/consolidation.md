@@ -111,7 +111,7 @@ vector search once the worker's walk over every memory reaches them, one slice o
    a live server and no live process of a build without the recheck columns sharing the
    ClickHouse: until then such a memory's commit answers 503 `OVERLOADED`
    (`reason: "rollout_incomplete"`) and the run stops part way; run it again once the
-   servers have rolled ([rolling upgrades](../architecture/rolling-upgrades.md), rule 454).
+   servers have rolled ([rolling upgrades](../architecture/rolling-upgrades.md), rule 538).
 
 6. Hand out the receipt's `set_up_again` list (the source org's service accounts, bots
    and connected accounts, whichever namespaces the bundle selects), and register the
@@ -361,8 +361,9 @@ and a map naming more than 10,000 orgs, counting those prefixes.
       names it, or a setting such as `LOOM_PLATFORM_ADMINS` does;
     - a handle in use there with no namespace row: a namespace of that name holds data,
       or a grant, a source, an erasure or a setting names it;
-    - a handle the target revoked outright, in any org, which no token would sign in as,
-      unless the source revoked that account too;
+    - a handle the target revoked outright, in any org or by the target org's own SCIM
+      token, which no token would sign in as there, unless the source revoked that account
+      too;
     - an email that already signs in on the target, as the owner of an active row whose
       contact it is;
     - an email another account of the bundle lands with, which single sign-on would
@@ -392,9 +393,12 @@ and a map naming more than 10,000 orgs, counting those prefixes.
     address SCIM deactivated, whatever account it reaches; one whose active account (the
     row naming it as its contact) is revoked by its name or owner; and, where no active
     row names it, one a revoked row names, deleted rows too, in any org of the source,
-    as the export cannot tell which org single sign-on makes accounts in there. An
-    enforced cell with SCIM on also refuses an address SCIM never provisioned; the
-    bundle does not carry that rule, so the target's own provisioning decides.
+    as the export cannot tell which org single sign-on makes accounts in there. An org's own
+    SCIM token revokes and deactivates in that org alone, and so does the bundle: an account
+    it revoked, an address it deactivated and an address whose account in the org it revoked
+    are refused in that org of the bundle and nowhere else. An enforced cell with SCIM on
+    also refuses an address SCIM never provisioned; the bundle does not carry that rule, so
+    the target's own provisioning decides.
   - **Revoked after a landing.** When the source revoked an account after an earlier
     bundle landed it as one that signs in, the plan refuses, whatever the map now does
     with it, until the target revokes that account

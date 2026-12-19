@@ -35,6 +35,7 @@ an answer nested deeper than the encoder writes is served cut and noted (`served
 from __future__ import annotations
 
 import difflib
+import re
 from collections.abc import Iterator
 from contextvars import ContextVar
 from typing import Any
@@ -172,6 +173,23 @@ def did_you_mean(model: type[BaseModel], keys: list[str]) -> dict[str, str]:
         if match:
             out[k] = match
     return out
+
+
+# A key's words: split at every character that is not a letter or digit and where a
+# lowercase letter or digit meets an uppercase one (`orgId`, `target-org-name`).
+_KEY_WORDS = re.compile(r"[^A-Za-z0-9]+|(?<=[a-z0-9])(?=[A-Z])")
+
+
+def names_an_org(model: type[BaseModel], args: dict[str, Any]) -> bool:
+    """Whether a key of `args` that `model` does not read names an org: one of its words
+    starts with "org" in any case (`Org`, `orgId`, `organization`, `tenant_org`). The call
+    meant that org, so no transport fills a missing `org` for it and validation names the
+    field. `forget_after` and `georgia` hold no such word."""
+    fields = model.model_fields
+    return any(
+        k not in fields and any(w.lower().startswith("org") for w in _KEY_WORDS.split(k))
+        for k in args
+    )
 
 
 def ignored_block(op: Any, args: Any) -> dict[str, Any]:
@@ -384,10 +402,22 @@ def served_cut(body: Any) -> bool:
     return isinstance(body, dict) and _NESTING_CUT in (body.get("degraded") or ())
 
 
+def _ignored_headers(body: Any) -> Any:
+    """`body` with the request headers the call sent and Loom did not honour named first
+    in `ignored_args` (an `X-Loom-Unmapped-Person` from a caller that may not send it)."""
+    from server.auth import unmapped_person
+
+    headers = unmapped_person.ignored()
+    if not headers or not isinstance(body, dict):
+        return body
+    rest = [name for name in body.get("ignored_args") or [] if name not in headers]
+    return {**body, "ignored_args": [*headers, *rest]}
+
+
 def response_body(op: Any, args: Any, result: Any) -> Any:
     """The dumped result a transport returns, with `ignored_args` /
-    `did_you_mean` when the call carried keys the op does not read, and `degraded`
-    when the request served a fallback or a partial read."""
+    `did_you_mean` when the call carried keys the op does not read or a header it did
+    not honour, and `degraded` when the request served a fallback or a partial read."""
     from server.core.request_work import flag_response
     from server.observability.degradations import on_response
     from server.transport.epoch_nulls import scrub
@@ -397,18 +427,20 @@ def response_body(op: Any, args: Any, result: Any) -> Any:
     block = ignored_block(op, args)
     if block:
         _note(op, block["ignored_args"])
-    body = on_response(attach(body, block))
+    body = on_response(_ignored_headers(attach(body, block)))
     return flag_response(body) if isinstance(body, dict) else body
 
 
 def header_value(op: Any, args: Any, result: Any) -> str:
-    """`X-Loom-Ignored-Args` for an HTTP answer ("" when none): the fields the op
-    itself did not apply (its result's `ignored_args`), then the unknown keys."""
+    """`X-Loom-Ignored-Args` for an HTTP answer ("" when none): the headers the call sent
+    and Loom did not honour, the fields the op itself did not apply (its result's
+    `ignored_args`), then the unknown keys."""
+    from server.auth import unmapped_person
+
     own = (
         result.get("ignored_args")
         if isinstance(result, dict)
         else getattr(result, "ignored_args", None)
     )
-    return ",".join(
-        quote(name, safe="") for name in _merged(own or [], unknown_args(op.input_model, args))
-    )
+    names = _merged([*unmapped_person.ignored(), *(own or [])], unknown_args(op.input_model, args))
+    return ",".join(quote(name, safe="") for name in dict.fromkeys(names))

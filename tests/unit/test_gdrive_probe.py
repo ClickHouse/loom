@@ -18,6 +18,8 @@ from server.clients import gdrive
 from server.knowledge.app import source_probes
 from server.knowledge.domain.sources import items_from_config
 
+pytestmark = pytest.mark.usefixtures("draw_scope")
+
 FOLDER = "1AbCdEfGhIjKlMnOp"
 OTHER = "2QrStUvWxYzAbCdEf"
 CONFIG = {"folder_ids": [FOLDER, OTHER], "include": ["slides", "pdf"]}

@@ -59,7 +59,6 @@ from server.core.errors import (
 from server.core.naming import named
 from server.core.past_time import (
     KIND_LEVELS,
-    Coverage,
     Gap,
     GapReason,
     Instants,
@@ -71,6 +70,7 @@ from server.core.past_time import (
     kind_coverage,
     resolve_instants,
 )
+from server.core.read_envelope import Coverage
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import row_in_read_scope
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON
@@ -822,9 +822,9 @@ async def _content(
     """The identity each asked key is read under, with its versions, its bounds and its
     head, and the namespace's directory row. The exact identity answers when it holds a
     version of the key at or below the record bound; otherwise, with `widen`, the identity
-    of the same user that holds the key's newest version then, as a read with no time
-    field widens. The `*` agent takes the newest holder in the caller's scope at once, of
-    a named user and session.
+    of the same user whose version then a read serves, a live one before a retired one
+    (`store.holders_at`), as a read with no time field widens. The `*` agent takes that
+    holder in the caller's scope at once, of a named user and session.
     The bounds and the heads are read once, for the identities settled on. The statements
     run one after another: a read holds one ClickHouse connection at a time, as a read
     with no time field does."""

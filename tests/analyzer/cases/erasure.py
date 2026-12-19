@@ -98,6 +98,10 @@ _ROWS = rows_by_substring(
         "SELECT * FROM loom.learnings_queue FINAL": [
             {"candidate_id": _ID, "status": "pending", "proposed_value": "r", "version": 1}
         ],
+        # One embedding key the user saved from unowned, so its delete renders.
+        "SELECT DISTINCT namespace, thread_id, msg_id FROM loom.conversation_embeddings": [
+            {"namespace": "n", "thread_id": "t", "msg_id": "m"}
+        ],
         # The conversation export's size pass finds one turn, so its text read renders.
         "AS bytes_before_previous": [
             {
@@ -160,6 +164,14 @@ async def _by_user(module: str, ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _by_session(module: str, ch: RecordingCH, c: dict[str, Any]) -> None:
     await _run_steps(ch, c, module, "_by_session", "n", "s")
+
+
+async def _conversations_by_user(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The conversations user step under the Postgres authority, which first deletes the
+    embedding keys the user saved from unowned."""
+    from server.erasure.store import steps_ledgers
+
+    await steps_ledgers.delete_conversations_by_user(ORG, "alice", ch=ch)
 
 
 async def _lineage_steps(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -288,6 +300,15 @@ async def _census_and_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await erasure_mutations.find_pending_mutation("loom.memory", "tag", ch=ch)
 
 
+async def _writes_left(ch: RecordingCH, c: dict[str, Any]) -> None:
+    from server.erasure.store import writes_left
+    from server.erasure.store.exports import Shown
+
+    await writes_left.memories_written_left(
+        ORG, "alice", ["alice"], shown=Shown(hidden=("h",), collections=("c",)), ch=ch
+    )
+
+
 async def _exports(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.erasure.store import exports as erasure_exports
 
@@ -312,7 +333,7 @@ async def _exports(ch: RecordingCH, c: dict[str, Any]) -> None:
     await erasure_exports.export_agent_events(ORG, scope_type, value, limit=100, ch=ch)
     await erasure_exports.export_knowledge(ORG, "namespace", "n", limit=100, ch=ch)
     await erasure_exports.export_knowledge(ORG, "user_id", "u", limit=100, ch=ch)
-    await erasure_exports.export_audit_namespace(ORG, "n", limit=100, ch=ch)
+    await erasure_exports.export_audit_namespaces(ORG, ["n"], limit=100, ch=ch)
     await erasure_exports.export_audit_by_subject_substring(ORG, "alice", limit=100, ch=ch)
 
 
@@ -507,12 +528,12 @@ async def _legal_hold_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     scope: Any = "alice" if user else (["n", "n2"] if c["scope"] == "namespace_list" else "n")
     spellings = ["alice"] if user else []
     uid = "alice" if user else ""
-    held_ns = await steps_held.held_namespaces(ORG, scope_type, scope, ch=ch)
+    holders = await steps_held.scope_holders(ORG, scope_type, scope, ch=ch)
     await steps_held.scope_has_held_documents(
         ORG, scope_type, scope, user_id=uid, spellings=spellings, ch=ch
     )
     held = await steps_held.held_scope(
-        ORG, scope_type, scope, user_id=uid, spellings=spellings, held_ns=held_ns, ch=ch
+        ORG, scope_type, scope, user_id=uid, spellings=spellings, holders=holders, ch=ch
     )
     await steps_held.held_addresses(ORG, scope_type, scope, spellings=spellings, ch=ch)
     pages = [
@@ -567,7 +588,8 @@ async def _hold_waits(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _speaker_suppressions(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The Words kept out list: a page of a namespace's active entries, with Find by
     email and after a cursor, what each entry kept out (its `speaker.suppressed` audit
-    rows), and the requesters of the page's erasures."""
+    rows), and the requesters of the page's erasures; and the bounded reads every write
+    of the namespace applies."""
     from server.erasure.store import ledger
     from server.erasure.store import speaker_suppressions as store
 
@@ -577,6 +599,9 @@ async def _speaker_suppressions(ch: RecordingCH, c: dict[str, Any]) -> None:
             await store.page(ORG, "n", limit=51, after=cursor, email_hash=email_hash, ch=ch)
     await store.dropped_counts(ORG, "n", ["sx_41a2c9e0b7d1", "sx_0b7d141a2c9e"], ch=ch)
     await ledger.speaker_requesters(ORG, [_ID], ch=ch)
+    await store.active_entries(ORG, "n", limit=10_001, ch=ch)
+    await store.entries_erased_whole_at(ORG, "n", "0" * 64, limit=10_001, ch=ch)
+    await store.entry_ids(ORG, "n", limit=10_001, ch=ch)
 
 
 def _wait_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
@@ -619,6 +644,13 @@ def cases() -> list[Case]:
     return [
         *steps,
         Case(
+            "erasure.conversations_by_user",
+            "server.erasure.store.steps_ledgers",
+            _conversations_by_user,
+            {"storage_authority": ("postgres",)},
+            rows=_ROWS,
+        ),
+        Case(
             "erasure.steps_lineage",
             "server.erasure.store.steps_lineage",
             _lineage_steps,
@@ -644,6 +676,13 @@ def cases() -> list[Case]:
             CENSUS_MODULE,
             _census_and_reads,
             {"scope": ("namespace", "namespace_list", "user_id")},
+            rows=_ROWS,
+        ),
+        Case(
+            "erasure.writes_left",
+            "server.erasure.store.writes_left",
+            _writes_left,
+            {},
             rows=_ROWS,
         ),
         Case(

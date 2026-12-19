@@ -350,6 +350,13 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   `embedding` settles it the same way, and if a run ends in between, the next worker pass
   finishes it. An entry an older build's `--limit` run left `queued`
   with a watermark stays `queued` until a run of the whole tree settles it.
+  A configured entry whose index is complete but still reports `queued`, `cloning` or
+  `embedding` is repaired by a rerun of the full `loom code backfill`: it takes a
+  configured `cloning` entry as it takes a `queued` one, and leaves a registry entry in
+  `cloning` to the worker. A configured entry stays in `embedding` after a run that ends
+  once the watermark is written, and after a run without `--embed` followed by
+  `--phase embed`, because no worker pass finishes it and `--phase embed` writes no
+  stage; the rerun settles it from the vector coverage.
   A run of the whole tree (no `--paths-file`, `--languages`,
   `--contract-facets`, `--limit` or `--embedding-model-suffix`) also tombstones the rows of
   indexed files that its commit does not have, once its index phase has ended and before

@@ -26,6 +26,7 @@ import { checkOpName } from "./address.js";
 import { LoomClient, type LoomClientOptions, type OpInput, type OpOutput } from "./client.js";
 import { OP_BY_NAME, type OpName } from "./generated/ops.js";
 import { blockFor, searchRequest } from "./pointers.js";
+import { Publication, type PublicationOptions, publishedOnly } from "./publication.js";
 import { envVar, scriptName } from "./runtime.js";
 import { Session, type SessionOptions } from "./session.js";
 import { AgentTools, type AgentToolsOptions } from "./tools.js";
@@ -276,5 +277,22 @@ export class Agent {
   /** Loom's verbs as the model's tools, bound to a scope: see `AgentTools`. */
   tools(scope: Scope = {}, opts: AgentToolsOptions = {}): AgentTools {
     return new AgentTools(this, scope, opts);
+  }
+
+  /**
+   * A set of writes readers see whole or not at all, in `opts.namespace` (by default this
+   * Agent's): parts first, then a marker at `opts.markerUri` (by default `publication/<id>`).
+   * See `Publication`.
+   */
+  publication(publicationId: string, opts: PublicationOptions = {}): Publication {
+    return new Publication(this, publicationId, opts);
+  }
+
+  /**
+   * `hits` less each one tagged `publication:<id>` whose publication has no marker or lists
+   * another revision of it: see `publishedOnly`.
+   */
+  publishedOnly<H extends object>(hits: readonly H[], opts: { namespace?: string } = {}): Promise<H[]> {
+    return publishedOnly(this, hits, opts);
   }
 }

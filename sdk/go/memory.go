@@ -19,7 +19,7 @@ type SetResult struct {
 	Version int64 `json:"version"`
 	// ContentSHA256 is the SHA-256 of the value just written.
 	ContentSHA256 string `json:"content_sha256"`
-	// Status is the row's lifecycle status (active, duplicate, proposed);
+	// Status is the row's lifecycle status (active, conflicted, duplicate, proposed);
 	// blank on a write that stored no row.
 	Status string `json:"status"`
 	// Noop is true when the call wrote nothing because the store already held the fact.

@@ -15,6 +15,8 @@ import {
   checkoutRemotes,
   checkoutRepoSlugs,
   indexStanding,
+  LOOKUP_ENTRIES_MAX,
+  LOOKUP_ENTRY_CHARS_MAX,
   lookupIndexedRepo,
   nameSlug,
   namesRemote,
@@ -202,18 +204,22 @@ test("the lookup names a remote on github.com with its host and any other by own
     "git@gist.github.com:someone/b8.git",
     "https://github.com/group/someone/b9/",
   ];
-  const dir = checkout([...onGitHub, ...elsewhere].map((url, i) => [`r${i}`, url]));
+  const remotes = [...onGitHub, ...elsewhere].map((url, i) => [`r${i}`, url]);
+  // One lookup names eight candidates: each checkout holds seven of the
+  // remotes, and the configured repository is the eighth.
+  const stated = [];
+  let dir;
+  for (let at = 0; at < remotes.length; at += 7) {
+    dir = checkout(remotes.slice(at, at + 7));
+    const candidates = checkoutRemotes(dir, { LOOM_CODE_REPO: "https://github.com/ClickHouse/ClickHouse.git" });
+    assert.equal(candidates.at(-1).stated, "github.com/clickhouse/clickhouse");
+    stated.push(...candidates.slice(0, -1).map((r) => r.stated));
+  }
   // `git remote` lists by name, so the candidates are compared in sorted order
-  assert.deepEqual(
-    checkoutRemotes(dir, { LOOM_CODE_REPO: "https://github.com/ClickHouse/ClickHouse.git" })
-      .map((r) => r.stated)
-      .sort(),
-    [
-      "github.com/clickhouse/clickhouse",
-      ...onGitHub.map((_, i) => `github.com/someone/a${i}`),
-      ...elsewhere.map((_, i) => `someone/b${i}`),
-    ],
-  );
+  assert.deepEqual(stated.sort(), [
+    ...onGitHub.map((_, i) => `github.com/someone/a${i}`),
+    ...elsewhere.map((_, i) => `someone/b${i}`),
+  ]);
   assert.equal(
     checkoutRemotes(dir, { LOOM_CODE_REPO: "ClickHouse/ClickHouse" }).at(-1).stated,
     "clickhouse/clickhouse",
@@ -856,4 +862,84 @@ test("a lookup's answer is kept for the server asked and the token it was asked 
   await lookupIndexedRepo(dir, { env: NO_OVERRIDE, ...other, post, tmp });
   assert.equal(sent[0].serverUrl, "https://a.example");
   assert.equal(sent[0].token, "u");
+});
+
+// The bounds the server takes a lookup at: tests/unit/test_plugin_agrees_with_server.py
+// holds the server's input model to the same table.
+const BOUNDS = JSON.parse(
+  fs.readFileSync(new URL("../../../tests/fixtures/repo_reference_rows.json", import.meta.url), "utf8"),
+).bounds;
+
+test("a checkout is asked about at most eight repositories, origin, upstream and the configured one among them", async () => {
+  assert.equal(LOOKUP_ENTRIES_MAX, BOUNDS.lookup_entries);
+  assert.equal(LOOKUP_ENTRY_CHARS_MAX, BOUNDS.lookup_entry_chars);
+  const url = (owner, name) => `https://git.example/${owner}/${name}.git`;
+  const half = BOUNDS.lookup_entry_chars / 2;
+  // An `owner/name` one character over what an entry holds, and one exactly at it.
+  const over = ["o".repeat(half), "n".repeat(half)];
+  const most = ["o".repeat(half - 1), "n".repeat(half)];
+  const dir = checkout([
+    ["a1", url(...over)],
+    ["a2", url(...most)],
+    ...[3, 4, 5, 6, 7, 8].map((i) => [`a${i}`, url(`team${i}`, "api")]),
+    ["upstream", url("upstream", "api")],
+    ["origin", url("acme", "api")],
+  ]);
+  const env = { LOOM_CODE_REPO: "acme/configured" };
+  const candidates = checkoutRemotes(dir, env);
+  // The match order, without the remote no entry holds and the last two of `git remote`.
+  assert.deepEqual(
+    candidates.map((c) => c.via),
+    ["origin", "upstream", "remote:a2", "remote:a3", "remote:a4", "remote:a5", "remote:a6", "configured"],
+  );
+  assert.equal(candidates[2].stated, most.join("/"));
+  assert.equal(candidates.at(-1).slug, "acme/configured");
+
+  // A request the server refuses reads as no answer.
+  const calls = [];
+  const post = async (op, body) => {
+    calls.push([op, body]);
+    if (op !== "code.repos") return { path_prefixes: [], git_head: "abc", fast_tier_lag: 0 };
+    const refused =
+      body.repos.length > BOUNDS.lookup_entries ||
+      body.repos.some((entry) => [...entry].length > BOUNDS.lookup_entry_chars);
+    const row = { repo: "git.example/acme/api", org: "acme", namespace: "code-api", branch: "master" };
+    return refused ? null : { repos: [row] };
+  };
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "loom-fork-cache-"));
+  const { entry, remotes } = await lookupIndexedRepo(dir, { env, token: "t", post, tmp });
+  assert.deepEqual(remotes, candidates);
+  assert.deepEqual(
+    calls[0][1].repos,
+    candidates.map((c) => c.stated),
+  );
+  // The lookup is answered: the origin's index, not an entry to ask again.
+  assert.equal(entry.unresolved, undefined);
+  assert.equal(entry.indexed, true);
+  assert.equal(entry.namespace, "code-api");
+  assert.equal(entry.matchedVia, "origin");
+  // A line that names the candidates names the ones asked.
+  const line = notIndexedLine(candidates);
+  assert.match(line, /^# Loom code index: acme\/api \(nor upstream\/api, /);
+  assert.doesNotMatch(line, /team7|team8/);
+  assert.equal(line.includes(over.join("/")), false);
+
+  // A remote that is the configured repository is kept as the configured one is.
+  const kept = checkoutRemotes(dir, { LOOM_CODE_REPO: "team8/api" });
+  assert.deepEqual(
+    kept.map((c) => c.via),
+    ["origin", "upstream", "remote:a2", "remote:a3", "remote:a4", "remote:a5", "remote:a6", "remote:a8"],
+  );
+
+  // An entry is counted in characters as the server counts them: one outside
+  // the BMP is one. The remote is written to the config file, so no shell
+  // carries the characters.
+  const wide = ["\u{1d400}".repeat(half - 1), "\u{1d400}".repeat(half)];
+  assert.equal(wide.join("/").length, 2 * BOUNDS.lookup_entry_chars - 1);
+  const wideDir = checkout([]);
+  fs.appendFileSync(path.join(wideDir, ".git", "config"), `[remote "origin"]\n\turl = ${url(...wide)}\n`);
+  assert.deepEqual(
+    checkoutRemotes(wideDir, NO_OVERRIDE).map((c) => c.stated),
+    [wide.join("/")],
+  );
 });

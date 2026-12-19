@@ -1,7 +1,7 @@
 import { cleanup, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { MemoryDetail, MyNamespaceEntry, WhoAmI } from "../api";
+import type { MemoryDetail, MyNamespaceEntry, NamespaceInfo, WhoAmI } from "../api";
 import { ApiError } from "../lib/errors";
 import { useStore } from "../lib/state";
 import { axeViolations } from "../test/axe";
@@ -18,9 +18,13 @@ vi.mock("../components/Toast", () => ({
 }));
 vi.mock("../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api")>();
-  return { ...actual, proposeMemoryTo: vi.fn(async () => ({ version: 1, status: "proposed" })) };
+  return {
+    ...actual,
+    getNamespace: vi.fn(async () => ({ classification: "standard" })),
+    proposeMemoryTo: vi.fn(async () => ({ version: 1, status: "proposed" })),
+  };
 });
-import { proposeMemoryTo } from "../api";
+import { getNamespace, proposeMemoryTo } from "../api";
 import { toast, toastWithId } from "../components/Toast";
 
 const entry = (namespace: string, over: Partial<MyNamespaceEntry> = {}): MyNamespaceEntry => ({
@@ -113,7 +117,7 @@ describe("ProposeToNamespaceDialog", () => {
     const onClose = open();
     await pick("ops");
     await userEvent.click(screen.getByRole("button", { name: "Propose memory" }));
-    await waitFor(() => expect(proposeMemoryTo).toHaveBeenCalledWith("dev", "ops", "deploy/freeze", ROW));
+    await waitFor(() => expect(proposeMemoryTo).toHaveBeenCalledWith("dev", "team", "ops", "deploy/freeze", ROW));
     expect(onClose).toHaveBeenCalled();
     const [said, kind, opts] = vi.mocked(toast).mock.calls[0];
     expect([said, kind, opts?.action?.label]).toEqual([
@@ -130,6 +134,20 @@ describe("ProposeToNamespaceDialog", () => {
       "proposals",
       "deploy/freeze",
     ]);
+  });
+
+  // Fails when a proposal states the name of a restricted namespace, or of one whose
+  // classification could not be read, to the readers of the destination.
+  it.each<[string, () => Promise<NamespaceInfo | null>]>([
+    ["restricted", async () => ({ classification: "restricted" }) as NamespaceInfo],
+    ["unregistered", async () => null],
+    ["unread", async () => Promise.reject(new ApiError({ status: 503, code: "BACKEND_UNAVAILABLE" }))],
+  ])("names no source namespace that is %s", async (_case, answer) => {
+    vi.mocked(getNamespace).mockImplementationOnce(answer);
+    open();
+    await pick("ops");
+    await userEvent.click(screen.getByRole("button", { name: "Propose memory" }));
+    await waitFor(() => expect(proposeMemoryTo).toHaveBeenCalledWith("dev", null, "ops", "deploy/freeze", ROW));
   });
 
   // A namespace that already holds the fact absorbs the write: no proposal waits.

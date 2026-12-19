@@ -435,21 +435,26 @@ def _reject_unauthenticated(
     payload: Any,
     *,
     message: str,
-    invalid_token_reason: str | None = None,
+    refused: TokenError | None = None,
 ) -> dict[str, Any]:
-    """401 + `WWW-Authenticate` + a JSON-RPC error frame whose id is never null.
+    """401 + `WWW-Authenticate` + a JSON-RPC error frame whose id is never null, its
+    `data` naming the refusal's `reason` (`missing` with no token) as HTTP's 401 does.
 
     An authentication failure is an HTTP-level fact — the MCP Authorization
     spec has invalid or expired tokens answered with 401 — and does not depend
     on whether this deployment runs an authorization server.
     """
-    if invalid_token_reason is None:  # a refused token was counted by _token_refused
+    from server.observability.metrics import auth_refusal_reason
+
+    if refused is None:  # a refused token was counted by _token_refused
         _record_refusal(None, payload)
+    reason = auth_refusal_reason(refused)
     response.status_code = 401
     response.headers["WWW-Authenticate"] = _bearer_challenge(
-        request, invalid_token_reason=invalid_token_reason
+        request, invalid_token_reason=None if refused is None else f"{reason}: {refused}"
     )
-    return _err(_echo_request_id(payload), INVALID_REQUEST, message)
+    detail = {"code": "AUTH_INVALID", "message": message, "reason": reason}
+    return _err(_echo_request_id(payload), INVALID_REQUEST, message, classified(detail, 401))
 
 
 def _record_refusal(error: BaseException | None, payload: Any) -> None:
@@ -499,7 +504,7 @@ def _served_without_token(request: Request, error: TokenError) -> bool:
 
 
 def _token_refused(
-    request: Request, response: Response, payload: Any, error: Exception
+    request: Request, response: Response, payload: Any, error: TokenError
 ) -> dict[str, Any]:
     """The answer to a bearer that failed verification. A revocation list that has
     not loaded yet is a 503 + Retry-After: the token may be good, and a 401 would
@@ -513,11 +518,7 @@ def _token_refused(
         data = classified({"code": "AUTH_UNAVAILABLE", "message": str(error)}, 503)
         return _err(_echo_request_id(payload), TOOL_EXEC_FAILED, str(error), data)
     return _reject_unauthenticated(
-        request,
-        response,
-        payload,
-        message=f"unauthenticated: {error}",
-        invalid_token_reason=str(error),
+        request, response, payload, message=f"unauthenticated: {error}", refused=error
     )
 
 

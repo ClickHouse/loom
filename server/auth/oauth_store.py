@@ -247,7 +247,7 @@ def _device(r: dict[str, Any]) -> Device:
 # tokens under: that build would find these and take a spent one as live.
 _REFRESH_TYPE = "session_refresh"
 # How long an owed revocation stands in for the revocation, the longest a session's lasts.
-_OWED_S = 30 * 86400
+_OWED_S = 30 * 86400  # not a setting: a refresh token's lifetime (oauth._REFRESH_TTL)
 
 
 def _refresh_row(rid: str, g: Grant, version: int) -> dict[str, Any]:

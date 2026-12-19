@@ -22,6 +22,7 @@ import server.core.idempotency as idempotency
 import server.transport.mcp_call as mcp_call
 import server.transport.mcp_outcome as mcp_outcome
 from server.auth.jwt import AuthInfo, TokenError
+from server.core.ratelimit import CallerCharge
 from server.operations.base import Operation, Role
 from server.settings import settings
 from server.settings.catalog import OP_BUDGETS_P99_MS
@@ -202,8 +203,12 @@ def wire(
     monkeypatch.setattr(idempotency, "store", _store)
     monkeypatch.setattr(member_writes, "authorize_op", _noop)
     monkeypatch.setattr("server.transport.gates.admitted", _noop)
-    # The namespace's bucket is the process's: a test that sends many calls would drain it.
+    # The rate buckets are the process's: a test that sends many calls would drain them.
     monkeypatch.setattr("server.transport.gates.rate_limit", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        "server.transport.gates.charge_call",
+        lambda name, *_a: CallerCharge(None, None, name, "", None),  # no tier drawn
+    )
     monkeypatch.setattr("server.auth.personal_namespace.ensure_personal_namespace_cached", _noop)
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)

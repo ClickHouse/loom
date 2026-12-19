@@ -42,6 +42,7 @@ from loom.errors import (
     ValidationError,
     WrongCell,
 )
+from loom.publication import PartResult, Publication, PublicationError, PublicationSet
 from loom.questions import Question
 from loom.retry import DEFAULT_RETRY_POLICY, RetryPolicy
 from loom.session import Resumed, Session
@@ -75,8 +76,12 @@ __all__ = [
     "NotFound",
     "OlderReplicaError",
     "OpsClient",
+    "PartResult",
     "PastTimeNotAnswered",
     "PreconditionFailed",
+    "Publication",
+    "PublicationError",
+    "PublicationSet",
     "Question",
     "DEFAULT_RETRY_POLICY",
     "RateLimit",

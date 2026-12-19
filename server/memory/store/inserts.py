@@ -128,9 +128,9 @@ async def insert_embedding_rows(
 
     `delivered`: a delivery's send, which runs under its delivery lease and takes no
     fence under Postgres (`refusals.publication`). Any other send is a content send there:
-    it commits a content delivery row instead of taking the fence (`content_deliveries`).
-    A shared row's repair keeps its fence either way, and under ClickHouse alone every
-    send takes it.
+    it commits a content delivery row instead of taking the fence (`content_deliveries`),
+    and under ClickHouse alone every send takes it. A shared row's repair holds its fence
+    on ClickHouse and a held job under Postgres (`shared.repair_shared_embeddings`).
 
     Return the input rows whose publication or bounded orphan cleanup was acknowledged.
     """

@@ -30,7 +30,7 @@ import httpx
 import pytest
 
 from server.cli import _client
-from tests.unit.cli_notes import DEGRADED_NOTE, IGNORED_NOTE, NOTED, NOTES, in_calls
+from tests.unit.cli_notes import DEGRADED_NOTE, IGNORED_NOTE, NOTED, NOTES, UNAPPLIED, in_calls
 from tests.unit.login_session import (
     TOKEN_SOURCES,
     bearer_server,
@@ -605,6 +605,25 @@ def test_a_session_that_cannot_give_a_token_exits_one_and_takes_no_other_token(
         _client.connect(_ns())
     assert ended.value.code == 1
     assert capsys.readouterr().err == why + "\n"
+    assert _client._session is None
+
+
+@pytest.mark.parametrize("flags", [{}, {"profile": "default"}], ids=["no flag", "--profile"])
+def test_a_session_stored_under_an_address_no_request_goes_to_ends_the_command(
+    home: Path, capsys: pytest.CaptureFixture[str], flags: dict[str, str]
+) -> None:
+    """Fails when a command whose session is stored under an address that holds a
+    `user:password@` goes on with that session's token or with a saved one, or ends
+    other than with exit 1 and the line that names the sign-in to run."""
+    sign_in(home, default=("https://ci:made-up@session.example", "T1"))
+    _saved(home, config={"token": "cfg.tok"}, token="file.tok")
+    with pytest.raises(SystemExit) as ended:
+        _client.connect(_ns(**flags))
+    assert ended.value.code == 1
+    assert capsys.readouterr().err == (
+        "the session for profile 'default' is stored under an address the client does not "
+        f"send to; run `loom login --server {SESSION} --profile default`\n"
+    )
     assert _client._session is None
 
 
@@ -1374,6 +1393,41 @@ def test_notes_are_the_sdk_packages_lines() -> None:
         "degraded: line\\u2028break",
     ]
     assert _client.notes(NOTED) == NOTES.splitlines()
+
+
+def test_the_not_applied_line_is_the_sdk_packages(capsys: pytest.CaptureFixture[str]) -> None:
+    """Fails when the server package words a field it sent and the server did not apply
+    otherwise than the SDK's commands do, reports a field it did not send, exits other than
+    1, or tells the person to resend a write the server stored."""
+    from loom import cli_output
+
+    assert _client.NOT_APPLIED_LINE == cli_output.NOT_APPLIED_LINE
+    assert _client.THEN_RETRY == cli_output.THEN_RETRY
+    for fields in ([], ["retention"], ["retention", "recording_links"]):
+        assert _client.not_applied_line(fields) == cli_output.not_applied_line(fields)
+        assert _client.stored_without(fields) == cli_output.stored_without(fields)
+        assert _client.stored_without(fields, "the source") == cli_output.stored_without(
+            fields, "the source"
+        )
+    for answer in [*_NOTED_ANSWERS, UNAPPLIED]:
+        sent = ["retention", "zz_field", "nam", "seven"]
+        assert _client.unapplied(answer, sent) == cli_output.unapplied(answer, sent), answer
+    assert _client.unapplied({"ignored_args": ["b", "a"]}, ["a", "b", "c"]) == ["a", "b"]
+
+    stored = _client.stored_without(["retention"], "the source")
+    for refuse in (_client.refuse_unapplied, cli_output.refuse_unapplied):
+        assert refuse(UNAPPLIED, ["retention"]) == 1
+        assert capsys.readouterr() == (
+            "",
+            "not applied by this server: retention; try again after the upgrade\n",
+        )
+        assert refuse(UNAPPLIED, ["retention"], then=stored) == 1
+        assert capsys.readouterr().err == (
+            "not applied by this server: retention; the server stored the source without it\n"
+        )
+        assert refuse(UNAPPLIED, ["members_notified"]) is None
+        assert refuse(None, ["retention"]) is None
+        assert capsys.readouterr() == ("", "")
 
 
 # ---- a refusal's line -------------------------------------------------------------------

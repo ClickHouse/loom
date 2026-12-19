@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from functools import partial
 
+from server.core import governance_journal
 from server.settings import settings
 from server.workers import pg_sweep
 
@@ -33,4 +34,5 @@ def sweeps() -> list[pg_sweep.Sweep]:
 
 
 async def run_pass() -> pg_sweep.SweepRun:
-    return await pg_sweep.run_worker(WORKER, TABLES, sweeps())
+    with governance_journal.not_journalled("pg.retention_sweep"):
+        return await pg_sweep.run_worker(WORKER, TABLES, sweeps())

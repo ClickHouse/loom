@@ -23,6 +23,8 @@ Choose a task to connect an agent, put shared context to work, or evaluate a wor
   member's coding agent reads them with the token it already holds.
 - [Choose retrieval scope from the audience](audience-scoped-retrieval.md), so a reply
   in a shared conversation draws only on what its readers may see.
+- [Register another ClickHouse for live reads](live-clickhouse-registration.md) with a
+  read-only user, a sealed password and a vetted host.
 
 ## Put Loom to work
 
@@ -107,3 +109,6 @@ ClickHouse Loom's own pages. For a team sharing one codebase, the pick is ClickH
   repository to measure handoffs, required checks, rework, and cost.
 - [Evaluate shared agent memory and code intelligence](../getting-started/evaluate.md).
   Check recall, namespace isolation, and code lookup against your workload.
+- [Measure what an agent's reads cost](measure-agent-read-cost.md). Split an agent's
+  exported spans into tokens, time and cost per component, offline, before and after a
+  change to its read path.

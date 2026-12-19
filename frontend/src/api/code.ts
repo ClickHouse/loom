@@ -433,6 +433,10 @@ export interface CodeIndexStatus extends Omit<CodeRepoSummary, "indexed_at"> {
   workers: Record<string, CodeWorkerStatus>;
 }
 
+export async function codeIndexStatus(id: CodeId, opts: RequestOpts = {}): Promise<CodeIndexStatus> {
+  return post<CodeIndexStatus>("/v1/code.index_status", id, opts.signal);
+}
+
 export async function codeRefresh(
   id: CodeId,
 ): Promise<{ triggered: boolean; already_running: boolean; head_before: string; head_after: string }> {

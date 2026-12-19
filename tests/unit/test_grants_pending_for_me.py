@@ -175,7 +175,7 @@ async def test_pending_for_me_reads_one_statement_scoped_by_the_callers_aliases(
         monkeypatch, _token(subject="alice", roles=(Role.ADMIN,)), [join, elevation], admitted=set()
     )
     out = await grants_mod.handle_grants_pending_for_me(GrantsPendingForMeInput(org=ORG))
-    assert store.calls == [{"subjects": ["alice", "alice@x"], "claim": [], "after": None}]
+    assert store.calls == [{"subjects": ["alice", "alice@x"], "claim": None, "after": None}]
     assert checked == []
     rows = {r.namespace: r for r in out.rows}
     # a join request: role IS the request
@@ -254,6 +254,30 @@ async def test_the_gate_keeps_a_restricted_namespace_with_no_admin_off_an_org_ad
     _real_gate(monkeypatch)
     nc.reset()
     nc._cache[ORG] = (1e12, frozenset({"secret"}))
+    try:
+        out = await grants_mod.handle_grants_pending_for_me(GrantsPendingForMeInput(org=ORG))
+    finally:
+        nc.reset()
+    assert [(r.namespace, r.has_admin) for r in out.rows] == [("orphan", False), ("team", True)]
+
+
+@pytest.mark.asyncio
+async def test_a_flat_admin_is_shown_the_requests_on_a_namespace_with_no_admin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A flat `admin` token whose claim covers a namespace with no admin passes the gate
+    `grants.approve` checks there, so the request waits on it too and is listed to it."""
+    import server.identity.app.namespace_classification as nc
+
+    _wire(
+        monkeypatch,
+        _token(roles=(Role.ADMIN,)),
+        [_TEAM, _request("orphan", "bob", datetime(2026, 9, 18, 12))],
+        admitted=set(),
+    )
+    _real_gate(monkeypatch)
+    nc.reset()
+    nc._cache[ORG] = (1e12, frozenset())
     try:
         out = await grants_mod.handle_grants_pending_for_me(GrantsPendingForMeInput(org=ORG))
     finally:
@@ -455,12 +479,15 @@ async def test_a_poll_reads_at_most_four_windows_then_the_callers_own_requests(
             ),
             None,
         ),
-        # A claim of no namespace admits nothing without that reach; a namespace admin
-        # everywhere by claim is not an org admin; a scoped token carries no org authority,
-        # whatever its roles.
+        # A claim of no namespace admits nothing without that reach. A flat admin token
+        # reads the names its claim gives, which the gate admits it to as their admin; a
+        # writer's admits it nowhere at admin. A scoped token reads none, whatever its roles.
         (_token(namespaces=()), None),
         (_token(namespaces=(), session_id="s1"), []),
-        (_token(roles=(Role.ADMIN,)), []),
+        (_token(roles=(Role.ADMIN,)), None),
+        (_token(namespaces=("a",), roles=(Role.ADMIN,)), ["a"]),
+        (_token(org="home", roles=(Role.ADMIN,)), []),
+        (_token(roles=(Role.WRITER,)), []),
         (_token(ns_roles=(("team", "admin"),)), []),
     ],
 )

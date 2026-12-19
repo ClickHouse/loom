@@ -101,6 +101,8 @@ STATE_TABLES: dict[str, str] = {
     " AND is_deleted = 0",
     "loom.knowledge_sources": f"FINAL WHERE {_AT} AND active",
     "loom.query_history_sources": f"FINAL WHERE {_AT} AND tombstoned_at IS NULL",
+    # A live source's host and sealed credential would answer a new owner's live reads.
+    "loom.live_sources": f"FINAL WHERE {_AT} AND deleted = 0",
     # A mirror outlives a deleted name until a namespace erasure: a new owner of the name
     # would inherit its mirrored documents.
     "loom.knowledge_mirrors": f"FINAL WHERE {_AT} AND NOT deleted",
@@ -137,6 +139,7 @@ REQUEST_TRACES: frozenset[str] = frozenset(
         "loom.events",
         "loom.memory_exposures",
         "loom.read_receipts",
+        "loom.read_receipts_private",
         "loom.search_trace_log",
         "loom.code_search_trace",
         "loom.code_search_outcome",
@@ -151,10 +154,11 @@ async def in_use(
     tables: list[str],
     *,
     ch: _CHClient | None = None,
-    heads: frozenset[str] = frozenset(),
+    pg_answered: frozenset[str] = frozenset(),
+    skip_state: frozenset[str] = frozenset(),
 ) -> bool:
     """Whether (org, namespace) holds a row in any of `tables` or a live row in
-    `STATE_TABLES`, registered or not. A data row counts whether or not it is
+    `STATE_TABLES` not in `skip_state`, registered or not. A data row counts whether or not it is
     tombstoned, as a stored row of the name.
 
     One statement, each branch stopping at one row. A fresh name matches nothing, so
@@ -163,16 +167,21 @@ async def in_use(
     never another org's. On a replicated or shared table, each table read under
     `sequential_reads` costs a Keeper round trip, and three state tables are read twice.
 
-    A state table in `heads` is left out: the caller read its Postgres head instead (under
-    the Postgres authority, `steps_pg.PG_IN_USE_LIVE`), since a read of its mirror would
-    wait on the org's deliveries of it."""
+    A table in `pg_answered` is left out: the caller read its rows in Postgres instead
+    (under the Postgres authority, `ledger_reads.pg_answered_tables`)."""
     ch = ch or _default_client()
     branches = [
-        f"(SELECT 1 FROM {t} {cond} LIMIT 1)" for t, cond in STATE_TABLES.items() if t not in heads
+        f"(SELECT 1 FROM {t} {cond} LIMIT 1)"
+        for t, cond in STATE_TABLES.items()
+        if t not in pg_answered and t not in skip_state
     ]
     # The table names come from the erasure registry (census.namespace_tables), never
     # from a request.
-    branches += [f"(SELECT 1 FROM {table} WHERE {_AT} LIMIT 1)" for table in tables]
+    branches += [
+        f"(SELECT 1 FROM {table} WHERE {_AT} LIMIT 1)"
+        for table in tables
+        if table not in pg_answered
+    ]
     with pg_mirrors.reading(pg_mirrors.orgs([org])):
         row = await ch.query_one(
             f"SELECT 1 AS in_use FROM ({' UNION ALL '.join(branches)}) LIMIT 1",

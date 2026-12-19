@@ -6,8 +6,9 @@ The role spans every org, so such a bot is one identity (no agent claim) with
 no namespace roles, its registration is audited with the flag, the trust check
 that keeps two trusts of one issuer from taking one token holds as before, and
 a minted platform-admin token always expires. Over the admin API such a bot is
-registered only for a caller every org of the namespace directory admits, and
-with auth off; a bot without the role is decided in the org its body names.
+registered only for a caller every org of the namespace directory, and on a
+cell every org the cell holds, admits, and with auth off; a bot without the role
+is decided in the org its body names.
 """
 
 from __future__ import annotations

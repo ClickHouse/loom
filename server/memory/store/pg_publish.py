@@ -50,7 +50,6 @@ from server.memory.store.pg_memory import (
 )
 from server.memory.store.records import tombstone_kind_records
 from server.memory.store.rows import identity_key, next_version
-from server.memory.store.sql import _SEQUENTIAL
 from server.observability import pg_pipeline
 from server.settings import settings
 
@@ -134,7 +133,7 @@ class RecheckRefusedFirstWrite(RecheckRolloutRefused):
 
 
 # Set once this process read every live process keeping recheck times; one below that
-# afterwards is a rollback, which rule 454 says loses the times.
+# afterwards is a rollback, which rule 538 says loses the times.
 _recheck_kept_everywhere = False
 
 
@@ -152,7 +151,7 @@ async def refuse_recheck_before_rollout(rows: Sequence[Mapping[str, Any]]) -> No
     a head that holds one. While a live process of any deployment sharing this ClickHouse
     runs such a build, a commit of a row with a recheck time is refused (503, retry in
     30 s), whichever write it is: a set, an update, a restore, an import, a copy, a
-    worker's version (docs/architecture/rolling-upgrades.md, rule 454). The live processes
+    worker's version (docs/architecture/rolling-upgrades.md, rule 538). The live processes
     are read here, whatever this process's own `LOOM_DEPLOYMENT` (a CLI run from a host
     `.env` has none); a read that fails, or finds no live process because none runs,
     refuses too. A process of such a build that beat within `older_build_margin_s` may
@@ -499,22 +498,25 @@ async def insert_audit_rows(
     if start_by is not None and time.monotonic() > start_by:
         raise ClaimExpired
     if retried and rows:
+        from server.core.ch import sequential_reads
+
         # Bounded by the rows' own namespaces and times, so the read stays a few granules;
         # what another publisher landed, read from a replica that has it.
-        have = await ch.query_all(
-            "SELECT row_hash FROM loom.audit_log "
-            "WHERE org IN {orgs:Array(String)} AND namespace IN {nss:Array(String)} "
-            "AND event_type = 'memory.revision' "
-            "AND ts BETWEEN {first:DateTime64(3)} AND {last:DateTime64(3)} "
-            "AND row_hash IN {hashes:Array(String)} " + _SEQUENTIAL,
-            params={
-                "orgs": sorted({str(r["org"]) for r in rows}),
-                "nss": sorted({str(r["namespace"]) for r in rows}),
-                "first": min(r["ts"] for r in rows),
-                "last": max(r["ts"] for r in rows),
-                "hashes": [r["row_hash"] for r in rows],
-            },
-        )
+        with sequential_reads():
+            have = await ch.query_all(
+                "SELECT row_hash FROM loom.audit_log "
+                "WHERE org IN {orgs:Array(String)} AND namespace IN {nss:Array(String)} "
+                "AND event_type = 'memory.revision' "
+                "AND ts BETWEEN {first:DateTime64(3)} AND {last:DateTime64(3)} "
+                "AND row_hash IN {hashes:Array(String)}",
+                params={
+                    "orgs": sorted({str(r["org"]) for r in rows}),
+                    "nss": sorted({str(r["namespace"]) for r in rows}),
+                    "first": min(r["ts"] for r in rows),
+                    "last": max(r["ts"] for r in rows),
+                    "hashes": [r["row_hash"] for r in rows],
+                },
+            )
         stored = {hash_text(h["row_hash"]) for h in have}
         rows = [r for r in rows if r["row_hash"] not in stored]
     if not rows:
@@ -583,21 +585,23 @@ async def held_document_keys(
     slice of keys at a time, from a replica that has them."""
     if not keys:
         return {}
-    rows = await query_all_sliced(
-        ch,
-        "SELECT org, namespace, agent, user_id, session_id, memory_key, version, "
-        "embedding_model FROM loom.memory_embeddings "
-        "WHERE org IN {orgs:Array(String)} AND namespace IN {nss:Array(String)} "
-        "AND (org, namespace, agent, user_id, session_id, memory_key, version) IN "
-        "{keys:Array(Tuple(String, String, String, String, String, String, UInt64))} "
-        + _SEQUENTIAL,
-        {
-            "orgs": sorted({str(k[0]) for k in keys}),
-            "nss": sorted({str(k[1]) for k in keys}),
-            "keys": list(keys),
-        },
-        "keys",
-    )
+    from server.core.ch import sequential_reads
+
+    with sequential_reads():
+        rows = await query_all_sliced(
+            ch,
+            "SELECT org, namespace, agent, user_id, session_id, memory_key, version, "
+            "embedding_model FROM loom.memory_embeddings "
+            "WHERE org IN {orgs:Array(String)} AND namespace IN {nss:Array(String)} "
+            "AND (org, namespace, agent, user_id, session_id, memory_key, version) IN "
+            "{keys:Array(Tuple(String, String, String, String, String, String, UInt64))}",
+            {
+                "orgs": sorted({str(k[0]) for k in keys}),
+                "nss": sorted({str(k[1]) for k in keys}),
+                "keys": list(keys),
+            },
+            "keys",
+        )
     return {document_key(r): str(r["embedding_model"]) for r in rows}
 
 

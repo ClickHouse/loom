@@ -19,7 +19,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
-from server.core import ch, jobs
+from server.core import ch, jobs, pg_lease
 from server.embedding.embedder import get_embedder
 from server.memory.store import pg_shared
 
@@ -50,6 +50,17 @@ async def send(batch: Sequence[jobs.Job]) -> None:
             keys[v.row["memory_key"]] = max(int(v.row["version"]), keys.get(v.row["memory_key"], 0))
     for (org, namespace), of_namespace in sorted(below.items()):
         await pg_shared.delete_below(org, namespace, of_namespace, ch=client)
+
+
+async def send_held(job: jobs.Job) -> None:
+    """A writer's send of the job its commit holds (`pg_shared.send_held`). A send that
+    fails or outruns the lease raises PUBLICATION_PENDING: the commit stands, and the
+    publish loop sends the job. The send's statements carry the caller's query tag, as the
+    loop's carry its worker's."""
+    try:
+        await pg_shared.send_held(job, lambda: send([job]))
+    except Exception as e:  # the commit stands: the publish loop sends it
+        raise pg_lease.PublicationPending.after(e) from e
 
 
 async def _live_vectors(versions: Sequence[pg_shared.Version], client: Any) -> list[dict[str, Any]]:

@@ -60,7 +60,7 @@ _COPY_COLUMNS = (
 )
 # A client used by a sign-in is kept this long after its registration, as ClickHouse's TTL
 # keeps every row.
-_USED_CLIENT_DAYS = 90
+_USED_CLIENT_DAYS = 90  # not a setting: the TTL of ClickHouse's loom.oauth_state
 
 
 def _refuse_unstorable(values: Any, what: str) -> None:
@@ -136,12 +136,17 @@ async def refresh_grant(rid: str) -> dict[str, Any] | None:
 
 
 async def owe_revocation(family: str, reason: str, until: int) -> None:
-    """Record that the session `family` is owed its revocation until `until` (epoch s)."""
+    """Record that the session `family` is owed its revocation until `until` (epoch s), with
+    the next revocation seq, as a revocation write takes it (`pg_revocation.NEXT_SEQ`)."""
+    from server.auth.pg_revocation import NEXT_SEQ  # which imports this module's NOW_S
+
     _refuse_unstorable([family, reason], "owed revocation")
     await pg.execute(
-        "INSERT INTO loom.oauth_state (org, record_type, id, client_name, expires_at) "
-        "VALUES ('', 'revocation_owed', $1, $2, $3) ON CONFLICT (org, record_type, id) "
-        "DO UPDATE SET client_name = EXCLUDED.client_name, expires_at = EXCLUDED.expires_at",
+        f"{NEXT_SEQ}INSERT INTO loom.oauth_state "
+        "(org, record_type, id, client_name, expires_at, seq) "
+        "VALUES ('', 'revocation_owed', $1, $2, $3, (SELECT seq FROM s)) "
+        "ON CONFLICT (org, record_type, id) DO UPDATE SET client_name = EXCLUDED.client_name, "
+        "expires_at = EXCLUDED.expires_at, seq = EXCLUDED.seq",
         family,
         reason,
         int(until),

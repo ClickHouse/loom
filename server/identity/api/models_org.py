@@ -155,3 +155,9 @@ class OrgListInput(BaseModel):
 class OrgListOutput(BaseModel):
     orgs: list[Org] = Field(description="The page, in name order.")
     next_cursor: str = Field(description="Pass as `cursor` for the next page; empty at the end.")
+    unregistered: list[str] = Field(
+        default_factory=list,
+        description="With no router: orgs that hold namespaces and have no directory row, "
+        "since such an org serves as its tokens' claim. On the first page with no filter, in "
+        "name order, at most 500. `org.create` of one registers it and issues its owner claim.",
+    )

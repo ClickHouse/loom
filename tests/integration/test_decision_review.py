@@ -1034,6 +1034,7 @@ async def test_a_released_hold_retiring_the_meeting_leaves_a_decision_marked_wro
     from server.knowledge.api.models_knowledge import KnowledgeBulkDeleteInput
     from server.knowledge.app import document_removals
     from server.knowledge.app.writes import handle_knowledge_bulk_delete
+    from server.knowledge.domain.removals import Decided
     from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
     from server.memory.domain.provenance import pipeline_actor
 
@@ -1048,10 +1049,13 @@ async def test_a_released_hold_retiring_the_meeting_leaves_a_decision_marked_wro
         source_name="calls",
         pass_id="p_hold",
         actor=SYNC_WORKER_ACTOR,
+        decided=Decided("lookup"),
     )
     assert deferred == 1
-    record = await document_removals.removal_of(team.org, team.ns, team.uri)
-    assert record is not None and record.state == "deferred", record
+    (record,) = await document_removals.removals_where(
+        team.org, team.ns, state="deferred", kind="restorable", limit=2
+    )
+    assert record.source_uri == team.uri, record
     with pipeline_actor(SYNC_WORKER_ACTOR):
         await handle_knowledge_bulk_delete(
             KnowledgeBulkDeleteInput(org=team.org, namespace=team.ns, source_uris=[team.uri])

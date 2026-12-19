@@ -55,6 +55,8 @@ description:
 ---
 
 `;
+/** What the untouched starter says in place of a check: its empty fields are no mistake yet. */
+const FILL_IN = "Fill in name and description. The text is checked as you type.";
 
 /** What a revision names as what it was built from, as its read answered it: the
  *  revision, the entries in namespaces the reader may read, how many entries the revision
@@ -238,8 +240,10 @@ export function SkillEditor({
   // answer is kept with the text and the revision it was asked for: a save reads it only
   // while both are still the editor's.
   const typed = useRef(false);
+  // The starter as it opened: nothing to check until the person writes in it.
+  const blank = text === STARTER;
   useEffect(() => {
-    if (base === null) return;
+    if (base === null || blank) return;
     const run = new AbortController();
     const files = filesOf(base, text);
     const timer = window.setTimeout(
@@ -255,7 +259,7 @@ export function SkillEditor({
       window.clearTimeout(timer);
       run.abort();
     };
-  }, [org, namespace, base, text]);
+  }, [org, namespace, base, text, blank]);
 
   const noted = checkNote(note);
   // An entry taken out, an entry added and a note are unsent work, as typed text is.
@@ -291,7 +295,7 @@ export function SkillEditor({
   // How many entries the next save names: the server takes no more than its bound.
   const cites = (kept?.length ?? 0) + added.length;
   const saveReason =
-    whyNot(report, checkError, base?.name ?? null) ??
+    (blank ? FILL_IN : whyNot(report, checkError, base?.name ?? null)) ??
     noted.reason ??
     (citeId.trim() ? CITE_UNADDED : null) ??
     (cites > SKILL_EVIDENCE_MAX ? CITE_FULL : null);
@@ -461,20 +465,26 @@ export function SkillEditor({
               maxLength={MAX_FILE_CHARS}
               className="font-mono"
             />
-            {checkError !== null && (
-              <Alert
-                role="alert"
-                state="danger"
-                text={
-                  <>
-                    <strong>The text was not checked.</strong> {humanizeError(checkError, { read: true })}
-                  </>
-                }
-              />
+            {blank ? (
+              <p className="m-0 text-sm text-text-muted">{FILL_IN}</p>
+            ) : (
+              <>
+                {checkError !== null && (
+                  <Alert
+                    role="alert"
+                    state="danger"
+                    text={
+                      <>
+                        <strong>The text was not checked.</strong> {humanizeError(checkError, { read: true })}
+                      </>
+                    }
+                  />
+                )}
+                {report !== null && <CheckedListing report={report} />}
+                {report !== null && <CheckLists report={report} refused="Blocks saving" />}
+                {current === null && <Loading label="Checking the text" layout="inline" />}
+              </>
             )}
-            {report !== null && <CheckedListing report={report} />}
-            {report !== null && <CheckLists report={report} refused="Blocks saving" />}
-            {current === null && <Loading label="Checking the text" layout="inline" />}
             <div className="space-y-2">
               <CitedEvidence
                 cited={base.cited}

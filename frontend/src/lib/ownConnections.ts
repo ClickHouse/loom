@@ -1,6 +1,7 @@
 // Apart from lib/canCall: only lazy views gate on it, so the boot chunk does not carry it.
 import { isAuthDisabled, type WhoAmI } from "../api";
-import { CLAIM_RANK, RANK } from "./canCall";
+import { RANK } from "./canCall";
+import { CLAIM_RANK } from "./namespaceUpdate";
 
 /** Own-only connection ops use the signed-in person's org, independent of namespace grants.
  *  The server checks canonical ownership and standing, and consent requires a primary session.

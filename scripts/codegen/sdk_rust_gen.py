@@ -24,6 +24,7 @@ if str(ROOT) not in sys.path:  # run as a file
 from scripts.codegen.common import (  # noqa: E402
     GeneratedFile,
     OpFacts,
+    applied_fields,
     pascal,
     past_time_ops,
     session_content_ops,
@@ -113,9 +114,13 @@ OPEN_ENUMS = frozenset(
         "SuggestionDirection",
         "SuggestionSaidBy",
         "SuggestionType",
+        "UpstreamCauseKind",
+        "UpstreamCauseReason",
         "UpstreamChangeChange",
         "UpstreamFlagChange",
         "UseGuidanceReasonsItem",
+        "WorklistEntryDependentKind",
+        "WorklistEntryDependentState",
     }
 )
 
@@ -784,6 +789,13 @@ def operation_facts() -> str:
     return "\n".join(facts)
 
 
+def no_replay_ops() -> str:
+    from server.operations.registry import ALL_OPERATIONS
+
+    names = sorted(op.name for op in ALL_OPERATIONS if not op.replays)
+    return "\n".join(f"{rust_string(name)}," for name in names)
+
+
 def namespace_hint_exclusions() -> str:
     from server.operations.registry import ALL_OPERATIONS
 
@@ -878,10 +890,27 @@ def build(selected: tuple[str, ...] | None = None) -> str:
             for name, (fields, block) in past_time_ops().items()
         )
         + "\n];\n"
+        + "\n/// Each operation whose request fields a client checks were applied: per field, in\n"
+        "/// the order the server lists them, the answer field only a server that applied it\n"
+        "/// sends (empty when `ignored_args` alone tells). A field of each `entries` item is\n"
+        "/// written `entries[].<name>`.\n"
+        "pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[\n"
+        + "\n".join(
+            f"({rust_string(name)}, &["
+            + ", ".join(f"({rust_string(f)}, {rust_string(p)})" for f, p in fields.items())
+            + "]),"
+            for name, fields in applied_fields().items()
+        )
+        + "\n];\n"
         + "\n/// The operations the registry marks session content: a client marked as sending\n"
         "/// on its own refuses each of them once its session protection store reads protected.\n"
         "pub(crate) const SESSION_CONTENT_OPS: &[&str] = &[\n"
         + "\n".join(f"{rust_string(name)}," for name in session_content_ops())
+        + "\n];\n"
+        + "\n/// The operations that declare `replays` false: the server keeps no answer of a\n"
+        "/// keyed call, so a resend under the same key runs the operation again.\n"
+        "pub(crate) const NO_REPLAY_OPS: &[&str] = &[\n"
+        + no_replay_ops()
         + "\n];\n"
         + "\npub(crate) const NAMESPACE_HINT_EXCLUSIONS: &[&str] = &[\n"
         + namespace_hint_exclusions()

@@ -30,7 +30,7 @@ from pydantic import (
 from server.code.domain.index.remote import READ_REFERENCE, OptionalRepoReference, RepoReference
 from server.code.domain.run_links import COMMITS_PER_CALL, PR_NUMBER_MAX, SUBJECT_CHARS
 from server.core.naming import SENTINEL, named, names_session
-from server.core.past_time import Coverage
+from server.core.read_envelope import Coverage
 from server.knowledge.api.models_knowledge import NamedNamespaces
 from server.memory.api.models_common import IdentityName, version_number
 from server.memory.api.models_decision import DecisionRow
@@ -350,8 +350,9 @@ class RunBeginInput(BaseModel):
     # reflection written at run.complete carries the tag `role:<role>` so a
     # same-role agent's memory.search(role=...) prefers it.
     role: str = Field(default="", max_length=64)
-    # Free-form key/values stored on the run, except `session_run` and `closed_by`, which
-    # only the server writes (one sent is dropped); `role`, when set, is added to it.
+    # Free-form key/values stored on the run, except `session_run`, `closed_by` and
+    # `closes`, which only the server writes (one sent is dropped); `role`, when set, is
+    # added to it.
     # `session_run` names the run of the MCP session the run was opened in, which
     # labels that session's reads.
     metadata: dict[str, Any] = Field(default_factory=dict)
@@ -519,10 +520,10 @@ class RunCompleteInput(BaseModel):
     # Wall-clock override; 0 = computed from started_at.
     duration_ms: int = Field(default=0, ge=0)
     # Key/values merged into the run's stored metadata; keys given here win, except the
-    # server's own `session_run`, `closed_by`, `retain` and `store_writes`. Only the server
-    # writes `session_run` and `closed_by` (one sent is dropped), the close sets `retain`
-    # to the retain mode it applied, and it keeps `store_writes` in its shape with the
-    # caller as owner (`run_privacy`).
+    # server's own `session_run`, `closed_by`, `closes`, `retain` and `store_writes`. Only
+    # the server writes `session_run`, `closed_by` and `closes` (one sent is dropped), the
+    # close sets `retain` to the retain mode it applied, and it keeps `store_writes` in its
+    # shape with the caller as owner (`run_privacy`).
     metadata: dict[str, Any] = Field(default_factory=dict)
     # Optional process learning, written as a `reflection` memory (see
     # RunReflection). Omit when nothing reusable was learned.
@@ -568,8 +569,9 @@ class RunCompleteOutput(BaseModel):
     duration_ms: int
     # True when the run's client had closed it already: `status` is that close's, which
     # stands, this call ended the run at its own time and credited only the memories no
-    # close of the run had reported, as used. A run the server closed
-    # (`metadata.closed_by`) is not one.
+    # close of the run had reported, as used, and the run's `metadata.closes` counts the
+    # client's closes, this one included. A run the server closed (`metadata.closed_by`)
+    # is not one.
     already_closed: bool = False
     # memories_used keys that resolved to a live memory row (each got `used`).
     used_applied: int = 0

@@ -1,5 +1,5 @@
-"""bench/upstream_note_cost.py: the reads' verdict, the run's exit code and the fixture's
-namespaces, on canned answers: no server."""
+"""bench/upstream_note_cost.py: the reads' verdict, the run's exit code, the fixture's
+namespaces and the scenarios' reads, on canned answers: no server."""
 
 from __future__ import annotations
 
@@ -35,13 +35,14 @@ READ = {
     "edge_rows": 5.0,
     "ch_ms": 1.0,
     "projections": [],
+    "by_tables": {},
 }
 # Every call goes through the patched `_call`.
 NO_HTTP: Any = None
 
 
 def _args(tmp_path: Path, **over: Any) -> argparse.Namespace:
-    values = {"org": "acme", "calls": 3, "writer_interval_ms": 100.0, "scenario": "notes"}
+    values = {"org": "acme", "calls": 3, "writer_interval_ms": 100.0, "scenario": unc.FACTS}
     return argparse.Namespace(**values | {"out": str(tmp_path / "out.json")} | over)
 
 
@@ -63,7 +64,7 @@ def _server(
     def call(http: Any, op: str, body: dict[str, Any]) -> tuple[float, str, dict[str, Any]]:
         ns = body["namespace"]
         sent.append((op, body))
-        answer = (answers or NOTED)[op] if ns == unc.NOTES else BARE[op]
+        answer = (answers or NOTED)[op] if ns.endswith(unc.NOTES) else BARE[op]
         return (ms or {}).get((op, ns), 10.0), f"r-{len(sent)}", answer
 
     monkeypatch.setattr(unc, "_call", call)
@@ -86,7 +87,7 @@ def test_a_read_over_its_bound_is_over(monkeypatch: pytest.MonkeyPatch, tmp_path
 
     row = unc._measure(_args(tmp_path), NO_HTTP, "alone", get, reads_of)
 
-    assert (row["over"], row["untreated"]) == (True, 0)
+    assert (row["over"], row["untreated"], row["bound_ms"]) == (True, 0, 25)
     assert row[unc.NOTES]["p99_ms"] == 26.0
     # Each namespace's added p99 is over the baseline's.
     assert row[unc.NOTES]["added_p99_ms"] == 16.0
@@ -146,7 +147,8 @@ def _store(monkeypatch: pytest.MonkeyPatch, dependents: int) -> None:
         finally:
             loop.close()
 
-    async def linked(ch: Any, org: str) -> int:
+    async def linked(ch: Any, org: str, notes: str) -> int:
+        assert notes.endswith(unc.NOTES)
         return dependents
 
     async def reads_of(ch: Any, op: str, request_ids: list[str]) -> dict[str, Any]:
@@ -195,12 +197,84 @@ def test_a_run_without_the_fixture_is_refused(
 
 
 def test_the_fixture_namespaces_are_named_from_the_edges() -> None:
-    def names(edges: int, other_edges: int) -> list[str]:
-        return unc.fixture_namespaces(argparse.Namespace(edges=edges, other_edges=other_edges))
+    def names(edges: int, other_edges: int, scenario: str = unc.FACTS) -> list[str]:
+        return unc.fixture_namespaces(
+            argparse.Namespace(edges=edges, other_edges=other_edges, scenario=scenario)
+        )
 
     assert names(1_000_000, 0) == ["notes", "uncounted", "baseline"]
     assert names(1_000_000, 1_000_000) == ["notes", "uncounted", "baseline", "other-000"]
     assert names(1_000_000, 2_500_000)[3:] == ["other-000", "other-001", "other-002"]
+    # Each scenario but `facts` writes namespaces of its own; `chain` adds to `facts`'.
+    assert names(1_000_000, 1_000_000, unc.KINDS) == [
+        "kinds-notes",
+        "kinds-uncounted",
+        "kinds-baseline",
+        "kinds-other-000",
+    ]
+    assert names(1_000_000, 0, unc.CHAIN) == names(1_000_000, 0)
+
+
+def test_the_kinds_scenario_reads_the_dependents_with_a_note(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    kinds = unc.reads(1_000, unc.KINDS)
+    assert [r.op for r in kinds] == ["memory.get", "memory.search", "namespace.worklist"]
+    assert [r.bound_ms for r in kinds] == [25, 200, 3_000]
+    sent = _server(monkeypatch)
+    args = _args(tmp_path, scenario=unc.KINDS, calls=40)
+
+    unc._measure(args, NO_HTTP, "alone", kinds[0], _reads_of)
+
+    asked = [body for op, body in sent if body["namespace"] == "kinds-notes"]
+    assert len(asked) == 40
+    # Each rests on one of the first REFUTED hypotheses: dependent n on hypothesis n % 100.
+    keys = sorted({int(body["memory_key"].removeprefix("dep/")) for body in asked})
+    assert keys == [*range(20), *range(100, 120)]
+    assert {unc.hypothesis(k) for k in keys} == {f"hyp:h-{h:03d}" for h in range(20)}
+
+
+def test_reads_of_splits_bytes_by_the_tables_read() -> None:
+    class Store:
+        async def execute(self, sql: str) -> None:
+            pass
+
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            assert params["ids"] == ["r-1", "r-2"]
+            return [
+                {
+                    "read_tables": "loom.memory_versions",
+                    "statements": 2,
+                    "rows": 40,
+                    "read_bytes": 4_000,
+                    "edge_rows": 0,
+                    "ch_ms": 2.0,
+                    "projections": ["by_key"],
+                },
+                {
+                    "read_tables": "loom.operator_edges",
+                    "statements": 2,
+                    "rows": 20,
+                    "read_bytes": 1_000,
+                    "edge_rows": 20,
+                    "ch_ms": 1.0,
+                    "projections": [],
+                },
+            ]
+
+    out = asyncio.run(unc._reads_of(Store(), "memory.get", ["r-1", "r-2"]))
+
+    assert (out["statements"], out["rows"], out["read_bytes"], out["edge_rows"]) == (
+        2.0,
+        30.0,
+        2_500.0,
+        10.0,
+    )
+    assert out["projections"] == ["by_key"]
+    assert out["by_tables"] == {
+        "loom.memory_versions": {"statements": 1.0, "read_bytes": 2_000.0},
+        "loom.operator_edges": {"statements": 1.0, "read_bytes": 500.0},
+    }
 
 
 def _chain_answer(depth: int) -> dict[str, Any]:

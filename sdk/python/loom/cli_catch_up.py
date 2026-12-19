@@ -203,7 +203,8 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
 
 async def _run(args: argparse.Namespace, base_url: str | None, ask: _Ask) -> int:
     try:
-        async with person_session(args, base_url) as agent:
+        # The read names the namespace it asks; the session takes no default.
+        async with person_session(args, base_url, defaults_namespace=False, plane=True) as agent:
             if (code := await require_op(agent, "catch-up", OP)) is not None:
                 return code
             answer = await agent.code.catch_up(
@@ -244,7 +245,7 @@ def heading(answer: Mapping[str, Any], ask: _Ask, *, since: str = "") -> str:
     if (answer.get("coverage") or {}).get("receipts") == "off":
         why = "catch-up positions are not saved on this deployment"
     else:
-        why = "no catch-up of yours here in the last 190 days"
+        why = "no catch-up of yours is still saved here"
     return f"Since {at}, the last 30 days ({why}), {scope}"
 
 

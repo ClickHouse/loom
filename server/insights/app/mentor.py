@@ -406,13 +406,12 @@ class _Read:
         self.facts["shape_episodic_blobs"] = r["episodic_blobs"]
 
     def in_process_facts(self) -> None:
-        # The tracker org's sources.
+        # The org's tracker sources.
         try:
             from server.tracker.domain import sources
 
-            # The sources belong to `tracker_org`; an empty setting matches no org.
-            eps = sources.endpoints() if self.org == str(settings.tracker_org) else {}
-            names = [n for n in sorted(eps) if sources.credential_configured(n)]
+            eps = sources.endpoints_for(self.org)
+            names = [n for n in sorted(eps) if sources.credential_configured(eps[n].key)]
             self.facts["tracker_sources"] = names
         except Exception as exc:  # noqa: BLE001 — optional fact source: named in skipped
             self.skipped.append(f"tracker_sources: {type(exc).__name__}")
@@ -570,13 +569,14 @@ async def _for_caller(read: MentorProfile, auth: AuthInfo | None) -> tuple[Mento
     """The agent's read as this token is told it, and whether its code facts were
     decided: `repos` and `repo_entries` count what `code.repos` lists to the token as
     readable, `usage` adds the `code.*` calls made over MCP in those code namespaces by
-    the subjects the agent called under (such a call fills in no agent, so the agent's
-    rows do not hold it; a plugin hook's calls are not the model's and stay out), and the
-    rules run on both. A token that reads no code namespace issues no calls statement,
-    and a calls statement that failed tells no `CODE_UNUSED`, which quotes its count.
-    Of the hints the token is told, `muted_codes` names the muted ones; a failed read of
-    them mutes none and is named in `skipped`. The agent's read is shared by every
-    token's copy and is never written into."""
+    the subjects the agent called under (such a call is filed in its code namespace, so
+    the agent's rows hold it only where that namespace is the agent's own; a plugin hook's
+    calls are not the model's and stay out), and the rules run on both. A token that reads
+    no code namespace issues no calls statement, and a calls statement that failed tells
+    no `CODE_UNUSED`, which quotes its count. Of the hints the token is told,
+    `muted_codes` names the muted ones; a failed read of them mutes none and is named in
+    `skipped`. The agent's read is shared by every token's copy and is never written
+    into."""
     usage, facts, skipped = {**read.usage}, {**read.facts}, list(read.skipped)
     readable: list[str] = []
     calls_read = True

@@ -79,8 +79,14 @@ class _ConflictRow(ProjectedRow, DecisionTrustOptional):
 class ConflictSourceCounts(BaseModel):
     """Conflicted row counts for one resolver state, not pair counts."""
 
+    # Rows a coding plugin captured (`capture_origin` claude-code or codex).
     plugin_captured: int = 0
+    # Rows a person wrote with their own token (`human:` actor, `asserted`).
     caller_written: int = 0
+    # Rows an agent or a service wrote: a service account's token or one of Loom's own
+    # jobs (`process:` actor).
+    agent_written: int = 0
+    # Rows whose source none of the above shows.
     unknown: int = 0
 
 

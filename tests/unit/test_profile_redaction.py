@@ -46,7 +46,11 @@ class _StatefulLocalCH:
         self.executed: list[str] = []
         self.bound: list[str] = []
 
-    async def execute(self, sql: str, params: dict[str, Any] | None = None) -> None:
+    async def execute(
+        self, sql: str, params: dict[str, Any] | None = None, *, settings: Any = None
+    ) -> None:
+        # `settings` are a replicated table's (`select_sequential_consistency`): one local
+        # process has no replica to wait for.
         self.setup += [*_set_params(params), sql]
         self.executed.append(sql)
         self.bound += [format_bind_value(v) for v in (params or {}).values()]
@@ -77,6 +81,8 @@ _PROFILE_TABLES = (
     ddl("memory_chunks"),
     ddl("memory_code_links"),
     *SHARED,
+    # the memory index state a purge request writes
+    ddl("memory_vector_state"),
 )
 
 
@@ -253,10 +259,11 @@ def _redact_setup(monkeypatch: pytest.MonkeyPatch) -> _StatefulLocalCH:
     import server.auth.authz as authz
     import server.memory.store as memory_repo
     from server.memory.app import curation
-    from server.memory.store import history, redaction
+    from server.memory.store import history, link_suggestions, redaction
 
     ch = _StatefulLocalCH(
         *_PROFILE_TABLES,
+        ddl("memory_suggestions"),
         ddl("llm_response_cache"),
         ddl("memory_ask_precedents"),
         ddl("code_answers"),
@@ -277,6 +284,7 @@ def _redact_setup(monkeypatch: pytest.MonkeyPatch) -> _StatefulLocalCH:
     )
     monkeypatch.setattr(redaction, "_default_client", lambda: ch)
     monkeypatch.setattr(history, "_default_client", lambda: ch)
+    monkeypatch.setattr(link_suggestions, "_default_client", lambda: ch)
 
     async def in_scope(*_a: Any, **_k: Any) -> bool:
         return True

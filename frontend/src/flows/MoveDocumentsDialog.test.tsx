@@ -119,6 +119,8 @@ describe("MoveDocumentsDialog", () => {
     answers({ found: true, results: [{ source_uri: "doc://a.md", moved: true, reason: "" }] });
     const { onMoved, onClose } = dialog(["doc://a.md"]);
     expect(screen.getByRole("dialog", { name: "Move 1 document" })).toBeInTheDocument();
+    // Nothing is picked yet: the field says what to do.
+    expect(screen.getByRole("button", { name: /To/ })).toHaveTextContent("Pick a place");
     await userEvent.click(screen.getByRole("button", { name: /To/ }));
     expect(screen.getByText("Namespace bench")).toBeInTheDocument();
     expect(screen.getByText("My files")).toBeInTheDocument();

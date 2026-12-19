@@ -1,6 +1,8 @@
 """The ClickHouse reads that copy the document sources' sync rows (`knowledge_source:<name>`
 rows of `loom.code_index_state`) into Postgres before a process serves in Postgres mode
-(`server/knowledge/app/source_states_boot.py`).
+(`server/knowledge/app/source_states_boot.py`), and the retirement queue
+(`knowledge_source_retire:<source id>` rows) and the exclusion lists of the same table at
+the first boot (`server/knowledge/app/sources_boot.py`).
 
 Each read is sequentially consistent: the copy runs once, and a replica that lacks the
 last inserts would copy an older version of a row, which the copy's `done` then keeps.
@@ -42,11 +44,13 @@ class Registered(NamedTuple):
     created_at: datetime
 
 
-async def page_keys(after: tuple[str, str, str], *, ch: _CHClient | None = None) -> list[StateKey]:
+async def page_keys(
+    after: tuple[str, str, str], *, prefix: str = STATE_KEY_PREFIX, ch: _CHClient | None = None
+) -> list[StateKey]:
     """The next sync row keys past `after` (org, namespace, state_key), up to PAGE_ROWS, in
-    key order, each with its detail's length. The read skips FINAL, so its LIMIT stops it
-    once a page's rows are read; a key whose versions are not merged yet counts once, at
-    the longest detail the read saw."""
+    key order, each with its detail's length; `prefix` names the keys' kind, the sync rows'
+    by default. The read skips FINAL, so its LIMIT stops it once a page's rows are read; a
+    key whose versions are not merged yet counts once, at the longest detail the read saw."""
     with sequential_reads():
         rows = await (ch or _default_client()).query_all(
             "SELECT org, namespace, state_key, length(detail) AS size "
@@ -55,7 +59,7 @@ async def page_keys(after: tuple[str, str, str], *, ch: _CHClient | None = None)
             "AND (org > {org:String} OR (org = {org:String} AND (namespace > {ns:String} "
             "OR (namespace = {ns:String} AND state_key > {key:String})))) "
             f"ORDER BY org, namespace, state_key LIMIT {PAGE_ROWS}",
-            params={"prefix": STATE_KEY_PREFIX, "org": after[0], "ns": after[1], "key": after[2]},
+            params={"prefix": prefix, "org": after[0], "ns": after[1], "key": after[2]},
         )
     sizes: dict[tuple[str, str, str], int] = {}
     for r in rows:
@@ -77,10 +81,14 @@ def page_of(keys: list[StateKey]) -> list[StateKey]:
 
 
 async def page_rows(
-    first: StateKey, last: StateKey, *, ch: _CHClient | None = None
+    first: StateKey,
+    last: StateKey,
+    *,
+    prefix: str = STATE_KEY_PREFIX,
+    ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """The sync rows from `first` to `last`, in key order: state_key, state_value, detail
-    and updated_at with the key's org and namespace."""
+    """The rows under `prefix` from `first` to `last`, in key order: state_key,
+    state_value, detail and updated_at with the key's org and namespace."""
     with sequential_reads():
         return await (ch or _default_client()).query_all(
             "SELECT org, namespace, state_key, state_value, detail, updated_at "
@@ -92,7 +100,7 @@ async def page_rows(
             "OR (namespace = {n2:String} AND state_key <= {k2:String})))) "
             "ORDER BY org, namespace, state_key",
             params={
-                "prefix": STATE_KEY_PREFIX,
+                "prefix": prefix,
                 "o1": first.org,
                 "n1": first.namespace,
                 "k1": first.state_key,

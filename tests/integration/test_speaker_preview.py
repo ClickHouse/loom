@@ -46,6 +46,10 @@ _AUDIT = (
     "SELECT namespace, subject FROM loom.audit_log"
     " WHERE org = {org:String} AND event_type = 'erasure.speaker_preview'"
 )
+_TELEMETRY = (
+    "SELECT kind, toJSONString(args) FROM loom.agent_events"
+    " WHERE org = {org:String} AND operation = 'erasure.speaker_preview'"
+)
 
 
 async def _seed(org: str, ns: str) -> dict[str, Any]:
@@ -160,9 +164,14 @@ def test_a_namespace_preview_lists_exactly_what_the_identifiers_reach_and_writes
 
     before = residue(ch_client, "loom", frozenset({org}))
     answer = _preview(control_plane_url, admin, body)
+    # The telemetry row is sent without waiting for its flush: it may land after the
+    # audit row.
     wait_until(
-        lambda: len(ch_client.query(_AUDIT, parameters={"org": org}).result_rows) >= 1,
-        description="the preview's audit row",
+        lambda: (
+            len(ch_client.query(_AUDIT, parameters={"org": org}).result_rows) >= 1
+            and len(ch_client.query(_TELEMETRY, parameters={"org": org}).result_rows) >= 1
+        ),
+        description="the preview's audit and telemetry rows",
     )
     after = residue(ch_client, "loom", frozenset({org}))
     # Beside the audit row, the request's own telemetry row, as every op writes one.
@@ -170,11 +179,7 @@ def test_a_namespace_preview_lists_exactly_what_the_identifiers_reach_and_writes
         "audit_log": 1,
         "agent_events": 1,
     }
-    [(kind, args)] = ch_client.query(
-        "SELECT kind, toJSONString(args) FROM loom.agent_events"
-        " WHERE org = {org:String} AND operation = 'erasure.speaker_preview'",
-        parameters={"org": org},
-    ).result_rows
+    [(kind, args)] = ch_client.query(_TELEMETRY, parameters={"org": org}).result_rows
     assert kind == "request" and "@" not in args and SLACK_ID not in args, args
 
     [block] = answer["namespaces"]

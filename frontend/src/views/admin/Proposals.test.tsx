@@ -1024,6 +1024,15 @@ describe("ProposalsPanel", () => {
     );
   });
 
+  // Fails when a rule named without its source reads as no copy, or names a source.
+  it("says the source is withheld when the server names the rule alone", async () => {
+    await show([{ ...P, copied_from: "", copy_rule: "shared@3" }]);
+    const dialog = await open();
+    expect(within(dialog).queryByText("Copied from")).toBeNull();
+    expect(fact(dialog, "Copied by")).toHaveTextContent(/^copy rule shared, revision 3; source withheld$/);
+    expect(fact(dialog, "Key").nextElementSibling).toHaveTextContent(/^Copied by$/);
+  });
+
   it("omits the line when the server names no rule's run", async () => {
     // A server a release behind sends neither field, and a proposal no rule's run wrote has
     // both empty. A source without a rule is no answer of the server: no line either.
@@ -1033,6 +1042,7 @@ describe("ProposalsPanel", () => {
     for (const key of [P.memory_key, "standup_time", "pager_rota"]) {
       const dialog = await open(key);
       expect(within(dialog).queryByText("Copied from")).toBeNull();
+      expect(within(dialog).queryByText("Copied by")).toBeNull();
       expect(fact(dialog, "Key").nextElementSibling).toHaveTextContent(/^Proposed by$/);
       await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -3994,6 +4004,80 @@ describe("a request for opinions on the Proposals tab", () => {
     expect(ask).toHaveAccessibleDescription("Needs admin on team. An admin of it can grant that.");
     await userEvent.click(ask);
     expect(screen.queryByRole("dialog", { name: "Get opinions" })).toBeNull();
+    expect(curatorOpinionsRequest).not.toHaveBeenCalled();
+  });
+
+  it("Get an opinion is unavailable while the curator is off on the deployment, saying what it needs", async () => {
+    // Fails when the review opens a request the server refuses for a prerequisite that
+    // curator.status already answered, or reads the prerequisite as one that holds.
+    const setup = (code: string, needed_for: string, met: boolean, changed_by = "operator") => ({
+      code,
+      title: code === "deployment_on" ? "The curator is turned on for this deployment" : code,
+      needed_for,
+      met,
+      changed_by,
+    });
+    vi.mocked(curatorStatus).mockResolvedValue({
+      mode: "assist",
+      setup: [
+        setup("deployment_on", "pass", false),
+        setup("provider", "opinions", true),
+        setup("gaps_on", "repeated_questions", false),
+      ],
+      opinions: { items: [] },
+    });
+    await show([P]);
+    const ask = within(await open()).getByRole("button", { name: "Get an opinion" });
+    await waitFor(() => expect(ask).toHaveAttribute("aria-disabled", "true"));
+    expect(ask).toHaveAccessibleDescription(
+      "Opinions need this first: The curator is turned on for this deployment. An operator of this deployment can change this.",
+    );
+    await userEvent.click(ask);
+    expect(screen.queryByRole("dialog", { name: "Get opinions" })).toBeNull();
+    expect(curatorOpinionsRequest).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      "outside assist mode",
+      { mode: "findings", setup: [["mode", "pass", true]] },
+      "Opinions are asked for in assist mode. A namespace admin can change the namespace's curator mode.",
+    ],
+    // A failed read lists its prerequisite as not met and names it in `degraded`: it gates
+    // nothing, and the next prerequisite that does not hold does.
+    [
+      "past a prerequisite the answer could not read",
+      {
+        mode: "assist",
+        setup: [
+          ["guide", "opinions", false],
+          ["model_on", "opinions", false],
+        ],
+        degraded: ["curator.status: prerequisite_unread (guide)"],
+      },
+      "Opinions need this first: model_on. A namespace admin can change this.",
+    ],
+  ] as const)("Get opinions… is unavailable %s, saying why", async (_, status, reason) => {
+    // Fails when the toolbar opens a request the server refuses, or names a prerequisite
+    // whose read failed as one that does not hold.
+    vi.mocked(curatorStatus).mockResolvedValue({
+      ...status,
+      setup: status.setup.map(([code, needed_for, met]) => ({
+        code,
+        title: code,
+        needed_for,
+        met,
+        changed_by: "namespace_admin",
+      })),
+      degraded: "degraded" in status ? [...status.degraded] : undefined,
+      opinions: { items: [] },
+    });
+    await show([P]);
+    await pick(P.memory_key);
+    const ask = screen.getByRole("button", { name: "Get opinions…" });
+    await waitFor(() => expect(ask).toHaveAttribute("aria-disabled", "true"));
+    expect(ask).toHaveAccessibleDescription(reason);
+    await userEvent.click(ask);
     expect(curatorOpinionsRequest).not.toHaveBeenCalled();
   });
 });

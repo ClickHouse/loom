@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextlib
 from collections.abc import AsyncIterator, Iterator
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -25,6 +26,7 @@ from server.knowledge.api.models_sources import (
 )
 from server.knowledge.app import crawl_sources, source_push, sources
 from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.store.source_retirements import Retirement
 
 _SOURCE = KnowledgeSource(
     org="org",
@@ -71,8 +73,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
     async def nothing(*_a: Any, **_k: Any) -> None:
         return None
 
-    async def queued(_src: KnowledgeSource) -> bool:
-        return True
+    async def queued(src: KnowledgeSource, **_: Any) -> Retirement:
+        return Retirement(src.org, src.namespace, src.name, src.source_id, src.kind, "mirror")
 
     async def state(_src: KnowledgeSource) -> dict[str, str]:
         return {}
@@ -86,7 +88,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
     monkeypatch.setattr(sources, "sources_lease", lease)
     monkeypatch.setattr(sources.store, "get_source", source)
     monkeypatch.setattr(sources.store, "insert_source", insert)
-    monkeypatch.setattr(sources, "_queue_retirement", queued)
+    monkeypatch.setattr(sources, "_queue_removal", queued)
     monkeypatch.setattr(sources, "_require_source_namespace", nothing)
     monkeypatch.setattr(sources, "_read_state", state)
     monkeypatch.setattr(sources, "_update_state", update)
@@ -503,6 +505,7 @@ async def test_the_local_single_user_is_the_crawl_sources_creator(
     set_current_auth(None)
     monkeypatch.setattr(crawl_sources, "_approve", approve)
     monkeypatch.setattr(crawl_sources, "_commit", commit)
+    monkeypatch.setattr(crawl_sources.source_gates, "require_fleet", AsyncMock())
     request = KnowledgeSourceAddInput(
         org="org",
         namespace="team",

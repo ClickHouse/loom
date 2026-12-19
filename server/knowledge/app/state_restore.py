@@ -24,6 +24,7 @@ from server.settings import settings
 from server.workers import pg_publish_jobs
 
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+_EMBEDDINGS = "loom.conversation_embeddings"
 _FIELDS = (
     "org, namespace, thread_id, agent, msg_id, user_id, is_saved, saved_at, tombstoned_at, "
     "summary_msg_id, released, ts, version"
@@ -107,18 +108,26 @@ class Reconciled:
     undone: int = 0  # tombstones of compactions whose summary the restore lost
     tombstoned: int = 0  # turns of held summaries tombstoned again
     released: int = 0  # releases after the point run again
+    resaved: int = 0  # heads after the point written onto their embeddings again
 
     @property
     def rows(self) -> int:
         return (
-            self.written + self.deleted + self.sent + self.undone + self.tombstoned + self.released
+            self.written
+            + self.deleted
+            + self.sent
+            + self.undone
+            + self.tombstoned
+            + self.released
+            + self.resaved
         )
 
     def line(self) -> str:
         return (
             f"conversation states: {self.written} written back, {self.sent} sent, "
             f"{self.deleted} deleted, {self.undone} compaction tombstones taken back, "
-            f"{self.tombstoned} turns tombstoned again, {self.released} releases run again"
+            f"{self.tombstoned} turns tombstoned again, {self.released} releases run again, "
+            f"{self.resaved} heads written onto embeddings again"
         )
 
 
@@ -170,7 +179,7 @@ async def reconcile(
     for org in sorted({*await _orgs(ch), *compacted}):
         await _undo_lost_compactions(ch, org, compacted[org], since, out)
     await _tombstone_held_summaries(ch, since, out)
-    await _send(ch, out, missing_only=False, released_since=since_us)
+    await _send(ch, out, missing_only=False, since=since_us)
     return out
 
 
@@ -228,12 +237,11 @@ async def _projected(ch: Any, heads: Sequence[states.Head]) -> set[states.Sent]:
     return found
 
 
-async def _send(
-    ch: Any, out: Reconciled, *, missing_only: bool, released_since: int | None = None
-) -> None:
+async def _send(ch: Any, out: Reconciled, *, missing_only: bool, since: int | None = None) -> None:
     """Send every head, or each one at a version the projection lacks, then delete the
     unclaimed tombstone heads that hold no release, which the projection now holds. A
-    release from `released_since` removes its turn's unsaved rows again."""
+    head written from `since` writes its saved state onto its turn's embedding rows
+    again, and a release from `since` removes its turn's unsaved rows again."""
     batch = settings.pg_publish_insert_rows
     after: states.FullKey | None = None
     while heads := await states.page(after, batch):
@@ -250,17 +258,22 @@ async def _send(
         async with pg.transaction() as conn:
             landed = [_at_version(h) for h in heads if h.projected_alone]
             out.deleted += await states.delete_landed(conn, landed)
-        if released_since is not None:
+        if since is not None:
             for head in heads:
-                if head.released_by is not None and head.version >= released_since:
-                    await _remove_released(ch, head)
+                if head.version < since:
+                    continue
+                if head.released_by is not None:
+                    await _remove_released(ch, head, head.released_by)
                     out.released += 1
+                elif head.user_id != "-":
+                    await _resave_embeddings(ch, head)
+                    out.resaved += 1
         after = _full(heads[-1])
 
 
-async def _remove_released(ch: Any, head: states.Head) -> None:
-    """Run a head's removing unsave again: the turn's rows nobody else owns, up to the
-    release's `ts`, and its vector."""
+async def _remove_released(ch: Any, head: states.Head, releaser: str) -> None:
+    """Run `releaser`'s removing unsave of a head again: the turn's rows nobody else owns,
+    up to the release's `ts`, and its vector, retired and unsaved."""
     await ch.execute(
         _REMOVE_RELEASED,
         params={
@@ -269,18 +282,33 @@ async def _remove_released(ch: Any, head: states.Head) -> None:
             "agent": head.agent,
             "tid": head.thread_id,
             "mid": head.msg_id,
-            "uid": head.released_by,
+            "uid": releaser,
             "ts": to_naive_utc(head.released_ts),
         },
     )
-    await conversation_store.tombstone_embeddings(
-        head.org,
-        head.namespace,
-        head.agent,
-        head.thread_id,
-        msg_ids=[head.msg_id],
+    await conversation_store.unsave_message(
+        _EMBEDDINGS,
+        *_turn(head),
+        user_id=releaser,
+        remove=True,
         when=naive_utc_now(),
-        preserve_saved=False,
+        ch=ch,
+    )
+
+
+def _turn(head: states.Head) -> tuple[str, str, str, str, str]:
+    """The head's turn as the conversations store names it."""
+    return head.org, head.namespace, head.agent, head.thread_id, head.msg_id
+
+
+async def _resave_embeddings(ch: Any, head: states.Head) -> None:
+    """Write a head's saver, flag and `saved_at` onto its turn's live embedding rows, which
+    rewound with ClickHouse while the head did not."""
+    await conversation_store.write_saved_embeddings(
+        *_turn(head),
+        user_id=head.user_id,
+        is_saved=head.is_saved,
+        saved_at=to_naive_utc(head.saved_at) if head.saved_at else None,
         ch=ch,
     )
 

@@ -115,6 +115,11 @@ func resolveCredentials(cfg Config, baseURL, path string) (string, string, *stor
 		baseURL = entry.Server
 	}
 	if found && sameCredentialServer(baseURL, entry.Server) {
+		if strings.Contains(server, "@") {
+			// No session is taken for a given address that holds an "@": the client keeps
+			// that address, and a call on it returns the address option's error.
+			return server, "", nil, nil
+		}
 		u, _ := url.Parse(baseURL)
 		u.RawQuery, u.ForceQuery = "", false
 		baseURL = u.String()

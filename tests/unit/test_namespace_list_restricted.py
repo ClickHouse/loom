@@ -6,7 +6,8 @@ repository configuration alone restricts included. The statement leaves them out
 page holds `limit` rows while more follow and a tag only such a namespace carries is
 answered as a tag no namespace carries. The names left out are bound in as many
 parameters as they need, in one statement a page; a list that fits one parameter is one
-term. A caller the gate admits lists the row with every field. A call repeated with one
+term. A caller the gate admits lists the row with every field, its classification
+included. A call repeated with one
 idempotency key runs the handler again. With the restricted set unread the answer lists
 no namespace and `degraded` says so."""
 
@@ -218,7 +219,7 @@ _ONE_PARAMETER_TEXT = (
     " consolidation_enabled, daily_cost_cap_usd, daily_user_cost_cap_usd,"
     " budget_alert_inbox, reminder_inbox, conflict_threshold, retention_days, warm_days,"
     " toString(visibility) AS visibility, curator_mode, review_policy, user_corrections,"
-    " link_suggestions, created_at, updated_at"
+    " link_suggestions, toString(classification) AS classification, created_at, updated_at"
     " FROM loom.namespaces FINAL"
     " WHERE org = {org:String}"
     " AND (NOT startsWith(namespace, {col_prefix:String})"
@@ -322,7 +323,10 @@ async def test_a_caller_the_gate_admits_lists_it_whole(handler_client: _Recordin
         "review_policy": "off",
         "user_corrections": None,
         "link_suggestions": None,
+        "classification": "restricted",
     }
+    # The dashboard leaves a restricted row out of what an org admin's reach manages.
+    assert {r.classification for r in out.rows if r.namespace != "vault"} == {"standard"}
     assert _names(await _list(ann, tags=["legal"])) == ["vault"]
     assert await _pages(ann, limit=3) == [
         ["ann", "boss", "gil"],

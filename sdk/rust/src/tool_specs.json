@@ -101,7 +101,7 @@
     }
   },
   {
-    "name": "loom_fetch",
+    "name": "loom_read_parked",
     "description": "Read a parked text back: the lines matching a regex, or a character range. Page with offset until next_offset is -1.",
     "parameters": {
       "type": "object",

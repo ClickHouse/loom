@@ -55,6 +55,9 @@ DUPLICATE = "duplicate"
 # The kind of the candidates a seeder proposed for promotion, but the curator's drafted
 # answers, which are a kind of their own.
 LEARNING = "learning"
+# The kind of the pending link and kind suggestions the suggestion pass made
+# (`server.memory.app.link_suggestions`).
+LINK_SUGGESTION = "link_suggestion"
 
 # Who else settles a kind whose settling op the owner rule lists (`agents.OWNER_OPS`):
 # the agent is admitted by that rule, not by a role, so `settle_role` does not name it.
@@ -112,14 +115,21 @@ KINDS: tuple[Kind, ...] = (
         kind=UPSTREAM_CHANGED,
         reason=(
             "The memory rests on another through a depends_on or derived_from edge, and that "
-            "memory was revised, superseded, retired or expired after this one was written "
-            "or last confirmed. Read the change first. A writer settles the note on the edge "
-            "by writing the edge again with memory.link, which settles it for every row at "
-            "the memory's key; when the upstream was replaced at another key, point the edge "
-            "at the replacement instead, since an edge left on the old key never raises a "
-            "note again. Revising the memory (memory.update_by_id) or verifying it "
-            "(memory.verify) also settles its note and leaves its edges where they are. The "
-            "settle applies to the memory that rests on the change, never to the upstream."
+            "memory was revised, superseded, retired, expired, refuted or set aside after "
+            "this one was written or last confirmed; a refutation or set-aside counts even "
+            "when it came before someone other than this memory's writer linked the two. "
+            "Read the change first. A writer settles the note on the edge by writing the edge "
+            "again with memory.link, which settles it for every row at the memory's key; when "
+            "the upstream was replaced at another key, point the edge at the replacement "
+            "instead, since an edge left on the old key never raises a note again. Revising "
+            "the memory (memory.update_by_id), verifying it (memory.verify) or, for a "
+            "requirement, hypothesis, experiment or decision not already set aside or "
+            "refuted, setting it aside (memory.set_aside) also settles its note and leaves "
+            "its edges where they are. A memory set aside with reason premise and the "
+            "upstream's key as its note also waits when that upstream is no longer refuted or "
+            "set aside (reinstated): writing the edge again keeps the memory set aside, and "
+            "memory.set_aside with restore brings it back. The settle applies to the memory "
+            "that rests on the change, never to the upstream."
         ),
         settle_op="memory.link",
         settle_role="writer",
@@ -218,6 +228,18 @@ KINDS: tuple[Kind, ...] = (
         settle_role="admin",
         # 2: another writer's session memory outside the caller's own namespace is left out.
         rule_version=2,
+    ),
+    Kind(
+        kind=LINK_SUGGESTION,
+        reason=(
+            "Loom suggested a kind or a link for a memory a coding session wrote. A writer "
+            "accepts it, which writes the edge or kind, or rejects it, which stops it coming "
+            "back."
+        ),
+        settle_op="memory.suggestion_decide",
+        settle_role="writer",
+        row=False,
+        listing_role="viewer",
     ),
     Kind(
         kind=DUPLICATE,
@@ -493,13 +515,16 @@ class Entry:
     steward_problem: str | None = ""
     # Under `UPSTREAM_CHANGED` the rest of the dependent row's writer identity, the
     # edge's newest change as the wire lists it, how many rows at the upstream key changed
-    # on the edge, and how many notes the upstream's change raises. None under every
-    # other kind.
+    # on the edge, how many notes the upstream's change raises, and the dependent row's
+    # kind (`record_kinds`) and its own state, refuted or set aside, each None unless it
+    # has one. None under every other kind.
     user_id: str | None = None
     session_id: str | None = None
     upstream: Mapping[str, Any] | None = None
     upstream_changed_rows: int | None = None
     upstream_dependents_flagged: int | None = None
+    dependent_kind: str | None = None
+    dependent_state: str | None = None
     # On a stale section, to a writer of the namespace: the document's open drafts, each
     # with the marks publishing it clears; None to another reader and on other kinds.
     open_drafts: tuple[OpenDraft, ...] | None = None

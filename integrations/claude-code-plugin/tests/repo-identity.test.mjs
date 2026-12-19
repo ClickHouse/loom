@@ -7,7 +7,14 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { repoSlug } from "../lib/code-shunt.mjs";
-import { repoHeader, repoIdentity, resolveRelDir, resolveRemote, resolveScope } from "../lib/loom-client.mjs";
+import {
+  projectNamespace,
+  repoHeader,
+  repoIdentity,
+  resolveRelDir,
+  resolveRemote,
+  resolveScope,
+} from "../lib/loom-client.mjs";
 import { checkoutRemotes, remoteAt } from "../lib/repo-scope.mjs";
 import { beginBody } from "../lib/run-hook.mjs";
 import { intentBody } from "../lib/run-intent.mjs";
@@ -83,7 +90,10 @@ test("resolveScope carries repo + relDir and the repo tag beside the project tag
     assert.deepEqual(s.tags, [`project:${s.project}`, `repo:${s.repo.id}`]);
     process.env.LOOM_PROJECT_SCOPE = "namespace";
     const n = resolveScope(dir);
-    assert.equal(n.namespace, s.project);
+    assert.equal(n.namespace, projectNamespace(s.project));
+    process.env.LOOM_PROJECT_NAME = "My_App";
+    assert.equal(resolveScope(dir).namespace, "My_App", "a name it is given, as given");
+    delete process.env.LOOM_PROJECT_NAME;
     assert.deepEqual(n.tags, [`repo:${s.repo.id}`]);
     const bare = tmpRepo(null);
     delete process.env.LOOM_PROJECT_SCOPE;
@@ -94,6 +104,18 @@ test("resolveScope carries repo + relDir and the repo tag beside the project tag
     for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
     Object.assign(process.env, saved);
   }
+});
+
+test("projectNamespace: lowercase letters and digits, each other run one hyphen, else a hash", () => {
+  assert.equal(projectNamespace("app"), "app");
+  assert.equal(projectNamespace("My_App"), "my-app");
+  assert.equal(projectNamespace("  Click House!! v2 "), "click-house-v2");
+  assert.equal(projectNamespace("x".repeat(200)).length, 128);
+  // The cut comes after the trim, so it may end on a hyphen, as `project_namespace`'s does.
+  assert.equal(projectNamespace(`${"a".repeat(127)}_x`), `${"a".repeat(127)}-`);
+  // As `project_namespace` in server/cli/_ingest_off_record.py: no shared namespace.
+  assert.equal(projectNamespace("日本"), "p-cf2abf0c5b");
+  assert.equal(projectNamespace("--"), "p-d8156bae0c");
 });
 
 test("resolveScope writes where the token's saves_to claim says, and LOOM_NAMESPACE still wins", () => {
@@ -219,10 +241,11 @@ test("repoIdentity reads a remote without the user info of its URL", () => {
   assert.equal(repoIdentity("https://ci@corp.example:made-up@git.example/api.git"), null);
 });
 
-// The table that holds the server's rule and the Python SDK's: [typed, read] rows.
-const REFERENCE_ROWS = JSON.parse(
+// The table that holds the server's rule and the Python SDK's: [typed, read] rows,
+// and the bounds the server takes a reference at.
+const { rows: REFERENCE_ROWS, bounds: BOUNDS } = JSON.parse(
   fs.readFileSync(new URL("../../../tests/fixtures/repo_reference_rows.json", import.meta.url), "utf8"),
-).rows;
+);
 
 test("no reduction of a remote holds a part of the user info the rule cuts", () => {
   // Every row whose user info holds `made`: the value read holds none of it.
@@ -306,6 +329,57 @@ test("a checkout whose remote holds user info is tagged, sent and shown by the r
       assert.match(notice.text, /^Everyone who reads acme\/api's code index sees your active Loom runs on it/);
       assert.deepEqual(userInfoIn([scope, header, run, obs, intent, line, notice]), []);
     }
+  } finally {
+    for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+    Object.assign(process.env, saved);
+  }
+});
+
+test("a checkout whose remote is over the bound is tagged, sent and shown as a checkout with no remote", () => {
+  const saved = { ...process.env };
+  process.env.LOOM_API_KEY = "";
+  delete process.env.LOOM_PROJECT_SCOPE;
+  delete process.env.LOOM_REPO_REMOTE;
+  try {
+    // One character over the bound as read, with no user info in it.
+    const head = "https://git.example/acme/";
+    const over = head + "n".repeat(BOUNDS.reference_chars + 1 - head.length);
+    const root = tmpRepo(over);
+    const scopes = [resolveScope(root)];
+    // The same value in the variable names no repository either, and the
+    // checkout's own remote does not stand in for it.
+    process.env.LOOM_REPO_REMOTE = over;
+    scopes.push(resolveScope(tmpRepo("https://git.example/acme/api.git")));
+    delete process.env.LOOM_REPO_REMOTE;
+    for (const scope of scopes) {
+      assert.equal(scope.repo, null);
+      assert.deepEqual(scope.tags, [`project:${scope.project}`]);
+      assert.deepEqual(repoHeader(scope, "claude-code"), {});
+      const run = beginBody(scope, { session_id: "s", cwd: "/x" }, "do the thing");
+      assert.equal(run.repo, "");
+      assert.equal("repo_id" in run.metadata, false);
+      assert.equal("repo_slug" in run.metadata, false);
+      assert.equal("repo" in intentBody(scope, "s", { paths: ["src/a.py"] }), false);
+      const observed = { tool_name: "Bash", tool_input: { command: "ls" }, session_id: "s" };
+      const obs = buildObservation("PostToolUse", observed, scope);
+      assert.equal("repo_id" in obs.metadata, false);
+      assert.equal("repo_slug" in obs.metadata, false);
+      assert.equal(repoTagLine(scope.repo), "");
+      const notice = presenceNotice({
+        health: { run_presence_scope: "readers" },
+        repo: scope.repo,
+        indexed: true,
+        env: {},
+      });
+      assert.equal(notice, null);
+    }
+    assert.deepEqual(checkoutRemotes(root, {}), []);
+    // A second remote inside the bound is the checkout's one candidate.
+    execFileSync("git", ["-C", root, "remote", "add", "mirror", "https://git.example/acme/api.git"]);
+    assert.deepEqual(
+      checkoutRemotes(root, {}).map((c) => [c.via, c.slug]),
+      [["remote:mirror", "acme/api"]],
+    );
   } finally {
     for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
     Object.assign(process.env, saved);

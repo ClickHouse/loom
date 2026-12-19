@@ -1,6 +1,18 @@
-"""`loom memory`: change many memories at once from a preview file, make a scoped memory
-apply everywhere, read and settle user corrections, read a namespace's memory health, copy
-a memory into another namespace, and print what a memory rests on.
+"""`loom memory`: write, read and search one namespace's memories, change many at once from
+a preview file, make a scoped memory apply everywhere, read and settle user corrections,
+read a namespace's memory health, copy a memory into another namespace, and print what a
+memory rests on.
+
+  loom memory set deploy-window "Fridays after 16:00" tags=ops
+  loom memory get deploy-window
+  loom memory search "deploy window" top_k:=5
+
+`loom memory set`, `get` and `search` are `loom call memory.set`, `memory.get` and
+`memory.search`: the same `name=value` fields and options, the namespace `--namespace`
+names or else the token's default as the server names it, and the operation's answer as
+JSON (`loom memory search --help` prints the operation's reference). A first word with
+no `=` is the key (`set`: the key, then the value) or the query; a value or query that
+holds `=` is sent as `value=...` or `query=...`.
 
 `loom memory apply` previews one change over a set of memories, saves the rows that
 would change as a plan file, and applies exactly that file
@@ -265,11 +277,36 @@ def _target_flags(apply: argparse.ArgumentParser) -> None:
     )
 
 
+# The operations `loom memory <verb>` calls as `loom call memory.<verb>` (`as_call`): what
+# each does, and the fields its first words with no `=` fill, in order.
+CALLED: dict[str, tuple[str, tuple[str, ...]]] = {
+    "set": ("write one memory: KEY VALUE [name=value ...]", ("memory_key", "value")),
+    "get": ("read one memory: KEY [name=value ...]", ("memory_key",)),
+    "search": ("search memories: QUERY [name=value ...]", ("query",)),
+}
+
+
+def as_call(words: list[str]) -> list[str] | None:
+    """`loom memory <verb> ...` as the `loom call memory.<verb> ...` it runs, each leading
+    word with no `=` that is no option filling the verb's next field (`CALLED`). None for
+    any other command."""
+    if words[:1] != ["memory"] or len(words) < 2 or words[1] not in CALLED:
+        return None
+    rest = words[2:]
+    filled = []
+    for name in CALLED[words[1]][1]:
+        if not rest or "=" in rest[0] or rest[0].startswith("-"):
+            break
+        filled.append(f"{name}={rest.pop(0)}")
+    return ["call", f"memory.{words[1]}", *filled, *rest]
+
+
 def add_parser(sub: Any) -> None:
     summary = "preview one change over a set of memories to a plan file, or apply a plan file"
     p = sub.add_parser(
         "memory",
-        help=f"{summary}; preview merges of near-duplicates, or merge the clusters named; "
+        help=f"write, read and search memories (`loom memory set|get|search`); {summary}; "
+        "preview merges of near-duplicates, or merge the clusters named; "
         "make a scoped memory apply everywhere; list, dismiss and undecline user corrections; "
         "print a namespace's health report, consolidation runs and extraction batches; copy "
         "a memory into another namespace; print what a memory rests on",
@@ -277,6 +314,9 @@ def add_parser(sub: Any) -> None:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     commands = p.add_subparsers(dest="memory_command", required=True)
+    for verb, (does, _fields) in CALLED.items():
+        # Listed here; `loom.cli.main` runs each as `loom call memory.<verb>` (`as_call`).
+        commands.add_parser(verb, help=f"{does} (`loom call memory.{verb}`)", add_help=False)
     _consolidate_parser(commands)
     cli_apply_everywhere.add_parser(commands)
     cli_user_corrections.add_parser(commands)
@@ -690,7 +730,8 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
 # --- `loom memory copy` ---
 
 COPY_OP = "memory.copy_to"
-COPY_DOC = """`loom memory copy`: copy one memory into another namespace.
+COPY_DOC = """`loom memory copy`: write a live copy of one memory into another namespace now,
+with no review. A copy rule (`loom copy-rule`) proposes memories for review instead.
 
   loom memory copy deploy/runbook --namespace team --to ops
   loom memory copy deploy/runbook --namespace team --to ops --as ops/runbook \\
@@ -713,7 +754,7 @@ Exit codes: 0 when the copy was written, 1 when the server refused the call (404
 def _copy_parser(commands: Any) -> None:
     p = commands.add_parser(
         "copy",
-        help="copy a memory into another namespace",
+        help="write a live copy of a memory into another namespace now, with no review",
         description=COPY_DOC,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )

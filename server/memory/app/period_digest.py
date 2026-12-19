@@ -598,7 +598,7 @@ async def _write_period(
         return False
     try:
         with customer.for_org(period.org, **whose):
-            embedding = await document_vector(embedder, text)
+            embedding = await document_vector(embedder, text, path="memory")
     except customer.HOLDS:
         raise  # as for the model call: the identity waits for the org
     except Exception as e:  # noqa: BLE001 — recorded in failures; the pass continues

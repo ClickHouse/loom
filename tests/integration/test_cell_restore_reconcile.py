@@ -17,10 +17,11 @@ import server.clients._http  # noqa: F401
 from server.cli import cell_restore
 from server.cli import restore as reconciliation
 from server.core import ch as ch_module
-from server.core import pg
+from server.core import pg, pg_cursors
 from server.erasure.api.erasure import ErasureRequestInput
 from server.erasure.app import handlers
 from server.erasure.store import ledger
+from server.knowledge.domain.sources import SYNC_STATE_COPY
 from server.router import directory
 from server.settings import settings
 from tests.integration import test_cell_place as placement
@@ -109,6 +110,14 @@ async def ch(stores, monkeypatch):
             expected = unquote(urlsplit(stores["first"]).path.removeprefix("/"))
             assert await pg.fetchval("SELECT current_database()") == expected
             assert await conn.fetchval("SELECT current_database()") == expected
+            # The sync states' copy has ended, as a boot leaves it: the erasure's
+            # knowledge step waits for it.
+            await conn.execute(
+                "INSERT INTO loom.cursors (org, consumer, namespace, scope, value) "
+                "VALUES ('', $1, '', '', $2)",
+                SYNC_STATE_COPY,
+                pg_cursors.DONE,
+            )
         yield paired
     except BaseException:  # Cleanup must preserve the erasure or repair failure.
         with contextlib.suppress(BaseException):

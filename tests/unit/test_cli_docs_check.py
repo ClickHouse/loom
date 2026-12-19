@@ -7,12 +7,15 @@ words by its reason."""
 
 from __future__ import annotations
 
+import base64
 import json
 import subprocess
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
+from loom import cli
 from loom import cli_docs_check as check
 from loom.cli_docs import CLI_TEXT
 
@@ -24,6 +27,7 @@ from tests.unit.docs_cli import (
     checkout,
     docs,
     holds_user_info,
+    token,
     wiring,
 )
 
@@ -274,6 +278,42 @@ def test_a_code_that_does_not_apply_to_one_document_is_not_checked(
         assert f"anchor_precision_low: not checked: {reason}" in out.splitlines()
         (sent,) = server.sent("knowledge.inspect")
         assert sent["source_uri"] == "repo-doc:r1:docs/a.md"
+
+
+def test_a_star_tokens_repository_is_listed_in_the_code_plane_and_read_in_its_org(
+    wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a `*` token's `docs check --repo` lists repositories in the org the
+    default route answers, not with no org (the code plane's, which the server takes), or
+    reads the repository's documents in any org but its row's."""
+    claims = {"sub": "dana", "org": "*", "namespaces": ["*"], "roles": ["admin"]}
+    payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+    monkeypatch.setenv("LOOM_API_KEY", f"e30.{payload}.sig")
+    monkeypatch.setattr(
+        "tests.unit.docs_cli.default_namespace_reply",
+        lambda _: httpx.Response(200, json={"org": "acme", "namespace": "team", "readable": []}),
+    )
+    row = {**_repos()["repos"][0], "org": "code-org"}
+    for target in ((), ("docs/a.md",)):
+        server = wired(ScriptedServer(code_repos=[{"repos": [row]}], knowledge_inspect=[_report()]))
+        assert cli.main(["docs", "check", *target, "--repo", "widgets"]) == 0
+        assert [b["org"] for b in server.sent("code.repos")] == [""]
+        assert [b["org"] for b in server.sent("knowledge.inspect")] == ["code-org"]
+    capsys.readouterr()
+
+
+def test_the_tokens_default_is_named_only_where_the_document_takes_it(
+    wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a target that names its namespace prints the line naming the token's
+    default, or when one that names none is read anywhere but the default, unnamed."""
+    monkeypatch.setenv("LOOM_API_KEY", token("team"))
+    server = wired(ScriptedServer(knowledge_inspect=[_report(), _report()]))
+    _, _, err = docs(capsys, "check", "knowledge:other/a.md")
+    assert "default" not in err
+    _, _, err = docs(capsys, "check", "a.md")
+    assert "loom docs check: namespace team, this token's default" in err
+    assert [b["namespace"] for b in server.sent("knowledge.inspect")] == ["other", "team"]
 
 
 def test_low_precision_counts_repositories(wired: Wire, capsys: pytest.CaptureFixture[str]) -> None:

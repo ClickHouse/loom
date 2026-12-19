@@ -4,7 +4,7 @@ per endpoint, and the typed return shapes the OpenAPI document shows."""
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 from pydantic_core import PydanticCustomError
@@ -97,6 +97,15 @@ class TenantQuotaSetInput(BaseModel):
         if self.clear == (self.limit is not None):
             raise ValueError("exactly one of limit or clear: true")
         return self
+
+
+class TenantQuotaListInput(BaseModel):
+    """The orgs whose limits and usage to list: at most 200 (the dashboard sends one page
+    of `org.list` at its default size)."""
+
+    orgs: list[Annotated[str, Field(min_length=1, max_length=256)]] = Field(
+        min_length=1, max_length=200, fail_fast=True
+    )
 
 
 class TenantInflightSetInput(BaseModel):
@@ -388,6 +397,43 @@ class TenantQuotaSetOutput(BaseModel):
     previous: int | None
 
 
+class TenantQuotaStanding(BaseModel):
+    unit: Literal["memories", "documents", "code_repos"]
+    # The org's own limit; null while the default applies.
+    own: int | None
+    # The deployment's limit for an org with none of its own.
+    default: int
+    # The limit in force: 0 is no limit on memories or documents, and no repository index
+    # for code_repos.
+    limit: int
+    # What the org holds; null while it is not counted, or when its count was not read.
+    usage: int | None
+    # True when the count could not be read, so a null usage is unknown rather than not
+    # counted yet: memories and documents when Postgres did not answer, code_repos when the
+    # repository registry did not.
+    usage_unread: bool
+    # usage / limit; null with no usage or a limit of 0.
+    ratio: float | None
+    # False for memories and documents on a ClickHouse-only deployment, which holds no
+    # org to them.
+    enforced: bool
+
+
+class TenantQuotaListOrg(BaseModel):
+    org: str
+    # memories, documents and code_repos, in that order.
+    units: list[TenantQuotaStanding]
+
+
+class TenantQuotaListOutput(BaseModel):
+    # The orgs named that the caller may read, in name order.
+    orgs: list[TenantQuotaListOrg]
+    # `postgres` holds the memories and documents limits; `clickhouse` only code_repos.
+    authority: Literal["postgres", "clickhouse"]
+    # The share of a limit at which an org is near it.
+    near_ratio: float
+
+
 class TenantInflightSetOutput(BaseModel):
     ok: bool
     org: str
@@ -417,8 +463,20 @@ class SettingRow(BaseModel):
     description: str
 
 
+class ClickHouseFloor(BaseModel):
+    # The oldest version among ClickHouse's replicas; null when it could not be read.
+    version: str | None
+    # The oldest release Loom runs on: the version's line's patch where the floor names
+    # the line, else the floor line's patch, e.g. "26.8.66.20".
+    floor: str
+    # Whether `version` is at or above `floor`; null when the version is unread.
+    admitted: bool | None
+
+
 class SettingsListOutput(BaseModel):
     settings: list[SettingRow]
+    # The ClickHouse version this deployment runs against Loom's floor.
+    clickhouse: ClickHouseFloor | None = None
 
 
 class CellSettingRow(SettingRow):

@@ -40,6 +40,7 @@ from server.core.listed_names import quoted_name, shown_name
 
 if TYPE_CHECKING:  # the registry reads are lazy: no import cycle at runtime
     from server.code.domain.index.repos import RepoConfig
+    from server.tracker.domain.namespaces import TrackerNamespace
 
 UNKNOWN_NAMESPACE = "UNKNOWN_NAMESPACE"
 
@@ -64,18 +65,22 @@ def _listed() -> list[Any]:
         return []
 
 
+def _tracker_namespaces(org: str) -> Iterable[TrackerNamespace]:
+    """`org`'s tracker namespaces; every org's when `org` is empty."""
+    from server.tracker.domain.namespaces import configured_namespaces, org_namespaces
+
+    return org_namespaces(org).values() if org else configured_namespaces()
+
+
 def known_namespaces(org: str) -> dict[str, str]:
     """namespace → its repository (owner/name), for every configured code
     repository and tracker namespace of `org`."""
-    from server.tracker.domain.namespaces import configured_namespaces
-
     out: dict[str, str] = {}
     for r in _listed():
         if not org or r.org == org:
             out[r.namespace] = r.repo
-    for ns, t in configured_namespaces().items():
-        if not org or t.org == org:
-            out.setdefault(ns, (t.repos or [""])[0])
+    for t in _tracker_namespaces(org):
+        out.setdefault(t.namespace, (t.repos or [""])[0])
     return out
 
 
@@ -261,7 +266,6 @@ def suggestable(org: str, names: Callable[[str, str], bool]) -> list[str]:
     from server.code.domain.index.repos import derived_once
     from server.code.domain.scope import current_code_scope
     from server.identity.app.namespace_classification import is_restricted_cached, may_be_closed
-    from server.tracker.domain.namespaces import configured_namespaces
 
     out: list[str] = []
     # Each classification asks every code entry for its own, so they derive once here.
@@ -277,9 +281,8 @@ def suggestable(org: str, names: Callable[[str, str], bool]) -> list[str]:
             )
             if names(org, r.namespace) or not (restricted or may_be_closed(r.org, r.namespace)):
                 out.append(r.namespace)
-        for ns, t in configured_namespaces().items():
-            if org and t.org != org:
-                continue
+        for t in _tracker_namespaces(org):
+            ns = t.namespace
             # `restricted` is the source's credential flag; the row's classification
             # outlives it.
             restricted = t.restricted or is_restricted_cached(t.org, ns)

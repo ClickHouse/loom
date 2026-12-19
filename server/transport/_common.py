@@ -5,8 +5,6 @@ from __future__ import annotations
 
 import logging
 import math
-import re
-import uuid
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -148,15 +146,19 @@ def _tenant(named: dict[str, str], admitted: tuple[str, str] | None) -> tuple[st
 def _filed(named: dict[str, str], admitted: tuple[str, str] | None) -> dict[str, str]:
     """The identity a row is filed under, from the fields it takes (`_named`): the org and
     namespace `_tenant` gives, and the agent, user and session `named` holds, none of
-    them on a row under no org. Then the identity a narrowed token acts as: the user (and
-    session) its read scope pins, and always its `read_user_id` pin. Whatever stays
-    absent is "-"."""
+    them on a row under no org. The agent of an MCP call that names none, or its
+    connection's, is the connection's (`request_work.connection_agent`), whatever `named`
+    holds once the transport has rewritten the call's arguments for its handler. Then the
+    identity a narrowed token acts as: the user (and session) its read scope pins, and
+    always its `read_user_id` pin. Whatever stays absent is "-"."""
+    from server.core import request_work
     from server.core.naming import SENTINEL
 
     out = dict.fromkeys(IDENTITY_FIELDS, SENTINEL)
     out["org"], out["namespace"] = _tenant(named, admitted)
     if out["org"] != SENTINEL:
         out.update({k: named[k] for k in _LABELS if k in named})
+        out["agent"] = request_work.connection_agent() or out["agent"]
     auth = current_auth()
     if auth is None:
         return out
@@ -221,17 +223,26 @@ def ledger_identity(op_name: str, args: dict[str, Any], *, failed: bool = False)
 
     An `agent`, `user_id` or `session_id` the op's input declares is what the call sent,
     in its string form. One the input does not declare was validated by no model and is
-    taken only as `row_takes` it, on every row. On the row of a call that `failed` (it
-    did not succeed: it was refused, it ran and failed, or it was interrupted), every
-    field the call sent is absent unless `row_takes` it: the row holds no text of a list,
-    an object or a number the call sent in its place, and no string past the field's
-    bound. A row whose org stays absent takes none of the three: no org's erasure of a
-    user selects it. `ledger_arguments` gives what else the row holds of the call.
+    taken only as `row_takes` it, on every row. Over MCP, on a connection that has
+    defaults, the agent of a call that names none, or names the connection's, is the
+    connection's for every op (`request_work.connection_agent`): the row of a read across
+    agents, of an update, of a code op and of an op whose input declares no agent names
+    the agent its connection resolved, not what the handler receives. On the row of a
+    call that `failed` (it did not succeed: it was refused, it ran and failed, or it was
+    interrupted), every field the call sent is absent unless `row_takes` it: the row
+    holds no text of a list, an object or a number the call sent in its place, and no
+    string past the field's bound. A row whose org stays absent takes none of the three:
+    no org's erasure of a user selects it. `ledger_arguments` gives what else the row
+    holds of the call.
 
     Then the identity a narrowed token acts as: the user (and session) its read scope
     pins, and always its `read_user_id` pin, so a refused call naming another user is
     logged as the caller, never as that user. A history rule keyed on the user counts
-    the caller's own calls, whatever its body names."""
+    the caller's own calls, whatever its body names.
+
+    Last, a row under an org that still names no user is filed under the unmapped person
+    a trusted caller acting as itself named (`X-Loom-Unmapped-Person`, as
+    `unmapped:<id>`), as its read receipts are (`_with_unmapped_person`)."""
     from server.core import request_work
     from server.operations.registry import OPERATIONS_BY_NAME
 
@@ -241,7 +252,21 @@ def ledger_identity(op_name: str, args: dict[str, Any], *, failed: bool = False)
         named.pop("namespace", None)
     admitted = request_work.admitted_scope()
     held = _held_namespace(op_name)
-    return _filed(named, admitted if admitted is None or held is None else (admitted[0], held))
+    out = _filed(named, admitted if admitted is None or held is None else (admitted[0], held))
+    return _with_unmapped_person(out)
+
+
+def _with_unmapped_person(out: dict[str, str]) -> dict[str, str]:
+    """`out` filed under the unmapped person a trusted caller acting as itself named
+    (`unmapped:<id>`), when the call names no user and the row is under an org: the row
+    a user erasure of that person finds, beside its read receipts."""
+    from server.auth import unmapped_person
+    from server.core.naming import SENTINEL
+
+    person = unmapped_person.person()
+    if person and out["user_id"] == SENTINEL and out["org"] != SENTINEL:
+        return {**out, "user_id": person}
+    return out
 
 
 def connection_identity(defaults: dict[str, Any]) -> dict[str, str]:
@@ -374,31 +399,6 @@ def ledger_arguments(op_name: str, args: dict[str, Any], *, failed: bool) -> dic
     return {k: v for k, v in args.items() if k not in left_out} if left_out else args
 
 
-# The request id is the second word of the query tag, so a caller's id is used only
-# when it is one short token.
-_CALLER_REQUEST_ID = re.compile(r"[A-Za-z0-9._-]{1,64}")
-
-
-def request_id_from(header: str | None) -> str:
-    """The caller's `X-Request-Id` when it is 1-64 letters, digits, `.`, `_` or `-`;
-    otherwise a fresh uuid, which the response echoes in its place."""
-    if header and _CALLER_REQUEST_ID.fullmatch(header):
-        return header
-    return str(uuid.uuid4())
-
-
-def bind_request(op_name: str, request_id: str) -> None:
-    """Attribute the rest of this request to `request_id`: its log lines
-    (`request_id_var`) and its ClickHouse queries (`<op> <request_id>` as
-    `log_comment`), so a ledger row, a query_log row and a log line join on
-    one id whichever transport served the call."""
-    from server.core.ch import set_query_tag
-    from server.core.logging_config import request_id_var
-
-    request_id_var.set(request_id)
-    set_query_tag(f"{op_name} {request_id}")
-
-
 def sli_columns(op_name: str, transport: str) -> dict[str, Any]:
     """The ledger row's SLI columns for a call of `op_name` (`emit_agent_event`
     keywords): its transport, its SLO class and the budget its `latency_ms` is judged by."""
@@ -444,8 +444,9 @@ def begin_request() -> RequestWork:
 def begin_call() -> None:
     """`begin_request` for one MCP `tools/call`, and the request-scoped state a
     batch would carry over: it runs its entries in one task, so the previous
-    entry's hint, traffic class, run and budget shape would otherwise ride
+    entry's hint, traffic class, run, budget shape and source would otherwise ride
     every later row. Each HTTP request runs in its own context."""
+    from server.core import source_context
     from server.observability.budget_shape import note_budget_shape
     from server.observability.ledger import set_hint_context
     from server.observability.run_context import set_ledger_run, set_session_run
@@ -458,6 +459,7 @@ def begin_call() -> None:
     set_ledger_run("")
     set_session_run("")
     note_budget_shape("")
+    source_context.note("")
 
 
 async def emit_budget_violation(

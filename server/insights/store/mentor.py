@@ -50,10 +50,11 @@ _NOT_HOOK_READ = (
     "NOT (operation = 'memory.get' "
     "AND match(if(memory_key != '', memory_key, args['memory_key']), {hook_keys:String}))"
 )
-# The `code.*` calls a model makes itself, over MCP, in a code namespace. Such a call names
-# no agent, so the agent's rows (`_LEDGER_AGENT`) never hold it: it is known by the verified
-# token subject, and with authentication off, where no subject is recorded, by carrying
-# none. A plugin hook's `code.*` calls carry the same subject over HTTP, every session,
+# The `code.*` calls a model makes itself, over MCP, in a code namespace. Such a call is
+# filed in the code namespace, which is seldom the agent's own, so the agent's rows
+# (`_LEDGER_AGENT`) hold it only where the two are one namespace: elsewhere it is known by
+# the verified token subject, and with authentication off, where no subject is recorded, by
+# carrying none. A plugin hook's `code.*` calls carry the same subject over HTTP, every session,
 # whatever the model does: counted, they would hide that the model never asks the code
 # index.
 _CODE_CALL = "startsWith(operation, 'code.') AND transport = 'mcp'"
@@ -144,9 +145,10 @@ class ProfileReads:
     async def every_agent_reads(self) -> int:
         """How many `reads` the subjects the agent called under in the window, the first 8
         by name, filed under no agent in particular (`*`, `-`) in the namespace. A read
-        across agents (`agent: "*"`, which the SDKs' `Agent` sends and MCP's cross-agent
-        reads are given) is filed under `*`, or `-` when the call names no agent, so the
-        agent's own rows never hold it. Where the agent called with no subject
+        sent with `agent: "*"` (the SDKs' `Agent` sends it) is filed under `*`, and an HTTP
+        read that names no agent under `-`, so the agent's own rows never hold it; an MCP
+        read that names no agent is filed under its connection's agent and is one of the
+        agent's own rows. Where the agent called with no subject
         (authentication off, the server's command line), no subject is one of its
         subjects. A plugin hook's reads of its rows are left out, as in `op_counts`. Asked
         only for a named agent: an agent named `*` or `-` holds these rows itself."""

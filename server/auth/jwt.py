@@ -20,6 +20,7 @@ import jwt
 
 from server.auth import org_host
 from server.auth.authz import Role, grant_role
+from server.core import claim_conditions
 from server.core.principals import BLANK_SUBJECT, subject_refusal
 from server.settings import EndUserIssuer, settings
 
@@ -243,7 +244,8 @@ class AuthorizationClaims:
         client's session included, it counts as `writer`, the role a sign-in carries
         without it (`login.platform_roles`): an admin reach over every org would let such
         a token grant lasting access anywhere. On an org host (`server.auth.org_host`) it
-        counts as `org_admin`, of the host's org alone: there it acts in no other org."""
+        counts as `org_admin`, and the token acts in the host's org alone: one of that org is
+        its org admin there, one of `*` the org admin of no org (`authz.org_admin_of`)."""
         if Role.PLATFORM_ADMIN not in self.roles:
             return self.roles
         if self.wields_platform_admin and not org_host.current():
@@ -532,6 +534,7 @@ def verify_token(token: str, *, secret: str | None = None) -> AuthInfo:
         raise TokenError("claim 'org' must be a string")
     if Role.ORG_ADMIN in roles and org not in ("", "*"):
         _check_org_admin_kept(decoded, org)
+    _check_org_scim(decoded, org)
     exp = decoded.get("exp")
 
     return AuthInfo(
@@ -807,6 +810,9 @@ def _verify_end_user(
     # user names its org (`loom revoke-token --subject <org>/user:<id>`): one
     # tenant's never reaches the same id at another.
     _check_not_revoked({**decoded, "sub": end_user_revocation_subject(org, USER + user)})
+    # Last, so a token refused for any other reason is refused for that one, and these
+    # conditions answer nothing about a token that would not verify anyway.
+    _check_required_claims(decoded, issuer, spec, org)
     return AuthInfo(
         subject=USER + user,
         org=org,
@@ -823,6 +829,30 @@ def _verify_end_user(
         consumer=_consumer_claim(decoded.get("consumer")),
         issued_at=iat,
         expires_at=int(exp),
+    )
+
+
+def _check_required_claims(
+    decoded: dict[str, Any], issuer: str, spec: EndUserIssuer | OrgIssuer, org: str
+) -> None:
+    """Refuse an end-user token that misses one of its issuer's required claim conditions
+    (`authorized_party`, whichever claim names the application), and every token of an
+    org's issuer whose stored conditions cannot be read (503). The log names the claim,
+    never a value."""
+    if spec.required_claims is None:
+        raise OrgIssuersUnavailable(f"the claim conditions of issuer {issuer!r} cannot be read")
+    missed = claim_conditions.unmet(spec.required_claims, decoded)
+    if missed is None:
+        return
+    logging.getLogger(__name__).info(
+        "auth: issuer %r for org %r refused a token: claim %r does not meet its condition",
+        issuer,
+        org,
+        missed,
+    )
+    raise TokenError(
+        f"claim {missed!r} does not meet a condition of issuer {issuer!r}",
+        reason="authorized_party",
     )
 
 
@@ -850,6 +880,13 @@ def _decode(
     raise error
 
 
+# What a revoked token's refusal says to do next: the token never works again.
+_REVOKED_NEXT = "; it no longer signs in: sign in again or use another token"
+# The same for a revoked principal: one revoked outright gets no new token either, and a
+# cutoff leaves later ones working, which this refusal cannot tell apart.
+REVOKED_PRINCIPAL_NEXT = "; get a new token, or ask an org admin if a new one is refused too"
+
+
 def _check_not_revoked(decoded: dict[str, Any]) -> None:
     """Refuse a token revoked by `jti` (one token), by `sid` (its sign-in
     session), by `sub` (every token of a principal) or by `sub` with an
@@ -868,19 +905,25 @@ def _check_not_revoked(decoded: dict[str, Any]) -> None:
         raise RevocationUnavailable("token revocation list is stale; retry shortly")
     jti = decoded.get("jti")
     if jti and is_revoked(str(jti)):
-        raise TokenError(f"token jti {jti!r} is revoked", reason="revoked")
+        raise TokenError(f"token jti {jti!r} is revoked{_REVOKED_NEXT}", reason="revoked")
     sid = decoded.get("sid")
     if sid and is_revoked(str(sid)):
-        raise TokenError("the sign-in session of this token has ended", reason="revoked")
+        raise TokenError(
+            f"the sign-in session of this token has ended{_REVOKED_NEXT}", reason="revoked"
+        )
     (sub, issued_at), (creator, oldest), *chain = _holders(decoded)
     if sub and is_revoked(sub, issued_at=issued_at):
-        raise TokenError(f"token sub {sub!r} is revoked", reason="revoked")
+        raise TokenError(f"token sub {sub!r} is revoked{REVOKED_PRINCIPAL_NEXT}", reason="revoked")
     if any(is_revoked(parent) for parent in _str_list(decoded, "parents")):
-        raise TokenError("a parent of this token is revoked", reason="revoked")
+        raise TokenError(f"a parent of this token is revoked{_REVOKED_NEXT}", reason="revoked")
     if creator and is_revoked(creator, issued_at=oldest):
-        raise TokenError(f"token creator {creator!r} is revoked", reason="revoked")
+        raise TokenError(
+            f"token creator {creator!r} is revoked{REVOKED_PRINCIPAL_NEXT}", reason="revoked"
+        )
     if any(is_revoked(parent, issued_at=iat) for parent, iat in chain):
-        raise TokenError("a parent of this token is revoked", reason="revoked")
+        raise TokenError(
+            f"a parent of this token is revoked{REVOKED_PRINCIPAL_NEXT}", reason="revoked"
+        )
 
 
 def _holders(decoded: dict[str, Any]) -> list[tuple[str, int | None]]:
@@ -907,6 +950,22 @@ def _check_org_admin_kept(decoded: dict[str, Any], org: str) -> None:
     held = _holders(decoded)
     if any(s and is_revoked(org_admin_key(org, s), issued_at=iat) for s, iat in held):
         raise TokenError("this token's org_admin role in its org was removed", reason="revoked")
+
+
+def _check_org_scim(decoded: dict[str, Any], org: str) -> None:
+    """Refuse a token of `org` issued to any of its holders (`_holders`) before the org's
+    own SCIM token deactivated that subject (`revocation.org_scim_key`). The same subject
+    name in another org is another account, untouched. Nothing under ClickHouse-only."""
+    from server.auth.revocation import is_revoked, org_scim_key, scim_org
+
+    if not scim_org(org):
+        return
+    held = _holders(decoded)
+    if any(s and is_revoked(org_scim_key(org, s), issued_at=iat) for s, iat in held):
+        raise TokenError(
+            f"this token's subject was deprovisioned in its org{REVOKED_PRINCIPAL_NEXT}",
+            reason="revoked",
+        )
 
 
 def _bool_claim(decoded: dict[str, Any], claim: str) -> bool:

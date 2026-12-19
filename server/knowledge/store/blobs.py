@@ -53,6 +53,7 @@ from server.core.ch import sequential_reads
 from server.core.ch_params import chunks
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.store import pg_blobs
+from server.knowledge.store.archive_imports import ARCHIVE_HELD_SQL
 from server.knowledge.store.documents import LIVE_ORIGINAL_SQL
 from server.knowledge.store.ingestions import HELD_SQL
 from server.settings import DOCUMENT_UPLOAD_BUDGET_S, settings
@@ -377,11 +378,12 @@ async def needed(
 ) -> set[str]:
     """Of `shas`, the originals the namespace still needs: named by a live document (as
     its original or its extraction artifact), or held by an unexpired upload, an open
-    ingestion or an unpublished commit (`owed_originals`). The rest are the sweep's
-    (`unreferenced`). One ClickHouse read for a page of the walk. Under the Postgres
-    authority the open jobs and the uploads are Postgres's: their originals are read there
-    first (`owed_originals`, `uploads_holding`), and the ClickHouse read leaves `HELD_SQL`
-    out."""
+    ingestion, an unpublished commit (`owed_originals`) or an open archive import job
+    (`archive_imports.ARCHIVE_HELD_SQL`, released when the job ends or stalls). The rest are
+    the sweep's (`unreferenced`). One ClickHouse read for a page of the walk. Under the
+    Postgres authority the open jobs and the uploads are Postgres's: their originals are
+    read there first (`owed_originals`, `uploads_holding`), and the ClickHouse read leaves
+    `HELD_SQL` out; the archive import jobs are ClickHouse's in both modes."""
     ch = ch or _default_client()
     if not shas:
         return set()
@@ -391,9 +393,12 @@ async def needed(
 
 
 async def _held_by_clickhouse(org: str, namespace: str, shas: list[str], ch: _CHClient) -> set[str]:
-    """Of `shas`, those a live document names, or under the ClickHouse authority an
-    unexpired upload or an open ingestion (`HELD_SQL`), read sequentially consistent."""
+    """Of `shas`, those a live document or an open archive import job names, or under the
+    ClickHouse authority an unexpired upload or an open ingestion (`HELD_SQL`), read
+    sequentially consistent."""
     held = "" if pg.enabled() else f" UNION DISTINCT SELECT sha FROM ({HELD_SQL})"
+    # The archive import jobs are ClickHouse's in both modes.
+    held += f" UNION DISTINCT SELECT sha FROM ({ARCHIVE_HELD_SQL})"
     with sequential_reads():
         rows = await ch.query_all(
             "SELECT sha FROM ("
@@ -633,16 +638,17 @@ async def unreferenced(
     ch: _CHClient | None = None,
 ) -> Unreferenced:
     """One page of the namespace's originals, in order after `after`, that no live
-    document names (as its original or as its extraction artifact), no unexpired upload
-    or open ingestion needs, and nothing has written for `min_age_s`: those of deleted and
-    re-uploaded documents, of documents retention removed, and of uploads never ingested.
-    Under the Postgres authority the uploads and the jobs are Postgres's, so this reads
-    neither (`HELD_SQL`), and the sweep also spares what unpublished commits and open jobs
-    name (`owed_originals`, read before this) and what unexpired uploads hold
-    (`uploads_holding`, read after this); the page is `limit` catalog candidates, of which
-    those ClickHouse names (read sequentially consistent, so a row published since the
-    first read is seen here) are left out: a page may hold none, and the next starts
-    after its last candidate."""
+    document names (as its original or as its extraction artifact), no unexpired upload,
+    open ingestion or open archive import job (`archive_imports.ARCHIVE_HELD_SQL`, in both
+    modes, released when the job ends or stalls) needs, and nothing has written for
+    `min_age_s`: those of deleted and re-uploaded documents, of documents retention
+    removed, and of uploads never ingested. Under the Postgres authority the uploads and
+    the ingestion jobs are Postgres's, so this reads neither (`HELD_SQL`), and the sweep
+    also spares what unpublished commits and open jobs name (`owed_originals`, read before
+    this) and what unexpired uploads hold (`uploads_holding`, read after this); the page
+    is `limit` catalog candidates, of which those ClickHouse names (read sequentially
+    consistent, so a row published since the first read is seen here) are left out: a
+    page may hold none, and the next starts after its last candidate."""
     ch = ch or _default_client()
     if pg.enabled():
         page = await pg_blobs.candidates(org, namespace, after, min_age_s, limit)
@@ -659,6 +665,7 @@ async def unreferenced(
                   WHERE org = {{org:String}} AND namespace = {{ns:String}} AND {LIVE_ORIGINAL_SQL}
               )
               AND toString(sha256) NOT IN ({HELD_SQL})
+              AND toString(sha256) NOT IN ({ARCHIVE_HELD_SQL})
             GROUP BY sha256
             HAVING max(created_at) < now64(3) - INTERVAL {{age:UInt32}} SECOND
             ORDER BY sha256

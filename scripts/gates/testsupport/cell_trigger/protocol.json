@@ -66,6 +66,7 @@
     "expire_reason",
     "capture_origin",
     "capture_sha256",
+    "client_op_id",
     "recheck_at",
     "recheck_after_seconds"
   ],
@@ -101,6 +102,7 @@
     "expire_reason": "string",
     "capture_origin": "string",
     "capture_sha256": "string",
+    "client_op_id": "string",
     "tombstoned_at": "nullable_utc_second",
     "created_at": "utc_second",
     "expires_at": "nullable_utc_second",
@@ -181,6 +183,7 @@
     "locked_at": null,
     "on_expire": "",
     "expire_reason": "",
+    "client_op_id": "",
     "recheck_at": null,
     "recheck_after_seconds": 0,
     "requires_review": 0

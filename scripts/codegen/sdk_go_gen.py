@@ -30,6 +30,7 @@ if str(ROOT) not in sys.path:  # run as a file
 
 from scripts.codegen.common import (  # noqa: E402
     GeneratedFile,
+    applied_fields,
     every_agent_ops,
     past_time_ops,
     session_content_ops,
@@ -417,11 +418,12 @@ def build_sources() -> tuple[str, str]:
     )
     policies = "\n".join(
         f'"{op.name}": {{idempotent: {str(op.idempotent).lower()}, '
-        f"readOnly: {str(op.read_only).lower()}}},"
+        f"readOnly: {str(op.read_only).lower()}, replays: {str(op.replays).lower()}}},"
         for op in sorted(ALL_OPERATIONS, key=lambda item: item.name)
     )
     client += (
-        "\n// Read-only operations bypass the server replay cache.\n"
+        "\n// Read-only operations, and those that declare replays false, bypass the server\n"
+        "// replay cache.\n"
         "var operationPolicies = map[string]operationPolicy{\n" + policies + "\n}\n"
     )
     session_content = "\n".join(f"{json.dumps(name)}: true," for name in session_content_ops())
@@ -439,6 +441,19 @@ def build_sources() -> tuple[str, str]:
         "\n// Operations whose answer carries the coverage block: the request fields that ask\n"
         "// for another time, and the answer field that holds the block.\n"
         "var pastTimeOperations = map[string]pastTimeOperation{\n" + asked + "\n}\n"
+    )
+    applied = "\n".join(
+        f"{json.dumps(name)}: {{"
+        + ", ".join(f"{{{json.dumps(f)}, {json.dumps(p)}}}" for f, p in fields.items())
+        + "},"
+        for name, fields in applied_fields().items()
+    )
+    client += (
+        "\n// Operations whose request fields a client checks were applied: per field, in the\n"
+        "// order the server lists them, the answer field only a server that applied it sends\n"
+        "// (empty when ignored_args alone tells). A field of each entries item is written\n"
+        "// entries[].<name>.\n"
+        "var appliedFieldOperations = map[string][]appliedField{\n" + applied + "\n}\n"
     )
     return "\n\n".join(parts) + "\n", client
 

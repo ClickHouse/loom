@@ -75,6 +75,7 @@ from server.tasks.app.common import (
     _owner_refusal,
     _payload,
     _record,
+    _refuse_wildcard_owner,
     _release_lease,
     _require_owner_side,
     _state_conflict,
@@ -113,6 +114,7 @@ async def handle_task_create(input: TaskCreateInput) -> TaskCreateOutput:
     inbox = await _load_inbox(input.org, input.inbox)
     subject = _caller_subject(input.from_subject)
     await _require_poster(inbox, subject, input.agent)
+    _refuse_wildcard_owner(inbox)
     if input.disclosure not in set(inbox.get("accept_disclosure") or []):
         raise _invalid(
             f"inbox {input.inbox!r} does not accept disclosure {input.disclosure!r}",

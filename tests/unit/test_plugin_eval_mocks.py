@@ -285,7 +285,9 @@ def test_a_search_sample_names_fields_the_memory_search_models_have() -> None:
     search = _model("memory.search")
     (hit,) = get_args(search.model_fields["results"].annotation)
     for sample in _SECTIONS["loom_search"]:
-        assert set(sample) == {"memory", "knowledge", "profile", "conversations"}
+        assert set(sample) == {"memory", "knowledge", "profile", "conversations", "coverage"}
+        legs = {leg["leg"]: leg.get("hits") for leg in sample["coverage"]["legs"]}
+        assert legs == {name: len(sample[name]["results"]) for name in legs}
         memory = sample["memory"]
         assert set(memory) <= _model_keys(search), "loom_search: keys of the memory section"
         assert memory["abstain"] == (not memory["results"])

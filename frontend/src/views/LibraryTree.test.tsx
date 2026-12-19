@@ -251,7 +251,32 @@ describe("LibraryTree", () => {
     expect(screen.getByRole("button", { name: "Create" })).toBeEnabled();
     fireEvent.change(field, { target: { value: "a".repeat(201) } });
     expect(screen.getByRole("button", { name: "Create" })).toBeDisabled();
-    expect(field).toHaveAccessibleDescription("At most 200 characters.");
+    expect(field).toHaveAccessibleDescription(
+      "At most 200 characters. A top-level collection belongs to the org, not to bench: only the members you add read it.",
+    );
+  });
+
+  // Fails when the form does not say who can read what it makes: a collection at the top
+  // level is read by its maker alone, is no part of the namespace shown, and one inside
+  // another takes that one's readers.
+  it("says who can read the collection it makes", async () => {
+    tree();
+    await userEvent.click(screen.getByRole("button", { name: "New collection" }));
+    expect(screen.getByRole("textbox", { name: "New collection at the top level" })).toHaveAccessibleDescription(
+      "A top-level collection belongs to the org, not to bench: only the members you add read it.",
+    );
+    cleanup();
+    tree({ current: "col-legal" });
+    await userEvent.click(screen.getByRole("button", { name: "New collection" }));
+    expect(screen.getByRole("textbox", { name: "New collection at the top level" })).toHaveAccessibleDescription(
+      "A top-level collection belongs to the org: only the members you add read it.",
+    );
+    cleanup();
+    tree({ current: "col-eng" });
+    await userEvent.click(screen.getByRole("button", { name: "New collection" }));
+    expect(screen.getByRole("textbox", { name: "New collection in Engineering" })).toHaveAccessibleDescription(
+      "A collection inside another inherits its grants.",
+    );
   });
 
   it("makes one at the top level where the person may not add inside the one shown", async () => {

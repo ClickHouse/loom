@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from server.code.domain.index.remote import RepoReference
 from server.core.naming import NAMESPACE_MAX_LEN
-from server.core.past_time import Coverage
+from server.core.read_envelope import Coverage
 
 # The states of a revision, as `server.identity.domain.skill_state` names them; empty
 # where the answer names no revision.
@@ -260,8 +260,9 @@ class SkillListOutput(BaseModel):
     total: int = 0
     # Pass as `cursor` for the next page; empty on the last page and with `count_only`.
     next_cursor: str = ""
-    # The caller's namespaces the fan-out's cap left unread.
-    namespaces_skipped: list[str] = Field(default_factory=list)
+    # What the list read: one `skills` leg, partly searched with the readable namespaces
+    # the fan-out's cap left unread, and one sentence.
+    coverage: Coverage | None = None
     # The namespaces read here whose published skills no context pack lists to the
     # caller: the caller may read them and has not taken them up. `namespace.mark_seen`
     # takes them up. Never the addressed namespace; empty with `kind="builtin"`.
@@ -460,10 +461,11 @@ class SkillGetOutput(BaseModel):
     # `no_other_admin` (you may not publish it, and no admin grant on the namespace other
     # than a service account's names someone else who may: other than `contributors`
     # where the namespace's review rule is on, other than you where it is off). Read
-    # from your role, the review rule and the grants: an org administrator, or a token
-    # that carries the admin role, can still publish. Empty when someone may publish it,
-    # when the rule could not be read and for a revision that is no draft; a later
-    # build may answer a code not named here.
+    # from your role, the review rule and the grants: an org administrator, or a person
+    # whose token carries the admin role, can still publish it if they saved no part of
+    # it or the rule is off. Empty when someone may publish it, when the rule could not
+    # be read and for a revision that is no draft; a later build may answer a code not
+    # named here.
     no_publisher: str = ""
     # True when you may publish the answered draft yourself, also if you contributed to
     # it: you administer the namespace as a person and its review rule is `off`, so you
@@ -588,9 +590,10 @@ class SkillSaveOutput(BaseModel):
     # than a service account's names someone else who may: other than the draft's
     # contributors where the namespace's review rule is on, other than you where it is
     # off). Read from your role, the review rule and the grants: an org administrator,
-    # or a token that carries the admin role, can still publish. Empty when someone may
-    # publish it, when the rule could not be read and when nothing was stored; a later
-    # build may answer a code not named here.
+    # or a person whose token carries the admin role, can still publish it if they saved
+    # no part of it or the rule is off. Empty when someone may publish it, when the rule
+    # could not be read and when nothing was stored; a later build may answer a code not
+    # named here.
     no_publisher: str = ""
     # True when you may publish the draft this call stored yourself: you administer the
     # namespace as a person and its review rule is `off`, or you are the one user of a

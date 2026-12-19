@@ -329,9 +329,10 @@ class CallContext:
     actor: str = ""
     # The agent, user and session a breadth leaf keyed by one of them pins, where they
     # are not the three above: a read files its exposure row under the labels of its
-    # validated input (`*` for a search that names no agent), and its ledger row under
-    # the ones the call sent. The leaf counts the exposure rows under these and reads
-    # the marked calls recorded under these and under the three above.
+    # validated input (`*` for a search that names no agent), and the three above are
+    # the labels the ledger row of the call is filed under (`ledger_identity`). The leaf
+    # counts the exposure rows under these and reads the marked calls recorded under
+    # these and under the three above.
     exposed_as: tuple[str, str, str] | None = None
 
     def key_clause(self, key: KeyKind) -> tuple[str, dict[str, Any]]:
@@ -449,8 +450,8 @@ def compile_breadth(leaf: BreadthWithin, ctx: CallContext) -> CompiledLeaf | Non
     A leaf keyed by actor pins both reads to the token's subject. A leaf keyed by agent,
     user or session pins the count to the label the exposure rows carry
     (`ctx.exposed_as`, else the context's own), and the marker to that label and the one
-    the call's ledger row is filed under: a marked read files no exposure row, and its
-    ledger row carries the label the call sent."""
+    the ledger row of the call is filed under (`ledger_identity`): a marked read files no
+    exposure row, so its ledger row alone carries a label."""
     params: dict[str, Any] = {
         "p_org": ctx.org,
         "p_ns": ctx.namespace,

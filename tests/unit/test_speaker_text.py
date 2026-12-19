@@ -1,13 +1,16 @@
 """Turns read back from a transcript's paragraphs, for a transcript stored without a
 turn map or with a turnless one; and the text, map and title with one person's turns
 removed: section headings, a Meet export's title and Attendees, low-confidence spans,
-and the same answer on its own output."""
+and the same answer on its own output. With no placeholder (a chat thread's messages
+past retention), the turns are cut and the text reads as a render of the rest."""
 
 from __future__ import annotations
 
 import dataclasses
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
+from typing import Any
 
+from server.knowledge.domain import slack
 from server.knowledge.domain.discussion import Participant, TurnMap
 from server.knowledge.domain.speaker_text import (
     PLACEHOLDER,
@@ -205,3 +208,90 @@ def test_a_turn_id_the_map_does_not_hold_and_an_index_out_of_range_remove_nothin
     text, tm = _sectioned()
     r = remove_turns(text, tm, "t", turn_ids=[99], participants=[7, -1], retitle_at=None)
     assert (r.text, r.turn_map, r.turns_removed, r.participants_removed) == (text, tm, 0, 0)
+
+
+CHAT_AT = datetime(2026, 12, 3, 14, 2, tzinfo=UTC)
+CHAT_PEOPLE = {
+    "U0123ABCD": slack.Person("U0123ABCD", "Ana Lima"),
+    "U0123ABCE": slack.Person("U0123ABCE", "Ben Ode"),
+}
+
+
+def _thread(hours: list[float]) -> tuple[list[dict[str, Any]], slack.Rendered]:
+    ts = slack.ts_of(CHAT_AT)
+    messages = [
+        {
+            "type": "message",
+            "ts": slack.ts_of(CHAT_AT + timedelta(hours=h)),
+            "user": ("U0123ABCD", "U0123ABCE")[i % 2],
+            "text": f"message {i} about the export",
+            "thread_ts": ts,
+        }
+        for i, h in enumerate(hours)
+    ]
+    return messages, _chat_render(messages)
+
+
+def _chat_render(messages: list[dict[str, Any]]) -> slack.Rendered:
+    out = slack.render(
+        messages,
+        item_type="slack_thread",
+        channel_id="C0123ABCD",
+        channel_name="design",
+        team_url="https://acme.slack.com/",
+        thread_ts=str(messages[0]["thread_ts"]),
+        people=CHAT_PEOPLE,
+    )
+    assert out is not None
+    return out
+
+
+def test_a_cut_leaves_no_marker_and_reads_as_a_render_of_the_kept_messages() -> None:
+    # Two messages on the first UTC day, one on the next: the first day goes whole, its
+    # heading with it.
+    messages, r = _thread([0, 1, 30])
+    out = remove_turns(
+        r.text, r.turn_map, "t", turn_ids=[1, 2], participants=[], retitle_at=None, placeholder=""
+    )
+    assert out.text == _chat_render(messages[2:]).text
+    assert PLACEHOLDER not in out.text and "3 Dec 2026" not in out.text
+    assert [t.turn_id for t in out.turn_map.turns] == [3]  # a kept turn keeps its id
+    (kept,) = out.turn_map.turns
+    old = r.turn_map.turns[2]
+    assert out.text[kept.char_start : kept.char_end] == r.text[old.char_start : old.char_end]
+    assert (kept.said_at, kept.permalink) == (old.said_at, old.permalink)
+    assert (out.turns_removed, out.participants_removed) == (2, 0)
+
+
+def test_a_cut_inside_a_day_keeps_its_heading_and_the_text_between() -> None:
+    messages, r = _thread([0, 1, 2])
+    out = remove_turns(
+        r.text, r.turn_map, "t", turn_ids=[1], participants=[], retitle_at=None, placeholder=""
+    )
+    # The day keeps a message: its heading stays, and so does Ana, who wrote the third.
+    assert out.text == _chat_render(messages[1:]).text
+    assert out.text.startswith("# 3 Dec 2026 UTC\n\n")
+    assert [p.store_id for p in out.turn_map.participants] == ["U0123ABCD", "U0123ABCE"]
+    for turn in out.turn_map.turns:
+        before = r.turn_map.turns[turn.turn_id - 1]
+        assert (
+            out.text[turn.char_start : turn.char_end] == r.text[before.char_start : before.char_end]
+        )
+
+
+def test_a_cut_of_its_own_output_changes_nothing() -> None:
+    _, r = _thread([0, 1, 30])
+    once = remove_turns(
+        r.text, r.turn_map, "t", turn_ids=[1, 2], participants=[], retitle_at=None, placeholder=""
+    )
+    twice = remove_turns(
+        once.text,
+        once.turn_map,
+        "t",
+        turn_ids=[1, 2],
+        participants=[],
+        retitle_at=None,
+        placeholder="",
+    )
+    assert (twice.text, twice.turn_map) == (once.text, once.turn_map)
+    assert twice.turns_removed == 0

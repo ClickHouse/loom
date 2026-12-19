@@ -576,14 +576,16 @@ test("a copy that dies before it records leaves its job file and no cursor, and 
     const r = await runHook("Stop", box, loom.url, { ...dyingCopy(box), LOOM_NAMESPACE_HEALTH: "off" });
     assert.deepEqual(r, { code: 0, stdout: "", stderr: "" });
     // The job file and nothing else: no cursor was written, so the next Stop
-    // starts from the same turns. The run's live-state marker is the hook's
-    // own write, made before the copy starts.
-    const left = fs.readdirSync(box.tmp).filter((name) => !name.startsWith("loom-run-progress-"));
+    // starts from the same turns. The run's live-state marker and the
+    // suggestion count's state are the hook's own writes.
+    const own = /^loom-(?:run-progress|suggest)-/;
+    const left = fs.readdirSync(box.tmp).filter((name) => !own.test(name));
     assert.equal(left.length, 1, String(left));
     assert.match(left[0], /^loom-record-Stop-\d{13}-\d+\.json$/);
     const job = path.join(box.tmp, left[0]);
     assertMode(job, 0o600);
-    assert.deepEqual(loom.ops, []);
+    // The hook's own suggestion count; the dead copy sent nothing.
+    assert.deepEqual(loom.ops, ["memory.suggestions"]);
     // The replay skills/loom-status/reference.md names for such a file.
     const replay = await runLauncher(["Stop", "-", job], env(box, loom.url));
     assert.deepEqual(replay, { code: 0, stdout: "", stderr: "" });
@@ -1624,7 +1626,8 @@ test("where no copy asked, the first Stop asks and later ones pass", async () =>
   try {
     assert.match(JSON.parse((await stop()).stdout).reason, /exact_key_store/);
     assert.deepEqual(await stop(), { code: 0, stdout: "", stderr: "" });
-    assert.deepEqual(loom.ops, ["namespace.audit"]);
+    // The suggestion count, which no prompt read either, is asked once too.
+    assert.deepEqual([...loom.ops].sort(), ["memory.suggestions", "namespace.audit"]);
   } finally {
     await loom.close();
     await removeSandbox(box);
@@ -1643,17 +1646,18 @@ test("a Stop asks in place when the prompt's copy asked long ago and left no ver
       { script: HEALTH },
     );
   const asked = (ago) => writeJsonFile(sessionStatePath("nshealth", SESSION, { tmp: box.tmp }), { asked_at: ago });
+  const audits = () => loom.ops.filter((op) => op === "namespace.audit");
   try {
     // Past the 8 s bound, inside twice that: a copy that looked the checkout up
     // before a slow request can still be at work, and is not asked over.
     asked(Date.now() - 9000);
     assert.deepEqual(await stop(), { code: 0, stdout: "", stderr: "" });
-    assert.deepEqual(loom.ops, []);
+    assert.deepEqual(audits(), []);
     // A copy killed between its ask and its answer leaves this behind.
     asked(Date.now() - 60000);
     assert.match(JSON.parse((await stop()).stdout).reason, /exact_key_store/);
     assert.deepEqual(await stop(), { code: 0, stdout: "", stderr: "" });
-    assert.deepEqual(loom.ops, ["namespace.audit"]);
+    assert.deepEqual(audits(), ["namespace.audit"]);
   } finally {
     await loom.close();
     await removeSandbox(box);

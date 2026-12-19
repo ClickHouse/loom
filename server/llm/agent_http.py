@@ -215,7 +215,9 @@ class HTTPAgentModel:
                     if text:
                         turn.text += text
                         if len(turn.text) > settings.assistant_max_output_chars:
-                            raise AssistantUpstreamError("the answer exceeded its output bound")
+                            raise AssistantUpstreamError(
+                                "the answer exceeded its output bound", reason="output_bound"
+                            )
                         yield text
                 parser.finish()
 
@@ -235,7 +237,8 @@ def _local_server(provider: str, url: str) -> Iterator[None]:
         )
         raise AssistantUpstreamError(
             "no model server answers at LOOM_LOCAL_LLM_BASE_URL: start it, or point the "
-            "setting at one"
+            "setting at one",
+            reason="model_failed",
         ) from e
 
 
@@ -252,7 +255,7 @@ async def _not_served(response: httpx.Response, url: str, model: str) -> Assista
         )
         return AssistantUpstreamError(
             "the model server does not serve the configured model LOOM_ASSISTANT_MODEL",
-            configuration=True,
+            reason="provider_refused",
         )
     log.warning(
         "the model server answered 404 at %s: is the base URL's path its "
@@ -261,7 +264,7 @@ async def _not_served(response: httpx.Response, url: str, model: str) -> Assista
     )
     return AssistantUpstreamError(
         "the path of LOOM_LOCAL_LLM_BASE_URL serves no Chat Completions endpoint",
-        configuration=True,
+        reason="provider_refused",
     )
 
 
@@ -312,7 +315,9 @@ class ChatCompletionsStream:
 
     def feed(self, frame: dict[str, Any] | None) -> str:
         if self.done:
-            raise AssistantUpstreamError("the model sent data after its terminal marker")
+            raise AssistantUpstreamError(
+                "the model sent data after its terminal marker", reason="model_failed"
+            )
         if frame is None:
             self.done = True
             return ""
@@ -320,31 +325,39 @@ class ChatCompletionsStream:
             self._usage(frame["usage"])
         choices = frame.get("choices")
         if not isinstance(choices, list) or len(choices) > 1:
-            raise AssistantUpstreamError("the model returned invalid choices")
+            raise AssistantUpstreamError(
+                "the model returned invalid choices", reason="model_failed"
+            )
         if not choices:
             return ""
         choice = choices[0]
         delta = choice.get("delta") or {}
         if not isinstance(delta, dict) or delta.get("refusal"):
-            raise AssistantUpstreamError("the model refused the answer")
+            raise AssistantUpstreamError("the model refused the answer", reason="model_failed")
         if self.turn.stop:
-            raise AssistantUpstreamError("the model sent choices after its stop")
+            raise AssistantUpstreamError(
+                "the model sent choices after its stop", reason="model_failed"
+            )
         for call in delta.get("tool_calls", []):
             self._call(call)
         if choice.get("finish_reason") is not None:
             self.turn.stop = str(choice["finish_reason"])
         text = delta.get("content") or ""
         if not isinstance(text, str):
-            raise AssistantUpstreamError("the model returned non-text content")
+            raise AssistantUpstreamError(
+                "the model returned non-text content", reason="model_failed"
+            )
         return text
 
     def _usage(self, raw: dict[str, Any]) -> None:
         if self.turn.usage is not None:
-            raise AssistantUpstreamError("the model repeated usage")
+            raise AssistantUpstreamError("the model repeated usage", reason="model_failed")
         total = count(raw.get("prompt_tokens"))
         cached = count((raw.get("prompt_tokens_details") or {}).get("cached_tokens", 0))
         if cached > total:
-            raise AssistantUpstreamError("the model returned invalid cache usage")
+            raise AssistantUpstreamError(
+                "the model returned invalid cache usage", reason="model_failed"
+            )
         details = raw.get("completion_tokens_details") or {}
         reasoning = details.get("reasoning_tokens")
         self.turn.usage = Usage(
@@ -358,7 +371,9 @@ class ChatCompletionsStream:
     def _call(self, raw: dict[str, Any]) -> None:
         index = count(raw.get("index"))
         if index >= settings.assistant_max_tool_calls:
-            raise AssistantUpstreamError("the model requested too many tools")
+            raise AssistantUpstreamError(
+                "the model requested too many tools", reason="model_failed"
+            )
         if index not in self.calls:
             self.calls[index] = ToolCall("", "", "")
         call = self.calls[index]
@@ -370,9 +385,11 @@ class ChatCompletionsStream:
 
     def finish(self) -> None:
         if not self.done:
-            raise AssistantUpstreamError("the model stream ended without its terminal marker")
+            raise AssistantUpstreamError(
+                "the model stream ended without its terminal marker", reason="model_failed"
+            )
         if sorted(self.calls) != list(range(len(self.calls))):
-            raise AssistantUpstreamError("the model omitted a tool frame")
+            raise AssistantUpstreamError("the model omitted a tool frame", reason="model_failed")
         self.turn.calls = list(self.calls.values())
         self.turn.check()
 
@@ -391,12 +408,16 @@ class ResponsesStream:
         if frame is None:
             return ""
         if self.done:
-            raise AssistantUpstreamError("the model sent data after its terminal event")
+            raise AssistantUpstreamError(
+                "the model sent data after its terminal event", reason="model_failed"
+            )
         kind = frame.get("type")
         if kind == "response.output_text.delta":
             text = frame.get("delta")
             if not isinstance(text, str):
-                raise AssistantUpstreamError("the model returned non-text content")
+                raise AssistantUpstreamError(
+                    "the model returned non-text content", reason="model_failed"
+                )
             return text
         if kind == "response.output_item.added":
             item = frame.get("item") or {}
@@ -405,20 +426,24 @@ class ResponsesStream:
         elif kind == "response.function_call_arguments.delta":
             call = self.calls.get(count(frame.get("output_index")))
             if call is None:
-                raise AssistantUpstreamError("the model wrote to an unopened tool call")
+                raise AssistantUpstreamError(
+                    "the model wrote to an unopened tool call", reason="model_failed"
+                )
             call.arguments += str(frame.get("delta") or "")
             _bounded(call)
         elif kind in ("response.refusal.delta", "response.refusal.done"):
-            raise AssistantUpstreamError("the model refused the answer")
+            raise AssistantUpstreamError("the model refused the answer", reason="model_failed")
         elif kind in ("response.completed", "response.incomplete", "response.failed"):
             self._end(frame.get("response") or {})
         elif kind == "error":
-            raise AssistantUpstreamError("the model returned a stream error")
+            raise AssistantUpstreamError("the model returned a stream error", reason="model_failed")
         return ""
 
     def _call(self, index: int, item: dict[str, Any]) -> None:
         if index in self.calls or len(self.calls) >= settings.assistant_max_tool_calls:
-            raise AssistantUpstreamError("the model repeated or exceeded its tool calls")
+            raise AssistantUpstreamError(
+                "the model repeated or exceeded its tool calls", reason="model_failed"
+            )
         call = ToolCall(
             str(item.get("call_id") or ""),
             str(item.get("name") or ""),
@@ -431,13 +456,15 @@ class ResponsesStream:
         self.done = True
         status = response.get("status")
         if status == "failed":
-            raise AssistantUpstreamError("the model failed the answer")
+            raise AssistantUpstreamError("the model failed the answer", reason="model_failed")
         usage = response.get("usage")
         if isinstance(usage, dict):
             total = count(usage.get("input_tokens"))
             cached = count((usage.get("input_tokens_details") or {}).get("cached_tokens", 0))
             if cached > total:
-                raise AssistantUpstreamError("the model returned invalid cache usage")
+                raise AssistantUpstreamError(
+                    "the model returned invalid cache usage", reason="model_failed"
+                )
             reasoning = (usage.get("output_tokens_details") or {}).get("reasoning_tokens")
             self.turn.usage = Usage(
                 total - cached,
@@ -454,14 +481,18 @@ class ResponsesStream:
 
     def finish(self) -> None:
         if not self.done:
-            raise AssistantUpstreamError("the model stream ended without its terminal event")
+            raise AssistantUpstreamError(
+                "the model stream ended without its terminal event", reason="model_failed"
+            )
         self.turn.calls = [self.calls[i] for i in sorted(self.calls)]
         self.turn.check()
 
 
 def _bounded(call: ToolCall) -> None:
     if len(call.arguments) > 20000 or len(call.name) > 200 or len(call.id) > 256:
-        raise AssistantUpstreamError("the model returned an oversized tool request")
+        raise AssistantUpstreamError(
+            "the model returned an oversized tool request", reason="model_failed"
+        )
 
 
 class AnthropicStream:
@@ -473,17 +504,21 @@ class AnthropicStream:
 
     def feed(self, frame: dict[str, Any] | None) -> str:
         if frame is None or self.done:
-            raise AssistantUpstreamError("the model returned an invalid terminal frame")
+            raise AssistantUpstreamError(
+                "the model returned an invalid terminal frame", reason="model_failed"
+            )
         kind = frame.get("type")
         if kind == "ping":
             return ""
         if kind == "message_start":
             if self.started:
-                raise AssistantUpstreamError("the model repeated message_start")
+                raise AssistantUpstreamError(
+                    "the model repeated message_start", reason="model_failed"
+                )
             self.started = True
             self._usage(frame["message"]["usage"], initial=True)
         elif not self.started:
-            raise AssistantUpstreamError("the model omitted message_start")
+            raise AssistantUpstreamError("the model omitted message_start", reason="model_failed")
         elif kind == "content_block_start":
             self._start(frame)
         elif kind == "content_block_delta":
@@ -491,24 +526,30 @@ class AnthropicStream:
         elif kind == "content_block_stop":
             index = count(frame.get("index"))
             if index not in self.open:
-                raise AssistantUpstreamError("the model closed an unopened block")
+                raise AssistantUpstreamError(
+                    "the model closed an unopened block", reason="model_failed"
+                )
             self.open.remove(index)
         elif kind == "message_delta":
             if self.turn.stop:
-                raise AssistantUpstreamError("the model repeated its stop")
+                raise AssistantUpstreamError("the model repeated its stop", reason="model_failed")
             stop = frame["delta"].get("stop_reason")
             self.turn.stop = {"end_turn": "stop", "tool_use": "tool_calls"}.get(stop, str(stop))
             self._usage(frame["usage"], initial=False)
         elif kind == "message_stop":
             self.done = True
         else:
-            raise AssistantUpstreamError("the model returned an unsupported stream frame")
+            raise AssistantUpstreamError(
+                "the model returned an unsupported stream frame", reason="model_failed"
+            )
         return ""
 
     def _start(self, frame: dict[str, Any]) -> None:
         index = count(frame.get("index"))
         if index in self.blocks or len(self.blocks) >= 64:
-            raise AssistantUpstreamError("the model repeated or exceeded its content blocks")
+            raise AssistantUpstreamError(
+                "the model repeated or exceeded its content blocks", reason="model_failed"
+            )
         block = frame["content_block"]
         kind = block.get("type")
         if kind == "text" and not block.get("text"):
@@ -516,13 +557,17 @@ class AnthropicStream:
         elif kind == "tool_use" and not block.get("input"):
             self.blocks[index] = ToolCall(str(block["id"]), str(block["name"]), "")
         else:
-            raise AssistantUpstreamError("the model returned unsupported content")
+            raise AssistantUpstreamError(
+                "the model returned unsupported content", reason="model_failed"
+            )
         self.open.add(index)
 
     def _delta(self, frame: dict[str, Any]) -> str:
         index = count(frame.get("index"))
         if index not in self.open:
-            raise AssistantUpstreamError("the model wrote to an unopened block")
+            raise AssistantUpstreamError(
+                "the model wrote to an unopened block", reason="model_failed"
+            )
         delta, call = frame["delta"], self.blocks[index]
         if delta.get("type") == "text_delta" and call is None:
             text = delta["text"]
@@ -532,7 +577,9 @@ class AnthropicStream:
             call.arguments += delta["partial_json"]
             if len(call.arguments) <= 20000:
                 return ""
-        raise AssistantUpstreamError("the model returned an invalid block delta")
+        raise AssistantUpstreamError(
+            "the model returned an invalid block delta", reason="model_failed"
+        )
 
     def _usage(self, raw: dict[str, Any], *, initial: bool) -> None:
         if initial:
@@ -540,7 +587,9 @@ class AnthropicStream:
             split = raw.get("cache_creation") or {}
             hour = count(split.get("ephemeral_1h_input_tokens", 0))
             if hour > writes:
-                raise AssistantUpstreamError("the model returned invalid cache usage")
+                raise AssistantUpstreamError(
+                    "the model returned invalid cache usage", reason="model_failed"
+                )
             self.turn.usage = Usage(
                 count(raw.get("input_tokens")),
                 0,
@@ -550,12 +599,14 @@ class AnthropicStream:
             )
         else:
             if self.turn.usage is None:
-                raise AssistantUpstreamError("the model omitted input usage")
+                raise AssistantUpstreamError("the model omitted input usage", reason="model_failed")
             self.turn.usage.output = count(raw.get("output_tokens"))
             self.turn.usage_complete = True
 
     def finish(self) -> None:
         if not self.done or self.open:
-            raise AssistantUpstreamError("the model stream ended before message_stop")
+            raise AssistantUpstreamError(
+                "the model stream ended before message_stop", reason="model_failed"
+            )
         self.turn.calls = [b for b in self.blocks.values() if b is not None]
         self.turn.check()

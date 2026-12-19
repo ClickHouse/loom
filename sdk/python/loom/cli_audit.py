@@ -62,12 +62,16 @@ LABELS: Final[Mapping[str, str]] = {
     REMOVED: "Deleted for good",
     DEFERRED: "Deletion deferred by a legal hold",
     PURGED: "Purged",
-    REWRITTEN: "Rewritten by a speaker erasure",
     HOLD_WAIT_FINISHED: "Waiting erasure finished",
     "knowledge.delete": "Deleted",
     "knowledge.bulk_delete": "Deleted",
     MOVE: "Moved",
     RESTORE: "Restored",
+}
+# A rewrite's label, by its cause (server.knowledge.app.speaker_documents).
+REWRITE_LABELS: Final[Mapping[str, str]] = {
+    "erasure": "Rewritten by a speaker erasure",
+    "retention": "Older messages removed for retention",
 }
 
 Row = Mapping[str, Any]
@@ -244,6 +248,8 @@ def _sentence(
         return f"Deletion deferred by a legal hold on {at}{noun}{passed}."
     if event == REWRITTEN:
         turns, participants = _rewrite_counts(row)
+        if s.get("cause") == "retention":
+            return f"Older messages were removed from it by its source's retention on {at}{passed}."
         if turns == 0 and participants > 0:
             return f"A person was removed from its participant list by a speaker erasure on {at}."
         return f"A person's words were removed from it by a speaker erasure on {at}."
@@ -270,7 +276,7 @@ def _delete_sentence(row: Row, s: Mapping[str, Any], at: str, passed: str, who: 
     if reason == "excluded":
         return f"Excluded from {_line(s.get('source_name'))} on {at}"
     if reason == "removed":
-        return f"Retired with its source on {at}"
+        return f"Retired {cause_by('source_removed')} on {at}"
     if reason == "legal_hold_released":
         return f"Deleted after its legal hold was released on {at}{passed}"
     if reason in ("expired", "revoked"):
@@ -306,6 +312,9 @@ def _label(row: Row, known: Known) -> str:
         return "Let back in" if _let_back_in(row, known) else "Excluded from its source"
     if event == RESTORE and subject_of(row).get("restored") is False:
         return "Restore refused"
+    if event == REWRITTEN:
+        cause = "retention" if subject_of(row).get("cause") == "retention" else "erasure"
+        return REWRITE_LABELS[cause]
     return LABELS.get(event, event)
 
 

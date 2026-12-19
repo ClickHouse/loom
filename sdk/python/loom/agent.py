@@ -12,9 +12,9 @@ import contextlib
 import os
 import sys
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from types import TracebackType
-from typing import Any, Literal
+from typing import Any, Literal, TypeVar
 
 from loom._address import op_path
 from loom._logging import logger
@@ -44,6 +44,8 @@ from loom.namespace import NamespaceClient
 from loom.policy import PolicyClient
 from loom.procedure import ProcedureClient
 from loom.profile import ProfileClient
+from loom.publication import Publication
+from loom.publication import published_only as _published_only
 from loom.questions import QuestionsClient
 from loom.retry import RetryPolicy
 from loom.run import AmbientRun, RunClient, current_run_id, stamp_write
@@ -56,6 +58,8 @@ from loom.transport import CallResult, Transport, resolve_credential
 from loom.working_memory import WorkingMemoryClient
 
 ANONYMOUS_AGENTS = frozenset({"", "-", "*"})
+
+_H = TypeVar("_H")
 
 
 def default_agent_name(agent: str | None) -> str:
@@ -144,7 +148,7 @@ class Agent:
             )
         self.auto_run: bool = bool(auto_run)
 
-        base_url, api_key, auth, _ = resolve_credential(base_url, api_key, profile)
+        base_url, api_key, auth, source = resolve_credential(base_url, api_key, profile)
 
         self.transport: Transport = Transport(
             base_url=base_url,
@@ -157,6 +161,7 @@ class Agent:
             auth=auth,
             session_protection=session_protection,
             declare_session_protection=declare_session_protection,
+            key_source=source,
         )
         #: The consumer label as the transport stamps it ('' = none).
         self.consumer: str = self.transport.consumer
@@ -463,6 +468,26 @@ class Agent:
             carry_over=carry_over,
             extraction=extraction,
         )
+
+    def publication(
+        self,
+        publication_id: str,
+        *,
+        namespace: str | None = None,
+        marker_uri: str | None = None,
+        retry: RetryPolicy | dict[str, Any] | None = None,
+    ) -> Publication:
+        """A set of writes readers see whole or not at all, in `namespace` (by default
+        this Agent's): parts first, then a marker at `marker_uri` (by default
+        `publication/<id>`). See `Publication`."""
+        return Publication(
+            self, publication_id, namespace=namespace, marker_uri=marker_uri, retry=retry
+        )
+
+    async def published_only(self, hits: Sequence[_H], *, namespace: str | None = None) -> list[_H]:
+        """`hits` less each one tagged `publication:<id>` whose publication has no marker
+        or lists another revision of it: see `loom.publication.published_only`."""
+        return await _published_only(self, hits, namespace=namespace)
 
     def tools(
         self,

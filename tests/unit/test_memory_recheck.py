@@ -1283,7 +1283,7 @@ async def test_the_revisions_own_commit_raises_the_refusal_of_a_first_write(
 
     monkeypatch.setattr(pg_publish, "commit", refused)
     with pytest.raises(pg_publish.RecheckRefusedFirstWrite) as raised:
-        await mu._commit_revision(_row(), _timed(), [], None)
+        await mu._commit_revision(_row(), _timed(), [], None, own=False)
     assert raised.value.extra["retry_after_s"] == 30
     assert raised.value.to_detail()["reason"] == "rollout_incomplete"
 

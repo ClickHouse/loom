@@ -2,15 +2,18 @@
 members and bytes equal to `zipfile`'s over the whole file at every split, ZIP64, two
 parts held at most, every refusal with a code and no member name, the bounds checked
 before the work they bound, the store reached only from the event loop and the rest only
-from worker threads, and parts read only from the caller's namespace."""
+from the reader's one thread, and parts read only from the caller's namespace."""
 
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import hashlib
 import io
+import json
 import struct
 import threading
+import tracemalloc
 import warnings
 import zipfile
 from collections import OrderedDict
@@ -20,6 +23,7 @@ from typing import Any
 
 import pytest
 
+from server.core.admission import json_values
 from server.knowledge.app import archive_parts
 from server.knowledge.app.archive_parts import (
     ArchiveReader,
@@ -229,6 +233,21 @@ async def test_a_part_the_store_cannot_read_is_parts_missing(uploads: FakeUpload
     assert (e.value.code, e.value.reason) == ("archive_parts_missing", "part_unreadable")
 
 
+async def test_a_part_past_its_bound_is_refused_before_any_read(
+    uploads: FakeUploads, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shas = uploads.put_parts(ORG, NS, split(build_export(_fake()), 8192))
+    monkeypatch.setattr(archive_parts, "PART_MAX_BYTES", 8192)
+    assert len(await locate_parts(ORG, NS, shas)) == len(shas)
+    monkeypatch.setattr(archive_parts, "PART_MAX_BYTES", 8191)
+
+    with pytest.raises(ArchiveUnreadable) as e:
+        await locate_parts(ORG, NS, shas)
+
+    assert (e.value.code, e.value.reason) == ("archive_unreadable", "part_too_large")
+    assert uploads.reads == []
+
+
 def _failing_after(n: int, read: Any) -> Any:
     """`read`, raising a store outage from its call after the `n`th on."""
     calls = 0
@@ -266,6 +285,24 @@ async def test_a_store_outage_at_any_read_stays_the_stores_error(
         monkeypatch.setattr(blobs, "read", _failing_after(fail_at, held))
         with pytest.raises(ConnectionResetError):
             await read_all()
+
+
+async def test_an_os_error_inside_zipfile_is_unreadable(
+    uploads: FakeUploads, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A store's error reaches zipfile wrapped, and stays the store's (above): an OSError
+    # that reaches the reader bare comes from the file's offsets.
+    reader = await _open(uploads, _zip({"channels.json": b"[]"}))
+
+    def failing(self: archive_parts._PartsView, b: Any) -> int:
+        raise OSError("negative seek position")
+
+    monkeypatch.setattr(archive_parts._PartsView, "readinto", failing)
+
+    with pytest.raises(ArchiveUnreadable) as e:
+        await reader.read(reader.members[0])
+
+    assert (e.value.code, e.value.reason) == ("archive_unreadable", "bad_zip")
 
 
 async def test_an_export_missing_its_last_part_has_no_end_record(uploads: FakeUploads) -> None:
@@ -338,6 +375,49 @@ async def test_a_repeated_member_name_is_refused(uploads: FakeUploads) -> None:
         await _open(uploads, buf.getvalue())
 
     assert e.value.reason == "duplicate_member"
+
+
+async def test_entries_sharing_one_members_bytes_are_refused_at_open(
+    uploads: FakeUploads,
+) -> None:
+    body = b"".join(hashlib.sha256(bytes([i])).digest() for i in range(64))
+    names = [f"{SENTINEL}/2026-03-0{d}.json" for d in range(1, 4)]
+    data = _zip({names[0]: body, names[1]: b"[]", names[2]: b"[]"}, zipfile.ZIP_STORED)
+    first = _entry_at(data, names[0])
+    size = struct.unpack_from("<L", data, first + 20)[0]  # its compressed size
+    offset = struct.unpack_from("<L", data, first + 42)[0]  # its local header's
+    for name in names[1:]:  # each entry names the first member's bytes, as a ZIP bomb's do
+        at = _entry_at(data, name)
+        data = _patched(_patched(data, at + 20, "<L", size), at + 42, "<L", offset)
+
+    with pytest.raises(ArchiveUnreadable) as e:
+        await _open(uploads, data)
+
+    assert (e.value.code, e.value.reason) == ("archive_unreadable", "members_overlap")
+    assert SENTINEL not in str(e.value)
+
+
+async def test_a_member_declaring_past_the_inflation_ratio_is_refused_at_open(
+    uploads: FakeUploads,
+) -> None:
+    name = f"{SENTINEL}/2026-03-01.json"
+    data = _zip({"channels.json": b"[]", name: b'[{"text": "hello"}]'})
+    at = _entry_at(data, name)  # its inflated size is at +24, its compressed size at +20
+    most = archive_parts.INFLATE_RATIO_MAX * struct.unpack_from("<L", data, at + 20)[0]
+    assert (await _open(uploads, _patched(data, at + 24, "<L", most))).member(name)
+
+    with pytest.raises(ArchiveUnreadable) as e:
+        await _open(uploads, _patched(data, at + 24, "<L", most + 1))
+
+    assert (e.value.code, e.value.reason) == ("archive_unreadable", "ratio_too_high")
+    assert SENTINEL not in str(e.value)
+
+
+async def test_a_zero_filled_member_is_past_the_inflation_ratio(uploads: FakeUploads) -> None:
+    with pytest.raises(ArchiveUnreadable) as e:
+        await _open(uploads, _zip({"design/2026-03-01.json": b"\x00" * 2**20}))
+
+    assert e.value.reason == "ratio_too_high"
 
 
 def _eocd(data: bytes) -> int:
@@ -414,6 +494,32 @@ class _Spied:
         raise AssertionError("zipfile read a directory past its bounds")
 
 
+@pytest.mark.parametrize("where", ["end_record_offset", "zip64_record_offset", "prepended_bytes"])
+async def test_a_directory_away_from_the_end_records_is_refused_before_zipfile_reads_it(
+    uploads: FakeUploads, monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    members = {"channels.json": b"[]", "users.json": b"[]"}
+    if where == "end_record_offset":
+        data = _zip(members)
+        offset = struct.unpack_from("<L", data, _eocd(data) + 16)[0]
+        data = _patched(data, _eocd(data) + 16, "<L", offset + 1)
+    elif where == "zip64_record_offset":
+        with monkeypatch.context() as m:
+            m.setattr(zipfile, "ZIP_FILECOUNT_LIMIT", 1)
+            data = _zip(members)
+        record = data.rindex(b"PK\x06\x06")
+        offset = struct.unpack_from("<Q", data, record + 48)[0]
+        data = _patched(data, record + 48, "<Q", offset + 1)
+    else:
+        data = b"MZ" + b"\x00" * 62 + _zip(members)  # a self-extractor's stub
+    monkeypatch.setattr(archive_parts.zipfile, "ZipFile", _Spied)
+
+    with pytest.raises(ArchiveUnreadable) as e:
+        await _open(uploads, data)
+
+    assert (e.value.code, e.value.reason) == ("archive_unreadable", "directory_misplaced")
+
+
 async def test_too_many_members_is_refused_before_zipfile_reads_the_directory(
     uploads: FakeUploads, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -471,10 +577,60 @@ async def test_a_member_past_its_bound_is_refused_before_any_read(
         await reader.read_json(member, parse_day)
 
     assert uploads.reads == before
-    assert e.value.name == name
-    assert e.value.size == member.size
-    assert SENTINEL not in str(e.value)
+    assert (e.value.name, e.value.size, e.value.bound) == (name, member.size, "bytes")
+    assert "bytes bound" in str(e.value) and SENTINEL not in str(e.value)
     assert await reader.read(reader.members[0]) == b"[]"
+
+
+async def test_a_member_past_its_value_bound_is_refused_before_it_is_parsed(
+    uploads: FakeUploads, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    name = f"{SENTINEL}/2026-03-01.json"
+    body = b"[" + b",".join([b'{"a":[]}'] * 100) + b"]"
+    reader = await _open(uploads, _zip({"channels.json": b"[]", name: body}))
+    member = reader.member(name)
+    assert member is not None
+    parsed: list[bytes] = []
+
+    def parse(raw: bytes) -> list[Any]:
+        parsed.append(raw)
+        return list(json.loads(raw))
+
+    monkeypatch.setattr(slack_archive, "MEMBER_VALUES_MAX", json_values(body))
+    assert len(await reader.read_json(member, parse)) == 100
+    monkeypatch.setattr(slack_archive, "MEMBER_VALUES_MAX", json_values(body) - 1)
+
+    with pytest.raises(MemberTooLarge) as e:
+        await reader.read_json(member, parse)
+
+    assert len(parsed) == 1
+    assert (e.value.name, e.value.size, e.value.bound) == (name, member.size, "values")
+    assert "values bound" in str(e.value) and SENTINEL not in str(e.value)
+    assert await reader.read(member) == body  # the bound is the parse's
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b"[" + b"{}," * 20_000 + b"{}]",
+        b"[" + b",".join(b'{"k%d":1000}' % i for i in range(20_000)) + b"]",
+        b"[" + b",".join(b'{"k%d":"\xf0\x9f\x98\x80"}' % i for i in range(20_000)) + b"]",
+        b"[" + b",".join([b"[" * 50 + b"0" + b"]" * 50] * 400) + b"]",
+        b'["' + b"a" * 2**20 + b'\xf0\x9f\x98\x80"]',
+    ],
+    ids=["empty_objects", "distinct_keys", "wide_strings", "nested_lists", "one_wide_string"],
+)
+def test_a_parse_takes_at_most_the_stated_bound(raw: bytes) -> None:
+    """Pins the bound stated beside `MEMBER_MAX_BYTES`: up to 8 times a member's bytes
+    for its text, decoded and in its strings, and about 110 bytes a JSON value."""
+    tracemalloc.start()
+    try:
+        parsed = json.loads(raw)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert parsed
+    assert peak <= 8 * len(raw) + 110 * json_values(raw) + 4096  # and the parser's own few KiB
 
 
 class _Inflating:
@@ -563,6 +719,45 @@ async def test_read_json_parses_on_the_worker_thread_that_read(uploads: FakeUplo
     assert parsed == parse_day(await reader.read(member))
     assert len(parsed) == 20
     assert parsed_on and threading.get_ident() not in parsed_on
+
+
+_CALLER: contextvars.ContextVar[str] = contextvars.ContextVar("caller", default="")
+
+
+async def test_every_step_of_every_archive_runs_on_the_readers_one_thread(
+    uploads: FakeUploads, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    threads: set[str] = set()
+    callers: set[str] = set()
+    real_readinto, real_read = archive_parts._PartsView.readinto, blobs.read
+
+    def recorded(self: archive_parts._PartsView, b: Any) -> int:
+        threads.add(threading.current_thread().name)
+        return real_readinto(self, b)
+
+    async def store_read(*args: Any, **kwargs: Any) -> bytes | None:
+        callers.add(_CALLER.get())
+        part: bytes | None = await real_read(*args, **kwargs)
+        return part
+
+    def parse(raw: bytes) -> list[dict[str, Any]]:
+        threads.add(threading.current_thread().name)
+        return parse_day(raw)
+
+    monkeypatch.setattr(archive_parts._PartsView, "readinto", recorded)
+    monkeypatch.setattr(blobs, "read", store_read)
+
+    async def read_all(caller: str, data: bytes) -> None:
+        _CALLER.set(caller)
+        reader = await _open(uploads, data, part_bytes=4096)
+        for m in reader.members:
+            await reader.read_json(m, parse)
+
+    exports = (build_export(_fake()), build_export(_fake(), method=zipfile.ZIP_STORED))
+    await asyncio.gather(read_all("first", exports[0]), read_all("second", exports[1]))
+
+    assert len(threads) == 1 and threads.pop().startswith("loom-archive")
+    assert callers == {"first", "second"}  # each part read runs in its caller's context
 
 
 async def test_the_view_refuses_to_wait_on_its_own_event_loop(uploads: FakeUploads) -> None:

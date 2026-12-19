@@ -55,10 +55,7 @@ from server.knowledge.app.datasets import (
     handle_knowledge_dataset_get,
 )
 from server.knowledge.app.dedup import handle_knowledge_dedup_list, handle_knowledge_dedup_resolve
-from server.knowledge.app.document_reads import (
-    handle_knowledge_list,
-    handle_knowledge_outline,
-)
+from server.knowledge.app.document_reads import handle_knowledge_outline
 from server.knowledge.app.ingest import (
     handle_knowledge_formats,
     handle_knowledge_ingest,
@@ -68,7 +65,11 @@ from server.knowledge.app.ingest import (
 from server.knowledge.app.inspect import handle_knowledge_inspect
 from server.knowledge.app.move import handle_knowledge_move
 from server.knowledge.app.query import handle_knowledge_query
-from server.knowledge.app.read_receipts import receipted_knowledge_get, receipted_knowledge_search
+from server.knowledge.app.read_receipts import (
+    receipted_knowledge_get,
+    receipted_knowledge_list,
+    receipted_knowledge_search,
+)
 from server.knowledge.app.reads import handle_knowledge_reads
 from server.knowledge.app.restore import handle_knowledge_restore
 from server.knowledge.app.synthesize import handle_knowledge_synthesize
@@ -164,7 +165,7 @@ knowledge_list = Operation(
     name="knowledge.list",
     input_model=KnowledgeListInput,
     output_model=KnowledgeListOutput,
-    handler=handle_knowledge_list,
+    handler=receipted_knowledge_list,
     idempotent=True,
     required_role=Role.VIEWER,
     audit=False,
@@ -179,6 +180,7 @@ knowledge_bulk_delete = Operation(
     idempotent=True,
     required_role=Role.WRITER,
     audit=True,
+    criticality="batch",
 )
 
 knowledge_bulk_add = Operation(
@@ -189,10 +191,13 @@ knowledge_bulk_add = Operation(
     idempotent=True,
     required_role=Role.WRITER,
     audit=False,
+    criticality="batch",
 )
 
 knowledge_get = Operation(
     name="knowledge.get",
+    # The fetch an agent looks for beside `loom_search`.
+    mcp_tool="loom_fetch",
     input_model=KnowledgeGetInput,
     output_model=KnowledgeGetOutput,
     handler=receipted_knowledge_get,

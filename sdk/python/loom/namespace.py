@@ -63,9 +63,9 @@ class NamespaceClient:
 
         A setting left None keeps the stored value, and a new namespace
         takes the server's default (private, active, no endpoints,
-        `auto_reinforce`, the server-wide conflict threshold). `tags` are
-        the exception: the list is replaced whole, so pass every tag the
-        row should keep. `active=True` reactivates a soft-deleted namespace.
+        `auto_reinforce`, the server-wide conflict threshold). A `tags`
+        list replaces the stored one whole, so pass every tag the row
+        should keep. `active=True` reactivates a soft-deleted namespace.
         To return `conflict_threshold`, `capture_generation_io` or
         `coverage_sweep` to the server's default, send an explicit null:
         `agent.call("namespace.register", owner_email=...,
@@ -101,10 +101,10 @@ class NamespaceClient:
             "org": self._agent.org,
             "namespace": namespace or self._agent.namespace,
             "owner_email": owner_email,
-            "tags": tags or [],
             "tag_registry": tag_registry or [],
         }
         optional = {
+            "tags": tags,
             "description": description,
             "active": active,
             "conflict_threshold": conflict_threshold,

@@ -21,6 +21,7 @@ import urllib.error
 import zipfile
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
+from email.message import Message
 from pathlib import Path
 from typing import Any
 
@@ -31,9 +32,10 @@ from server.cli._apply import APPLY_HINT
 from server.cli._ingest_http import ledger_mark, ledger_reader
 from server.cli._ingest_off_record import (
     LEDGER_ONLY,
-    LEDGER_UNREADABLE,
+    LEDGER_UNNAMED,
     NOT_DURABLE,
     LedgerMark,
+    LedgerUnread,
     ledger_scope,
 )
 from server.cli._ingest_sessions import (
@@ -54,7 +56,7 @@ from server.cli.dispatch import dry_run_hint
 from tests.unit.cli_commands import session_of
 from tests.unit.cli_notes import NOTED, carrying, in_calls, run_notes_of
 from tests.unit.login_session import bearer_server, empty_home, jwt, refreshes, sign_in
-from tests.unit.transcript_fakes import Server, http_error
+from tests.unit.transcript_fakes import Resp, Server, http_error
 from tests.unit.transcript_source_fixtures import (
     clean_client_env,
     copilot_events,
@@ -1071,7 +1073,8 @@ def test_ledger_unreadable_skips_plugin_sessions(
     write_claude_session(home, "s1", FOUR)
     _with_gemini(home)
     srv.run_list_refused = {"n"}
-    _assert_skipped_whole(srv, capsys, LEDGER_UNREADABLE)
+    unread = "the run ledger of namespace 'n' could not be read to check for off-the-record marks"
+    _assert_skipped_whole(srv, capsys, unread)
 
 
 def test_ledger_waits_out_a_429(
@@ -1114,6 +1117,8 @@ def test_plugin_namespace_unreadable_skips_plugin_sessions(
     monkeypatch: pytest.MonkeyPatch,
     cause: str,
 ) -> None:
+    """Fails when a session whose plugin ledger cannot be read is imported, or its skip
+    does not name the namespace it could not read, or why no namespace was read."""
     src = write_claude_session(home, "s1", FOUR)
     _with_gemini(home)
     if cause == "refused":
@@ -1126,7 +1131,12 @@ def test_plugin_namespace_unreadable_skips_plugin_sessions(
         )
     assert _run("--discover", *APPLY) == 0
     out = capsys.readouterr().out
-    assert f"claude-code s1: skipped: {LEDGER_UNREADABLE}" in out
+    why = {
+        "refused": "the run ledger of namespace 'coding' could not be read to check for "
+        "off-the-record marks",
+        "project_scope_unknown": LEDGER_UNNAMED,
+    }[cause]
+    assert f"claude-code s1: skipped: {why}" in out
     assert {b["thread_id"] for b in srv.posted("conversation.import")} == {"g1"}
 
 
@@ -1144,6 +1154,7 @@ def test_plugin_namespace_unreadable_skips_plugin_sessions(
         ({}, {}, {"namespaces": ["*", "c"]}, "", ("t", "c")),
         ({}, {}, {}, "", ("t", "coding")),
         ({"LOOM_PROJECT_SCOPE": "namespace"}, {}, {}, "/work/app/sub", ("t", "sub")),
+        ({"LOOM_PROJECT_SCOPE": "namespace"}, {}, {}, "/work/My_Sub", ("t", "my-sub", "My_Sub")),
         ({"LOOM_PROJECT_SCOPE": "namespace"}, {}, {}, "", None),
         ({"LOOM_NAMESPACE": "t"}, {}, {}, "", ("t",)),
     ],
@@ -1153,6 +1164,7 @@ def test_plugin_namespace_unreadable_skips_plugin_sessions(
         "claim",
         "coding",
         "project_scope",
+        "project_scope_slug",
         "project_scope_unknown",
         "same_as_target",
     ],
@@ -1174,6 +1186,38 @@ def test_ledger_namespaces_follow_the_plugin_resolution(
     if env.get("LOOM_PROJECT_SCOPE"):
         scope = ledger_scope("t", home=home, env=named, claims=claims)
         assert scope.namespaces(project) == ("t", "named")
+        # The plugin writes to a name it is given as given.
+        spaced = {**env, "LOOM_PROJECT_NAME": "My App"}
+        scope = ledger_scope("t", home=home, env=spaced, claims=claims)
+        assert scope.namespaces(project) == ("t", "My App")
+
+
+@pytest.mark.parametrize(
+    ("folder", "want"),
+    [("My_App", "my-app"), ("app", "app"), ("日本", "p-cf2abf0c5b"), ("--", "p-d8156bae0c")]
+    # The cut comes after the trim, so it may end on a hyphen, as the plugin's does.
+    + [("a" * 127 + "_x", "a" * 127 + "-")],
+)
+def test_a_project_folder_names_a_namespace_of_the_rule(folder: str, want: str) -> None:
+    """The plugin's `projectNamespace` gives the same: a folder name with no ASCII letter or
+    digit takes a hash of itself, so two of them do not share one namespace."""
+    from server.cli._ingest_off_record import project_namespace
+
+    assert project_namespace(folder) == want
+
+
+def test_a_session_recorded_under_the_folders_own_name_is_still_checked(
+    home: Path, srv: Server, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A session the plugin recorded under the folder's name as given, before it slugged
+    the name, is still checked against that ledger."""
+    monkeypatch.setenv("LOOM_PROJECT_SCOPE", "namespace")
+    write_claude_session(home, "s1", FOUR, cwd="/work/My_App")
+    srv.runs = {"My_App": {"s1": [{"metadata": {"off_record": True, "off_record_spans": 1}}]}}
+    assert _run("--discover", "--namespace", "history", "--token", TOKEN, "--apply") == 0
+    assert f"[1/1] claude-code s1: skipped: {LEDGER_ONLY}" in _out(capsys)
+    assert srv.posted("conversation.import") == []
+    assert [b["namespace"] for b in srv.posted("run.list")] == ["history", "my-app", "My_App"]
 
 
 def test_ledger_scope_is_resolved_once_and_named_as_checked(
@@ -1227,7 +1271,16 @@ def test_ledger_with_no_runs_is_not_off(srv: Server) -> None:
     read = ledger_reader("http://x", "o", ("n", "m"), {})
     srv.runs["m"] = {"s1": [{"metadata": {"off_record_spans": 5}}]}
     assert read("s1") == LedgerMark(off=True, spans=5)
-    assert ledger_reader("http://x", "o", None, {})("s1") is None
+    assert ledger_reader("http://x", "o", None, {})("s1") == LedgerUnread("")
+
+
+def test_the_ledger_reader_names_the_namespace_it_could_not_read(srv: Server) -> None:
+    """Fails when an unread ledger reads as a mark, or names another namespace than the
+    first one that could not be read."""
+    srv.runs = {"n": {"s1": [{"metadata": {"off_record_spans": 1}}]}}
+    srv.run_list_refused = {"My App", "m"}
+    read = ledger_reader("http://x", "o", ("n", "My App", "m"), {})
+    assert read("s1") == LedgerUnread("My App")
 
 
 def test_ledger_full_page_bad_value_or_wildcard_session_is_unreadable(srv: Server) -> None:
@@ -3001,6 +3054,70 @@ def test_a_second_401_after_the_refresh_is_exit_code_six(
     assert _session_send(sender, args.server_url, minted) == (6, {}, *_BUILT[sender])
     assert minted["Authorization"] == "Bearer minted" and len(seen) == 3 and len(asked) == 1
     capsys.readouterr()
+
+
+def _refused(code: str, **detail: Any) -> urllib.error.HTTPError:
+    """A 429 that names its `code` and `detail` in Loom's error envelope."""
+    body = json.dumps({"detail": {"code": code, "message": "retry shortly", **detail}})
+    return urllib.error.HTTPError(
+        "https://loom.example", 429, "Too Many Requests", Message(), io.BytesIO(body.encode())
+    )
+
+
+def _answering(monkeypatch: pytest.MonkeyPatch, *answers: Any) -> list[str]:
+    """Answer each call with the next of `answers`, raising an exception; the URLs sent."""
+    queue, sent = list(answers), []
+
+    def urlopen(req: Any, timeout: float = 0) -> Any:
+        sent.append(req.full_url)
+        answer = queue.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(_client, "open_request", urlopen)
+    return sent
+
+
+# A request pool's refusal of a batch call before the pool is full.
+_SHED = {"reason": "requests", "criticality": "batch", "retry_after_s": 3}
+
+
+@pytest.mark.parametrize("sender", ["post_op", "post_turn"])
+def test_a_call_the_request_pool_refused_is_sent_once_more_after_its_wait(
+    monkeypatch: pytest.MonkeyPatch, sleeps: list[float], sender: str
+) -> None:
+    """Fails when a turn the server's request pool refused before it ran (a 429
+    `SERVER_BUSY` that names its `criticality`, which `conversation.import` meets once
+    the pool holds the batch share) stops the import, or is sent again before the wait
+    the refusal names."""
+    sent = _answering(monkeypatch, _refused("SERVER_BUSY", **_SHED), Resp({"stored": 1}))
+    headers = {"Content-Type": "application/json"}
+    reply = _session_send(sender, "https://loom.example", headers)
+    assert reply == (0, {"stored": 1}, *_BUILT[sender])
+    assert sleeps == [3.0] and len(sent) == 2
+
+
+def test_a_second_refusal_and_a_rate_limit_are_the_callers(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], sleeps: list[float]
+) -> None:
+    """Fails when a turn the request pool refuses twice is sent a third time, or when a
+    429 that names no `criticality` (a rate limit, which `ledger_mark` waits out on its
+    own) is sent again by the opener, or reaches its caller without its envelope."""
+    base, headers = "https://loom.example", {"Content-Type": "application/json"}
+    sent = _answering(
+        monkeypatch,
+        _refused("SERVER_BUSY", **_SHED),
+        _refused("SERVER_BUSY", **_SHED),
+        _refused("RATE_LIMITED", retry_after_s=3),
+    )
+    assert _session_send("post_turn", base, headers) == (6, {}, True)
+    limited = _ingest_http.post_op(base, headers, "run.list", {}, timeout=1)
+    assert (limited.status, limited.error) == (429, "HTTP 429 RATE_LIMITED: retry shortly")
+    assert sleeps == [3.0] and len(sent) == 3
+    assert capsys.readouterr().err == (
+        "ERROR: thread t turn 0 failed: HTTP 429 SERVER_BUSY: retry shortly\n"
+    )
 
 
 # ---- the notes of a run's answers ---------------------------------------------------------

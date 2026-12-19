@@ -36,8 +36,9 @@ class SearchHit:
     tags: list[str]
     distance: float
     similarity: float
-    # The namespace the chunk came from (a namespace_scope="all_mine" fan-out
-    # reads many) and its heading breadcrumb; empty for unstructured text.
+    # The namespace the chunk came from (a namespace_scope="all_mine" fan-out, or a
+    # collection's search with the collections inside it, reads many) and its heading
+    # breadcrumb; empty for unstructured text.
     namespace: str = ""
     section_path: tuple[str, ...] = ()
     section: str = ""
@@ -83,6 +84,8 @@ class SearchHit:
     # title, item time, time precision, the cited turns (speaker, offset, UTC time, link,
     # char range in `content`), `speakers` and `offset_text`. None for any other document.
     discussion: dict[str, Any] | None = None
+    # The document revision the chunk was written as; 0 when the server names none.
+    revision: int = 0
 
 
 @dataclass(frozen=True)
@@ -92,16 +95,21 @@ class SearchPage:
 
     - `live`: what the request's `live_sources` returned (`results`, `sources`,
       `reason`); None when it named none.
-    - `coverage`: what an answer to `known_as_of` covers; None without it. Send
-      `known_as_of` with `order="relevance"`: the server refuses it with an order by date.
+    - `coverage`: what the answer covers, on every search: the documents leg and its
+      state, each source read with its sync state, the copies left out for their state
+      or a stale access list (`withheld`), `complete`, and a `summary` sentence to read
+      before saying nothing exists. The `summary` view (the default) stays within 1,000
+      characters; `coverage="full"` lists every source and namespace. An answer to
+      `known_as_of` carries the past-time block instead; send `known_as_of` with
+      `order="relevance"`: the server refuses it with an order by date.
     - `vector_methods`, `lexical_methods`: what ranked each leg.
     - `code_note`: what the hits' code states compare; '' when no hit names code.
     - `degraded`: what the read fell back on or left out.
     - `raw`: the answer as the server sent it, for every other field (`reranked_by`,
       `embedding_model`, `namespaces_skipped`, `stale_dropped`, `vector_index_skipped`,
       `tie_shortlisted_legs`, `ignored_args`). `raw["results"][i]` is the wire hit that
-      `hits[i]` was built from, with its `revision`, `score` and `synced_from`. Not
-      compared and not printed."""
+      `hits[i]` was built from, with its `score` and `synced_from`. Not compared and
+      not printed."""
 
     hits: list[SearchHit]
     next_cursor: str | None = None
@@ -142,6 +150,7 @@ def _hit(payload: dict[str, Any]) -> SearchHit:
         replaced_by=payload.get("replaced_by") or None,
         decision_changes=list(payload.get("decision_changes") or []),
         discussion=payload.get("discussion") or None,
+        revision=int(payload.get("revision") or 0),
     )
 
 
@@ -345,19 +354,20 @@ class KnowledgeClient:
         whole: an upsert that omits the description, the link or the date stores a
         document with none.
 
-        `derived_from` names the documents this text was built from, each
-        `{"source_uri", "revision"}` (and `"namespace"` for another namespace's): the
-        page is marked when one of them changes or is deleted. Omitted keeps the stored
-        list; `[]` ends every link. Sent with the text the document already holds, it
-        still applies: naming a source's live revision clears its mark. Without
-        `expected_revision`, such a rebuild that another write overtook fails with 409;
-        send it again.
+        `derived_from` names up to `knowledge_derived_from_max` documents (50 by
+        default) this text was built from, each `{"source_uri", "revision"}` (and
+        `"namespace"` for another namespace's): the page is marked when one of them
+        changes or is deleted. Omitted keeps the stored list; `[]` ends every link. Sent
+        with the text the document already holds, it still applies: naming a source's
+        live revision clears its mark. Without `expected_revision`, such a rebuild that
+        another write overtook fails with 409; send it again.
 
-        `replaces` names up to 10 documents this one replaces: a source_uri in this
-        namespace, or `knowledge:<namespace>/<source_uri>` in another you can write.
-        Their open marks close, and search and `get` point their readers here. Omitted
-        keeps the stored list; `[]` ends every link it declared. To rename a document,
-        write it at the new address with `replaces=[old]`, then delete the old one.
+        `replaces` names up to `knowledge_replaces_max` documents (10 by default) this
+        one replaces: a source_uri in this namespace, or
+        `knowledge:<namespace>/<source_uri>` in another you can write. Their open marks
+        close, and search and `get` point their readers here. Omitted keeps the stored
+        list; `[]` ends every link it declared. To rename a document, write it at the
+        new address with `replaces=[old]`, then delete the old one.
 
         `decisions` names up to 20 decisions this document rests on
         (`decision:<16 hex>` in this namespace, `<namespace>/decision:<16 hex>` or
@@ -953,8 +963,10 @@ class KnowledgeClient:
         cursor: str | None = None,
         match: Literal["any", "all"] = "any",
         contains: str | None = None,
+        contains_whole: bool = False,
         include_hidden: bool = False,
         include_turns: bool = False,
+        coverage: Literal["summary", "full"] | None = None,
         **extra: Any,
     ) -> builtins.list[SearchHit]:
         """`uri_prefix` scopes the search to documents whose
@@ -972,7 +984,9 @@ class KnowledgeClient:
         the page after the one that answered it (`search_page` returns each
         page with its cursor). `match="all"` keeps the chunks that hold every
         word of the query, and `contains` those whose text holds that exact
-        string in any case (an error code, an id, a quoted line); with
+        string in any case (an error code, an id, a quoted line);
+        `contains_whole=True` matches it only as a whole identifier, and raises
+        `NotAppliedError` when the server that answered does not know it. With
         `order="recent"` and `contains` the query may be empty. `include_hidden`
         also searches the text the original file hid, each such hit naming why in
         `hidden` (a person's token over HTTP only; anyone else gets a 403). A hit of a
@@ -983,7 +997,8 @@ class KnowledgeClient:
         SDK release; `loom.ops.KnowledgeSearchInput` names them.
 
         Returns the stored hits only: `search_page(..., order="relevance")` with
-        the same arguments returns the rest of the answer."""
+        the same arguments returns the rest of the answer, its `coverage` among it
+        (`coverage="full"` asks for the full view)."""
         page = await self.search_page(
             query,
             tags=tags,
@@ -997,8 +1012,10 @@ class KnowledgeClient:
             cursor=cursor,
             match=match,
             contains=contains,
+            contains_whole=contains_whole,
             include_hidden=include_hidden,
             include_turns=include_turns,
+            coverage=coverage,
             **extra,
         )
         return page.hits
@@ -1018,8 +1035,10 @@ class KnowledgeClient:
         cursor: str | None = None,
         match: Literal["any", "all"] = "any",
         contains: str | None = None,
+        contains_whole: bool = False,
         include_hidden: bool = False,
         include_turns: bool = False,
+        coverage: Literal["summary", "full"] | None = None,
         **extra: Any,
     ) -> SearchPage:
         """One page of `search` with the cursor of the next: pass `next_cursor` back as
@@ -1031,7 +1050,10 @@ class KnowledgeClient:
 
         Raise `LoomError` when the server does not know `cursor`: it answered the
         first page again, so reading on would repeat it. Also when it does not know
-        `match` or `contains`: its answer is not filtered by them."""
+        `match` or `contains`: its answer is not filtered by them. Raise
+        `NotAppliedError` when it does not know `contains_whole`. `coverage` is the
+        view of the answer's coverage block (`SearchPage.coverage`), the server's
+        `summary` when unset."""
         payload: dict[str, Any] = self._scope()
         payload.update({"query": query, "tags": tags or [], "top_k": top_k})
         if since_seconds is not None:
@@ -1049,10 +1071,14 @@ class KnowledgeClient:
             payload["match"] = match
         if contains is not None:
             payload["contains"] = contains
+        if contains_whole:
+            payload["contains_whole"] = True
         if include_hidden:
             payload["include_hidden"] = True
         if include_turns:
             payload["include_turns"] = True
+        if coverage is not None:
+            payload["coverage"] = coverage
         payload.update(extra)
         if order == "recent":
             # The one mode an order by date is served in; the server's default is hybrid.

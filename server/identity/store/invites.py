@@ -18,7 +18,7 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
-from server.core import mode_steps, pg
+from server.core import governance_journal, mode_steps, pg
 from server.core.ch import own_write_reads
 from server.core.repo_base import _CHClient, _default_client
 from server.core.versions import next_version
@@ -32,6 +32,11 @@ _COLUMNS = (
 
 
 async def put(invite: Invite, *, ch: _CHClient | None = None) -> None:
+    """The invitation's row, journalled (`governance_journal.governed_write`)."""
+    await governance_journal.governed_write(TABLE, [invite.row()], lambda: _put(invite, ch=ch))
+
+
+async def _put(invite: Invite, *, ch: _CHClient | None) -> None:
     if pg.enabled():
         await pg_invites.put(invite)
         return

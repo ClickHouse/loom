@@ -355,6 +355,9 @@ describe("CopyRulePreviewDialog", () => {
       "2 proposed. 1 could not be written. 4 were held back. 1 waits for room among undecided proposals.",
     );
     expect(said.closest('[role="status"]')).not.toBeNull();
+    // The run is the rule's last run: the rule is read again and handed to the page.
+    await waitFor(() => expect(onRule).toHaveBeenCalledWith(RUNBOOKS));
+    expect(vi.mocked(listCopyRules).mock.calls[0][1]).toEqual({ ruleId: "runbooks" });
     const table = within(box).getByRole("table");
     const outcome = (key: string) => cellsOf(table, key).at(-1);
     expect(outcome("runbooks/deploy")).toBe("Proposed");
@@ -381,6 +384,24 @@ describe("CopyRulePreviewDialog", () => {
     await user.click(link);
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(useStore.getState().view).toBe("admin:review_queue");
+  });
+
+  // Fails when a delegated token's admin claim, which the gate caps at its creator's grant,
+  // is read as an administrator of every namespace.
+  it("a delegated admin token that acts as a writer here gets no way to the review queue", async () => {
+    seed(OLGA, "admin");
+    act(() => {
+      useStore.setState({
+        whoami: { authenticated: true, subject: OLGA, org: "acme", roles: ["ADMIN"], delegated: true },
+        myNamespaces: [{ ...member("admin"), token_role: "writer" }],
+      });
+    });
+    const user = userEvent.setup();
+    open();
+    await user.click(await screen.findByRole("button", { name: "Propose 2 memories" }));
+    const box = await dialog();
+    expect(await within(box).findByText(/accepts or rejects each one in the review queue/)).toBeInTheDocument();
+    expect(within(box).queryByRole("link", { name: "Open the review queue" })).toBeNull();
   });
 
   // Fails when a 409 is shown as a failure with no way on, when Run stays on the stale
