@@ -399,7 +399,8 @@ class KeeperControlState:
         insert. Its answer is (a) success: revision 1; (b) an error, `Node exists` included.
         Neither is trusted to say whether this insert landed: the client library may resend
         a request on its own (clickhouse-connect 1.9 resends once after a dropped
-        connection whatever `query_retries` says), so a first send that landed answers
+        connection whatever `query_retries` says; each resend runs the block's check at the
+        HTTP session, `ch.checked_attempts`), so a first send that landed answers
         `Node exists` to its resend, and by then other writers may have deleted, revived and
         deleted the key again. (4) A read-back follows (b): a key at this call's `gen` (live,
         or tombstoned by a delete, which keeps `gen`) answers revision 1, the insert landed;
@@ -410,9 +411,10 @@ class KeeperControlState:
         decides again from what is there (`decide` must be idempotent given the key as read),
         and the next create finds the tombstone in step (1). No row and an error that is not
         `Node exists` is raised. The write deadline is checked before the insert, before every
-        attempt the client sends through `checked_attempts`, and before the revive's `ALTER …
-        UPDATE`, which a revive after the deadline never sends. False can also mean this
-        call's write landed and a later incarnation superseded it before the read-back."""
+        send the driver makes through `checked_attempts` (its own resends included), and
+        before the revive's `ALTER … UPDATE`, which a revive after the deadline never sends.
+        False can also mean this call's write landed and a later incarnation superseded it
+        before the read-back."""
         from server.core.ch import checked_attempts
 
         _reject_tombstone_body(body)

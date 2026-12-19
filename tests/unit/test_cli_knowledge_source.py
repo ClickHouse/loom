@@ -37,6 +37,7 @@ def _args(**kw: Any) -> SimpleNamespace:
     base = {"name": "decks", "kind": "gdrive", "credential_file": "", "dry_run": False}
     base |= {"item_json": [], "link": [], "include": [], "remove_item_json": [], "remove_link": []}
     base |= {"no_mining": False, "mining": None, "paused": None, "read_again": []}
+    base |= {"backfill_days": None}
     base |= {"meeting_id": [], "recording_links": False}
     base |= {"retention_days": None, "retention_scope": None, "follow_store": False}
     base |= {"description": None, "tag": None, "add_tag": [], "remove_tag": []}
@@ -1251,6 +1252,57 @@ def test_a_read_again_an_older_server_did_not_apply_ends_with_1(
     assert cli._cmd_update(_command(argv)) == 1
     assert capsys.readouterr().err.strip() == (
         "not applied by this server: read_again; try again after the upgrade"
+    )
+
+
+def test_a_backfill_window_past_the_bound_is_an_argument_error(
+    tmp_path: Path, calls: list[Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    for argv in (
+        ["add", "--namespace", "eng", "--name", "eng", "--kind", "slack", "--link", SLACK_LINK],
+        ["update", "--namespace", "eng", "--name", "eng"],
+    ):
+        for days in ("3651", "-1", "ten"):
+            with pytest.raises(SystemExit) as refused:
+                _run([*argv, "--backfill-days", days])
+            assert refused.value.code == 2
+            assert "backfill days are 0 to 3,650" in capsys.readouterr().err
+    assert calls == []
+    args = _slack_args(tmp_path, extra=["--members-notified", "--backfill-days", "3650"])
+    assert cli._cmd_add(args) == 0
+    assert calls[0][1]["backfill_days"] == 3650
+
+
+def test_an_update_sends_the_backfill_window(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sent = _slack_server(monkeypatch, 200, {"name": "eng", "backfill_days": 3650})
+    assert cli._cmd_update(_command([*UPDATE_ENG, "--backfill-days", "3650"])) == 0
+    assert sent[0]["backfill_days"] == 3650 and "members_notified" not in sent[0]
+    # A new window is a change of its own: --pause refuses it before any call.
+    assert cli._cmd_update(_command([*UPDATE_ENG, "--backfill-days", "60", "--pause"])) == 2
+    assert len(sent) == 1
+
+
+def test_a_wider_window_without_the_attestation_prints_the_notice_and_the_command(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    refusal = {"code": "BAD_CONFIG", "reason": "members_not_notified", "notice": NOTICE}
+    _slack_server(monkeypatch, 422, {"detail": refusal | {"message": "members_notified: …"}})
+    assert cli._cmd_update(_command([*UPDATE_ENG, "--backfill-days", "400"])) == 1
+    lines = capsys.readouterr().err.strip().split("\n")
+    assert lines[0].startswith("Tell each channel's members") and NOTICE in lines
+    again = _command(shlex.split(lines[-1])[1:])
+    assert (again.backfill_days, again.members_notified) == (400, True)
+
+
+def test_a_backfill_window_an_older_server_did_not_apply_ends_with_1(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _slack_server(monkeypatch, 200, {"name": "eng", "ignored_args": ["backfill_days"]})
+    assert cli._cmd_update(_command([*UPDATE_ENG, "--backfill-days", "10"])) == 1
+    assert capsys.readouterr().err.strip() == (
+        "not applied by this server: backfill_days; try again after the upgrade"
     )
 
 

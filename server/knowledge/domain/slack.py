@@ -61,8 +61,11 @@ TITLE_SEPARATOR = " · "
 # entry was made for (another one makes it stale), the name and status the last check
 # read, when a turn last saw the channel turn private or shared, where leg 1 lists from
 # (`since`, a Slack ts), the exclusive top of the pending walk (`before`), when that walk
-# and the last completed one started, and whether a stopped channel's documents are all
-# handed to removal (`removal` "done").
+# and the last completed one started, whether a stopped channel's documents are all
+# handed to removal (`removal` "done"), the ts of the oldest message Slack returned to the
+# last completed walk (`oldest_seen`) and to the pending walk so far (`walk_oldest`), the
+# highest top the pending walk listed from (`walk_top`), and how many stored copies below
+# `oldest_seen` that walk kept (`beyond_api_window`, decimal).
 ENTRY_DEFAULTS = {
     "read_from": "",
     "name": "",
@@ -73,6 +76,10 @@ ENTRY_DEFAULTS = {
     "walk_started_at": "",
     "walked_at": "",
     "removal": "",
+    "oldest_seen": "",
+    "walk_oldest": "",
+    "walk_top": "",
+    "beyond_api_window": "",
 }
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 _MAX_LABEL = 80  # not a setting: a speaker label fits one line
@@ -181,6 +188,22 @@ def read_floor(read_from: str, backfill_days: int) -> datetime | None:
     return start.astimezone(UTC) - timedelta(days=backfill_days)
 
 
+def read_floor_days(backfill_days: int, retention_days: int) -> int:
+    """How many days before today a channel added today is read back: the backfill
+    window, or the source's retention when that is shorter (0: none)."""
+    return min(backfill_days, retention_days) if retention_days > 0 else backfill_days
+
+
+def channel_floor(read_from: str, backfill_days: int, cutoff: datetime | None) -> date | None:
+    """The UTC day a channel's reading reaches back to: `backfill_days` before its
+    `read_from`, never before the retention's `cutoff` (`Controls.cutoff`, None without
+    retention). None for a `read_from` that is no ISO time with an offset."""
+    floor = read_floor(read_from, backfill_days)
+    if floor is None:
+        return None
+    return utc_day(max(floor, cutoff) if cutoff is not None else floor)
+
+
 def channel_status(*, private: bool, external: bool, archived: bool, member: bool) -> str:
     """A channel's status from what Slack answered, the first that holds."""
     if private:
@@ -260,7 +283,9 @@ def notice_text(
 ) -> str:
     """The notice the person adding a channel posts in it before saying its members were
     told: what Loom reads and from when, who can search it, whether a language model
-    reads it, how long it is kept, and how to have a thread excluded."""
+    reads it, how long it is kept, and how to have a thread excluded. It names the
+    window, not a shorter retention's read floor: a retention cleared later, which asks
+    nobody, must not read further back than the members were told."""
     who = (
         f"so that people and agents with access to {namespace_title} in Loom can search "
         "and cite them."
@@ -277,15 +302,17 @@ def notice_text(
         ]
     if mining:
         sentences.append("A language model reads them to find decisions.")
+    # A copy older than every message Slack returns is kept: Slack's history may end above
+    # it, and a deletion there looks the same as that end.
+    deleted = (
+        "removes any message deleted here unless it is older than every message Slack still shows."
+    )
     if retention_days > 0:
         sentences.append(
-            f"Loom keeps a thread for {retention_days} days after its last message, and "
-            "removes any message deleted here."
+            f"Loom keeps a thread for {retention_days} days after its last message, and {deleted}"
         )
     else:
-        sentences.append(
-            "Loom keeps the messages while they are in Slack, and removes any message deleted here."
-        )
+        sentences.append(f"Loom keeps the messages, and {deleted}")
     if optout_reaction:
         sentences.append(
             f"To exclude a thread from Loom, add the :{optout_reaction}: reaction to its "
@@ -1306,6 +1333,7 @@ __all__ = [
     "SlackAddress",
     "SlackLink",
     "channel_entry",
+    "channel_floor",
     "channel_prefix",
     "channel_status",
     "day_address",
@@ -1332,6 +1360,7 @@ __all__ = [
     "quiet_enough",
     "reaction_names",
     "read_floor",
+    "read_floor_days",
     "readable",
     "recheck_meta",
     "render",

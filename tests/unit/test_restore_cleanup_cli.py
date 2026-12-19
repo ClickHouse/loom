@@ -119,6 +119,24 @@ def test_a_store_for_another_authority_names_the_setting_and_keeps_the_deploymen
     assert "keep the deployment stopped" in err
 
 
+def test_an_upgrade_step_not_yet_passed_names_the_command_that_runs_it(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A connected account's claims are read under Postgres only once the upgrade's
+    one-time step copied them: the line names the command that runs it."""
+    from server.core.mode_steps import StepOpen
+
+    def step_open(run: Any, *, org_free: Any) -> int:
+        raise StepOpen("table_copied:oauth_signin_state")
+
+    monkeypatch.setattr(restore, "run_connected", step_open)
+    assert app.main(["restore-cleanup", "--apply"]) == 1
+    err = capsys.readouterr().err
+    assert "restore cleanup failed: the upgrade's one-time step table_copied:" in err
+    assert "run `loom migrate`" in err and "keep the deployment stopped" in err
+    assert "start a server" not in err  # a restore keeps every server stopped
+
+
 def test_a_cleanup_whose_shutdown_did_not_complete_says_so_and_not_that_it_failed(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

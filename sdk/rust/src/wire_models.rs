@@ -2872,6 +2872,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("repo", ""),
             ("members_notified", ""),
             ("read_again", ""),
+            ("backfill_days", ""),
             ("recording_links", ""),
             ("confirm", ""),
             ("optout_reaction", ""),
@@ -48107,6 +48108,12 @@ pub struct KnowledgeSourceChannel {
     pub status: String,
     #[serde(default = "default_knowledge_source_channel_read_from")]
     pub read_from: String,
+    #[serde(default = "default_knowledge_source_channel_read_floor")]
+    pub read_floor: String,
+    #[serde(default = "default_knowledge_source_channel_oldest_seen")]
+    pub oldest_seen: String,
+    #[serde(default = "default_knowledge_source_channel_beyond_api_window")]
+    pub beyond_api_window: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -49639,6 +49646,8 @@ pub struct KnowledgeSourceInspectOutput {
     pub channels: Vec<KnowledgeSourceChannel>,
     #[serde(default = "default_knowledge_source_inspect_output_backfill_days")]
     pub backfill_days: Option<Integer>,
+    #[serde(default = "default_knowledge_source_inspect_output_read_floor_days")]
+    pub read_floor_days: Option<Integer>,
     #[serde(default = "default_knowledge_source_inspect_output_notice")]
     pub notice: String,
     #[serde(default = "default_knowledge_source_inspect_output_on_hold")]
@@ -49809,6 +49818,8 @@ pub struct KnowledgeSourceEntry {
     pub channels: Vec<KnowledgeSourceChannel>,
     #[serde(default = "default_knowledge_source_entry_backfill_days")]
     pub backfill_days: Option<Integer>,
+    #[serde(default = "default_knowledge_source_entry_read_floor_days")]
+    pub read_floor_days: Option<Integer>,
     #[serde(default = "default_knowledge_source_entry_notice")]
     pub notice: String,
     #[serde(default = "default_knowledge_source_entry_on_hold")]
@@ -51061,6 +51072,10 @@ pub struct KnowledgeSourceUpdateOutput {
     pub copies_delete_at: String,
     #[serde(default = "default_knowledge_source_update_output_channels")]
     pub channels: Vec<KnowledgeSourceChannel>,
+    #[serde(default = "default_knowledge_source_update_output_backfill_days")]
+    pub backfill_days: Option<Integer>,
+    #[serde(default = "default_knowledge_source_update_output_read_floor_days")]
+    pub read_floor_days: Option<Integer>,
     #[serde(default = "default_knowledge_source_update_output_notice")]
     pub notice: String,
     #[serde(default = "default_knowledge_source_update_output_optout_reaction")]
@@ -51215,6 +51230,12 @@ pub struct KnowledgeSourceUpdateInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub backfill_days: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub read_again: Option<Vec<String>>,
@@ -51284,6 +51305,7 @@ impl KnowledgeSourceUpdateInput {
             repo: None,
             kind_options: None,
             members_notified: None,
+            backfill_days: None,
             read_again: None,
             optout_reaction: None,
             recording_links: None,
@@ -51382,6 +51404,14 @@ impl KnowledgeSourceUpdateInput {
     }
     pub fn members_notified_null(mut self) -> Self {
         self.members_notified = Some(None);
+        self
+    }
+    pub fn backfill_days(mut self, backfill_days: impl Into<Integer>) -> Self {
+        self.backfill_days = Some(Some(backfill_days.into()));
+        self
+    }
+    pub fn backfill_days_null(mut self) -> Self {
+        self.backfill_days = Some(None);
         self
     }
     pub fn read_again(mut self, read_again: impl IntoIterator<Item = impl Into<String>>) -> Self {
@@ -112842,6 +112872,15 @@ fn default_knowledge_source_channel_status() -> String {
 fn default_knowledge_source_channel_read_from() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_knowledge_source_channel_read_floor() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_channel_oldest_seen() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_channel_beyond_api_window() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_knowledge_source_probe_channels() -> Vec<KnowledgeSourceChannel> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -113329,6 +113368,9 @@ fn default_knowledge_source_inspect_output_channels() -> Vec<KnowledgeSourceChan
 fn default_knowledge_source_inspect_output_backfill_days() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_source_inspect_output_read_floor_days() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_source_inspect_output_notice() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -113573,6 +113615,9 @@ fn default_knowledge_source_entry_channels() -> Vec<KnowledgeSourceChannel> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_knowledge_source_entry_backfill_days() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_entry_read_floor_days() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_entry_notice() -> String {
@@ -113899,6 +113944,12 @@ fn default_knowledge_source_update_output_copies_delete_at() -> String {
 }
 fn default_knowledge_source_update_output_channels() -> Vec<KnowledgeSourceChannel> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_update_output_backfill_days() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_update_output_read_floor_days() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_update_output_notice() -> String {
     serde_json::from_str("\"\"").expect("schema default")

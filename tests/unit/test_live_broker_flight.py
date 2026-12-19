@@ -13,6 +13,7 @@ import pytest
 from server.core import request_work
 from server.live.app import broker
 from server.live.domain.model import Leg, LegResult
+from server.settings import settings
 from tests.fixtures.live.engine import Answer, Hang, ScriptedEngine
 from tests.fixtures.live.registrations import leg, operation, reach, registration
 from tests.unit.clock_fake import ManualClock
@@ -181,6 +182,31 @@ async def test_a_leg_joins_only_a_call_asked_within_its_bound(
         ("unasked", 3),
     ]
     assert results[2].stats is not None and results[2].stats.upstream_calls == 0
+
+
+@pytest.mark.parametrize(
+    ("permission_lag_s", "ttl_max_s"),
+    [(0.0, 300.0), (60.0, 0.0)],
+    ids=["permission_lag_s", "live_cache_ttl_max_s"],
+)
+async def test_a_zero_serve_bound_shares_no_call(
+    engine: ScriptedEngine,
+    monkeypatch: pytest.MonkeyPatch,
+    permission_lag_s: float,
+    ttl_max_s: float,
+) -> None:
+    """A registration's `permission_lag_s` of 0, or a `live_cache_ttl_max_s` of 0, caches
+    nothing, and each of two identical legs run at once calls the source itself."""
+    monkeypatch.setattr(settings, "live_cache_ttl_max_s", ttl_max_s)
+    reg = registration("events", permission_lag_s=permission_lag_s)
+    ids = ("first", "second")
+    for leg_id in ids:
+        engine.script(leg_id, Answer(delay_s=0.2, items=1))
+    legs = [leg(reg, engine, leg_id=i, op=OP, params={"service": "api"}) for i in ids]
+    results = await broker.run(legs, time.monotonic() + 3, reach())
+    assert engine.calls == {"first": 1, "second": 1}
+    assert [(r.state, r.from_cache) for r in results] == [("searched", False)] * 2
+    assert len(broker._cache()) == 0
 
 
 async def test_a_later_leg_with_time_runs_its_own_call_after_a_budget_skip(

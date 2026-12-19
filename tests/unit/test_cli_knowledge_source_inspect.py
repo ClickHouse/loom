@@ -686,17 +686,29 @@ def test_a_slack_source_prints_its_channels_and_its_window(
 
     read_from = "2026-12-13T10:00:00+00:00"
     channels = [
-        KnowledgeSourceChannel(id="C0123ABCD", name="design", read_from=read_from),
         KnowledgeSourceChannel(
-            id="C0123ABCE", name="", status="channel_private", read_from=read_from
+            id="C0123ABCD",
+            name="design",
+            read_from=read_from,
+            read_floor="2016-12-15",
+            oldest_seen="2025-12-13",
+            beyond_api_window=25,
+        ),
+        KnowledgeSourceChannel(
+            id="C0123ABCE",
+            name="",
+            status="channel_private",
+            read_from=read_from,
+            read_floor="2016-12-15",
         ),
     ]
-    lines = _shown(monkeypatch, capsys, _plain(kind="slack", channels=channels, backfill_days=30))
-    assert "backfill_days: 30" in lines
+    entry = _plain(kind="slack", channels=channels, backfill_days=3650, read_floor_days=3650)
+    lines = _shown(monkeypatch, capsys, entry)
+    assert "backfill_days: 3650" in lines and "read_floor_days: 3650" in lines
     at = lines.index("channels: 2")
     assert lines[at + 1 : at + 3] == [
-        f"  C0123ABCD\tdesign\tok\t{read_from}",
-        f"  C0123ABCE\t\tchannel_private\t{read_from}",
+        f"  C0123ABCD\tdesign\tok\t{read_from}\t2016-12-15\t2025-12-13\t25",
+        f"  C0123ABCE\t\tchannel_private\t{read_from}\t2016-12-15",
     ]
     assert not any(line.startswith("channels:") for line in _shown(monkeypatch, capsys, _plain()))
 
