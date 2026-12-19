@@ -10,6 +10,7 @@ from typing import Any
 
 from server.core import bm25
 from server.settings import settings
+from server.tracker.domain.contract import REL_DUPLICATE_OF, REL_REFERENCES
 from server.tracker.store.source.base import SourceBase
 from server.tracker.store.source.rows import similar_row, split_source, str_list, upstream_dt
 
@@ -425,11 +426,14 @@ class SimilarReads(SourceBase):
     async def duplicate_gold(self, org: str, ns: str, *, limit: int = 500) -> list[dict[str, Any]]:
         """The positives of the duplicate fit (the duplicate gold, read here
         for the weekly refit): the issues QA closed as `duplicate` whose
-        `related_to` edge names an OLDER issue, each with its creation time
+        `references` edge names an OLDER issue, each with its creation time
         (the replay's wall) and its targets. Newest first. A pass-time read,
         budgeted as a scan (106 rows in ~200 ms live)."""
         repos = self.repos()
         if not repos:
+            return []
+        refs = await self._spellings(REL_REFERENCES)
+        if not refs:
             return []
         lim = max(1, min(int(limit), 2000))
         priv = self._item_scope()
@@ -439,7 +443,7 @@ class SimilarReads(SourceBase):
             FROM (SELECT id, source_id, created_at FROM {self.db}.github_issues FINAL
                   WHERE {priv}state_reason = 'duplicate') AS d
             JOIN {self.db}.edges AS e
-              ON (e.from_id = d.id OR e.to_id = d.id) AND e.rel_type = 'related_to'
+              ON (e.from_id = d.id OR e.to_id = d.id) AND e.rel_type IN {{refs:Array(String)}}
             JOIN (SELECT id, source_id, created_at FROM {self.db}.github_issues FINAL
                   WHERE {priv}1) AS t
               ON t.id = if(e.from_id = d.id, e.to_id, e.from_id)
@@ -451,8 +455,8 @@ class SimilarReads(SourceBase):
         rows = await self._rows(
             "duplicate_gold",
             sql,
-            {"limit": lim},
-            cache_key=[repos, lim],
+            {"limit": lim, "refs": refs},
+            cache_key=[repos, lim, refs],
             budget_ms=int(settings.tracker_live_bisect_budget_ms),
             ttl_s=3600.0,
         )
@@ -478,14 +482,17 @@ class SimilarReads(SourceBase):
     ) -> list[dict[str, Any]]:
         """The negatives of the duplicate fit: issues of the
         same period closed `completed` or `not planned` that carry no
-        `related_to` / `duplicate_of` edge in either direction to an issue
+        `references` / `duplicate_of` edge in either direction to an issue
         or PR the namespace reads — a hash-ordered sample of `limit`, the
         same rows every pass for one `seed`. A negative nobody labelled as a
         duplicate is the known noise of this set. A pass-time read, budgeted
-        as a scan: the period's issues, the two edge types, and once the ids
+        as a scan: the period's issues, the two relations, and once the ids
         of every issue and PR the namespace reads."""
         repos = self.repos()
         if not repos:
+            return []
+        linked = await self._spellings(REL_REFERENCES, REL_DUPLICATE_OF)
+        if not linked:
             return []
         lim = max(1, min(int(limit), 5000))
         readable = self._readable_ids("github_issues", "github_prs")
@@ -497,17 +504,23 @@ class SimilarReads(SourceBase):
             WHERE {self._item_scope()}state_reason IN ('completed', 'not planned')
               AND created_at >= {{since:DateTime64(3)}} AND created_at <= {{until:DateTime64(3)}}
               AND id NOT IN (SELECT arrayJoin([from_id, to_id]) FROM {self.db}.edges
-                             WHERE rel_type IN ('related_to', 'duplicate_of')
+                             WHERE rel_type IN {{linked:Array(String)}}
                                AND from_id IN ({readable}) AND to_id IN ({readable}))
             ORDER BY cityHash64(source_id, {{seed:UInt64}})
             LIMIT {{limit:UInt32}}
         """
-        params = {"since": since, "until": until, "limit": lim, "seed": int(seed)}
+        params = {
+            "since": since,
+            "until": until,
+            "limit": lim,
+            "seed": int(seed),
+            "linked": linked,
+        }
         rows = await self._rows(
             "duplicate_negatives",
             sql,
             params,
-            cache_key=[repos, since, until, lim, seed],
+            cache_key=[repos, since, until, lim, seed, linked],
             budget_ms=int(settings.tracker_live_bisect_budget_ms),
             ttl_s=3600.0,
         )

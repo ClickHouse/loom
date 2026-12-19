@@ -31,6 +31,7 @@ from server.core.errors import (
     ValidationError,
     caller_text,
 )
+from server.core.listed_names import quoted_name
 from server.identity.api.models import NamespaceDeleteInput
 from server.identity.app import namespace as namespace_ops
 from server.observability import degradations
@@ -38,6 +39,7 @@ from server.operations.base import Role, rank_role
 from server.settings import settings
 from server.tracker.api.models import (
     AudienceCheck,
+    TemplateReadiness,
     TrackerContractInput,
     TrackerContractOutput,
     TrackerSourceAddInput,
@@ -58,6 +60,7 @@ from server.tracker.api.models import (
     TrackerSourceSetMappingOutput,
 )
 from server.tracker.app import contract
+from server.tracker.domain import catalogue, feature_sample
 from server.tracker.domain import contract as record_contract
 from server.tracker.domain.scope import (
     RESTRICTED_ONLY,
@@ -65,6 +68,7 @@ from server.tracker.domain.scope import (
     Reach,
     reach,
     restricted_repo,
+    settings_held,
 )
 from server.tracker.domain.sources import SOURCE_NAME_RE, DbSource, NamespaceEntry
 from server.tracker.store.source import contract_reports, source_health
@@ -352,7 +356,8 @@ async def _contract_view(
     if rep is None and configured and contract.enforced():
         try:
             rep = await asyncio.wait_for(
-                contract.check(name, database), timeout=settings.tracker_contract_check_budget_s
+                contract.check_shared(name, database),
+                timeout=settings.tracker_contract_check_budget_s,
             )
             checked_here = rep is not None
         except Exception as e:  # noqa: BLE001 — the card says "unchecked", not a 500
@@ -366,18 +371,38 @@ async def _contract_view(
             "checked_at": "",
             "optional_present": [],
             "features": {},
+            "readiness": None,
         }
     d = rep.to_dict()
+    rows = template_readiness(rep)
     view = {
         "ok": d["ok"],
         "summary": d["summary"],
         "checked_at": _iso(rep.checked_at),
         "optional_present": d["optional_present"],
         "features": d["features"],
+        # the card's templates row: how many are ready, and each one not provided
+        "readiness": {
+            "ready": sum(r.status == "ready" for r in rows),
+            "not_provided": [
+                {"template": r.template, "missing": r.not_provided}
+                for r in rows
+                if r.status == "not_provided"
+            ],
+        },
     }
     if checked_here and org:
         await _publish(org, _source_ns(name), CONTRACT_SNAPSHOT_KEY, view)
     return view
+
+
+def template_readiness(rep: record_contract.ContractReport | None) -> list[TemplateReadiness]:
+    """Each template's readiness on a source's report, with the setting inputs Loom's own
+    configuration holds; `unchecked` without a report."""
+    return [
+        TemplateReadiness.model_validate(r)
+        for r in catalogue.readiness(rep, settings_set=settings_held())
+    ]
 
 
 def _iso(monotonic_at: float) -> str:
@@ -633,7 +658,8 @@ def _restricted_spec(src: DbSource, name: str, ns: str) -> dict[str, Any]:
     spec = src.namespaces.get(ns)
     if spec is None:
         raise ValidationError(
-            f"{ns!r} is not a namespace of tracker source {name!r}", code="NOT_A_NAMESPACE"
+            f"{quoted_name(ns)} is not a namespace of tracker source {name!r}",
+            code="NOT_A_NAMESPACE",
         )
     if not spec.get("restricted"):
         raise ValidationError(_STANDARD_AUDIENCE.format(ns=ns), code="BAD_AUDIENCE")
@@ -753,10 +779,10 @@ async def _probe_or_refuse(
         raise ValidationError(probe.grants.refusal(user), code="CREDENTIAL_NOT_READONLY")
     if mapping is not None:
         mapped = _mapped_report_or_refuse(name, database, user, mapping, probe, refuse_contract)
+        feature_sample.advertise(mapped, probe.feature_samples)
         return probe, mapped
-    report = record_contract.diff(
-        name, database, probe.described, refused=probe.refused, undescribed=probe.undescribed
-    )
+    report = probe.report(name, database)
+    feature_sample.advertise(report, probe.feature_samples)
     if not report.ok and refuse_contract:
         raise ValidationError(
             f"{database} does not meet the record contract: {report.summary()} "
@@ -790,7 +816,7 @@ def _mapped_report_or_refuse(
     """The mapping checked over the tables it names, and one
     row read through each mapped projection with the credential."""
 
-    report = record_contract.diff_mapped(name, database, mapping, probe.described)
+    report = probe.report(name, database, mapping)
     if not report.ok and refuse_contract:
         raise ValidationError(
             f"the mapping does not fit {database}: {report.summary()}", code="MAPPING_FAILED"
@@ -1198,7 +1224,7 @@ async def _report_within(name: str, database: str, deadline: float) -> Any:
     if cached is not None:
         return cached
     try:
-        return await asyncio.wait_for(contract.check(name, database), _remaining(deadline))
+        return await asyncio.wait_for(contract.check_shared(name, database), _remaining(deadline))
     except Exception as e:  # noqa: BLE001 — the audience check reports what it could not read
         logger.warning("tracker audience check %s: no contract report: %s", name, type(e).__name__)
         return None
@@ -1428,7 +1454,8 @@ async def _require_admin(auth: AuthInfo, org: str, namespace: str) -> None:
         refused_unverified()
         subject, _ = current_caller()
         raise AuthInsufficientError(
-            f"principal {subject!r} does not administer tracker namespace {namespace!r}"
+            f"principal {quoted_name(subject)} does not administer tracker namespace "
+            f"{quoted_name(namespace)}"
         )
 
 
@@ -1499,12 +1526,51 @@ _DB_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
 
 async def handle_tracker_contract(input: TrackerContractInput) -> TrackerContractOutput:
     """The contract before a connection — the tables, their
-    columns with what each holds, and a blank view per table."""
+    columns with what each holds, a blank view per table and each template's
+    inputs; with `source`, each template's readiness on that source."""
 
     _require_same_org(input.org)
     database = str(input.database or "").strip()
     out = record_contract.catalogue(database if _DB_RE.match(database) else "<database>")
-    return TrackerContractOutput(**out)
+    name = str(input.source or "").strip().lower()
+    report = await _viewable_report(input.org, name) if name else None
+    return TrackerContractOutput(**out, readiness=template_readiness(report))
+
+
+async def _viewable_report(org: str, name: str) -> record_contract.ContractReport | None:
+    """`name`'s contract report, cached or checked now within the check's budget, for a
+    caller in the tracker org who may view one of its namespaces; None when the source
+    does not answer. Any other caller gets the answer an unknown name gets, which
+    confirms no source: the namespaces are the tracker org's, so a namespace of the same
+    name in another org grants nothing."""
+    from server.tracker.app import registry_sources
+    from server.tracker.domain import sources
+
+    unknown = ValidationError(f"{name!r} is not a configured tracker source", code="NOT_A_SOURCE")
+    if not _serves_trackers(org):
+        raise unknown
+    await registry_sources.refresh_db_sources()
+    namespaces = sorted(ns for ns, e in sources.namespace_entries().items() if e.source == name)
+    ep = sources.endpoint(name)
+    viewable = False
+    for ns in namespaces:
+        if await authz.row_in_scope(org, ns, Role.VIEWER):
+            viewable = True
+            break
+    if ep is None or not viewable:
+        raise unknown
+    rep = contract_reports.cached(name)
+    if rep is not None or not sources.credential_configured(name):
+        return rep
+    try:
+        return await asyncio.wait_for(
+            contract.check_shared(name, ep.database),
+            timeout=settings.tracker_contract_check_budget_s,
+        )
+    except Exception as e:  # noqa: BLE001 — readiness answers unchecked, not a 500
+        degradations.partial("tracker", "contract_unchecked", e)
+        logger.info("tracker.contract: contract check of %r did not answer: %s", name, e)
+        return None
 
 
 async def handle_tracker_source_check(input: TrackerSourceCheckInput) -> TrackerSourceCheckOutput:
@@ -1531,7 +1597,7 @@ async def handle_tracker_source_check(input: TrackerSourceCheckInput) -> Tracker
     admin = await _administered(input.org, (e.namespace for e in entries if e.restricted))
     try:
         rep = await asyncio.wait_for(
-            contract.check(name, ep.database), timeout=_remaining(deadline)
+            contract.check_shared(name, ep.database), timeout=_remaining(deadline)
         )
     except Exception as e:  # noqa: BLE001 — the source did not answer
         # A viewer reads the summary: the error's kind; the driver's text is logged.
@@ -1544,6 +1610,7 @@ async def handle_tracker_source_check(input: TrackerSourceCheckInput) -> Tracker
             audiences=await audience_checks(
                 name, ep.database, None, entries, admin=admin, deadline=deadline
             ),
+            readiness=template_readiness(None),
         )
     return TrackerSourceCheckOutput(
         name=name,
@@ -1554,6 +1621,7 @@ async def handle_tracker_source_check(input: TrackerSourceCheckInput) -> Tracker
         audiences=await audience_checks(
             name, ep.database, rep, entries, admin=admin, deadline=deadline
         ),
+        readiness=template_readiness(rep),
     )
 
 

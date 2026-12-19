@@ -96,7 +96,8 @@ async def handle_search(input: SearchInput) -> SearchOutput:
         served = payload.pop(SERVED_MEMORY_HITS, [])  # none from a stand-in fan-out
         empty = not any(leg.hits for leg in cov.legs)
         coverage = finish_coverage(cov, empty=empty, view=plan.view)
-        out = SearchOutput.model_validate({**payload, "coverage": coverage})
+        applied = [plan.live_applied] if plan.live_applied is not None else []
+        out = SearchOutput.model_validate({**payload, "coverage": coverage, "applied": applied})
         out._memory_hits = served
         return out
 

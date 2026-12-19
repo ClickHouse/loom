@@ -1824,15 +1824,8 @@ def _pairs(values: list[str], flag: str) -> list[tuple[str, str]] | None:
 def _stored_card(args: argparse.Namespace) -> dict[str, Any] | None:
     """The source's card as `knowledge.source.inspect` answers it, or None once it has
     printed why there is none."""
-    principal = _principal(args)
-    if principal is None:
-        return None
-    token, org = principal
-    body = {"org": org, "namespace": args.namespace, "name": args.name}
-    status, out = post_op(args.server_url, "knowledge.source.inspect", body, token)
-    if status != 200:
-        line = detail_line(status, _phrase(status), answered_detail(out))
-        print(f"knowledge.source.inspect → {line}", file=sys.stderr)
+    out: dict[str, Any] = {}
+    if _call(args, "knowledge.source.inspect", {"name": args.name}, show=out.update):
         return None
     card = out.get("card")
     if isinstance(card, dict):

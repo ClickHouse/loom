@@ -191,8 +191,9 @@ class CostSummaryRow(BaseModel):
     calls: int | None = None
     # Its search and fetch calls that returned no item or abstained.
     calls_empty: int | None = None
-    # Over the group's calls, Loom time (latency less the waits on model providers) and
-    # those waits, in ms. A worker row records no wait, so it counts in neither.
+    # Over the group's calls, Loom time (latency less the waits on model providers and
+    # live sources) and those waits, in ms. A worker row records no wait, so it counts in
+    # neither.
     loom_ms: int | None = None
     provider_wait_ms: int | None = None
     # From the start of the group's first call to the end of its first search or fetch

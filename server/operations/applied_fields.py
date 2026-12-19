@@ -183,8 +183,10 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # were the pull request's, and lists no presence of other namespaces' runs; it names
     # `pr_number` and `my_repos` in `ignored_args`.
     "run.active": {"my_repos": "", "pr_number": ""},
-    # A window, as for memory.search; `include_turns` as for knowledge.search.
-    "search.query": {"include_turns": "", "since": "", "until": ""},
+    # A window, as for memory.search; `include_turns` as for knowledge.search. A server a
+    # release behind gives the live sources its own deadline and names `live_deadline_ms`
+    # in `ignored_args`.
+    "search.query": {"include_turns": "", "live_deadline_ms": "", "since": "", "until": ""},
     # A server a release behind lists the namespace's briefs unfiltered, closed workstreams
     # among them, and names the filters in `ignored_args`; an empty list proves nothing.
     "session.brief_list": {

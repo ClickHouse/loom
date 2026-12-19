@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[2]
 WRITERS = {
     "server/auth/self_signup.py:provision_account": "posts",
     "server/auth/sso_links.py:_write": "posts",  # link and unlink post around it
+    "server/auth/pg_sso_links.py:write": "posts",  # sso_links._write's, under Postgres
     "server/identity/app/account_admin.py:link_account": "posts",
     "server/identity/app/claim_release.py:_release": "posts",  # release_claim, after
     "server/identity/app/namespace.py:delete_namespace": "posts",
@@ -87,6 +88,7 @@ def _source(key: str) -> str:
 def test_a_posting_writer_posts() -> None:
     callers = {
         "server/auth/sso_links.py:_write": ["server/auth/sso_links.py:link"],
+        "server/auth/pg_sso_links.py:write": ["server/auth/sso_links.py:link"],
         "server/identity/app/claim_release.py:_release": [
             "server/identity/app/claim_release.py:release_claim"
         ],

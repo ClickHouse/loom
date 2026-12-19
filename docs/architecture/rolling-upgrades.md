@@ -2744,11 +2744,11 @@ in ClickHouse as before.
 140. **The authority mover's tables** (`loom.authority_mover_scopes` and
      `loom.authority_mover_copy`, Postgres migration `018_authority_mover.sql`, and
      `loom.authority_copy`, migration `162_authority_copy.sql`, and the gate
-     `288_authority_copy_gate.sql`, no statement): N-1's org deletion, document purge,
+     `289_authority_copy_gate.sql`, no statement): N-1's org deletion, document purge,
      release of a held document and erasure of a user's name in another writer's document do
      not reach a `loom authority migrate` pre-copy, and no removal of a build before 162
      reaches it. So `--precopy` refuses while a live process of any deployment sharing the
-     database reports a schema version below 288, every replica runs N with `LOOM_PG_DSN`
+     database reports a schema version below 289, every replica runs N with `LOOM_PG_DSN`
      set to the mover's Postgres before the first pass, and every other CLI command runs
      from N until the move ends ([authority migration](authority-migration.md)). The gate's
      file takes the number one above the highest on `origin/main` when it merges, as rule
@@ -6584,7 +6584,7 @@ in ClickHouse as before.
      process of N serves, its boot runs each step `boot.MODE_STEPS` names that has not
      passed, and N's CLI refuses a command that runs an erasure saga until every one has
      ([how a table moves](storage-layout.md#how-a-table-moves)); `loom migrate` run before
-     the start runs them first. N names these thirty-eight steps:
+     the start runs them first. N names these thirty-nine steps:
      `queue_carried:delete_version_checks`, which carries the owed delete_version checks
      into Postgres jobs (rule 323), `run_claims_copied`, which copies the run id claims
      (rule 343), `tasks_copied`, which copies the live tasks and empties the lease KeeperMap
@@ -6613,6 +6613,7 @@ in ClickHouse as before.
      `table_copied:oauth_state`, which copies the live OAuth clients, refresh grants and
      owed revocations and drops ClickHouse's partition of refresh grants,
      `table_copied:scim_users`, which copies every SCIM user, deactivated and deleted ones
+     too, `table_copied:sso_links`, which copies every single sign-on link, unlinked ones
      too, `heads_copied:document_catalog` and `heads_copied:document_uploaders`, the
      document catalog's and upload records' copies (rule 417),
      `queue_carried:memory_projection_failures`, which copies the active and abandoned
@@ -6622,8 +6623,8 @@ in ClickHouse as before.
      watches (rule 435), `table_copied:namespace_calibration_result` and
      `table_copied:embedder_calibration`, which copy the similarity calibrations and keep
      the ClickHouse tables (rule 446), `head_copied:namespace_grants`, which copies the
-     namespace grants into their Postgres head and leaves the ClickHouse rows frozen
-     (rule 496), `heads_copied:knowledge_sources`, `heads_copied:knowledge_source_push` and
+     namespace grants into their Postgres head and leaves the ClickHouse rows frozen (rule
+     496), `heads_copied:knowledge_sources`, `heads_copied:knowledge_source_push` and
      `heads_copied:knowledge_mirrors`, the document-source registry's copies (rule 454),
      `heads_copied:knowledge_source_retirements` and
      `heads_copied:knowledge_source_exclusions`, the retirement queue's and the exclusion
@@ -10496,17 +10497,16 @@ in ClickHouse as before.
      (`machines.fleet_at`; an unread fleet refuses), so no job or archived copy can exist
      while an N-1 sweep or turn runs. N-1 answers the op as unknown, and its
      `knowledge.source.inspect` answers no `archive_imports`, which the SDKs read as
-     empty. A job state or
-     decision a later build writes counts as active, open and holding until it stalls, so
-     the caps and the hold fail closed. A rollback past N is supported only while no job
-     is open and no archived copy has been written: N-1's sweep holds no part, and its
-     turns guard no archived copy. An erasure an N-1 build runs skips
-     `archive_imports.delete`, and nothing repairs that afterwards; the table holds the
-     deciding principals' names, no memory content
+     empty. A job state or decision a later build writes counts as active, open and
+     holding until it stalls, so the caps and the hold fail closed. A rollback past N is
+     supported only while no job is open and no archived copy has been written: N-1's
+     sweep holds no part, and its turns guard no archived copy. An erasure an N-1 build
+     runs skips `archive_imports.delete`, and nothing repairs that afterwards; the table
+     holds the deciding principals' names, no memory content
      ([document sources](document-sources.md#archive-import)). The mixed-version gate
      checks the op's side: beside a base build without migration 280, N answers an empty
-     dry run 503 `rollout_incomplete`, and once every process runs it, 422
-     `MODE_REQUIRED`.
+     dry run 503 `OVERLOADED` `rollout_incomplete` with `retry_after_s` 30, and once every
+     process runs it, 422 `MODE_REQUIRED` with a positive `max_bytes` and `max_parts`.
 511. **A Slack token that stays revoked** (`282_revoked_purge_gate.sql`, no statement):
      N removes the copies of a Slack source whose token stayed revoked past
      `knowledge_source_revoked_purge_days` as privacy removals with the cause
@@ -10631,6 +10631,7 @@ in ClickHouse as before.
      unread and nothing else behind. `tests/unit/test_revalidation_core.py` (a state
      without the key starts a rotation, and an unknown key in it stays) checks N's side;
      the mixed-version gate does not check this rule.
+
 517. **A keyed write applies once, and a keyed call fails closed** (migration
      `286_memory_client_op_id.sql`: `client_op_id` on `loom.memory` and
      `loom.memory_versions`): N takes an idempotency key on every op that is not read-only
@@ -10683,6 +10684,46 @@ in ClickHouse as before.
      options, and the sources take their kinds' defaults.
      `tests/unit/test_knowledge_source_kind_options.py` checks the gate; the mixed-version
      gate does not.
+
+519. **Single sign-on links in Postgres** (`loom.sso_links`, Postgres migration
+     `120_sso_links.sql`): under the Postgres authority N reads and writes every single
+     sign-on link in Postgres, each link and unlink in the transaction that moves the org's
+     grants generation (rule 348), and a read that takes the links beside the namespace
+     registry or the grants reads them in the same Postgres statement. The first boot of N
+     copies the newest version of every ClickHouse link once, unlinked ones too; a link
+     whose text or key Postgres cannot store is left out and logged, which leaves its
+     account's email unverified until it is linked again. The ClickHouse rows stay, frozen:
+     no link read or write reaches them but the copy and org deletion; a statement over
+     every table with an `org` column (the org name probe, the held-bytes count) still sees
+     them. A Postgres restored to a point before the copy ended has no record of it, and the
+     next boot copies the frozen rows again before it serves, so the links come back as they
+     were at the copy. A link holds no memory content: a user erasure leaves it, and org
+     deletion deletes it in both stores. N-1 reads and writes the ClickHouse table; N is
+     part of the full stop after 1.4, so no N-1 process serves beside it. Under the
+     ClickHouse authority N reads and writes the table as N-1. A rollback is the full stop's
+     restore of both stores. `tests/unit/test_sso_links_pg.py` and
+     `tests/integration/test_sso_links_pg.py` check N's side; the mixed-version gate does
+     not check this rule.
+
+520. **A case's evidence pins** (migration `288_suite_case_pins_gate.sql`, no statement;
+     `SuiteCase.pins` inside `cases` of `loom.knowledge_suites` and
+     `loom.suite_revisions`, `drifted` on the suite reads): N-1 parses a case without
+     `pins` and drops the key when it copies a case, so `knowledge.suites.publish` with
+     a pin answers 503 `OVERLOADED` with `retry_after_s: 30` until every live replica of
+     every deployment on the store runs the migration (`PINS_MIGRATION`,
+     `machines.fleet_at`), and while the fleet cannot be read. A publish without pins
+     lands on either build with the same stored text, because N stores no empty `pins`
+     and sorts the pins of a case. N-1 answers `knowledge.suites.get`,
+     `knowledge.suites.results`, `knowledge.suites.submit_results`, a proposal's
+     `checks` and a held write's entries without `drifted`, and N's clients read the
+     absent field as no drift; while both serve, an N-1 replica counts a drifted case's
+     outcome where N leaves it out, so the two may answer another state for one content
+     until the rollout ends. After a rollback, a publish made from N-1's `get` drops the
+     pins of the cases it sends, and the stored pins of earlier revisions apply again
+     once N serves.
+     `tests/unit/test_knowledge_suites.py` checks the gate and the constant against the
+     migration's file name, and the mixed-version gate does not check this rule
+     ([regression suites](regression-suites.md#rolling-upgrades)).
 
 ## What checks them
 
@@ -10750,10 +10791,11 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   `knowledge.schema_checks.get` beside either base, and a base build with the table
   serves the list;
 - while a base build without the archive import job table serves, this build answers
-  `knowledge.source.import_archive`, an empty dry run included, with a 503 and a
-  30-second retry, and the base build answers it as 404; once the base build has
-  stopped, this build answers the empty dry run 422 `MODE_REQUIRED` with its limits, and
-  beside a base build with the table it does so at once (rule 510);
+  `knowledge.source.import_archive`, an empty dry run included, with a 503 `OVERLOADED`
+  `rollout_incomplete` and a 30-second retry, and the base build answers it as 404; once
+  the base build has stopped, this build answers the empty dry run 422 `MODE_REQUIRED`
+  with a positive `max_bytes` and `max_parts`, and beside a base build with the table it
+  does so at once (rule 510);
 - a report filed through this build that cites a schema check's result is served by
   this build with the reference, and this build takes more evidence on it; a base build
   that does not know the reference kind serves the report without the reference and

@@ -34,7 +34,7 @@ from typing import Any
 
 from server.core.hosts import vet_host
 from server.settings import settings
-from server.tracker.domain.contract import OPTIONAL, REQUIRED
+from server.tracker.domain.contract import OPTIONAL, REQUIRED, ContractReport, diff, diff_mapped
 from server.tracker.store.source import qa_intel
 
 log = logging.getLogger("loom.tracker.onboarding")
@@ -224,6 +224,18 @@ class ProbeResult:
     # unknown (`contract.describe`)
     refused: list[str] = field(default_factory=list)
     undescribed: list[str] = field(default_factory=list)
+    # Feature → table → what a sample of its rows held (`ContractReport.feature_samples`),
+    # read while connected; the caller's report advertises a feature from it
+    feature_samples: dict[str, dict[str, str]] = field(default_factory=dict)
+
+    def report(self, name: str, database: str, mapping: Any | None = None) -> ContractReport:
+        """The contract report of what the probe described: through `mapping` when
+        given, else the contract's tables with those refused and left unknown."""
+        if mapping is not None:
+            return diff_mapped(name, database, mapping, self.described)
+        return diff(
+            name, database, self.described, refused=self.refused, undescribed=self.undescribed
+        )
 
 
 async def probe_credential(
@@ -240,8 +252,9 @@ async def probe_credential(
 ) -> ProbeResult:
     """Connect once with the credential, review its grants and describe the
     contract's tables — or, with a `mapping`, the team's
-    tables it names, reading one row through each rendered projection; with
-    `inspect`, every table of the database too. Raises `ProbeError` when the
+    tables it names, reading one row through each rendered projection — and sample
+    the feature columns it has; with `inspect`, every table of the database instead
+    of the sample. Raises `ProbeError` when the
     service does not answer, `HostRefused` when the host does not pass
     `host_refusal` at connect time.
 
@@ -312,19 +325,24 @@ async def probe_credential(
                 f"probe:{user}", database, budget_s=timeout_s, query=query
             )
             unreadable = await _read_one_row_each(query, database, described, timeout_s)
+        result = ProbeResult(
+            grants=grants,
+            described=described,
+            unreadable=unreadable,
+            tables=tables,
+            refused=refused,
+            undescribed=undescribed,
+        )
+        if not inspect:
+            report = result.report(f"probe:{user}", database, mapping)
+            await contract.sample_features(report, query, budget_s=contract.sample_budget_s())
+            result.feature_samples = report.feature_samples
     finally:
         try:
             await client.close()
         except Exception:  # noqa: BLE001 — a failed close must not mask the probe's result
             pass
-    return ProbeResult(
-        grants=grants,
-        described=described,
-        unreadable=unreadable,
-        tables=tables,
-        refused=refused,
-        undescribed=undescribed,
-    )
+    return result
 
 
 _INSPECT_MAX_TABLES = 200

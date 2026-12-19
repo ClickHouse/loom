@@ -352,6 +352,16 @@ link's authority: a lead under a `lead` ceiling or a `lead` relation; strong whe
 source's trust policy matched, or for a declared link of a `strong` relation; a lead
 otherwise.
 
+The tracker reads its `edges` rows through the same index. A reader asks for relation
+names and matches each one's name and aliases, a retired relation's included, so its
+stored edges stay served; every edge answers its relation's name. It compares the stored
+`rel_type` with those spellings exactly, with no case folding, so a view writes them as
+registered: lower-case, with underscores. Rows of one relation between the same two items
+are one link, and a reader's row limit counts links. Accepted and retired relations are
+served, a pending one or a memory verb never; an inverse spelling, or one no served
+relation maps, is not served
+([record contract](../features/tracker/record-contract.md#required-tables)).
+
 ### Limits, audit and upgrades
 
 A namespace holds at most `knowledge_relations_max` live `relation_verb` entries, memory

@@ -29,7 +29,6 @@ from server.core.errors import (
     SourceReplacedError,
     ValidationError,
 )
-from server.core.ttl_cache import MISS, TtlCache
 from server.knowledge.api.models_archive_import import (
     ArchiveChannelCountOut,
     ArchiveCountsOut,
@@ -87,9 +86,6 @@ INSPECT_JOBS: Final = 5
 # The states a cancel stops; any other is answered as it is.
 STOPPABLE: Final = frozenset({"previewing", "previewed", "queued", "running"})
 
-# One fleet read per 30 s per process for the sync worker, as `decision_gate` does.
-_fleet: TtlCache[str, bool] = TtlCache(30, name="knowledge.archive_import_fleet", maxsize=1)
-
 
 async def require_fleet() -> None:
     """503 `rollout_incomplete` until every live process runs the archive import table's
@@ -100,17 +96,6 @@ async def require_fleet() -> None:
         raise OverloadedError(
             machines.ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete"
         )
-
-
-async def leg_open() -> bool:
-    """The same gate for the sync worker, read at most once per 30 s per process: True
-    once every live process runs the migration, False while one does not or the fleet
-    cannot be read."""
-    ready = _fleet.get("fleet", MISS)
-    if ready is MISS:
-        ready = await machines.fleet_at(ch.get_client(), ARCHIVE_IMPORT_MIGRATION)
-        _fleet.put("fleet", ready)
-    return bool(ready)
 
 
 async def handle_import_archive(
@@ -206,7 +191,7 @@ async def _dry_run(
             preview = _decision(job, "preview", actor, now)
             await archive_imports.insert_job(job)
             await archive_imports.insert_decision(preview)
-            starts_after = await sources.ask_turn(fresh, await sources._read_state(fresh))
+            starts_after = await sources.ask_turn(fresh)
     await audit.emit(
         "knowledge.source.archive_import.preview",
         org=fresh.org,
@@ -250,7 +235,7 @@ async def _cancel(
         # stops at its next member, in the turn asked for here.
         starts_after = ""
         if state in ("previewing", "running"):
-            starts_after = await sources.ask_turn(fresh, await sources._read_state(fresh))
+            starts_after = await sources.ask_turn(fresh)
     await audit.emit(
         "knowledge.source.archive_import.cancel",
         org=fresh.org,

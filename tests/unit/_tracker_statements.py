@@ -20,10 +20,12 @@ import pytest
 
 import server.tracker.store.source as src
 import server.tracker.store.source.qa_intel as qi
+from server.identity.domain.relations import index as relation_index
 from server.settings import settings
 from server.tracker.domain import sources as tracker_sources
 from server.tracker.domain.columns import COLUMNS_READ
 from server.tracker.domain.errors import TrackerUnavailable
+from server.tracker.domain.relation_names import RelationNames
 from server.tracker.store.source import TrackerSource, base
 from tests.unit._tracker_config import tracker_credentials_json
 
@@ -113,6 +115,10 @@ class RecordingGate:
 
     async def is_restricted(self, org: str, namespace: str) -> bool:
         return namespace in self.restricted
+
+    async def relations(self, org: str, namespace: str) -> RelationNames:
+        """The seed's relations: no namespace registers its own here."""
+        return RelationNames.of(relation_index(()))
 
     async def query_rows(
         self,

@@ -378,6 +378,13 @@ def folded(expr: str) -> str:
     return f'lower({expr} COLLATE "C")'
 
 
+def folded_or_wide(column: str, param: str) -> str:
+    """Whether `column`, lower-cased as `str.lower()` lowers it, may be `= param` (`$2` or
+    `ANY($2::text[])`). `folded` lowers ASCII letters alone, so a text longer in bytes than
+    in characters, which may hold another capital, is read back for the caller to fold."""
+    return f"({folded(column)} = {param} OR octet_length({column}) > length({column}))"
+
+
 def _column(name: str) -> str:
     if name not in TYPES:
         raise ValueError(f"loom.namespaces has no column {name!r}")

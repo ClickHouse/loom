@@ -255,7 +255,7 @@ latencies, `response_tokens`) and these:
 | `calls`                             | the group's request rows; `ops` also counts the worker rows that carry its id (see below)                           |
 | `calls_empty`                       | its search and fetch reads that answered nothing (see below)                                                        |
 | `response_tokens`                   | estimated tokens its ops handed back, by `response_tokens_basis`; a trend figure, never a provider's count          |
-| `loom_ms`, `provider_wait_ms`       | over its calls, Loom time (latency less the waits on model providers) and those waits, in ms                        |
+| `loom_ms`, `provider_wait_ms`       | over its calls, Loom time (latency less the waits on model providers and live sources) and those waits, in ms       |
 | `first_evidence_ms`                 | from the start of the first call to the end of the first read that returned at least one item; `null` when none did |
 | `top_ops`                           | the ten most frequent ops, `{op, n}`, most calls first, ties by name                                                |
 

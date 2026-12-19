@@ -164,6 +164,7 @@ async def test_list_names_every_source_with_its_namespaces_rule_and_standing(mon
         "checked_at": "",
         "optional_present": [],
         "features": {},
+        "readiness": None,
     }
     assert cs["breaker"]["state"] == "unconfigured" and cs["freshness"] == {}
     (only,) = cs["namespaces"]

@@ -12920,6 +12920,11 @@ fn search_query() {
         "search.query:live"
     );
     assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "search.query:applied"
+    );
+    assert_eq!(
         encoded["memory"],
         serde_json::from_str::<serde_json::Value>("{}").unwrap(),
         "search.query:memory"
@@ -18496,6 +18501,11 @@ fn tracker_contract() {
         serde_json::from_str::<serde_json::Value>("{}").unwrap(),
         "tracker.contract:templates"
     );
+    assert_eq!(
+        encoded["readiness"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "tracker.contract:readiness"
+    );
 }
 #[test]
 fn tracker_source_inspect() {
@@ -18660,6 +18670,11 @@ fn tracker_source_check() {
         encoded["audiences"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "tracker.source.check:audiences"
+    );
+    assert_eq!(
+        encoded["readiness"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "tracker.source.check:readiness"
     );
 }
 #[test]
@@ -20153,6 +20168,11 @@ fn knowledge_suites_get() {
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "knowledge.suites.get:required"
     );
+    assert_eq!(
+        encoded["drifted"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.suites.get:drifted"
+    );
 }
 #[test]
 fn knowledge_suites_list() {
@@ -20203,6 +20223,11 @@ fn knowledge_suites_submit_results() {
     .unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["drifted"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "knowledge.suites.submit_results:drifted"
+    );
 }
 #[test]
 fn knowledge_suites_results() {
@@ -20250,6 +20275,11 @@ fn knowledge_suites_results() {
         encoded["unavailable"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "knowledge.suites.results:unavailable"
+    );
+    assert_eq!(
+        encoded["drifted"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "knowledge.suites.results:drifted"
     );
     assert_eq!(
         encoded["runner"],

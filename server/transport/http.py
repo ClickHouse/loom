@@ -218,11 +218,12 @@ def _resolve_personal(
 
 def server_timing_header(elapsed_ms: int, handler_ms: int | None = None) -> str:
     """`Server-Timing` for this request: `app` is its time from the outermost ASGI layer;
-    `handler` the handler's own part of it; `provider` its waits on model providers, which
-    its budget leaves out of `app`; `ch` is the ClickHouse time the work bag summed from
-    every statement's summary, with the statement count and bytes read in its description;
-    `pg` is the time of the statements on pooled Postgres connections, with their count.
-    Absent bag → `app` (and `handler`) alone. Never raises."""
+    `handler` the handler's own part of it; `provider` its waits on model providers and
+    live sources, which its budget leaves out of `app`; `ch` is the ClickHouse time the
+    work bag summed from every statement's summary, with the statement count and bytes
+    read in its description; `pg` is the time of the statements on pooled Postgres
+    connections, with their count. Absent bag → `app` (and `handler`) alone. Never
+    raises."""
     parts = [f"app;dur={int(elapsed_ms)}"]
     if handler_ms is not None:
         parts.append(f"handler;dur={int(handler_ms)}")

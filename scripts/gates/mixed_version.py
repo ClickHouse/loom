@@ -50,9 +50,10 @@ Then it writes from each build and reads from the other, and checks:
   N waits for, and such an N-1 serves `knowledge.schema_checks.list`); N serves
   `knowledge.schema_checks.list` and `knowledge.schema_checks.get` beside either base;
 - while N-1 serves without the archive import job table, N answers
-  `knowledge.source.import_archive`, an empty dry run included, with a 503 and a
-  30-second retry, and N-1 answers it as 404; once N-1 has stopped, N answers the empty
-  dry run 422 `MODE_REQUIRED` with its limits (beside an N-1 with the table, at once);
+  `knowledge.source.import_archive`, an empty dry run included, with a 503 `OVERLOADED`
+  `rollout_incomplete` and a 30-second retry, and N-1 answers it as 404; once N-1 has
+  stopped, N answers the empty dry run 422 `MODE_REQUIRED` with a positive `max_bytes`
+  and `max_parts` (beside an N-1 with the table, at once);
 - while N-1 serves, N refuses `outbound_hosts_mode=enforce` with a 409
   `fleet_not_ready` and stores nothing, so `ops.capabilities` still answers `egress: off`
   (skipped where N-1 carries the egress gate migration);
@@ -1406,17 +1407,24 @@ class Scenario:
             "N serves the facts of a capture N-1 did not hold",
         )
 
-    def refusal(self, build: str, op: str, body: dict[str, Any]) -> tuple[int, Any]:
-        """The status `build` answers `op` with, and the `retry_after_s` of its refusal."""
+    def answer(self, build: str, op: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        """The status `build` answers `op` with, and the detail of its refusal: empty for
+        an answer that carries none."""
         r = httpx.post(
             f"{self.builds[build].url}/v1/{op}",
             json=body,
             headers={"Authorization": f"Bearer {self.token}"},
             timeout=CALL_TIMEOUT_S,
         )
-        with contextlib.suppress(ValueError, AttributeError, KeyError):
-            return r.status_code, r.json()["detail"].get("retry_after_s")
-        return r.status_code, None
+        detail: Any = None
+        with contextlib.suppress(ValueError, AttributeError):
+            detail = r.json().get("detail")
+        return r.status_code, detail if isinstance(detail, dict) else {}
+
+    def refusal(self, build: str, op: str, body: dict[str, Any]) -> tuple[int, Any]:
+        """The status `build` answers `op` with, and the `retry_after_s` of its refusal."""
+        status, detail = self.answer(build, op, body)
+        return status, detail.get("retry_after_s")
 
     def schema_checks_wait_for_the_fleet(self) -> None:
         """What N refuses while a replica of N-1 serves. N-1's erasure has no step for
@@ -1471,11 +1479,14 @@ class Scenario:
     def archive_import_waits_for_the_fleet(self) -> None:
         """N writes no archive import job while a replica of a base build without the job
         table serves: that build's originals sweep would delete a job's upload parts. N
-        refuses every call, an empty dry run included, 503 with a 30-second retry before
-        it reads anything, and a base build without the op answers it 404. Once every
-        process runs the table's migration, N answers the empty dry run 422 MODE_REQUIRED
-        with the limits a client uploads within: beside a base build that carries it at
-        once, and otherwise after the base build stops."""
+        refuses every call, an empty dry run included, 503 `OVERLOADED` `rollout_incomplete`
+        with a 30-second retry before it reads anything, and a base build without the op
+        answers it 404. Once every process runs the table's migration, N answers the empty
+        dry run 422 `MODE_REQUIRED` with the limits a client uploads within, a positive
+        `max_bytes` and `max_parts`: beside a base build that carries it at once, and
+        otherwise after the base build stops. The empty dry run stands in for one with
+        uploads, which needs a chat source and archive parts the gate does not set up: the
+        fleet gate refuses both before it reads anything, and the empty one writes no job."""
         op = "knowledge.source.import_archive"
         probe = {
             "org": self.org,
@@ -1483,17 +1494,28 @@ class Scenario:
             "name": "gate-chat",
             "dry_run": True,
         }
+
+        def limits() -> bool:
+            status, detail = self.answer("N", op, probe)
+            named = [detail.get("max_bytes"), detail.get("max_parts")]
+            return (status, detail.get("code")) == (422, "MODE_REQUIRED") and all(
+                type(n) is int and n > 0 for n in named
+            )
+
         migrations = self.builds["N-1"].tree / "schemas" / "migrations"
         if any(migrations.glob("*_knowledge_source_archive_imports.sql")):
             self.check(
-                self.refusal("N", op, probe)[0] == 422,
-                "N answers an empty archive import dry run with its limits beside an N-1 "
-                "that has the job table",
+                limits(),
+                "N answers an empty archive import dry run 422 MODE_REQUIRED with its limits "
+                "beside an N-1 that has the job table",
             )
             return
+        status, detail = self.answer("N", op, probe)
         self.check(
-            self.refusal("N", op, probe) == (503, 30),
-            "N refuses an archive import with a 503 and a 30-second retry while N-1 serves",
+            (status, detail.get("code"), detail.get("retry_after_s"), detail.get("reason"))
+            == (503, "OVERLOADED", 30, "rollout_incomplete"),
+            "N refuses an archive import with a 503 OVERLOADED rollout_incomplete and a "
+            "30-second retry while N-1 serves",
         )
         self.check(
             self.refusal("N-1", op, probe)[0] == 404,
@@ -1506,8 +1528,9 @@ class Scenario:
             while self.refusal("N", op, probe)[0] == 503 and time.monotonic() < deadline:
                 time.sleep(2)
             self.check(
-                self.refusal("N", op, probe)[0] == 422,
-                "N answers an empty archive import dry run with its limits once N-1 has stopped",
+                limits(),
+                "N answers an empty archive import dry run 422 MODE_REQUIRED with its limits "
+                "once N-1 has stopped",
             )
         finally:
             base.start()
@@ -1641,15 +1664,9 @@ class Scenario:
             stored.get("closes", {}).get("inverse") == "",
             "N-1 stores the entry without the relation field",
         )
-        r = httpx.post(
-            f"{self.builds['N'].url}/v1/namespace.register_ontology",
-            json=body,
-            headers={"Authorization": f"Bearer {self.token}"},
-            timeout=CALL_TIMEOUT_S,
-        )
-        detail = {} if r.status_code == 200 else (r.json().get("detail") or {})
+        status, detail = self.answer("N", "namespace.register_ontology", body)
         self.check(
-            (r.status_code, detail.get("retry_after_s"), detail.get("reason"))
+            (status, detail.get("retry_after_s"), detail.get("reason"))
             == (503, 30, "rollout_incomplete"),
             "N refuses a relation field with a 503 and a 30-second retry while N-1 serves",
         )

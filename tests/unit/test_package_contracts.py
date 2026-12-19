@@ -38,6 +38,7 @@ DOMAINS = frozenset(
         "insights",
         "assistant",
         "help",
+        "live",
     }
 )
 LAYERS = ("api", "app", "domain", "store", "workers")

@@ -554,6 +554,10 @@ does not list `since` and `until`; a call that sends any of them is served. Pass
 filtered by a document's folder, format, block type or every one of several tags come
 from `knowledge.search`, called by name through `loom_op` on a curated listing.
 
+`live_deadline_ms` gives `live` its time
+([live connected sources](../features/unified-search.md#live-connected-sources)). A toolset
+with a `coding` or `tasks` part does not list it; a call that sends it is served.
+
 `reviewed_only: true` keeps only the memory rows a person other than their writer
 verified. The answer's text counts the memory hits as verified by another person and
 names what was not searched,

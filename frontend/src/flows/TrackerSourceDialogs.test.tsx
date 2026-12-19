@@ -727,6 +727,59 @@ describe("the Trackers list", () => {
     expect(await axeViolations(document.body)).toEqual([]);
   });
 
+  it("a check lists the templates and parts not provided and what each feature's sample held", async () => {
+    vi.mocked(checkTrackerSource).mockResolvedValueOnce({
+      name: "kj",
+      database: "loom_tracker",
+      reachable: true,
+      contract: {
+        ok: true,
+        summary: "ok",
+        features: { vector: false, bisect: true },
+        feature_samples: { vector: { github_issues: "zero", github_prs: "empty" }, bisect: { github_prs: "real" } },
+      },
+      readiness: [
+        {
+          template: "escalation_context",
+          access: "restricted",
+          status: "not_provided",
+          not_provided: ["support_cases"],
+          parts_not_provided: {},
+          when_not_provided: {},
+          inputs: ["support_cases"],
+        },
+        {
+          template: "incident_context",
+          access: "restricted",
+          status: "ready",
+          not_provided: [],
+          parts_not_provided: { lifecycle: ["slack_incidents"] },
+          when_not_provided: {},
+          inputs: ["slack_incidents"],
+        },
+      ],
+    });
+    render(
+      <main>
+        <TrackersPanel org="dev" sources={[src()]} selfService loading={false} onAdd={() => {}} onChanged={() => {}} />
+      </main>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Check now" }));
+    const templates = await screen.findByRole("region", { name: "Answer templates" });
+    expect(templates).toHaveTextContent("Answer templates: 1 ready · 1 not provided");
+    const lacking = within(templates)
+      .getAllByRole("listitem")
+      .map((li) => li.textContent);
+    expect(lacking).toEqual([
+      "escalation_contextneeds support_cases",
+      "incident_context · lifecycleneeds slack_incidents",
+    ]);
+    const features = screen.getByRole("list", { name: "Feature columns" });
+    expect(features).toHaveTextContent("vectornot advertised(github_issues zero, github_prs empty)");
+    expect(features).toHaveTextContent("bisectadvertised(github_prs real)");
+    expect(await axeViolations(document.body)).toEqual([]);
+  });
+
   it.each([
     ["a writer session", { roles: ["writer"] }],
     ["a token holding platform_admin without wielding it", { roles: ["PLATFORM_ADMIN"], wielded_roles: ["WRITER"] }],

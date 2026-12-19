@@ -668,6 +668,7 @@ async def test_a_restore_a_required_suite_holds_changes_no_namespace_row_and_no_
             "passed": 0,
             "failed": 0,
             "unavailable": 0,
+            "drifted": 0,
             "content_sha256": sha256_value(_HELD_TEXT),
         }
     ]

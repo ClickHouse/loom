@@ -226,6 +226,15 @@ type AppendBatchEntry struct {
 	SourceClass Optional[string] `json:"source_class,omitempty"`
 }
 
+// Applied is a model used by Loom operations.
+type Applied struct {
+	Field     string           `json:"field"`
+	Requested json.RawMessage  `json:"requested"`
+	Served    json.RawMessage  `json:"served"`
+	Setting   Optional[string] `json:"setting,omitempty"`
+	Reason    Optional[string] `json:"reason,omitempty"`
+}
+
 // ApplyDemote is a model used by Loom operations.
 type ApplyDemote struct {
 	ConfidenceDelta  Optional[float64] `json:"confidence_delta,omitempty"`
@@ -1150,6 +1159,7 @@ type ChecksHeld struct {
 	Passed        Optional[int64] `json:"passed,omitempty"`
 	Failed        Optional[int64] `json:"failed,omitempty"`
 	Unavailable   Optional[int64] `json:"unavailable,omitempty"`
+	Drifted       Optional[int64] `json:"drifted,omitempty"`
 	ContentSHA256 *string         `json:"content_sha256,omitempty"`
 }
 
@@ -6678,6 +6688,7 @@ type DocumentChecksHeld struct {
 	Passed        Optional[int64] `json:"passed,omitempty"`
 	Failed        Optional[int64] `json:"failed,omitempty"`
 	Unavailable   Optional[int64] `json:"unavailable,omitempty"`
+	Drifted       Optional[int64] `json:"drifted,omitempty"`
 	ContentSHA256 *string         `json:"content_sha256,omitempty"`
 }
 
@@ -11394,6 +11405,7 @@ type KnowledgeSuitesGetOutput struct {
 	WrittenAt         Optional[string]   `json:"written_at,omitempty"`
 	Drafts            *[]SuiteDraft      `json:"drafts,omitempty"`
 	Required          *bool              `json:"required,omitempty"`
+	Drifted           *[]string          `json:"drifted,omitempty"`
 }
 
 // KnowledgeSuitesListInput is the request to knowledge.suites.list.
@@ -11460,6 +11472,7 @@ type KnowledgeSuitesResultsOutput struct {
 	Passed        *int64             `json:"passed,omitempty"`
 	Failed        *int64             `json:"failed,omitempty"`
 	Unavailable   *int64             `json:"unavailable,omitempty"`
+	Drifted       *int64             `json:"drifted,omitempty"`
 	Runner        *string            `json:"runner,omitempty"`
 	Config        *map[string]string `json:"config,omitempty"`
 	RecordedAt    Optional[string]   `json:"recorded_at,omitempty"`
@@ -11492,6 +11505,7 @@ type KnowledgeSuitesSubmitResultsOutput struct {
 	Passed      int64              `json:"passed"`
 	Failed      int64              `json:"failed"`
 	Unavailable int64              `json:"unavailable"`
+	Drifted     *int64             `json:"drifted,omitempty"`
 }
 
 // KnowledgeSynthesizeInput is the request to knowledge.synthesize.
@@ -18421,6 +18435,7 @@ type ProposalChecks struct {
 	Failed      int64  `json:"failed"`
 	Unavailable int64  `json:"unavailable"`
 	Required    *bool  `json:"required,omitempty"`
+	Drifted     *int64 `json:"drifted,omitempty"`
 }
 
 // ProposalCitationCheck is a model used by Loom operations.
@@ -20287,6 +20302,7 @@ type SearchInput struct {
 	Bodies         *string            `json:"bodies,omitempty"`
 	Explain        *bool              `json:"explain,omitempty"`
 	Live           *bool              `json:"live,omitempty"`
+	LiveDeadlineMs Optional[int64]    `json:"live_deadline_ms,omitempty"`
 	ReviewedOnly   *bool              `json:"reviewed_only,omitempty"`
 	IncludeScoped  *bool              `json:"include_scoped,omitempty"`
 	Page           *string            `json:"page,omitempty"`
@@ -20304,6 +20320,7 @@ type SearchOutput struct {
 	Coverage      Optional[Coverage]                   `json:"coverage,omitempty"`
 	Tracker       Optional[map[string]json.RawMessage] `json:"tracker,omitempty"`
 	Live          Optional[LiveSearchResults]          `json:"live,omitempty"`
+	Applied       *[]Applied                           `json:"applied,omitempty"`
 	Memory        *SearchSection                       `json:"memory,omitempty"`
 	Knowledge     *SearchSection                       `json:"knowledge,omitempty"`
 	Profile       *map[string]json.RawMessage          `json:"profile,omitempty"`
@@ -21586,6 +21603,7 @@ type SuiteCase struct {
 	Expectation *string        `json:"expectation,omitempty"`
 	Withdrawn   *string        `json:"withdrawn,omitempty"`
 	Origin      *[]SuiteOrigin `json:"origin,omitempty"`
+	Pins        *[]SuitePin    `json:"pins,omitempty"`
 }
 
 // SuiteCaseDraft is a model used by Loom operations.
@@ -21611,6 +21629,7 @@ type SuiteCaseResult struct {
 	Baseline  string `json:"baseline"`
 	Candidate string `json:"candidate"`
 	Change    string `json:"change"`
+	Drifted   *bool  `json:"drifted,omitempty"`
 }
 
 // SuiteDraft is a model used by Loom operations.
@@ -21641,6 +21660,16 @@ type SuiteOrigin struct {
 	Namespace string  `json:"namespace"`
 	RunID     *string `json:"run_id,omitempty"`
 	ReportID  *string `json:"report_id,omitempty"`
+}
+
+// SuitePin is a model used by Loom operations.
+type SuitePin struct {
+	Kind      string  `json:"kind"`
+	Namespace *string `json:"namespace,omitempty"`
+	Key       *string `json:"key,omitempty"`
+	Path      *string `json:"path,omitempty"`
+	Revision  *string `json:"revision,omitempty"`
+	Digest    *string `json:"digest,omitempty"`
 }
 
 // SupersedeSkipped is a model used by Loom operations.
@@ -22144,6 +22173,17 @@ type TaxonomyEntry struct {
 	Count int64  `json:"count"`
 }
 
+// TemplateReadiness is a model used by Loom operations.
+type TemplateReadiness struct {
+	Template         string               `json:"template"`
+	Access           string               `json:"access"`
+	Status           string               `json:"status"`
+	NotProvided      *[]string            `json:"not_provided,omitempty"`
+	PartsNotProvided *map[string][]string `json:"parts_not_provided,omitempty"`
+	WhenNotProvided  *map[string][]string `json:"when_not_provided,omitempty"`
+	Inputs           *[]string            `json:"inputs,omitempty"`
+}
+
 // TestedHypothesis is a model used by Loom operations.
 type TestedHypothesis struct {
 	Key     string `json:"key"`
@@ -22277,6 +22317,7 @@ type TrackerComponentOutput struct {
 type TrackerContractInput struct {
 	Org      string  `json:"org"`
 	Database *string `json:"database,omitempty"`
+	Source   *string `json:"source,omitempty"`
 }
 
 // TrackerContractOutput is the response from tracker.contract.
@@ -22288,6 +22329,7 @@ type TrackerContractOutput struct {
 	Database    string                        `json:"database"`
 	Tables      *[]map[string]json.RawMessage `json:"tables,omitempty"`
 	Templates   *map[string]string            `json:"templates,omitempty"`
+	Readiness   *[]TemplateReadiness          `json:"readiness,omitempty"`
 }
 
 // TrackerDuplicateCheckInput is the request to tracker.duplicate_check.
@@ -22518,6 +22560,7 @@ type TrackerSourceCheckOutput struct {
 	Contract      *map[string]json.RawMessage `json:"contract,omitempty"`
 	ViewTemplates *map[string]string          `json:"view_templates,omitempty"`
 	Audiences     *[]AudienceCheck            `json:"audiences,omitempty"`
+	Readiness     *[]TemplateReadiness        `json:"readiness,omitempty"`
 }
 
 // TrackerSourceInspectInput is the request to tracker.source.inspect.

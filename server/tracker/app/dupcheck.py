@@ -8,7 +8,7 @@ version and mentions as the query; a confidence per fused candidate comes
 from the namespace's stored logistic fit (`server/tracker/app/dupcheck_fit.py`),
 and the verdict is the thresholds' (settings, on the probability scale).
 Two things outrank the score: the relation the tracker graph already records
-between the filed item (`issue_number`) and a candidate — `related_to` is
+between the filed item (`issue_number`) and a candidate — `references` is
 never promoted to `duplicate` — and the draft's code paths a candidate's
 fix PR touched (`fix_path`, one edge read and one file read per call when
 the draft carries paths). Without a fit the op still answers — `related`

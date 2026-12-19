@@ -14,14 +14,20 @@ from typing import Any
 import pytest
 
 import server.identity.app.namespace_classification as ncls
+import server.identity.app.namespace_ontology as namespace_ontology
 import server.tracker.domain.namespaces as qn
 import server.tracker.store.source as src
 import server.tracker.store.source.qa_intel as qi
 from server.core import ttl_cache
+from server.identity.domain import relations
+from server.identity.domain.relations import RelationDef
 from server.settings import settings
+from server.tracker.domain.contract import REL_BACKPORT_OF, REL_FIXES, REL_REFERENCES
 from server.tracker.domain.errors import TrackerUnavailable
 from tests.unit._tracker_config import tracker_credentials_json, tracker_sources_json
 from tests.unit.clock_fake import ManualClock
+
+pytestmark = pytest.mark.usefixtures("seed_relations")
 
 ORG = "clickhouse"
 PUB, PRIV = "tracker-clickhouse", "tracker-example-private"
@@ -225,7 +231,7 @@ async def test_edges_resolve_both_directions_and_drop_unseen_ends(monkeypatch) -
             assert me in params["ids"] and qn.doc_id("github_issue", f"{REPO}#200") in params["ids"]
             return [
                 {
-                    "rel_type": "fixes",
+                    "relation": "fixes",
                     "from_type": "github_pr",
                     "to_type": "github_issue",
                     "from_id": me,
@@ -234,7 +240,7 @@ async def test_edges_resolve_both_directions_and_drop_unseen_ends(monkeypatch) -
                     "created_at": datetime(2026, 9, 3),
                 },
                 {
-                    "rel_type": "caused_by",
+                    "relation": "caused_by",
                     "from_type": "github_issue",
                     "to_type": "github_pr",
                     "from_id": "id-300",
@@ -243,7 +249,7 @@ async def test_edges_resolve_both_directions_and_drop_unseen_ends(monkeypatch) -
                     "created_at": datetime(2026, 9, 4),
                 },
                 {
-                    "rel_type": "fixes",
+                    "relation": "fixes",
                     "from_type": "github_pr",
                     "to_type": "github_issue",
                     "from_id": me,
@@ -252,7 +258,7 @@ async def test_edges_resolve_both_directions_and_drop_unseen_ends(monkeypatch) -
                     "created_at": datetime(2026, 9, 5),
                 },
                 {
-                    "rel_type": "fixes",
+                    "relation": "fixes",
                     "from_type": "github_pr",
                     "to_type": "github_issue",
                     "from_id": "someone-else",
@@ -275,7 +281,9 @@ async def test_edges_resolve_both_directions_and_drop_unseen_ends(monkeypatch) -
         ("fixes", f"{REPO}#100", "out"),
     ]
     assert edges[0]["src_kind"] == "github_pr" and edges[0]["dst_kind"] == "github_issue"
-    assert len(calls) == 2 and "rel_type IN {rels:Array(String)}" in calls[0]
+    assert len(calls) == 2 and "rel_type IN {spellings:Array(String)}" in calls[0]
+    # the limit counts links: rows of one (relation, from, to) are grouped before it
+    assert "GROUP BY relation, from_id, to_id" in calls[0] and "LIMIT 2000" in calls[0]
     # our own ends are derived, then read by key under the scope before their edges
     assert "FROM qa_intelligence.github_issues FINAL WHERE is_private = 0" in calls[0]
     assert "source_id IN {refs:Array(String)} AND id IN {ids:Array(UUID)}" in calls[0]
@@ -286,6 +294,35 @@ async def test_edges_resolve_both_directions_and_drop_unseen_ends(monkeypatch) -
     ) in calls[1]
     # every other end here is typed github_issue: one table read, not five
     assert calls[1].count("UNION ALL") == 0 and "github_prs" not in calls[1]
+
+
+@pytest.mark.asyncio
+async def test_other_ids_resolving_to_one_ref_answer_one_edge_the_newest(monkeypatch) -> None:
+    me = qn.doc_id("github_pr", f"{REPO}#200")
+
+    def _fixes(to_id: str, day: int) -> dict[str, Any]:
+        return {
+            "relation": "fixes",
+            "from_type": "github_pr",
+            "to_type": "github_issue",
+            "from_id": me,
+            "from_reached": 1,
+            "to_id": to_id,
+            "created_at": datetime(2026, 9, day),
+        }
+
+    async def _q(sql, params=None, *, credential="qa", **kw):
+        if "FROM qa_intelligence.edges" in sql:
+            # the newest is neither the first row nor the last
+            return [_fixes("id-a", 3), _fixes("id-b", 7), _fixes("id-c", 5)]
+        # one issue held under three ids, such as a public and a private one
+        return [{"id": i, "source_id": f"{REPO}#100"} for i in ("id-a", "id-b", "id-c")]
+
+    monkeypatch.setattr(qi, "query_rows", _q)
+    edges = await src.TrackerSource(ORG, PUB).edges_from(ORG, PUB, [f"{REPO}#200"], [REL_FIXES])
+    assert [(e["rel_type"], e["dst_ref"], e["direction"], e["observed_at"]) for e in edges] == [
+        ("fixes", f"{REPO}#100", "out", datetime(2026, 9, 7))
+    ]
 
 
 @pytest.mark.asyncio
@@ -389,7 +426,7 @@ async def test_graph_read_runs_under_the_scan_budget(monkeypatch) -> None:
         if "FROM qa_intelligence.edges" in sql:
             return [
                 {
-                    "rel_type": "fixes",
+                    "relation": "fixes",
                     "from_type": "github_pr",
                     "to_type": "github_issue",
                     "from_id": me,
@@ -454,3 +491,84 @@ async def test_prs_facts_reads_the_diff_under_the_scan_budget(monkeypatch) -> No
     src.reset_cache_for_tests()
     await src.TrackerSource(ORG, PUB).prs_facts(ORG, PUB, list(range(1, 131)), names=["x"])
     assert len(seen[-1][0]) and seen[-1][0].count("{refs:Array(String)}") == 1
+
+
+@pytest.mark.asyncio
+async def test_an_unread_relation_registry_refuses_the_link_read_before_any_statement(
+    monkeypatch,
+) -> None:
+    up = _Upstream([])
+    monkeypatch.setattr(qi, "query_rows", up)
+
+    async def _down(org, ns):
+        raise RuntimeError("registry store down")
+
+    monkeypatch.setattr(namespace_ontology, "load_relations", _down)
+    with pytest.raises(TrackerUnavailable, match="relation registry unavailable: RuntimeError"):
+        await src.TrackerSource(ORG, PUB).edges_from(ORG, PUB, [f"{REPO}#1"], [REL_FIXES])
+    assert up.calls == []  # fails closed: never an unfiltered read
+
+
+@pytest.mark.asyncio
+async def test_a_relation_the_registry_does_not_spell_reads_nothing(monkeypatch) -> None:
+    up = _Upstream([])
+    monkeypatch.setattr(qi, "query_rows", up)
+
+    async def _hidden(org, ns):
+        # a stored entry this build cannot read hides the relation and its spellings
+        return relations.index((), unreadable=("backport_of",))
+
+    monkeypatch.setattr(namespace_ontology, "load_relations", _hidden)
+    s = src.TrackerSource(ORG, PUB)
+    assert await s.edges_from(ORG, PUB, [f"{REPO}#1"], [REL_BACKPORT_OF]) == []
+    assert up.calls == []
+
+
+@pytest.mark.asyncio
+async def test_the_registry_is_read_once_per_source_and_its_spellings_key_the_cache(
+    monkeypatch,
+) -> None:
+    up = _Upstream([])
+    monkeypatch.setattr(qi, "query_rows", up)
+    reads: list[str] = []
+    registry = {"index": relations.index(())}
+
+    async def _load(org, ns):
+        reads.append(ns)
+        return registry["index"]
+
+    monkeypatch.setattr(namespace_ontology, "load_relations", _load)
+    s = src.TrackerSource(ORG, PUB)
+    await s.edges_from(ORG, PUB, [f"{REPO}#1"], [REL_REFERENCES])
+    await s.duplicates_of(ORG, PUB, number=1)
+    assert reads == [PUB] and len(up.calls) == 2
+    assert up.calls[0][1]["spellings"] == ["references", "related_to"]
+    assert up.calls[0][1]["names"] == ["references", "references"]
+    # another request under the same registry is served from the cache
+    await src.TrackerSource(ORG, PUB).edges_from(ORG, PUB, [f"{REPO}#1"], [REL_REFERENCES])
+    assert len(up.calls) == 2
+    # a registry that spells the relation otherwise reads again, under its own key
+    registry["index"] = relations.index(
+        [RelationDef("references", inverse="referenced_by", aliases=("related_to", "see_also"))]
+    )
+    await src.TrackerSource(ORG, PUB).edges_from(ORG, PUB, [f"{REPO}#1"], [REL_REFERENCES])
+    assert len(up.calls) == 3
+    assert up.calls[2][1]["spellings"] == ["references", "related_to", "see_also"]
+
+
+@pytest.mark.asyncio
+async def test_readers_gathered_on_one_source_share_its_registry_read(monkeypatch) -> None:
+    monkeypatch.setattr(qi, "query_rows", _Upstream([]))
+    reads: list[str] = []
+
+    async def _load(org, ns):
+        reads.append(ns)
+        await asyncio.sleep(0.01)  # a cold registry: the second reader arrives mid-read
+        return relations.index(())
+
+    monkeypatch.setattr(namespace_ontology, "load_relations", _load)
+    s = src.TrackerSource(ORG, PUB)
+    await asyncio.gather(
+        s.edges_from(ORG, PUB, [f"{REPO}#1"], [REL_FIXES]), s.duplicates_of(ORG, PUB, number=1)
+    )
+    assert reads == [PUB]
