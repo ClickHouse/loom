@@ -6579,7 +6579,7 @@ in ClickHouse as before.
      into Postgres jobs (rule 323), `run_claims_copied`, which copies the run id claims
      (rule 343), `head_copied:namespaces`, which copies the namespace registry into its
      Postgres head and keeps the ClickHouse table as the head's mirror (rule 445), and runs
-     before `tasks_copied` because the task copy reads from that head the spellings of the
+     before the task copy because that copy reads from the head the spellings of the
      users of unfinished erasures, `tasks_copied`, which copies the live tasks and empties
      the lease KeeperMap
      (rule 428), `queue_carried:knowledge_uploads`, which copies the knowledge uploads (rule
