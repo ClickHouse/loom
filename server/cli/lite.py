@@ -8,7 +8,9 @@ this start, restarted if it exits. It holds `LOCK_FILE` for its life, so one sta
 a time runs on a data directory. Before the server starts, the data directory gets
 its secret (`SECRET_FILE`) and the local embedding model is fetched once. While the
 server serves, `RUNNING_FILE` names it, so a second `loom lite` or `loom.lite.start()`
-on the same directory finds it.
+on the same directory finds it. `--ready-file` names a second copy of it, for a start
+whose directory the caller does not know: `--ephemeral` serves a new temporary
+directory, on a free port unless one is named, and removes it on the way out.
 """
 
 from __future__ import annotations
@@ -17,6 +19,7 @@ import argparse
 import json
 import os
 import secrets
+import shutil
 import signal
 import socket
 import subprocess
@@ -42,6 +45,7 @@ LOCK_FILE = "lite.lock"
 # The data directory's settings, read in place of a `.env` in the start directory.
 SETTINGS_FILE = "loom.env"
 LAUNCH_AGENT_LABEL = "com.clickhouse.loom-lite"
+DEFAULT_PORT = 7777
 _WINDOWS = sys.platform == "win32"
 _TERMINATION: tuple[signal.Signals, ...] = (signal.SIGTERM,)
 if sys.platform != "win32":
@@ -158,6 +162,15 @@ def _free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         return int(s.getsockname()[1])
+
+
+def port_of(args: argparse.Namespace) -> int:
+    """The port a start asks for: `--port`, else a free one (0) for an ephemeral start
+    and `DEFAULT_PORT` for any other."""
+    named = getattr(args, "port", None)
+    if named is not None:
+        return int(named)
+    return 0 if getattr(args, "ephemeral", False) else DEFAULT_PORT
 
 
 def _local_alias(settings: Any) -> str | None:
@@ -410,15 +423,21 @@ def _held_by_another_start(
     return None, None
 
 
-def _server_env(settings: Any, data: Path, port: int) -> dict[str, str]:
+def _server_env(settings: Any, data: Path) -> dict[str, str]:
+    """What every child on `data` runs under. The instance label is added where the port
+    is known (`_labelled`): a free port is picked as the server starts."""
     env = {**os.environ, "LOOM_STORAGE": "chdb", "LOOM_CHDB_PATH": str(data)}
     if _WINDOWS:
         # The server and the restore commands must read identical UTF-8 migration bytes.
         env.update(PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
     env.setdefault("LOOM_ENV_FILE", str(data / SETTINGS_FILE))
-    env.setdefault("LOOM_INSTANCE_LABEL", f"lite:{port}")
     if settings.jwt_secret_is_dev_default():
         env["LOOM_JWT_SECRET"] = secret(data)
+    return env
+
+
+def _labelled(env: dict[str, str], port: int) -> dict[str, str]:
+    env.setdefault("LOOM_INSTANCE_LABEL", f"lite:{port}")
     return env
 
 
@@ -450,7 +469,7 @@ def restore_cleanup(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
             return 2
-        env = _server_env(settings, data, args.port)
+        env = _labelled(_server_env(settings, data), port_of(args))
         cleanup = ["restore-cleanup", "--apply" if args.apply else "--dry-run"]
         for step in (["migrate"], cleanup):
             done = subprocess.run([sys.executable, "-m", "server.cli", *step], env=env, check=False)
@@ -497,10 +516,44 @@ def _configure_output() -> None:
 
 def run(args: argparse.Namespace) -> int:
     _configure_output()
+    if not getattr(args, "ephemeral", False):
+        return _start(args)
+    previous = {s: signal.getsignal(s) for s in _TERMINATION}
+    scratch: Path | None = None
+    try:
+        # A termination signal stops an ephemeral start wherever it is (the model fetch,
+        # the wait for the server), so its directory goes on every way out but a kill.
+        for signum in _TERMINATION:
+            signal.signal(signum, _interrupted)
+        scratch = Path(tempfile.mkdtemp(prefix="loom-lite-"))  # 0700
+        return _start(argparse.Namespace(**{**vars(args), "path": str(scratch)}))
+    except KeyboardInterrupt:
+        return 130
+    finally:
+        if scratch is not None:
+            _remove(scratch)
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
+
+
+def _remove(scratch: Path) -> None:
+    """Remove the directory an ephemeral start made. A signal that comes meanwhile is
+    ignored, so a repeated stop request leaves no half of it behind."""
+    held = {s: signal.signal(s, signal.SIG_IGN) for s in (signal.SIGINT, *_TERMINATION)}
+    try:
+        shutil.rmtree(scratch)
+    except OSError as e:
+        print(f"! could not remove {scratch}: {e}", file=sys.stderr)
+    finally:
+        for signum, handler in held.items():
+            signal.signal(signum, handler)
+
+
+def _start(args: argparse.Namespace) -> int:
     settings = _settings(args)
     if settings is None:
         return 2
-    url = f"http://127.0.0.1:{args.port}"
+    port = port_of(args)
     data = Path(settings.chdb_path).expanduser().resolve()
     _prepare_data(data)
     service_stop = getattr(args, "service_stop", None)
@@ -520,15 +573,16 @@ def run(args: argparse.Namespace) -> int:
         if known := _already_running(data):
             print(f"Loom Lite on {data} is already running at {known}")
             return 0
-        if _running(url) is not None:
+        if port and _running(f"http://127.0.0.1:{port}") is not None:
             print(
-                f"✗ port {args.port} is held by another Loom, not Loom Lite on {data}: pass --port",
+                f"✗ port {port} is held by another Loom, not Loom Lite on {data}: pass --port",
                 file=sys.stderr,
             )
             return 1
         if _WINDOWS:
             (data / "lite.stop").unlink(missing_ok=True)
-        env = _server_env(settings, data, args.port)
+        ready = _ready_file(args)
+        env = _server_env(settings, data)
         _check_stop(data, service_stop)
         if not _fetch_model(settings, env, service_stop):
             print(
@@ -540,7 +594,9 @@ def run(args: argparse.Namespace) -> int:
         for signum in _TERMINATION:
             signal.signal(signum, _interrupted)
         try:
-            return _supervise(args, settings, data, env, extractor)
+            # A free port is picked last, so little time passes before the server binds it.
+            port = port or _free_port()
+            return _supervise(args, settings, data, env, extractor, port, ready)
         except KeyboardInterrupt:
             return 0
     except KeyboardInterrupt:  # Ctrl-C before a child started (the model fetch, say)
@@ -549,6 +605,21 @@ def run(args: argparse.Namespace) -> int:
         for signum, handler in previous.items():
             signal.signal(signum, handler)
         os.close(lock)
+
+
+def _ready_file(args: argparse.Namespace) -> Path | None:
+    """`--ready-file`, once the start holds its directory: the file a killed start left
+    is removed, so the file names this start or none. A file that cannot be replaced
+    stops the start."""
+    named = getattr(args, "ready_file", None)
+    if not named:
+        return None
+    ready = Path(named).expanduser().resolve()
+    try:
+        ready.unlink(missing_ok=True)
+    except OSError as e:
+        raise SystemExit(f"✗ --ready-file {ready}: {e}") from None
+    return ready
 
 
 def _server_pid(server: subprocess.Popen[bytes], data: Path) -> int:
@@ -594,13 +665,16 @@ def _supervise(
     data: Path,
     env: dict[str, str],
     extractor: _Extractor | None,
+    port: int,
+    ready: Path | None = None,
 ) -> int:
-    """Run the children until the server exits, then stop them; the running file
-    names the server while it serves."""
-    url = f"http://127.0.0.1:{args.port}"
+    """Run the children until the server exits, then stop them; the running file, and
+    `ready` (the `--ready-file` copy of it, which also names the directory), name the
+    server while it serves."""
+    url = f"http://127.0.0.1:{port}"
     running = data / RUNNING_FILE
     # A fresh process: the settings this one loaded name no chDB.
-    serve = ["serve", "--host", "127.0.0.1", "--port", str(args.port)]
+    serve = ["serve", "--host", "127.0.0.1", "--port", str(port)]
     server: subprocess.Popen[bytes] | None = None
     wrote = False
     try:
@@ -611,19 +685,21 @@ def _supervise(
             (data / "lite.pid").unlink(missing_ok=True)
             if service_stop is not None:
                 serve[:0] = ["--service-dir", str(service_stop.parent)]
-        server = _child("server.cli", serve, env)
+        server = _child("server.cli", serve, _labelled(env, port))
         body = _wait_until_serving(server, url, data, service_stop)
         if body is None:
             return server.returncode or 1
         known = {
             "pid": os.getpid(),
             "server_pid": _server_pid(server, data),
-            "port": args.port,
+            "port": port,
             "url": url,
         }
         write_private(running, json.dumps(known))
         wrote = True
-        _banner(settings, url, body)
+        if ready is not None:
+            write_private(ready, json.dumps({**known, "path": str(data)}))
+        _banner(settings, url, body, ephemeral=getattr(args, "ephemeral", False))
         if args.open:
             import webbrowser
 
@@ -640,12 +716,14 @@ def _supervise(
         finally:
             if wrote:
                 running.unlink(missing_ok=True)
+                if ready is not None:
+                    ready.unlink(missing_ok=True)
             if _WINDOWS:
                 (data / "lite.pid").unlink(missing_ok=True)
                 (data / "lite.stop").unlink(missing_ok=True)
 
 
-def _banner(settings: Any, url: str, health: dict[str, Any]) -> None:
+def _banner(settings: Any, url: str, health: dict[str, Any], *, ephemeral: bool = False) -> None:
     build_commit = str(health.get("build_commit") or "unknown")
     if not settings.auth_actually_required():
         print_connect(
@@ -665,8 +743,13 @@ def _banner(settings: Any, url: str, health: dict[str, Any]) -> None:
     live = settings if settings.auth_actually_required() else _held_assistant(settings, url)
     if live.assistant_enabled and live.assistant_provider == "local":
         print(_ask_ai(live.local_llm_base_url, live.assistant_model))
-    named = _env_file(Path(settings.chdb_path))
+    data = Path(settings.chdb_path)
+    # A new directory holds no settings file: an ephemeral start reads the one
+    # LOOM_ENV_FILE names, if any.
+    named = (os.environ.get("LOOM_ENV_FILE") or None) if ephemeral else _env_file(data)
     print(f"\n  Settings:   {named or 'no settings file'} (read at start)")
+    if ephemeral:
+        print(f"  Data:       {data} (removed when Loom Lite stops)")
     print("\n  Press Ctrl-C to stop.", flush=True)
 
 

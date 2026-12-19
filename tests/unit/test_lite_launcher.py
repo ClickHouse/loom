@@ -64,11 +64,13 @@ def _lite(
     server_polls: int = 5,
     env: dict[str, str] | None = None,
     proc: type[_Proc] = _Proc,
+    flags: dict[str, Any] | None = None,
 ) -> tuple[list[_Proc], list[str], int]:
     """Run `loom lite` on `data` with fake children and a fake answer per health and
     readiness call (the last one repeats). An `instance` of "server" in a health body
-    is the started server's. The started children, what the running file said while
-    the banner printed, and the exit code."""
+    is the started server's. `flags` replace the start's own (`--port 7781` on `data`).
+    The started children, what the running file said while the banner printed, and the
+    exit code."""
     started: list[_Proc] = []
     shown: list[str] = []
     ready = ready or [(True, [])]
@@ -107,7 +109,8 @@ def _lite(
     monkeypatch.setenv("LOOM_EMBEDDING_MODEL", "fake-ngram-1024")
     for name, value in (env or {}).items():
         monkeypatch.setenv(name, value)
-    code = lite.run(argparse.Namespace(port=7781, path=str(data), open=False))
+    args = {"port": 7781, "path": str(data), "open": False} | (flags or {})
+    code = lite.run(argparse.Namespace(**args))
     return started, shown, code
 
 
@@ -909,7 +912,7 @@ def test_windows_serving_and_restore_share_utf8_migrations(
     monkeypatch.setattr(lite, "_WINDOWS", True)
     monkeypatch.setenv("PYTHONUTF8", "0")
     monkeypatch.setenv("PYTHONIOENCODING", "cp1252")
-    env = lite._server_env(Settings(_env_file=None), tmp_path, 7777)
+    env = lite._server_env(Settings(_env_file=None), tmp_path)
     assert env["PYTHONUTF8"] == "1"
     assert env["PYTHONIOENCODING"] == "utf-8"
 
@@ -931,3 +934,287 @@ def test_windows_supervisor_uses_server_encoding_for_redirected_logs(
         print("✓", file=out, flush=True)
         print("Stopping Loom Lite…", file=err)
     assert log.read_text(encoding="utf-8").splitlines() == ["✓", "Stopping Loom Lite…"]
+
+
+def _free_ports(monkeypatch: pytest.MonkeyPatch, *ports: int) -> None:
+    """The free ports the supervisor is given, in the order it asks: its extractor's
+    first, then, for `--port 0`, its server's."""
+    given = iter(ports)
+    monkeypatch.setattr(lite, "_free_port", lambda: next(given))
+
+
+def test_port_0_serves_on_a_free_port_picked_as_the_server_starts(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    data = tmp_path / "lite"
+    _free_ports(monkeypatch, 7801, 7802)
+    # A Loom answering wherever it is asked: no port is named, so none is checked for one.
+    foreign = {"status": "ok", "instance": "h:7"}
+    (extractor, server), shown, code = _lite(
+        monkeypatch, data, health=[foreign, _UP], flags={"port": 0}
+    )
+    assert code == 0 and extractor.env["LOOM_EXTRACTOR_PORT"] == "7801"
+    assert server.argv[-2:] == ["--port", "7802"]
+    assert server.env["LOOM_INSTANCE_LABEL"] == "lite:7802"
+    assert [json.loads(s) for s in shown] == [
+        {"pid": os.getpid(), "server_pid": server.pid, "port": 7802, "url": "http://127.0.0.1:7802"}
+    ]
+
+
+@pytest.mark.parametrize(
+    ("flags", "port"),
+    [
+        ({}, 7777),
+        ({"port": 7790}, 7790),
+        ({"port": 0}, 0),
+        ({"ephemeral": True}, 0),  # an ephemeral start shares no port with the user's Lite
+        ({"ephemeral": True, "port": 7790}, 7790),
+        ({"ephemeral": True, "port": None}, 0),
+    ],
+)
+def test_a_start_asks_for_its_named_port_else_the_default_or_a_free_one(
+    flags: dict[str, Any], port: int
+) -> None:
+    assert lite.port_of(argparse.Namespace(**flags)) == port
+
+
+def _ephemeral(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """The directory the next ephemeral start makes."""
+    scratch = tmp_path / "loom-lite-ephemeral"
+
+    def mkdtemp(prefix: str) -> str:
+        assert prefix == "loom-lite-"
+        scratch.mkdir(mode=0o700)
+        return str(scratch)
+
+    monkeypatch.setattr(lite.tempfile, "mkdtemp", mkdtemp)
+    return scratch
+
+
+_EPHEMERAL = {"ephemeral": True, "port": None, "path": None}
+
+
+def test_an_ephemeral_start_serves_a_new_directory_on_a_free_port_and_removes_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    scratch = _ephemeral(monkeypatch, tmp_path)
+    _free_ports(monkeypatch, 7801, 7802)
+    # The environment's directory is the default of a start that keeps its data.
+    env = {"LOOM_CHDB_PATH": str(tmp_path / "kept")}
+    before = signal.getsignal(signal.SIGTERM)
+    (extractor, server), shown, code = _lite(
+        monkeypatch, scratch, health=[None, _UP], env=env, flags=_EPHEMERAL
+    )
+    assert code == 0 and server.argv[-2:] == ["--port", "7802"]
+    assert server.env["LOOM_CHDB_PATH"] == str(scratch)
+    assert extractor.env["LOOM_EXTRACTOR_PRIVATE_DIR"] == str(scratch)
+    assert [json.loads(s)["url"] for s in shown] == ["http://127.0.0.1:7802"]
+    out = capsys.readouterr().out
+    assert f"Data:       {scratch} (removed when Loom Lite stops)" in out
+    assert "Settings:   no settings file" in out
+    assert not scratch.exists() and not (tmp_path / "kept").exists()
+    assert signal.getsignal(signal.SIGTERM) is before
+
+
+def test_an_ephemeral_start_names_the_settings_file_the_environment_names(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    scratch = _ephemeral(monkeypatch, tmp_path)
+    settings = tmp_path / "test.env"
+    settings.write_text("LOOM_DEFAULT_NAMESPACE=from-the-file\n")
+    _lite(
+        monkeypatch,
+        scratch,
+        health=[None, _UP],
+        env={"LOOM_ENV_FILE": str(settings)},
+        flags=_EPHEMERAL,
+    )
+    assert f"Settings:   {settings} (read at start)" in capsys.readouterr().out
+
+
+def test_an_ephemeral_directory_is_removed_when_its_server_never_serves(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    scratch = _ephemeral(monkeypatch, tmp_path)
+    started, shown, code = _lite(
+        monkeypatch, scratch, health=[None], server_polls=2, flags=_EPHEMERAL
+    )
+    assert shown == [] and code == 1 and len(started) == 2 and not scratch.exists()
+
+
+def test_an_ephemeral_directory_is_removed_when_a_refused_setting_stops_the_start(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    scratch = _ephemeral(monkeypatch, tmp_path)
+    started, _, code = _lite(
+        monkeypatch, scratch, health=[None], env={"LOOM_WEB_WORKERS": "2"}, flags=_EPHEMERAL
+    )
+    assert (started, code) == ([], 2) and not scratch.exists()
+
+
+def test_a_termination_during_an_ephemeral_start_removes_its_directory(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A stop request before any child runs (here, during the model fetch) ends a start
+    that keeps its data at once; an ephemeral one first removes what it made."""
+    scratch = _ephemeral(monkeypatch, tmp_path)
+    real_settings = lite._settings
+    before = signal.getsignal(signal.SIGTERM)
+
+    def fetch(settings: Any, env: dict[str, str], service_stop: Path | None) -> bool:
+        assert (scratch / "loom.key").exists()
+        handler = signal.getsignal(signal.SIGTERM)
+        assert callable(handler)
+        handler(signal.SIGTERM, None)  # the signal arrives
+        raise AssertionError("the termination did not interrupt the start")
+
+    def settings_then_fetch(args: argparse.Namespace) -> Any:
+        monkeypatch.setattr(lite, "_fetch_model", fetch)  # after _lite stubs it
+        return real_settings(args)
+
+    monkeypatch.setattr(lite, "_settings", settings_then_fetch)
+    started, _, code = _lite(monkeypatch, scratch, health=[None], flags=_EPHEMERAL)
+    assert (started, code) == ([], 130) and not scratch.exists()
+    assert signal.getsignal(signal.SIGTERM) is before
+
+
+def test_a_signal_during_the_removal_of_an_ephemeral_directory_is_ignored(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    scratch = tmp_path / "scratch"
+    (scratch / "store").mkdir(parents=True)
+    before = {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM)}
+    real = lite.shutil.rmtree
+    during: list[Any] = []
+
+    def rmtree(path: Path) -> None:
+        during.extend(signal.getsignal(s) for s in before)
+        real(path)
+
+    monkeypatch.setattr(lite.shutil, "rmtree", rmtree)
+    lite._remove(scratch)
+    assert during == [signal.SIG_IGN, signal.SIG_IGN] and not scratch.exists()
+    assert {s: signal.getsignal(s) for s in before} == before
+
+
+def test_an_ephemeral_directory_that_cannot_be_removed_is_named(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def rmtree(path: Path) -> None:
+        raise PermissionError(13, "in use", str(path))
+
+    monkeypatch.setattr(lite.shutil, "rmtree", rmtree)
+    lite._remove(tmp_path)
+    assert f"! could not remove {tmp_path}" in capsys.readouterr().err
+
+
+def test_the_ready_file_names_the_server_and_its_directory_while_it_serves(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    data, ready = tmp_path / "lite", tmp_path / "run" / "ready.json"
+    ready.parent.mkdir()
+    ready.write_text('{"url": "http://127.0.0.1:1"}')  # a killed start left it
+    seen: list[Any] = []
+
+    class _Watching(_Proc):
+        def __init__(self, argv: list[str], env: dict[str, str], polls: int) -> None:
+            super().__init__(argv, env, polls)
+            seen.append(ready.exists())  # as each child starts
+
+        def poll(self) -> int | None:
+            if "server.cli" in self.argv and (data / "lite.json").exists() and len(seen) == 2:
+                seen.append(json.loads(ready.read_text()))  # while it serves
+            return super().poll()
+
+    (_, server), shown, code = _lite(
+        monkeypatch, data, health=[None, _UP], proc=_Watching, flags={"ready_file": str(ready)}
+    )
+    assert code == 0 and len(shown) == 1
+    assert seen == [False, False, {**json.loads(shown[0]), "path": str(data)}]
+    assert ready.parent.exists() and not ready.exists()
+    assert ready.parent.stat().st_mode & 0o777 != 0o700  # the caller's directory, as it was
+
+
+def test_a_server_that_never_serves_writes_no_ready_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    ready = tmp_path / "ready.json"
+    _, _, code = _lite(
+        monkeypatch,
+        tmp_path / "lite",
+        health=[None],
+        server_polls=2,
+        flags={"ready_file": str(ready)},
+    )
+    assert code == 1 and not ready.exists()
+
+
+def test_a_second_start_leaves_the_ready_file_of_the_start_that_serves(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    data, ready = tmp_path / "lite", tmp_path / "ready.json"
+    data.mkdir()
+    (data / "lite.json").write_text(
+        json.dumps({"pid": 1, "server_pid": 4242, "url": "http://127.0.0.1:7790"})
+    )
+    ready.write_text("the serving start's")
+    started, _, code = _lite(
+        monkeypatch,
+        data,
+        health=[{"status": "ok", "instance": "h:4242"}],
+        flags={"ready_file": str(ready)},
+    )
+    assert (started, code) == ([], 0) and ready.read_text() == "the serving start's"
+
+
+def test_a_ready_file_that_cannot_be_replaced_stops_the_start(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    data, ready = tmp_path / "lite", tmp_path / "ready.json"
+    (ready / "held").mkdir(parents=True)  # a directory, and not an empty one
+    with pytest.raises(SystemExit, match=f"✗ --ready-file {ready}"):
+        _lite(monkeypatch, data, health=[None, _UP], flags={"ready_file": str(ready)})
+    # Nothing started, and the directory is free for the next start.
+    lock = lite._lock(data)
+    assert lock is not None
+    os.close(lock)
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--ephemeral", "--path", "kept"],
+        ["--ephemeral", "--restore-cleanup"],
+        ["--ephemeral", "service", "install"],
+        ["--ready-file", "ready.json", "service", "install"],
+    ],
+)
+def test_an_ephemeral_start_names_no_directory_and_a_service_is_never_one(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], argv: list[str]
+) -> None:
+    from server.cli import app, lite_service
+
+    ran: list[argparse.Namespace] = []
+    monkeypatch.setattr(lite, "run", lambda args: ran.append(args) or 0)
+    monkeypatch.setattr(lite, "restore_cleanup", lambda args: ran.append(args) or 0)
+    monkeypatch.setattr(lite_service, "run", lambda args: ran.append(args) or 0)
+    assert app.main(["lite", *argv]) == 2 and ran == []
+    assert "--ephemeral" in capsys.readouterr().err
+
+
+def test_the_lite_command_passes_its_flags_to_the_start(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from server.cli import app
+
+    ran: list[argparse.Namespace] = []
+    monkeypatch.setattr(lite, "run", lambda args: ran.append(args) or 0)
+    ready = str(tmp_path / "ready.json")
+    assert app.main(["lite", "--ephemeral", "--ready-file", ready]) == 0
+    assert app.main(["lite", "--port", "0"]) == 0
+    assert app.main(["lite"]) == 0
+    assert [(a.ephemeral, a.ready_file, a.path, lite.port_of(a)) for a in ran] == [
+        (True, ready, None, 0),
+        (False, None, None, 0),
+        (False, None, None, 7777),
+    ]
