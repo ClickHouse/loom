@@ -1536,11 +1536,12 @@ def _pg_blob_filter(f: DocFilter | None, first: int) -> tuple[str, list[Any]]:
 
 def _not_held_originals(first: int) -> str:
     """Leaves out the rows of the originals a held document names, bound as their namespaces
-    and hashes at `first` and `first + 1`: one condition for the user's step and its
-    census, so the census counts no row the step keeps. Planned with the bound list,
+    and hashes at `first` and `first + 1`: the condition of a user's census count and of
+    a replay's delete under the filter by address, so the census counts no record of a
+    held original, which every run of the step keeps. Planned with the bound list,
     `NOT EXISTS` is an anti-join by merge or by hash at any length of the list; `NOT IN`
     compares each row with the whole list once the list outgrows the planner's hash
-    memory. The step sends it once a page on one session, which it sets to plan every
+    memory. A replay's step sends it once a page on one session, which it sets to plan every
     execution with its values (`delete_pg_document_catalog_by_user`). The census's count
     is its session's only execution of the statement, which the default plans with its
     values."""
@@ -1552,15 +1553,19 @@ def _not_held_originals(first: int) -> str:
 
 def _pg_upload_filter(f: DocFilter | None, first: int) -> tuple[str, list[Any]]:
     """The legal-hold filter on a user's upload records, its arguments numbered from
-    `first`: under `exclude` every record goes but those of an original a held document
-    names, in a held namespace too, and so under a replay's filter by address, which is
-    of that form and carries the same list. The list bound is of the held originals the
-    user's own upload records name (`DocFilter.held_blobs`): a pair per such record at
-    most, whatever the holds keep of other writers. Under `outside` the records of the held
-    namespaces stay, and under `include` only the filter's originals' are taken
-    (`_pg_blob_filter`): past one filter a record of a held namespace goes under the page
-    of originals that erases its original, which finds the original by the record."""
-    if f is None or f.mode != "exclude":
+    `first`. A run beside a hold takes them as an original's other rows
+    (`_pg_blob_filter`). Under `exclude` the records outside the held namespaces go and,
+    inside them, those of the erasable originals the step read, the user's own that no
+    held document names: a record the user writes after that read stays whatever it
+    names, and the census counts it unless a held document names its original. Under
+    `outside` the records of the held namespaces stay, and under `include` only the
+    filter's originals' are taken: past one filter a record of a held namespace goes
+    under the page of originals that erases its original, which finds the original by
+    the record. A replay's filter by address names no erasable original: under it every
+    record goes but those of the held originals the user's own upload records name
+    (`DocFilter.held_blobs`), in a held namespace too, a pair per such record at most,
+    whatever the holds keep of other writers."""
+    if f is None or not f.by_address:
         return _pg_blob_filter(f, first)
     return _not_held_originals(first), _storable_pairs(f.held_blobs)
 
@@ -1658,9 +1663,11 @@ async def delete_pg_document_catalog_by_user(
     """After the user's own `originals` (namespace, sha) were erased: their catalog rows
     again (`delete_user_catalog_rows`), which the erasure of the originals deleted unless
     a Postgres restore brought them back; then the user's upload records the legal-hold
-    filter of the step takes (`_pg_upload_filter`): beside a hold, every one but those of
-    an original a held document names, or past one filter those outside the held
-    namespaces and then those of each page of originals."""
+    filter of the step takes (`_pg_upload_filter`): beside a hold, those outside the
+    held namespaces and those of the erasable originals the step read, or past one
+    filter those outside the held namespaces and then those of each page of originals;
+    under a replay's filter by address, every one but those of an original a held
+    document names."""
     if pg.unstorable((org, user_id)):
         return 0
     n, page = 0, settings.pg_erasure_page_rows
@@ -1670,9 +1677,10 @@ async def delete_pg_document_catalog_by_user(
     async with pg.dedicated(session_class="long") as conn:
         # Postgres then plans every page with its bound values. At the default it may run
         # a statement, from its sixth execution on one session, by a plan made without
-        # them, in which the list of `_not_held_originals` has ten rows and a page of the
-        # delete compares each record with the whole list. The session is the step's own,
-        # outside the pool, and closes with it: no pooled connection inherits the mode.
+        # them, in which the list of `_not_held_originals`, which a filter by address
+        # binds, has ten rows and a page of the delete compares each record with the whole
+        # list. The session is the step's own, outside the pool, and closes with it: no
+        # pooled connection inherits the mode.
         await conn.execute("SET plan_cache_mode = force_custom_plan")
         n += await _delete_pages(
             conn, _UPLOADERS, "org = $1 AND user_id = $2" + kept, [org, user_id, *held_args]
@@ -3697,7 +3705,7 @@ async def _held_namespace_originals(
 ) -> int:
     """The scope's rows of a table of originals (`_PG_HELD_BLOB_TABLES`) beside a hold: a
     user's upload records but those of `held_originals`, the held originals the user's
-    own upload records name (`steps_held.held_addresses`), as the user's step leaves them
+    own upload records name (`steps_held.held_addresses`), which the user's step keeps
     (`_pg_upload_filter`); any other count, the rows outside `held_namespaces`."""
     if table == _UPLOADERS and scope_type != "namespace":
         where, held_args = _not_held_originals(3), _storable_pairs(held_originals)

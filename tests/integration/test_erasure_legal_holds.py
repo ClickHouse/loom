@@ -7,6 +7,8 @@ documents is left and the census passes again. A user's name on a held document 
 else wrote stays until the release, as the document does, and the document moves to
 another namespace only once the release leg ran for it. A hold this build cannot read
 refuses the erasure with nothing recorded, and a held namespace refuses its removal.
+Under the Postgres authority an upload record the user writes while their catalog step
+runs stays, and the census counts it unless a held document names its original.
 Who reads the hold fields is the cross-principal leakage suite's case: these parts run
 with auth off.
 
@@ -1265,19 +1267,24 @@ async def test_a_users_originals_past_one_filter_go_before_the_documents_that_na
 
 
 @pytest.mark.slow
-async def test_under_postgres_a_users_erasure_binds_only_the_held_originals_the_user_uploaded(
+async def test_under_postgres_an_upload_record_written_while_the_users_step_runs_stays(
     control_plane_url: str, mint_test_token: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when the delete of a user's upload records, or the census count of them,
-    is given a held original the user has no upload record of. One hold keeps another
-    writer's document and one of the user's two, each uploaded with an original. The
-    user's erasure, run in this process, gives every page of the delete and every count
-    the user's held original alone; the user's record of it stays, the record of their
-    other original goes, the other writer's stays, and the census passes."""
+    """Fails when the delete of a user's upload records takes a record the user writes
+    after the step read their records, or when the census is given a held original the
+    user has no upload record of. One hold keeps another writer's document and one of
+    the user's two, each uploaded with an original. The user's catalog step runs in this
+    process, and between its read of the held scope and its first page the user uploads,
+    for the first time, the bytes of the other writer's held document. That record stays
+    with the record of the user's held original, the record of their other original
+    goes, and the census, which reads its list anew, is given the two held originals and
+    counts none. The step runs once more, and the user uploads bytes no held document
+    names: that record stays too, the census counts it, and the step run again erases
+    the original and deletes the record. Every page is given the erasable originals its
+    step read, with the held namespace, and no held original."""
     pg.enabled() or pytest.skip("the upload records are Postgres rows under that authority")
-    from server.erasure.api.erasure import ErasureRequestInput
-    from server.erasure.app import handlers
     from server.erasure.store import steps_pg
+    from server.knowledge.store import blobs
 
     org, tag = unique_org("eraseheldbnd"), uuid.uuid4().hex[:6]
     ns, user, other = f"ehb-{tag}", f"u-{tag}", f"o-{tag}"
@@ -1296,12 +1303,16 @@ async def test_under_postgres_a_users_erasure_binds_only_the_held_originals_the_
     assert _place(api, theirs, held) == "H-1"
 
     uploads = "loom.document_uploaders"
+    arriving: list[bytes] = []  # what the user uploads before the step's first page
     deleted: list[list[Any]] = []
     counted: list[list[tuple[str, str]]] = []
     delete_pages, count_originals = steps_pg._delete_pages, steps_pg._held_namespace_originals
 
-    async def recorded_delete(conn: Any, table: str, where: str, args: Any) -> int:
+    async def delete_after_the_upload(conn: Any, table: str, where: str, args: Any) -> int:
         if table == uploads:
+            # The step has read its held scope and erased its originals.
+            while arriving:
+                await blobs.put(org, ns, arriving.pop(), uploader=user)
             deleted.append(list(args))
         return await delete_pages(conn, table, where, args)
 
@@ -1310,16 +1321,35 @@ async def test_under_postgres_a_users_erasure_binds_only_the_held_originals_the_
             counted.append(list(given[-1]))
         return await count_originals(conn, table, *given)
 
-    monkeypatch.setattr(steps_pg, "_delete_pages", recorded_delete)
+    monkeypatch.setattr(steps_pg, "_delete_pages", delete_after_the_upload)
     monkeypatch.setattr(steps_pg, "_held_namespace_originals", recorded_count)
-    async with stores():
-        out = await handlers.handle_erasure_request(
-            ErasureRequestInput(org=org, scope_type="user_id", scope_value=user, requester="ops")
-        )
-    assert out.status == "completed", out
 
-    assert deleted and counted
-    assert all(args == [org, user, [ns], [kept[2]]] for args in deleted), deleted
-    assert all(originals == [(ns, kept[2])] for originals in counted), counted
-    assert await _pg_upload_records(org) == sorted([of_other, kept])
-    assert _left(out.census or {}) == {}
+    # A first record of an original a held document names.
+    twin = (user, ns, of_other[2])
+    arriving.append(_bytes_of(theirs))
+    await _step(org, user, "pg_document_catalog.delete")
+    assert await _pg_upload_records(org) == sorted([of_other, kept, twin])
+    assert await _uploads_counted(org, user) == 0
+    assert counted == [sorted([(ns, kept[2]), (ns, twin[2])])]
+
+    # A record of an original no held document names.
+    late = b"Bytes the user uploads while their catalog step runs"
+    unheld = (user, ns, _sha(late))
+    arriving.append(late)
+    await _step(org, user, "pg_document_catalog.delete")
+    assert await _pg_upload_records(org) == sorted([of_other, kept, twin, unheld])
+    assert await _uploads_counted(org, user) == 1
+    await _step(org, user, "pg_document_catalog.delete")
+    assert await _pg_upload_records(org) == sorted([of_other, kept, twin])
+    assert await _uploads_counted(org, user) == 0
+    assert counted == [sorted([(ns, kept[2]), (ns, twin[2])])] * 3
+
+    # The document of the user's that no hold keeps still names its original, erased by
+    # the first run, so each read finds it erasable again.
+    assert [args[:2] + args[4:] for args in deleted] == [[org, user, [ns]]] * 3
+    assert [sorted(args[3]) for args in deleted] == [
+        [erased[2]],
+        [erased[2]],
+        sorted([erased[2], unheld[2]]),
+    ]
+    assert all(args[2] == [ns] * len(args[3]) for args in deleted)

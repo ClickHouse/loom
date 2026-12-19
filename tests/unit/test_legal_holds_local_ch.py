@@ -465,12 +465,14 @@ def test_a_users_erasure_reads_their_originals_no_held_version_names(tmp_path: P
     kept = tuple(("team", _o(letter)) for letter in "hko")
     erasable = tuple(("team", _o(letter)) for letter in "fru")
     held = scope()
-    assert (held.blobs, held.erasable_blobs) == (kept, erasable)
+    assert held.erasable_blobs == erasable
+    assert [held.keeps_object(*o) for o in (*kept, *erasable)] == [True] * 3 + [False] * 3
     assert counted() == [sha for _, sha in erasable]
     asyncio.run(ch.execute("OPTIMIZE TABLE loom.documents FINAL"))
     assert _rows(ch) == 5  # the first version of docs://free merged away
     held = scope()
-    assert (held.blobs, held.erasable_blobs) == (kept, erasable)
+    assert held.erasable_blobs == erasable
+    assert [held.keeps_object(*o) for o in (*kept, *erasable)] == [True] * 3 + [False] * 3
     assert counted() == [sha for _, sha in erasable]
 
     asyncio.run(ch.execute(_USERS_HOLD.format(state="released", version=2)))

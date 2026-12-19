@@ -769,10 +769,10 @@ async def held_by_address(
     (`hold_waits.waiting_addresses`, one read), and no other: the erasure records a wait
     for each held document it skips, so a held address with no such row holds no
     document it kept, and the head there is left to the statement, as a document
-    outside the holds. The filter also carries the originals every held document of the
-    scope's held namespaces names, read with the held scope, whose upload records a
-    user's catalog step keeps. HoldsUnreadable when the holds or the wait rows cannot be
-    read.
+    outside the holds. The filter also carries, of the originals the held documents of
+    the scope's held namespaces name, those the user's own upload records name, read
+    with the held scope, whose upload records a user's catalog step keeps.
+    HoldsUnreadable when the holds or the wait rows cannot be read.
     `spellings`: the user's, when the caller read them. `ch`: the client the reads go
     through."""
     if not pg.enabled():

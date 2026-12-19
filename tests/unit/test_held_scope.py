@@ -1,8 +1,8 @@
 """The filter an erasure's document statements carry for legal holds, as values: each
 mode's fragment and parameters per table kind, which documents and originals each mode
 keeps, the fallback to `outside` when the held lists do not fit HELD_PARAMS bound
-parameters, and that every filter built under server/ to leave held documents out names
-the held originals."""
+parameters, and that the filter by address, and no other built under server/, names the
+held originals the user's upload records name."""
 
 from __future__ import annotations
 
@@ -32,7 +32,6 @@ SCOPE = HeldScope(
     docs=(("legal", "doc://a", "planning"), ("legal", "doc://b", "")),
     doc_keys=(11, 12),
     version_ids=(21,),
-    blobs=(("legal", "sha-held"),),
     erasable_blobs=(("legal", "sha-free"),),
 )
 
@@ -172,37 +171,36 @@ def test_the_scope_keeps_every_original_of_a_held_namespace_but_the_erasable() -
     assert HeldScope(namespaces=()).empty() and not SCOPE.empty()
 
 
-def test_exclude_carries_the_held_originals_the_user_uploaded() -> None:
-    """Fails when a filter that leaves the held documents out carries an original the
-    held documents name that no upload record of the user names, or drops one a record
-    names. It carries those the records name (`held_uploads`), for the Postgres statement
-    that keeps a user's upload records of them: the filter of a run beside a hold and a
-    replay's filter by address alike, whichever documents the replay's erasure waits on.
-    A scope with no such original carries none. A filter that leaves the held namespaces
-    out names none, as no record of a held namespace goes under it, nor does a filter that
-    keeps to what it names."""
-    named = (("legal", "sha-held"), ("legal", "sha-also"))
+def test_the_filter_by_address_alone_carries_the_held_originals_the_user_uploaded() -> None:
+    """Fails when a replay's filter by address carries an original the held documents
+    name that no upload record of the user names, drops one a record names, or when
+    another form of the filter carries one. The filter by address carries those the
+    records name (`held_uploads`), for the Postgres statement that keeps a user's upload
+    records of them, whichever documents the replay's erasure waits on; a scope with no
+    such original carries none. The filter of a run beside a hold names the erasable
+    originals and no held one: in a held namespace a statement under it takes the rows
+    of the erasable originals alone. Nor does a filter that leaves the held namespaces
+    out, or one that keeps to what it names."""
     uploaded = (("legal", "sha-held"),)
+    erasable = (("legal", "sha-free"),)
     held = HeldScope(
         namespaces=("legal",),
         docs=(("legal", "doc://a", ""),),
         doc_keys=(11,),
-        blobs=named,
         held_uploads=uploaded,
+        erasable_blobs=erasable,
     )
-    exclude = held.exclusion(ch_params.chunks)
-    assert exclude is not None and exclude.blobs == ()
-    assert exclude.held_blobs == uploaded
     for waited in ({("legal", "doc://a")}, set()):
         by_address = held.by_address(waited)
         assert by_address.held_blobs == uploaded and by_address.blobs == ()
+    exclude = held.exclusion(ch_params.chunks)
+    assert exclude is not None and exclude.blobs == (erasable,)
+    assert exclude.held_blobs == ()
     assert held.outside().held_blobs == ()
     page = include(ch_params.chunks, [("legal", "doc://a")], [11], [21], [("legal", "sha-free")])
     assert page is not None and page.held_blobs == ()
 
-    none_uploaded = HeldScope(namespaces=("legal",), blobs=named)
-    exclude = none_uploaded.exclusion(ch_params.chunks)
-    assert exclude is not None and exclude.held_blobs == ()
+    none_uploaded = HeldScope(namespaces=("legal",))
     assert none_uploaded.by_address(set()).held_blobs == ()
 
 
@@ -212,22 +210,16 @@ def _mode_of(call: ast.Call) -> ast.expr | None:
     return by_keyword[0] if by_keyword else call.args[0] if call.args else None
 
 
-# The forms of the filter that carry no list of held originals, each with why no upload
-# record of a held original goes under it.
-_NO_HELD_ORIGINALS = {
-    "outside": "it leaves every record of the held namespaces to the pages of originals",
-    "include": "it takes the records of the originals it names alone, and names no held one",
-}
-
-
-def test_every_filter_built_to_leave_held_documents_out_passes_the_held_originals() -> None:
-    """Every `DocFilter(...)` call under server/ passes `held_blobs`, unless its mode is a
-    literal `_NO_HELD_ORIGINALS` exempts with its reason: the field's default names no
-    original, and a filter that leaves held documents out with it keeps no upload record
-    of a held original. The builders of the `exclude` form, the one of a run beside a
-    hold and a replay's by address, pass the list."""
+def test_every_filter_by_address_built_passes_the_held_originals_and_no_other_does() -> None:
+    """Every `DocFilter(...)` call under server/ that marks its filter `by_address`
+    passes `held_blobs`, and no other call does: the field's default names no original,
+    and the delete of a user's upload records under a filter by address built with it
+    keeps no record of a held original. The other forms need no such list: under each
+    the delete takes, in a held namespace, the records of the originals it names alone,
+    and none under `outside`."""
     unset: list[str] = []
     carrying: list[str] = []
+    elsewhere: list[str] = []
     modes: set[str] = set()
     for path in sorted((ROOT / "server").rglob("*.py")):
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
@@ -237,13 +229,17 @@ def test_every_filter_built_to_leave_held_documents_out_passes_the_held_original
             if name != "DocFilter":
                 continue
             mode = _mode_of(node)
-            literal = mode.value if isinstance(mode, ast.Constant) else None
-            modes.add(str(literal))
-            if literal in _NO_HELD_ORIGINALS:
-                continue
+            modes.add(str(mode.value if isinstance(mode, ast.Constant) else None))
             where = f"{path.relative_to(ROOT)}:{node.lineno}"
             passes = any(k.arg == "held_blobs" for k in node.keywords)
+            marked = [k.value for k in node.keywords if k.arg == "by_address"]
+            if not marked:
+                if passes:
+                    elsewhere.append(where)
+                continue
+            # A literal, so the scan knows the form the call builds.
+            assert isinstance(marked[0], ast.Constant) and marked[0].value is True, where
             (carrying if passes else unset).append(where)
-    assert modes == {"exclude", *_NO_HELD_ORIGINALS}  # the scan reads every builder
-    assert unset == []
+    assert modes == {"exclude", "outside", "include"}  # the scan reads every builder
+    assert unset == [] and elsewhere == []
     assert carrying

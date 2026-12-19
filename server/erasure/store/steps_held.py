@@ -483,7 +483,8 @@ def _held_uploads(
     kept: set[tuple[str, str]], uploaded: Iterable[tuple[str, str]]
 ) -> list[tuple[str, str]]:
     """Of the originals the held documents name, those an upload record of the user
-    names: the list the user's step and its census bind into Postgres."""
+    names: the list the census count of a user's upload records binds into Postgres,
+    and a replay's delete of them."""
     return sorted(kept.intersection(uploaded))
 
 
@@ -498,8 +499,8 @@ async def held_addresses(
     """The held namespaces of the scope and every document their holds cover, those a
     Postgres head holds before its row is published too: what a census leaves out. For a
     user scope, also the originals the held documents name that the user's own upload
-    records of the held namespaces name (`_held_uploads`, the list `held_scope` hands
-    the user's step), whose upload records that step keeps. The user's records are read
+    records of the held namespaces name (`_held_uploads`, as `held_scope` cuts them),
+    whose upload records the user's step keeps. The user's records are read
     first, and the originals the stored versions of any writer's held documents name,
     with the statement `held_scope` reads them with, only for a user who has one. A
     namespace's count uses neither, and reads neither. HoldsUnreadable when a read
@@ -540,19 +541,24 @@ async def held_scope(
     document names, and the erasable ones the user's own that none of them names
     (`_own_originals_sql`, and under the Postgres authority the user's upload records
     there); of the kept ones, those the same upload records name are `held_uploads`, the
-    list the delete of the user's upload records binds (`_held_uploads`).
+    list a replay's delete of the user's upload records binds (`_held_uploads`). A
+    user's scope names the user: TypeError with no `user_id`, as with no spellings.
     `holders`: the scope's `scope_holders`, when the caller already read them.
     `committed_before`: of the held heads a delivery still owes, only those committed
     before it are held documents of the scope, for a replay's record after a ClickHouse
     restore, where every head committed since the restore point is owed again; the
     documents ClickHouse lists are held whatever it is, and the originals a head
     committed from it on names stay among the kept ones."""
+    user = _user(scope_type)
+    if user and not user_id:
+        # Without it the user's upload records would be read for no user, and both lists
+        # built from them would lack the originals only those records name.
+        raise TypeError("a user scope's held originals need the user id")
     if holders is None:
         holders = await scope_holders(org, scope_type, scope, ch=ch)
     held_ns, owners = holders
     if not held_ns:
         return HeldScope(namespaces=())
-    user = _user(scope_type)
     params = _params(org, scope_type, held_ns, spellings, owners)
     # Before the reads of the stored versions: a held head committed before the step is
     # either not published at this read or stored at those below. Read after them, a head
@@ -620,7 +626,6 @@ async def held_scope(
         docs=tuple(found),
         doc_keys=tuple(sorted(set(keys))),
         version_ids=tuple(sorted(set(version_ids))),
-        blobs=tuple(sorted(kept)),
         held_uploads=tuple(_held_uploads(kept, uploaded)),
         # Less the kept ones: an unpublished held head's original, and the Postgres
         # records of the originals the statement left out.

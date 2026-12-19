@@ -405,9 +405,9 @@ evidence leaves the filter's addresses out (`documents_in_clickhouse`: in the st
 where a namespace's addresses fit four bound parameters, from each page it reads past
 that), so no evidence names a document the filter keeps, and the read of a user's own
 originals leaves out the held namespaces. The evidence names the versions ClickHouse
-holds at every other address of the scope. The filter carries, of the originals the held
-documents name, those the user's own upload records name, read with the held scope, and
-is marked as one by address (`DocFilter.by_address`).
+holds at every other address of the scope. For a user's scope the filter carries, of the
+originals the held documents name, those the user's own upload records name, read with
+the held scope. It is marked as one by address (`DocFilter.by_address`).
 
 **Originals.** A user's erasure keeps an original, with the record of who uploaded it,
 while a stored version of a held document names it, whoever wrote the document: the
@@ -442,15 +442,30 @@ of the originals the held documents name, as the erasure's own run does, and the
 rows of a held namespace.
 
 The step and the census read the kept originals with one statement
-(`_originals_sql(held=True, stored=True)`). Under the Postgres authority the step's
-delete and the census count carry one condition and bind one list: of the kept
-originals, those of the held heads not yet published among them, the ones the user's own
-upload records of the held namespaces name (`_held_uploads`). Each reads the records and
-the kept originals anew, so the list grows with what the user uploaded and the census
-counts no record the step keeps; the census of a user with no upload record in a held
-namespace reads no kept original. The ClickHouse count of `loom.blob_uploads` reads the
-stored versions alone: under the Postgres authority a `loom.blob_uploads` row of an
-original only a head not yet published names is counted until the head is published. A
+(`_originals_sql(held=True, stored=True)`). Under the Postgres authority each statement
+on the user's upload records binds a list of its own:
+
+| Statement                                           | Binds                                                                             | Takes or counts                                                                          |
+| --------------------------------------------------- | --------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| the step's delete where the held lists fit a filter | the held namespaces and the erasable originals the step read                      | the records outside the held namespaces, and inside them those of the erasable originals |
+| the step's delete past one filter                   | the held namespaces in its first run, then its own originals in each page of them | the records outside the held namespaces, then those of each page                         |
+| a replay's delete under the filter by address       | the kept originals the user's upload records name                                 | every record but those of the originals bound                                            |
+| the census count                                    | the kept originals the user's upload records name                                 | every record but those of the originals bound                                            |
+
+The erasable originals are the user's own less the kept ones, as the step read them, so
+in a run of the erasure a page takes, in a held namespace, the records of those
+originals alone: a record of any other original that the user writes after that read
+stays, whether a held document names the original or not. The list of the last two rows
+is, of the kept originals, those of the held heads not yet published among them, the
+ones the user's own upload records of the held namespaces name (`_held_uploads`). The
+census reads the records and the kept originals anew, so it leaves out a record of a
+kept original the user wrote while the step ran, and counts one of any other original:
+the erasure then fails, and its next run runs the step again, which erases that original
+and deletes the record. A replay runs with every server and worker stopped. For a user
+with no upload record in a held namespace the census sends no read of the kept originals
+for the Postgres count. The ClickHouse count of `loom.blob_uploads` reads the stored
+versions alone: under the Postgres authority a `loom.blob_uploads` row of an original
+only a head not yet published names is counted until the head is published. A
 namespace's erasure keeps every original of a held namespace but those an erasable head
 names and no held head does.
 
