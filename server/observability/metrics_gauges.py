@@ -1130,7 +1130,7 @@ def _register_worker_gauges(meter: Any) -> None:
         description="Orgs holding 80% or more of their memories or documents limit under the "
         "Postgres authority, by unit, as the org_usage_recount pass last counted them. "
         "Reported for an hour after that pass, by its process.",
-        unit="1",
+        unit="{org}",
     )
 
     meter.create_observable_gauge(

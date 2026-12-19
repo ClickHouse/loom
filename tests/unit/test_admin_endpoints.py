@@ -788,8 +788,8 @@ def test_tenant_quota_list_answers_each_orgs_limits_beside_its_usage(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Every unit of each org named, its own and default limit, the usage counted and the
-    repositories registered; an org's count that is not read is a null usage, and the
-    list still answers."""
+    repositories registered, each read once for every org; a count that is not read is a
+    null usage marked unread, and the list still answers."""
     from unittest.mock import AsyncMock
 
     from server.code.app.index import repo_registry
@@ -809,8 +809,9 @@ def test_tenant_quota_list_answers_each_orgs_limits_beside_its_usage(
         return {("acme", "documents"): 4, ("beta", "documents"): None}
 
     usages = AsyncMock(side_effect=counted)
+    repos = AsyncMock(return_value={"acme": 2, "beta": 0})
     monkeypatch.setattr(org_quota, "counted_usages", usages)
-    monkeypatch.setattr(repo_registry, "active_count", AsyncMock(side_effect=[2, 0]))
+    monkeypatch.setattr(repo_registry, "active_counts", repos)
 
     r = client.post("/v1/admin/tenant_quota.list", json={"orgs": ["beta", "acme", "acme"]})
 
@@ -826,28 +827,38 @@ def test_tenant_quota_list_answers_each_orgs_limits_beside_its_usage(
         "default": 1000,
         "limit": 5,
         "usage": 4,
+        "usage_unread": False,
         "ratio": 0.8,
         "enforced": True,
     }
     assert (acme["memories"]["limit"], acme["memories"]["ratio"]) == (0, None)
     assert (acme["code_repos"]["usage"], acme["code_repos"]["ratio"]) == (2, 0.1)
     beta = {u["unit"]: u for u in body["orgs"][1]["units"]}
-    assert (beta["documents"]["usage"], beta["documents"]["ratio"]) == (None, None)
-    assert usages.await_args.args == (["acme", "beta"],)
+    # Not counted yet: no usage, and nothing unread.
+    assert (beta["documents"]["usage"], beta["documents"]["usage_unread"]) == (None, False)
+    assert usages.await_args.args == repos.await_args.args == (["acme", "beta"],)
     assert tags == ["admin.tenant_quota_list"]
     monkeypatch.setattr(
         org_quota, "counted_usages", AsyncMock(side_effect=RuntimeError("postgres down"))
     )
+    r = client.post("/v1/admin/tenant_quota.list", json={"orgs": ["acme"]})
+    assert r.status_code == 200
+    (acme_org,) = r.json()["orgs"]
+    assert [(u["unit"], u["usage"], u["usage_unread"]) for u in acme_org["units"]] == [
+        ("memories", None, True),
+        ("documents", None, True),
+        ("code_repos", 2, False),
+    ]
     monkeypatch.setattr(
-        repo_registry, "active_count", AsyncMock(side_effect=RuntimeError("registry down"))
+        repo_registry, "active_counts", AsyncMock(side_effect=RuntimeError("registry down"))
     )
     r = client.post("/v1/admin/tenant_quota.list", json={"orgs": ["acme"]})
     assert r.status_code == 200
     (acme_org,) = r.json()["orgs"]
-    assert [(u["unit"], u["usage"], u["limit"]) for u in acme_org["units"]] == [
-        ("memories", None, 0),
-        ("documents", None, 5),
-        ("code_repos", None, 20),
+    assert [(u["unit"], u["usage"], u["usage_unread"], u["limit"]) for u in acme_org["units"]] == [
+        ("memories", None, True, 0),
+        ("documents", None, True, 5),
+        ("code_repos", None, True, 20),
     ]
     for bad in ({"orgs": []}, {"orgs": [""]}, {"orgs": ["o"] * 201}, {}):
         assert client.post("/v1/admin/tenant_quota.list", json=bad).status_code == 422
@@ -864,16 +875,16 @@ def test_tenant_quota_list_on_clickhouse_only_holds_only_the_repository_limit(
 
     org_quota.reset()
     monkeypatch.setattr(pg, "enabled", lambda: False)
-    monkeypatch.setattr(repo_registry, "active_count", AsyncMock(return_value=3))
+    monkeypatch.setattr(repo_registry, "active_counts", AsyncMock(return_value={"acme": 3}))
     r = client.post("/v1/admin/tenant_quota.list", json={"orgs": ["acme"]})
     assert r.status_code == 200
     body = r.json()
     assert body["authority"] == "clickhouse"
     units = body["orgs"][0]["units"]
-    assert [(u["unit"], u["enforced"], u["usage"]) for u in units] == [
-        ("memories", False, None),
-        ("documents", False, None),
-        ("code_repos", True, 3),
+    assert [(u["unit"], u["enforced"], u["usage"], u["usage_unread"]) for u in units] == [
+        ("memories", False, None, False),
+        ("documents", False, None, False),
+        ("code_repos", True, 3, False),
     ]
 
 

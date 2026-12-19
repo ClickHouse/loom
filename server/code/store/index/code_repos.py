@@ -9,6 +9,7 @@ its mirror without the sealed token.
 from __future__ import annotations
 
 import time
+from collections.abc import Sequence
 from typing import Any
 
 from server.code.store.index.base import CodeRepoBase
@@ -64,6 +65,24 @@ class CodeReposMixin(CodeRepoBase):
             params={"org": org},
         )
         return int((row or {}).get("n") or 0)
+
+    async def active_code_repo_counts(self, orgs: Sequence[str]) -> dict[str, int]:
+        """`active_code_repo_count` of each of `orgs`, in one statement: 0 for one with
+        none, and no read for no org."""
+        counts = dict.fromkeys(orgs, 0)
+        if not counts:
+            return counts
+        if pg.enabled():
+            counts.update(await pg_code_repos.active_counts(list(counts)))
+            return counts
+        rows = await self._ch.query_all(
+            "SELECT org, count() AS n FROM loom.code_repos FINAL"
+            " WHERE org IN {orgs:Array(String)} AND active AND row_kind != 'access'"
+            " GROUP BY org",
+            params={"orgs": list(counts)},
+        )
+        counts.update({str(r["org"]): int(r["n"]) for r in rows})
+        return counts
 
     async def code_repo_row(self, org: str, ns: str) -> dict[str, Any] | None:
         """The namespace's registry row, every column (a new version mirrors it whole)."""

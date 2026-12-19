@@ -889,23 +889,32 @@ async def admin_tenant_quota_list(
     (docs/architecture/org-quotas.md).
 
     An org that refuses the caller is left out, as if it were not named. A count that cannot
-    be read is answered as a null usage: memories and documents when Postgres does not
-    answer, code_repos when the repository registry does not.
+    be read is answered as a null usage marked `usage_unread`: memories and documents when
+    Postgres does not answer, code_repos when the repository registry does not.
     """
-    from server.core import org_quota, pg
+    from server.code.app.index import repo_registry
+    from server.core import org_quota
 
     set_query_tag("admin.tenant_quota_list")
     readable = await admitted_orgs(info, input.orgs)
-    counted, registered = await asyncio.gather(_counted_usages(readable), _repo_counts(readable))
+    counted, registered = await asyncio.gather(
+        _unless_unread(org_quota.counted_usages(readable), "org usage counts"),
+        _unless_unread(repo_registry.active_counts(readable), "repository counts"),
+    )
+    unread = {
+        *(org_quota.COUNTED_UNITS if counted is None else ()),
+        *((org_quota.CODE_REPOS,) if registered is None else ()),
+    }
     units: dict[str, list[TenantQuotaStanding]] = {org: [] for org in readable}
-    for s in org_quota.standings(readable, counted, registered):
+    for s in org_quota.standings(readable, counted or {}, registered or {}):
         units[s.org].append(
             TenantQuotaStanding(
-                unit=s.unit,  # type: ignore[arg-type]  # one of org_quota.UNITS
+                unit=s.unit,
                 own=s.own,
                 default=s.default,
                 limit=s.limit,
                 usage=s.usage,
+                usage_unread=s.unit in unread,
                 ratio=s.ratio,
                 enforced=s.enforced,
             )
@@ -917,37 +926,13 @@ async def admin_tenant_quota_list(
     )
 
 
-async def _counted_usages(orgs: list[str]) -> dict[tuple[str, str], int | None]:
-    """`org_quota.counted_usages`, or none when Postgres does not answer."""
-    from server.core import org_quota
-
+async def _unless_unread[T](read: Awaitable[T], what: str) -> T | None:
+    """What `read` answers, or None when it fails."""
     try:
-        return await org_quota.counted_usages(orgs)
-    except Exception as e:  # noqa: BLE001 — unread counts leave usage null; the limits answer
-        log.warning("admin: the org usage counts were not read (%s)", type(e).__name__)
-        return {}
-
-
-async def _repo_counts(orgs: list[str]) -> dict[str, int]:
-    """Each org's active repository indexes, `_ORG_CHECKS_AT_ONCE` orgs at a time, or none
-    when the registry does not answer for one."""
-    from server.code.app.index import repo_registry
-
-    at_once = asyncio.Semaphore(_ORG_CHECKS_AT_ONCE)
-
-    async def count(org: str) -> int:
-        async with at_once:
-            return await repo_registry.active_count(org)
-
-    counts = [asyncio.create_task(count(org)) for org in orgs]
-    try:
-        return dict(zip(orgs, await asyncio.gather(*counts), strict=True))
-    except Exception as e:  # noqa: BLE001 — an unread registry leaves code_repos usage null
-        log.warning("admin: the repository counts were not read (%s)", type(e).__name__)
-        return {}
-    finally:
-        for task in counts:  # a done count ignores it
-            task.cancel()
+        return await read
+    except Exception as e:  # noqa: BLE001 — an unread count leaves usage null; the limits answer
+        log.warning("admin: the %s were not read (%s)", what, type(e).__name__)
+        return None
 
 
 @admin_router.post("/v1/admin/tenant_inflight.set")

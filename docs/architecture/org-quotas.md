@@ -139,7 +139,7 @@ is fixed, not a setting. Three places show it:
   ([runbook](../operations/alerts.md#loomquotanear)).
 - `ops.incidents`. A call naming its org lists one `quota` entry per unit the org is near:
   `warn` below the limit, `error` at or past it, with the share the org holds and never
-  its count, since any viewer of the org polls it.
+  its count, since any viewer of the org polls it. A unit whose limit is 0 is not read.
 - The Orgs page, below.
 
 `code_repos` has no gauge, since no worker counts repository indexes in both modes, and
@@ -149,20 +149,21 @@ it beside the other units.
 ## Orgs page
 
 A platform admin's Orgs page shows each org's limits in a Limits column: per unit, usage
-over the limit with its share, "no limit", or "usage not counted yet" for an org the
-recount has not counted. At 80% or more the cell adds "near limit", and at or past the
-limit "at limit", in words beside the icon, so the state does not rest on colour. Set
-limit… on a row's menu sets or clears an org's own limit through
-`/v1/admin/tenant_quota.set`.
+over the limit with its share, "no limit", "usage not counted yet" for an org the recount
+has not counted, or "usage unavailable" when its count could not be read. At 80% or more
+the cell adds "near limit" beside a warning icon, and at or past the limit "at limit"
+beside an error icon, so the state does not rest on colour. Set limit… on a row's menu
+sets or clears an org's own limit through `/v1/admin/tenant_quota.set`.
 
 The page reads the column from `POST /v1/admin/tenant_quota.list`, one page of orgs (at
 most 200) a call: for each org the caller may read, each unit's own and default limit, the
 limit in force, the usage and its ratio, and whether the limit holds here. An org that
-refuses the caller is left out. A count that cannot be read answers a null usage and the rest still
-answers. On a ClickHouse-only deployment the answer's `authority` is `clickhouse`: the
-column says that org memory and document limits need the Postgres memory authority, and
-Set limit… offers only `code_repos`. A server that does not serve the route (an older
-build during a rolling upgrade) or refuses it shows the page without the column.
+refuses the caller is left out. A count that cannot be read answers a null usage with
+`usage_unread` set, and the rest still answers. On a ClickHouse-only deployment the
+answer's `authority` is `clickhouse`: the column says that org memory and document limits
+need the Postgres memory authority, and Set limit… offers only `code_repos`. A server that
+does not serve the route (an older build during a rolling upgrade) or refuses it shows the
+page without the column.
 
 ## Self-service sign-up
 

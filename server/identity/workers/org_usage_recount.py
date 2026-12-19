@@ -16,8 +16,8 @@ corrected and counted in `loom.org_usage.recount_drift`. A count past
 `loom.org_usage.recount_timeouts`; the org keeps its counters (and, if never counted, stays
 unchecked), this process passes it over for `org_usage_recount_interval_s`, and
 `loom org-usage recount --org` counts it with no bound. At most every `NEAR_EVERY_S` a
-pass that counted then publishes how many orgs hold `org_quota.NEAR_RATIO` or more of a
-memories or documents limit (`loom.quota.orgs_near`, which `LoomQuotaNear` reads).
+pass past the older-build gate publishes how many orgs hold `org_quota.NEAR_RATIO` or more
+of a memories or documents limit (`loom.quota.orgs_near`, which `LoomQuotaNear` reads).
 """
 
 from __future__ import annotations

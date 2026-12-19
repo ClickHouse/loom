@@ -100,7 +100,8 @@ class TenantQuotaSetInput(BaseModel):
 
 
 class TenantQuotaListInput(BaseModel):
-    """The orgs whose limits and usage to list: one page of `org.list` at most."""
+    """The orgs whose limits and usage to list: at most 200 (the dashboard sends one page
+    of `org.list` at its default size)."""
 
     orgs: list[Annotated[str, Field(min_length=1, max_length=256)]] = Field(
         min_length=1, max_length=200, fail_fast=True
@@ -407,6 +408,10 @@ class TenantQuotaStanding(BaseModel):
     limit: int
     # What the org holds; null while it is not counted, or when its count was not read.
     usage: int | None
+    # True when the count could not be read, so a null usage is unknown rather than not
+    # counted yet: memories and documents when Postgres did not answer, code_repos when the
+    # repository registry did not.
+    usage_unread: bool
     # usage / limit; null with no usage or a limit of 0.
     ratio: float | None
     # False for memories and documents on a ClickHouse-only deployment, which holds no

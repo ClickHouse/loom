@@ -195,8 +195,11 @@ async def _quota(org: str) -> list[OpsIncident]:
     from server.code.app.index import repo_registry
     from server.core import org_quota
 
+    # A limit of 0 holds nothing, so no unit under one is read.
+    held = {unit for unit in org_quota.UNITS if org_quota.limit(org, unit) > 0}
     usages, repos = await asyncio.gather(
-        org_quota.counted_usages([org]), repo_registry.active_count(org)
+        org_quota.counted_usages([] if held.isdisjoint(org_quota.COUNTED_UNITS) else [org]),
+        repo_registry.active_counts([org] if org_quota.CODE_REPOS in held else []),
     )
     return [
         OpsIncident(
@@ -205,7 +208,7 @@ async def _quota(org: str) -> list[OpsIncident]:
             severity="error" if s.at_limit else "warn",
             detail=f"{s.percent}% of the org's {s.unit} limit",
         )
-        for s in org_quota.standings([org], usages, {org: repos})
+        for s in org_quota.standings([org], usages, repos)
         if s.near
     ]
 

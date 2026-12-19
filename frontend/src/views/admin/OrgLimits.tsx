@@ -42,12 +42,13 @@ function withheld(e: unknown): boolean {
 
 /**
  * The limits of the orgs the page lists: null until the first answer, "hidden" once the
- * server withholds them. `read` asks for the named orgs (one page of `org.list`) and keeps
- * the orgs read before unless `replace`.
+ * server withholds them. `read` asks for the named orgs (one page of `org.list`) and merges
+ * the answer by org name, whichever read finishes first: a row reads only its own org, and
+ * the caller's `signal` drops a read for a list it replaced.
  */
 export function useOrgLimits() {
   const [limits, setLimits] = useState<OrgLimits | "hidden" | null>(null);
-  const read = useCallback((names: string[], replace: boolean, signal?: AbortSignal) => {
+  const read = useCallback((names: string[], signal?: AbortSignal) => {
     if (names.length === 0) return;
     listQuotas(names, signal)
       .then((answer) =>
@@ -55,7 +56,7 @@ export function useOrgLimits() {
           authority: answer.authority,
           nearRatio: answer.near_ratio,
           orgs: {
-            ...(replace || cur === null || cur === "hidden" ? {} : cur.orgs),
+            ...(cur === null || cur === "hidden" ? {} : cur.orgs),
             ...Object.fromEntries(answer.orgs.map((o) => [o.org, o.units])),
           },
         })),
@@ -78,7 +79,12 @@ function limitState(s: QuotaStanding, nearRatio: number): "at limit" | "near lim
 
 function LimitFigure({ standing: s, nearRatio }: { standing: QuotaStanding; nearRatio: number }) {
   if (s.limit <= 0) return <span>{s.unit === "code_repos" ? "none allowed" : "no limit"}</span>;
-  if (s.usage === null) return <span>usage not counted yet, limit {s.limit.toLocaleString()}</span>;
+  if (s.usage === null)
+    return (
+      <span>
+        {s.usage_unread ? "usage unavailable" : "usage not counted yet"}, limit {s.limit.toLocaleString()}
+      </span>
+    );
   const figure = `${s.usage.toLocaleString()} / ${s.limit.toLocaleString()} (${Math.floor((s.usage * 100) / s.limit)}%)`;
   const state = limitState(s, nearRatio);
   if (state === null) return <span>{figure}</span>;
@@ -86,7 +92,7 @@ function LimitFigure({ standing: s, nearRatio }: { standing: QuotaStanding; near
     <span className="inline-flex items-center gap-1">
       {`${figure} `}
       <Icon
-        name="warning"
+        name={state === "at limit" ? "cross" : "warning"}
         size="xs"
         color={state === "at limit" ? "var(--color-danger)" : "var(--color-warn)"}
         aria-hidden="true"

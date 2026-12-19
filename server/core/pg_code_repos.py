@@ -234,6 +234,17 @@ async def active_count(org: str) -> int:
     return int(n or 0)
 
 
+async def active_counts(orgs: Sequence[str]) -> dict[str, int]:
+    """`active_count` of each of `orgs` holding a row, in one statement."""
+    await _copied()
+    rows = await pg.fetch(
+        "SELECT org, count(*) AS n FROM loom.code_repos "
+        "WHERE org = ANY($1::text[]) AND active AND row_kind <> 'access' GROUP BY org",
+        pg.storable(orgs),
+    )
+    return {str(r["org"]): int(r["n"]) for r in rows}
+
+
 async def row(org: str, namespace: str) -> dict[str, Any] | None:
     """The namespace's head row, every column; None for none."""
     await _copied()

@@ -70,7 +70,7 @@ def _clean(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr("server.auth.sharing.readable", AsyncMock(return_value=[]))
     # The org's limits' usage: none counted, no repository.
     monkeypatch.setattr(org_quota, "counted_usages", AsyncMock(return_value={}))
-    monkeypatch.setattr(repo_registry, "active_count", AsyncMock(return_value=0))
+    monkeypatch.setattr(repo_registry, "active_counts", AsyncMock(return_value={}))
     org_quota.reset()
     provider_health.reset()
     degradations.begin()
@@ -680,7 +680,7 @@ def _usage(monkeypatch: pytest.MonkeyPatch, documents: int, repos: int = 0) -> A
     """The org's counted documents and its repository indexes; the counts read."""
     counts = AsyncMock(return_value={("acme", "documents"): documents})
     monkeypatch.setattr(org_quota, "counted_usages", counts)
-    monkeypatch.setattr(repo_registry, "active_count", AsyncMock(return_value=repos))
+    monkeypatch.setattr(repo_registry, "active_counts", AsyncMock(return_value={"acme": repos}))
     return counts
 
 
@@ -733,9 +733,9 @@ async def test_another_orgs_call_reads_its_own_usage_and_lists_no_quota(monkeypa
     """The read is cached per org: a call of another org within the TTL reads that org's
     usage and is never served the first org's incident."""
     monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(settings, "org_default_max_documents", 1000)
     _ch(monkeypatch)
     counts = _usage(monkeypatch, 900)
-    org_quota.set_limit("acme", "documents", 1000)
 
     acme = await _incidents()
     other = await _incidents(org="other", auth=_token(org="other"))
@@ -747,8 +747,24 @@ async def test_another_orgs_call_reads_its_own_usage_and_lists_no_quota(monkeypa
 
 
 @pytest.mark.asyncio
+async def test_a_unit_whose_limit_is_0_is_not_read(monkeypatch) -> None:
+    """No memories or documents limit and a repository limit of 0: neither count is read
+    (an empty list of orgs sends no statement)."""
+    monkeypatch.setattr(settings, "code_self_service_max_repos", 0)
+    _ch(monkeypatch)
+    counts = _usage(monkeypatch, 900, repos=5)
+
+    out = await _incidents()
+
+    assert out.incidents == []
+    counts.assert_awaited_once_with([])
+    repo_registry.active_counts.assert_awaited_once_with([])
+
+
+@pytest.mark.asyncio
 async def test_an_unread_usage_lists_no_quota_and_is_named_in_degraded(monkeypatch) -> None:
     _ch(monkeypatch)
+    org_quota.set_limit("acme", "documents", 1000)
     monkeypatch.setattr(
         org_quota, "counted_usages", AsyncMock(side_effect=BackendUnavailableError("down"))
     )

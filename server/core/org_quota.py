@@ -23,7 +23,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 from server.core import pg
 from server.core import runtime_overrides as ro
@@ -32,11 +32,12 @@ from server.settings import settings
 
 log = logging.getLogger("loom.org_quota")
 
-MEMORIES = "memories"
-DOCUMENTS = "documents"
-CODE_REPOS = "code_repos"
-COUNTED_UNITS = (MEMORIES, DOCUMENTS)
-UNITS = (*COUNTED_UNITS, CODE_REPOS)
+Unit = Literal["memories", "documents", "code_repos"]
+MEMORIES: Final = "memories"
+DOCUMENTS: Final = "documents"
+CODE_REPOS: Final = "code_repos"
+COUNTED_UNITS: Final[tuple[Unit, ...]] = (MEMORIES, DOCUMENTS)
+UNITS: Final[tuple[Unit, ...]] = (*COUNTED_UNITS, CODE_REPOS)
 # The share of a limit at which an org is near it.
 NEAR_RATIO: Final = 0.8  # not a setting: the share LoomQuotaNear and the Orgs page document
 
@@ -109,7 +110,7 @@ class Standing:
     """One org's limit in one unit beside what it holds."""
 
     org: str
-    unit: str
+    unit: Unit
     # The org's own limit; None while the default applies.
     own: int | None
     default: int
@@ -199,37 +200,46 @@ async def counted_usages(orgs: Sequence[str]) -> dict[tuple[str, str], int | Non
     on a ClickHouse-only deployment, which reads nothing."""
     if not pg.enabled() or not orgs:
         return {}
-    rows = await pg.fetch(_USAGES_SQL, list(orgs))
+    rows = await pg.fetch(_USAGES_SQL, pg.storable(orgs))
     return {(str(r["org"]), str(r["unit"])): int(r["n"]) if r["counted"] else None for r in rows}
 
 
-# The counted orgs at or above `$2` in a unit, a floor no limit's near share is under.
+# The counted orgs of the units in `$1` at or above their unit's floor: `$2` for memories,
+# `$3` for documents.
 _NEAR_SQL = (
     "SELECT org, unit, sum(n)::bigint AS n FROM loom.org_usage_counts "
     "WHERE unit = ANY($1::text[]) GROUP BY org, unit "
-    "HAVING max(counted_at) IS NOT NULL AND sum(n) >= $2"
+    "HAVING max(counted_at) IS NOT NULL "
+    "AND sum(n) >= CASE unit WHEN 'memories' THEN $2::bigint ELSE $3::bigint END"
 )
 
 
 async def near_counts() -> dict[str, int]:
     """For each counted unit, how many counted orgs hold `NEAR_RATIO` or more of their
     limit, their own or the default (a limit of 0 holds none). One statement over the
-    whole table, which keeps to the orgs past the lowest near share of any limit set and
-    runs not at all while none is; it raises when it fails."""
-    near = dict.fromkeys(COUNTED_UNITS, 0)
-    limits = [default_limit(unit) for unit in COUNTED_UNITS]
-    limits += [n for (_, unit), n in _limits.items() if unit in near]
-    floor = min((n for n in limits if n > 0), default=0)
-    if floor == 0:
+    whole table, which keeps to the orgs past the near share of their unit's lowest limit,
+    leaves out a unit with no limit and runs not at all while neither has one; it raises
+    when it fails."""
+    near: dict[str, int] = dict.fromkeys(COUNTED_UNITS, 0)
+    lowest = {unit: _lowest_limit(unit) for unit in COUNTED_UNITS}
+    units = [unit for unit, n in lowest.items() if n > 0]
+    if not units:
         return near
-    # Rounded down, so no org at a limit's near share is left out.
-    rows = await pg.fetch(_NEAR_SQL, list(COUNTED_UNITS), int(NEAR_RATIO * floor))
-    for r in rows:
-        org, unit = str(r["org"]), str(r["unit"])
+    # Rounded down, so no org at the near share of a unit's lowest limit is left out.
+    floors = [int(NEAR_RATIO * lowest[unit]) for unit in (MEMORIES, DOCUMENTS)]
+    for r in await pg.fetch(_NEAR_SQL, units, *floors):
+        org, unit = str(r["org"]), r["unit"]
         own = _limits.get((org, unit))
         if Standing(org, unit, own, default_limit(unit), int(r["n"]), True).near:
             near[unit] += 1
     return near
+
+
+def _lowest_limit(unit: str) -> int:
+    """The lowest limit any org is held to in `unit`, the default or an org's own; 0 with
+    none."""
+    limits = [default_limit(unit), *(n for (_, u), n in _limits.items() if u == unit)]
+    return min((n for n in limits if n > 0), default=0)
 
 
 async def refuse(org: str, unit: str, n: int, *, read: bool = False) -> None:

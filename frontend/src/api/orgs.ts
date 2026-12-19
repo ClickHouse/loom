@@ -89,6 +89,8 @@ export interface QuotaStanding {
   limit: number;
   /** Null while the org is not counted, or when its count was not read. */
   usage: number | null;
+  /** The count could not be read: a null usage is unknown, not uncounted. */
+  usage_unread: boolean;
   ratio: number | null;
   /** False for memories and documents on a ClickHouse-only deployment, which holds no org
    *  to them. */

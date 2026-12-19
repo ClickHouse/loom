@@ -172,7 +172,6 @@ export function Orgs() {
           setError(null);
           readLimits(
             page.orgs.map((o) => o.name),
-            true,
             signal,
           );
         })
@@ -252,10 +251,7 @@ export function Orgs() {
             ? { ...cur, orgs: [...cur.orgs, ...page.orgs], next_cursor: page.next_cursor }
             : cur,
         );
-        readLimits(
-          page.orgs.map((o) => o.name),
-          false,
-        );
+        readLimits(page.orgs.map((o) => o.name));
       })
       .catch((e) => toastError("Loading more orgs failed", e, { read: true }))
       .finally(() => setLoadingMore(false));
@@ -502,7 +498,7 @@ export function Orgs() {
           onSaved={(message) => {
             setDialog(null);
             toast(message, "ok");
-            readLimits([dialog.limit.name], false);
+            readLimits([dialog.limit.name]);
           }}
         />
       )}

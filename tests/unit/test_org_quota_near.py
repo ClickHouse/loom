@@ -140,11 +140,25 @@ async def test_near_counts_count_the_counted_orgs_at_80_percent_of_their_own_or_
         ],
     )
     assert await org_quota.near_counts() == {MEMS: 1, DOCS: 2}
-    ((sql, (units, floor)),) = db.sent
-    # Uncounted orgs are left out in the statement, and so are those under the lowest
-    # limit's near share.
-    assert "HAVING max(counted_at) IS NOT NULL AND sum(n) >= $2" in sql
-    assert units == [MEMS, DOCS] and floor == 8
+    ((sql, (units, *floors)),) = db.sent
+    # Uncounted orgs are left out in the statement, and so are those under the near share
+    # of their unit's lowest limit.
+    assert "HAVING max(counted_at) IS NOT NULL" in sql
+    assert "sum(n) >= CASE unit WHEN 'memories' THEN $2::bigint ELSE $3::bigint END" in sql
+    assert units == [MEMS, DOCS] and floors == [800, 8]
+
+
+@pytest.mark.asyncio
+async def test_near_counts_leave_out_a_unit_with_no_limit_and_keep_a_limit_of_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With no memories limit no memories row is read; a documents limit of 1 rounds its
+    floor to 0 and still counts the org that holds one document."""
+    org_quota.set_limit("tiny", DOCS, 1)
+    db = _Pg(monkeypatch, [{"org": "tiny", "unit": DOCS, "n": 1}])
+    assert await org_quota.near_counts() == {MEMS: 0, DOCS: 1}
+    ((_, (units, *floors)),) = db.sent
+    assert units == [DOCS] and floors == [0, 0]
 
 
 @pytest.mark.asyncio

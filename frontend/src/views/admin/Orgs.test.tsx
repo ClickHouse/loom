@@ -490,6 +490,7 @@ const standing = (
     default: limit,
     limit,
     usage,
+    usage_unread: false,
     ratio: usage === null || limit === 0 ? null : usage / limit,
     enforced: true,
     ...over,
@@ -526,10 +527,32 @@ describe("Orgs limits", () => {
     expect(await axeViolations(container)).toEqual([]);
   });
 
-  it("says when an org is not counted yet", async () => {
-    api.listQuotas.mockResolvedValue(quotas({ acme: [standing("documents", null, 1000)] }));
+  it("says when an org is not counted yet, and when its count could not be read", async () => {
+    api.listQuotas.mockResolvedValue(
+      quotas({
+        acme: [standing("documents", null, 1000)],
+        beta: [standing("documents", null, 1000, { usage_unread: true })],
+      }),
+    );
     render(<Orgs />);
-    expect(await screen.findByText("usage not counted yet, limit 1,000")).toBeInTheDocument();
+    const table = await screen.findByRole("table", { name: "Orgs" });
+    const row = (name: string) => within(within(table).getByText(name).closest("tr")!);
+    expect(await row("acme").findByText("usage not counted yet, limit 1,000")).toBeInTheDocument();
+    expect(row("beta").getByText("usage unavailable, limit 1,000")).toBeInTheDocument();
+  });
+
+  it("keeps the orgs Load more read when the first page's limits answer last", async () => {
+    api.listOrgs.mockResolvedValueOnce({ orgs: [ROWS[0]], next_cursor: "acme" });
+    let firstPage: (answer: QuotaList) => void = () => {};
+    api.listQuotas.mockImplementationOnce(() => new Promise<QuotaList>((resolve) => (firstPage = resolve)));
+    render(<Orgs />);
+    api.listOrgs.mockResolvedValueOnce({ orgs: [ROWS[1]], next_cursor: "" });
+    api.listQuotas.mockResolvedValueOnce(quotas({ beta: units(10) }));
+    await userEvent.click(await screen.findByRole("button", { name: "Load more" }));
+    expect(await screen.findByText("10 / 1,000 (1%)")).toBeInTheDocument();
+    firstPage(quotas({ acme: units(820) }));
+    expect(await screen.findByText("820 / 1,000 (82%) near limit")).toBeInTheDocument();
+    expect(screen.getByText("10 / 1,000 (1%)")).toBeInTheDocument();
   });
 
   it("sets an org's own limit from its menu and redraws the row", async () => {

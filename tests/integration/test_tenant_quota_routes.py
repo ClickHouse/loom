@@ -1,8 +1,9 @@
 """An org's limits through the admin routes: a platform admin sets, lists and clears them
-(`/v1/admin/tenant_quota.set`, `/v1/admin/tenant_quota.list`), another process adopts the
-stored limit, an org admin may do neither, a ClickHouse-only server refuses a documents
-limit and changes nothing, and under the Postgres authority the list shows a counted org's
-usage, `ops.incidents` lists the org near its limit, and a write past it is refused."""
+(`/v1/admin/tenant_quota.set`, `/v1/admin/tenant_quota.list`), every process serves the
+limit once the override refresh has passed, an org admin may do neither, a ClickHouse-only
+server refuses a documents limit and changes nothing, and under the Postgres authority the
+list shows a counted org's usage, `ops.incidents` lists the org near its limit, a write
+past it is refused, and a revision, a delete and an erasure at the limit go through."""
 
 from __future__ import annotations
 
@@ -16,6 +17,7 @@ import pytest
 from server.core import org_quota, pg
 from server.core import runtime_overrides as ro
 from server.core.ch import get_client
+from tests.integration._eventually import eventually, overrides_adopted
 from tests.integration._resources import auth_on, unique_org
 
 pytestmark = pytest.mark.asyncio
@@ -52,30 +54,40 @@ async def _authority(url: str) -> str:
         return str((await c.get("/v1/health")).json().get("storage_authority"))
 
 
+async def _set(c: httpx.AsyncClient, headers: dict[str, str], body: dict[str, Any]) -> Any:
+    """`tenant_quota.set`'s answer, once every process serves the change: the one that took
+    it at once, the others at their next override refresh."""
+    r = await c.post("/v1/admin/tenant_quota.set", json=body, headers=headers)
+    assert r.status_code == 200, r.text[:300]
+    await overrides_adopted()
+    return r.json()
+
+
+async def _completed(c: httpx.AsyncClient, headers: dict[str, str], saga: dict[str, Any]) -> None:
+    """Wait for the erasure `saga` (`erasure.request`'s answer) to complete."""
+
+    async def done() -> bool:
+        body = {"erasure_id": saga["erasure_id"]}
+        r = await c.post("/v1/erasure.status", json=body, headers=headers)
+        return r.status_code == 200 and r.json()["status"] == "completed"
+
+    if saga["status"] != "completed":
+        await eventually(done, max_wait=120, description="the erasure to complete")
+
+
 async def test_a_platform_admin_sets_lists_and_clears_an_orgs_repository_limit(
     control_plane_url: str, mint_test_token: Any
 ) -> None:
-    """The repository limit holds in both modes: set, it is listed as the org's own and
-    stored for every process; cleared, the default applies again."""
+    """The repository limit holds in both modes: set, every process lists it as the org's
+    own once the refresh has passed; cleared, the default applies again."""
     org = unique_org("quota-repos")
     admin = _bearer(mint_test_token(org=org, roles=["platform_admin"]))
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=30) as c:
         before = await _listed(c, admin, org)
         default = before["code_repos"]["default"]
         assert before["code_repos"]["own"] is None and before["code_repos"]["limit"] == default
-        r = await c.post(
-            "/v1/admin/tenant_quota.set",
-            json={"org": org, "unit": "code_repos", "limit": 7},
-            headers=admin,
-        )
-        assert r.status_code == 200, r.text[:300]
-        assert r.json() == {
-            "ok": True,
-            "org": org,
-            "unit": "code_repos",
-            "limit": 7,
-            "previous": None,
-        }
+        set_ = await _set(c, admin, {"org": org, "unit": "code_repos", "limit": 7})
+        assert set_ == {"ok": True, "org": org, "unit": "code_repos", "limit": 7, "previous": None}
         listed = (await _listed(c, admin, org))["code_repos"]
         assert listed == {
             "unit": "code_repos",
@@ -83,18 +95,12 @@ async def test_a_platform_admin_sets_lists_and_clears_an_orgs_repository_limit(
             "default": default,
             "limit": 7,
             "usage": 0,
+            "usage_unread": False,
             "ratio": 0.0,
             "enforced": True,
         }
-        # Another process adopts the stored limit at its next override refresh.
-        stored = (await ro.load()).get(ro.TENANT_QUOTA, {})
-        assert stored.get((org, "code_repos")) == {"limit": 7}
-        r = await c.post(
-            "/v1/admin/tenant_quota.set",
-            json={"org": org, "unit": "code_repos", "clear": True},
-            headers=admin,
-        )
-        assert r.status_code == 200 and r.json()["previous"] == 7
+        cleared = await _set(c, admin, {"org": org, "unit": "code_repos", "clear": True})
+        assert cleared["previous"] == 7
         after = (await _listed(c, admin, org))["code_repos"]
         assert (after["own"], after["limit"]) == (None, default)
     assert (org, "code_repos") not in (await ro.load()).get(ro.TENANT_QUOTA, {})
@@ -149,8 +155,9 @@ async def test_under_postgres_a_counted_org_near_its_documents_limit_is_listed_a
     control_plane_url: str, mint_test_token: Any
 ) -> None:
     """At 4 of 5 documents the list shows usage 4 and ratio 0.8 and `ops.incidents` lists a
-    `quota` warning; the fifth is admitted, the sixth refused with the count it was checked
-    against, and a revision of a live document still goes through."""
+    `quota` warning; the fifth is admitted and the sixth refused with the count it was
+    checked against. At the limit a revision, a delete and an erasure of the namespace still
+    go through, and the list follows each."""
     os.environ.get("LOOM_PG_DSN") or pytest.skip("LOOM_PG_DSN not set")
     if await _authority(control_plane_url) != "postgres":
         pytest.skip("the server under test is not of the Postgres authority")
@@ -164,12 +171,7 @@ async def test_under_postgres_a_counted_org_near_its_documents_limit_is_listed_a
         return await c.post("/v1/knowledge.add", json=body, headers=writer)
 
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=60) as c:
-        r = await c.post(
-            "/v1/admin/tenant_quota.set",
-            json={"org": org, "unit": "documents", "limit": 5},
-            headers=admin,
-        )
-        assert r.status_code == 200, r.text[:300]
+        await _set(c, admin, {"org": org, "unit": "documents", "limit": 5})
         for i in range(4):
             assert (await add(c, i)).status_code == 200
         # The recount worker counts the org; the workers are off here.
@@ -199,3 +201,18 @@ async def test_under_postgres_a_counted_org_near_its_documents_limit_is_listed_a
         assert detail["code"] == "QUOTA_EXCEEDED"
         assert (detail["unit"], detail["limit"], detail["usage"]) == ("documents", 5, 5)
         assert (await add(c, 0, content="revised text")).status_code == 200
+        gone = {"org": org, "namespace": "docs", "source_uri": "doc-0"}
+        deleted = await c.post("/v1/knowledge.delete", json=gone, headers=writer)
+        assert deleted.status_code == 200 and deleted.json()["outcome"] == "deleted"
+        assert (await _listed(c, admin, org))["documents"]["usage"] == 4
+        assert (await add(c, 5)).status_code == 200
+        erasure = {
+            "org": org,
+            "scope_type": "namespace",
+            "scope_value": "docs",
+            "requester": "ops@example.com",
+        }
+        erased = await c.post("/v1/erasure.request", json=erasure, headers=writer)
+        assert erased.status_code == 200, erased.text[:300]
+        await _completed(c, writer, erased.json())
+        assert (await _listed(c, admin, org))["documents"]["usage"] == 0
