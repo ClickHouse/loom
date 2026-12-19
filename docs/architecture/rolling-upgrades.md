@@ -10539,8 +10539,8 @@ in ClickHouse as before.
      since N-1 ignores it. `tests/unit/test_knowledge_source_copy_reads.py` and
      `tests/unit/test_repo_documents.py` check N's side; the mixed-version gate does not
      check this rule.
-512. **Relation fields of the namespace ontology wait for the whole fleet** (migration
-     282, seven columns of `loom.namespace_ontology` with defaults; no `rmt_carry`): N-1
+513. **Relation fields of the namespace ontology wait for the whole fleet** (migration
+     283, seven columns of `loom.namespace_ontology` with defaults; no `rmt_carry`): N-1
      reads and writes the table as before, and its insert leaves the new columns at their
      defaults. N's `namespace.register_ontology` that sends a relation field (`inverse`,
      `direction`, `authority_class`, `from_types`, `to_types`, `attributes` or `aliases`)
