@@ -11138,6 +11138,7 @@ in ClickHouse as before.
      `tests/unit/test_analysis_boundary.py`, `tests/unit/test_sql_surface.py`,
      `tests/unit/test_live_checklist_unit.py` and `tests/integration/test_analyst_profile.py`
      check N's side; the mixed-version gate does not check this rule.
+
 537. **Decision people tags carry through every write** (migration
      `298_decision_lineage.sql`, `DECISION_LINEAGE_MIGRATION` in
      `server/memory/domain/decision_schema.py`): the migration adds the
