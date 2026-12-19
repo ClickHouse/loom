@@ -21,7 +21,7 @@ import pytest
 from fastapi import HTTPException
 
 import server.auth.self_signup as ss
-from server.erasure.store.census import census_tables, namespace_tables
+from server.erasure.store.census import SEED_DOCUMENTS, census_tables, namespace_tables
 from server.identity.store import namespace_census
 from tests.unit import clickhouse_local
 
@@ -293,6 +293,7 @@ def test_the_lookup_leaves_out_only_the_tables_it_names() -> None:
         "loom.decision_sources",  # its own predicate: a decision's edges, by either namespace
         "loom.document_links",  # its own predicate: a page's edges, by either namespace
         "loom.document_link_targets",  # the same edges, ordered by their target
+        SEED_DOCUMENTS,  # the seed documents sit in the control-state store, keyed seed/<org>:<ns>
     }
     assert {"loom.memory", "loom.documents", "loom.chunks", "loom.code_chunks"} <= read
 

@@ -135,7 +135,8 @@ class DependentsResult:
     misses_tombstoned: int = 0
     misses_refreshed: int = 0  # verdict rewritten under the same site key
     errors: int = 0
-    retry_paths: list[str] = field(default_factory=list)
+    retry_paths: list[str] = field(default_factory=list)  # not done: retried later
+    failed_paths: list[str] = field(default_factory=list)  # attempted, failed: retried too
     by_source: dict[str, int] = field(default_factory=dict)  # a/b/d -> paths
     ms: int = 0
 
@@ -303,12 +304,21 @@ async def _rewrite_owed(
 async def enqueue_pending(
     repo: Any, org: str, ns: str, overflow: list[str], *, head: str, pending_max: int
 ) -> tuple[int, int, int]:
-    """Merge `overflow` into the queue; (queued now, queue size, dropped now)."""
+    """Merge `overflow` into the queue; (queued now, queue size, dropped now).
+
+    Entries already queued are inherited work this step did not derive and must not be
+    evicted: the queue keeps them first and fills its remaining room with the new
+    overflow, dropping only the overflow with no room. A caller whose overflow was
+    dropped reports `dropped` (the full build follows), and the owed record keeps the
+    work recovery replays."""
     existing, detail = await read_pending(repo, org, ns)
-    merged = sorted(set(existing) | set(overflow))
-    dropped = max(0, len(merged) - int(pending_max))
-    merged = merged[: int(pending_max)]
-    queued = len(set(merged) - set(existing))
+    kept = sorted(set(existing))
+    new = sorted(set(overflow) - set(kept))
+    room = max(0, int(pending_max) - len(kept))
+    take, dropped_paths = new[:room], new[room:]
+    merged = sorted(set(kept) | set(take))
+    queued = len(take)
+    dropped = len(dropped_paths)
     await write_pending(
         repo,
         org,
@@ -318,6 +328,24 @@ async def enqueue_pending(
         dropped_total=int(detail.get("dropped_total") or 0) + dropped,
     )
     return queued, len(merged), dropped
+
+
+async def enqueue_pending_within_room(
+    repo: Any, org: str, ns: str, overflow: list[str], *, head: str, pending_max: int
+) -> tuple[int, int, list[str]]:
+    """`enqueue_pending` for a caller that keeps its own cursor and can wait: it queues
+    what the queue has room for, evicts no queued path and counts nothing as dropped.
+    Returns (queued now, queue size, the paths it had no room for, in path order)."""
+    existing, _ = await read_pending(repo, org, ns)
+    room = max(0, int(pending_max) - len(existing))
+    new = sorted(set(overflow) - set(existing))
+    taken, refused = new[:room], new[room:]
+    if not taken:
+        return 0, len(existing), refused
+    queued, total, _ = await enqueue_pending(
+        repo, org, ns, taken, head=head, pending_max=pending_max
+    )
+    return queued, total, refused
 
 
 # ---------------------------------------------------------------------------
@@ -460,6 +488,7 @@ async def _reextract_one(
         except Exception as e:  # noqa: BLE001 — per path
             out.errors += 1
             out.retry_paths.append(path)
+            out.failed_paths.append(path)
             logger.warning("dependents: %s failed: %s", path, e)
             return
         if getattr(stats, "skipped", False):
@@ -468,6 +497,7 @@ async def _reextract_one(
         if getattr(stats, "error", ""):
             out.errors += 1
             out.retry_paths.append(path)
+            out.failed_paths.append(path)
             return
         out.reingested += 1
         out.edges_new += int(getattr(stats, "edges_new", 0))

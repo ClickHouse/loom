@@ -184,6 +184,26 @@ in ClickHouse as before.
    stage key until it completes. N-1 on the same stamp continues and completes it, and a
    symbol walk that N-1 completes has no edge walk; on another stamp N-1 restarts the heal
    from the recorded keys, as it does mid-walk.
+   The build-from-a-base state is one control-state document per namespace
+   (`seed/<org>:<namespace>`, `code/app/index/seed_state.py`), N's. A published branch's
+   chunk-id seed stays in its document as long as the namespace lives on one authority.
+   The feature ships in the first release after 1.4: the full stop from 1.4 puts no
+   earlier build beside it ([upgrades](../operations/upgrades.md#the-full-stop-from-14)),
+   so the gate that guarded a reader beside an older build stays dropped, and no earlier
+   upstream build wrote the seed rows the document replaces. A read of a namespace being
+   seeded is refused (`gates.refuse_unpublished`), and the answer of a read that a seed
+   started, went on or ended under is dropped (`gates.serve_published`, by the generation
+   of the seed document: its `(epoch, rev)`). A finish by a build that carries this rule
+   ends the seed state before it writes `git_head` (`bootstrap.finish_first_index`, by the
+   `seeded` its caller states), so a crash cannot leave the watermark published with the
+   seed still armed; `id_seed.refresh` completes a `finish` only for the document it read
+   at its `(epoch, rev)` whose recorded head is the namespace's `git_head`. The copy and
+   its heal run only while the base may still seed the branch (`seed._access_refusal`);
+   the check runs at the copy and before every later step a resume can start at, finish
+   included, so a base that stops qualifying during a seed discards the copy at the next
+   step (`seed._give_up`), which reserves `giving_up` from the phase and incarnation it
+   observed before it discards anything.
+   The mixed-version gate does not check this rule.
 5. **Signing keys:** rotate with `--activate-in` of at least twice the slowest keyring
    refresh interval (the command refuses less), so no process signs with a kid an N-1
    replica cannot verify yet.

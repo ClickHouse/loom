@@ -194,3 +194,10 @@ class TestContributorLab(unittest.TestCase):
         for row in invalid:
             with self.subTest(row=row), self.assertRaises(AssertionError):
                 _summary([row])
+
+    def test_both_sparse_checkouts_include_the_control_state_fake(self) -> None:
+        for name in ("http-contract.yml", "contributor-lab.yml"):
+            with self.subTest(workflow=name):
+                text = (_ROOT / ".github/workflows" / name).read_text()
+                self.assertEqual(text.count("tests/unit/ctl_fake.py"), 3)
+                self.assertIn("/tests/unit/ctl_fake.py", text)

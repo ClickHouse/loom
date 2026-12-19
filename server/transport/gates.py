@@ -524,6 +524,121 @@ async def authorize(
     _note_admitted(target)
 
 
+# The code ops that read a namespace's progress or registration, not its rows: a build
+# from a base is watched through them while it runs. Every other read-only `code.*` op
+# is refused for a namespace that is being seeded (`refuse_unpublished`).
+SEED_VISIBLE_OPS: Final[frozenset[str]] = frozenset(
+    {
+        "code.as_of",
+        "code.first_build",
+        "code.held_rebuilds",
+        "code.index_definitions",
+        "code.index_errors",
+        "code.index_status",
+        "code.lag",
+        "code.ledger_passes",
+        "code.repos",
+        "code.scip_status",
+    }
+)
+
+
+async def refuse_unpublished(op: Operation, input_obj: Any) -> None:
+    """A namespace being built from a base holds the base's copied rows before they are
+    reconciled at the branch head, and the copy was authorized for the copier, not for
+    the branch's readers: no code read serves them until the build publishes (`seeding`).
+    The refusal is the one gate both transports pass before the handler, so every read
+    op is covered and a new read op is covered by default, for the namespaces the input
+    names (`namespace`, `namespaces`). The input's own `namespace` passed the namespace gate
+    above, so it is checked as it stands; each name in `namespaces` is authorized by its
+    handler, after this gate, so they are checked here only when the caller reads every one:
+    a caller that cannot read one gets the handler's authorization refusal first, whatever
+    the others hold, never the refusal for a namespace it may not know of (`_readable`). A
+    call that names a `repo_group` is not checked here, the namespace it names included:
+    `groups.authorize` refuses a member the caller cannot read first, then one not
+    published, over every member, that namespace among them. A read that does not pass this
+    gate calls `common.require_published` itself: a namespace
+    a handler reads that the input does not name (a configured release branch, a trunk, a
+    `base_namespace`) is checked where the
+    handler reaches it (`search_fanout.authorize` refuses it, `search_fanout.readable_subset`
+    leaves it out), and so is each caller in process outside `server/code/` and
+    `server/transport/` (memory.ask's grounding, the decision extractor, the tracker's
+    duplicate check and test signal); `tests/unit/test_code_read_guard.py` lists them.
+    The check is of the moment before the handler: `serve_published` binds the answer to it.
+    Raises BackendUnavailableError, which names the retry."""
+    if not op.name.startswith("code.") or op.name in SEED_VISIBLE_OPS or not op.read_only:
+        return
+    from server.code.app.common import require_published, resolve_code_identity
+    from server.code.domain.repo_groups import named_group
+    from server.core.errors import LoomServerError
+
+    if named_group(getattr(input_obj, "repo_group", "")):
+        return  # `groups.authorize` refuses an unreadable member, then an unpublished one
+    if op.name in ("code.catch_up", "code.why"):
+        # These resolve their repository in the handler (`requested_repository`), by
+        # `repo` or a branch namespace, not from the default namespace the gate checked
+        # before. Check the repository they will read, after its authorization (the
+        # resolution keeps only a repository the caller reads): the default namespace
+        # may belong to another repository and its publication must not decide this one.
+        from server.code.app.repo_scope import requested_repository
+
+        try:
+            org, target = await requested_repository(input_obj)
+        except LoomServerError:
+            return  # the handler refuses a call that names no usable repository
+        if target is not None:
+            await require_published(org, [target.namespace])
+        return
+    listed = list(getattr(input_obj, "namespaces", None) or [])
+    named = getattr(input_obj, "namespace", "")
+    org = getattr(input_obj, "org", "")
+    # A call that lists none reads `namespace`, and a blank one lands on the deployment's
+    # default: every name the handler reads is resolved as it resolves it.
+    try:
+        fan = [resolve_code_identity(org, n) for n in listed]
+        single = [resolve_code_identity(org, named)] if named or not listed else []
+    except LoomServerError:
+        return  # the handler refuses a call that names no usable namespace
+    others = [p for p in fan if p not in single]
+    readable = await _readable(others)
+    if len(readable) < len(others):
+        return  # a name the caller cannot read: its handler's authorization refusal comes first
+    pairs = list(dict.fromkeys([*readable, *single]))
+    if pairs:
+        await require_published(pairs[0][0], [ns for _, ns in pairs])
+
+
+async def serve_published(op: Operation, input_obj: Any) -> Any:
+    """The handler's answer, for a call that passed `refuse_unpublished`, and only if the
+    namespaces it read are still published at the generation they were admitted at
+    (`common.bound_to_publication`): the gate's check and the handler's reads are separate
+    statements, and a build from a base that starts copying between them leaves rows in the
+    live tables that the heal has not reconciled. Raises BackendUnavailableError, which
+    names the retry, and drops the answer. Both transports run the handler through here;
+    callbacks the handler scheduled with `common.after_publication` (the search memo) run
+    only once this check passes."""
+    from server.code.app.common import bound_to_publication
+
+    async def read() -> Any:
+        await refuse_unpublished(op, input_obj)
+        return await op.handler(input_obj)
+
+    return await bound_to_publication(read)
+
+
+async def _readable(pairs: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """The (org, namespace) pairs the caller reads, in order. One it cannot read, or whose
+    grant could not be verified, is left out: the gate then does not check publication, and
+    its handler refuses it."""
+    import asyncio
+
+    from server.auth.authz import row_reach
+    from server.operations.base import Role
+
+    verdicts = await asyncio.gather(*(row_reach(org, ns, Role.VIEWER) for org, ns in pairs))
+    return [pair for pair, ok in zip(pairs, verdicts, strict=True) if ok]
+
+
 async def _end_with_instead(
     op: Operation, refusal: PermissionError, auth: AuthInfo, target: Target
 ) -> None:
@@ -623,15 +738,14 @@ async def admitted(op: Operation, auth: AuthInfo | None, target: Target, *, tran
 async def handled(
     op: Operation, auth: AuthInfo | None, target: Target | None, input_obj: Any, *, transport: str
 ) -> Any:
-    """The handler's answer. Once the handler has answered or failed, the call leaves
-    what its handler's own admission leaves (`_row_admitted`). A call a history rule
+    """The handler's answer, through the publication gate for the namespaces it reads
+    (`serve_published`). Once the handler has answered or failed, the call leaves what
+    its handler's own admission leaves (`_row_admitted`). A call a history rule
     refuses in its handler, after the handler's check (`policy_gate.gate_row`), leaves it
     too, as a call `policy` refuses has left what `admitted` wrote."""
     try:
-        # A check that admits the caller on a namespace is kept only while the handler
-        # runs: the stored answer of the call records what its handler asked.
         with request_work.handler_checks_noted():
-            result = await op.handler(input_obj)
+            result = await serve_published(op, input_obj)
     except Exception:  # raised again: the row is written for a call that failed too
         await _row_admitted(op, auth, target, transport=transport)
         raise

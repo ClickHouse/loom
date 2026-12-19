@@ -66,6 +66,9 @@ ORG_STEP: dict[str, str] = {
     "loom.instance_transfer_orgs": "instance_transfers.drop",
     "loom.instance_transfers": "instance_transfers.drop",
     "loom.instance_transfer_parts": "instance_transfers.drop",
+    # The org's seed documents (`seed/<org>:<namespace>`) are keys of the control-state
+    # table, no org column: the erase drops them through the backend.
+    "loom.control_state": "seed_state.forget_org",
 }
 
 # The targets of a refreshable view that rebuilds them whole from tables the delete takes,

@@ -650,6 +650,8 @@ _WRITES: dict[str, Any] = {
     "write_key_rows": lambda repo: repo.write_key_rows("k", {("o", "code-a"): ("v", "")}),
     "rewrite_state": lambda repo: repo.rewrite_state("o", "code-a", "k", "v"),
     "delete_state_keys": lambda repo: repo.delete_state_keys("o", "code-a", ["k"]),
+    "clear_state_if": lambda repo: repo.clear_state_if("o", "code-a", "k", "v"),
+    "set_state_if": lambda repo: repo.set_state_if("o", "code-a", "k", "v", "w"),
 }
 
 
@@ -675,6 +677,241 @@ async def test_every_code_store_write_checks_the_fenced_lease_first(write: str) 
     assert sent() == 2 * once
 
 
+@pytest.mark.asyncio
+async def test_set_state_if_is_one_conditional_insert_whose_filter_pins_the_value() -> None:
+    """The watermark's conditional write is one INSERT whose WHERE subquery compares the
+    row's current value: the check and the write are the same statement, never a read
+    then a write. The only read is the read-back that reports whether the row landed,
+    and it runs after the insert."""
+
+    class _CH:
+        def __init__(self) -> None:
+            self.executed: list[tuple[str, Any]] = []
+            self.reads = 0
+
+        async def query_one(self, sql: str, params: Any = None, **_: Any) -> Any:
+            self.reads += 1
+            joined = " ".join(sql.split())
+            self.executed.append((joined, params))
+            return {"v": 5} if "greatest(" in joined else None  # the version floor; no row
+
+        async def query_all(self, *_: Any, **__: Any) -> Any:
+            self.reads += 1
+            raise AssertionError("set_state_if must not read before the write")
+
+        async def execute(self, sql: str, params: Any = None, **_: Any) -> None:
+            self.executed.append((" ".join(sql.split()), params))
+
+    ch = _CH()
+    repo = CodeRepoBase(ch)
+    assert await repo.set_state_if("o", "code-a", "git_head", "", "h", "seeded") is False
+    sql, params = ch.executed[1]  # [0] is next_version's version read
+    assert sql.startswith("INSERT INTO loom.code_index_state")
+    assert "WHERE ifNull((SELECT state_value FROM loom.code_index_state FINAL" in sql
+    assert "), '') = {expect:String}" in sql, "a missing row reads as the empty value"
+    assert "= {expect:String}" in sql
+    assert params["expect"] == "" and params["value"] == "h"
+    assert ch.executed[2][0].startswith("SELECT max(version) AS v"), "the read-back lands after"
+
+
+@pytest.mark.asyncio
+async def test_a_conditional_write_names_its_detail_in_the_filter() -> None:
+    """QA R19 gap: the conditional write and the conditional clear pin the row's DETAIL
+    in their own filter — the SQL carries the detail predicate and the params name the
+    caller's detail, on the version+detail clear."""
+
+    class _CH:
+        def __init__(self) -> None:
+            self.executed: list[tuple[str, Any]] = []
+
+        async def query_one(self, sql: str, params: Any = None, **_: Any) -> Any:
+            self.executed.append((" ".join(sql.split()), params))
+            return {"v": 1}
+
+        async def execute(self, sql: str, params: Any = None, **_: Any) -> None:
+            self.executed.append((" ".join(sql.split()), params))
+
+    ch = _CH()
+    repo = CodeRepoBase(ch)  # type: ignore[arg-type]
+    await repo.clear_state_if(
+        "o", "code-a", "git_head", "h", expect_version=3, expect_detail="seeded"
+    )
+    insert = next(s for s, _ in ch.executed if s.startswith("INSERT INTO loom.code_index_state"))
+    params = next(p for s, p in ch.executed if s.startswith("INSERT INTO loom.code_index_state"))
+    assert "ifNull((SELECT detail FROM loom.code_index_state FINAL" in insert
+    assert "{expect_detail:String}" in insert
+    assert params["expect_detail"] == "seeded" and params["expect_version"] == 3
+
+
+@pytest.mark.asyncio
+async def test_the_read_back_of_a_refused_pinned_write_reads_no_another_lagging_row() -> None:
+    """The read-back reports THIS write's row: it matches the version this write computed
+    for itself. A lagging same-value, same-detail row that lands after the version filter
+    refused this insert (the pass whose row the filter refused, republishing the same
+    value) is a higher version than ours — matching value and detail alone would read it
+    as ours and report a landed write that never landed."""
+
+    class _CH:
+        def __init__(self) -> None:
+            self.read_back: tuple[str, Any] | None = None
+
+        async def query_one(self, sql: str, params: Any = None, **_: Any) -> Any:
+            joined = " ".join(sql.split())
+            if "greatest(" in joined:
+                return {"v": 1}  # next_version's floor
+            self.read_back = (joined, params)
+            # the store's data: our insert was refused by the version filter, so no
+            # row exists at our version; a same-value, same-detail row of another
+            # pass sits at a higher version
+            if "version = {v:UInt64}" in joined:
+                return None
+            return {"v": 1 << 62}
+
+        async def execute(self, sql: str, params: Any = None, **_: Any) -> None:
+            return None
+
+    ch = _CH()
+    repo = CodeRepoBase(ch)  # type: ignore[arg-type]
+    landed = await repo.set_state_if(
+        "o", "code-a", "git_head", "h", "h", detail="seeded", expect_version=3
+    )
+    assert landed is False, "the filter refused the insert; the lagging row is not ours"
+    joined, params = ch.read_back
+    assert "version = {v:UInt64}" in joined and params["v"] == 1
+
+
+@pytest.mark.asyncio
+async def test_a_version_pinned_conditional_write_pins_the_row_version_too() -> None:
+    """QA D6: with `expect_version` the filter also pins the row's version — a row
+    rewritten with the SAME value since the caller's read no longer matches, so a
+    resumed build's legitimately identical row survives the stale pass's write."""
+
+    class _CH:
+        def __init__(self) -> None:
+            self.executed: list[tuple[str, Any]] = []
+
+        async def query_one(self, sql: str, params: Any = None, **_: Any) -> Any:
+            self.executed.append((" ".join(sql.split()), params))
+            return {"v": 5} if "greatest(" in sql else None
+
+        async def query_all(self, *_: Any, **__: Any) -> Any:
+            raise AssertionError("set_state_if must not read before the write")
+
+        async def execute(self, sql: str, params: Any = None, **_: Any) -> None:
+            self.executed.append((" ".join(sql.split()), params))
+
+    ch = _CH()
+    repo = CodeRepoBase(ch)  # type: ignore[arg-type]
+    assert (
+        await repo.set_state_if("o", "code-a", "git_head", "h", "", "seeded", expect_version=7)
+        is False
+    )
+    sql, params = ch.executed[1]
+    assert sql.startswith("INSERT INTO loom.code_index_state")
+    assert "= {expect:String}" in sql, "the value stays pinned"
+    assert "AND ifNull((SELECT version FROM loom.code_index_state FINAL" in sql, (
+        "the version joins the filter"
+    )
+    assert "), 0) = {expect_version:UInt64}" in sql
+    assert params["expect_version"] == 7
+
+
+@pytest.mark.asyncio
+async def test_get_state_row_reads_the_final_row_value_and_version() -> None:
+    """`get_state_row` is one FINAL read of the row's value and version; a missing row is
+    `("", 0)`, the version a conditional write pins (a value-only pin would match a
+    resumed build's same-value row)."""
+
+    class _CH:
+        def __init__(self, row: Any = None) -> None:
+            self.row = row
+            self.queries: list[tuple[str, Any]] = []
+
+        async def query_one(self, sql: str, params: Any = None, **_: Any) -> Any:
+            self.queries.append((" ".join(sql.split()), params))
+            return self.row
+
+        async def execute(self, *_: Any, **__: Any) -> None:
+            raise AssertionError("get_state_row only reads")
+
+    ch = _CH({"state_value": "h", "version": 9})
+    repo = CodeRepoBase(ch)  # type: ignore[arg-type]
+    assert await repo.get_state_row("o", "code-a", "git_head") == ("h", 9)
+    sql, params = ch.queries[0]
+    assert sql.startswith("SELECT state_value, version FROM loom.code_index_state FINAL")
+    assert "state_key = {key:String}" in sql
+    assert params == {"org": "o", "ns": "code-a", "key": "git_head"}
+    assert await CodeRepoBase(_CH(None)).get_state_row("o", "code-a", "git_head") == ("", 0)  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+async def test_clear_state_if_is_a_tombstone_through_the_conditional_write() -> None:
+    """The watermark's conditional clear writes the empty value through `set_state_if`:
+    one newest row per key (no lightweight delete awaiting a merge), the filter pinning
+    the expected value. The only read is the write's own read-back, after the insert."""
+
+    class _CH:
+        def __init__(self) -> None:
+            self.executed: list[tuple[str, Any]] = []
+
+        async def query_one(self, sql: str, params: Any = None, **_: Any) -> Any:
+            joined = " ".join(sql.split())
+            self.executed.append((joined, params))
+            return {"v": 5} if "greatest(" in joined else None  # version floor; no row
+
+        async def query_all(self, *_: Any, **__: Any) -> Any:
+            raise AssertionError("clear_state_if must not read before the write")
+
+        async def execute(self, sql: str, params: Any = None, **_: Any) -> None:
+            self.executed.append((" ".join(sql.split()), params))
+
+    ch = _CH()
+    repo = CodeRepoBase(ch)  # type: ignore[arg-type]
+    await repo.clear_state_if("acme", "code-feat", "git_head", "c" * 40)
+    version_sql, _ = ch.executed[0]
+    assert version_sql.startswith("SELECT greatest("), "the version floor reads first"
+    sql, params = ch.executed[1]
+    assert sql.startswith("INSERT INTO loom.code_index_state")
+    assert "WHERE ifNull((SELECT state_value FROM loom.code_index_state FINAL" in sql
+    assert "), '') = {expect:String}" in sql, "a missing row reads as the empty value"
+    assert params["expect"] == "c" * 40 and params["value"] == ""
+    assert ch.executed[2][0].startswith("SELECT max(version) AS v"), "the read-back lands after"
+
+
+@pytest.mark.asyncio
+async def test_set_state_if_read_back_pins_the_write_detail() -> None:
+    """The read-back that reports a landed write matches its own detail: a lagging
+    same-value row written by another detail (another finish at the same head) is not
+    read as ours, so a write the filter refused still reports False."""
+
+    class _CH:
+        def __init__(self) -> None:
+            self.read_back: tuple[str, Any] | None = None
+
+        async def query_one(self, sql: str, params: Any = None, **_: Any) -> Any:
+            joined = " ".join(sql.split())
+            if "max(version)" in joined:
+                self.read_back = (joined, params)
+                # the INSERT was refused by its filter; a different-detail same-value
+                # row is the newest row of this key
+                return {"v": 0} if "detail = {detail:String}" in joined else {"v": 1 << 62}
+            return {"v": 1}  # next_version
+
+        async def execute(self, sql: str, params: Any = None, **_: Any) -> None:
+            return None
+
+    ch = _CH()
+    repo = CodeRepoBase(ch)  # type: ignore[arg-type]
+    landed = await repo.set_state_if(
+        "o", "code-a", "git_head", "expected-head", "same-head", detail="seeded"
+    )
+    assert landed is False
+    assert ch.read_back is not None
+    joined, params = ch.read_back
+    assert "state_value = {value:String}" in joined and "detail = {detail:String}" in joined
+    assert params["value"] == "same-head" and params["detail"] == "seeded"
+
+
 @pytest.mark.usefixtures("_vector_tables")
 @pytest.mark.asyncio
 async def test_a_chunk_insert_writes_no_twin_row_once_the_lease_is_lost() -> None:
@@ -689,7 +926,9 @@ async def test_a_chunk_insert_writes_no_twin_row_once_the_lease_is_lost() -> Non
     assert ch.tables == ["loom.code_chunks_m"], "the twin table's insert never went"
 
 
-@pytest.mark.parametrize("write", ["set_state", "delete_state_keys"])
+@pytest.mark.parametrize(
+    "write", ["set_state", "delete_state_keys", "clear_state_if", "set_state_if"]
+)
 @pytest.mark.asyncio
 async def test_a_client_retry_sent_after_the_lease_is_lost_never_reaches_the_server(
     monkeypatch: pytest.MonkeyPatch, write: str
@@ -713,5 +952,9 @@ async def test_a_client_retry_sent_after_the_lease_is_lost_never_reaches_the_ser
     fake.during = lost_in_flight
     with entry_lock.fenced(lease), pytest.raises(entry_lock.EntryLockLost):
         await _WRITES[write](CodeRepoBase(client))
-    writes = [sql for sql in fake.sent if sql == "insert" or sql.startswith("DELETE")]
+    writes = [
+        sql
+        for sql in fake.sent
+        if sql == "insert" or sql.startswith(("DELETE", "INSERT INTO loom.code_index_state"))
+    ]
     assert len(writes) == 1

@@ -1934,7 +1934,14 @@ def test_a_failed_saga_keeps_its_table_counts_when_the_bucket_cannot_be_listed(
     monkeypatch.setattr(saga.erasure_census, "object_residue", bucket_down)
     verify: dict[str, Any] = {}
     asyncio.run(saga._census_tail("o", "namespace", "a", verify, row={}, completed=set()))
-    assert verify["per_table"] == {"loom.chunks": 2} and verify["count"] == 2
+    assert (
+        verify["per_table"]
+        == {
+            "loom.chunks": 2,
+            erasure_census.SEED_DOCUMENTS: 0,
+        }
+        and verify["count"] == 2
+    )
     assert "verified_at" not in verify  # the bucket went uncounted
     # The failed checkpoint keeps those counts.
     assert saga._verify_columns(verify)["residue_count"] == 2
@@ -1961,7 +1968,7 @@ def test_an_evidence_census_keeps_the_table_counts_when_postgres_or_the_bucket_i
     monkeypatch.setattr(erasure_census, "pg_residue", pg_down)
     monkeypatch.setattr(erasure_census, "object_residue", bucket_down)
     assert asyncio.run(erasure_census.evidence_census("o", "namespace", "a")) == (
-        {"loom.chunks": 2},
+        {"loom.chunks": 2, erasure_census.SEED_DOCUMENTS: 0},
         {"postgres": pg_error, "bucket": down},
     )
     assert asyncio.run(erasure_census.evidence_census("o", "user_id", "u", spellings=["u"])) == (

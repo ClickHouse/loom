@@ -707,6 +707,180 @@ async def test_a_user_a_revoke_cannot_fence_is_refused(ch: _GrantsCH, reason: st
         await mover.check_fenceable(_GrantsCH([]), "loom_gone")
 
 
+class _SeedState:
+    """A control-state store holding the seed documents `docs`."""
+
+    def __init__(self, docs: list[Any]) -> None:
+        self.docs = docs
+
+    async def read_prefix(self, prefix: str) -> list[Any]:
+        return [d for d in self.docs if d.key.startswith(prefix)]
+
+
+class _SeedDocs:
+    """A control-state store the CLI handler reads: the seed documents `docs`."""
+
+    def __init__(self, docs: list[Any]) -> None:
+        self.docs = docs
+
+    async def read_prefix(self, prefix: str) -> list[Any]:
+        return [d for d in self.docs if d.key.startswith(prefix)]
+
+
+def _stub_precopy_entry(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Every step of `--precopy` but `check_pending_seeds` stubbed; returns the live
+    call list so a test can show the pass copied nothing after a refusal."""
+    import argparse  # noqa: F401 — the handler reads args off the Namespace below
+
+    calls: list[str] = []
+
+    def step(name: str, result: Any = None) -> Any:
+        async def run(*a: Any, **__: Any) -> Any:
+            calls.append(name)
+            return result
+
+        return run
+
+    monkeypatch.setattr(mover, "check_settings", lambda: calls.append("settings"))
+    for name, result in {
+        "ch_record": {"deployment_id": "d", "epoch": 1},
+        "check_no_ttl": None,
+        "check_fenceable": None,
+        "check_next_user": None,
+        "check_live_builds": None,
+        "check_capacity": 1,
+        "check_ingestions_drained": None,
+        "bind_postgres": authority_copy.Marker("d", "c"),
+        "precopy": mover.Report(),
+        "record_pass": None,
+    }.items():
+        monkeypatch.setattr(mover, name, step(name, result))
+
+    async def marker(*_: Any) -> Any:
+        calls.append("marker")
+        return authority_copy.Marker("d", "c")
+
+    async def mark(_ch: Any, copy: Any) -> None:
+        calls.append("mark")
+
+    monkeypatch.setattr(authority_copy, "marker", marker)
+    monkeypatch.setattr(authority_copy, "mark", mark)
+    return calls
+
+
+@pytest.mark.asyncio
+async def test_a_finished_build_with_an_inherited_seed_refuses_the_move_as_the_class_says() -> None:
+    """Review 4975310274: the mover carries no control-state document (`TABLE_CLASSES`
+    says empty), yet a finished build's document can hold the chunk-id seed it inherited,
+    and a fresh process without it computes the namespace's chunk ids from its own name.
+    One truth: the document does not transfer, so a `done` document with an inherited seed
+    refuses the move like a pending one; a `done` document with no seed, or whose seed is
+    the namespace's own, is a watermark and is not carried."""
+    from server.core.control_state import Versioned
+
+    def doc(key: str, **body: Any) -> Versioned:
+        return Versioned(key, 1, "g1", "b", {"phase": "done", **body})
+
+    inherited = _SeedState([doc("seed/o:code-feat", chunk_id_seed="code-main", base="code-main")])
+    with pytest.raises(mover.Refused, match=r"inherited chunk-id seed.*seed/o:code-feat"):
+        await mover.check_pending_seeds(inherited)
+    with pytest.raises(mover.Refused, match="carries no control-state document"):
+        await mover.check_pending_seeds(inherited)
+    for body in ({}, {"chunk_id_seed": ""}, {"chunk_id_seed": "code-feat"}):
+        await mover.check_pending_seeds(_SeedState([doc("seed/o:code-feat", **body)]))
+    assert (
+        "refused while a seed document is pending or inherited"
+        in (authority_copy.TABLE_CLASSES["control_state"])
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_pre_copy_entry_refuses_a_finished_build_with_an_inherited_seed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The REAL move entry: a `done` document that holds an inherited seed stops `--precopy`
+    before it binds Postgres, marks or copies anything."""
+    import argparse
+
+    from server.core import control_state as cs_mod
+    from server.core.control_state import Versioned
+
+    args = argparse.Namespace(
+        loom_user="u", next_user="n", pg_capacity_gb=1.0, threads=1, fingerprint_timeout=60.0
+    )
+    docs = _SeedDocs(
+        [
+            Versioned(
+                "seed/o:code-feat", 1, "g1", "b", {"phase": "done", "chunk_id_seed": "code-main"}
+            )
+        ]
+    )
+    monkeypatch.setattr(cs_mod, "control_state", lambda ch=None: docs)
+    calls = _stub_precopy_entry(monkeypatch)
+    with pytest.raises(mover.Refused, match="inherited chunk-id seed"):
+        await authority_migrate._precopy(None, args)
+    assert "precopy" not in calls and "bind_postgres" not in calls and "mark" not in calls
+
+
+@pytest.mark.asyncio
+async def test_the_pre_copy_entry_refuses_while_a_base_build_is_mid_copy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The REAL move entry, not the helper: with a `seed/` document in a pending phase
+    (a copy paused before its first watermark), `--precopy` refuses before binding
+    Postgres, marking or copying — no rows are taken and no watermark moves. A `done`
+    document alone is a watermark: the pass runs as before."""
+    import argparse
+
+    from server.core import control_state as cs_mod
+    from server.core.control_state import Versioned
+
+    def doc(key: str, phase: str) -> Versioned:
+        return Versioned(key, 1, "g1", "b", {"phase": phase})
+
+    args = argparse.Namespace(
+        loom_user="u", next_user="n", pg_capacity_gb=1.0, threads=1, fingerprint_timeout=60.0
+    )
+    docs = _SeedDocs([doc("seed/o/n", "copy")])
+    monkeypatch.setattr(cs_mod, "control_state", lambda ch=None: docs)
+
+    calls = _stub_precopy_entry(monkeypatch)
+    with pytest.raises(mover.Refused, match="mid-copy"):
+        await authority_migrate._precopy(None, args)
+    assert "precopy" not in calls and "record_pass" not in calls, "the pass copied rows"
+    assert "bind_postgres" not in calls and "mark" not in calls, "the move was taken"
+
+    calls.clear()
+    docs.docs = [doc("seed/o/n", "done")]  # completed state: the copy goes on
+    assert await authority_migrate._precopy(None, args) == 0
+    assert calls[-2:] == ["precopy", "record_pass"]
+
+
+@pytest.mark.asyncio
+async def test_a_switch_refuses_while_a_base_build_is_mid_copy() -> None:
+    """A copy paused before its first watermark sits in `copy` with copied rows its
+    document alone keeps unpublished, and that document lives only in ClickHouse: the
+    Postgres authority would start without it and read the missing document as
+    published, stranding the rows. `--apply` refuses until the build publishes
+    (`done`, a watermark) or gives up; a `choose` document has copied nothing."""
+    from server.core.control_state import Versioned
+
+    def doc(key: str, phase: str) -> Versioned:
+        return Versioned(key, 1, "g1", "b", {"phase": phase})
+
+    pending = _SeedState([doc("seed/o/n", "copy")])  # paused before its first watermark
+    with pytest.raises(mover.Refused, match="mid-copy"):
+        await mover.check_pending_seeds(pending)
+    for phase in ("heal", "edges", "dependents", "finish", "giving_up"):
+        with pytest.raises(mover.Refused, match="mid-copy"):
+            await mover.check_pending_seeds(_SeedState([doc("seed/o/n", phase)]))
+    # A finished build's document is a watermark, and a `choose` one has copied nothing:
+    # the move goes on with `control_state` empty by design, as the class says.
+    for phase in ("done", "choose"):
+        await mover.check_pending_seeds(_SeedState([doc("seed/o/n", phase)]))
+    await mover.check_pending_seeds(_SeedState([]))
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("ch", "next_user", "reason"),
@@ -1477,6 +1651,7 @@ async def test_the_pre_copy_checks_everything_before_it_binds_or_marks(
         "check_next_user": None,
         "check_live_builds": None,
         "check_capacity": 1,
+        "check_pending_seeds": None,
         "check_ingestions_drained": None,
         "bind_postgres": authority_copy.Marker("d", "c"),
         "precopy": mover.Report(),
@@ -1513,6 +1688,7 @@ async def test_the_pre_copy_checks_everything_before_it_binds_or_marks(
         "check_next_user",
         "check_live_builds",
         "check_capacity",
+        "check_pending_seeds",
         "check_ingestions_drained",
         "marker",
         "bind_postgres",
@@ -1571,7 +1747,12 @@ async def test_a_pass_refuses_two_markers_before_it_binds(
     monkeypatch.setattr(mover, "check_settings", lambda: None)
     for name in ("ch_record", "check_no_ttl", "check_fenceable", "check_next_user"):
         monkeypatch.setattr(mover, name, nothing)
-    for name in ("check_live_builds", "check_capacity", "check_ingestions_drained"):
+    for name in (
+        "check_live_builds",
+        "check_capacity",
+        "check_pending_seeds",
+        "check_ingestions_drained",
+    ):
         monkeypatch.setattr(mover, name, nothing)
     monkeypatch.setattr(authority_copy, "marker", two)
     monkeypatch.setattr(mover, "bind_postgres", bind)

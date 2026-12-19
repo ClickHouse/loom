@@ -39,6 +39,13 @@ async def handle_code_draft_targets(input: CodeDraftTargetsInput) -> CodeDraftTa
         raise NotFoundError(f"No repository {named} here, or you can't read it.")
     await gate_row("code.draft_targets")
     trunk, label = rr.repository.code_namespace, rr.repository.name
+    # The transport gate checked the namespaces the INPUT names; this op names none —
+    # it resolves the trunk here. The counts below read the trunk's rows: a build from
+    # a base holds copied rows under it until it publishes, whatever the default points
+    # at, so the resolved trunk is checked before the first read of its rows.
+    from server.code.app.common import require_published
+
+    await require_published(org, [trunk])
     try:
         path = dd.normalize_path(input.path)
     except ValueError as e:

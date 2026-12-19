@@ -276,6 +276,38 @@ async def check_ingestions_drained(ch: Any) -> None:
         )
 
 
+async def check_pending_seeds(state: Any) -> None:
+    """No base build is mid-copy and no built branch holds an inherited chunk-id seed. The
+    mover copies no control-state document: the Postgres authority starts with that table
+    empty. A paused copy (`authority_copy.PENDING_SEED_PHASES`) holds rows in the
+    pre-copy that its document alone keeps unpublished, and the switch would start
+    without it: the reconciliation reads the missing document as published, and the rows
+    stay in ClickHouse with nothing left to retire them. A finished build's document
+    that still holds an inherited seed is the only record of it
+    (`authority_copy.inherited_seed_documents`): without it a fresh process computes the
+    namespace's chunk ids from its own name. The pre-copy pass — this build's only move
+    surface — refuses on either; `--apply` rechecks once it exists. A finished document
+    with no inherited seed is a watermark and is not carried."""
+    docs = await state.read_prefix(authority_copy.SEED_PREFIX)
+    pending = authority_copy.pending_seed_documents(docs)
+    if pending:
+        keys = ", ".join(sorted(str(d.key) for d in pending)[:400])
+        raise Refused(
+            f"base builds are mid-copy under the ClickHouse authority: {keys}; the move "
+            "carries no control-state document, so it refuses until each publishes or "
+            "gives up"
+        )
+    inherited = authority_copy.inherited_seed_documents(docs)
+    if inherited:
+        keys = ", ".join(sorted(str(d.key) for d in inherited)[:400])
+        raise Refused(
+            f"built branches hold an inherited chunk-id seed only in their control-state "
+            f"document: {keys}; the move carries no control-state document, so a fresh "
+            "process would compute their chunk ids from the branch name, and it refuses "
+            "while one exists"
+        )
+
+
 async def check_capacity(ch: Any, capacity_gb: float) -> int:
     """The bytes Postgres will hold, estimated from ClickHouse's uncompressed bytes,
     refused past the operator's capacity with headroom."""

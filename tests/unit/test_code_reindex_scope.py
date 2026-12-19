@@ -5,6 +5,7 @@ configured (404), as code.refresh does."""
 from __future__ import annotations
 
 import asyncio
+from typing import Any
 
 import pytest
 
@@ -13,6 +14,7 @@ from server.code.app import admin
 from server.core.errors import NotFoundError
 from server.settings import settings
 from tests.unit.code_fixtures import repo_config
+from tests.unit.head_rows import head_rows
 
 HEAD, BEFORE = "a" * 40, "b" * 40
 
@@ -53,6 +55,39 @@ def test_a_namespace_no_entry_indexes_is_refused_and_nothing_is_written(
             admin.handle_code_reindex(CodeReindexInput(org=org, namespace=ns, git_head=HEAD))
         )
     assert store.written == []
+
+
+@pytest.mark.seeding_read
+def test_a_watermark_move_during_a_seed_is_refused(
+    store: _Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The review round's manual watermark: the branch sat in HEAL with no watermark and code.reindex
+    moved the head — `seeding` flipped true→false while the phase still held copied
+    rows. The move is a publication: it waits for the seed like every other read, and
+    it writes nothing."""
+    from server.code.app.index import seed_state
+    from server.code.store import index as store_mod
+    from server.core.control_state import Versioned
+    from server.core.errors import BackendUnavailableError
+
+    async def read_many(pairs: list[tuple[str, str]]) -> list[Versioned]:
+        return [
+            Versioned(seed_state.key_for(o, n), 3, "e1", "", {"phase": "heal"}) for o, n in pairs
+        ]
+
+    class _State:
+        async def state_rows_for_keys(
+            self, keys: list[str], pairs: list[tuple[str, str]] | None = None
+        ) -> tuple[dict[str, dict[tuple[str, str], Any]], int]:
+            return head_rows({}, keys)  # no watermark: the HEAL holds rows back
+
+    monkeypatch.setattr(seed_state, "read_many", read_many)
+    monkeypatch.setattr(store_mod, "CodeRepo", lambda: _State())
+    with pytest.raises(BackendUnavailableError, match="code-a"):
+        asyncio.run(
+            admin.handle_code_reindex(CodeReindexInput(org="o", namespace="code-a", git_head=HEAD))
+        )
+    assert store.written == [], "the watermark of a seeding branch is not the operator's to move"
 
 
 def test_the_entrys_namespace_moves_its_watermark(store: _Repo) -> None:

@@ -35,11 +35,24 @@ STAMPED_SITES = {
 COMPUTED_TARGETS = {
     ("server/cli/authority_mover.py", "_staging"): "a Postgres staging table",
     ("server/cli/cell_prepare.py", "write_nonces"): "the lease table",
+    ("server/core/control_state.py", "<module>"): "a KeeperMap key: a value and its revision",
     ("server/code/store/index/prefix_twin.py", "fill_sql"): "a code index table",
+    ("server/code/store/index/seed_copy.py", "seed_copy_table"): (
+        "a code index table's rows copied to another namespace: every column, the stamps "
+        "included, comes from the source row"
+    ),
+    ("server/code/store/index/seed_copy.py", "seed_discard"): (
+        "a code index table's own rows rewritten as tombstones: every column, the stamps "
+        "included, comes from the source row"
+    ),
+    ("server/code/store/index/seed_copy.py", "seed_retire_chunks"): (
+        "a chunk table's own rows rewritten as tombstones: every column, the stamps "
+        "included, comes from the source row"
+    ),
     ("server/core/ch.py", "_fenced_statement"): "ch.insert's own statement, rows stamped",
     ("server/core/chdb.py", "_with_tables"): "a statement's external data, a temporary table",
     ("server/core/chdb.py", "_fenced_insert"): "the embedded client under ch.insert",
-    ("server/core/instances.py", "<module>"): "Postgres cell heartbeats",
+    ("server/core/instances.py", "<module>"): "the Postgres cell heartbeat upsert",
     ("server/core/leases.py", "<module>"): "the lease table",
     ("server/core/namespace_write_marks.py", "<module>"): "the write-mark keys",
     ("server/core/schema/pg_migrate.py", "_record_online"): "the Postgres migration ledger",
@@ -66,10 +79,11 @@ COMPUTED_TARGETS = {
     ("server/insights/store/provider_target.py", "_insert_patches"): "provider tables",
     ("server/knowledge/store/blobs.py", "copy_held"): "document blobs",
     ("server/knowledge/store/chunks.py", "_record_supersessions"): "chunk supersessions",
-    ("server/knowledge/store/datasets.py", "copy_snapshot"): "dataset rows",
     ("server/knowledge/store/discussion_turns.py", "<module>"): (
-        "a recording link change copies the turn map in the same namespace"
+        "a transcript turn map's own rows relinked or copied in the same (org, namespace): "
+        "every column, the stamps included, comes from the source row"
     ),
+    ("server/knowledge/store/datasets.py", "copy_snapshot"): "dataset rows",
     ("server/knowledge/store/pg_blobs.py", "record_upload"): "the Postgres upload records",
     ("server/knowledge/store/pg_blobs.py", "put"): "the Postgres document catalog",
     ("server/knowledge/store/pg_blobs.py", "copy_catalog"): "the Postgres document catalog",

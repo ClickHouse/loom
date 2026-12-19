@@ -61,6 +61,7 @@ from server.code.domain.mermaid import (
     node_ids,
     render_flowchart,
 )
+from server.code.domain.repo_groups import named_group
 from server.code.domain.units import MCP_REPLY_MAX_CHARS, estimate_tokens, reply_chars, utf16_len
 from server.code.store.index import CodeRepo
 from server.core.errors import LoomServerError, NotFoundError, ValidationError
@@ -196,7 +197,7 @@ def normalized_args(input: CodeDiagramInput, org: str, ns: str) -> dict[str, Any
     """The arguments the kind reads, with their defaults, so two requests that differ
     only in what the kind ignores share a cache entry; a request missing what its kind
     needs is refused here, after the namespace gate."""
-    group = input.repo_group.strip()
+    group = named_group(input.repo_group)
     if input.kind == "service":
         if not group:
             raise ValidationError("service needs repo_group")

@@ -21154,6 +21154,12 @@ pub struct CodeRepoAddBranchInput {
     )]
     pub namespace: Option<String>,
     pub branch: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub base: Option<String>,
 }
 impl CodeRepoAddBranchInput {
     pub fn new(branch: impl Into<String>) -> Self {
@@ -21161,6 +21167,7 @@ impl CodeRepoAddBranchInput {
             org: None,
             namespace: None,
             branch: branch.into(),
+            base: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -21169,6 +21176,10 @@ impl CodeRepoAddBranchInput {
     }
     pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
         self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn base(mut self, base: impl Into<String>) -> Self {
+        self.base = Some(base.into());
         self
     }
     pub async fn send(

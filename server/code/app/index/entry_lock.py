@@ -98,15 +98,21 @@ class EntryLockLost(Exception):
 
 
 def lease_lost() -> bool:
-    """The enclosing fenced block's lease was lost (False outside one)."""
-    lease = _current.get()
-    return lease is not None and not lease.held
+    """A lease of the enclosing fenced blocks was lost (False outside one). A copy holds
+    two, the branch's and the base's; checking only the inner one would write under a
+    lease the pass had already lost."""
+    return any(not lease.held for lease in _held())
 
 
 def current_holder() -> str:
-    """The holder of the enclosing fenced block's lease ('' outside one)."""
-    lease = _current.get()
-    return lease.holder if lease is not None else ""
+    """The holder of the innermost enclosing fenced block's lease ('' outside one)."""
+    stack = _held()
+    return stack[-1].holder if stack else ""
+
+
+def _held() -> tuple[leases.Lease, ...]:
+    """The leases of the fenced blocks this task is in, outermost first."""
+    return _current.get()
 
 
 def check_held() -> None:
@@ -151,9 +157,10 @@ async def _acquire(path: Path, *, wait: bool) -> int | None:
         raise
 
 
-# The lease of the fenced block the current task is in (`fenced`).
-_current: contextvars.ContextVar[leases.Lease | None] = contextvars.ContextVar(
-    "loom_entry_lease", default=None
+# The leases of the fenced blocks the current task is in, outermost first: a copy takes
+# the branch's and the base's.
+_current: contextvars.ContextVar[tuple[leases.Lease, ...]] = contextvars.ContextVar(
+    "loom_entry_leases", default=()
 )
 
 
@@ -184,7 +191,7 @@ def fenced(lease: leases.Lease | None) -> Iterator[None]:
     if lease is None:
         yield
         return
-    token = _current.set(lease)
+    token = _current.set((*_current.get(), lease))
     fence = write_fence.set(check_held)
     try:
         yield
@@ -196,7 +203,7 @@ def fenced(lease: leases.Lease | None) -> Iterator[None]:
 
 
 # The entry leases the running pass holds, by (org, namespace) (`fencing`).
-_held: contextvars.ContextVar[Mapping[tuple[str, str], leases.Lease] | None] = (
+_held_leases: contextvars.ContextVar[Mapping[tuple[str, str], leases.Lease] | None] = (
     contextvars.ContextVar("loom_held_entry_leases", default=None)
 )
 
@@ -205,16 +212,16 @@ _held: contextvars.ContextVar[Mapping[tuple[str, str], leases.Lease] | None] = (
 def fencing(held: Mapping[tuple[str, str], leases.Lease]) -> Iterator[None]:
     """Run the block with `entry_fenced` fencing each entry `held` names by its lease: for
     a pass that holds the leases of many entries and runs their units in turn."""
-    token = _held.set(held)
+    token = _held_leases.set(held)
     try:
         yield
     finally:
-        _held.reset(token)
+        _held_leases.reset(token)
 
 
 def entry_fenced(org: str, namespace: str) -> contextlib.AbstractContextManager[None]:
     """`fenced` by the entry's lease the enclosing `fencing` holds; nothing without one."""
-    held = _held.get()
+    held = _held_leases.get()
     return fenced(held.get((org, namespace)) if held else None)
 
 

@@ -573,6 +573,61 @@ class FilesMixin(CodeRepoBase):
             out.append((str(r["path"]), _hex(r.get("c")), _hex(r.get("b"))))
         return out
 
+    async def file_versions(self, org: str, ns: str) -> dict[str, int]:
+        """path -> the version of its live file row, for the rows that hold a payload: a
+        row the copy landed carries the copy's version, one the branch indexed afterwards a
+        later one. A row whose ingest failed (`index_error`) names the head and holds no
+        chunk of it, and a pass that selected it would re-extract a file whose chunks have
+        failed every time it runs."""
+        rows = await self._ch.query_all(
+            """
+            SELECT path, version FROM loom.code_files FINAL
+            WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL
+              AND index_error = ''
+            """,
+            {"org": org, "ns": ns},
+        )
+        return {str(r["path"]): int(r.get("version") or 0) for r in rows}
+
+    async def seed_error_payloads(self, org: str, ns: str, mark: int) -> list[str]:
+        """Paths whose row carries an `index_error` at a version above `mark` while a
+        payload under it is still live: at least one live row of a per-file table (every
+        chunk table, the symbols, edges, call sites, guards, test facets and contract
+        facets) at any version. The ingest that failed wrote the error over the file's
+        row and the payload it could not replace is still live under the branch's head:
+        the copy's, or one an earlier heal of this build wrote (a heal that replaced the
+        copy's chunks wholly leaves rows above the mark only, and a later heal's error
+        row hides none of them). A path whose payload was already retired (a tombstone)
+        has no live row and is not returned again. Which of these paths keeps its
+        payload is the verdict's to say (`seed._retire_error_payloads`), not the row
+        versions'. Every table is checked so a cleanup interrupted after chunks and
+        symbols still resumes on the remaining tables, the contract facets included."""
+        from server.code.store.index.seed_copy import seed_tables
+
+        rows = await self._ch.query_all(
+            """
+            SELECT path FROM loom.code_files FINAL
+            WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL
+              AND index_error != '' AND version > {mark:UInt64}
+            """,
+            {"org": org, "ns": ns, "mark": mark},
+        )
+        paths = sorted({str(r["path"]) for r in rows})
+        if not paths:
+            return []
+        parts = [
+            f"SELECT path FROM {t.table} FINAL WHERE org = {{org:String}}"
+            " AND namespace = {ns:String} AND path IN {paths:Array(String)}"
+            " AND tombstoned_at IS NULL" + (f" AND {t.where}" if t.where else "")
+            for t in seed_tables()
+            if t.table != "loom.code_files"
+        ]
+        held = await self._ch.query_all(
+            f"SELECT DISTINCT path FROM ({' UNION ALL '.join(parts)})",
+            {"org": org, "ns": ns, "paths": paths},
+        )
+        return sorted(str(r["path"]) for r in held)
+
     async def file_manifest(
         self,
         org: str,

@@ -150,6 +150,9 @@ class Served:
         monkeypatch.setattr(mcp_call, "_emit_mcp_event", lambda *a, **k: None)
         monkeypatch.setattr(mcp_outcome, "_emit_mcp_event", lambda *a, **k: None)
         monkeypatch.setattr(http_mod, "_emit_event", lambda *a, **k: None)
+        from server.insights.app import mentor
+
+        monkeypatch.setattr(mentor, "warm_profile", lambda *a, **k: None)
         self.serve(OPERATIONS_BY_NAME[CODE_OP], OPERATIONS_BY_NAME[OTHER_OP])
 
     def serve(self, *ops: Operation) -> None:

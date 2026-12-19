@@ -84,6 +84,9 @@ class AssistantSettings(BaseModel):
     assistant_max_tokens: int = Field(default=100000, ge=1024, le=1000000)
     # Seconds one assistant answer may run, and how long its delegated token lives.
     assistant_answer_ttl_s: int = Field(default=600, ge=60, le=3600)
+    # Seconds within which an upstream refusal's error body is read: only its start names
+    # the error, so a stalled or trickled body never holds the failed answer.
+    assistant_error_body_timeout_s: float = Field(default=5.0, gt=0)
     # The share of a namespace's daily model cost cap the assistant may spend, so
     # questions cannot spend what the capped workers and request steps need.
     assistant_budget_share: float = Field(default=0.5, gt=0, le=1)
@@ -1309,6 +1312,26 @@ class CodeSettings(BaseModel):
     # Files indexed per pass while a new entry's initial index builds; the
     # cursor persists in code_index_state (400 ≈ 1 min at the live rate).
     code_bootstrap_files_per_pass: int = 400
+    # The most files that may differ, as a share of the files a new branch and its
+    # nearest indexed branch hold between them, for the branch to be built from that
+    # branch instead of in full. The copy of the base's rows is cheap, seconds whatever
+    # the distance; what grows with it is the re-extract of the files that depend on the
+    # differing ones, which past about a tenth of the files costs as much as the full
+    # build. 0 builds every branch in full; 1 builds from the base whatever the distance.
+    code_seed_max_differing_share: float = Field(default=0.10, ge=0.0, le=1.0)
+    # A `done` seed document of a namespace with no `git_head` is swept after this many
+    # seconds: the namespace was erased or never finished its first index and holds no
+    # copied rows (server/code/app/index/seed_state.py `_is_dead`).
+    code_seed_done_grace_s: int = Field(default=3600, ge=0)
+    # How many namespaces' heads one sweep may read from ClickHouse before it stops
+    # checking and leaves the rest for the next window; each read is a point read.
+    code_seed_head_query_budget: int = Field(default=32, ge=1)
+    # Seconds of one head-read budget window for the seed sweep. `0` would divide the
+    # sweep's window continuously; the bound keeps it a real pace.
+    code_seed_head_query_window_s: int = Field(default=60, ge=1)
+    # Seconds a published namespace's live head answers the seed sweep's cache, so a
+    # sweep does not query ClickHouse for every done document on each pass.
+    code_seed_head_check_ttl_s: float = Field(default=600.0, gt=0)
     # Seconds between re-reads of loom.code_repos; under the Postgres authority each
     # re-read reads only the orgs whose repository entries changed.
     code_repos_refresh_seconds: int = 30
@@ -1590,6 +1613,11 @@ class CodeSettings(BaseModel):
     # deadline) the commit phase leaves to the walk (reconcile heal,
     # extractor re-chunk). 0 = commits may take it all.
     code_ingest_walk_budget_share: float = 0.3
+    # Share of the time the pass has left once its commits are done that the first-index
+    # (bootstrap) legs leave to the walk and the documents leg, while an entry owes either.
+    # Each first index also takes an equal part of what its leg has, so the first entry's
+    # hours of work never starve the next or the walk. 0 = the bootstrap legs may take it all.
+    code_ingest_walk_leg_share: float = Field(default=0.5, ge=0.0, lt=1.0)
     # CPU-bound extraction jobs (call names, edge resolution, call guards, chunking) running in
     # threads at once on one running event loop (one gate per loop; workers multiply that
     # number across processes). More threads do not make a file faster, they only queue the
@@ -1995,8 +2023,9 @@ class CodeSettings(BaseModel):
     # Dependents re-extracted at once; the batch is bound by ClickHouse read
     # throughput, so more is not faster.
     code_ingest_dependents_concurrency: int = Field(default=4, ge=1, le=64)
-    # Size cap of the dependents re-extraction overflow queue; paths past it are dropped
-    # and counted.
+    # Size cap of the dependents re-extraction overflow queue. A commit drops the paths
+    # past it and counts them; a build from a base queues what has room, and the branch
+    # takes the full build for the rest.
     code_ingest_dependents_pending_max: int = 5000
     # Closure repair: a bare function name the commit added with exactly ONE
     # live definition repo-wide binds its `unresolved` sites at 0.6 without
@@ -6867,6 +6896,12 @@ class RuntimeSettings(BaseModel):
     # Seconds between passes of the always-on sweep that deletes the KeeperMap
     # keys (leases, claims, graph slots) a stopped process left behind.
     keeper_sweep_interval_seconds: float = Field(default=3600.0, gt=0)
+    # Seconds shutdown's stop write waits for the control-state sweep task to drain: past
+    # it the stop row is written whatever the sweep is still doing (a cancelled sweep
+    # stuck in its read). server/core/instances.py `stop`.
+    control_state_sweep_drain_timeout_s: float = Field(
+        default=5.0, gt=0, le=60, allow_inf_nan=False
+    )
     # auto mode: where the lease holder runs the workers. child = a separate
     # process it starts and stops with the lease, so the passes do not share
     # the event loop that serves requests; inline = in the serving process.

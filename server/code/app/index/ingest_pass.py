@@ -162,7 +162,7 @@ async def _run(result: CodeIngestResult, org: str = "", namespace: str = "") -> 
 
     budget = pass_budget()
     result.budget_s = round(budget.seconds, 1)
-    await refresh_db_repos()
+    await _load_entries(refresh_db_repos)
     inactive = await _inactive_namespaces()
     # A deleted directory row means retired — the worker must
     # not keep fetching and indexing it.
@@ -182,9 +182,11 @@ async def _run(result: CodeIngestResult, org: str = "", namespace: str = "") -> 
     # at (the cursor that pass left), so the entries after the cut are served
     # before the ones already served; the commit phase leaves the walk its
     # share of the budget instead of every release tree's commits taking all
-    # of it, pass after pass.
+    # of it, pass after pass. Rotation runs before the unread-seed cut so a
+    # restart cut leaves the cursor at the rotated first entry.
     starts = cut_points(pass_context.resume_cursor())
     repos = rotate_to(repos, starts.get("commits", ""), key=cut_key)
+    repos = _without_unread_seeds(repos, result)
     if not pg.enabled() or (org and namespace):
         await _serve(result, budget, repos, starts, None)
         return
@@ -282,6 +284,8 @@ async def _serve(
                 )
                 break
             pass_context.set_namespace(cfg.namespace)  # Where a cut pass stopped
+            if not await _seed_confirmed(cfg, result):
+                continue
             if await customer.switched_off(cfg.org):
                 # Its chunks are embedded and described: the repository waits,
                 # watermark unmoved, until the org's model calls are back on.
@@ -310,35 +314,97 @@ async def _serve(
         for org, ns in [k for k in held if k not in planned]:
             await _give_up(org, ns, result, held)
         await ingest_round_robin(plans, result, commit_budget)
-        legs = (
-            ("bootstrap", _bootstrap_leg, [p for p in plans if p.bootstrap]),
-            ("walk", _walk_leg, [p for p in plans if p.walk]),
-            ("documents", _documents_leg, [p for p in plans if p.documents]),
-        )
-        # The leg after which each entry has no unit left, '' for none after its commits.
-        last_leg = {(p.cfg.org, p.cfg.namespace): "" for p in plans}
-        for leg, _, owing in legs:
-            last_leg.update({(p.cfg.org, p.cfg.namespace): leg for p in owing})
-        finished: set[tuple[str, str]] = set()
-
-        async def finish_leased(plan: RepoPass, leg: str) -> None:
-            key = (plan.cfg.org, plan.cfg.namespace)
-            if key in held and last_leg[key] == leg:
-                await _finish(plan, result, held)
-                finished.add(key)
-
-        for plan in plans:
-            await finish_leased(plan, "")
-        for leg, run, owing in legs:
-            ordered = _in_order(entries, starts.get(leg, ""), {cut_key(p.cfg): p for p in owing})
-            await _run_leg(result, budget, ordered, leg, run, finish_leased)
-        # The rest: every entry without a lease, and a leased one a budget cut left a leg.
-        for plan in plans:
-            if (plan.cfg.org, plan.cfg.namespace) not in finished:
-                await _finish(plan, result, held)
+        await _run_legs(result, budget, entries, plans, starts, held)
     result.elapsed_s = round(budget.elapsed(), 1)
     if result.partial:
         pass_context.set_cursor(result.resume)
+
+
+async def _run_legs(
+    result: CodeIngestResult,
+    budget: PassBudget,
+    entries: list[Any],
+    plans: list[RepoPass],
+    starts: Mapping[str, str],
+    held: dict[tuple[str, str], leases.Lease],
+) -> None:
+    """The bootstrap, walk and documents legs over `plans`, each entry's post-steps and
+    lease release following its last leg (or at the end for a leased entry a budget cut
+    left a leg)."""
+    legs = (
+        ("bootstrap", _bootstrap_leg, [p for p in plans if p.bootstrap]),
+        ("walk", _walk_leg, [p for p in plans if p.walk]),
+        ("documents", _documents_leg, [p for p in plans if p.documents]),
+    )
+    # The leg after which each entry has no unit left, '' for none after its commits.
+    last_leg = {(p.cfg.org, p.cfg.namespace): "" for p in plans}
+    for leg, _, owing in legs:
+        last_leg.update({(p.cfg.org, p.cfg.namespace): leg for p in owing})
+    finished: set[tuple[str, str]] = set()
+
+    async def finish_leased(plan: RepoPass, leg: str) -> None:
+        key = (plan.cfg.org, plan.cfg.namespace)
+        if key in held and last_leg[key] == leg:
+            await _finish(plan, result, held)
+            finished.add(key)
+
+    for plan in plans:
+        await finish_leased(plan, "")
+    later_legs_owed = any(p.walk or p.documents for p in plans)
+    for leg, run, owing in legs:
+        first_index = leg == "bootstrap"
+        leg_budget = budget
+        if first_index and later_legs_owed:
+            leg_budget = budget.leave(settings.code_ingest_walk_leg_share)
+        ordered = _in_order(entries, starts.get(leg, ""), {cut_key(p.cfg): p for p in owing})
+        await _run_leg(
+            result, leg_budget, ordered, leg, run, finish_leased, equal_parts=first_index
+        )
+    # The rest: every entry without a lease, and a leased one a budget cut left a leg.
+    for plan in plans:
+        if (plan.cfg.org, plan.cfg.namespace) not in finished:
+            await _finish(plan, result, held)
+
+
+async def _seed_confirmed(cfg: Any, result: CodeIngestResult) -> bool:
+    """Confirm the entry's chunk-id seed from its own document before anything of the
+    pass writes it (`id_seed.confirm`). The snapshot `_load_entries` read may be older
+    than the entry's last build: another process finished the branch with an inherited
+    seed after this one loaded it, or this process's read failed and kept what it had.
+    An entry whose document cannot be read now is cut, as one whose seeds were never
+    read is: the next pass confirms it again."""
+    from server.code.app.index import id_seed
+
+    try:
+        await id_seed.confirm(cfg.org, cfg.namespace)
+    except Exception as e:  # noqa: BLE001 — the entry waits for a pass that can read it
+        logger.warning("code_ingest: %s: chunk id seed not confirmed: %s", cfg.label, e)
+        result.cut(f"{cfg.namespace}:commits", cfg=cfg)
+        return False
+    return True
+
+
+def _without_unread_seeds(repos: list[Any], result: CodeIngestResult) -> list[Any]:
+    """No entry while no read of the seed documents has ever succeeded in this process
+    (`id_seed.unknown`): an entry written now could lose the ids a copy gave its chunks.
+    Each waits, cut as a budget cut leaves it, and the next pass reads the seeds again."""
+    from server.code.app.index import id_seed
+
+    if not id_seed.unknown():
+        return repos
+    for cfg in repos:
+        result.cut(f"{cfg.namespace}:commits", cfg=cfg)
+    return []
+
+
+async def _load_entries(refresh_db_repos: Any) -> None:
+    """The registry snapshot `configured_repos()` reads, and every namespace's
+    chunk-id seed (`id_seed`)."""
+    from server.code.app.index import id_seed
+    from server.code.store.index import CodeRepo
+
+    await refresh_db_repos()
+    await id_seed.refresh(CodeRepo())
 
 
 async def _finish(
@@ -376,10 +442,14 @@ async def _run_leg(
     leg: str,
     run: Any,
     after: Callable[[RepoPass, str], Awaitable[None]] | None = None,
+    *,
+    equal_parts: bool = False,
 ) -> None:
     """One leg over the entries that owe it, the budget checked before each;
     an entry's failure is recorded, never fatal. `after(plan, leg)` follows each entry's
-    turn, whatever its outcome."""
+    turn, whatever its outcome. With `equal_parts` each entry runs under an equal part of
+    the time the leg has left (`PassBudget.part`), so one entry's long work leaves the
+    entries behind it their turn."""
     for i, plan in enumerate(plans):
         if budget.exhausted():
             for unserved in plans[i:]:
@@ -403,7 +473,7 @@ async def _run_leg(
                     plan.cfg.org, namespace=plan.cfg.namespace, subject=current_caller()[0]
                 ),
             ):
-                await run(plan, result, budget)
+                await run(plan, result, budget.part(len(plans) - i) if equal_parts else budget)
         except customer.HOLDS:
             # a held call is no failure: the leg runs once the org is back
             result.held(plan.cfg)
@@ -419,12 +489,45 @@ async def _run_leg(
 async def _bootstrap_leg(plan: RepoPass, result: CodeIngestResult, budget: PassBudget) -> None:
     """The first index is built a slice per pass with a cursor; the slice's
     rounds stop starting at the budget."""
+    from server.code.app.index import seed
     from server.code.app.index.bootstrap import CURSOR_KEY, index_slice
 
     cursor = await plan.repo.get_state(plan.cfg.org, plan.cfg.namespace, CURSOR_KEY)
     before = int(cursor) if str(cursor).isdigit() else 0
     with git_text_source(plan.cfg.git_dir, plan.head):
-        progress = await index_slice(plan.cfg, plan.repo, plan.head, stop_after=budget.stop_after)
+        progress = await seed.build_step(
+            plan.cfg, plan.repo, plan.head, result=result, stop_after=budget.stop_after
+        )
+        if progress is None:
+            # A delayed plan rechecks the watermark under target ownership (this runs
+            # under the entry's lease) before starting the fallback: a document that
+            # reached `done` makes `build_step` return None, and if another refresh
+            # published a newer head while this plan waited, the old plan's slice at
+            # its own head would clear the inherited seed and replace that build.
+            published = await plan.repo.get_state(plan.cfg.org, plan.cfg.namespace, "git_head")
+            # A published head at this plan's own head is no fallthrough either when
+            # the seed document says a seeded build finished here: `built_from` is
+            # that finish's completion marker, and the fallback's `index_slice` would
+            # clear the inherited seed and rewrite the copied chunks under the branch
+            # name. A give-up (`full`) or a plain bootstrap leaves the replay to the
+            # fallback, as crash recovery wants.
+            same_head_finish = False
+            if published and published == plan.head:
+                from server.code.app.index import seed_state
+
+                body = await seed_state.body(plan.cfg.org, plan.cfg.namespace)
+                same_head_finish = bool(str(body.get("built_from") or ""))
+            if published and (published != plan.head or same_head_finish):
+                logger.info(
+                    "code_ingest: %s: a newer build published while this plan waited; "
+                    "the slice at %s is dropped",
+                    plan.cfg.label,
+                    plan.head[:12],
+                )
+                return
+            progress = await index_slice(
+                plan.cfg, plan.repo, plan.head, stop_after=budget.stop_after
+            )
     done = int(progress.get("done") or 0)
     total = int(progress.get("total") or 0)
     planned = min(int(settings.code_bootstrap_files_per_pass), max(0, total - before))
@@ -617,6 +720,15 @@ async def _run_repo(
         walk=bool(watermark),
         documents=bool(state.get(REPO_DOCUMENTS_KEY)),
     )
+    if watermark and await _seeding_head(org, ns):
+        # A watermark a build did not publish, under a seed document that still holds
+        # copied rows (a manual `code.reindex` that landed while the build moved on, a
+        # reset or a backfill): the read gate is closed until the build publishes, and a
+        # walk from that head would never open it. The build's own step takes the entry:
+        # it clears the stale head when it heals (`seed._repair_stale_head`) and goes on
+        # from its phase, so the walk is not planned over rows it is still healing.
+        plan.bootstrap, plan.walk = True, False
+        return plan
     if not watermark:
         if self_service:
             # The first index is built a slice per pass, with a
@@ -646,6 +758,15 @@ async def _run_repo(
         return plan
     plan.pending = commits  # Ingested round-robin across entries
     return plan
+
+
+async def _seeding_head(org: str, ns: str) -> bool:
+    """Whether the namespace's read gate is closed on a head: its seed document holds
+    copied rows and the `git_head` is not a build's publication (`common.seeding_among`,
+    the gate every code read passes)."""
+    from server.code.app.common import seeding_among
+
+    return await seeding_among([(org, ns)]) is not None
 
 
 async def _steady_state(

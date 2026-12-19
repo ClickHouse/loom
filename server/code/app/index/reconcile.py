@@ -60,7 +60,9 @@ class ReconcileResult:
     truncated: bool = False  # more distinct commits than max_commits — stale is a floor
     took_ms: int = 0
     # Paths judged by blob identity against one ls-tree of head (no diff, no ceiling),
-    # and indexed paths the head tree no longer has.
+    # and indexed paths the head tree no longer has — every indexed path, blob row or
+    # not: a successful listing retires what it lacks and reindexes what it holds but
+    # no diff can verify.
     by_tree: int = 0
     gone: list[str] = field(default_factory=list)
     tree_ms: int = 0
@@ -122,8 +124,12 @@ async def _judge_by_tree(
             gone.append(path)
         elif at_head != blob:
             stale.add(path)
+    # A row that recorded no blob is judged by the same tree listing: head's tree
+    # lacks the path, the path is gone, whatever its row recorded — a diff that
+    # cannot run (an unknown commit) must not leave an absent path untouched.
+    gone.extend(p for p, _c, b in rows3 if not b and p not in tree)
     res.by_tree = len(with_blob)
-    res.gone = sorted(gone)
+    res.gone = sorted(set(gone))
     return stale, bool(with_blob), tree
 
 
@@ -202,13 +208,23 @@ async def find_stale_paths(
             except Exception as e:  # noqa: BLE001 — unknown commit: unverifiable
                 res.commits_failed += 1
                 logger.info("reconcile: diff %s..%s failed: %s", commit[:12], head[:12], e)
+                if res.tree_ok:
+                    # The tree WAS read: a path it still holds cannot be verified as
+                    # current by a commit that cannot be diffed — reindex it rather
+                    # than leave it untouched (a path the tree lacks is gone above).
+                    stale.update(p for p in paths if p in tree)
                 return
             res.commits_checked += 1
             stale.update(paths & changed)
 
     await asyncio.gather(*(_one(c, p) for c, p in ordered))
     dropped = set(res.dropped)
-    res.stale = sorted(stale - dropped)
+    # A path the tree already retired is not also handed out as stale: the diff walk
+    # still grouped the blobless rows (only blob rows are judged away), and a clean
+    # diff reports the deletion as a change — yet the heal cannot reindex a file the
+    # head no longer holds, and the owed record and the batch's prefix bookkeeping
+    # would count the path twice. The tree's absence retires it, once.
+    res.stale = sorted(stale - dropped - set(res.gone))
     res.gone = sorted({*res.gone, *dropped})
     res.took_ms = int((time.monotonic() - started) * 1000)
     return res
@@ -265,15 +281,17 @@ async def resolve_heal_dependents(
     *,
     result: CodeIngestResult,
     stop_after: float | None = None,
+    max_files: int | None = None,
     reraise: bool = False,
 ) -> DependentsResult | None:
     """The files a heal re-ingested, backfilled or tombstoned at `head` (their `stats`)
     change the name table as a commit's files do, so the untouched files whose edges or
     declined sites name what they added, removed or retired are re-resolved the same way
     (`pass_commit.resolve_dependents`): the per-commit caps, the overflow queued in
-    `dependents_pending` for the next reconcile to drain. None when nothing ran; with
-    `reraise`, a failed step raises once it is recorded. A failure reading what the step
-    needs (the denylist, the embedder) is recorded the same way."""
+    `dependents_pending` for the next reconcile to drain; `max_files` raises the
+    per-commit cap for a caller that owes more (a build from a base). None when nothing
+    ran; with `reraise`, a failed step raises once it is recorded. A failure reading
+    what the step needs (the denylist, the embedder) is recorded the same way."""
     if not stats:
         return None
     from server.code.app.index import gitrepo
@@ -305,6 +323,7 @@ async def resolve_heal_dependents(
         denylist=denylist,
         result=result,
         stop_after=stop_after,
+        max_files=max_files,
         reraise=reraise,
     )
 
@@ -363,6 +382,7 @@ async def resolve_owed_dependents(
     *,
     result: CodeIngestResult,
     stop_after: float | None = None,
+    max_files: int | None = None,
     reraise: bool = False,
 ) -> DependentsResult | None:
     """The dependents step over the files a reconcile changed, from `owed`: each
@@ -370,7 +390,8 @@ async def resolve_owed_dependents(
     writing the path. The delta is what the rows say changed since, so the record, not
     memory, carries the work: its paths are cleared once the step has run, and a
     reconcile that died after its writes, or whose step failed, leaves them for the next
-    one. With `reraise`, a failed step raises once it is recorded."""
+    one. `max_files` is `resolve_heal_dependents`' cap. With `reraise`, a failed step
+    raises once it is recorded."""
     if not owed:
         return None
     from server.code.app.index.dependents import settle_owed
@@ -384,12 +405,19 @@ async def resolve_owed_dependents(
             changes_since(owed, now),
             result=result,
             stop_after=stop_after,
+            max_files=max_files,
             reraise=True,
         )
     except Exception:  # recorded in result.errors; the record stays
         if reraise:
             raise
         return None
+    if deps is not None and deps.dropped:
+        # The step dropped paths from the queue: its caller takes the full build, and
+        # recovery must still see the owed work until that build has run — settling the
+        # record now lets a replay read an empty record and report the index ready over
+        # the dropped paths.
+        return deps
     await settle_owed(repo, cfg.org, cfg.namespace, owed)
     return deps
 

@@ -252,6 +252,7 @@ markers = [
   "local_model: counts with a local embedding model's own tokenizer; skips without the local embedder's libraries or the model's pinned tokenizer files, and fails instead under LOOM_TEST_REQUIRE_LOCAL_MODEL=1 (ci.yml's local-model job)",
   "recovery: kills, restarts or resumes a worker, saga or migration mid-flight",
   "copy_head_check: a unit test that runs the post-copy head re-check (off by default in unit)",
+  "seeding_read: a unit test that runs the publication gate's read of the seed cursor (off by default in unit)",
   "doctor_tier_read: a unit test that runs loom doctor's read of the failing code-index tiers (off by default in unit)",
   "claim_cap: a unit test that runs the namespace gate's claim cap (off by default in unit)",
   "sharing_loads: a unit test that runs the reads of an org's collection tree and groups (off by default in unit)",

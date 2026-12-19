@@ -29,6 +29,7 @@ from server.code.store.index.reviews import ReviewsMixin
 from server.code.store.index.scip_staging import ScipStagingMixin
 from server.code.store.index.search import SearchMixin
 from server.code.store.index.search_memo import SearchMemoMixin
+from server.code.store.index.seed_copy import SeedCopyMixin
 from server.code.store.index.status import StatusMixin
 from server.code.store.index.symbols import SymbolsMixin
 
@@ -55,6 +56,7 @@ class CodeRepo(
     CodeReposMixin,
     CoverageMixin,
     CrossrefMixin,
+    SeedCopyMixin,
     DiagramReadsMixin,
     AgentUseMixin,
     BundleReadsMixin,

@@ -19,6 +19,7 @@ on:
       - tests/unit/mirror_latch_fake.py
       - tests/unit/claims_fake.py
       - tests/unit/clock_fake.py
+      - tests/unit/ctl_fake.py
       - tests/unit/switch_state.py
       - tests/unit/upstream_budget_fake.py
       - pyproject.toml
@@ -42,6 +43,7 @@ on:
       - tests/unit/mirror_latch_fake.py
       - tests/unit/claims_fake.py
       - tests/unit/clock_fake.py
+      - tests/unit/ctl_fake.py
       - tests/unit/switch_state.py
       - tests/unit/upstream_budget_fake.py
       - pyproject.toml
@@ -101,6 +103,7 @@ jobs:
             /tests/unit/mirror_latch_fake.py
             /tests/unit/claims_fake.py
             /tests/unit/clock_fake.py
+            /tests/unit/ctl_fake.py
             /tests/unit/switch_state.py
             /tests/unit/upstream_budget_fake.py
             /tests/contracts/

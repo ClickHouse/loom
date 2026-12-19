@@ -624,7 +624,7 @@ async def index_slice(
     start = int(cursor) if cursor.isdigit() else 0
     total = len(paths)
     if start >= total:
-        await _finish(repo, org, ns, head, total)
+        await finish_first_index(repo, org, ns, head, total)
         return {"done": total, "total": total, "stage": "ready"}
 
     model_name = get_embedder().model_name
@@ -696,7 +696,7 @@ async def index_slice(
     rate = counters["files"] / max(time.monotonic() - started, 1e-9)
     _note_embed_outcome(cfg, embedder, counters)
     if done >= total:
-        stage = await _finish(repo, org, ns, head, total)
+        stage, _head_version = await finish_first_index(repo, org, ns, head, total)
         return {"done": total, "total": total, "stage": stage}
     await set_stage(
         repo,
@@ -842,14 +842,98 @@ async def record_backfill_stamps(repo: Any, org: str, ns: str) -> None:
         )
 
 
-async def _finish(repo: Any, org: str, ns: str, head: str, total: int) -> str:
-    """The last slice: watermark, stamps, then `ready` when the vector leg
-    already covers the chunks (a slice embedded inline), else `embedding`
-    with the coverage; `maybe_finish_embedding` moves it on later."""
-    await repo.set_state(org, ns, "git_head", head, detail="bootstrap")
-    await repo.set_state(org, ns, CURSOR_KEY, "")
+async def finish_first_index(
+    repo: Any,
+    org: str,
+    ns: str,
+    head: str,
+    total: int,
+    *,
+    seeded: bool = False,
+    hold_ownership: Any = None,
+) -> tuple[str, int]:
+    """The last slice of a first index, or the end of a build from a base:
+    watermark, stamps, then `ready` when the vector leg already covers the chunks
+    (a slice embedded inline), else `embedding` with the coverage;
+    `maybe_finish_embedding` moves it on later. Returns the stage AND the version the
+    watermark write used: a seeded finish hands that version to its undo's conditional
+    clear, so the undo pins its OWN row — a same-head republish that lands while the
+    finish is paused is above it and stands.
+
+    `seeded` names the build from a base's own finish, the only build whose seed state
+    is still owed at the watermark; every other finish leaves the namespace with no seed
+    state (`seed.clear`), and it goes before the watermark: a crash between the two would
+    leave a namespace whose rows are built in full with the seed armed, and the next ingest
+    of every file it touches would read the base's namespace (rule 4). The slice cursor is
+    blanked last: a crash before the watermark leaves the last slice's cursor intact, so
+    the next pass replays the finish (stamps, stage, head) instead of indexing from zero.
+
+    `hold_ownership` is the seeded finish's ownership recheck: awaited at the top of the
+    publication and again immediately before the watermark, so a finish that paused at one
+    of the writes inside this function cannot write its head over a build another pass has
+    published while it was paused."""
+    from server.code.app.index import seed as seed_build
+    from server.code.app.index import seed_state
+
+    if hold_ownership is not None:
+        # The publication has begun: the entry lease and the reserved generation are
+        # rechecked before any of its writes, and again before the watermark below.
+        await hold_ownership()
+    if not seeded:
+        await seed_build.clear(org, ns)
     await record_backfill_stamps(repo, org, ns)
     stage = await _write_embed_stage(repo, org, ns, total=total, head=head[:12])
+    # The watermark is written before the slice cursor is blanked: a crash before it
+    # leaves the namespace with no head (so the seed document's `finish` is not completed
+    # by a refresh and the next pass replays the stamps and the stage before writing the
+    # head) and with the last slice's cursor intact, so the next pass retries the finish
+    # instead of treating the empty cursor as zero and re-indexing every file.
+    if hold_ownership is not None:
+        # The watermark is the publication's destructive write: a pass that resumed here
+        # after another pass finished a build during the stamps or the stage write would
+        # otherwise write its head over that build's watermark. The head is read first,
+        # the ownership rechecked, and the write is a compare-and-set on the head the
+        # read observed: a newer head published after the read fails the recheck or the
+        # write's own filter, never a write over it. A missing row reads as the empty
+        # value: a rewind's cleared watermark is what this write expects.
+        observed = await repo.get_state(org, ns, "git_head")
+        await hold_ownership()
+        # The write names its own version before it lands: the filter refuses the
+        # insert once a newer row has landed above it, and the finish hands exactly
+        # this version to the undo — no read after the write, whose pause window
+        # would pin a republish's version as this finish's own.
+        head_version = await repo.next_state_version(org, ns, "git_head")
+        landed = await repo.set_state_if(
+            org,
+            ns,
+            "git_head",
+            observed,
+            head,
+            detail="seeded" if seeded else "bootstrap",
+            at_version=head_version,
+        )
+        if not landed:
+            # Another pass published its head between the read and this write: this
+            # publication is stale, and its slice cursor is not ours to blank — the
+            # newer build's own pass blanks its cursor at its own finish. The caller's
+            # completion CAS stops the stale finish below.
+            raise seed_state.SeedMoved(f"{ns}: another pass published over this finish's watermark")
+    else:
+        await repo.set_state(org, ns, "git_head", head, detail="seeded" if seeded else "bootstrap")
+        head_version = 0
+    if hold_ownership is not None:
+        # The head CAS landing does not make the slice cursor this finish's to blank:
+        # a rewind may have landed after the head write, and its new build's cursor is
+        # its own to blank at its own finish. The blank is a compare-and-set pinned to
+        # the cursor row this finish read (value and version), rechecked once more.
+        observed_cursor, cursor_version = await repo.get_state_row(org, ns, CURSOR_KEY)
+        await hold_ownership()
+        if not await repo.set_state_if(
+            org, ns, CURSOR_KEY, observed_cursor, "", expect_version=cursor_version
+        ):
+            raise seed_state.SeedMoved(f"{ns}: the finish lost the cursor it read")
+    else:
+        await repo.set_state(org, ns, CURSOR_KEY, "")
     logger.info(
         "bootstrap: %s/%s initial index complete at %s (%d files) → %s",
         org,
@@ -858,7 +942,7 @@ async def _finish(repo: Any, org: str, ns: str, head: str, total: int) -> str:
         total,
         stage,
     )
-    return stage
+    return stage, head_version
 
 
 async def _write_embed_stage(repo: Any, org: str, ns: str, **detail: Any) -> str:

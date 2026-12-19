@@ -372,6 +372,34 @@ async def test_code_calibrate_persists_query_document_positive_gates(monkeypatch
     assert (result.positives, result.distractors) == (5, 5)
 
 
+@pytest.mark.seeding_read
+async def test_an_unfinished_branch_writes_no_calibration(monkeypatch, seed_control) -> None:
+    """`code.calibrate` reads the symbol and chunk corpus but also writes thresholds, so
+    the read-only transport gate skips it. During HEAL it would sample the partially
+    copied corpus and persist thresholds that then gate it: the namespace is refused
+    before the probes are sampled, and no row is written."""
+    from server.code.api.models_ingest import CodeCalibrateInput
+    from server.code.app import admin
+    from server.core.control_state import control_state
+    from server.core.errors import BackendUnavailableError
+
+    control_state().seed("org", "team", phase="heal", base="code-main")
+
+    class _NoHead:
+        async def state_rows_for_keys(self, keys, pairs=None):
+            return {k: {} for k in keys}, 0
+
+    monkeypatch.setattr("server.code.store.index.CodeRepo", lambda *a, **k: _NoHead())
+    monkeypatch.setattr(admin, "require_code_intel", lambda: None)
+    monkeypatch.setattr(admin, "resolve_code_identity", lambda *args: ("org", "team"))
+    insert = AsyncMock()
+    monkeypatch.setattr("server.core.ch.get_client", lambda: SimpleNamespace(insert=insert))
+
+    with pytest.raises(BackendUnavailableError, match="team is being built"):
+        await admin.handle_code_calibrate(CodeCalibrateInput(org="org", namespace="team"))
+    insert.assert_not_awaited()
+
+
 async def test_probe_end_to_end_with_stub_embedder(monkeypatch) -> None:
     para_cosines = [0.72, 0.76, 0.80, 0.84, 0.88]
     qf_cosines = [0.45, 0.52, 0.58, 0.63, 0.68]

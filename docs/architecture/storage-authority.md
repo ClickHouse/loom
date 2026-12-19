@@ -3199,3 +3199,33 @@ Under Postgres a forget takes its user's advisory lock exclusively
 (`refusals.lock_postgres`), and that cost stays open: a writer only tries its namespace's
 lock and answers `RefusalLocked` while another holds it exclusively, so a forget holding the
 namespace lock would refuse those writes instead of queueing them.
+
+## Control state
+
+A feature that has to change several values together, or order a change against a reader that
+may not have seen it yet, keeps its control state as one JSON document per subject in
+`loom.control_state` (`server/core/control_state.py`), changed by compare-and-set on the
+document's `rev` and incarnation `gen` (a random hex set at create and carried unchanged by
+every write): of two writers that read one value one lands, and the other reads again and
+decides again (`mutate`). The `rev` is the fence a reader waits on, never a clock. A delete is
+logical: `delete_if` writes the reserved `{"__tombstone__": true}` body at `rev + 1` with the
+same `gen` and keeps the row (a KeeperMap key is never physically removed), while `read` and
+`read_prefix` skip tombstones and a conditional write or delete never matches one. `create`
+revives a tombstoned key with a new `gen` at `rev + 1` past the tombstone, so a key's revision
+keeps climbing across delete and revive; a feature body equal to the tombstone body is
+refused. The contract (`ControlStore`: read, read by prefix ordered by key with `after_key`
+paging and a limit, create, compare-and-set, delete at a revision) has one backend per
+authority, chosen where the server starts (`control_state()`, `pg.enabled()`):
+
+1. ClickHouse authority, Loom Lite included: `KeeperControlState`, a key of the KeeperMap table
+   (migration 267) under `keeper_map_strict_mode = 1`, as `server/core/leases.py` takes a lease.
+   Keeper runs everywhere and chDB embeds one (`server/core/chdb.py`). A ClickHouse-authority
+   server imports no Postgres backend and opens no Postgres connection.
+2. Postgres authority: `pg_control_state.PgControlState`, a row of the table of the same name
+   (pg migration 103) written by `UPDATE … WHERE key = $1 AND rev = $2 AND gen = $3`, imported only under
+   `pg.enabled()`.
+
+`tests/integration/test_control_state_live_ch.py` holds every backend to the same promises and
+races two writers on each. A deployment that moves from the ClickHouse authority to Postgres
+with documents in the KeeperMap table has them in neither the mover's copy (`authority_copy`
+classes the table empty by design) nor the new table until its feature writes them again.

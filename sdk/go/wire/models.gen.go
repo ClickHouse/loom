@@ -3033,9 +3033,10 @@ type CodeRenamePlanOutput struct {
 
 // CodeRepoAddBranchInput is the request to code.repo.add_branch.
 type CodeRepoAddBranchInput struct {
-	Org       string `json:"org"`
-	Namespace string `json:"namespace"`
-	Branch    string `json:"branch"`
+	Org       string  `json:"org"`
+	Namespace string  `json:"namespace"`
+	Branch    string  `json:"branch"`
+	Base      *string `json:"base,omitempty"`
 }
 
 // CodeRepoAddBranchOutput is the response from code.repo.add_branch.

@@ -36,6 +36,7 @@ from server.code.domain import agent_use as report
 from server.code.domain.agent_use_cursor import Keyset, decode_keyset, encode_keyset
 from server.code.domain.clients import REPORT_CLIENTS
 from server.code.domain.index.repos import RepoConfig, configured_repos
+from server.code.domain.repo_groups import named_group
 from server.code.store.index import CodeRepo
 from server.code.store.index.agent_use import ROW_CAP
 from server.core.background import gather_or_cancel
@@ -119,7 +120,7 @@ class Scope:
 
 def check_scope(inp: ScopeInput, op: str) -> None:
     """The scope's rules: one repository or a group, and a branch of a named repository."""
-    if inp.named_namespace and inp.repo_group.strip():
+    if inp.named_namespace and named_group(inp.repo_group):
         raise ValidationError(
             f"{op}: give namespace or repo_group, not both (an SDK Agent sends its own "
             "namespace: pass namespace='' with repo_group)"
@@ -146,7 +147,7 @@ async def _candidates(
         if branch := inp.branch.strip():
             cfgs = [c for c in cfgs if c.namespace == branch]
         return "repository", cfgs, []
-    if inp.repo_group.strip():
+    if named_group(inp.repo_group):
         members = await groups.authorize(org, inp.repo_group, op=op)
         return (
             "repo_group",
@@ -281,7 +282,7 @@ async def handle_code_agent_use(input: CodeAgentUseInput) -> CodeAgentUseOutput:
             names_digest(reach.admin),
             input.named_namespace,
             input.branch.strip(),
-            input.repo_group.strip(),
+            named_group(input.repo_group),
             input.since_days,
             input.client,
             window.until,
@@ -375,7 +376,7 @@ async def handle_code_agent_sessions(input: CodeAgentSessionsInput) -> CodeAgent
         "org": org,
         "namespace": input.named_namespace,
         "branch": input.branch.strip(),
-        "repo_group": input.repo_group.strip(),
+        "repo_group": named_group(input.repo_group),
         "since_days": input.since_days,
         "client": input.client,
     }

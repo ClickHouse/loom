@@ -41,7 +41,7 @@ from server.code.api.models_grep import CodeGrepInput, CodeGrepOutput
 from server.code.api.models_symbol import CodeSymbolInput, CodeSymbolOutput
 from server.code.app import search_fanout as fanout
 from server.code.domain import deadline as code_deadline
-from server.code.domain.repo_groups import MAX_GROUP_MEMBERS
+from server.code.domain.repo_groups import MAX_GROUP_MEMBERS, named_group
 from server.core.ch import stops_when_cut
 from server.observability import degradations
 
@@ -147,7 +147,7 @@ async def grep_presence(
 async def _scope(inp: Any, op: str) -> tuple[list[str], str]:
     """The namespaces a presence call asks, and the repository group they are the members
     of ('' for a `namespaces` list or the addressed namespace)."""
-    group = inp.repo_group.strip()
+    group = named_group(inp.repo_group)
     if group:
         from server.code.app import groups
 

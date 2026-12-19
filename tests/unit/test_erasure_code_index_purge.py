@@ -111,7 +111,9 @@ def test_the_step_is_in_the_namespace_saga_and_owns_the_content_tables() -> None
     assert names[-1] == "code_index.purge"
     assert "code_index.purge" not in {name for name, _ in saga_steps._LATE_STEPS_USER}
     owners = erasure_census.step_owners("namespace")
-    assert set(owners["code_index.purge"]) == set(erasure_census.CODE_INDEX_TABLES)
+    assert set(owners["code_index.purge"]) == set(erasure_census.CODE_INDEX_TABLES) | {
+        erasure_census.SEED_DOCUMENTS
+    }
     assert "code_index.purge" not in erasure_census.step_owners(
         "user_id"
     )  # no user axis on the index
@@ -121,6 +123,9 @@ def test_the_step_is_in_the_namespace_saga_and_owns_the_content_tables() -> None
         "code_index.purge"
     }
     assert erasure_census.steps_to_reopen({"loom.code_summaries": 1}, "namespace") == {
+        "code_index.purge"
+    }
+    assert erasure_census.steps_to_reopen({"control_state.seed_documents": 1}, "namespace") == {
         "code_index.purge"
     }
 

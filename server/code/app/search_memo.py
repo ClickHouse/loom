@@ -46,7 +46,7 @@ from server.core.llm_free import reads_llm_free
 
 logger = logging.getLogger("loom.code_search_memo")
 
-MEMO_VERSION = 2  # bump when the served shape changes incompatibly
+MEMO_VERSION = 3  # bump when the served shape changes incompatibly
 hits = 0
 misses = 0
 errors = 0
@@ -117,6 +117,7 @@ def key_for(
     token_budget: int,
     recent_dirs: list[str],
     thresholds: tuple[float, float, float],
+    generation: Any = None,
 ) -> str:
     parts: dict[str, Any] = {f: getattr(inp, f, None) for f in _SHAPING_FIELDS}
     parts["query"] = " ".join(str(parts["query"]).split())
@@ -139,6 +140,7 @@ def key_for(
         # not replay under the other. `float` normalises a Decimal or a numpy scalar to
         # the double its comparison used; json writes a float's repr, which round-trips.
         thresholds=[float(t) for t in thresholds],
+        publication_generation=generation,
     )
     return hashlib.sha256(json.dumps(parts, sort_keys=True, default=str).encode()).hexdigest()
 

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -50,6 +51,9 @@ def _past(clock: ManualClock) -> None:
     clock.advance(R)
 
 
+_NO_ROW = object()  # scripted: the control-state read-back answers no row
+
+
 class _Driver:
     """The driver behind CHClient: what reaches it."""
 
@@ -57,13 +61,30 @@ class _Driver:
         self.sent: list[str] = []
         # Run before an attempt answers: what happens while it is in flight.
         self.during: Any = None
+        # Run before every command with its sql; may raise (a scripted server error).
+        self.strike: Any = None
+        # A scripted control-state read-back row (the columns `control_state` reads);
+        # None answers no row.
+        self.row: Any = None
 
     async def query(self, sql: str, parameters: Any, settings: Any, **kwargs: Any) -> Any:
         self.sent.append(sql)
-        return SimpleNamespace(column_names=["v"], result_rows=[(1,)], summary={})
+        if self.row is _NO_ROW:
+            return SimpleNamespace(
+                column_names=["key", "rev", "by", "gen", "body"], result_rows=[], summary={}
+            )
+        if self.row is None:
+            return SimpleNamespace(column_names=["v"], result_rows=[(1,)], summary={})
+        return SimpleNamespace(
+            column_names=["key", "rev", "by", "gen", "body"],
+            result_rows=[self.row],
+            summary={},
+        )
 
     async def command(self, sql: str, **kwargs: Any) -> Any:
         self.sent.append(sql)
+        if self.strike is not None:
+            self.strike(sql)
         if self.during is not None:
             self.during()
         return SimpleNamespace(summary={})
@@ -774,3 +795,209 @@ def test_a_stream_runs_on_past_the_deadline(
     r = TestClient(app).get("/stream")
     assert r.status_code == 200 and r.text == "0:1\n1:1\n2:1\n"
     assert settled == [True]
+
+
+# The control-state writes: the client's internal retry (a replica-bound 242) must not
+# resend an `ALTER … UPDATE` past the request's write deadline. The outer check runs once,
+# so each attempt carries its own (`ch.checked_attempts`).
+
+
+def _readonly_242() -> DatabaseError:
+    return DatabaseError("Code: 242. DB::Exception: Table is in readonly mode")
+
+
+async def _keeper_state(
+    monkeypatch: pytest.MonkeyPatch, clock: ManualClock, driver: tuple[ch_mod.CHClient, _Driver]
+) -> Any:
+    """A `KeeperControlState` over the scripted driver, with the reconnect the 242
+    retry performs stubbed out."""
+    from server.core.control_state import KeeperControlState
+
+    client, fake = driver
+
+    async def reconnect(seen: int | None = None) -> None:
+        return None
+
+    monkeypatch.setattr(client, "_reconnect", reconnect)
+    return KeeperControlState(client)
+
+
+async def test_a_control_state_cas_retry_past_the_deadline_never_resends_its_alter(
+    monkeypatch: pytest.MonkeyPatch,
+    clock: ManualClock,
+    driver: tuple[ch_mod.CHClient, _Driver],
+) -> None:
+    """The first ALTER answers 242 after the deadline passed; the client's internal retry
+    would resend it, and the per-attempt check refuses: only the first command reaches
+    the driver."""
+    from server.core.errors import RequestDeadlineError
+
+    _client, fake = driver
+    state = await _keeper_state(monkeypatch, clock, driver)
+    fake.row = _NO_ROW  # the read-back after the refused attempt finds no key
+
+    def strike(sql: str) -> None:
+        if sql.startswith("ALTER"):
+            clock.advance(R)  # the first attempt was in flight past the deadline
+            raise _readonly_242()
+
+    fake.strike = strike
+    write_deadline.start()
+    with pytest.raises(RequestDeadlineError):
+        await state.cas("f:k", 1, "g1", {"n": 1})
+    alters = [sql for sql in fake.sent if sql.startswith("ALTER")]
+    assert len(alters) == 1, "the internal retry resent the compare-and-set past the deadline"
+
+
+class _LeaseLost(RuntimeError):
+    """What a caller's entry-lease check raises when ownership moved mid-call."""
+
+
+async def test_a_nested_checked_attempts_block_keeps_the_callers_lease_check(
+    monkeypatch: pytest.MonkeyPatch,
+    clock: ManualClock,
+    driver: tuple[ch_mod.CHClient, _Driver],
+) -> None:
+    """Review 4955603105: `checked_attempts` held ONE callback, so the deadline fence
+    nested inside a caller's `checked_attempts` (a seeder's entry-lease check) replaced
+    it — after the first ALTER answered 242 and the lease moved, the retry still sent
+    its ALTER with the deadline live, advancing a step another pass already owns. The
+    two checks compose: every attempt runs the caller's fence first, so the retry never
+    leaves the driver."""
+    from server.core.control_state import KeeperControlState
+
+    client, fake = driver
+
+    async def reconnect(seen: int | None = None) -> None:
+        return None
+
+    monkeypatch.setattr(client, "_reconnect", reconnect)
+    state = KeeperControlState(client)
+    fake.row = _NO_ROW  # the read-back after a refused attempt finds no key
+    lease = {"lost": False}
+
+    def lease_check() -> None:
+        if lease["lost"]:
+            raise _LeaseLost("the entry moved to another pass")
+
+    def strike(sql: str) -> None:
+        if sql.startswith("ALTER"):
+            lease["lost"] = True  # ownership moved while the first attempt was in flight
+            raise _readonly_242()  # and the deadline is still live
+
+    fake.strike = strike
+    write_deadline.start()
+    with ch_mod.checked_attempts(lease_check):
+        with pytest.raises(_LeaseLost):
+            await state.cas("f:k", 1, "g1", {"n": 1})
+    alters = [sql for sql in fake.sent if sql.startswith("ALTER")]
+    assert len(alters) == 1, "the retry resent the compare-and-set after the lease moved"
+
+
+async def test_a_nested_lease_check_holds_for_the_delete_and_revive_retries(
+    monkeypatch: pytest.MonkeyPatch,
+    clock: ManualClock,
+    driver: tuple[ch_mod.CHClient, _Driver],
+) -> None:
+    """The review names all three nested fences: the tombstone delete and the revive
+    wrap their attempts the same way, so the composed lease check must refuse their
+    retries too — one ALTER for the tombstone, one UPDATE for the revive."""
+    from server.core import control_state as cs_mod
+    from server.core.control_state import KeeperControlState
+
+    client, fake = driver
+
+    async def reconnect(seen: int | None = None) -> None:
+        return None
+
+    monkeypatch.setattr(client, "_reconnect", reconnect)
+    state = KeeperControlState(client)
+    lease = {"lost": False}
+
+    def lease_check() -> None:
+        if lease["lost"]:
+            raise _LeaseLost("the entry moved to another pass")
+
+    def strike(sql: str) -> None:
+        if sql.startswith("INSERT"):
+            raise DatabaseError("Code: 346. DB::Exception: Node exists")
+        if sql.startswith("ALTER"):
+            lease["lost"] = True
+            raise _readonly_242()
+
+    fake.strike = strike
+    fake.row = ("f:k", 1, "x", "g1", json.dumps({"n": 1}))  # the key is live: a delete fits
+    write_deadline.start()
+    with ch_mod.checked_attempts(lease_check):
+        with pytest.raises(_LeaseLost):
+            await state.delete_if("f:k", 1, "g1")
+    tombstones = [s for s in fake.sent if s.startswith("ALTER") and "body = {body:String}" in s]
+    assert len(tombstones) == 1, "the retry resent the tombstone after the lease moved"
+
+    fake.sent.clear()
+    lease["lost"] = False
+    fake.row = ("f:k", 4, "x", "old-gen", cs_mod.TOMBSTONE_JSON)  # every read-back: a tombstone
+    with ch_mod.checked_attempts(lease_check):
+        with pytest.raises(_LeaseLost):
+            await state.create("f:k", {"n": 1})
+    revives = [s for s in fake.sent if s.startswith("ALTER") and "gen = {gen:String}" in s]
+    assert len(revives) == 1, "the retry resent the revive after the lease moved"
+
+
+async def test_a_control_state_delete_retry_past_the_deadline_never_resends_its_alter(
+    monkeypatch: pytest.MonkeyPatch,
+    clock: ManualClock,
+    driver: tuple[ch_mod.CHClient, _Driver],
+) -> None:
+    """As the compare-and-set: a `delete_if` whose first tombstone ALTER answers 242 past
+    the deadline is not resent; the read-back (a read, not a write) still answers."""
+    from server.core.errors import RequestDeadlineError
+
+    _client, fake = driver
+    state = await _keeper_state(monkeypatch, clock, driver)
+    fake.row = ("f:k", 1, "x", "g1", json.dumps({"n": 1}))  # the key is still live
+
+    def strike(sql: str) -> None:
+        if sql.startswith("ALTER"):
+            clock.advance(R)
+            raise _readonly_242()
+
+    fake.strike = strike
+    write_deadline.start()
+    with pytest.raises(RequestDeadlineError):
+        await state.delete_if("f:k", 1, "g1")
+    alters = [sql for sql in fake.sent if sql.startswith("ALTER")]
+    assert len(alters) == 1, "the internal retry resent the tombstone past the deadline"
+
+
+async def test_a_control_state_revive_retry_past_the_deadline_never_resends_its_alter(
+    monkeypatch: pytest.MonkeyPatch,
+    clock: ManualClock,
+    driver: tuple[ch_mod.CHClient, _Driver],
+) -> None:
+    """`create` reviving a tombstone is the third write on this path: the insert answers
+    `Node exists`, the read-back finds the tombstone, the first REVIVE attempt answers 242
+    past the deadline and the retry is refused — the revive UPDATE reaches the driver once."""
+    from server.core import control_state as cs_mod
+    from server.core.errors import RequestDeadlineError
+
+    _client, fake = driver
+    state = await _keeper_state(monkeypatch, clock, driver)
+    fake.row = ("f:k", 4, "x", "old-gen", cs_mod.TOMBSTONE_JSON)  # every read-back: a tombstone
+    strikes: list[str] = []
+
+    def strike(sql: str) -> None:
+        if sql.startswith("INSERT"):
+            raise DatabaseError("Code: 346. DB::Exception: Node exists")
+        if sql.startswith("ALTER"):
+            strikes.append(sql)
+            if len(strikes) == 1:  # the first REVIVE attempt was in flight past the deadline
+                clock.advance(R)
+                raise _readonly_242()
+
+    fake.strike = strike
+    write_deadline.start()
+    with pytest.raises(RequestDeadlineError):
+        await state.create("f:k", {"n": 1})
+    revives = [sql for sql in fake.sent if sql.startswith("ALTER") and "gen = {gen:String}" in sql]
+    assert len(revives) == 1, "the internal retry resent the revive past the deadline"
