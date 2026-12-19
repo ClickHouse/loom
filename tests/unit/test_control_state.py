@@ -1593,8 +1593,9 @@ async def test_a_retried_insert_refused_on_a_tombstone_is_refused_before_the_alt
     ch = _Tombstone()
     state = cs.KeeperControlState(ch)
     monkeypatch.setattr(write_deadline, "left_s", lambda: 100.0)
-    with pytest.raises(RequestDeadlineError):
-        await state.create("f:k", {"n": 1})
+    # A refused retry is uncertain (the first attempt may have landed): the tombstone it
+    # reads back is not revived, so no ALTER is sent and `mutate` decides again.
+    assert await state.create("f:k", {"n": 1}) is False
     assert ch.reads == 1
     assert ch.sent == [cs.INSERT], (
         "read-back reaches _revive, whose deadline check refuses the ALTER"
@@ -3487,3 +3488,246 @@ async def test_a_full_delete_set_parks_the_cursor_before_the_undeleted_key(
         assert deleted == ["f:k1"], "the parked dead key was not deleted on the next beat"
     finally:
         stalled.cancel()
+
+
+class _InterleavedKeeper:
+    """A KeeperMap row the test moves as writers act: the create's insert lands, other writers
+    delete, revive and delete again, and the insert's answer is lost after all that."""
+
+    def __init__(self, *, retried: bool) -> None:
+        self.row: dict[str, Any] | None = None
+        self.retried = retried
+        self.sent: list[str] = []
+        self.revives: list[dict[str, Any]] = []
+
+    def _others(self) -> None:
+        assert self.row is not None
+        tomb = {"__tombstone__": True}
+        self.row = {**self.row, "rev": 2, "body": json.dumps(tomb)}  # writer B deletes
+        self.row = {**self.row, "rev": 3, "gen": "gen-b", "by": "by-b", "body": '{"n": "b"}'}
+        self.row = {**self.row, "rev": 4, "body": json.dumps(tomb)}  # writer B deletes again
+
+    async def execute(self, sql: str, params: dict[str, Any] | None = None) -> None:
+        from server.core.ch import _check_attempt
+
+        params = dict(params or {})
+        self.sent.append(sql)
+        if sql == cs.REVIVE:
+            assert self.row is not None and self.row["rev"] == params["rev"]
+            assert self.row["gen"] == params["old_gen"]
+            self.revives.append(params)
+            self.row = {
+                "key": "f:k",
+                "rev": params["rev"] + 1,
+                "gen": params["gen"],
+                "by": params["by"],
+                "body": params["body"],
+            }
+            return
+        assert sql == cs.INSERT
+        _check_attempt()
+        if self.row is not None:
+            raise RuntimeError("Transaction failed (Node exists): Op #0")
+        self.row = {
+            "key": "f:k",
+            "rev": 1,
+            "gen": params["gen"],
+            "by": params["by"],
+            "body": params["body"],
+        }
+        self._others()
+        if self.retried:
+            _check_attempt()  # the driver's retry meets the key the first attempt created
+            raise RuntimeError("Transaction failed (Node exists): Op #0")
+        raise RuntimeError("connection reset")
+
+    async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
+        return self.row
+
+
+@pytest.mark.parametrize("retried", [False, True], ids=["connection_error", "driver_retry"])
+async def test_a_create_whose_insert_landed_and_was_deleted_twice_does_not_revive_the_key(
+    retried: bool,
+) -> None:
+    """Review 4986729947: the insert lands at revision 1, a second writer deletes (2),
+    revives (3) and deletes (4), and the insert's answer surfaces as an error. The read-back
+    finds a tombstone of another incarnation; the create must not revive it, which would write
+    its body a second time and undo their delete."""
+    ch = _InterleavedKeeper(retried=retried)
+    state = cs.KeeperControlState(ch)
+    assert await state.create("f:k", {"n": "a"}) is False
+    assert ch.revives == [], "an uncertain insert revived a tombstone it never saw"
+    assert ch.row is not None and ch.row["rev"] == 4 and ch.row["gen"] == "gen-b"
+    assert is_tombstone_row(ch.row), "the other writer's delete stands"
+
+
+def is_tombstone_row(row: dict[str, Any]) -> bool:
+    return cs.is_tombstone(json.loads(row["body"]))
+
+
+async def test_a_create_that_decides_again_after_an_uncertain_insert_writes_once() -> None:
+    """The decided-again create is a new call: its insert meets the tombstone once and
+    revives it from the revision it read, one write on top of the other writer's delete."""
+    ch = _InterleavedKeeper(retried=True)
+    state = cs.KeeperControlState(ch)
+
+    async def decide(cur: cs.Versioned | None) -> cs.Change[str]:
+        assert cur is None
+        return cs.write({"n": "a"}, "created")
+
+    done = await cs.mutate(state, "f:k", decide)
+    assert done == cs.Done("created", 5)
+    assert len(ch.revives) == 1 and ch.revives[0]["rev"] == 4
+    assert ch.row is not None and ch.row["rev"] == 5 and ch.row["body"] == '{"n": "a"}'
+
+
+async def test_a_refused_insert_on_its_one_attempt_revives_the_tombstone_it_found() -> None:
+    """`Node exists` on the one attempt sent is an answer: the key was there, this insert
+    did not land, and the tombstone read back is the one in the way."""
+    ch = _InterleavedKeeper(retried=False)
+    ch.row = {
+        "key": "f:k",
+        "rev": 4,
+        "gen": "gen-b",
+        "by": "by-b",
+        "body": json.dumps({"__tombstone__": True}),
+    }
+    assert await cs.KeeperControlState(ch).create("f:k", {"n": "a"}) == 5
+    assert len(ch.revives) == 1 and ch.revives[0]["rev"] == 4
+
+
+async def test_a_postgres_create_whose_insert_answer_is_lost_revives_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review 4986729947 on Postgres: the insert is one statement, so a lost answer raises
+    out of `create` before any read-back or revive; the row another writer deleted, revived
+    and deleted again stays as that writer left it."""
+    from server.core import pg, pg_control_state
+    from server.core.errors import LoomServerError
+    from server.core.pg_control_state import PgControlState
+
+    sent: list[str] = []
+
+    async def fetchrow(sql: str, *args: Any, **_kwargs: Any) -> Any:
+        sent.append(sql)
+        raise LoomServerError("the connection was lost after the insert was sent")
+
+    monkeypatch.setattr(pg, "fetchrow", fetchrow)
+    with pytest.raises(LoomServerError):
+        await PgControlState().create("f:k", {"n": "a"})
+    assert sent == [pg_control_state.INSERT], "nothing but the insert was sent"
+
+
+async def test_a_postgres_create_that_met_a_tombstone_revives_it_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A conflicting insert on Postgres is an answer (`DO NOTHING` returned no row): the
+    tombstone read back is the one in the way and the revive is the call's one write."""
+    from server.core import pg, pg_control_state
+    from server.core.pg_control_state import PgControlState
+
+    sent: list[str] = []
+
+    async def fetchrow(sql: str, *args: Any, **_kwargs: Any) -> Any:
+        sent.append(sql)
+        if sql == pg_control_state.INSERT:
+            return None
+        if sql == pg_control_state.REVIVE:
+            assert args[1] == 4 and args[2] == "gen-b"
+            return {"rev": 5}
+        return {"key": "f:k", "rev": 4, "gen": "gen-b", "by": "by-b", "body": cs.TOMBSTONE_BODY}
+
+    monkeypatch.setattr(pg, "fetchrow", fetchrow)
+    assert await PgControlState().create("f:k", {"n": "a"}) == 5
+    assert sent.count(pg_control_state.REVIVE) == 1
+
+
+_SURROGATE_BODIES = [
+    ("value", {"v": "\ud800"}, "$.v", "string"),
+    ("low_value", {"v": "a\udfffb"}, "$.v", "string"),
+    ("key", {"\ud800": 1}, "$['\\ud800']", "object key"),
+    ("nested_value", {"m": {"xs": [{"k": "x\udc00"}]}}, "$.m.xs[0].k", "string"),
+    ("nested_key", {"m": {"xs": [{"\udbff": 1}]}}, "$.m.xs[0]['\\udbff']", "object key"),
+    ("list_item", {"xs": ["ok", "\ud800"]}, "$.xs[1]", "string"),
+    (
+        "colliding_pair",
+        {chr(0x10000): 1, "\ud800\udc00": 2},
+        "$['\\ud800\\udc00']",
+        "object key",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("name", "body", "path", "what"),
+    _SURROGATE_BODIES,
+    ids=[b[0] for b in _SURROGATE_BODIES],
+)
+async def test_a_lone_surrogate_is_refused_before_any_write_on_both_backends(
+    monkeypatch: pytest.MonkeyPatch, name: str, body: dict[str, Any], path: str, what: str
+) -> None:
+    """Reviews 4986729953 and 4986739532: a lone surrogate has no UTF-8 encoding. Postgres
+    refuses it (SQLSTATE 22000) and KeeperMap would store its escape, where two distinct keys
+    (`chr(0x10000)` and the pair `"\\ud800\\udc00"`) serialize alike; both stores refuse it
+    at any depth, as a value or as a key, with the path in the message, before a write, and
+    the fast path does not let it through."""
+    from server.core import pg
+    from server.core.pg_control_state import PgControlState
+
+    assert cs._fast_body_ok(body) is False, "the fast path accepted a lone surrogate"
+    ch = _Ch()
+    keeper = cs.KeeperControlState(ch)
+    with pytest.raises(ValueError) as err:
+        await keeper.create("f:k", body)
+    assert path in str(err.value) and "surrogate" in str(err.value) and what in str(err.value)
+    with pytest.raises(ValueError):
+        await keeper.cas("f:k", 1, "g1", body)
+    assert ch.sent == []
+
+    sent: list[Any] = []
+
+    async def fetchrow(*args: Any, **_kwargs: Any) -> dict[str, Any]:
+        sent.append(args)
+        return {"rev": 2}
+
+    monkeypatch.setattr(pg, "fetchrow", fetchrow)
+    pg_store = PgControlState()
+    with pytest.raises(ValueError) as pg_err:
+        await pg_store.create("f:k", body)
+    assert path in str(pg_err.value) and "surrogate" in str(pg_err.value)
+    with pytest.raises(ValueError):
+        await pg_store.cas("f:k", 1, "g1", body)
+    assert sent == []
+
+    keys = _Keys()
+
+    async def decide(_cur: cs.Versioned | None) -> cs.Change[str]:
+        return cs.write(body, "bad")
+
+    with pytest.raises(ValueError) as mutate_err:
+        await cs.mutate(keys, "f:k", decide)
+    assert path in str(mutate_err.value)
+    assert keys.sends == 0
+
+
+async def test_valid_astral_text_is_accepted_and_sent_on_both_backends(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.core import pg
+    from server.core.pg_control_state import PgControlState
+
+    body = {chr(0x10000): "\U0001f600", "é": ["\u00e9", chr(0x10FFFF)]}
+    assert cs._fast_body_ok(body) is True
+    ch = _Ch()
+    assert await cs.KeeperControlState(ch).create("f:k", body) == 1
+    assert json.loads(ch.sent[0][1]["body"]) == body
+
+    sent: list[str] = []
+
+    async def fetchrow(sql: str, *args: Any, **_kwargs: Any) -> dict[str, Any]:
+        sent.append(args[3])
+        return {"rev": 1}
+
+    monkeypatch.setattr(pg, "fetchrow", fetchrow)
+    assert await PgControlState().create("f:k", body) == 1
+    assert json.loads(sent[0]) == body

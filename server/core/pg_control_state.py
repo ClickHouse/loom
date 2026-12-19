@@ -109,7 +109,11 @@ class PgControlState:
 
     async def create(self, key: str, body: dict[str, Any]) -> int | Literal[False]:
         """As the contract: False when a live key is there, and also when a revive this call
-        sent was superseded by another incarnation before the read-back."""
+        sent was superseded by another incarnation before the read-back. The insert is one
+        statement: its answer is a row (created), no row (`DO NOTHING` met a key, so this
+        insert did not land and a tombstone read back is the one in the way, revived once) or
+        an error, which is raised before any read-back: a lost answer never revives a key
+        another writer deleted after the insert landed."""
         _reject_tombstone_body(body)
         body_text = _body_jsonb_text(body)
         by = secrets.token_hex(8)

@@ -1171,3 +1171,87 @@ async def test_a_string_with_a_nul_is_refused_before_the_write_on_every_backend(
     with pytest.raises(ValueError, match="NUL"):
         await store.create(key, body)
     assert await store.read(key) is None
+
+
+_UNENCODABLE = [
+    ("value", {"v": "\ud800"}),
+    ("key", {"\udc00": 1}),
+    ("nested", {"m": {"xs": [{"k": "x\udbff"}]}}),
+    ("colliding_pair", {chr(0x10000): 1, "\ud800\udc00": 2}),
+]
+
+
+@pytest.mark.parametrize(("name", "body"), _UNENCODABLE, ids=[n for n, _ in _UNENCODABLE])
+async def test_a_lone_surrogate_is_refused_before_the_write_on_every_backend(
+    store: ControlStore, name: str, body: dict[str, Any]
+) -> None:
+    """Reviews 4986729953 and 4986739532: no UTF-8 encoding, so Postgres refuses it (22000)
+    and KeeperMap would store an escape that another key's escape equals."""
+    key = _key()
+    with pytest.raises(ValueError, match="surrogate"):
+        await store.create(key, body)
+    assert await store.read(key) is None
+
+
+async def test_astral_text_round_trips_on_every_backend(store: ControlStore) -> None:
+    key = _key()
+    body = {chr(0x10000): 1, "\U0001f600": ["\U0001f600", chr(0x10FFFF)]}
+    assert await store.create(key, body) == 1
+    got = await store.read(key)
+    assert got is not None and got.body == body
+
+
+async def test_a_lost_insert_answer_cannot_revive_a_key_other_writers_deleted_twice() -> None:
+    """Review 4986729947 on a real Keeper: the insert lands at revision 1, a second writer
+    deletes (2), revives (3) and deletes (4), then the first call's answer is lost. The
+    create reads back a tombstone of another incarnation and revives nothing: the key stays
+    deleted at revision 4 and `mutate` decides again from there with one revive."""
+    from server.core.ch import get_client
+
+    client = get_client()
+    await client.connect()
+    try:
+        real = KeeperControlState()
+        key = _key()
+
+        class _LosesTheAnswer:
+            """The real client; the first insert lands, others act, its answer is lost."""
+
+            def __init__(self) -> None:
+                self.lost = False
+
+            def __getattr__(self, name: str) -> Any:
+                return getattr(client, name)
+
+            async def execute(self, sql: str, params: dict[str, Any] | None = None) -> Any:
+                await client.execute(sql, params=params)
+                if not self.lost and sql.lstrip().upper().startswith("INSERT"):
+                    self.lost = True
+                    first = await real.read(key)
+                    assert first is not None and first.rev == 1
+                    assert await real.delete_if(key, 1, first.gen)  # 2
+                    await mutate(real, key, _revive_with({"n": "b"}))  # 3
+                    second = await real.read(key)
+                    assert second is not None and second.rev == 3 and second.gen != first.gen
+                    assert await real.delete_if(key, 3, second.gen)  # 4
+                    raise ConnectionError("the answer was lost")
+
+        flaky = KeeperControlState(_LosesTheAnswer())
+        assert await flaky.create(key, {"n": "a"}) is False
+        assert await real.read(key) is None, "the lost-answer create revived the deleted key"
+        raw = await real._read_raw(key)
+        assert raw is not None and raw.rev == 4
+
+        done = await mutate(real, key, _revive_with({"n": "a"}))
+        assert done.rev == 5
+        got = await real.read(key)
+        assert got is not None and got.rev == 5 and got.body == {"n": "a"}
+    finally:
+        await client.disconnect()
+
+
+def _revive_with(body: dict[str, Any]) -> Any:
+    async def decide(cur: Versioned | None) -> Change[str]:
+        return write(body, "w") if cur is None else keep("w")
+
+    return decide

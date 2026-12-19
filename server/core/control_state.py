@@ -161,17 +161,37 @@ def _reject_tombstone_body(body: dict[str, Any]) -> None:
         raise ValueError("the reserved tombstone body cannot be written as a feature body")
 
 
+def _unencodable(text: str) -> bool:
+    """Whether `text` has no UTF-8 encoding: it holds a lone surrogate. Postgres refuses such
+    text (SQLSTATE 22000), and on KeeperMap `json.dumps` writes it as an ASCII escape that
+    reads the same as the escape of another string (`"\\ud800\\udc00"` and `chr(0x10000)`
+    serialize alike), so two distinct keys would collapse into one."""
+    if text.isascii():
+        return False
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return True
+    return False
+
+
 def _validate_body(value: Any, path: str = "$") -> None:
     """Refuse what a JSON control-state document cannot round-trip: an object key that is
     not a string (JSON stringifies keys, so a typed key never compares equal to its
     read-back), a non-finite number (NaN or Infinity, which no JSON number holds) and a
     string, as a value or as an object key, that holds a NUL character (KeeperMap stores
     it, a Postgres text column refuses it with SQLSTATE 22P05, so one backend would accept
-    what the other refuses). All are refused at any depth with a `ValueError` naming the path of the
+    what the other refuses) or a lone surrogate (text with no UTF-8 encoding: Postgres refuses
+    it with SQLSTATE 22000, and KeeperMap would store it as an escape that another string's
+    escape equals). All are refused at any depth with a `ValueError` naming the path of the
     offending key or value, before a body is compared or written."""
     if isinstance(value, str):
         if "\x00" in value:
             raise ValueError(f"control-state body string at {path} holds a NUL character")
+        if _unencodable(value):
+            raise ValueError(
+                f"control-state body string at {path} holds a lone surrogate (not UTF-8 text)"
+            )
         return
     if isinstance(value, bool) or value is None:
         return
@@ -192,6 +212,11 @@ def _validate_body(value: Any, path: str = "$") -> None:
             if "\x00" in k:
                 raise ValueError(
                     f"control-state body object key at {key_path} holds a NUL character"
+                )
+            if _unencodable(k):
+                raise ValueError(
+                    f"control-state body object key at {key_path} holds a lone surrogate "
+                    "(not UTF-8 text)"
                 )
             _validate_body(v, key_path)
         return
@@ -359,23 +384,31 @@ class KeeperControlState:
         return sorted(live, key=lambda v: v.key)
 
     async def create(self, key: str, body: dict[str, Any]) -> int | Literal[False]:
-        """An insert whose answer was lost reads back as ours. Any insert error reads back,
-        `RequestDeadlineError` included: the driver can refuse a retry after an earlier attempt
-        was sent and its answer lost to a transient network error, so the refusal does not
-        prove no write landed. A read-back at this call's `gen` answers revision 1 (even if a
-        later `cas` moved the body on, `gen` is kept); a live key someone else created answers
-        False, whatever the insert error was; a tombstoned key is revived by a
-        compare-and-set from the tombstone's revision and generation with a new `gen`, so its
-        revision never restarts and the row is never recreated. `Node exists` also reads back
-        the same way. `_revive` checks the write deadline before its `ALTER … UPDATE`, so a
-        revive after the deadline is refused
-        without sending it; a read-back with no row and an error that is not `Node exists` is
-        raised. The revive answer is the revision written. False can also mean this call's
-        revive landed and a later incarnation superseded it before the read-back; `mutate`
-        decides again from the key it reads next, so `decide` must be idempotent given the
-        key as read. The write deadline is checked before the insert and before every
-        attempt the client sends internally; a refusal before the first statement sends
-        nothing, and one on a retry reads back like any other insert error."""
+        """Create `key` with `body`, one write at most.
+
+        The states: (1) the first send; its answer is (a) success: revision 1; (b) `Node exists`
+        on the one attempt this call sent: the key was there and this insert did not land
+        (a refusal is an answer); (c) anything else, or `Node exists` after the client sent
+        more than one attempt (the driver's retry of an insert whose first answer was lost
+        sees `Node exists` for the insert it already landed): uncertain. (2) A read-back
+        follows (b) and (c). A key at this call's `gen` (live, or tombstoned by a delete,
+        which keeps `gen`) answers revision 1: the insert landed. A live key of another
+        incarnation answers False. A tombstone of another incarnation is revived by a
+        compare-and-set from its revision and generation, with a new `gen`, only after (b):
+        there the tombstone is a key this call found in the way, and the revive is the one
+        write this call makes. After (c) it is not revived: an uncertain insert may have
+        landed, been deleted, revived and deleted again by other writers before the
+        read-back, and a revive of that tombstone would write this call's body a second time
+        and undo their delete. It answers False; `mutate` reads the key again and decides
+        again from what is there, and the next create sends its insert once and meets `Node
+        exists` as (b). No row and an error that is not `Node exists` is raised. `_revive`
+        checks the write deadline before its `ALTER … UPDATE`, so a revive after the
+        deadline is refused without sending it. The revive answer is the revision written;
+        False can also mean this call's revive landed and a later incarnation superseded it
+        before the read-back, and `decide` must be idempotent given the key as read. The
+        write deadline is checked before the insert and before every attempt the client
+        sends internally; a refusal before the first statement sends nothing, and one on a
+        retry reads back like any other insert error."""
         from server.core.ch import checked_attempts
 
         _reject_tombstone_body(body)
@@ -383,18 +416,28 @@ class KeeperControlState:
         gen = _nonce()
         params = {"key": key, "by": by, "gen": gen, "body": _body_text(body)}
         write_deadline.check("a control-state create")
+        sent = 0
+
+        def before_attempt() -> None:
+            nonlocal sent
+            sent += 1
+            write_deadline.check("a control-state create")
+
         try:
             # The deadline gates every attempt the client may send internally (a 242
             # retry included), not just the first.
-            with checked_attempts(lambda: write_deadline.check("a control-state create")):
+            with checked_attempts(before_attempt):
                 await self.ch.execute(INSERT, params=params)
             return 1
         except Exception as e:
+            refused = key_exists(e) and sent <= 1
             now = await self._read_raw(key)
             if now is not None and now.gen == gen:
                 return 1
             if now is not None and is_tombstone(now.body):
-                return await self._revive(key, now, by, gen, body)
+                if refused:
+                    return await self._revive(key, now, by, gen, body)
+                return False
             if now is not None or key_exists(e):
                 return False
             raise
@@ -594,14 +637,15 @@ def _fast_body_ok(
     _copysign: Callable[[float, float], float] = math.copysign,
 ) -> bool:
     """Whether `value` is ready to be dumped as the body's canonical JSON: every object
-    key is a plain string, every value a plain JSON value, and every float already in
+    key is a plain string and every string (key or value) is NUL-free text with a UTF-8
+    encoding, every value a plain JSON value, and every float already in
     the canonical form (`-0.0` and a float from 1e16 up are the ones that change, and a
     non-finite float falls through to the validator). Anything else (a subclass, a
     non-string key, a float to canonicalize) sends the body down the full path."""
     tx = _type(value)
     if tx is _dict:
         for k, v in value.items():
-            if _type(k) is not _str or "\x00" in k:
+            if _type(k) is not _str or "\x00" in k or (not k.isascii() and _unencodable(k)):
                 return False
             tv = _type(v)
             if tv is _dict:
@@ -614,7 +658,7 @@ def _fast_body_ok(
                 if v != v or v >= 1e16 or v <= -1e16 or (v == 0.0 and _copysign(1.0, v) < 0):
                     return False
             elif tv is _str:
-                if "\x00" in v:
+                if "\x00" in v or (not v.isascii() and _unencodable(v)):
                     return False
             elif not (tv is _int or tv is _bool or v is None):
                 return False
@@ -632,7 +676,7 @@ def _fast_body_ok(
                 if v != v or v >= 1e16 or v <= -1e16 or (v == 0.0 and _copysign(1.0, v) < 0):
                     return False
             elif tv is _str:
-                if "\x00" in v:
+                if "\x00" in v or (not v.isascii() and _unencodable(v)):
                     return False
             elif not (tv is _int or tv is _bool or v is None):
                 return False
