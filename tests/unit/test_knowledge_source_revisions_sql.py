@@ -212,6 +212,7 @@ async def test_a_slack_copy_reads_back_its_counts_and_keys() -> None:
         "source_last_message_ts": "1733234600.000200",
         "source_first_message_at": "2026-12-03T14:02:00+00:00",
         "source_listing_sha256": "ab" * 32,
+        "source_import_job": "ai_" + "c" * 24,
     }
     ch = LocalCH(
         ddl("documents"),
@@ -231,8 +232,11 @@ async def test_a_slack_copy_reads_back_its_counts_and_keys() -> None:
         assert thread["last_message_ts"] == "1733234600.000200"
         assert thread["first_message_at"] == slack["source_first_message_at"]
         assert thread["listing_sha256"] == "ab" * 32
+        # A Slack turn's archive guard reads it: no absence answer removes an imported copy.
+        assert thread["import_job"] == slack["source_import_job"]
         keys = ("message_count", "reply_count", "last_message_ts", "first_message_at")
         assert [doc[k] for k in (*keys, "listing_sha256")] == ["0", "0", "", "", ""]
+        assert doc["import_job"] == ""
 
 
 def _uri(name: str) -> str:

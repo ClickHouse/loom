@@ -1360,19 +1360,19 @@ both (exception 4).
 
 A sync turn's reads of a source's stored copies are linear in their number: a full
 listing reads them once, in address ranges, and an incremental turn reads the copies at
-the addresses it lists, and the chunk granules those addresses fall in. A page of the full read (`store.sources._revisions`, 50,000
-addresses) is three statements: the page's addresses, read in key order without `FINAL`,
-so it stops at the page's end; the copies of the closed range up to the last of them,
-under `FINAL`; and the live chunk keys of the same range, whose read of
-`loom.chunk_supersessions` is narrowed to the range too. A full folder listing also
-checks each copy's text for pictures, so it reads the page's copies in ranges of 10,000
-addresses, and no statement holds more text than that. The tag is not part of the sort
-key, so a page also reads the rows of the namespace's other sources between its
-addresses. The turn keeps that read (`TurnResult.copies`), so absence is found in it,
-with no second read; an address the turn wrote, or retired as an item's old one, was
-read before the write and is left alone. A new item of an incremental turn takes its
-room from one count of the source's documents. An incremental turn of a folder or
-`recording` source reads the copies at its listed addresses alone
+the addresses it lists, and the chunk granules those addresses fall in. A page of the
+full read (`store.sources._revisions`, 50,000 addresses) is three statements: the page's
+addresses, read in key order without `FINAL`, so it stops at the page's end; the copies
+of the closed range up to the last of them, under `FINAL`; and the live chunk keys of
+the same range, whose read of `loom.chunk_supersessions` is narrowed to the range too. A
+full folder listing also checks each copy's text for pictures, so it reads the page's
+copies in ranges of 10,000 addresses, and no statement holds more text than that. The
+tag is not part of the sort key, so a page also reads the rows of the namespace's other
+sources between its addresses. The turn keeps that read (`TurnResult.copies`), so
+absence is found in it, with no second read; an address the turn wrote, or retired as an
+item's old one, was read before the write and is left alone. A new item of an
+incremental turn takes its room from one count of the source's documents. An incremental
+turn of a folder or `recording` source reads the copies at its listed addresses alone
 (`store.sources.revisions_at`, the addresses sent as an external table), so a file that
 moved is written at its new address as a new file, and the next full listing retires its
 old copy, fetching the file once more when the old address sorts after the new one. The
@@ -1383,8 +1383,9 @@ are decision statements: they decide what is absent, the room left and what is
 unchanged. Each turn's statements carry `worker.<worker>.turn st_<id>` as their
 `log_comment`, whose id is the `request_id` of the turn's ledger row that names the
 source, so `system.query_log` gives the rows a turn read, per source; its start's carry
-`worker.<worker>:<source id>`. A mirrored turn's carry none: it runs as private work,
-which sends every statement with an empty `log_comment`.
+`worker.<worker>:<source id>`, or `worker.<worker>` alone in a turn the request worker
+starts, whose marker names no source id. A mirrored turn's carry none: it runs as
+private work, which sends every statement with an empty `log_comment`.
 
 A source assigned to a worker holds at most 200,000 documents whatever the setting
 (`MAX_ASSIGNED_DOCUMENTS`): each page of `knowledge.source.worker.stored` reads its

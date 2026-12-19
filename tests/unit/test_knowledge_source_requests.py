@@ -16,6 +16,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from server.core import leases
+from server.core.ch import current_query_tag
 from server.knowledge.api.models_sources import (
     KnowledgeSourceSyncNowInput,
     KnowledgeSourceUpdateInput,
@@ -482,6 +483,24 @@ def test_a_prompt_turn_is_recorded_under_the_request_worker(
     assert asyncio.run(_failing()) == [("knowledge_source_requests", "sync", "SourcesFailed")]
     asyncio.run(source_sync.run_sync())
     assert named[-1] == "knowledge_source_sync"
+
+
+def test_a_prompt_turns_start_is_tagged_with_the_request_worker_alone(
+    setup: _Setup, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The marker names no source id, so the start's reads name none, not an empty one.
+    tags: list[str] = []
+    get_source = source_sync.store.get_source
+
+    async def _get_source(*a: Any, **kw: Any) -> Any:
+        tags.append(current_query_tag())
+        return await get_source(*a, **kw)
+
+    monkeypatch.setattr(source_sync.store, "get_source", _get_source)
+    setup.ask()
+    _pass()
+    # The first read is the start's; the turn's own carry its turn id.
+    assert setup.turns.ran == ["decks"] and tags[0] == f"worker.{requests.WORKER}"
 
 
 def test_a_prompt_turn_writes_one_state_row_and_at_most_two_marker_rows(
