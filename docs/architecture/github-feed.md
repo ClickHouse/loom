@@ -235,16 +235,29 @@ and `version` it has `repository`, `number`, `item_id` (the stored
 `updated_at`, `content_sha256`, `comments_omitted`, `is_private`,
 `visibility_checked_at` and `deleted`. A pull request has no row.
 
-`document_row` composes a row from the issue row and the issue comments the record
-already stores, with no request to the provider: the title, one line of state and
-labels, the whole body, then every comment that still carries text under its author and
-time, oldest first. The tracker view's cut does not apply. The one bound is
-`DOCUMENT_MAX_BYTES` (3,900,000), under the 4,000,000 bytes one document may hold: past
-it the composer keeps the body and the most recent comments that fit, writes one line
-that counts the earlier ones and stores the count in `comments_omitted`. An issue keeps
-one address and is never split. `content_sha256` is the SHA-256 of the composed text.
-An issue whose stored row holds no title, body or author was retracted upstream, as a
-trashed Linear issue is: its row is `deleted = 1` with an empty body.
+`document_row` builds a row from the issue row and the issue comments the record
+already stores, with no request to the provider, and hands them to `compose_issue`, the
+one issue composer every tracker uses. The text is five head lines (the number and
+title, `Repository:` or `Team:`, the state with its labels, the author, the day it was
+opened), the body, then every comment that still carries text under its author and time,
+oldest first. A GitHub issue is numbered `#<number>`; a Linear issue takes its team key,
+`<TEAM>-<number>`. The body and the comments pass through one Markdown hygiene outside
+code: HTML comments are removed, and an image or `<img>` tag becomes its alt text, or
+nothing when the alt is empty or `image`. Fenced and indented code and code spans keep
+every byte, and so does all other text. A comment left with no text is not composed.
+The tracker view's cut does not apply. The one bound is `DOCUMENT_MAX_BYTES`
+(3,900,000) of cleaned text, under the 4,000,000 bytes one document may hold: past it
+the composer keeps the head, the body and the most recent comments that fit, writes one
+line that counts the earlier ones and stores the count in `comments_omitted`. An issue
+keeps one address and is never split. `content_sha256` is the SHA-256 of the composed
+text. An issue whose stored row holds no title, body or author was retracted upstream,
+as a trashed Linear issue is: its row is `deleted = 1` with an empty body. Every row's
+`labels` end with `repository:<repository>`, which a deleted row keeps.
+
+The composer also returns the issue's turns, for a reader that cites one comment: the
+body is one turn, cited by the issue's link, and each comment the text holds is one
+more, in code points of the text. Their map is the `chat` kind with `source_item_type`
+`issue_thread` ([discussion contract](discussion-contract.md)).
 
 A publication composes, under the same writer lease and before the stream's cursor, the
 documents of the issues it wrote and of the issues whose comments it wrote. A turn cut
@@ -285,7 +298,8 @@ publication, which composes under its turn's observation the documents of the is
 it wrote and of the issues whose comments it wrote, makes a document public.
 
 The definer view `documents` serves `item_id`, `repository`, `title`, `body`, `link`,
-`tags` (the labels and `state:<state>`), `created_at`, `updated_at`, `changed_at` (the
+`tags` (the labels, `repository:<repository>` among them, and `state:<state>`),
+`created_at`, `updated_at`, `changed_at` (the
 row's `version`, the key a reader lists by), `content_sha256`, `is_private` (the more
 restrictive of the row's and the repository's), `deleted` and `fresh_until` (the
 repository's `visible_until`). It does not filter on visibility: a hidden or expired
@@ -342,9 +356,10 @@ this by rebuilding one repository at a time (`--repo`).
 
 ### Ignore lists
 
-`feed_filters` holds the record's two ignore lists, one row per value:
+`feed_filters` holds the record's three ignore lists, one row per value:
 `ReplacingMergeTree(version)` ordered by `(org, kind, value)`, with no partition and
-no TTL. Beside the identity columns and `version` it has `kind` (`label` or `login`),
+no TTL. Beside the identity columns and `version` it has `kind` (`label`, `login` or
+`comment_login`),
 `value` and `deleted`. A value taken off its list is written again with `deleted = 1`
 under a later version, so the last write of a key decides. The lists hold at most
 `MAX_FILTERS` (1,000) values together, which one read takes.
@@ -352,9 +367,11 @@ under a later version, so the last write of a key decides. The lists hold at mos
 `document_row` applies the lists. An issue that carries a listed label, or whose
 stored author is a listed login, is composed as a retracted issue is: `deleted = 1`
 with an empty title and body and no label. A comment whose stored author is a listed
-login is left out of the text before the size bound is applied, so the count of
-comments left out for size does not include it and the hash is that of the text
-without it. A value matches whole and in its stored case. The row's `is_private`
+login or a listed comment login is left out of the text before the size bound is
+applied, so the count of comments left out for size does not include it and the hash
+is that of the text without it. A comment login keeps the issues its owner opened,
+which a login does not, so an automation account's status comments leave the text
+while its reports stay. A value matches whole and in its stored case. The row's `is_private`
 still takes the classification of every stored comment. The issue rows, the comment
 rows and the tracker views are not read through the lists and keep everything.
 
@@ -377,7 +394,11 @@ The list read filters on `org` in `PREWHERE` and takes `kind`, `value` and `dele
 of the organization's rows. The report counts, for each value, the stored issues that
 carry the label or that the login wrote: two reads of `feed_issues` under `FINAL` with
 `org` in `PREWHERE`, which take the key columns and `labels` or `author` of every
-issue of the organization and no title or body.
+issue of the organization and no title or body. For each comment login it counts, as
+`comments_hidden`, the stored issue comments the login wrote: a read of
+`feed_comments` under `FINAL` with `org` and the conversation flag in `PREWHERE`,
+limited to the numbers of the organization's issues, which takes the key columns and
+`author` of every conversation comment and no body.
 
 The record is the team's. `feed_documents` and `feed_filters` are outside Loom's
 stores, erasure and census, and the team erases them with the rest of the record. A
@@ -390,25 +411,33 @@ The owner row carries the record's schema version. Version 2 marks a record that
 `feed_providers`. Version 3 marks a record that may hold a repository with no sealed
 token, which an [application key](#application-key) syncs. Version 4 marks a record
 that has `feed_documents` and the `documents` view. Version 5 marks a record that has
-`feed_filters`. A build reads every version from 1 to its own and refuses a record
-ahead of it.
+`feed_filters`. Version 6 marks a record whose documents are composed by the issue
+composer and whose ignore lists may hold comment logins. A build reads every version
+from 1 to its own and refuses a record ahead of it.
 
 Rerunning `init` upgrades an older record: it creates every missing table and view
-first and then writes the owner row of the current version, 5. A cut upgrade therefore
+first and then writes the owner row of the current version, 6. An upgrade from a
+version below 6 first writes every repository row of the organization again with its
+`documents` cursor at 0, so the next `sync` of each repository composes its documents
+again with the head lines, the hygiene and the repository tag. A cut upgrade therefore
 leaves the older marker and the next `init` repeats it. Configuration writes a
 repository with no sealed token only into a record of version 3 or later, a
-publication composes documents only in a record of version 4 or later, and the
-composer reads the ignore lists only in a record of version 5.
+publication composes documents only in a record of version 4 or later, the composer
+reads the ignore lists only in a record of version 5 or later, and comment logins only
+in a record of version 6.
 
 A feed job one version behind refuses a newer record at its first read, before any
 request and any write. It therefore never takes a repository with no sealed token for
 one whose token was revoked, which it would hide, never publishes an issue without
-its document, and never composes a document without the ignore lists. Its
+its document, never composes a document without the ignore lists, and never composes
+one in the earlier text beside documents of the current text. Its
 repositories' visibility expires after the bounded interval until the job runs the
 current build, so every scheduled feed job is upgraded before `init` is rerun. An
 older record keeps working under the current build: a version-2 record with sealed
 tokens, a version-3 record without documents, and a version-4 record whose documents
-hold every issue and whose `ignore` command is refused until `init` is rerun.
+hold every issue and whose `ignore` command is refused until `init` is rerun, and a
+version-5 record whose `ignore` command refuses a comment login with `record predates
+comment ignore lists; rerun init`.
 
 ## Validation and rollout
 
@@ -417,8 +446,9 @@ redirects and credential redaction. A scripted API and a key generated in the te
 the token mint, a token that can write, a missing key file and a token refused in the
 middle of a scan. A private ClickHouse verifies the contract, current
 views, replay, interrupted cursor publication, the issue documents as a reader's
-credential reads them, and the upgrade of a version-4 record with the ignore lists
-applied by the next turn. A read-only token, when available,
+credential reads them, the upgrade of a version-4 record with the ignore lists
+applied by the next turn, and a comment login that hides an issue's comments and
+keeps the issue. A read-only token, when available,
 checks a bounded public-repository slice; a write-capable CLI token is never substituted.
 The feed adds no Loom wire operation or automatic worker. Existing deployments and
 registered trackers are unchanged until an operator initializes and schedules a feed.
@@ -439,13 +469,14 @@ registered trackers are unchanged until an operator initializes and schedules a 
   contract views and `document_view` the `documents` view; `repository`,
   `put_repository` and `put_items` read publication state consistently;
   `document_sources`, `put_documents`, `mark_documents_private` and
-  `private_documents` read and write the issue documents; `filters`, `put_filters` and `hidden_counts` read and write the
-  ignore lists.
+  `private_documents` read and write the issue documents; `filters`, `put_filters`,
+  `hidden_counts` and `hidden_comment_counts` read and write the ignore lists.
 - [API client](../../server/clients/github_feed.py): `pages` bounds upstream scans and
   `installation_token` mints a repository's token and refuses one that can write;
   [domain rules](../../server/tracker/domain/github_feed.py) validate identities,
   choose replay boundaries through `next_cursor` and compose a document through
-  `document_row`.
+  `document_row`, over the [issue composer](../../server/knowledge/domain/kinds/issues.py)
+  `compose_issue`.
 - [Linear provider](../../server/tracker/app/linear_feed.py): `observe` and `fetch`, over
   the [Linear client](../../server/clients/linear_feed.py) and the
   [Linear domain rules](../../server/tracker/domain/linear_feed.py), whose `next_window`

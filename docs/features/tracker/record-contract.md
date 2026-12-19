@@ -433,7 +433,7 @@ source without it is complete. Its shape is that of a table of documents:
 | `item_id`                  | `String`               | the document's address within the table, `<repository>#<number>` |
 | `repository`               | `String`               | the repository, as the source's allowlist spells it              |
 | `title`, `body`, `link`    | `String`               | the title, the whole text and the issue's page                   |
-| `tags`                     | `Array(String)`        | the labels and `state:<state>`                                   |
+| `tags`                     | `Array(String)`        | the labels, `repository:<repository>` and `state:<state>`        |
 | `created_at`, `updated_at` | `DateTime64(3, 'UTC')` | upstream times                                                   |
 | `changed_at`               | `DateTime64(3, 'UTC')` | when the row was last written; rows are listed by it             |
 | `content_sha256`           | `String`               | the hash of `body`                                               |

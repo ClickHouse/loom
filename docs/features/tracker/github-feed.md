@@ -169,28 +169,52 @@ The tracker views serve a cut of each issue: enough to answer which issue is lik
 another. The record also holds every issue whole. `feed_documents` has one row per
 issue, and the `documents` view serves it:
 
-| Column                        | Holds                                                                                                               |
-| ----------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `item_id`                     | `<repository>#<number>`, the issue's one address                                                                    |
-| `repository`, `title`, `link` | the repository as the allowlist spells it, the title, the issue's page                                              |
-| `body`                        | the title, one line of state and labels, the whole body, then every comment under its author and time, oldest first |
-| `tags`                        | the labels, then `state:open` or `state:closed`                                                                     |
-| `created_at`, `updated_at`    | the issue's creation, and the latest change to it or to a comment                                                   |
-| `changed_at`                  | when the row was last written in the record; a reader lists by it                                                   |
-| `content_sha256`              | the SHA-256 of `body`; it changes when the text does and not otherwise                                              |
-| `is_private`                  | 1 when the repository, the issue or one of its comments was observed private                                        |
-| `deleted`                     | 1 for an issue retracted upstream or [ignored](#ignored-labels-and-logins), whose `body` is empty                   |
-| `fresh_until`                 | the repository's visibility expiry; after it, the rows are stale                                                    |
+| Column                        | Holds                                                                                             |
+| ----------------------------- | ------------------------------------------------------------------------------------------------- |
+| `item_id`                     | `<repository>#<number>`, the issue's one address                                                  |
+| `repository`, `title`, `link` | the repository as the allowlist spells it, the title, the issue's page                            |
+| `body`                        | five head lines, the whole body, then every comment under its author and time, oldest first       |
+| `tags`                        | the labels, `repository:<repository>`, then `state:open` or `state:closed`                        |
+| `created_at`, `updated_at`    | the issue's creation, and the latest change to it or to a comment                                 |
+| `changed_at`                  | when the row was last written in the record; a reader lists by it                                 |
+| `content_sha256`              | the SHA-256 of `body`; it changes when the text does and not otherwise                            |
+| `is_private`                  | 1 when the repository, the issue or one of its comments was observed private                      |
+| `deleted`                     | 1 for an issue retracted upstream or [ignored](#ignored-labels-and-logins), whose `body` is empty |
+| `fresh_until`                 | the repository's visibility expiry; after it, the rows are stale                                  |
 
 `sync` composes the documents of the issues it changed in the same run: the issues it
 wrote and the issues whose comments it wrote. It makes no further request, because the
 text comes from the rows the record already holds. A pull request is not a document. A
 repository with no issue has no row.
 
-The only bound is the size of one document. The body is always kept whole. When the
-text would pass 3,900,000 bytes, the earliest comments are left out, one line before
-the comments says how many, and the row's `comments_omitted` holds that count. An issue
-is never split over several documents.
+Loom's issue composer writes the text: five head lines, then the body, then each
+comment:
+
+```text
+#12 Crash on start
+Repository: acme/widgets
+State: closed (completed) · Labels: bug, ui
+Author: octo
+Opened: 2025-01-02
+
+It crashes when the cache is empty.
+
+release-bot commented at 2025-01-03T09:00:00Z:
+Fixed in the next build.
+```
+
+A Linear team's issue is headed by its key and its team (`ENG-12 …`, `Team: acme/ENG`).
+Outside fenced code, indented code and inline code spans, the composer removes what a
+reader of the rendered issue never sees: HTML comments, such as an issue template's
+prompts, and images and `<img>` tags, each replaced by its alt text unless that is
+empty or `image`. A line emptied by a removal is dropped. Every other character is kept
+as stored. A comment left with no text, such as a template that nobody filled in, is
+left out.
+
+The only bound is the size of one document. The head lines and the body are always kept
+whole. When the text would pass 3,900,000 bytes, the earliest comments are left out,
+one line before the comments says how many, and the row's `comments_omitted` holds
+that count. An issue is never split over several documents.
 
 A run that observes the repository private writes every document of that repository
 that is still stored public again as private, with the time of the observation, so
@@ -235,17 +259,20 @@ time with `--repo`, and check between rebuilds that `sync` succeeds.
 The documents need a record of schema version 4 or later. Run the same `init` command
 again to upgrade an older record, after every scheduled feed job runs a build that
 reads the current version, and grant the reader the `documents` view. Until then
-`sync` keeps writing the tracker rows and composes no document.
+`sync` keeps writing the tracker rows and composes no document. An upgrade to version 6
+sets every repository's rebuild cursor to its first issue, so each repository's next
+`sync` composes its documents again with the head lines, the hygiene and the
+`repository:` tag.
 
 ### Ignored labels and logins
 
 Issues opened by automation, and issues under labels such as spam or duplicates, are
-noise in a document search. `ignore` keeps two lists in the record, one of labels and
-one of logins, and the documents leave out what they name:
+noise in a document search. `ignore` keeps three lists in the record, of labels, of
+logins and of comment logins, and the documents leave out what they name:
 
 ```bash
 loom tracker-feed ignore --org acme --source widgets --writer-user feed_writer \
-  --label spam --label duplicate --login release-bot
+  --label spam --label duplicate --login release-bot --comment-login ci-bot
 loom tracker-feed ignore --org acme --source widgets --writer-user feed_writer \
   --remove-label duplicate
 loom tracker-feed ignore --org acme --source widgets --writer-user feed_writer
@@ -257,19 +284,24 @@ loom tracker-feed ignore --org acme --source widgets --writer-user feed_writer
 - A comment by an ignored login is left out of the text of every other issue, so the
   document's `content_sha256` changes. The line that counts comments left out for size
   does not count it.
-- `--label` and `--login` put a value on its list, and `--remove-label` and
-  `--remove-login` take one off. Each flag repeats. A value matches a stored label or
-  login whole and in the same case, and holds 1 to 256 characters. The two lists hold
-  at most 1,000 values together.
+- A comment login drops comments only: its comments are left out as a login's are, and
+  the issues it opened keep their documents. Use it for a bot that comments on issues
+  people open and also opens issues worth reading.
+- `--label`, `--login` and `--comment-login` put a value on its list, and
+  `--remove-label`, `--remove-login` and `--remove-comment-login` take one off. Each
+  flag repeats. A value matches a stored label or login whole and in the same case, and
+  holds 1 to 256 characters. The three lists hold at most 1,000 values together.
 - The lists belong to the record. They apply to every repository in it, of either
   provider. For a Linear team a login is the display name the record stores as the
   author of an issue or a comment.
 
-Every run prints both lists as JSON, with the record's schema version. Beside each
-value, `documents_hidden` is the number of stored issues that carry the label or that
-the login wrote. A run with no list flag changes nothing and prints the same report.
+Every run prints the lists as JSON, with the record's schema version. Beside each label
+and login, `documents_hidden` is the number of stored issues that carry the label or
+that the login wrote. Beside each comment login, `comments_hidden` is the number of
+stored issue comments it wrote. A run with no list flag changes nothing and prints the
+same report.
 
-A change of either list writes no document. It sets the rebuild cursor of every
+A change of any list writes no document. It sets the rebuild cursor of every
 repository of the record to its first issue. The next `sync` of a repository, or
 `documents --rebuild`, then composes that repository's documents again under the
 changed lists. `documents` shows a `rebuild_cursor` until the repository is done. A
@@ -277,9 +309,11 @@ value taken off a list brings its documents back the same way. A run that names 
 values already on their list, or already off it, changes nothing.
 
 The lists reach the documents only. The tracker's own rows and views keep every issue
-and comment, so tracker reads and their vectors are unchanged. The lists need a record
-of schema version 5: run the same `init` command again, after every scheduled feed job
-runs a build that reads version 5. Until then the documents hold every issue.
+and comment, so tracker reads and their vectors are unchanged. The lists of labels and
+logins need a record of schema version 5, and the comment logins version 6: run the
+same `init` command again, after every scheduled feed job runs a build that reads the
+current version. Until then the documents hold every issue, and `ignore` refuses a
+comment login with `record predates comment ignore lists; rerun init`.
 
 The feed needs a registered tracker source. A deployment that wants the documents and
 not the tracker's own vectors sets `LOOM_TRACKER_EMBED_ENABLED=false`, which stops the

@@ -66770,8 +66770,10 @@
             "source",
             "label",
             "login",
+            "comment_login",
             "remove_label",
-            "remove_login"
+            "remove_login",
+            "remove_comment_login"
            ]
           }
          ],
@@ -66880,7 +66882,22 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "Ignore issues and comments by this login; repeat for more",
+           "help": "Ignore issues opened by this login and its comments; repeat for more",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--comment-login"
+           ],
+           "dest": "comment_login",
+           "action": "_AppendAction",
+           "default": [],
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "Ignore comments by this login and keep the issues it opened; repeat for more",
            "metavar": null
           },
           {
@@ -66911,6 +66928,21 @@
            "type": null,
            "required": false,
            "help": "Take this login off the list; repeat for more",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--remove-comment-login"
+           ],
+           "dest": "remove_comment_login",
+           "action": "_AppendAction",
+           "default": [],
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "Take this login off the comment list; repeat for more",
            "metavar": null
           }
          ]
@@ -66946,7 +66978,7 @@
         },
         {
          "dest": "ignore",
-         "help": "Leave issues with these labels, and issues and comments by these logins, out of the feed's documents. The tracker's own rows keep everything.",
+         "help": "Leave out of the feed's documents the issues with these labels, the issues and comments by the logins of --login, and the comments by the logins of --comment-login, keeping the issues those logins opened. The tracker's own rows keep everything.",
          "metavar": "ignore"
         }
        ]
