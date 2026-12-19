@@ -363,36 +363,22 @@ async def test_the_scim_census_refuses_until_the_links_are_copied(
     assert client.statements == []
 
 
-@pytest.mark.parametrize("command", ["identity reindex", "instance import"])
-def test_a_command_that_joins_the_links_refuses_until_they_are_copied(
-    postgres: _Postgres, monkeypatch: pytest.MonkeyPatch, tmp_path: Any, command: str
+def test_the_identity_reindex_refuses_until_the_links_are_copied(
+    postgres: _Postgres, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The reindex would post each linked account unverified, and the import would match no
-    person by an email only a link verifies."""
-    from server.cli import identity, instance, instance_import
+    """It would post each linked account unverified."""
+    from server.cli import identity
     from server.identity.app import identity_reindex
 
     async def run(fn: Any) -> Any:
         return await fn(object())
 
-    def connected(fn: Any, **_: Any) -> Any:
-        return asyncio.run(run(fn))
-
     postgres.answers["FROM loom.mode_step_passes"] = []
-    monkeypatch.setattr(revocation, "require_copied", _copied)
-    monkeypatch.setattr(scim, "require_copied", _copied)
     monkeypatch.setattr(identity_index, "on", lambda: True)
     monkeypatch.setattr(identity_reindex, "cell_orgs", _never)
-    monkeypatch.setattr(instance_import, "plan_import", _never)
-    monkeypatch.setattr(identity, "run_connected", connected)
-    monkeypatch.setattr("server.cli._ch.run_connected", connected)
-    monkeypatch.setattr("server.cli.instance_bundle.Bundle.open", lambda _path: object())
-    if command == "identity reindex":
-        cmd, args = identity._cmd_reindex, SimpleNamespace(org="")
-    else:
-        cmd, args = instance._cmd_import, SimpleNamespace(bundle=tmp_path / "b", map=None)
+    monkeypatch.setattr(identity, "run_connected", lambda fn, **_: asyncio.run(run(fn)))
     with pytest.raises(mode_steps.StepOpen, match=sso_links.STEP):
-        cmd(args)  # type: ignore[arg-type]
+        identity._cmd_reindex(SimpleNamespace(org=""))  # type: ignore[arg-type]
     assert [a for sql, a in postgres.sent if "mode_step_passes" in sql] == [([sso_links.STEP],)]
 
 

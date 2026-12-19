@@ -136,6 +136,24 @@ async def test_the_reads_by_memory_take_their_keys_from_the_index_first() -> Non
     ]
 
 
+async def test_the_links_of_a_long_identity_list_are_all_answered(tmp_path: Path) -> None:
+    """2,000 links whose keys are 100 characters long, read by identity: every link is
+    answered, from statements whose parameters each fit."""
+    ch = clickhouse_local.FieldBoundCH(tmp_path, clickhouse_local.ddl("memory_code_links"))
+    await ch.execute(
+        "INSERT INTO loom.memory_code_links (org, code_namespace, path, qualified_name, "
+        "namespace, memory_id, memory_key, agent, state, version) SELECT 'o', 'c', "
+        "'src/z.py', 'f', 'n', generateUUIDv4(), "
+        "concat(leftPad(toString(number), 4, '0'), repeat('k', 96)), 'a', 'fresh', 1 "
+        "FROM numbers(2000)"
+    )
+    idents = [("n", "a", "-", "-", f"{n:04d}" + "k" * 96) for n in range(2000)]
+    ch.statements = 0
+    links = await code_links.live_links("o", idents, ch=ch)
+    assert sorted(r["memory_key"] for r in links) == [i[4] for i in idents]
+    assert ch.statements > 1
+
+
 def _memory(
     key: str,
     mid: str,

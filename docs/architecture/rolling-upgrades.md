@@ -11115,7 +11115,33 @@ in ClickHouse as before.
      tags, and its write with tags replaces the whole list. The mixed-version gate does
      not check this rule.
 
-538. **An org other than a token's own decides the token's names by the person's
+538. **A Slack source's follow item** (`299_slack_follow_gate.sql`, no statement;
+     `SLACK_FOLLOW_MIGRATION`). N-1 reads every item of a Slack source as a channel item:
+     the follow item names no channel, so a turn N-1 runs on such a source looks it up as
+     one and fails its channel check, and N-1 keeps only the entries of the channels its
+     items name and of stopped ones, so its state write drops the follow entries and its
+     turn retires the followed channels' copies (restorable). So N stores a follow item,
+     on add or update, and takes `confirm_channels` only once `machines.fleet_at` says
+     every live process runs the gate migration: until then the call answers 503
+     `OVERLOADED` (`reason: "rollout_incomplete"`, `retry_after_s` 30) and writes nothing
+     (`source_gates.gate_of`). A call whose items after it hold no follow item is not
+     gated by it, so removing the follow item is accepted while N-1 serves. The state
+     keys N writes (`follow_confirmed`, `follow_read`, `follow_resolved_at`,
+     `follow_skipped`, `follow_skipped_count`, `follow_pending_count`,
+     `follow_pending_oldest`, `follow_lookup_cursor`) are kept by N-1's
+     state writes, which keep keys they do not know; the entry keys (`follow`,
+     `followed_since`, `pending_since`, `confirmed_at`, `notice_sha256`,
+     `absent_resolutions`) go with the entries N-1 drops, and an entry stored without a
+     key at its default is read whole by N-1's `channel_entry`, which fills the defaults.
+     The answer fields (`follow`, `confirmed` and each channel's follow keys) are
+     additive. Rolled back to N-1, remove each follow item first (`remove_items`); a
+     source that keeps one fails each N-1 turn, and under N again each followed channel
+     waits for its notice anew, since a confirmation older than the wait settles none:
+     each is confirmed again, and its reading restores the retired copies.
+     `tests/unit/test_knowledge_source_slack_follow.py` checks the gate; the
+     mixed-version gate does not check this rule.
+
+539. **An org other than a token's own decides the token's names by the person's
      account** (`scim.refuses_auth`, on a cell that requires SCIM provisioning; no
      migration, no stored form): on N an org other than a token's own decides a name of
      the token (its subject, creator, parents and bearer, where one is neither an
@@ -11129,7 +11155,7 @@ in ClickHouse as before.
      `tests/unit/test_org_decision_follows_the_person.py` check N's side; the
      mixed-version gate does not check this rule.
 
-539. **An org other than a token's own admits only a token issued after the person's
+540. **An org other than a token's own admits only a token issued after the person's
      newest link, and a session ends at its refresh once its account names another
      address** (`scim.refuses_auth` and `scim.refuses_subject`, on a cell that requires
      SCIM provisioning; no migration, no stored form): on N an org other than a token's

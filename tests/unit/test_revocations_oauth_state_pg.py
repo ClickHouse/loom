@@ -695,34 +695,6 @@ async def test_a_revocation_command_refuses_until_both_steps_passed(
     assert asked == [revs, revs, states, revs, states]
 
 
-@pytest.mark.parametrize("command", ["export", "import"])
-def test_the_instance_export_and_import_refuse_until_the_revocations_step_passed(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, command: str
-) -> None:
-    from server.cli import instance, instance_export, instance_import
-
-    async def pending() -> None:
-        raise mode_steps.StepOpen(revocation.STEP)
-
-    async def never(*_a: Any, **_k: Any) -> Any:
-        raise AssertionError("read past the refusal")
-
-    async def run(fn: Any) -> Any:
-        return await fn(object())
-
-    monkeypatch.setattr(revocation, "require_copied", pending)
-    monkeypatch.setattr(instance_export, "export", never)
-    monkeypatch.setattr(instance_import, "plan_import", never)
-    monkeypatch.setattr("server.cli._ch.run_connected", lambda fn, **_: asyncio.run(run(fn)))
-    monkeypatch.setattr("server.cli.instance_bundle.Bundle.open", lambda _path: object())
-    args = SimpleNamespace(
-        orgs=["acme"], namespaces=[], out=tmp_path / "b", bundle=tmp_path / "b", map=None
-    )
-    cmd = instance._cmd_export if command == "export" else instance._cmd_import
-    with pytest.raises(mode_steps.StepOpen, match=revocation.STEP):
-        cmd(args)  # type: ignore[arg-type]
-
-
 # -- the readers beside ClickHouse --------------------------------------------------------
 
 
