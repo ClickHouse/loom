@@ -2470,6 +2470,7 @@ def test_a_revocation_retires_every_copy(world: _World, library: _Library) -> No
     assert entry.assigned and entry.queued_at
     ((event, subject),) = [(row["event_type"], row["subject"]) for row in library.audits]
     hashes = subject.pop("address_sha256s")
+    assert subject.pop("pass_id").startswith("p_")
     assert (event, subject) == (
         "knowledge.delete",
         {
@@ -2477,6 +2478,8 @@ def test_a_revocation_retires_every_copy(world: _World, library: _Library) -> No
             "source_name": "notes",
             "documents": 3,
             "reason": "revoked",
+            "mechanism": "revocation",
+            "profile_digest": DIGEST,
         },
     )
     retired = {assigned_uri(src.source_id, f"page-{n}") for n in range(3)}
@@ -2741,15 +2744,17 @@ def test_a_turn_leaves_no_document_id_title_link_or_hash_in_the_audit_log(
 
     subject = asyncio.run(call())
     assert (subject["retired"], subject["counts"]["uploaded"]) == (1, 1)
-    assert [row["subject"] for row in library.audits] == [
-        {
-            "source_id": src.source_id,
-            "source_name": "notes",
-            "documents": 1,
-            "reason": "reported",
-            "address_sha256s": [address_sha256(uri)],
-        }
-    ]
+    (audited,) = [row["subject"] for row in library.audits]
+    assert audited.pop("pass_id").startswith("p_")
+    assert audited == {
+        "source_id": src.source_id,
+        "source_name": "notes",
+        "documents": 1,
+        "reason": "reported",
+        "mechanism": "feed",
+        "profile_digest": DIGEST,
+        "address_sha256s": [address_sha256(uri)],
+    }
     rows = json.dumps([subject, *library.audits], default=str)
     for secret in (
         "page-secret-id",

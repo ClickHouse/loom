@@ -10705,6 +10705,7 @@ type KnowledgeSourceInspectOutput struct {
 	HoldIds              Optional[[]string]                   `json:"hold_ids,omitempty"`
 	DocumentsOnHold      Optional[int64]                      `json:"documents_on_hold,omitempty"`
 	DeferredDeletions    Optional[map[string]int64]           `json:"deferred_deletions,omitempty"`
+	Retirements          Optional[SourceRetirements]          `json:"retirements,omitempty"`
 	RetentionDays        *int64                               `json:"retention_days,omitempty"`
 	RetentionScope       *string                              `json:"retention_scope,omitempty"`
 	EffectiveRetention   Optional[EffectiveRetention]         `json:"effective_retention,omitempty"`
@@ -11886,6 +11887,16 @@ type LinkedRun struct {
 	Requirements Optional[[]LinkedRequirement] `json:"requirements,omitempty"`
 	Checks       Optional[[]CheckSummaryView]  `json:"checks,omitempty"`
 	Decisions    Optional[[]DecisionRow]       `json:"decisions,omitempty"`
+}
+
+// ListingDecision is a model used by Loom operations.
+type ListingDecision struct {
+	At            string `json:"at"`
+	PassID        string `json:"pass_id"`
+	ListingCount  int64  `json:"listing_count"`
+	ListingDigest string `json:"listing_digest"`
+	ProfileDigest string `json:"profile_digest"`
+	Retired       int64  `json:"retired"`
 }
 
 // LiveCheckItem is a model used by Loom operations.
@@ -19419,6 +19430,14 @@ type RetentionValues struct {
 	FollowStore    *bool  `json:"follow_store,omitempty"`
 }
 
+// RetirementCount is a model used by Loom operations.
+type RetirementCount struct {
+	Mechanism string `json:"mechanism"`
+	Cause     string `json:"cause"`
+	Count     int64  `json:"count"`
+	LastAt    string `json:"last_at"`
+}
+
 // ReviewEntry is a model used by Loom operations.
 type ReviewEntry struct {
 	ReviewID    string           `json:"review_id"`
@@ -21409,6 +21428,13 @@ type SourceRetentionInput struct {
 	RetentionDays  Optional[int64]  `json:"retention_days,omitempty"`
 	RetentionScope Optional[string] `json:"retention_scope,omitempty"`
 	FollowStore    Optional[bool]   `json:"follow_store,omitempty"`
+}
+
+// SourceRetirements is a model used by Loom operations.
+type SourceRetirements struct {
+	Days        int64                     `json:"days"`
+	Counts      *[]RetirementCount        `json:"counts,omitempty"`
+	LastListing Optional[ListingDecision] `json:"last_listing,omitempty"`
 }
 
 // SourceWithoutReader is a model used by Loom operations.

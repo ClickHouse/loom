@@ -1311,9 +1311,14 @@ leaves one `knowledge.document.removed` audit row, and its purge a
 `knowledge.document.purged` row. A removal a legal hold defers leaves
 `knowledge.document.deferred` instead. Each names the document by the sha256 of its
 address (`address_sha256`), with the cause and the pass id, and the first and last add
-the item type, the item time (a meeting's start) and the source's name. No row holds a
-title, an address or an upstream id, so the trail outlives the document without keeping
-what was removed.
+the item type, the item time (a meeting's start) and the source's name. Each also names
+how the removal was decided (`mechanism`: `retention`, `lookup` for a deletion at the
+store, `rule`, `scope_change`, `opt_out`, `erasure`, `revocation`) and the reader profile
+digest when the source has one. A source's retirement of a document its store no longer
+lists adds the same to its `knowledge.delete` row: `listing` with the listing's item count
+and digest (`listing_count`, `listing_digest`), or `lookup`, `feed`, `scope_change`,
+`privacy_exclusion`, `source_removed` or `revocation`. No row holds a title, an address or
+an upstream id, so the trail outlives the document without keeping what was removed.
 
 `audit.list` with `document` answers the rows about one document: a namespace admin names
 the namespace and gives the document's address, or a Google Drive or Slack link to it.

@@ -31,6 +31,7 @@ from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain import source_exclusions as exclusions
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.assigned_source import assigned_prefix, assigned_uri
+from server.knowledge.domain.removals import Decided
 from server.knowledge.domain.source_exclusions import Exclusion
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import documents as documents_repo
@@ -177,11 +178,14 @@ def test_excluding_retires_the_copy_at_once(
     # hash, which a document check matches; no address.
     (row,) = library.audits
     assert row["event_type"] == "knowledge.delete"
+    assert row["subject"].pop("pass_id").startswith("p_")
     assert row["subject"] == {
         "source_id": src.source_id,
         "source_name": "notes",
         "documents": 1,
         "reason": "excluded",
+        "mechanism": "privacy_exclusion",
+        "profile_digest": ops.DIGEST,
         "address_sha256s": [address_sha256(gone)],
     }
     # An address already on the list is no error and changes nothing.
@@ -974,7 +978,8 @@ def test_a_native_source_does_not_write_an_excluded_page(
     # A copy at a listed address, which a replica that does not read the list wrote, is
     # still the source's to retire.
     _shared_copy(library, src, page, "Rota")
-    assert asyncio.run(source_sync.retire(src, page)) and deleted == [page]
+    lookup = Decided("lookup")
+    assert asyncio.run(source_sync.retire(src, page, decided=lookup)) and deleted == [page]
     # A list that does not decode is never read as empty: the write is refused, as a
     # failure the turn records, for a page the list may or may not name.
     exclusion_rows.rows[(ORG, HOME, "decks")] = (src.source_id, "{not json")

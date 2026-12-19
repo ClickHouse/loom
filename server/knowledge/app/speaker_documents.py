@@ -758,6 +758,7 @@ def _removed_row(org: str, ns: str, uri: str) -> removal_audit.RemovedRow:
         item_time=None,
         cause="erasure",
         source_name="",
+        mechanism="erasure",
     )
 
 
@@ -777,6 +778,7 @@ async def remove_deleted(
         pass_id=erasure_id,
         actor=SPEAKER_ERASURE_ACTOR,
         held=held,
+        decided=document_removals.decided_for(None, "erasure"),
     )
 
 
