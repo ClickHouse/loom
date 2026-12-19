@@ -7,8 +7,8 @@ extractor (`python -m loom_extractor`) on a free loopback port with a token made
 this start, restarted if it exits. It holds `LOCK_FILE` for its life, so one start at
 a time runs on a data directory. Before it takes the lock, it writes the local-LLM
 preset (`server.cli.local_llm_preset`) into the directory's `SETTINGS_FILE` when
-`--local-llm ollama` asks; with no LLM chosen, when `LOOM_LOCAL_MODELS=ollama` asks, or
-when the first start of a new directory, on a terminal, finds Ollama answering and the
+`--local-llm ollama` asks; on the first start of a new directory with no LLM chosen,
+when `LOOM_LOCAL_MODELS=ollama` asks or, on a terminal that finds Ollama answering, the
 person says yes. Before the server starts, the data directory gets its secret
 (`SECRET_FILE`) and the local embedding model is fetched once. While the server serves,
 `RUNNING_FILE` names it, so a second `loom lite` or `loom.lite.start()` on the same

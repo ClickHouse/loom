@@ -158,6 +158,25 @@ def test_a_byte_order_mark_stays_and_a_file_holding_the_preset_is_not_rewritten(
     assert local_llm_preset.updated(text, LITE_PRESET) == (text, [])
 
 
+def test_a_byte_order_mark_is_not_doubled_by_a_dotenv_that_keeps_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The server wheel allows a dotenv older than the one Lite pins, whose reader parses
+    the mark as part of the first key."""
+    import dotenv.parser
+
+    def keeps_the_mark(self: Any, stream: Any) -> None:
+        self.string = stream.read()
+        self.position = dotenv.parser.Position.start()
+        self.mark = dotenv.parser.Position.start()
+
+    monkeypatch.setattr(dotenv.parser.Reader, "__init__", keeps_the_mark)
+    text = "\ufeffLOOM_LLM_PROVIDER=openai\n"
+    once, changed = local_llm_preset.updated(text, {"LOOM_LLM_PROVIDER": "local"})
+    assert (once, changed) == ("\ufeffLOOM_LLM_PROVIDER=local\n", ["LOOM_LLM_PROVIDER"])
+    assert local_llm_preset.updated(once, {"LOOM_LLM_PROVIDER": "local"}) == (once, [])
+
+
 def test_a_file_without_the_preset_gets_it_under_one_header() -> None:
     out, changed = local_llm_preset.updated("OPENAI_API_KEY=sk-mine\n", LITE_PRESET)
     lines = out.splitlines()

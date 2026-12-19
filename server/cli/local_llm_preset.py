@@ -19,8 +19,8 @@ from server.core.llm_provider import DEFAULT_MODEL_BY_PROVIDER
 # Ollama's default address, the one install.sh probes.
 OLLAMA_ROOT = "http://localhost:11434"
 # Lite's server reaches Ollama on loopback, where restricted content may go without an
-# allowance (`server.llm.endpoint_posture`); install.sh's container goes through
-# host.docker.internal and adds one.
+# allowance (`server.llm.endpoint_posture`); install.sh's container reaches the host
+# by Docker's name for it and adds one.
 LITE_BASE_URL = f"{OLLAMA_ROOT}/v1"
 CHOICES = ("ollama", "off")
 
@@ -68,7 +68,7 @@ def preset(base_url: str) -> dict[str, str]:
         # A CPU can take many minutes to read Loom's extraction prompt; the hosted default
         # would cut it short. An attempt that long outlasts the retry budget, so a call that
         # timed out is not tried again, and the extraction queue's pass (its lease follows)
-        # fits about two calls.
+        # holds one call at the timeout and a shorter second one.
         "LOOM_LLM_REQUEST_TIMEOUT_S": "1800",
         "LOOM_EXTRACTION_QUEUE_MAX_BATCHES_PER_PASS": "1",
         "LOOM_EXTRACTION_QUEUE_MAX_PASS_SECONDS": "3600",
@@ -110,9 +110,9 @@ def updated(text: str, values: Mapping[str, str]) -> tuple[str, list[str]]:
     leading byte-order mark: read and write `text` with ``newline=""``."""
     from dotenv.parser import parse_stream
 
-    # dotenv's reader drops the mark before it parses.
+    # Parsed without the mark, which only newer dotenv readers drop themselves.
     bom = "\ufeff" if text.startswith("\ufeff") else ""
-    bindings = list(parse_stream(io.StringIO(text)))
+    bindings = list(parse_stream(io.StringIO(text.removeprefix(bom))))
     held = {b.key: b.value for b in bindings if b.key is not None and not b.error}
     out: list[str] = []
     seen: set[str] = set()
