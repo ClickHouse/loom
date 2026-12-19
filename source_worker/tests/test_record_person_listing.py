@@ -215,6 +215,30 @@ def test_a_refused_child_database_is_recorded_and_skipped_and_its_page_still_wal
     assert answers[f"/v1/blocks/{child}/children"] == 200
 
 
+def test_a_child_page_counts_as_listed_only_once_its_own_read_answers(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The shared page names a child page only a opens: b reads the block, never the page,
+    # so listing it from the block alone would fail soundness with `listed_denied`.
+    store = workspace()
+    shared, child = object_id("shared"), object_id("a_child")
+    store.add(page(child, "A Child"))
+    store.put(shared, block(child, "child_page", {"title": "A Child"}))
+    for token in ("token-a-e0", "token-a-e1"):
+        store.views[token].opens.add(child)
+    store.sharing["a"].add(child)
+    raw = _recorded(store, tmp_path)
+    capsys.readouterr()
+    assert rpl.main(["judge", str(raw)]) == 0
+    assert "persons: a 4 listed, b 2 listed" in capsys.readouterr().out.splitlines()
+    b_opens = [
+        json.loads(text)["response"]["status"]
+        for text in _files(raw / "persons" / "b" / "e0").values()
+        if f'"/v1/pages/{child}"' in text
+    ]
+    assert b_opens == [404]
+
+
 def test_a_refused_later_page_of_a_listing_stops_the_run(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -450,9 +474,29 @@ def test_a_stopped_epoch_is_recorded_again_once_its_directory_is_removed(
     sent = len(store.requests)
     assert _record(store, tmp_path, "e1", E1) == 2
     partial = tmp_path / "raw" / "persons" / "a" / "e1"
-    assert f"{partial} already holds a recording; remove it" in capsys.readouterr().err
+    assert f"remove {partial} to record e1 again" in capsys.readouterr().err
     assert len(store.requests) == sent
     shutil.rmtree(partial)
+    assert _record(store, tmp_path, "e1", E1) == 0
+
+
+def test_a_stopped_e0_run_leaves_no_ground_truth_and_is_recorded_again_once_cleared(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # a's walk searches twice and ends; b's first search stops the run.
+    store, raw = workspace(), tmp_path / "raw"
+    store.faults[("POST", "/v1/search")] = [200, 200] + [503] * (rpl.RETRIES + 1)
+    assert _record(store, tmp_path, "e0", E0) == 2
+    assert not (raw / "ground_truth.json").exists()
+    sent = len(store.requests)
+    assert _record(store, tmp_path, "e1", E1) == 2
+    assert "run --epoch e0 into this directory first" in capsys.readouterr().err
+    assert _record(store, tmp_path, "e0", E0) == 2
+    assert f"remove {raw / 'persons' / 'a' / 'e0'} to record e0 again" in capsys.readouterr().err
+    assert len(store.requests) == sent
+    shutil.rmtree(raw / "persons")
+    assert _record(store, tmp_path, "e0", E0) == 0
+    assert (raw / "ground_truth.json").is_file()
     assert _record(store, tmp_path, "e1", E1) == 0
 
 
@@ -476,10 +520,16 @@ _LINK = "https://docs.acme.com/brief"
 def _seeded() -> PageStore:
     """A workspace whose shared page holds a person, addresses, an external file, signed
     file URLs in a file block, the page's icon and cover and a files property, a text link,
-    a page mention and a link mention."""
+    a page mention, a link mention and a mention of the person."""
     store = workspace()
     shared, a_only = object_id("shared"), object_id("a_only")
     mentions = [
+        {
+            "type": "mention",
+            "mention": {"type": "user", "user": {"object": "user", "id": object_id("robin")}},
+            "plain_text": "@Robin Vale",
+            "href": None,
+        },
         {
             "type": "mention",
             "mention": {"type": "page", "page": {"id": a_only}},
@@ -545,6 +595,7 @@ def test_neutralizing_replaces_every_upstream_value_with_one_map(tmp_path: Path)
     for value in ("X-Amz-", "expiry_time", "avatars.example.com", "acme.com", "notion.so"):
         assert value not in text
     assert "user-1@example.test" in text and '"name": "user-1"' in text
+    assert '"plain_text": "@user-1"' in text  # the mention takes the person's neutral name
     assert "https://files.example.test/" in text
     # A text link and its `href` take one neutral link, and every `href` is neutral.
     trees = list(_loaded(tmp_path / "set").values())
@@ -571,15 +622,24 @@ def test_neutralizing_keeps_the_verdict_of_a_seeded_workspace(
     assert capsys.readouterr().out == before
 
 
+@pytest.mark.parametrize(
+    ("content", "reason"),
+    [
+        (f"Copied from {_SIGNED}", "a signed URL query"),
+        # The map replaces an id standing alone; one run into letters is left as it was.
+        (f"See ref{object_id('elsewhere').replace('-', '')}.", "an id the map did not produce"),
+        ("Write @acme.com about it.", "an address outside example.test"),  # no local part
+        ("Ask Robin Vale about it.", "a user's name"),
+    ],
+)
 def test_a_value_the_map_cannot_replace_writes_nothing(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], content: str, reason: str
 ) -> None:
-    store = workspace()
-    a_only = object_id("a_only")
-    store.put(a_only, paragraph(object_id("a_only/text"), f"Copied from {_SIGNED}"))
+    store = _seeded()
+    store.put(object_id("a_only"), paragraph(object_id("a_only/text"), content))
     raw = _recorded(store, tmp_path)
     assert rpl.main(["neutralize", str(raw), "--out", str(tmp_path / "set")]) == 2
-    assert "still holds a signed URL query; nothing was written" in capsys.readouterr().err
+    assert f"still holds {reason}; nothing was written" in capsys.readouterr().err
     assert not (tmp_path / "set").exists()
 
 

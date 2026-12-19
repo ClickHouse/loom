@@ -101,7 +101,9 @@ class GroundTruth:
             raise TruthRefused("shape")
         return cls(
             opens={person: frozenset(_texts(ids)) for person, ids in opens.items()},
-            exposed=Exposure(*(_text(exposed[key]) for key in ("item", "by", "denied"))),
+            exposed=Exposure(
+                _text(exposed["item"]), _text(exposed["by"]), _text(exposed["denied"])
+            ),
             revoked=Revocation(_text(revoked["person"]), _text(revoked["item"])),
             invariant=Invariant(_text(invariant["item"]), (_text(persons[0]), _text(persons[1]))),
         )

@@ -27,7 +27,6 @@ import argparse
 import hashlib
 import json
 import re
-import shutil
 import sys
 import time
 from collections import deque
@@ -261,20 +260,33 @@ def _flat(blocks: list[dict[str, Any]]) -> Iterator[dict[str, Any]]:
         yield from _flat(block.get("children") or [])
 
 
+def _open(up: Upstream, item: str) -> Opened:
+    status, _ = up.ask("GET", f"/v1/pages/{item}")
+    return "refused" if status in _REFUSED else "opened"
+
+
 class _Walk:
     """The pages, data sources and databases one walk has found, each read once."""
 
     def __init__(self, up: Upstream) -> None:
         self.up = up
-        self.pages: dict[str, None] = {}
+        self.pages: set[str] = set()
         self.todo: deque[str] = deque()
         self.sources: set[str] = set()
         self.databases: set[str] = set()
 
     def page(self, value: object) -> None:
         if (page_id := _id(value)) is not None and page_id not in self.pages:
-            self.pages[page_id] = None
+            self.pages.add(page_id)
             self.todo.append(page_id)
+
+    def child_page(self, value: object) -> None:
+        """A page named in another page's blocks, listed only once its own read answers, as
+        the server's sync lists a child page: a block names a child page whether or not the
+        person may open it."""
+        if (page_id := _id(value)) is not None and page_id not in self.pages:
+            if _open(self.up, page_id) == "opened":
+                self.page(page_id)
 
     def source(self, value: object) -> None:
         if (source_id := _id(value)) is None or source_id in self.sources:
@@ -296,9 +308,9 @@ class _Walk:
 
 def walk(up: Upstream) -> frozenset[str]:
     """The page ids a person's credential lists: the pages search names, the pages of every
-    data source search names, and, in the blocks of each page found, its child pages and
-    the pages of its child databases. A 403 or 404 on a read after search skips that
-    object, and what was already listed stays listed."""
+    data source search names, and, in the blocks of each page found, the child pages whose
+    own read answers and the pages of its child databases. A 403 or 404 on a read after
+    search skips that object, and what was already listed stays listed."""
     found = _Walk(up)
     for result in _search(up, "page"):
         found.page(result.get("id"))
@@ -307,7 +319,7 @@ def walk(up: Upstream) -> frozenset[str]:
     while found.todo:
         for block in _flat(children(up, found.todo.popleft()) or []):
             if block.get("type") == "child_page":
-                found.page(block.get("id"))
+                found.child_page(block.get("id"))
             elif block.get("type") == "child_database":
                 found.database(block.get("id"))
     return frozenset(found.pages)
@@ -326,11 +338,6 @@ def fetch(up: Upstream, item: str) -> dict[str, Any]:
         "in_trash": page.get("in_trash"),
         "blocks": children(up, item),
     }
-
-
-def _open(up: Upstream, item: str) -> Opened:
-    status, _ = up.ask("GET", f"/v1/pages/{item}")
-    return "refused" if status in _REFUSED else "opened"
 
 
 def run_epoch(up: Upstream, truth: GroundTruth, person: str, epoch: str) -> Epoch:
@@ -464,8 +471,7 @@ def _check_e0(truth: GroundTruth, names: list[str], raw_out: Path) -> None:
             "e0 takes one --person for each person of the ground truth's opens"
             f" (missing: {', '.join(missing) or '-'}; unknown: {', '.join(unknown) or '-'})"
         )
-    named = {truth.exposed.item, truth.revoked.item, truth.invariant.item}
-    named = named.union(*truth.opens.values())
+    named = frozenset[str]().union(*truth.opens.values())
     if bad := sorted(value for value in named if not _ID.fullmatch(value)):
         raise Refused(f"the ground truth writes {bad[0]}, not an id in the store's dashed form")
     if (raw_out / "ground_truth.json").exists():
@@ -508,19 +514,23 @@ def record(
     raw_out = raw_out.resolve()
     names = [name for name, _ in persons]
     truth = _truth_for(epoch, names, raw_out, ground_truth)
-    for directory in (raw_out / "persons" / name / epoch for name in names):
-        if directory.exists():  # a stopped run leaves its epoch's directory behind
-            raise Refused(f"{directory} already holds a recording; remove it to record it again")
+    directories = [raw_out / "persons" / name / epoch for name in names]
+    # A stopped run leaves the directories of the persons it reached behind.
+    if held := [str(directory) for directory in directories if directory.exists()]:
+        raise Refused(f"remove {', '.join(held)} to record {epoch} again: a run recorded there")
     tokens = {name: _token(name, path) for name, path in persons}
-    if ground_truth is not None:
-        raw_out.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(ground_truth, raw_out / "ground_truth.json")
-    for n, name in enumerate(names):
+    # Read before the walks and written after them, so a stopped e0 run leaves no ground
+    # truth an e1 run would record against.
+    truth_bytes = None if ground_truth is None else ground_truth.read_bytes()
+    for n, (name, directory) in enumerate(zip(names, directories, strict=True)):
         if n:
             sleep(PACE_S)  # the pace holds across persons too
-        tape = _Tape(raw_out / "persons" / name / epoch, name, epoch)
+        tape = _Tape(directory, name, epoch)
         with api_client(transport, tokens[name]) as client:
             run_epoch(Upstream(client, pace_s=PACE_S, sleep=sleep, keep=tape), truth, name, epoch)
+    if truth_bytes is not None:
+        raw_out.mkdir(parents=True, exist_ok=True)
+        (raw_out / "ground_truth.json").write_bytes(truth_bytes)
 
 
 # Any run that may spell an id, checked once the map has run: what it finds must be mapped.
@@ -539,16 +549,17 @@ class _Neutral:
     def __init__(self) -> None:
         self._ids: dict[str, str] = {}
         self._addresses: dict[str, str] = {}
-        self._users: dict[str, str] = {}
+        self._users: dict[str, str] = {}  # a user's id, without its dashes -> neutral name
         self._links: dict[str, str] = {}
-        self.produced: set[str] = set()  # each neutral id, without its dashes
+        self._produced: set[str] = set()  # each neutral id, without its dashes
+        self._names: set[str] = set()  # each user's own name, which no output may hold
 
     def _uuid(self, match: re.Match[str]) -> str:
         key = match.group(0).replace("-", "").lower()
         if key not in self._ids:
             neutral = uuid5(NAMESPACE_URL, f"person-listing/{len(self._ids) + 1}")
             self._ids[key] = str(neutral)
-            self.produced.add(neutral.hex)
+            self._produced.add(neutral.hex)
         dashed = self._ids[key]
         return dashed if match.group(1) else dashed.replace("-", "")
 
@@ -558,6 +569,14 @@ class _Neutral:
 
     def _link(self, value: str, host: str) -> str:
         return self._links.setdefault(value, f"https://{host}/{len(self._links) + 1}")
+
+    def _user(self, user: dict[str, Any]) -> str:
+        """A user's neutral name, keyed by the user's id, so the user's own `name` and the
+        text of a mention of them take the same one."""
+        if isinstance(name := user.get("name"), str) and name:
+            self._names.add(name)
+        key = str(user.get("id")).replace("-", "").lower()
+        return self._users.setdefault(key, f"user-{len(self._users) + 1}")
 
     def text(self, value: str) -> str:
         return _ADDRESS.sub(self._address, UUID_RE.sub(self._uuid, value))
@@ -582,7 +601,9 @@ class _Neutral:
                 # A link; a text link repeats its `link.url` in `href`, which maps alike.
                 out[key] = self._link(item, "pages.example.test")
             elif key == "name" and value.get("object") == "user" and isinstance(item, str):
-                out[key] = self._users.setdefault(item, f"user-{len(self._users) + 1}")
+                out[key] = self._user(value)
+            elif key == "plain_text" and (user := _mentioned(value)) is not None:
+                out[key] = f"@{self._user(user)}"  # a mention's text repeats the user's name
             else:
                 out[self.text(key)] = self.scrub(item, key)
         return out
@@ -594,32 +615,41 @@ class _Neutral:
             return f"https://pages.example.test/{self.text(owner)}"
         return self._link(value, "pages.example.test")
 
-
-def _held(value: Any, produced: set[str]) -> str | None:
-    """What a neutralized value still holds that the map did not produce, named by kind."""
-    if isinstance(value, dict):
-        if "expiry_time" in value:
-            return "an expiry_time"
-        found = (_held(key, produced) or _held(item, produced) for key, item in value.items())
-        return next((reason for reason in found if reason), None)
-    if isinstance(value, list):
-        return next((r for r in (_held(item, produced) for item in value) if r), None)
-    if not isinstance(value, str):
+    def held(self, value: Any) -> str | None:
+        """What a scrubbed value still holds that the map did not produce, named by kind."""
+        if isinstance(value, dict):
+            if "expiry_time" in value:
+                return "an expiry_time"
+            found = (self.held(key) or self.held(item) for key, item in value.items())
+            return next((reason for reason in found if reason), None)
+        if isinstance(value, list):
+            return next((r for r in (self.held(item) for item in value) if r), None)
+        if not isinstance(value, str):
+            return None
+        loose = (found.replace("-", "").lower() for found in _LOOSE_UUID.findall(value))
+        if any(key not in self._produced for key in loose):
+            return "an id the map did not produce"
+        if any(domain.lower() != "example.test" for domain in _DOMAIN.findall(value)):
+            return "an address outside example.test"
+        if any(name in value for name in self._names):
+            return "a user's name"
+        if _SIGNED.search(value):
+            return "a signed URL query"
         return None
-    if any(m.replace("-", "").lower() not in produced for m in _LOOSE_UUID.findall(value)):
-        return "an id the map did not produce"
-    if any(domain.lower() != "example.test" for domain in _DOMAIN.findall(value)):
-        return "an address outside example.test"
-    if _SIGNED.search(value):
-        return "a signed URL query"
-    return None
+
+
+def _mentioned(value: dict[str, Any]) -> dict[str, Any] | None:
+    """The user a rich text mention names, or None for any other value."""
+    mention = _dict(value.get("mention"))
+    user = mention.get("user")
+    return user if mention.get("type") == "user" and isinstance(user, dict) else None
 
 
 def neutralize(directory: Path, out: Path) -> None:
     """Rewrite every JSON file of a raw tree into `out` with one map, over sorted file paths
     so the map is the same on every run. Nothing is written while any value still holds a
-    UUID the map did not produce, an address outside example.test, a signed URL query or
-    an `expiry_time`."""
+    UUID the map did not produce, an address outside example.test, a user's name, a signed
+    URL query or an `expiry_time`."""
     if not (directory / "ground_truth.json").is_file():
         raise Refused(f"{directory} holds no recording")
     if out.exists() and any(out.iterdir()):
@@ -636,7 +666,7 @@ def neutralize(directory: Path, out: Path) -> None:
     neutral = _Neutral()
     scrubbed = {relative: neutral.scrub(tree) for relative, tree in trees.items()}
     for relative, tree in scrubbed.items():
-        if reason := _held(tree, neutral.produced):
+        if reason := neutral.held(tree):
             raise Refused(f"{relative} still holds {reason}; nothing was written")
     for relative, tree in scrubbed.items():
         write_json(out / relative, tree)

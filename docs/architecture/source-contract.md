@@ -279,8 +279,10 @@ The recording:
 - Walks the endpoints the kind's listing reads: search for pages and for data sources,
   each data source's query, the block children of each page found, with every nested
   block and each synced copy's original as the server's client reads them, the child
-  pages and child databases in those blocks, and page reads. A listing that reads another
-  endpoint needs this walk extended and a new recording first.
+  pages and child databases in those blocks, and page reads. A child page counts as
+  listed only once its own read answers, as the server's sync lists a child page: the
+  block that names it is there whether or not the person may open it. A listing that
+  reads another endpoint needs this walk extended and a new recording first.
 - Writes one file a request, `persons/<name>/<epoch>/<nnnn>.json`: the method, path,
   query and a POST's body, and the answer's status and body. No header is recorded.
 - Sends requests one at a time at the store's documented rate, with the API version the
@@ -291,34 +293,37 @@ The recording:
   synced copy whose original answers 403 or 404 is marked unreadable. A 403 or 404 on a
   later page of a listing stops the run, so what the earlier pages listed is never
   dropped.
-- Leaves a stopped run's partial `persons/<name>/<epoch>/` in place. Remove it before
-  recording that epoch again: the recorder refuses a directory that already holds it.
+- Leaves a stopped run's `persons/<name>/<epoch>/` directories in place and refuses to
+  record that epoch into them again, naming each one to remove. The ground truth is
+  copied only after every e0 walk ends, so a stopped e0 run leaves none and an e1 run
+  into that directory is refused: remove its `persons/<name>/e0/` directories, or record
+  e0 into a fresh directory. A stopped e1 run needs only `persons/<name>/e1/` removed.
 - Compares an item's properties, parent and trash flag and its blocks as nested. Cursors
   and request ids do not count; a property's own `has_more`, a cut relation, does. `judge`
   prints the paths at which two persons' content differs, never the values.
 
 `neutralize` rewrites the whole tree, ground truth included, with one map held in memory:
 each id becomes the same neutral id in every file, each address `user-<n>@example.test`
-and each user's name `user-<n>`. Avatars are dropped. Page links, the `href` of a
-mention or of a text link (which repeats the link's URL, and takes the same neutral link)
-and every other `*_url` point at `pages.example.test`, external file links at
-`files.example.test`, and a signed file URL, which differs per request, is blanked with
-its expiry. Text is kept. Nothing is written while a value still holds an id the map did
-not produce, an address outside `example.test`, a signed URL query or an expiry, or when
-the directory holds no `ground_truth.json`.
+and each user's name `user-<n>`, in the user's own record and in the text of a mention of
+them. Avatars are dropped. Page links, the `href` of a mention or of a text link (which
+repeats the link's URL, and takes the same neutral link) and every other `*_url` point at
+`pages.example.test`, external file links at `files.example.test`, and a signed file URL,
+which differs per request, is blanked with its expiry. Text is kept. Nothing is written while a value still holds an id the map did
+not produce, an address outside `example.test`, a user's name, a signed URL query or an
+expiry, or when the directory holds no `ground_truth.json`.
 
 `judge` replays each person's epochs through the same walk and fetches. A request with no
 recorded exchange stops it with exit code 2, never an answer of 404. It exits 0 when the
 set is proven and 1 when it failed; `--json` prints the verdict as `verdict.json` holds it,
 and `--write` writes that file into the set.
 
-The synthetic sets beside `live/` seed each outcome (`meets`, `composed`, `exposed`,
-`denied`, `revoked_listed`, `revoked_opened`, `differs`). Each is the neutralized
-recording of a workspace that `source_worker/tests/page_store.py` builds: the worker's
-tests record each workspace again and compare it with its set, and replay every
-committed set to its `verdict.json`. When the walk changes,
-`LOOM_UPDATE_PERSON_LISTING_SETS=1` records the synthetic sets again. They prove the
-probes, never a kind.
+The synthetic sets under `source_worker/tests/fixtures/person_listing/notion/` seed each
+outcome (`meets`, `composed`, `exposed`, `denied`, `revoked_listed`, `revoked_opened`,
+`differs`). Each is the neutralized recording of a workspace that
+`source_worker/tests/page_store.py` builds: the worker's tests record each workspace again
+and compare it with its set, and replay every committed set to its `verdict.json`. When
+the walk changes, `LOOM_UPDATE_PERSON_LISTING_SETS=1` records the synthetic sets again.
+They prove the probes, never a kind.
 
 ### Results
 
