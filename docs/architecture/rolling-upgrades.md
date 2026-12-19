@@ -2015,12 +2015,13 @@ in ClickHouse as before.
      `ALTER TABLE loom.chunks MATERIALIZE COLUMN dated_at` and
      `ALTER TABLE loom.documents MATERIALIZE COLUMN source_link, MATERIALIZE COLUMN dated_at`:
      each is a mutation that rewrites the column in every part, and nothing requires
-     it. Migration 291 parses the date at millisecond precision in the range check: at
+     it. Migration 292 parses the date at millisecond precision in the range check: at
      second precision ClickHouse 26.8 reads a date before 1970 as 1970-01-01 and the
-     check passes it. A new expression rewrites no part: a deployment that wrote
-     documents on ClickHouse 26.8 before migration 291 keeps 1970-01-01 as the date of
-     such a row until the same `MATERIALIZE COLUMN dated_at` rewrites it. On a later
-     release the stored value is already the write time. After a rollback N-1 keeps the columns and the stored keys and reads neither.
+     check passes it. A changed expression rewrites no part: a deployment that wrote
+     documents on ClickHouse 26.8 before migration 292 keeps 1970-01-01 as the date of
+     such a row until the same `MATERIALIZE COLUMN dated_at` rewrites it. On ClickHouse
+     26.11 the stored value is already the write time. After a rollback N-1 keeps the
+     columns and the stored keys and reads neither.
      `tests/unit/test_document_dated_at.py` runs the migrations' statements over rows
      written before and after them; the mixed-version gate does not check this rule.
 
@@ -10825,6 +10826,27 @@ in ClickHouse as before.
      [rollback note](../operations/upgrades.md#rollback)).
      `tests/unit/test_live_sources.py` checks the refusal; the mixed-version gate does
      not check this rule.
+
+526. **Drive spreadsheets, text files and comments** (`291_gdrive_formats_gate.sql`, no
+     statement; `GDRIVE_FORMATS_MIGRATION`). N's `gdrive` sources take the file kinds
+     `sheets`, `xlsx`, `md`, `txt`, `csv` and `html` (`GDRIVE_FORMATS`) and the option
+     `include_comments`. N-1's listing maps each kind of a source's `include` to its type
+     and fails the turn on one it does not know, and N-1 writes a copy without its
+     comments, at a revision N then skips until the file changes. So an `add` or `update`
+     that names one of those kinds in the config's `include` or a filter's `kinds`, or
+     sends `include_comments`, on the shared, crawl or connected path, answers 503
+     `OVERLOADED` (`reason: "rollout_incomplete"`, `retry_after_s` 30) and writes nothing
+     until `machines.fleet_at` says every live process runs the gate migration
+     (`source_gates.gate_of`, and `OptionSpec.gate` for the option); a call that names
+     only the older kinds is not gated by it. An N-1 replica refuses such a call itself:
+     an unknown `include` value with `BAD_CONFIG`, an unknown key of `kind_options` with a
+     validation error. The answer fields `sync.too_large`, `sync.comments_cut` and
+     `sync.comments_unread` are additive, and N-1 keeps the sync-state keys it does not
+     know. Rolled back to N-1, a source that names a new kind fails its turns and retires
+     nothing until the kind is removed, and N-1 reads `include_comments` as a stored key
+     it does not know and writes copies without comments.
+     `tests/unit/test_knowledge_source_gdrive_gate.py` checks the gate; the mixed-version
+     gate does not.
 
 ## What checks them
 

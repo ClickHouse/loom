@@ -265,7 +265,7 @@ def _register_add(ssub: Any) -> None:
         "--kind", required=True, help="The source kind: gdrive, linear, notion, recording or slack"
     )
     _items(p_add)
-    _include(p_add)
+    _include(p_add, "default docs, slides, pdf, pptx")
     p_add.add_argument(
         "--meeting-id",
         action="append",
@@ -362,7 +362,7 @@ def _register_update(ssub: Any) -> None:
     _common(p_update)
     p_update.add_argument("--name", required=True, help="The source's name in the namespace")
     _items(p_update)
-    _include(p_update)
+    _include(p_update, "replacing the stored file kinds")
     _items(p_update, prefix="remove-", verb="remove")
     p_update.add_argument(
         "--read-again",
@@ -633,12 +633,14 @@ def _kind_option(p: argparse.ArgumentParser) -> None:
     )
 
 
-def _include(p: argparse.ArgumentParser) -> None:
+def _include(p: argparse.ArgumentParser, then: str) -> None:
+    """`--include`, its help ending with `then`: the default kinds, or what they replace."""
     p.add_argument(
         "--include",
         action="append",
         default=None,
-        help="gdrive: a file kind to read (docs, slides, pdf, pptx, docx); repeatable",
+        help="gdrive: a file kind to read (docs, slides, pdf, pptx, docx, sheets, xlsx, md, "
+        f"txt, csv, html), {then}; repeatable",
     )
 
 

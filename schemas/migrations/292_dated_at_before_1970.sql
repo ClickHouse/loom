@@ -1,8 +1,8 @@
 -- `dated_at` (142_document_source_columns.sql) reads a source date before 1970 as the
 -- row's `ingested_at`. Its range check parses at millisecond precision: at second
 -- precision ClickHouse 26.8 parses such a date as 1970-01-01 00:00:00, which the check
--- passes. A new expression is a metadata change: a row stored before it keeps its value
--- until `MATERIALIZE COLUMN dated_at` rewrites it.
+-- passes. A changed expression is a metadata change: a row stored before it keeps its
+-- value until `MATERIALIZE COLUMN dated_at` rewrites it.
 ALTER TABLE loom.chunks
     MODIFY COLUMN `dated_at` DateTime MATERIALIZED if(
         parseDateTime64BestEffortOrNull(JSONExtractString(doc_metadata, 'source_modified_at'), 3, 'UTC') IS NULL

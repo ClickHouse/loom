@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextlib
 from collections.abc import AsyncIterator, Iterator
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -504,6 +505,7 @@ async def test_the_local_single_user_is_the_crawl_sources_creator(
     set_current_auth(None)
     monkeypatch.setattr(crawl_sources, "_approve", approve)
     monkeypatch.setattr(crawl_sources, "_commit", commit)
+    monkeypatch.setattr(crawl_sources.source_gates, "require_fleet", AsyncMock())
     request = KnowledgeSourceAddInput(
         org="org",
         namespace="team",

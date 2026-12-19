@@ -350,7 +350,8 @@ def test_the_journal_files() -> None:
         "288_suite_case_pins_gate.sql",
         "289_removal_requester.sql",
         "290_live_sources.sql",
-        "291_dated_at_before_1970.sql",
+        "291_gdrive_formats_gate.sql",
+        "292_dated_at_before_1970.sql",
     ]
 
 

@@ -142,7 +142,8 @@ def last_complete(detail: Mapping[str, Any], source_uri: str) -> datetime | None
     return parse_iso_aware(detail.get("last_complete_at"))
 
 
-def _bool(value: Any) -> bool:
+def parse_bool(value: Any) -> bool:
+    """An option's boolean as sent; ValueError for any other value."""
     if type(value) is not bool:
         raise ValueError
     return value
@@ -150,7 +151,7 @@ def _bool(value: Any) -> bool:
 
 # Whether a source's documents are tagged `author:<name>`: every native kind takes it,
 # and while it is unset each document item type follows the kind's default.
-AUTHOR_TAGS = OptionSpec(key="author_tags", default=None, parse=_bool, expects="true or false")
+AUTHOR_TAGS = OptionSpec(key="author_tags", default=None, parse=parse_bool, expects="true or false")
 
 __all__ = [
     "AUTHOR_TAGS",
@@ -166,4 +167,5 @@ __all__ = [
     "by_item_id",
     "capabilities",
     "last_complete",
+    "parse_bool",
 ]

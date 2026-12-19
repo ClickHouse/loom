@@ -13,6 +13,8 @@ import {
   outsideBound,
   withheldSourcesWords,
   copiesExpired,
+  commentsChoice,
+  DEFAULT_INCLUDE,
   detailsHidden,
   credentialLabel,
   cutLine,
@@ -25,6 +27,7 @@ import {
   folderIds,
   formFollowStore,
   hasExclusionList,
+  INCLUDE_OPTIONS,
   kindLabel,
   databaseIds,
   meetingIds,
@@ -766,6 +769,54 @@ describe("toggleInclude", () => {
     expect(toggleInclude(without, "docs")).toEqual(defaults);
     expect(toggleInclude(["pptx"], "pdf")).toEqual(["pdf", "pptx"]);
     expect(toggleInclude(["docx"], "pdf")).toEqual(["pdf", "docx"]);
+    expect(toggleInclude(["html", "docs"], "sheets")).toEqual(["docs", "sheets", "html"]);
+  });
+
+  // A kind the form cannot offer is one a folder can never be set to read; one the
+  // defaults gain would start pulling files an older form's sources leave out.
+  it("offers every file kind the server reads, and the defaults stay the server's", () => {
+    expect(INCLUDE_OPTIONS.map((o) => [o.value, o.label])).toEqual([
+      ["docs", "Documents"],
+      ["slides", "Presentations"],
+      ["pdf", "PDF files"],
+      ["pptx", ".pptx decks"],
+      ["docx", ".docx documents"],
+      ["sheets", "Spreadsheets"],
+      ["xlsx", ".xlsx workbooks"],
+      ["md", "Markdown files"],
+      ["txt", "Text files"],
+      ["csv", "CSV files"],
+      ["html", "HTML files"],
+    ]);
+    expect(DEFAULT_INCLUDE).toEqual(["docs", "slides", "pdf", "pptx"]);
+  });
+});
+
+describe("the comments choice", () => {
+  const drive = { ...emptySourceForm(), name: "decks", folders: FOLDER, credential: "{}" };
+
+  it("is sent on a shared Drive add only when ticked, beside the author tags", () => {
+    expect(sourceAddBody("o", "n", drive, false)).not.toHaveProperty("kind_options");
+    expect(sourceAddBody("o", "n", { ...drive, comments: true }, false)).toMatchObject({
+      kind_options: { include_comments: true },
+    });
+    expect(sourceAddBody("o", "n", { ...drive, comments: true, authorTags: "off" }, false)).toMatchObject({
+      kind_options: { author_tags: false, include_comments: true },
+    });
+    const connected = sourceAddBody("o", "n", { ...drive, comments: true, credentialMode: "connected" }, false);
+    expect(connected).not.toHaveProperty("kind_options");
+    const notion = sourceAddBody("o", "n", { ...drive, comments: true, kind: "notion", pages: PAGE }, false);
+    expect(notion).not.toHaveProperty("kind_options");
+    // The check does not read it: ticking keeps the check.
+    expect(sourceFormFingerprint({ ...drive, comments: true })).toBe(sourceFormFingerprint(drive));
+  });
+
+  it("is answered only for a Drive source whose server states it", () => {
+    expect(commentsChoice({ kind: "gdrive", kind_options: { author_tags: null, include_comments: true } })).toBe(true);
+    expect(commentsChoice({ kind: "gdrive", kind_options: { include_comments: false } })).toBe(false);
+    expect(commentsChoice({ kind: "gdrive", kind_options: { author_tags: null } })).toBeNull();
+    expect(commentsChoice({ kind: "gdrive", kind_options: null })).toBeNull();
+    expect(commentsChoice({ kind: "slack", kind_options: { include_comments: null } })).toBeNull();
   });
 });
 

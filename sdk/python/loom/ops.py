@@ -21055,6 +21055,7 @@ class KnowledgeSourceKindOptions(TypedDict, total=False):
     "Options of a shared source of a native kind."
 
     author_tags: NotRequired[Optional[bool]]
+    include_comments: NotRequired[Optional[bool]]
 
 
 class SourceRetentionInput(TypedDict, total=False):
@@ -21422,6 +21423,9 @@ class KnowledgeSourceSync(TypedDict, total=False):
     removed: NotRequired[int]
     unconverted: NotRequired[int]
     unconverted_reasons: NotRequired[dict[str, int]]
+    too_large: NotRequired[int]
+    comments_cut: NotRequired[int]
+    comments_unread: NotRequired[int]
     skipped: NotRequired[int]
     error: NotRequired[str]
     checks_held: NotRequired[list["DocumentChecksHeld"]]
