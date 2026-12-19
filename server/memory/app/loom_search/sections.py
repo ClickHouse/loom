@@ -112,9 +112,12 @@ class Deadline(Protocol):
 @dataclass(frozen=True)
 class BudgetDeadline:
     """What is left of `op`'s latency budget less `reserve_s`, and never less than what is
-    left of `min_window_s` from when it was made, after the request's preparation. Read
-    again on every call, so a provider wait, which the budget leaves out, extends it while
-    the call is still in flight; with no request bound there is no deadline."""
+    left of `min_window_s` from when it was made, after the request's preparation; with no
+    request bound there is no deadline. Read again on every call, it never rises short of
+    an operator raising the op's budget. The budget leaves out provider waits, one still in
+    flight included, so its part stops falling during one; the window counts wall time, so
+    once the budget less `reserve_s` is spent, the deadline falls during a provider wait
+    too."""
 
     op: str = "search.query"
     reserve_s: float = SEARCH_RESERVE_S

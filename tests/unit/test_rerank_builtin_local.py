@@ -1011,9 +1011,8 @@ async def test_a_search_that_finds_the_slot_free_runs_however_near_its_cut(
     stub_model: type[_StubCrossEncoder],
 ) -> None:
     """Only a wait for the slot ends CUT_RESERVE_S before the caller's cut: the inference
-    is a provider wait, which stops a cut that counts Loom time falling (search.query's
-    minimum window counts wall time, as for any reranker), so a free slot is taken with
-    any time left."""
+    is a provider wait, during which the cut can move out (`BudgetDeadline`), so a free slot
+    is taken with any time left."""
     await _loaded()
     with cut_deadline.cut_by(lambda: 0.01):
         reranked = await _local(_cands("a 1", "b 2"), timeout_s=5)
