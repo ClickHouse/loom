@@ -2749,11 +2749,11 @@ in ClickHouse as before.
 140. **The authority mover's tables** (`loom.authority_mover_scopes` and
      `loom.authority_mover_copy`, Postgres migration `018_authority_mover.sql`, and
      `loom.authority_copy`, migration `162_authority_copy.sql`, and the gate
-     `295_authority_copy_gate.sql`, no statement): N-1's org deletion, document purge,
+     `296_authority_copy_gate.sql`, no statement): N-1's org deletion, document purge,
      release of a held document and erasure of a user's name in another writer's document do
      not reach a `loom authority migrate` pre-copy, and no removal of a build before 162
      reaches it. So `--precopy` refuses while a live process of any deployment sharing the
-     database reports a schema version below 295, every replica runs N with `LOOM_PG_DSN`
+     database reports a schema version below 296, every replica runs N with `LOOM_PG_DSN`
      set to the mover's Postgres before the first pass, and every other CLI command runs
      from N until the move ends ([authority migration](authority-migration.md)). The gate's
      file takes the number one above the highest on `origin/main` when it merges, as rule
@@ -10927,6 +10927,23 @@ in ClickHouse as before.
      nothing stored. `tests/unit/test_memory_code_plane_reads.py` and
      `tests/integration/test_code_draft_doc.py` check N's side; the mixed-version gate
      does not check this rule.
+
+530. **Exclusion rules by author, label, container, path and length**
+     (`295_source_rule_kinds_gate.sql`, no statement; the kinds `author`, `label`,
+     `container`, `path_prefix` and `min_length` of `knowledge_source_rules`): N-1 reads a
+     rule of these kinds as one it cannot decode, so a sync turn it runs on the source
+     stops as blocked (`exclusion_rules_unreadable`). A `knowledge.source.set_rules` that
+     adds one, and a `knowledge.source.add` that sets one, answer 503 `OVERLOADED` (reason
+     `rollout_incomplete`, `retry_after_s` 30) until every live replica runs migration 295
+     (`RULE_KINDS_MIGRATION`, `machines.fleet_at`), and write nothing; a dry run, and a
+     call that adds only the earlier kinds, are answered. The metadata keys N writes for
+     them (`source_container`, `source_labels`, `source_path`) need no gate: N-1 reads
+     none of them, and a document it writes again carries none until N writes it again.
+     After a rollback a source that holds such a rule is blocked on N-1 until an admin
+     removes the rule with `confirm`, or N serves again.
+     `tests/unit/test_source_set_rules.py` and `tests/unit/test_knowledge_sources.py`
+     check the gate and `tests/unit/test_source_rules.py` the constant against the
+     migration's file name; the mixed-version gate does not check this rule.
 
 ## What checks them
 

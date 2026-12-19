@@ -21109,7 +21109,19 @@ class RuleInput(TypedDict, total=False):
     "One exclusion rule to add."
 
     kind: Required[
-        Literal["title_contains", "participant", "meeting", "occurrence", "thread", "document"]
+        Literal[
+            "title_contains",
+            "participant",
+            "meeting",
+            "occurrence",
+            "thread",
+            "document",
+            "author",
+            "label",
+            "container",
+            "path_prefix",
+            "min_length",
+        ]
     ]
     value: Required[dict[str, str]]
     note: NotRequired[str]

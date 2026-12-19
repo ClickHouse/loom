@@ -1663,13 +1663,14 @@ async def _require_governance_fleet(
     controls: tuple[controls_domain.Controls, str] | None, rules: Sequence[Rule]
 ) -> None:
     """An add that sets controls waits for every live replica to read source controls,
-    and one that sets rules for every live replica to read exclusion rules."""
+    and one that sets rules for every live replica to read exclusion rules, and their
+    field kinds when it sets one."""
     from server.knowledge.app import source_controls, source_rules  # they import this module
 
     if controls is not None:
         await source_controls.require_controls_fleet()
     if rules:
-        await source_rules.require_rules_fleet()
+        await source_rules.require_rules_fleet(rules)
 
 
 async def _insert_add_rules(src: KnowledgeSource, rules: Sequence[Rule]) -> None:

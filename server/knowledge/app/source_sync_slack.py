@@ -2271,13 +2271,15 @@ async def _write(
     one that leaves out the stored version's messages before the retention `cutoff` owes
     it in the governance row before it writes (`_owe_purge`). `reactions` (the first
     message's, never stored) feed the write's own rule check. An unchanged text and reply
-    count write nothing unless they carry a new `listing_sha256` to store."""
+    count write nothing unless they carry a new `listing_sha256` to store, or the copy is
+    noted for governance (`Gate.noted`): the write's check then decides the note."""
     h = _hash(f, rendered)
     if (
         prior
         and prior["text_sha256"] == h
         and prior["reply_count"] == str(reply_count)
         and listing_sha256 in ("", prior["listing_sha256"])
+        and not t.gate.noted(uri)
     ):
         return "unchanged"
     await sync.require_current(t.src)
@@ -2695,7 +2697,12 @@ async def _recheck_thread(t: _Turn, d: dict[str, str]) -> str:
         t.remove(uri, cause="optout")
         return "removed"
     replies = _reply_count(messages)
-    unchanged = d["text_sha256"] == _hash(f, rendered) and d["reply_count"] == str(replies)
+    # A copy noted for governance is written again: the write's check decides the note.
+    unchanged = (
+        d["text_sha256"] == _hash(f, rendered)
+        and d["reply_count"] == str(replies)
+        and not t.gate.noted(uri)
+    )
     if kept := _kept_on_reread(t, f, uri, rendered, d, reactions, final=not unchanged):
         return kept
     if unchanged:
