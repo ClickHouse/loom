@@ -86,6 +86,8 @@ class Site(httpx.AsyncBaseTransport):
         self.answers: dict[str, list[httpx.Response]] = {}
         # The paths that answer a 301 to a location, on every request.
         self.redirects: dict[str, str] = {}
+        # The paths whose request never answers, as an origin that hangs.
+        self.hangs: set[str] = set()
         # Whether the origin answers 404 for every path, as a host that lost the site.
         self.lost = False
         # Whether a connection to the origin fails.
@@ -115,6 +117,8 @@ class Site(httpx.AsyncBaseTransport):
             if self.down:
                 raise httpx.ConnectError("connection refused")
             path = request.url.raw_path.decode()
+            if path in self.hangs:
+                await asyncio.Event().wait()
             if self.answers.get(path):
                 return self.answers[path].pop(0)
             if path in self.redirects:

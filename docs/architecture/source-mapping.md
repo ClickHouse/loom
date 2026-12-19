@@ -315,7 +315,7 @@ characters: none at the profile's default of 0.
 
 **Report.** `options` answers the profile's options a person reads on the source, the
 prefix lists and the note's text left out, and `counters` the turn's counts above 0:
-Markdown sources stored and fallen back from, index links to another origin and an
+Markdown sources read and fallen back from, index links to another origin and an
 index not read, redirects followed and refused by cause, pages `locate` was asked
 about and leading notes removed. A reader with both
 methods is a `ReportsOptions`, and the engine sends what they answer with the turn's
@@ -495,8 +495,9 @@ A turn, in order:
    `false` ends the turn with `reconnect_required`. After each page, one `commit`
    carries the next `seq`, the page's checkpoint and the counts so far.
 5. **Bounds.** The turn stops reading after `SyncLimits.documents_per_turn` uploads (40),
-   or 30 seconds before the claim ends. The page that was cut is not committed, so the
-   next turn lists it again, and the turn ends with `listing: partial`. A reader that
+   or 30 seconds before the claim ends, also when that time cuts a reader's request.
+   The page that was cut is not committed, so the next turn lists it again, and the
+   turn ends with `listing: partial`. A reader that
    stops at its own bound leaves `more` true on its last page. That page is committed,
    and the turn ends with `listing: partial` too, so the source is due again at once and
    the next turn goes on from the cursor.
@@ -526,8 +527,9 @@ failed after the move still names the id through `moved_to`. After `over_cap` or
 leaves a copy unnamed, the engine asks the reader's `locate` about those documents, one
 at a time in listing order, and counts each id it names as listed, until no unnamed
 copy is left. The questions follow the listing and not what the turn stores, so the
-turn's deadline bounds them: a turn whose time ends first reports no `absent` and ends
-`partial`.
+turn's deadline bounds them: a turn whose time ends first, before a question or inside
+one, reports no `absent` and still ends `complete`. The listing named every document,
+and a turn due again at once would ask the same questions.
 
 A listing is read whole when one call of `list_since` read it from its start to its
 end, its last page is `complete` and it named at least one document. A time-out, a
@@ -556,6 +558,7 @@ What is counted and what ends the turn:
 | An op is answered `CLAIM_LOST`                                                                                 | No further op is sent                                                                            |
 | An op after the claim is answered `UNKNOWN_OP`                                                                 | No further op is sent, the turn's last commit included; the claim ends by its age                |
 
+A `timeout` at or past the turn's deadline is the bound of step 5, not a failure.
 A fetched text that is not UTF-8 also counts its document `failed`. After `over_cap` and
 `over_budget` the turn still updates what it can, reports removals and ends without an
 error. When an answer that asks for a wait ends the turn, the last commit has

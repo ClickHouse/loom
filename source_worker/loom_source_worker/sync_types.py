@@ -130,8 +130,8 @@ class ReportsOptions(Protocol):
     a lower-case letter then up to 39 lower-case letters, digits or `_`. A count is a
     whole number of 0 or more. An option is a bool, a whole number from 0 to
     10,000,000, a text of at most 200 characters, None, or one level of nesting: a map
-    of such values under keys of the same form. The options are at most 4,096 bytes as
-    JSON."""
+    of such values other than None, under keys of the same form. The options are at
+    most 4,096 bytes as JSON."""
 
     def options(self) -> dict[str, Any]: ...
 

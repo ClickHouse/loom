@@ -453,10 +453,10 @@ leads to is retired, as without the option, and `moves_checked` counts the pages
 about. Each request waits `delay_ms`, and a turn reads for
 `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS` less 30 seconds: 2,850 requests at the
 defaults of 600 seconds and 200 ms, less those the turn made before. A turn whose time
-ends first ends `partial` and reports no absent copy. So a source at its limit whose
-sitemap names more pages without a copy than one turn can ask about keeps the copies of
-pages the sitemap no longer names, until its `max_documents` is raised or its prefixes
-list fewer pages.
+ends first retires no unnamed copy and still ends `complete`, so the source waits its
+interval before the next full listing asks again. So a source at its limit whose sitemap names more
+pages without a copy than one turn can ask about keeps the copies of pages the sitemap
+no longer names, until its `max_documents` is raised or its prefixes list fewer pages.
 
 As for a [Markdown source](#markdown-sources), a copy stored at the listed path before
 the option was set stays until the page's `<lastmod>` changes.
@@ -490,7 +490,7 @@ text stay in the profile. A counter is reported when the turn counted it:
 
 | Counter                          | Counts                                                                                                                           |
 | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `markdown_stored`                | Pages stored from their Markdown source.                                                                                         |
+| `markdown_stored`                | Pages read from their Markdown source.                                                                                           |
 | `markdown_fallback`              | Pages read as HTML because their Markdown source was not read.                                                                   |
 | `index_foreign`                  | Links of the index to another origin, by `http` or `https`, which are not used.                                                  |
 | `index_unread`                   | An index that was not read: `robots.txt` disallows it, it answered anything but 200 that asks for no wait, or it was compressed. |

@@ -1589,6 +1589,40 @@ async def test_a_failure_that_hides_no_move_keeps_the_absence_check() -> None:
     assert loom.retired == ["/delisted"] and "/delisted" not in site.paths()
 
 
+@pytest.mark.parametrize(
+    ("cap", "listing", "kept", "stats"),
+    [
+        (1, "complete", ["/delisted"], {"moves_checked": 1}),
+        (10, "partial", ["/delisted", "/fresh"], {}),
+    ],
+)
+async def test_a_request_the_turns_deadline_cuts_ends_the_turn_without_an_error(
+    cap: int, listing: str, kept: list[str], stats: dict[str, int]
+) -> None:
+    """Fails when a request to an origin that hangs past the turn's deadline fails the
+    turn, which then waits out a back-off and leaves the source's copies unverified. A
+    page's fetch cut there ends the turn `partial`, to go on from the cursor. A question
+    where a page lives, at the source's cap, ends it `complete` with no copy retired, so
+    the source waits its interval instead of asking the same questions at once."""
+    site = Site(
+        {
+            "/sitemap.xml": urlset("/fresh", "/slow", "/later"),
+            "/fresh": page("Fresh", "<h1>Fresh</h1>"),
+        }
+    )
+    site.hangs = {"/slow"}
+    loom = _Capped(cap)
+    loom.copies = {"/delisted": "2026-01-01"}
+    loom.turn_ends_in_s = 31  # the engine keeps 30 s for its last commit: 1 s to read
+
+    report = await _turn(loom, site, profile(follow_redirects="same_origin"))
+
+    assert (report.outcome, report.error, report.listing) == ("done", "", listing)
+    assert site.paths() == ["/robots.txt", "/sitemap.xml", "/fresh", "/slow"]
+    assert loom.retired == [] and sorted(loom.copies) == kept
+    assert report.counts["absent"] == 0 and report.reader_stats == stats
+
+
 async def test_a_profile_without_the_options_sends_the_page_headers() -> None:
     """Fails when a request of a profile that sets none of the options sends any header
     but the origin's name as `Host`, the reader's `User-Agent`, `Accept: text/html,
@@ -1650,9 +1684,9 @@ def test_the_options_are_reported_without_their_long_or_private_parts() -> None:
 def test_a_profile_refuses_an_option_outside_its_values() -> None:
     """Fails when a profile is admitted with a redirect rule other than the two, a
     leading-note prefix over 100 characters, empty or without a Markdown source, a
-    Markdown source without its
-    mode or with a key it does not name, a suffix without its dot, a root document that
-    could name another directory, or an index path that is no path at the origin."""
+    Markdown source without its mode or with a key it does not name, a suffix without
+    its dot, a root document that could name another directory, or an index path that
+    is no path at the origin."""
     for keys in (
         {"follow_redirects": "always"},
         {"follow_redirects": None},

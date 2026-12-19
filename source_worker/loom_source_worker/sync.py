@@ -467,7 +467,9 @@ class _Turn:
                 observed = []
                 if self._now() >= self._deadline:
                     raise _Spent
-        except _Spent:
+        except (_Spent, ReaderError) as e:
+            if isinstance(e, ReaderError) and not self._cut(e):
+                raise
             # The page that was cut is listed again by the next turn: its checkpoint is
             # not committed, what its documents showed is.
             if observed:
@@ -487,14 +489,16 @@ class _Turn:
         if self._full and complete and self._binding.selection == "listed" and seen:
             try:
                 copies = await self._stored()
-                # An excluded document was dropped from the listing, so the listing is
-                # no evidence about it.
-                unnamed = {
-                    held for held in copies if held not in seen and held not in self._excluded
-                }
-                await self._locate(unnamed)
             except _Spent:
                 return "partial"
+            # An excluded document was dropped from the listing, so the listing is no
+            # evidence about it.
+            unnamed = {held for held in copies if held not in seen and held not in self._excluded}
+            if not await self._locate(unnamed):
+                # The listing named every document, so the turn ends `complete` and the
+                # source waits its interval: a turn due again at once would ask the same
+                # questions and run out of time again.
+                return "complete"
             absent = [(held, "absent") for held in sorted(unnamed)]
             # Declared on every commit from here on, the last one included: one commit
             # carries OBSERVATIONS_PER_COMMIT at most and cannot show the turn's size.
@@ -509,27 +513,35 @@ class _Turn:
                 )
         return "complete"
 
-    async def _locate(self, unnamed: set[str]) -> None:
+    async def _locate(self, unnamed: set[str]) -> bool:
         """Drop from `unnamed` each id that a listed document without a put lives at,
-        asking the mover about one document at a time until no id is left. Raises
-        `_Spent` at the turn's deadline: each question is a request to the upstream, and
+        asking the mover about one document at a time until no id is left. False when
+        the turn's deadline came first: each question is a request to the upstream, and
         their number follows the listing, not what the turn stores."""
         mover = self._mover
         if mover is None:
-            return
+            return True
         for listed in self._unlocated:
             if not unnamed:
-                return
+                break
             if self._now() >= self._deadline:
-                raise _Spent
+                return False
             try:
                 moved = await mover.locate(listed, deadline=self._deadline)
             except ReaderError as e:
+                if self._cut(e):
+                    return False
                 if e.code not in _ONE_DOCUMENT:
                     raise
                 moved = mover.moved_to(listed)
             if moved:
                 unnamed.discard(moved)
+        return True
+
+    def _cut(self, error: ReaderError) -> bool:
+        """Whether `error` is the turn's deadline cutting a reader's request: the turn's
+        own time bound, as for `_Spent`, and no failure of the upstream."""
+        return error.code == "timeout" and self._now() >= self._deadline
 
     def _count_unsent(self, held: _Copy | None) -> bool:
         """Count a document whose stored copy is `held` when the turn sends it no put:

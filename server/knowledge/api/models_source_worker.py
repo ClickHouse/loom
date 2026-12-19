@@ -241,13 +241,13 @@ class KnowledgeSourceWorkerCommitInput(BaseModel):
         default=None,
         description="With `done`: the reader profile's options as the worker reads them, "
         "shown on the source; at most 16 keys of `[a-z][a-z0-9_]`, up to 40 characters, one "
-        "level of nesting and 4,096 bytes as JSON. None keeps what the last turn sent.",
+        "level of nesting and 4,096 bytes as JSON; None keeps what the last turn sent.",
     )
     reader_stats: Annotated[dict[_ReaderKey, Annotated[int, Field(ge=0)]], _ReaderKeys] | None = (
         Field(
             default=None,
             description="With `done`: the reader's own counts for the turn, such as Markdown "
-            "fallbacks and redirects followed or refused. None keeps the last turn's.",
+            "fallbacks and redirects followed or refused; None keeps the last turn's.",
         )
     )
 
