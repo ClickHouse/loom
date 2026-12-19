@@ -402,6 +402,28 @@ def test_a_star_tokens_named_namespace_still_fails_on_a_refused_route(
 
 
 @pytest.mark.parametrize(
+    ("status", "body", "hint"),
+    [
+        (0, {"detail": "request text"}, "--base-url"),
+        (401, {"detail": {"message": "request text"}}, "LOOM_API_KEY"),
+        (422, {"detail": {"input": "request text"}}, "HTTP 422"),
+        (502, {"error": "request text"}, "HTTP 502"),
+        (503, {"message": "request text"}, "HTTP 503"),
+    ],
+)
+def test_demo_namespace_lookup_keeps_request_text_out_of_errors(
+    repo: Path, serve, capsys, status: int, body: dict[str, Any], hint: str
+) -> None:
+    fake = serve(fake_llm=True, default=(status, body))
+    assert demo._cmd_demo(_args(token=_jwt({"org": "acme"}))) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "GET /v1/me/default-namespace" in captured.err and hint in captured.err
+    assert "request text" not in captured.err
+    assert not fake.uploads and not fake.posts
+
+
+@pytest.mark.parametrize(
     ("default", "said"),
     [
         ((200, {"org": "acme", "namespace": "", "readable": ["a", "b"]}), "in org acme"),
