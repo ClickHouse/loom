@@ -326,12 +326,29 @@ holds before rolling back below it. The rules are in [rolling upgrades](rolling-
 An erasure never deletes a document a hold covers. Every step of an erasure that deletes
 a document's rows (`DOCUMENT_STEPS`: Postgres knowledge rows, chunks, chunk terms, the
 document index, documents and their originals, living documents with their marks and
-links, document drafts, discussion turns) runs beside the holds of its scope
+links, document drafts, discussion turns), and the step that rewrites a user's name on
+other writers' documents, runs beside the holds of its scope
 (`beside_holds`), for a namespace, a list of namespaces and a user alike, and the census
 leaves what the holds keep out of its counts. The erasure completes; the documents it
 skipped wait for their holds, and the release leg erases them once no hold keeps them.
-A mirror is a held namespace while its namespace has an active hold, and its held
-documents are the copies its namespace's source targets cover.
+The step that records them (`erasure_hold_waits.record`) runs at every run of the saga,
+whatever its checkpoint names: a step that runs again beside a hold placed since the last
+run skips a document, and the record writes its `waiting` row. A replay after a restore
+(`loom reconcile`) runs the same steps beside the holds `loom.legal_holds` has then.
+After a ClickHouse restore it runs the record last, and its completed row names the
+step. Every head committed since the restore point is owed to ClickHouse again by then,
+so of the held heads a delivery still owes the record takes those last committed up to
+the second the erasure completed in. A head keeps the time of its last commit alone
+(`committed_at` of `loom.knowledge_heads`), so a head committed after that second gets
+no row: a document first written after the erasure, and also a document the erasure
+kept that was committed again since. A kept one is left out only where the restored
+ClickHouse lists no row of it, which takes a document first published after the restore
+point: one ClickHouse lists is recorded whatever its head's time. A kept document left
+out this way stays after its hold is released, until an erasure requested after the
+release reaches it. After a Postgres restore it writes no wait row, since ClickHouse has
+them, and reads them to keep the held documents the erasure waits on (the filter by
+address, below). A mirror is a held namespace while its namespace has an active hold,
+and its held documents are the copies its namespace's source targets cover.
 
 A user's documents are those with a row of the user in any document table: rows the user
 wrote, drafts the user wrote, decided or authorized, and document versions of any writer
@@ -370,6 +387,24 @@ Under `include` a table that holds no document of its own (rules, decision linea
 configuration) is left alone: a page erases its documents, never the namespace's other
 rows, which the `outside` run already erased.
 
+The Postgres statements of a user's name rewrite, in the replay after a Postgres restore
+and in `loom erasure-re-verify --completed-since`, and of that replay's two document
+steps leave held documents out by address (`HeldScope.by_address`), however many they
+are. The filter keeps the held addresses of the scope that a `waiting` row of the
+erasure names, and no other: an erasure records a wait for each held document it skips,
+so a held address with no such row holds no document the erasure kept, and the
+statement takes the head there as it takes a document outside the holds.
+`held_by_address` reads those rows by the erasure's id (`hold_waits.waiting_addresses`),
+for every held address of the scope, and wait rows that cannot be read fail the caller
+as unreadable holds do. Such an `exclude` filter carries no hashes, so it adds no
+predicate to a ClickHouse statement on documents. Of the two ClickHouse reads those
+document steps send, the read of the scope's document ids for the deletion evidence
+leaves the filter's addresses out (`documents_in_clickhouse`: in the statement where a
+namespace's addresses fit four bound parameters, from each page it reads past that), so
+no evidence names a document the filter keeps, and the read of a user's own originals
+leaves out the held namespaces. The evidence names the versions ClickHouse holds at
+every other address of the scope.
+
 **Originals.** A user's erasure keeps an original, with the record of who uploaded it,
 while a stored version of a held document names it, whoever wrote the document: the
 head, a head committed in Postgres and not yet published, or an older version whose row
@@ -395,8 +430,7 @@ their catalog rows and the records: one read of the kept originals decides an or
 bytes, catalog row and record, also when the stored versions changed since
 `documents.tombstone` ran or a resume runs the step alone. Past one filter its run
 outside the held namespaces deletes no record of a held namespace, and each page of
-originals deletes its own. With no hold filter, as a Postgres restore's replay runs it,
-the step deletes Postgres rows alone.
+originals deletes its own. With no hold filter the step deletes Postgres rows alone.
 
 The step and the census read the kept originals with one statement
 (`_originals_sql(held=True, stored=True)`). The Postgres count takes the step's list,
@@ -498,7 +532,8 @@ store's own copies) before an org is deleted.
   document leg's deferral.
 - `server/identity/app/namespace.py`: `_refuse_table_ttl_under_holds`.
 - `server/erasure/app/saga_steps.py`: `_step_release_erased`, `DOCUMENT_STEPS`,
-  `beside_holds`, `record_held_waits`, `rebuild_document_index`;
+  `beside_holds`, `held_by_address`, `record_held_waits`, `rebuild_document_index`;
+  `server/erasure/app/replay.py`: `_beside_holds`, a replay's document steps;
   `server/erasure/store/steps_ledgers.py`: `scrub_released_holds_by_namespace`.
 - `server/erasure/domain/held_scope.py`: `DocFilter` and `HeldScope`;
   `server/erasure/store/steps_held.py`: the held reads of a scope and a release's keys;

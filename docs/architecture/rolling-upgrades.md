@@ -10493,6 +10493,87 @@ in ClickHouse as before.
      ([document sources](document-sources.md#archive-import)). The mixed-version gate does
      not check this rule.
 
+511. **A document write stores no name a user erasure replaced** (`knowledge.add`,
+     `knowledge.upsert`, `knowledge.bulk_add`, `knowledge.update_metadata`,
+     `knowledge.move`, `knowledge.restore`, an ingest's publication and a write that
+     replaces a document under another address; no migration, no stored form): N's write
+     reads again, under its source's claim, a document whose row names a person, and
+     stores `<erased>` where a user erasure wrote it. A write that replaces a live
+     document under another address, as a repository file's document under a new
+     repository id does, holds the claims of both addresses from its read of the former
+     document to its insert; N-1's holds the claim of its own address alone. Under the
+     Postgres authority N's read answers `<erased>` for a name the source's head holds
+     so at the head's version, and a read a write makes under its claim reads again,
+     with sequential consistency, every source with no head and every row newer than its
+     head, where N-1 answers the name a replica may still hold. N's user erasure waits
+     for the writes that held a claim when its rewrite ended and rewrites again until no
+     version names the user. An N-1 server's write does not read the person columns
+     under its claim, and stores a name it read before the erasure's rewrite. Names an
+     erasure rewrote while servers of both builds ran are rewritten by
+     `loom erasure-re-verify --completed-since <start of the roll> --resume` once every
+     server runs N: for each user erasure completed since, it rewrites the names set
+     before the erasure's census. The command waits for no document write in flight, so
+     run it again until a run counts no document that names the user. Both builds store
+     rows of one form, and a rollback needs no step.
+     `tests/unit/test_knowledge_write_claims.py`, `tests/unit/test_source_claims.py`,
+     `tests/unit/test_knowledge_move.py`, `tests/unit/test_knowledge_ingest.py`,
+     `tests/unit/test_knowledge_restore.py`, `tests/unit/test_documents_repo.py`,
+     `tests/unit/test_erasure_document_people_step.py` and
+     `tests/integration/test_erasure_legal_holds.py` check N's side; the mixed-version
+     gate does not check this rule.
+
+512. **A user erasure rewrites the user's name on other writers' documents in a step of
+     its own** (`document_people.scrub` in `steps_completed` and among the steps
+     `erasure.request` answers; no migration, no stored form): N's user erasure runs the
+     step after its deletes and the external backends, and before it records its held
+     documents and counts, at every run of the erasure, whatever its checkpoint names. A
+     replay after a ClickHouse restore (`loom reconcile`) runs it too, and rewrites only
+     a name set up to the second the erasure completed in. A build without the step
+     ignores its name in `steps_completed`. An erasure such a build began and N resumes
+     runs the step: where that build's `documents.tombstone` rewrote the names, the step
+     reads them once and finds none. An erasure N began and such a build resumes is
+     completed by that build's own steps. A build whose `documents.tombstone` rewrites
+     the names skips that step where N checkpointed it, counts the versions that name
+     the user in its census, spends that attempt, and rewrites them in the next attempt,
+     which the count reopens, or at a resume once the attempts ran out. A build with no
+     rewrite of these names completes the erasure without one, and
+     `loom erasure-re-verify --completed-since <start of the roll> --resume`, run once
+     every server runs N, rewrites them. A rollback needs no step: the step's name stays
+     in the stored rows of the erasures that ran it, and a build without the step keeps
+     and ignores it. `tests/unit/test_erasure_document_people_step.py`,
+     `tests/unit/test_erasure_resume_reopens_steps.py`,
+     `tests/unit/test_erasure_step_order.py`,
+     `tests/unit/test_erasure_claim_busy_retry.py` and
+     `tests/unit/test_restore_reconcile.py` check N's side; the mixed-version gate does
+     not check this rule.
+
+513. **A replay after a Postgres restore rewrites an erased user's name on the restored
+     heads and owed rows of other writers' documents**
+     (`loom reconcile --restored postgres` and
+     `loom erasure-re-verify --completed-since`; no migration, no stored form, no step
+     name): N's replay of a completed user erasure runs the Postgres side of
+     `document_people.scrub` after the erasure's Postgres steps, whatever the restored
+     ledger row marks. `<erased>` stands in for a name set up to the second the erasure
+     completed in, in the restored heads and owed rows but those of a held document
+     the erasure waits on (one it skipped keeps the name until its release), and a name
+     set after that second stays. N's
+     `loom erasure-re-verify --completed-since` counts, for a user erasure under the
+     Postgres authority, the heads and owed rows that name the user with a name set
+     before the erasure's census, beside ClickHouse's versions, and with `--resume`
+     rewrites them when either store counts one. A deployment whose Postgres restore an
+     N-1 build reconciled runs
+     `loom erasure-re-verify --completed-since <a time before the restore point> --resume`
+     once it runs N, while the ledger keeps the erasure: the command counts those rows
+     and rewrites them. It selects an erasure by the time of its census, which precedes
+     its completion, so pass a time well before the point: an earlier time only
+     re-verifies more erasures, oldest first. The reconcile runs on one build with every
+     server stopped, both builds store rows of one form, and a rollback needs no step.
+     `tests/unit/test_restore_reconcile.py`, `tests/unit/test_erasure_holds.py`,
+     `tests/unit/test_held_scope.py`, `tests/unit/test_erasure_census_tail.py`,
+     `tests/integration/test_restore_reconcile.py` and
+     `tests/integration/test_document_drafts.py` check N's side; the mixed-version gate
+     does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

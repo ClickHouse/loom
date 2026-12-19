@@ -249,6 +249,15 @@ async def _census_and_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         ORG, None if by_user else names, "alice" if by_user else None, ch=ch
     ):
         pass
+    if not by_user:
+        # As a replay after a Postgres restore reads it, under the filter by address:
+        # the statement of a namespace leaves out the addresses the filter keeps.
+        from server.erasure.domain.held_scope import DocFilter
+
+        kept = DocFilter(mode="exclude", docs=tuple((ns, "doc://held") for ns in names))
+        with erasure_mutations.doc_filter_scope(kept):
+            async for _ in steps_pg.documents_in_clickhouse(ORG, names, None, ch=ch):
+                pass
     await steps_graph.count_orphan_row_links(ORG, scope_type, scope_value, verified_at=cut, ch=ch)
     await steps_graph.delete_orphan_row_links(ORG, scope_type, scope_value, verified_at=cut, ch=ch)
     # The receipt step as a re-verify of a completed erasure bounds it, and its count.
@@ -427,6 +436,7 @@ async def _document_steps(ch: RecordingCH, user: bool, scope: Any) -> None:
             functools.partial(memory.erase_blobs_by_user, ORG, "alice"),
             functools.partial(memory.delete_ingestions_by_user, ORG, "alice"),
             functools.partial(memory.delete_documents_by_user, ORG, "alice"),
+            functools.partial(living.documents_naming, ORG, ["alice"]),
             functools.partial(living.scrub_document_people, ORG, ["alice"]),
             functools.partial(living.resting_pages_by_user, ORG, ["alice"]),
             functools.partial(living.delete_by_user, ORG, ["alice"]),
@@ -567,12 +577,14 @@ async def _legal_hold_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _hold_waits(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The hold-wait rows: an erasure's stored rows, the release leg's discovery, free
-    rows, expired `done` keys and their delete, the status's grouped counts and its rows
-    at held addresses, the vectors a rebuild left, and the org-wide view's namespaces."""
+    """The hold-wait rows: an erasure's stored rows and the addresses it waits on, the
+    release leg's discovery, free rows, expired `done` keys and their delete, the status's
+    grouped counts and its rows at held addresses, the vectors a rebuild left, and the
+    org-wide view's namespaces."""
     from server.erasure.store import hold_waits
 
     await hold_waits.stored_rows(ORG, "n", _ID, ["doc://a"], ch=ch)
+    await hold_waits.waiting_addresses(ORG, _ID, [("n", "doc://a")], ch=ch)
     await hold_waits.waiting_versions(days=30, ch=ch)
     await hold_waits.free_waiting_rows(ORG, "n", 100, ch=ch)
     await hold_waits.expired_done_keys(ORG, "n", days=30, limit=100, ch=ch)

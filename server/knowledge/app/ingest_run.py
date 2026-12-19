@@ -797,18 +797,20 @@ async def _still_to_publish(
     datasets_read: datasets.Published,
     lease: Any,
     suppressed: Suppressed | None,
-) -> None:
+) -> DocumentRow | None:
     """What a publish checks again under the source's claim: the job is not cancelled,
     the source is as it was read (`_check_under_claim`), a converted transcript's speaker
     suppression is the namespace's (`_suppression_unchanged`) and this run still holds the
-    job."""
+    job. Returns the source's head as the claim holds it, which the published row is
+    built over."""
     if await _cancelled(job):
         raise JobFailed("cancelled", "cancelled before it was published")
-    await _check_under_claim(job, prior, datasets_read)
+    head = await _check_under_claim(job, prior, datasets_read)
     if suppressed is not None:
         await _suppression_unchanged(job, suppressed)
     if not lease.held:
         raise LeaseLost(f"knowledge-ingest:{job['ingestion_id']}")
+    return head
 
 
 async def _judge(job: dict[str, Any], prior: DocumentRow | None) -> None:
@@ -839,11 +841,13 @@ async def _judge(job: dict[str, Any], prior: DocumentRow | None) -> None:
 
 async def _check_under_claim(
     job: dict[str, Any], prior: DocumentRow | None, datasets_read: datasets.Published
-) -> None:
+) -> DocumentRow | None:
     """Under the source's claim: JobFailed("revision_conflict") when the source is no
     longer as it was when this publish decided its revision; the review's refusal over
     that unchanged head (`_judge`, the verdict that decides); a retry when one of its
-    datasets was approved since the publish read them (`datasets.check_unchanged`)."""
+    datasets was approved since the publish read them (`datasets.check_unchanged`).
+    Returns the head read under the claim: `prior` at the same version, with the names
+    it holds now, since a user erasure writes ERASED over a name in place."""
     uri = job["source_uri"]
     # Read with sequential consistency: a write that released the claim just before this
     # publish took it may have landed on another replica.
@@ -855,8 +859,10 @@ async def _check_under_claim(
     # every earlier one in FINAL.
     if uri in heads.moved:
         raise JobFailed("revision_conflict", "the source changed while it was published")
-    await _judge(job, prior)
+    head = heads.rows[uri]
+    await _judge(job, head)
     await datasets.check_unchanged(job, datasets_read)
+    return head
 
 
 async def _publish_datasets(
@@ -968,7 +974,7 @@ async def _publish(
                 raise BackendUnavailableError(
                     "another write of this source holds it", operation="knowledge.ingest"
                 )
-            await _still_to_publish(job, prior, datasets_read, lease, parsed.suppressed)
+            prior = await _still_to_publish(job, prior, datasets_read, lease, parsed.suppressed)
             row = _document_row(
                 job, parsed, prior=prior, version=version, revision=revision, now=now
             )

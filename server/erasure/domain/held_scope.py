@@ -5,19 +5,20 @@ A mutation binds no subquery, so the held documents reach a statement as bound l
 hashes: a document by `cityHash64(namespace, source_uri)`, a chunk version by its
 `version_id`, an original by `(namespace, sha)`. A filter is one of three modes:
 `exclude` skips the held documents (a saga step whose held lists fit `HELD_PARAMS`
-parameters), `outside` skips every held namespace (the first run of a step whose held
-lists do not fit), and `include` keeps to what it names: after the `outside` run a page
-of a user's erasable originals of the held namespaces, with no document, or a page of
-a held namespace's erasable documents; or the release runner's documents once their
-holds are released. One statement does not skip the held documents under `exclude`: the
-delete of a user's upload records under the Postgres authority, which keeps only those
-of the originals in `held_blobs`, in a held namespace too.
+parameters, or a Postgres statement by address whatever their number, `by_address`),
+`outside` skips every held namespace (the first run of a step whose held lists do not
+fit), and `include` keeps to what it names: after the `outside` run a page of a user's
+erasable originals of the held namespaces, with no document, or a page of a held
+namespace's erasable documents; or the release runner's documents once their holds are
+released. One statement does not skip the held documents under `exclude`: the delete of
+a user's upload records under the Postgres authority, which keeps only those of the
+originals in `held_blobs`, in a held namespace too.
 docs/architecture/legal-holds.md, "Erasures and legal holds", has the design.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -175,6 +176,20 @@ class HeldScope:
             docs=tuple((ns, uri) for ns, uri, _ in self.docs),
             namespaces=self.namespaces,
             held_blobs=self.blobs,
+        )
+
+    def by_address(self, waited: Collection[tuple[str, str]]) -> DocFilter:
+        """The `exclude` filter, by address alone, of the held documents at the
+        addresses `waited` (the ones an erasure waits on), however many they are, for a
+        Postgres statement: it binds the addresses as two arrays of any length. The
+        filter holds no key, chunk version or original, so a ClickHouse statement on
+        documents takes no predicate from it, and one on originals leaves out the held
+        namespaces: the read of a scope's document ids under it leaves its addresses
+        out itself (`steps_pg.documents_in_clickhouse`)."""
+        return DocFilter(
+            mode="exclude",
+            docs=tuple((ns, uri) for ns, uri, _ in self.docs if (ns, uri) in waited),
+            namespaces=self.namespaces,
         )
 
     def outside(self) -> DocFilter:

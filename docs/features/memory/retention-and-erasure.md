@@ -552,11 +552,13 @@ flowchart TD
   R["erasure.request"] --> L["ledger row in loom.erasure_requests<br/>(in_progress)"]
   L --> S["Loom steps: memory, embeddings, versions,<br/>chunks, evidence, summaries, graph,<br/>conversations, blobs, briefs, runs, tasks, ..."]
   S --> X["external backends:<br/>Langfuse, ClickStack"]
-  X --> V["verify.residue census"]
+  X --> T["Loom steps after the backends:<br/>a user's name on other writers' documents<br/>(a user erasure), the record of held documents"]
+  T --> V["verify.residue census"]
   V -->|no live rows| C["completed<br/>(residue_count 0, verified_at)"]
   V -->|rows left| F["failed<br/>(residue per table)"]
   S -->|step error| F
   X -->|backend cannot confirm| F
+  T -->|step error| F
   F --> W["erasure_recovery worker<br/>resumes from steps_completed"]
   W --> S
   W -->|5 attempts| A["failed + erasure.abandoned audit row"]
@@ -606,6 +608,26 @@ flowchart TD
   namespace it may reach. An erasure completed by a build without the table leaves the
   rows: `loom erasure-re-verify --completed-since <ISO timestamp>` counts those stamped
   before its census and, with `--resume`, deletes them.
+- **A person's name on documents other people wrote.** A user erasure writes `<erased>`
+  where another writer's document names the user as the person who published a revision
+  from a draft, protected it or reviewed its hidden passages. A document write that races
+  the erasure stores no erased name (`knowledge.add`, `knowledge.upsert`,
+  `knowledge.bulk_add`, `knowledge.update_metadata`, `knowledge.move`,
+  `knowledge.restore`, an ingest's publication and a write that replaces a document
+  under another address): the write reads those names again under its document's claim,
+  a write that replaces a document under another address holds the claims of both
+  addresses, and the erasure's step waits for the writes in flight and rewrites again
+  until no version names the user
+  ([living documents](../../architecture/living-documents.md#review-drafts)). The
+  rewrite is a step of its own, `document_people.scrub`, which a user erasure runs after
+  its deletes and the external backends, and before it records its held documents and
+  counts. An attempt that fails at an external backend's delete has not run the
+  rewrite: an erasure abandoned there has rewritten no name, and a resume once the
+  backend answers runs it. While a document still names the user after three rewrites
+  that step fails: `erasure.status` names it in `failure_reason` and counts the versions
+  that still name the user in `residue`, `erasure_recovery` retries it, and the erasure
+  ends abandoned after 5 attempts ([abandoned sagas](#abandoned-sagas)); the server log
+  names how many documents still name the user and their namespaces.
 - **Uploaded originals** of knowledge documents: the namespace's rows of
   `loom.document_blobs` are deleted first, and `blob_erased_at` is stamped. A user erasure
   deletes the originals that user uploaded and no other writer's live document shares,
@@ -792,7 +814,9 @@ The last step, `verify.residue`, counts the rows in scope, tombstoned ones too, 
 table the read paths touch. Any row left fails the saga; the terminal row carries
 `residue_count`, `residue` (per table), `verified_at` and `census` (every count, below).
 A resumed saga re-runs the step that owns any table the last census found rows in, even
-if its checkpoint says it finished, and always counts again.
+if its checkpoint says it finished, and always counts again; a resumed user erasure also
+always runs `document_people.scrub` again, its rewrite of the user's name on other
+writers' documents.
 
 ### The receipt
 
@@ -999,9 +1023,13 @@ a pass that never gets through, such as one whose listing a replica refuses, fir
 ### Abandoned sagas
 
 After 5 attempts the worker marks the request `failed` for good and writes an
-`erasure.abandoned` audit row, with `failure_reason` and `steps_completed`. A person must
-then escalate. An attempt that found a namespace's credit-retraction claim held by
-another erasure's step is not counted; one that found it held by a credit retraction is.
+`erasure.abandoned` audit row, with `reason`, `last_error` and `completed_steps`. The
+steps an abandoned erasure lists and counts (`completed_steps` on that audit row,
+`current_step` on `erasure.status`, `steps_completed_count` on `erasure.list`) are those
+its last run ended with: a step that run opened again and did not finish is not among
+them. A person must then escalate. An attempt that found a namespace's credit-retraction
+claim held by another erasure's step is not counted; one that found it held by a credit
+retraction is.
 With ClickHouse alone, an attempt whose `memory.refusals` drain met a write fence left to
 expire is not counted either: that fence expires within one lease TTL, about 142 s at the
 defaults, and the next run takes it over. The server log's
@@ -1009,7 +1037,11 @@ defaults, and the next run takes it over. The server log's
 line names the fence and the seconds until it frees.
 `loom erasure-re-verify` re-checks terminal sagas; `--resume` re-runs
 failed ones from their checkpoint (`--skip-external` for a `namespace_list` saga whose
-external step keeps failing). `--completed-since <ISO timestamp>` re-checks the completed
+external step keeps failing). A user erasure abandoned at `document_people.scrub` has
+not rewritten every name or passed its census: `--resume` runs the steps its fresh
+count reopens (`documents.tombstone` for the documents that still name the user), then
+the name rewrite, the record of held documents, and the census.
+`--completed-since <ISO timestamp>` re-checks the completed
 sagas verified since then instead of the failed ones: the erasures a previous build ran
 during an upgrade, and any erasure whose census a read receipt landed after. With
 `--resume` it deletes only their orphan row links, the read receipts that landed after

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any, NamedTuple
 
 from server.core import pg
@@ -362,9 +363,11 @@ _Head = tuple[str, str, str, str, str]
 class Unpublished(NamedTuple):
     """The held heads committed in Postgres and not yet published (`_unpublished`)."""
 
-    # The scope's: every head, or for a user those they wrote or that name them.
+    # The scope's: every head, or for a user those they wrote or that name them; under a
+    # bound on commit time, of those only the heads committed before it.
     mine: list[_Head]
-    # For a user, the other writers': none of the user's documents, and held all the same.
+    # The rest: for a user the other writers', and under a bound the heads committed from
+    # it on. None of the scope's documents, and held all the same.
     others: list[_Head]
 
 
@@ -374,13 +377,15 @@ async def _unpublished(
     spellings: Sequence[str],
     *,
     owners: Mapping[str, str],
+    committed_before: datetime | None = None,
     ch: _CHClient | None = None,
 ) -> Unpublished:
     """Under the Postgres authority, the heads committed in Postgres whose loom.documents
     row is not published yet and that a hold covers. HELD_DOCUMENTS_SQL reads
     loom.documents, so a new document of a held source is invisible to it until its
-    delivery lands. One read answers every writer's, and says which are those of
-    `spellings` (`held_unpublished_heads`): the two lists are its rows split by that."""
+    delivery lands. One read answers every writer's, and says which are the scope's
+    (`held_unpublished_heads`): those of `spellings`, and with `committed_before` only
+    the ones committed before it. The two lists are its rows split by that."""
     if not pg.enabled() or not held_ns:
         return Unpublished([], [])
     from server.erasure.store import steps_pg
@@ -393,7 +398,13 @@ async def _unpublished(
         return Unpublished([], [])
     try:
         rows = await steps_pg.held_unpublished_heads(
-            org, list(held_ns), tags, uris, prefixes, spellings=[s.lower() for s in spellings]
+            org,
+            list(held_ns),
+            tags,
+            uris,
+            prefixes,
+            spellings=[s.lower() for s in spellings],
+            committed_before=committed_before,
         )
     except Exception as e:  # an unread head may be held
         raise HoldsUnreadable(type(e).__name__) from e
@@ -506,6 +517,7 @@ async def held_scope(
     user_id: str = "",
     spellings: Sequence[str] = (),
     holders: tuple[Sequence[str], Mapping[str, str]] | None = None,
+    committed_before: datetime | None = None,
     ch: _CHClient | None = None,
 ) -> HeldScope:
     """The held documents of the scope with a row in it, their keys, chunk versions and
@@ -515,7 +527,12 @@ async def held_scope(
     heads name. For a user the kept ones are those every stored version of a held
     document names, and the erasable ones the user's own that none of them names
     (`_own_originals_sql`, and under the Postgres authority the user's upload records
-    there). `holders`: the scope's `scope_holders`, when the caller already read them."""
+    there). `holders`: the scope's `scope_holders`, when the caller already read them.
+    `committed_before`: of the held heads a delivery still owes, only those committed
+    before it are held documents of the scope, for a replay's record after a ClickHouse
+    restore, where every head committed since the restore point is owed again; the
+    documents ClickHouse lists are held whatever it is, and the originals a head
+    committed from it on names stay among the kept ones."""
     if holders is None:
         holders = await scope_holders(org, scope_type, scope, ch=ch)
     held_ns, owners = holders
@@ -526,7 +543,14 @@ async def held_scope(
     # Before the reads of the stored versions: a held head committed before the step is
     # either not published at this read or stored at those below. Read after them, a head
     # published in between would be in neither list, and its original would be erasable.
-    unpublished = await _unpublished(org, held_ns, spellings if user else (), owners=owners, ch=ch)
+    unpublished = await _unpublished(
+        org,
+        held_ns,
+        spellings if user else (),
+        owners=owners,
+        committed_before=committed_before,
+        ch=ch,
+    )
     mine = _in_user_scope(user)
     docs = await _read(
         "SELECT namespace, source_uri, cityHash64(namespace, source_uri) AS k, "

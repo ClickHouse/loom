@@ -9,7 +9,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any, Final
 
 from server.core import ch_params, governance_journal
-from server.core.ch import sequential_reads
+from server.core.ch import decision_reads, sequential_reads
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.erasure.store.mutations import delete_scoped
 from server.erasure.store.steps_held import held_params_of
@@ -59,6 +59,28 @@ async def stored_rows(
             "uris",
         )
     return {str(r["source_uri"]): r for r in _texts(rows)}
+
+
+async def waiting_addresses(
+    org: str,
+    erasure_id: str,
+    addresses: Sequence[tuple[str, str]],
+    *,
+    ch: _CHClient | None = None,
+) -> set[tuple[str, str]]:
+    """Of `addresses` (namespace, source_uri), in any namespace, those the erasure waits
+    on: the ones whose row of it reads `waiting`. A decision read: its answer says
+    which heads a replay of the erasure keeps."""
+    with sequential_reads(), decision_reads():
+        rows = await query_all_sliced(
+            _ch(ch),
+            f"SELECT namespace, source_uri FROM {TABLE} FINAL WHERE org = {{org:String}} "
+            "AND erasure_id = {eid:UUID} AND state = 'waiting' "
+            "AND (namespace, source_uri) IN {pairs:Array(Tuple(String, String))}",
+            {"org": org, "eid": erasure_id, "pairs": list(addresses)},
+            "pairs",
+        )
+    return {(str(r["namespace"]), str(r["source_uri"])) for r in rows}
 
 
 async def write(rows: Sequence[Mapping[str, Any]], *, ch: _CHClient | None = None) -> None:

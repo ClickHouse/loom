@@ -25,7 +25,7 @@ from server.core import ch, grant_cache, idempotency
 from server.core.ch_params import chunks
 from server.erasure.app import org_delete, speaker_entries, speaker_saga
 from server.erasure.domain.held_scope import include
-from server.erasure.store import census
+from server.erasure.store import census, hold_waits
 from server.erasure.store.org_deletions import Deletion
 from server.erasure.store.steps_held import ReleaseKeys
 from server.knowledge.app import source_search
@@ -191,6 +191,12 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "speaker erasure census": _speaker_census,
     "speaker release runner": _speaker_release,
     "hold release residue": _hold_release_residue,
+    "erasure wait rows": lambda c: hold_waits.waiting_addresses(
+        "acme",
+        "00000000-0000-0000-0000-000000000001",
+        [("legal", "doc://held")],
+        ch=c,  # type: ignore[arg-type]
+    ),
     "directory spellings": lambda c: aliases.spellings("acme", "ada@example.com"),
     "org deletion count": _org_deletion_count,
     "revocation refresh": lambda c: revocation.refresh(),

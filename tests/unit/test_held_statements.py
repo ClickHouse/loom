@@ -699,3 +699,60 @@ def test_a_users_originals_past_one_filter_run_as_pages_of_their_own(
 
     assert asyncio.run(pages(lambda sql, params: [], "namespace", NS)) == []
     assert [f.docs for f in asyncio.run(pages(one_address, "namespace", NS))] == [(address,)]
+
+
+@pytest.mark.legal_holds  # the erasure's own hold reads, not the suite's stand-ins
+@pytest.mark.parametrize(
+    ("scope_type", "spellings", "bound_at"), [("user_id", ["Ana"], "$7"), ("namespace", [], "$6")]
+)
+def test_a_bound_on_commit_time_reaches_the_read_of_the_heads_a_delivery_still_owes(
+    monkeypatch: pytest.MonkeyPatch, scope_type: str, spellings: list[str], bound_at: str
+) -> None:
+    """A held scope read with a bound takes as the scope's, of the heads a delivery still
+    owes, those committed before it: the read compares the head's commit time with the
+    bound, its last argument, in UTC, in the column that says which heads are the
+    scope's, and in no condition on its rows, so a head committed from the bound on is
+    answered with the other writers' and its original stays kept. With no bound the read
+    sends the same statement less that comparison."""
+    from datetime import UTC, datetime
+
+    from server.core import pg
+    from server.knowledge.domain.legal_holds import HeldSet
+
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        # A user's scope also reads the user's upload records; the heads are this case.
+        if "FROM loom.knowledge_heads" in sql:
+            sent.append((sql, args))
+        return []
+
+    async def held_sets(org: str, namespaces: Any, **_: Any) -> dict[str, HeldSet]:
+        return {NS: HeldSet({"plans": (1,)}, {})}
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    monkeypatch.setattr(steps_held, "held_sets", held_sets)
+
+    def read(**bound: Any) -> Any:
+        return steps_held.held_scope(
+            ORG,
+            scope_type,
+            "ana" if spellings else NS,
+            user_id="ana" if spellings else "",
+            spellings=spellings,
+            holders=([NS], {}),
+            ch=_Recording(lambda _sql, _params: []),  # type: ignore[arg-type]
+            **bound,
+        )
+
+    asyncio.run(read())
+    asyncio.run(read(committed_before=datetime(2026, 3, 1, 12, 0, 1)))
+    (plain, plain_args), (bounded, bounded_args) = sent
+    condition = f" AND h.committed_at < {bound_at}"
+    assert "committed_at" not in plain and bounded.count(condition) == 1
+    assert bounded.replace(condition, "") == plain
+    select, where = bounded.split(" FROM loom.knowledge_heads h WHERE ")
+    assert select.endswith(f"{condition} AS mine") and "committed_at" not in where
+    assert bounded_args == (*plain_args, datetime(2026, 3, 1, 12, 0, 1, tzinfo=UTC))
+    assert len(bounded_args) == int(bound_at[1:])

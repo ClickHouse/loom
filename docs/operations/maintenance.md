@@ -195,7 +195,10 @@ WHERE status != 'completed' ORDER BY requested_at DESC LIMIT 20;
 `loom erasure-re-verify --org ORG` prints each failed saga's last reason and a fresh
 census of its scope, read-only (`--id` for one saga). `--resume` re-runs failed sagas
 from their checkpoint, past the recovery worker's attempts budget; a step that owns a
-table the last census found rows in runs again even if the checkpoint lists it as done.
+table the last census found rows in runs again even if the checkpoint lists it as done,
+and so do a user erasure's rewrite of the user's name on other writers' documents
+(`document_people.scrub`) and the record of the documents the steps skipped under a
+legal hold (`erasure_hold_waits.record`).
 `--skip-external` (with `--resume`, failed `namespace_list` sagas only; refused with
 `--completed-since` and `--purge`) finishes the Loom tables when an external backend
 keeps failing. `--completed-since <ISO timestamp>` takes the completed sagas whose
@@ -214,7 +217,15 @@ namespace's rows, or the rows of the copies promoted from a user's memories. The
 receipts leave through the saga's `read_receipts.delete` step and the history rows
 through its `shared_versions.delete` step, each bounded to that time; no other step
 runs again, so data written after the erasure stays, even once `memory.delete` has
-tombstoned it. A user saga's receipt count reads every receipt of
+tombstoned it. For a user saga it also counts the documents of other writers that name
+the user as their publisher, protector or hidden-passage reviewer with a name set before
+the census: ClickHouse's versions, but those of every document under legal hold, and,
+under the Postgres authority, the heads and owed rows, but those of a held document the
+erasure waits on. With `--resume` it rewrites them to `<erased>` under the saga's
+`document_people.scrub`, the heads and owed rows first, when either store counts one.
+The line's `rewrote` adds ClickHouse's versions and the values rewritten in
+Postgres, one per person column of a head or owed row, so it can be larger than the
+count. A user saga's receipt count reads every receipt of
 the org under the DDL deadline (`LOOM_CH_TIMEOUT_DDL_S`), once per saga; with
 `--resume`, when it finds rows, the step's delete and a recount read them again:
 `--org` and `--id` narrow a run. A user saga whose directory cannot be read is reported
@@ -237,7 +248,9 @@ the tables the census counts, the rows of the scope stamped (`tombstoned_at`, a 
 `--resume` deletes them: what the saga hid. A user's rows are deleted by the user steps as
 they find them, limited to those stamps. A row written since, served or stamped later,
 stays, so a scope used again after its erasure is cleaned too. Postgres needs nothing, as
-its steps always deleted. The orphan links and late read receipts are `--completed-since`'s.
+its steps always deleted, but for a user's name on the heads and owed rows of other
+writers' documents, which `--completed-since` counts and rewrites. The orphan links and
+late read receipts are `--completed-since`'s too.
 The ledger keeps a saga for 90 days, so an erasure older than that is not found.
 
 ### ClickStack erasure index
