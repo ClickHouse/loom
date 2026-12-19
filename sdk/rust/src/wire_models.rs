@@ -83676,6 +83676,8 @@ pub enum OpsIncidentKind {
     Worker,
     #[serde(rename = "requests")]
     Requests,
+    #[serde(rename = "quota")]
+    Quota,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

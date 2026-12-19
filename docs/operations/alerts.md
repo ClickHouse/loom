@@ -507,6 +507,27 @@ A privacy removal has waited more than 12 hours for its purge, for 30 minutes: h
 the 24-hour bound is gone and the vector copies still have to leave. The causes and
 first steps are those of LoomDocumentPurgeBehind.
 
+## LoomQuotaNear
+
+At least one org has held 80% or more of its `memories` or `documents` limit for 15
+minutes (gauge `loom.quota.orgs_near`, by `unit`). The limits hold under the Postgres
+memory authority only, and the `org_usage_recount` worker counts the orgs near one every
+5 minutes; the gauge counts orgs and never names one. At its limit an org's new memories or
+documents answer 409 `QUOTA_EXCEEDED`, and its connected sources hold new files back, while
+revisions, deletes and erasures still go through ([org quotas](../architecture/org-quotas.md)).
+
+First steps:
+
+1. Find the orgs: the Orgs page shows each org's limits beside its usage, with "near
+   limit" or "at limit" after the figure, or run
+   `loom call /v1/admin/tenant_quota.list orgs:='["<org>"]'`. A member of the org sees a
+   `quota` entry in `ops.incidents`, with the share it holds.
+2. Raise the org's limit (Set limit… on Orgs, or
+   `loom call /v1/admin/tenant_quota.set org=<org> unit=documents limit:=<n>`), or ask the
+   org to delete what it no longer needs.
+3. The alert resolves once no org is near a limit at the next count. A process whose
+   worker moved stops reporting its count an hour after its last pass.
+
 ## LoomErasureCompactionBehind
 
 No compaction pass without a failed mask has run for more than two hours past

@@ -17252,7 +17252,7 @@ export interface OpsIncidentsInput {
 }
 
 export interface OpsIncident {
-  kind: "readiness" | "provider" | "worker" | "requests";
+  kind: "readiness" | "provider" | "worker" | "requests" | "quota";
   subject: string;
   severity: "warn" | "error";
   detail: string;

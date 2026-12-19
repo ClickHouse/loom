@@ -45,6 +45,7 @@ import { confirmAction } from "../../components/ConfirmDialog";
 import { toast, toastError, toastErrorLine } from "../../components/Toast";
 import { Alert, PageHeader } from "../../components/ui";
 import { PageContainer } from "../../layout/PageContainer";
+import { LimitDialog, LimitsCell, NO_COUNTED_LIMITS, useOrgLimits } from "./OrgLimits";
 
 const STATE_BADGE: Record<string, BadgeState> = {
   active: "success",
@@ -124,13 +125,16 @@ export function Orgs() {
   const [reads, setReads] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
-  const [dialog, setDialog] = useState<"create" | { displayName: Org } | { remove: Org } | null>(null);
+  const [dialog, setDialog] = useState<"create" | { displayName: Org } | { remove: Org } | { limit: Org } | null>(null);
   // The name the create dialog opens with: an org in use that Register names.
   const [preset, setPreset] = useState("");
   // The one-time owner claim the server just answered: shown in its dialog, kept nowhere else.
   const [claim, setClaim] = useState<{ org: OrgClaimed; reissued: boolean } | null>(null);
   // The orgs this page deleted, read again until they are deleted.
   const [watching, setWatching] = useState<string[]>([]);
+  // Each listed org's limits and usage, read a page of orgs at a time.
+  const { limits, read: readLimits } = useOrgLimits();
+  const shownLimits = limits !== null && limits !== "hidden" ? limits : null;
   const filters: OrgFilters = { ...(state && { state }), ...(origin && { origin }) };
   const reload = () => setReads((n) => n + 1);
   // Moves with every first-page read, so a Load more answer for the list it replaced is dropped.
@@ -166,6 +170,11 @@ export function Orgs() {
           if (!live()) return;
           setList(page);
           setError(null);
+          readLimits(
+            page.orgs.map((o) => o.name),
+            true,
+            signal,
+          );
         })
         .catch((e) => live() && setError(e))
         .finally(() => live() && setRefreshing(false));
@@ -242,6 +251,10 @@ export function Orgs() {
           cur && generation.current === at && cur.next_cursor === cursor
             ? { ...cur, orgs: [...cur.orgs, ...page.orgs], next_cursor: page.next_cursor }
             : cur,
+        );
+        readLimits(
+          page.orgs.map((o) => o.name),
+          false,
         );
       })
       .catch((e) => toastError("Loading more orgs failed", e, { read: true }))
@@ -335,6 +348,7 @@ export function Orgs() {
             { label: "State", width: "110px" },
             { label: "Origin", width: "130px" },
             ...(someCell ? [{ label: "Cell", width: "110px" }] : []),
+            ...(shownLimits ? [{ label: "Limits", width: "260px" }] : []),
             { label: "Owner claim", width: "170px" },
             { label: <span className="sr-only">Actions</span>, width: "56px" },
           ]}
@@ -352,6 +366,8 @@ export function Orgs() {
                 { label: "Edit display name", icon: "pencil", onSelect: () => setDialog({ displayName: o }) },
                 { label: "Issue owner claim", icon: "key", onSelect: () => void reissue(o) },
               );
+              if (shownLimits?.orgs[o.name])
+                actions.push({ label: "Set limit…", icon: "disk", onSelect: () => setDialog({ limit: o }) });
             }
             if (o.state === "active") {
               actions.push({
@@ -378,6 +394,9 @@ export function Orgs() {
                 { label: <Badge text={o.state} state={STATE_BADGE[o.state] ?? "neutral"} size="sm" /> },
                 { label: ORIGINS[o.origin as OrgOrigin] ?? o.origin },
                 ...(someCell ? [{ label: o.cell ? <span className="font-mono text-xs">{o.cell}</span> : "—" }] : []),
+                ...(shownLimits
+                  ? [{ label: <LimitsCell units={shownLimits.orgs[o.name]} nearRatio={shownLimits.nearRatio} /> }]
+                  : []),
                 { label: claimWords(o) },
                 { label: actions.length > 0 ? <RowMenu name={o.name} items={actions} /> : null },
               ],
@@ -473,7 +492,20 @@ export function Orgs() {
           />
         </div>
       )}
+      {shownLimits?.authority === "clickhouse" && <p className="mb-2 text-sm text-text-muted">{NO_COUNTED_LIMITS}</p>}
       {body}
+      {dialog !== null && dialog !== "create" && "limit" in dialog && shownLimits?.orgs[dialog.limit.name] && (
+        <LimitDialog
+          org={dialog.limit.name}
+          units={shownLimits.orgs[dialog.limit.name]}
+          onClose={() => setDialog(null)}
+          onSaved={(message) => {
+            setDialog(null);
+            toast(message, "ok");
+            readLimits([dialog.limit.name], false);
+          }}
+        />
+      )}
       {dialog === "create" && (
         <CreateDialog
           preset={preset}

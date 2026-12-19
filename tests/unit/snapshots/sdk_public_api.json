@@ -3412,6 +3412,9 @@
             "tenant_inflight_set": [
               "body"
             ],
+            "tenant_quota_list": [
+              "body"
+            ],
             "tenant_quota_set": [
               "body"
             ],

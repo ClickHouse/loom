@@ -10,16 +10,20 @@ keeps an exact count and checks the limit in its own transaction
 (`server.core.usage_counts`), and a process refuses early only an org it saw at its limit
 (its hints), after one read of the org's count. A ClickHouse-only deployment checks
 neither. The code repositories limit holds in both modes (`server.code.app.repo_admin`).
+
+An org at `NEAR_RATIO` of a limit that holds is near it: `standings` says so for the Orgs
+page and `ops.incidents`, and `near_counts` counts such orgs for `LoomQuotaNear`.
 """
 
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Final
 
 from server.core import pg
 from server.core import runtime_overrides as ro
@@ -33,6 +37,8 @@ DOCUMENTS = "documents"
 CODE_REPOS = "code_repos"
 COUNTED_UNITS = (MEMORIES, DOCUMENTS)
 UNITS = (*COUNTED_UNITS, CODE_REPOS)
+# The share of a limit at which an org is near it.
+NEAR_RATIO: Final = 0.8  # not a setting: the share LoomQuotaNear and the Orgs page document
 
 # (org, unit) → the org's own limit, from loom.runtime_overrides.
 _limits: dict[tuple[str, str], int] = {}
@@ -82,16 +88,85 @@ def own_limit(org: str, unit: str) -> int | None:
     return _limits.get((org, unit))
 
 
-def limit(org: str, unit: str) -> int:
-    """The limit `org` is held to in `unit`; 0 = none."""
-    own = _limits.get((org, unit))
-    if own is not None:
-        return own
+def default_limit(unit: str) -> int:
+    """The deployment's limit in `unit` for an org with none of its own: 0 is no limit on
+    memories or documents, and no repository index for code_repos."""
     if unit == MEMORIES:
         return settings.org_default_max_memories
     if unit == DOCUMENTS:
         return settings.org_default_max_documents
     return settings.code_self_service_max_repos
+
+
+def limit(org: str, unit: str) -> int:
+    """The limit `org` is held to in `unit` (`default_limit` reads 0)."""
+    own = _limits.get((org, unit))
+    return default_limit(unit) if own is None else own
+
+
+@dataclass(frozen=True, slots=True)
+class Standing:
+    """One org's limit in one unit beside what it holds."""
+
+    org: str
+    unit: str
+    # The org's own limit; None while the default applies.
+    own: int | None
+    default: int
+    # None while the org is not counted, or when its count was not read.
+    usage: int | None
+    # False for a memories or documents limit on a ClickHouse-only deployment.
+    enforced: bool
+
+    @property
+    def limit(self) -> int:
+        return self.default if self.own is None else self.own
+
+    @property
+    def ratio(self) -> float | None:
+        """Usage over the limit; None with no usage or a limit of 0."""
+        if self.usage is None or self.limit <= 0:
+            return None
+        return self.usage / self.limit
+
+    @property
+    def near(self) -> bool:
+        ratio = self.ratio
+        return self.enforced and ratio is not None and ratio >= NEAR_RATIO
+
+    @property
+    def at_limit(self) -> bool:
+        return self.near and self.usage is not None and self.usage >= self.limit
+
+    @property
+    def percent(self) -> int | None:
+        """The ratio as a whole percent, rounded down: 82 for 820 of 1,000."""
+        if self.usage is None or self.limit <= 0:
+            return None
+        return self.usage * 100 // self.limit
+
+
+def standings(
+    orgs: Sequence[str],
+    usages: Mapping[tuple[str, str], int | None],
+    repo_counts: Mapping[str, int],
+) -> list[Standing]:
+    """Each org's standing in every unit, in `orgs` then `UNITS` order: memories and
+    documents usage from `usages` (`counted_usages`), code_repos from `repo_counts`; an
+    org missing from either has no usage there."""
+    counted = pg.enabled()
+    return [
+        Standing(
+            org=org,
+            unit=unit,
+            own=_limits.get((org, unit)),
+            default=default_limit(unit),
+            usage=repo_counts.get(org) if unit == CODE_REPOS else usages.get((org, unit)),
+            enforced=counted or unit == CODE_REPOS,
+        )
+        for org in orgs
+        for unit in UNITS
+    ]
 
 
 COUNT_SQL = (
@@ -109,6 +184,52 @@ async def counted_usage(org: str, unit: str) -> int | None:
     may be off either way."""
     row = await pg.fetchrow(_COUNTED_SQL, org, unit)
     return int(row["n"]) if row["counted"] else None
+
+
+# Every unit of each org named: the table holds only the counted units.
+_USAGES_SQL = (
+    "SELECT org, unit, sum(n)::bigint AS n, max(counted_at) IS NOT NULL AS counted "
+    "FROM loom.org_usage_counts WHERE org = ANY($1::text[]) GROUP BY org, unit"
+)
+
+
+async def counted_usages(orgs: Sequence[str]) -> dict[tuple[str, str], int | None]:
+    """`counted_usage` of each org's memories and documents, in one primary-key read: an
+    org not counted in a unit is None there, or absent when it never committed one. {}
+    on a ClickHouse-only deployment, which reads nothing."""
+    if not pg.enabled() or not orgs:
+        return {}
+    rows = await pg.fetch(_USAGES_SQL, list(orgs))
+    return {(str(r["org"]), str(r["unit"])): int(r["n"]) if r["counted"] else None for r in rows}
+
+
+# The counted orgs at or above `$2` in a unit, a floor no limit's near share is under.
+_NEAR_SQL = (
+    "SELECT org, unit, sum(n)::bigint AS n FROM loom.org_usage_counts "
+    "WHERE unit = ANY($1::text[]) GROUP BY org, unit "
+    "HAVING max(counted_at) IS NOT NULL AND sum(n) >= $2"
+)
+
+
+async def near_counts() -> dict[str, int]:
+    """For each counted unit, how many counted orgs hold `NEAR_RATIO` or more of their
+    limit, their own or the default (a limit of 0 holds none). One statement over the
+    whole table, which keeps to the orgs past the lowest near share of any limit set and
+    runs not at all while none is; it raises when it fails."""
+    near = dict.fromkeys(COUNTED_UNITS, 0)
+    limits = [default_limit(unit) for unit in COUNTED_UNITS]
+    limits += [n for (_, unit), n in _limits.items() if unit in near]
+    floor = min((n for n in limits if n > 0), default=0)
+    if floor == 0:
+        return near
+    # Rounded down, so no org at a limit's near share is left out.
+    rows = await pg.fetch(_NEAR_SQL, list(COUNTED_UNITS), int(NEAR_RATIO * floor))
+    for r in rows:
+        org, unit = str(r["org"]), str(r["unit"])
+        own = _limits.get((org, unit))
+        if Standing(org, unit, own, default_limit(unit), int(r["n"]), True).near:
+            near[unit] += 1
+    return near
 
 
 async def refuse(org: str, unit: str, n: int, *, read: bool = False) -> None:

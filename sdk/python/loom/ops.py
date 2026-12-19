@@ -31494,7 +31494,7 @@ class OpsIncidentsOutput(TypedDict, total=False):
 
 
 class OpsIncident(TypedDict, total=False):
-    kind: Required[Literal["readiness", "provider", "worker", "requests"]]
+    kind: Required[Literal["readiness", "provider", "worker", "requests", "quota"]]
     subject: Required[str]
     severity: Required[Literal["warn", "error"]]
     detail: Required[str]

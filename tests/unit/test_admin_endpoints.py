@@ -784,6 +784,99 @@ def test_tenant_quota_set_stores_every_unit_under_the_postgres_authority(
     org_quota.reset()
 
 
+def test_tenant_quota_list_answers_each_orgs_limits_beside_its_usage(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every unit of each org named, its own and default limit, the usage counted and the
+    repositories registered; an org's count that is not read is a null usage, and the
+    list still answers."""
+    from unittest.mock import AsyncMock
+
+    from server.code.app.index import repo_registry
+    from server.core import org_quota, pg
+    from server.settings import settings
+
+    org_quota.reset()
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(settings, "org_default_max_documents", 1000)
+    monkeypatch.setattr(settings, "org_default_max_memories", 0)
+    monkeypatch.setattr(settings, "code_self_service_max_repos", 20)
+    org_quota.set_limit("acme", "documents", 5)
+    tags: list[str] = []
+
+    async def counted(orgs: list[str]) -> dict[tuple[str, str], int | None]:
+        tags.append(current_query_tag())
+        return {("acme", "documents"): 4, ("beta", "documents"): None}
+
+    usages = AsyncMock(side_effect=counted)
+    monkeypatch.setattr(org_quota, "counted_usages", usages)
+    monkeypatch.setattr(repo_registry, "active_count", AsyncMock(side_effect=[2, 0]))
+
+    r = client.post("/v1/admin/tenant_quota.list", json={"orgs": ["beta", "acme", "acme"]})
+
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert (body["authority"], body["near_ratio"]) == ("postgres", 0.8)
+    assert [o["org"] for o in body["orgs"]] == ["acme", "beta"]
+    acme = {u["unit"]: u for u in body["orgs"][0]["units"]}
+    assert list(acme) == ["memories", "documents", "code_repos"]
+    assert acme["documents"] == {
+        "unit": "documents",
+        "own": 5,
+        "default": 1000,
+        "limit": 5,
+        "usage": 4,
+        "ratio": 0.8,
+        "enforced": True,
+    }
+    assert (acme["memories"]["limit"], acme["memories"]["ratio"]) == (0, None)
+    assert (acme["code_repos"]["usage"], acme["code_repos"]["ratio"]) == (2, 0.1)
+    beta = {u["unit"]: u for u in body["orgs"][1]["units"]}
+    assert (beta["documents"]["usage"], beta["documents"]["ratio"]) == (None, None)
+    assert usages.await_args.args == (["acme", "beta"],)
+    assert tags == ["admin.tenant_quota_list"]
+    monkeypatch.setattr(
+        org_quota, "counted_usages", AsyncMock(side_effect=RuntimeError("postgres down"))
+    )
+    monkeypatch.setattr(
+        repo_registry, "active_count", AsyncMock(side_effect=RuntimeError("registry down"))
+    )
+    r = client.post("/v1/admin/tenant_quota.list", json={"orgs": ["acme"]})
+    assert r.status_code == 200
+    (acme_org,) = r.json()["orgs"]
+    assert [(u["unit"], u["usage"], u["limit"]) for u in acme_org["units"]] == [
+        ("memories", None, 0),
+        ("documents", None, 5),
+        ("code_repos", None, 20),
+    ]
+    for bad in ({"orgs": []}, {"orgs": [""]}, {"orgs": ["o"] * 201}, {}):
+        assert client.post("/v1/admin/tenant_quota.list", json=bad).status_code == 422
+    org_quota.reset()
+
+
+def test_tenant_quota_list_on_clickhouse_only_holds_only_the_repository_limit(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from server.code.app.index import repo_registry
+    from server.core import org_quota, pg
+
+    org_quota.reset()
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(repo_registry, "active_count", AsyncMock(return_value=3))
+    r = client.post("/v1/admin/tenant_quota.list", json={"orgs": ["acme"]})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["authority"] == "clickhouse"
+    units = body["orgs"][0]["units"]
+    assert [(u["unit"], u["enforced"], u["usage"]) for u in units] == [
+        ("memories", False, None),
+        ("documents", False, None),
+        ("code_repos", True, 3),
+    ]
+
+
 def test_tenant_inflight_set_writes_the_override_through_and_applies_it_here(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:

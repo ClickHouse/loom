@@ -1,7 +1,8 @@
 # The lease holder's retention workers report these per table. A restamp writes a
 # retention change onto the rows written before it, once a day by default; a hold keeps a
 # lengthened namespace's rows until then. A TTL the reconcile pass cannot install is
-# reported in both modes.
+# reported in both modes. Under the Postgres authority the org usage recount reports how
+# many orgs hold 80% or more of a memories or documents limit, never which.
 groups:
   - name: loom-retention
     rules:
@@ -55,3 +56,13 @@ groups:
           summary: "A privacy removal has waited more than 12 hours for its purge"
           description: "Half of the 24-hour purge bound is gone and the vector copies still have to leave. Same causes as LoomDocumentPurgeBehind."
           runbook_url: __RUNBOOK_URL__#loomdocumentpurgestalled
+      - alert: LoomQuotaNear
+        expr: max by (unit) (loom_quota_orgs_near_ratio{job="__JOB__"}) > 0
+        for: 15m
+        labels:
+          severity: warning
+          job: __JOB__
+        annotations:
+          summary: "{{ $value }} org(s) hold 80% or more of their {{ $labels.unit }} limit"
+          description: "At its limit an org's new {{ $labels.unit }} answer 409 QUOTA_EXCEEDED and its connected sources hold new files back. Find the orgs on Orgs or with loom call /v1/admin/tenant_quota.list, then raise the limit with /v1/admin/tenant_quota.set or have the org delete what it no longer needs."
+          runbook_url: __RUNBOOK_URL__#loomquotanear

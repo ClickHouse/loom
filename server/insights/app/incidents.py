@@ -3,22 +3,24 @@
 A client that gets errors, or answers it cannot trust, asks here whether Loom is in an
 incident. The answer comes from the server's readiness checks, the outcome of the
 provider calls it made (`provider_health`), a `SELECT 1` of its own, the failure streaks
-of the workers this deployment runs (`loom.worker_status`) and the org's request failures
-(`loom_telemetry.sli_minute`). Beside the incidents it names the org's document sources
-whose last sync failed (their sync states), which are the org's to fix, and in the
-ClickHouse-only mode the org's request objectives from the same rollup read; neither makes
-the answer `degraded`. Nothing names another org: a provider or worker incident carries an
-error's kind, never its text, and the request counts and the sources are those of the
-org the call acts in, read only by a token over every namespace of it (the rollup keeps
-no namespace or user; a source names its namespace). In each process, each of its
-ClickHouse reads runs at most once per `_READ_TTL_S` (the ping, the worker streaks, and
-per org the request counts), and the failing sources once per `_SOURCES_TTL_S` (per org
-and collection reach), so clients polling during an outage do not add load. Each read is
-cut at a readiness check's bound (`readiness_check_timeout_s`) on both sides, and one
-that does not answer within it is named in the answer's `degraded` as long as that
-failure is cached; the others still answer, so the op answers during a
-ClickHouse outage too. The caller's collection reach, which the sources need, comes
-from the grant cache every call uses and is cut at the same bound.
+of the workers this deployment runs (`loom.worker_status`), the org's request failures
+(`loom_telemetry.sli_minute`) and the org's limits it holds `org_quota.NEAR_RATIO` or more
+of, named by share alone since any viewer of the org polls it. Beside the incidents it
+names the org's document sources whose last sync failed (their sync states), which are
+the org's to fix, and in the ClickHouse-only mode the org's request objectives from the
+same rollup read; neither makes the answer `degraded`. Nothing names another org: a
+provider or worker incident carries an error's kind, never its text, and the request
+counts and the sources are those of the org the call acts in, read only by a token over
+every namespace of it (the rollup keeps no namespace or user; a source names its
+namespace). In each process, each of its reads runs at most once per `_READ_TTL_S` (the
+ping, the worker streaks, and per org the request counts and the limits' usage), and the
+failing sources once per `_SOURCES_TTL_S` (per org and collection reach), so clients
+polling during an outage do not add load. Each read is cut at a readiness check's bound
+(`readiness_check_timeout_s`) on both sides, and one that does not answer within it is
+named in the answer's `degraded` as long as that failure is cached; the others still
+answer, so the op answers during a ClickHouse outage too. The caller's collection reach,
+which the sources need, comes from the grant cache every call uses and is cut at the same
+bound.
 """
 
 from __future__ import annotations
@@ -184,6 +186,36 @@ async def _workers() -> list[OpsIncident]:
             )
         )
     return out
+
+
+async def _quota(org: str) -> list[OpsIncident]:
+    """The org's units at `org_quota.NEAR_RATIO` or more of a limit that holds here: `warn`
+    below the limit, `error` at it. The detail is a share, never a count: the org's count
+    is no figure for a viewer of part of it."""
+    from server.code.app.index import repo_registry
+    from server.core import org_quota
+
+    usages, repos = await asyncio.gather(
+        org_quota.counted_usages([org]), repo_registry.active_count(org)
+    )
+    return [
+        OpsIncident(
+            kind="quota",
+            subject=s.unit,
+            severity="error" if s.at_limit else "warn",
+            detail=f"{s.percent}% of the org's {s.unit} limit",
+        )
+        for s in org_quota.standings([org], usages, {org: repos})
+        if s.near
+    ]
+
+
+async def _quota_read(org: str) -> list[OpsIncident]:
+    """`_quota` of the one org the call names; none for an org-wide token naming none."""
+    if not org or org == "*":
+        return []
+    found, _ = await _cached("quota", org, lambda: _quota(org), list[OpsIncident]())
+    return found
 
 
 async def _reads_org_whole(org: str) -> OrgRead:
@@ -393,10 +425,11 @@ async def handle_ops_incidents(input: OpsIncidentsInput) -> OpsIncidentsOutput:
     ClickHouse-only mode, its objectives; neither of the last two is an incident: a
     source's refused credential is its org's to fix, and a burn is the chart's alert."""
     minutes = settings.ops_incidents_window_minutes
-    ready, (workers, _), (calls, requests, sources), (pinged, _) = await asyncio.gather(
+    ready, (workers, _), (calls, requests, sources), quota, (pinged, _) = await asyncio.gather(
         _readiness(),
         _cached("workers", "", _workers, list[OpsIncident]()),
         _org_reads(input.org, minutes),
+        _quota_read(input.org),
         _cached("clickhouse", "", ops_store.ping, False),
     )
     # The `clickhouse` readiness check only gates startup, so once it passed the ping is
@@ -410,7 +443,7 @@ async def handle_ops_incidents(input: OpsIncidentsInput) -> OpsIncidentsOutput:
                 detail="SELECT 1 failed; its kind is in degraded as clickhouse_unread",
             )
         )
-    incidents = [*ready, *_providers(minutes * 60.0), *workers, *calls.incidents]
+    incidents = [*ready, *_providers(minutes * 60.0), *workers, *calls.incidents, *quota]
     incidents.sort(key=lambda i: (i.severity != "error", i.kind, i.subject))
     return OpsIncidentsOutput(
         status="degraded" if incidents else "ok",

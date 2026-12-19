@@ -153,3 +153,37 @@ tests:
               summary: "A privacy removal has waited more than 6 hours for its purge"
               description: "The oldest document removed for privacy is still not purged. Look for an unfinished mutation of a purged table (system.mutations), a purge batch slower than 60 s, or a record whose residue never reads clean. The purge runs again knowledge_document_purge_behind_interval_seconds after a pass that left work."
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomdocumentpurgebehind
+  - name: one org near its documents limit for 20 minutes, then none reported
+    interval: 1m
+    input_series:
+      - series: loom_quota_orgs_near_ratio{job="loom/loom.loom",instance="workers-1",unit="documents"}
+        values: 1x20 _x20
+      - series: loom_quota_orgs_near_ratio{job="loom/loom.loom",instance="workers-1",unit="memories"}
+        values: 0x20 _x20
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LoomQuotaNear
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: LoomQuotaNear
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+              unit: documents
+            exp_annotations:
+              summary: "1 org(s) hold 80% or more of their documents limit"
+              description: "At its limit an org's new documents answer 409 QUOTA_EXCEEDED and its connected sources hold new files back. Find the orgs on Orgs or with loom call /v1/admin/tenant_quota.list, then raise the limit with /v1/admin/tenant_quota.set or have the org delete what it no longer needs."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomquotanear
+      - eval_time: 40m
+        alertname: LoomQuotaNear
+        exp_alerts: []
+  - name: no org near a limit
+    interval: 1m
+    input_series:
+      - series: loom_quota_orgs_near_ratio{job="loom/loom.loom",instance="workers-1",unit="documents"}
+        values: "0x30"
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: LoomQuotaNear
+        exp_alerts: []
