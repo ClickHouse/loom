@@ -1,13 +1,14 @@
 """The coding-agent plugin's own defaults and its skills' receipt, conflict,
 document-guard and problem-report text, against the server they talk to.
 
-The plugin holds three of the server's constants on its side, to save a request
-the server would refuse or store empty; its `loom-memory` skill tells an agent
+The plugin holds four of the server's constants on its side: three save a request
+the server would refuse or store empty, and the hint hook's cap is the default of
+the server's; its `loom-memory` skill tells an agent
 how to read a `memory.set` receipt, how to write a document over the revision it
 read, and how to report a fact that is not its to change; its `loom-memory` and
 `loom-mentor` skills say who settles a conflict and through which call; its
 `loom-mentor` skill names the arguments of `decision.record` and, with the hook
-reference, where the server counts a session's hints; its
+reference, where the server counts a session's hints and who shows a code once; its
 prompt-recall hook keeps the server's label legend by the label words it knows;
 its README repeats the docs' paragraph on undecided memories; and each text that
 promises the namespace health block or the Stop hook's line says which sessions
@@ -55,6 +56,7 @@ from server.memory.api.models_decision import DecisionRecordInput
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import Settings
+from tests.unit._docs_tables import cells
 
 ROOT = Path(__file__).resolve().parents[2]
 PLUGIN = ROOT / "integrations" / "claude-code-plugin"
@@ -118,10 +120,15 @@ _KEPT_CONTROLS = "\t\n\r"
 DECISION_ROW = "| make a decision that a future session should be able to check |"
 DECISION_WORDS = "for the options not chosen"
 # The page with the row of the setting that caps a session's hints, the row's words for
-# where the server counts them, and the default cap with the word a text writes it as.
+# where the server counts them, and the default cap with the words a text gives it in:
+# the cap is a setting, so the number is its default.
 CONFIGURATION = ROOT / "docs" / "reference" / "configuration.md"
 HINT_COUNT_WORDS = "in each namespace the session calls"
-HINT_CAP, HINT_CAP_WORD = 6, "six"
+HINT_CAP, HINT_CAP_WORDS = 6, "six by default"
+# What a sentence of the mentor skill says of a code it promises once in a session, and
+# what it says it of: the hook keeps one list for a session, the server one for each
+# namespace and user of it.
+HINT_ONCE_WORDS, HINT_ONCE_BY = "again this session", "hook"
 # Where the paragraph on why a memory no longer appears at session start opens and
 # closes: the same text on the extraction page and in the plugin README.
 WHY_UNDECIDED_START = "A memory a coding session stored"
@@ -203,7 +210,7 @@ def test_the_plugin_msg_id_bound_is_the_servers() -> None:
 def _plugin_constant(module: str, name: str) -> int:
     """The number the plugin's `lib/<module>` defines as `name`, exported or not."""
     source = (PLUGIN / "lib" / module).read_text(encoding="utf-8")
-    constant = re.search(rf"(?:export )?const {name} = (\d+);", source)
+    constant = re.search(rf"const {name} = (\d+);", source)
     assert constant, f"lib/{module} no longer defines {name}"
     return int(constant.group(1))
 
@@ -703,9 +710,11 @@ def test_the_hint_limit_texts_say_where_the_server_counts() -> None:
     """Fails when the hint hook's own cap is not the default of the server's
     `mentor_max_hints_per_session`, or when the mentor skill's row for a tool result or
     the hook reference's `loom-mentor-hint` entry gives that cap without the words the
-    setting's row has for where the server counts it: the server counts in each
-    namespace a session calls, so a session of two namespaces is sent more hints than
-    a cap "per session" promises."""
+    setting's row has for where the server counts it, or as a number that is not said
+    to be the default: the server counts in each namespace a session calls, up to a
+    setting, so a session of two namespaces is sent more hints than a cap "per session"
+    promises. Fails too when a sentence of the mentor skill promises a code once in a
+    session of anything but the hook, which alone keeps one list for the session."""
     assert Settings.model_fields["mentor_max_hints_per_session"].default == HINT_CAP
     assert _plugin_constant("mentor-hint.mjs", "MAX_PER_SESSION") == HINT_CAP
     setting = [p for p in _paragraphs(CONFIGURATION) if "`LOOM_MENTOR_MAX_HINTS_PER_SESSION`" in p]
@@ -719,11 +728,18 @@ def test_the_hint_limit_texts_say_where_the_server_counts() -> None:
     for where, (path, start) in texts.items():
         entry = [p for p in _paragraphs(path) if p.startswith(start)]
         assert len(entry) == 1, f"{where} no longer has one text that starts {start!r}"
-        # The hook reference also gives the hook's own cap, in another sentence.
-        counted = [s for s in entry[0].split(". ") if HINT_COUNT_WORDS in s]
-        if not counted or HINT_CAP_WORD not in counted[0]:
+        # A table row says it in its last cell. The hook reference also gives the hook's
+        # own cap, in another sentence.
+        said = cells(entry[0])[-1] if start.startswith("|") else entry[0]
+        counted = [s for s in said.split(". ") if HINT_COUNT_WORDS in s]
+        if not counted or not re.search(rf"\b{HINT_CAP_WORDS}\b", counted[0]):
             unsaid.append(where)
-    assert unsaid == [], f"{unsaid} do not say where the server counts"
+    assert unsaid == [], f"{unsaid} do not say where the server counts, up to its default"
+
+    for name in ("SKILL.md", "reference.md"):
+        text = " ".join((MENTOR_SKILL / name).read_text(encoding="utf-8").split())
+        once = [s for s in re.split(r"[.;] ", text) if HINT_ONCE_WORDS in s]
+        assert all(HINT_ONCE_BY in s for s in once), f"{name}: {once}"
 
 
 def test_every_legend_part_names_a_label_prompt_recall_keeps_it_for() -> None:

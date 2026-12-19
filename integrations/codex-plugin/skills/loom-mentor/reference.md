@@ -14,12 +14,12 @@ once per code per session — you do not have to look for the key.
 | Channel | Shape | When |
 |---|---|---|
 | `context.pack` section `mentor` | `Loom mentor — <code>: <sentence> · …` (≤ 3 hints) | session start, when a rule fires on your agent's ledger profile |
-| a successful tool result | `hint` + `hint_code` keys on the result (HTTP: `X-Loom-Hint` / `X-Loom-Hint-Code` headers) | at most one per call; in each namespace the session calls and for each user it names there, at most six, each code once |
+| a successful tool result | `hint` + `hint_code` keys on the result (HTTP: `X-Loom-Hint` / `X-Loom-Hint-Code` headers) | at most one per call; in each namespace the session calls and for each user it names there, at most six by default, each code once |
 | `mentor.brief {org, namespace}` | usage by op, the planes this namespace offers, every hint with its evidence, `adoption` | on demand — call it when a hint arrives and you want the counts, or to answer "am I using loom well here?" |
 
 A hint is one sentence with a count behind it. Read it, act on it once, move
-on — the same code will not be shown again this session. Do not narrate the
-hint to the user unless it changes what you are about to do.
+on — the hook does not show the same code again this session. Do not narrate
+the hint to the user unless it changes what you are about to do.
 
 ## Situation → plane → op
 
