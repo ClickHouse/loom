@@ -33,6 +33,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceRotateInput,
     KnowledgeSourceUpdateInput,
     KnowledgeSourceWorkerAssignInput,
+    KnowledgeSourceWorkerAssignPreviewInput,
 )
 from server.knowledge.app import assigned_sources as assigned
 from server.knowledge.app import source_retirements as cleanup
@@ -41,6 +42,7 @@ from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.assigned_source import (
     ASSIGNMENT,
+    MAX_ASSIGNED_DOCUMENTS,
     AssignedItem,
     AssignedSourceConfig,
     AssignedSourceRefused,
@@ -54,7 +56,7 @@ from server.knowledge.domain.mcp_worker_source import (
     decode_worker_source,
     worker_copied,
 )
-from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.domain.sources import MAX_DOCUMENTS_MIGRATION, KnowledgeSource
 from server.knowledge.store import source_retirements as retirement_queue
 from server.knowledge.store import sources as source_store
 from server.observability.budget_shape import current_budget_shape, note_budget_shape
@@ -765,6 +767,36 @@ def test_assignment_waits_for_the_fleet(registry: _Registry) -> None:
     registry.fleet_ready = False
     assert _refusal(generation=2) == (503, "OVERLOADED")
     assert len(registry.written) == 1
+
+
+def test_an_assignment_holds_no_more_documents_than_its_own_bound(
+    registry: _Registry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a documents bound above MAX_ASSIGNED_DOCUMENTS lets an assignment hold
+    more: the assigned source's copy reads grow with the square of its copies."""
+    monkeypatch.setattr(settings, "knowledge_source_max_documents", 1_000_000)
+
+    async def preview(**changes: Any) -> Any:
+        body = KnowledgeSourceWorkerAssignPreviewInput(**_body(**changes).model_dump())
+        with _as(HOST):
+            return await assigned.handle_knowledge_source_worker_assign_preview(body)
+
+    above = MAX_ASSIGNED_DOCUMENTS + 1
+    assert _refusal(max_documents=above) == (422, "BAD_CONFIG")
+    with pytest.raises(LoomServerError) as refused:
+        asyncio.run(preview(max_documents=above))
+    assert refused.value.to_detail()["code"] == "BAD_CONFIG"
+    assert registry.written == []
+    _assign(max_documents=MAX_ASSIGNED_DOCUMENTS)
+    stored = [decode_assigned_source(row)[0].max_documents for row in registry.written]
+    assert stored == [MAX_ASSIGNED_DOCUMENTS]
+    # The setting below it holds an assignment to the setting.
+    monkeypatch.setattr(settings, "knowledge_source_max_documents", 10)
+    assert _refusal(max_documents=11) == (422, "BAD_CONFIG")
+
+
+def test_the_document_bound_gate_names_its_migration_file() -> None:
+    assert (_MIGRATIONS / f"{MAX_DOCUMENTS_MIGRATION:03d}_source_max_documents_gate.sql").exists()
 
 
 def test_a_row_rewritten_without_the_column_is_not_assigned() -> None:

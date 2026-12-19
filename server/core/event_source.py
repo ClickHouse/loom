@@ -46,6 +46,7 @@ EVENT_COLUMNS = (
     "status_class",
     "prompt_id",
     "tool_call_id",
+    "bot",
     "unpriced_calls",
     "cost_by_model",
 )

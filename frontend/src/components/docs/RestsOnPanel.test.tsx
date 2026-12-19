@@ -163,9 +163,8 @@ describe("RestsOnPanel", () => {
     expect(onRetry).toHaveBeenCalledTimes(1);
   });
 
-  it("says a document that names no decision rests on none", () => {
-    panel([]);
-    expect(screen.getByRole("region", { name: "Rests on" })).toHaveTextContent("Rests on no decision.");
+  it("draws nothing for a document that names no decision", () => {
+    expect(panel([]).container).toBeEmptyDOMElement();
   });
 
   it("absent field renders nothing", () => {

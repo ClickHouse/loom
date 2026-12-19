@@ -530,8 +530,9 @@ the graph and summary legs, paging) are not read. An option the search cannot ho
 exactly is refused with `PAST_TIME_UNSUPPORTED`: `namespace_scope: "all_mine"`,
 `page`, `legs` with `sessions`, `bodies` `unit` or `source`,
 `entity_filter`, a hard `category`, `quality_filter`, `min_similarity`,
-`min_body_chars` and `source_span_chars`. `memory.search_trace` refuses a time field:
-it scores today's vectors.
+`min_body_chars` and `source_span_chars`, and on `search.query` a `sections` list
+without `memory`. `memory.search_trace` refuses a time field: it scores today's
+vectors.
 
 **`memory.ask`** writes its answer from the hits of that search alone: no knowledge
 document, typed record, precedent or cached answer is read, and none is written. With
@@ -961,10 +962,12 @@ kind.
 
 ## A client checks the coverage
 
-Every SDK raises when a request with a time field gets an answer without `coverage`:
+Every SDK raises when a request with a time field gets an answer whose `coverage` has
+no `clock`, the field a read of another time always sets:
 `PastTimeNotAnswered` in Python and TypeScript, `Loom::PastTimeNotAnswered` in Ruby,
 `Error::PastTimeNotAnswered` in Rust, and an error with code `PAST_TIME_NOT_ANSWERED` in
-Go, Java and .NET. A server that does not read the time fields, such as an older build
+Go, Java and .NET. A block without `clock` covers today: `search.query` answers one on
+every request. A server that does not read the time fields, such as an older build
 during a rolling upgrade, serves today's row and names the field in `ignored_args`; the
 check keeps that row from being read as the answer for the time asked. The error is
 retryable. `namespace.rollback` and `memory.search_trace`, whose answers have no

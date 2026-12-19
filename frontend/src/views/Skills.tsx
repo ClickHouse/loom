@@ -171,12 +171,19 @@ interface ListRead {
   error: unknown;
 }
 
+/** How many of the caller's namespaces a page of `skill.list` left out: the names its
+ *  `skills` coverage leg holds and the ones the summary view counted without naming. */
+function unread(answer: SkillListResponse): number {
+  const leg = answer.coverage?.legs?.find((l) => l.leg === "skills");
+  return (leg?.namespaces?.length ?? 0) + (leg?.namespaces_more ?? 0);
+}
+
 /** What one page of `skill.list` adds to a read. */
 function pageOf(answer: SkillListResponse) {
   return {
     // A count the server did not send is no count, never zero.
     total: typeof answer.total === "number" ? answer.total : null,
-    skipped: (answer.namespaces_skipped ?? []).length,
+    skipped: unread(answer),
     notListed: answer.namespaces_not_listed ?? [],
     nextCursor: answer.next_cursor ?? "",
   };

@@ -113,7 +113,7 @@ Append distinct episodic occurrences atomically on the Postgres authority.
 | `value_updates_linked` | `int` | Older rows marked superseded by a value update in this batch. |
 | `rejected_pinned` | `list[str]` | Keys not inserted because they are too close to a pinned row. |
 | `duplicates` | `list[str]` | Keys inserted as `status=duplicate`: the same fact as a live row in other words. |
-| `conflicted` | `list[str]` | Keys inserted and cross-linked as `status=conflicted` with the rows they contradict. |
+| `conflicted` | `list[str]` | Keys inserted and cross-linked with the rows they contradict: stored as `status=conflicted`, or, under the namespace's review rule, as a proposal that records those rows. |
 | `unchecked` | `int` | Entries past bulk_conflict_check_max_entries, written without a check. |
 | `retyped` | `list[str]` | Entries declared procedural whose value is not a procedure body, stored as semantic tagged retyped_from:procedural. |
 | `identity_duplicates` | `dict[str, str]` | Entries not written because a live row in the same identity already carries the same content: entry key -> the keeper's key. |
@@ -481,7 +481,7 @@ Insert many memory entries in one batched CH insert.
 | `value_updates_linked` | `int` | Older rows marked superseded by a value update in this batch. |
 | `rejected_pinned` | `list[str]` | Keys not inserted because they are too close to a pinned row. |
 | `duplicates` | `list[str]` | Keys inserted as `status=duplicate`: the same fact as a live row in other words. |
-| `conflicted` | `list[str]` | Keys inserted and cross-linked as `status=conflicted` with the rows they contradict. |
+| `conflicted` | `list[str]` | Keys inserted and cross-linked with the rows they contradict: stored as `status=conflicted`, or, under the namespace's review rule, as a proposal that records those rows. |
 | `unchecked` | `int` | Entries past bulk_conflict_check_max_entries, written without a check. |
 | `retyped` | `list[str]` | Entries declared procedural whose value is not a procedure body, stored as semantic tagged retyped_from:procedural. |
 | `identity_duplicates` | `dict[str, str]` | Entries not written because a live row in the same identity already carries the same content: entry key -> the keeper's key. |
@@ -2881,6 +2881,7 @@ Pending link and kind suggestions in the caller's read scope, newest first.
 | `memory_keys` | `list[str]` | *(computed)* | Only suggestions naming one of these keys at either end; empty (the default) filters no key. |
 | `workstream` | `str` | `''` | Only suggestions from captures on this workstream (the value of their `work:` tag); "" (the default) lists every workstream. |
 | `count_only` | `bool` | `False` | Answer `total` and `paused_reason` alone, with no suggestion read; default false. |
+| `fresh` | `bool` | `False` | Read with sequential consistency, so a list or count asked right after a decision holds it on whichever replica answers (the dashboard sends it after a decision it made); default false. |
 | `limit` | `int` | `20` | At most this many suggestions returned; default 20. |
 | `cursor` | `str` | `''` | The `next_cursor` of the answer before, sent with the same filters, to read the page after it; "" (the default) reads the first page. |
 
@@ -3061,6 +3062,7 @@ Update a fact by key; retryable 503 `ADMISSION_CONTENDED` if the row changes dur
 | `conflict_verdict` | `str` | See MemoryUpdateByIdOutput. |
 | `conflict_peers` | `int` | How many existing rows the conflict check matched the new value to. |
 | `duplicate_of` | `str` | memory_id of the row the new value restates, when the check found one. |
+| `idempotent_replay` | `str` | See MemoryUpdateByIdOutput. |
 
 ## `memory.update_by_id`
 
@@ -3089,6 +3091,7 @@ Update a row by id; retryable 503 `ADMISSION_CONTENDED` if the row changes durin
 | `conflict_verdict` | `str` | The semantic conflict verdict on the new value, as memory.set computes it — "" when the check did not run (flag off or a non-searchable type), else clear \| duplicate \| merge \| conflict \| refines. |
 | `conflict_peers` | `int` | How many existing rows the conflict check matched the new value to. |
 | `duplicate_of` | `str` | Set when the new value restates or near-duplicates another row: that row's memory_id (mirrors MemorySetOutput.duplicate_of). |
+| `idempotent_replay` | `str` | "committed" when a call resent with its idempotency key answers the revision an earlier send wrote, whose answer was lost: nothing is written again, and the conflict fields are not recomputed. "" otherwise. |
 
 ## `memory.user_corrections.accept`
 

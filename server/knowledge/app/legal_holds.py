@@ -971,10 +971,7 @@ async def _require_targets_fleet() -> None:
     """Refuse a hold on a mirrored source or a repository until every server projects a
     namespace's holds onto its mirror and reads `repository` targets: an older one would
     retire a held mirrored copy, or read the hold as unreadable."""
-    if not await machines.fleet_at(ch.get_client(), HOLD_TARGETS_MIGRATION):
-        raise OverloadedError(
-            machines.ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete"
-        )
+    await machines.require_fleet(ch.get_client(), HOLD_TARGETS_MIGRATION)
 
 
 def _unreadable(e: Exception) -> HoldsUnreadableError:

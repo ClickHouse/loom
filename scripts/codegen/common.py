@@ -108,12 +108,11 @@ def past_time_ops() -> dict[str, tuple[tuple[str, ...], str]]:
     output field that holds the block.
     The block is found by its type, since other outputs use the name `coverage` for
     something else. Every client raises when a request sent one of the fields and the
-    answer has no block: a server that did not read the time fields served today's
-    state. The block's presence proves that only while no op listed here answers a
-    present-time block (one without `clock`); an op that does needs every client to test
-    the block's `clock` instead. An op whose output has no block is absent and keeps its
-    `as_of` unchecked, and so is one whose only time field is a string that is empty for
-    now."""
+    answer has no block whose `clock` is set: a server that did not read the time fields
+    served today's state. `search.query` answers a present-time block, one without
+    `clock`, on every request, so the block's presence alone proves nothing. An op whose
+    output has no block is absent and keeps its `as_of` unchecked, and so is one whose
+    only time field is a string that is empty for now."""
     from server.operations.registry import ALL_OPERATIONS
 
     out: dict[str, tuple[tuple[str, ...], str]] = {}

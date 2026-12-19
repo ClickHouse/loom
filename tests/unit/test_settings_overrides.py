@@ -84,6 +84,14 @@ async def test_a_setting_read_at_startup_takes_no_override(stored: dict) -> None
     assert stored == {}
 
 
+@pytest.mark.parametrize("name", ["knowledge_chunk_size", "knowledge_chunk_stride"])
+async def test_a_chunk_size_or_stride_is_no_setting(stored: dict, name: str) -> None:
+    # Chunks are sized by the knowledge_window_* settings alone.
+    with pytest.raises(ValidationError, match="no setting is named"):
+        await so.change(name, 1000)
+    assert stored == {}
+
+
 async def test_a_value_the_field_refuses_is_not_stored(stored: dict) -> None:
     with pytest.raises(ValidationError, match="greater than or equal to 1"):
         await so.change("memory_ask_synth_max_tokens_ceiling", 0)  # ge=1
@@ -906,12 +914,12 @@ async def test_a_native_command_chunks_as_the_http_op_does_under_an_override(
         monkeypatch.setattr(pc, name, _noop)
     monkeypatch.setattr(pc, "drain_task_sets", _noop)
     monkeypatch.setattr(pc, "flush_registered_buffers", _noop)
-    stored[("knowledge_chunk_size",)] = 0  # stored deployment-wide: one chunk per document
+    stored[("knowledge_window_tokens_prose",)] = 100  # stored deployment-wide
     text = "words " * 1000
     try:
-        assert len(writes.chunk_text(text)) > 1  # the startup default
+        default = len(writes.chunk_text(text))  # the startup default
         async with pc.model_command():
-            assert len(writes.chunk_text(text)) == 1
+            assert len(writes.chunk_text(text)) > default
     finally:
         so.adopt({})
 
@@ -942,9 +950,9 @@ async def test_a_running_command_follows_a_new_override_and_logs_a_failing_run_o
     so.adopt({})
     keeper = asyncio.create_task(pc._keep_overrides(True, sleep=one_interval))
     try:
-        stored[("knowledge_chunk_size",)] = 0  # stored while the command runs
+        stored[("knowledge_window_tokens_prose",)] = 100  # stored while the command runs
         await tick()
-        assert settings.knowledge_chunk_size == 0
+        assert settings.knowledge_window_tokens_prose == 100
         monkeypatch.setattr(ro, "load", unreachable)
         with caplog.at_level(logging.WARNING, logger=pc.log.name):
             for _ in range(3):
@@ -952,11 +960,11 @@ async def test_a_running_command_follows_a_new_override_and_logs_a_failing_run_o
         assert [r.getMessage() for r in caplog.records].count(
             "live-setting overrides not adopted: ClickHouse client not connected"
         ) == 1
-        assert settings.knowledge_chunk_size == 0  # the values it has
+        assert settings.knowledge_window_tokens_prose == 100  # the values it has
         monkeypatch.setattr(ro, "load", real_load)
-        stored.pop(("knowledge_chunk_size",))
+        stored.pop(("knowledge_window_tokens_prose",))
         await tick()
-        assert settings.knowledge_chunk_size != 0
+        assert settings.knowledge_window_tokens_prose != 100
     finally:
         keeper.cancel()
         so.adopt({})

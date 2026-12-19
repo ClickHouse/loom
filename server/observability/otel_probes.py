@@ -392,7 +392,9 @@ def _storage_series_from_rows(
 # removed source keeps its state until `knowledge_sources.retire`, so only active rows
 # count; a Slack row's `kind` is empty, its `source_kind` names it. ClickHouse-only: under
 # the Postgres authority both tables' rows are the first boot's frozen copy.
-_SLACK_FOLLOW_SQL = """
+# not a setting: a bound on one gauge's read, far above any deployment's Slack sources.
+SLACK_FOLLOW_LIMIT = 100_000
+_SLACK_FOLLOW_SQL = f"""
         SELECT JSONExtractString(detail, 'slack_changes_reflected_at') AS walked,
                JSONExtractString(detail, 'slack_reply_edits_reflected_at') AS replies
         FROM loom.code_index_state FINAL
@@ -401,7 +403,7 @@ _SLACK_FOLLOW_SQL = """
               SELECT org, namespace, concat('knowledge_source:', name)
               FROM loom.knowledge_sources FINAL
               WHERE active AND source_kind = 'slack')
-        LIMIT 100000
+        LIMIT {SLACK_FOLLOW_LIMIT}
 """
 
 

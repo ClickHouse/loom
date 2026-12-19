@@ -15,7 +15,7 @@ from typing import Any
 
 from fastapi import HTTPException
 
-from server.core import lease_writes, pg
+from server.core import governance_journal, lease_writes, pg
 from server.core.ch import get_client, own_write_reads
 from server.core.datetimes import naive_utc_now as _now
 from server.core.errors import BackendUnavailableError, ValidationError
@@ -36,6 +36,7 @@ from server.memory.api.models_working_memory import (
     WorkingMemoryReplaceInput,
     WorkingMemorySetInput,
 )
+from server.memory.app.provenance import writer_actor
 from server.memory.app.scratchpad import run_rows
 from server.memory.store import pg_working_memory
 from server.memory.store.rows import next_version, version_over
@@ -342,7 +343,17 @@ async def handle_working_memory_delete(
         return str(head.get("content") or ""), _char_limit(head)
 
     try:
-        await _write_block(input, change, tombstone=True)
+        async with governance_journal.removal(
+            "working_memory.delete",
+            org=input.org,
+            namespace=input.namespace,
+            body={"block_keys": [input.block_key]},
+            actor=writer_actor(),
+            agent=input.agent,
+            user_id=input.user_id,
+            session_id=input.session_id,
+        ):
+            await _write_block(input, change, tombstone=True)
     except _NoBlock:
         return WorkingMemoryDeleteOutput(deleted=False, block_key=input.block_key)
     return WorkingMemoryDeleteOutput(deleted=True, block_key=input.block_key)

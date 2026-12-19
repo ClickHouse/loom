@@ -83,7 +83,7 @@ def _tag_filter_changed(asked: list[Any] | None, payload: dict[str, Any]) -> boo
     if "tag_filter" in payload:
         return bool(asked != payload["tag_filter"])
     # Parked by N-1, which stores no filter and applied a hard `tags` as any one of them
-    # (rolling upgrades, rule 501). N cannot tell which tags kept that tail, so it serves
+    # (rolling upgrades, rule 519). N cannot tell which tags kept that tail, so it serves
     # any plain `tags`, as N-1 does, and refuses only what N-1 never applied.
     _tags, match, exclude = asked
     return bool(exclude) or match == "exact_all"

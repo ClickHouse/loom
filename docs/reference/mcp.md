@@ -750,7 +750,9 @@ that serves it, and give it a `viewer` token in any case. On it:
   `namespace.worklist` runs with `limit: 5`, whatever the call sends, and lists one kind
   a call: its listing offers no `limit` and shows `kinds` as an array of at most one name.
   A call that names no kind answers every kind's `total` and no rows, a call that names
-  one kind adds five of its rows, and a call that names two is refused with
+  one kind adds up to five of its rows, as many as fit
+  `LOOM_ASSISTANT_MAX_TOOL_RESULT_CHARS` (rows dropped to fit mark the kind `truncated`),
+  and a call that names two is refused with
   `VALIDATION_FAILED`, where the op over HTTP lists up to 100 rows of every kind.
   `memory.search`, which the other listings leave to `loom_search`, and
   `knowledge.search`, which `all` and `readonly` list and the other listings call by
@@ -907,13 +909,19 @@ cause and fix, is in the [errors reference](./errors.md).
   without the session the handshake would have opened. An `initialize` sent with no
   verified token draws nothing.
 - **Audit**: ops declared `audit=True` write the same `loom.audit_log` rows.
-- **Idempotency**: MCP has no idempotency header, so an idempotent op takes
-  `_idempotency_key` (or `idempotency_key`) in its arguments. It is removed
-  before validation and replays exactly as the HTTP `Idempotency-Key` does: only
-  after authorization, and only to the caller that stored it (its org, subject and
-  pinned end user). A stored answer is served once the caller holds each role the first
-  call's handler was admitted at on a namespace, and that of a call addressed by a row's
-  id once the caller also holds the op's role on the namespace that held the row;
+- **Idempotency**: MCP has no idempotency header, so every op but one of kind `read`,
+  `idempotent, no replay` or `write, no replay` takes `_idempotency_key` (or
+  `idempotency_key`) in its arguments. It is removed before validation and replays
+  exactly as the HTTP `Idempotency-Key` does: only after authorization, and only to the
+  caller that stored it (its org, subject and pinned end user). A keyed call whose stored
+  answer cannot be read, or that has none and cannot take its in-progress claim, fails
+  closed (under the Postgres memory authority, so does one Postgres cannot answer): a
+  JSON-RPC error whose `data` holds `code: "BACKEND_UNAVAILABLE"`, `status: 503`,
+  `retryable: true` and `reason: "idempotency_unavailable"`. Nothing ran, so send it
+  again with the same key. A stored answer needs no claim, so it is still served while
+  only the claim store is down, once the caller holds each role the first call's
+  handler was admitted at on a namespace, and that of a call addressed by a row's id
+  once the caller also holds the op's role on the namespace that held the row;
   otherwise the call runs and its result carries no `_meta.idempotentReplay`.
 
 ## Exporting the action schema

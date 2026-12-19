@@ -80,11 +80,11 @@ def _text_of(h: dict[str, Any]) -> str:
     return str(h.get("content_excerpt") or h.get("content") or "")
 
 
-def drop_loom_output(payload: dict[str, Any]) -> int:
+def drop_loom_output(payload: dict[str, Any]) -> dict[str, int]:
     """Remove memory and conversation hits that quote Loom's own output, but a session's
-    hint note, whose line quoting Loom is one of its claims; the number removed. The rows
-    kept are the same dict objects."""
-    removed = 0
+    hint note, whose line quoting Loom is one of its claims; the number removed from each
+    section that lost any. The rows kept are the same dict objects."""
+    removed: dict[str, int] = {}
     for name in ("memory", "conversations"):
         sec = payload.get(name)
         if not isinstance(sec, dict) or not isinstance(sec.get("results"), list):
@@ -100,7 +100,7 @@ def drop_loom_output(payload: dict[str, Any]) -> int:
             )
         ]
         if len(kept) != len(rows):
-            removed += len(rows) - len(kept)
+            removed[name] = len(rows) - len(kept)
             sec["results"] = kept
     return removed
 

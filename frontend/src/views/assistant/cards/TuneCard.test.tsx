@@ -82,11 +82,11 @@ const GUIDE = draft({
 const CHUNKING = draft({
   id: "ccccccccccccccc1",
   target: "settings.knowledge_chunking",
-  title: "Chunk smaller",
+  title: "Smaller prose windows",
   apply: {
-    op: "LOOM_KNOWLEDGE_CHUNK_SIZE",
+    op: "LOOM_KNOWLEDGE_WINDOW_TOKENS_PROSE",
     via: "environment",
-    args: { LOOM_KNOWLEDGE_CHUNK_SIZE: "800" },
+    args: { LOOM_KNOWLEDGE_WINDOW_TOKENS_PROSE: "800" },
     args_complete: true,
     required_role: "platform_admin",
     guard: "",

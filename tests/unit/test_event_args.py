@@ -243,20 +243,24 @@ def test_every_memory_ask_identifier_key_reaches_the_row() -> None:
 def test_a_sectioned_search_records_its_hits_across_sections() -> None:
     from server.memory.api.models_loom_search import SearchOutput
     from server.observability.event_args import project_result
+    from tests.unit._search_plan import SEARCHED
 
     answered = SearchOutput(
         memory={"results": [{"memory_key": "a"}, {"memory_key": "b"}]},
         knowledge={"results": [{"source_uri": "doc.md"}]},
         conversations={"error": "timeout", "results": []},
+        coverage=SEARCHED,
     )
     assert project_result(answered)["out_section_hits"] == "3"
-    assert project_result(SearchOutput(memory={"results": []}))["out_section_hits"] == "0"
+    empty = SearchOutput(memory={"results": []}, coverage=SEARCHED)
+    assert project_result(empty)["out_section_hits"] == "0"
     # An abstaining memory section keeps its hits as evidence, not as an answer; the
     # profile section answers nearly any query by meaning, so it is not counted.
     abstained = SearchOutput(
         memory={"abstain": True, "results": [{"memory_key": "a"}]},
         profile={"results": [{"label": "role"}]},
         tracker={"verdict": "duplicate", "results": [{"number": 7}]},
+        coverage=SEARCHED,
     )
     # The duplicate-check verdict answers whether a defect is filed, not a recall.
     assert project_result(abstained)["out_section_hits"] == "0"
@@ -566,3 +570,14 @@ def test_only_the_hits_a_reply_serves_reach_the_ledger() -> None:
     bag = rw.begin()
     _lowered("doc://unserved.md", "k")
     assert "out_marked_sections" not in request_work_columns(bag)
+
+
+def test_the_ledger_names_how_an_idempotency_key_answered_the_call() -> None:
+    from server.core import idempotency
+
+    bag = rw.begin()
+    assert "out_idempotent_replay" not in request_work_columns(bag)
+    idempotency.note("memory.update", "conflict")  # counted, not an answer the row names
+    assert "out_idempotent_replay" not in request_work_columns(bag)
+    idempotency.note("memory.update", "committed")
+    assert request_work_columns(bag)["out_idempotent_replay"] == "committed"

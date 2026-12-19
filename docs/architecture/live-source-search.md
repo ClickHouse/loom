@@ -32,7 +32,11 @@ checks, not an atomic lock on a remote document.
 ## Work bounds and coverage
 
 One five-second deadline covers account discovery, credential checkout, native
-search and final assembly. The leg considers at most three eligible registrations
+search and final assembly. On `search.query` the live search is one of the search's
+sections, so it also ends at the search's deadline, which comes first under the
+default `search.query` budget
+([unified search](../features/unified-search.md#sections-the-deadline-and-coverage)).
+The leg considers at most three eligible registrations
 in namespace/name order and returns at most ten hits in total. Each provider
 response is capped at the smaller of 256 KiB and the configured source response
 limit. There are no retries or pagination.
@@ -59,8 +63,17 @@ live search; the registration must contain a project UUID.
 
 Live search runs only on the first page, without tags, for queries of at most
 1,000 characters. It ignores memory retrieval recipes. An unavailable or timed-out
-leg contributes no live section and leaves indexed sections unchanged. Cancellation
-or failure of indexed search cancels and joins its owned live task.
+leg contributes no live section and leaves indexed sections unchanged. On
+`search.query` its coverage leg reads `unavailable` with `BACKEND_UNAVAILABLE` and no
+cause when the search fails or its hits fail the publication check, `cut_off` with
+`timeout` when no registration answered with a hit in time or the check ran past the
+deadline, `partial` with `timeout` when the deadline left registrations unasked after
+others answered, whose hits are served, and `skipped` with `not_configured` when the
+caller has no connected registration to search. It runs beside the indexed sections:
+one of them that fails reports its own leg and leaves the live search running. The
+search's deadline cancels a live search still running, whose leg then reads `cut_off`
+with `deadline` while the finished sections are served, and the caller's cancellation
+cancels it with every other section.
 
 ## Named sources on `knowledge.search`
 

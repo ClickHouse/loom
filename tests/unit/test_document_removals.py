@@ -253,6 +253,14 @@ async def test_a_removal_takes_a_privacy_cause(world: _World, cause: str) -> Non
         await _remove(["doc://a"], cause=cause)
 
 
+async def test_a_revoked_credential_removes_for_privacy(world: _World) -> None:
+    world.heads = {"doc://a": _head()}
+    result = await _remove(["doc://a"], cause="credential_revoked")
+    assert result.removed == ["doc://a"]
+    (rec,) = world.records("doc://a")
+    assert (rec["kind"], rec["cause"], rec["state"]) == ("privacy", "credential_revoked", "removed")
+
+
 async def test_a_removal_takes_at_most_its_addresses(world: _World) -> None:
     with pytest.raises(ValueError):
         await _remove([f"doc://{i}" for i in range(app.MAX_ADDRESSES + 1)])

@@ -210,6 +210,8 @@ async def test_lexical_union_pool_selects_the_rows_tags(monkeypatch: pytest.Monk
             self.sql = sql
             return [
                 {
+                    "agent": "a",
+                    "user_id": "-",
                     "memory_key": "k1",
                     "memory_type": "semantic",
                     "content_excerpt": "grace hash join",

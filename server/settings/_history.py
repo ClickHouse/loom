@@ -292,4 +292,17 @@ DEFAULT_CHANGES: tuple[DefaultChange, ...] = (
             "an upload now yields to the worker where it runs."
         ),
     ),
+    DefaultChange(
+        version="1.5.0",
+        name="knowledge_source_max_documents",
+        old=50_000,
+        new=500_000,
+        why=(
+            "A full listing reads each stored copy a bounded number of times, in address "
+            "ranges, and an incremental turn reads the copies at the addresses it lists, so "
+            "a source may hold ten times as many documents. A repository's checked-in "
+            "documents and a source assigned to a worker are held to the same bound, and "
+            "never more than 200,000."
+        ),
+    ),
 )

@@ -24,7 +24,7 @@ from server.core.ch_writes import committed_insert_settings
 from server.core.datetimes import utc_now
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.knowledge.domain.legal_holds import covered_sql
-from server.knowledge.domain.removals import Removal, record_doc_id
+from server.knowledge.domain.removals import STATES, Removal, record_doc_id
 
 TABLE: Final = "loom.document_removals"
 _NS: Final = "org = {org:String} AND namespace = {ns:String}"
@@ -252,6 +252,27 @@ async def deferred_uris(
         {"org": org, "ns": namespace, "name": source_name, "lim": DEFERRED_URIS_MAX},
     )
     return {str(r["source_uri"]) for r in rows}
+
+
+async def state_counts(
+    org: str,
+    namespace: str,
+    *,
+    cause: str,
+    source_name: str,
+    since: datetime,
+    ch: _CHClient | None = None,
+) -> dict[str, int]:
+    """How many of the source's records of `cause` changed since `since` are in each state."""
+    with own_write_reads():
+        rows = await (ch or _default_client()).query_all(
+            f"SELECT state, count() AS n FROM {TABLE} FINAL WHERE {_NS}"
+            " AND cause = {cause:String} AND source_name = {name:String}"
+            " AND changed_at >= {since:DateTime64(3, 'UTC')}"
+            f" GROUP BY state ORDER BY state LIMIT {len(STATES)}",
+            {"org": org, "ns": namespace, "cause": cause, "name": source_name, "since": since},
+        )
+    return {str(r["state"]): int(r["n"]) for r in rows}
 
 
 async def deferred_namespaces(*, ch: _CHClient | None = None) -> dict[tuple[str, str], int]:

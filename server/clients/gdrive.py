@@ -15,6 +15,7 @@ import asyncio
 import json
 import re
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
@@ -50,8 +51,11 @@ _FILE_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,256}")
 # Parent folders one listing query names, at most, so a query stays well inside the
 # store's query length.
 MAX_PARENTS = 50  # not a setting: a bound on one query, the same on every deployment
-# What a listing reads of each file.
-LISTED = "id,name,mimeType,modifiedTime,webViewLink,size"
+# What a listing reads of each file but its owners and permissions.
+_FILE_FIELDS = "id,name,mimeType,modifiedTime,webViewLink,size,createdTime"
+# What a listing reads of each file: its creation time and first owner's name are stamped
+# on its copy (a shared drive's files list no owner).
+LISTED = f"{_FILE_FIELDS},owners(displayName)"
 # What a probe's first listing page reads of each file.
 _PAGE_FIELDS = "id,name,mimeType,modifiedTime"
 # What a mirrored source reads of each permission (`domain.access_list`).
@@ -59,6 +63,11 @@ _PERMISSION_FIELDS = "type,role,emailAddress,domain,allowFileDiscovery,deleted,v
 # A listing that also reads each file's permissions; the store leaves them out for a
 # file the account cannot share, and for a shared drive's files (`file_permissions`).
 LISTED_WITH_PERMISSIONS = f"{LISTED},permissions({_PERMISSION_FIELDS})"
+# A crawl's listing, which also reads whether the listing person owns each file
+# (`source_crawl.crawl_access`): one `owners` selector, never two on the same field.
+CRAWL_LISTED = (
+    f"{_FILE_FIELDS},permissions({_PERMISSION_FIELDS}),owners(displayName,me,emailAddress)"
+)
 
 
 @dataclass(frozen=True)
@@ -161,6 +170,13 @@ async def require_drive(token: Credential, drive_id: str) -> None:
     if not valid_file_id(drive_id):
         raise ValueError("not a drive id")
     await bearer_get(get_client(), f"{_DRIVES_URL}/{drive_id}", token, f"shared drive {drive_id}")
+
+
+def owner_name(listed: Mapping[str, Any]) -> str:
+    """A listed file's first owner's display name; '' when the listing names none."""
+    owners = listed.get("owners")
+    first = owners[0] if isinstance(owners, list) and owners else None
+    return str(first.get("displayName") or "") if isinstance(first, Mapping) else ""
 
 
 def quoted(value: str) -> str:
@@ -458,6 +474,7 @@ async def download(token: Credential, file_id: str, *, max_bytes: int) -> bytes:
 
 
 __all__ = [
+    "CRAWL_LISTED",
     "LISTED",
     "LISTED_WITH_PERMISSIONS",
     "MAX_PARENTS",
@@ -481,6 +498,7 @@ __all__ = [
     "list_all",
     "list_files",
     "list_query",
+    "owner_name",
     "parse_service_account",
     "presentation",
     "quoted",

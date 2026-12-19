@@ -308,8 +308,8 @@ async def test_team_ids_come_from_the_row_and_the_sync_state_copy(
 async def test_in_postgres_mode_the_source_rows_and_sync_state_copies_are_read_from_postgres(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The source rows are the Postgres registry's, every one active or removed: ClickHouse's
-    registry table is not written in that mode."""
+    """The source rows are the Postgres registry's, every one active or removed:
+    ClickHouse's registry table is not written in that mode."""
     from server.core import pg, pg_cursors
     from server.knowledge.store import pg_sources
 

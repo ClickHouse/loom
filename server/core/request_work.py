@@ -126,6 +126,10 @@ class RequestWork:
     # The call was answered from a stored idempotent result: no handler ran, so the usage
     # meter does not bill it again (`server.observability.usage_meter`).
     replayed: bool = False
+    # How the call's idempotency key answered it (`idempotency.note`): `replayed` (the
+    # stored answer), `committed` (rebuilt from what an earlier send committed) or
+    # `refused` (the store did not answer); "" for none.
+    idempotent_replay: str = ""
     # Milliseconds the gates waited on what the op's budget does not price (the comment
     # above `OP_BUDGETS_P99_MS` lists them). The budget the request is judged by gains them
     # (`budgets.judged_budget_ms`).
@@ -309,9 +313,13 @@ def provider_wait() -> Iterator[None]:
 
 
 def provider_wait_ms() -> int:
-    """The time this request has waited on model providers; 0 outside a request."""
+    """The time this request has waited on model providers, a wait still in flight up to
+    now included; 0 outside a request."""
     bag = _current.get()
-    return int(bag.provider_wait_ms) if bag is not None else 0
+    if bag is None:
+        return 0
+    in_flight = time.perf_counter() - bag.provider_since if bag.provider_calls > 0 else 0.0
+    return int(bag.provider_wait_ms + in_flight * 1000.0)
 
 
 def admitted_scope() -> tuple[str, str] | None:
@@ -434,6 +442,13 @@ def mark_replayed() -> None:
 def replayed() -> bool:
     bag = _current.get()
     return bag is not None and bag.replayed
+
+
+def note_idempotent_replay(outcome: str) -> None:
+    """Note how the call's idempotency key answered it, for its ledger row."""
+    bag = _current.get()
+    if bag is not None:
+        bag.idempotent_replay = outcome
 
 
 def count_once(name: str) -> bool:
