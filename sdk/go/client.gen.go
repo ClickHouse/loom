@@ -92,6 +92,12 @@ type ApplySearch = wire.ApplySearch
 // ApplyTarget is a model used by Loom operations.
 type ApplyTarget = wire.ApplyTarget
 
+// ArchiveChannelCountOut is a model used by Loom operations.
+type ArchiveChannelCountOut = wire.ArchiveChannelCountOut
+
+// ArchiveCountsOut is a model used by Loom operations.
+type ArchiveCountsOut = wire.ArchiveCountsOut
+
 // AssistantAskInput is the request to assistant.ask.
 type AssistantAskInput = wire.AssistantAskInput
 
@@ -2510,6 +2516,9 @@ type KnowledgeSourceAddInput = wire.KnowledgeSourceAddInput
 // KnowledgeSourceAddOutput is the response from knowledge.source.add.
 type KnowledgeSourceAddOutput = wire.KnowledgeSourceAddOutput
 
+// KnowledgeSourceArchiveImport is a model used by Loom operations.
+type KnowledgeSourceArchiveImport = wire.KnowledgeSourceArchiveImport
+
 // KnowledgeSourceAssignedItem is a model used by Loom operations.
 type KnowledgeSourceAssignedItem = wire.KnowledgeSourceAssignedItem
 
@@ -2551,6 +2560,12 @@ type KnowledgeSourceExcludeOutput = wire.KnowledgeSourceExcludeOutput
 
 // KnowledgeSourceExclusion is a model used by Loom operations.
 type KnowledgeSourceExclusion = wire.KnowledgeSourceExclusion
+
+// KnowledgeSourceImportArchiveInput is the request to knowledge.source.import_archive.
+type KnowledgeSourceImportArchiveInput = wire.KnowledgeSourceImportArchiveInput
+
+// KnowledgeSourceImportArchiveOutput is the response from knowledge.source.import_archive.
+type KnowledgeSourceImportArchiveOutput = wire.KnowledgeSourceImportArchiveOutput
 
 // KnowledgeSourceInspectInput is the request to knowledge.source.inspect.
 type KnowledgeSourceInspectInput = wire.KnowledgeSourceInspectInput
@@ -9328,6 +9343,20 @@ func (s KnowledgeService) SourceExclude(ctx context.Context, name string, opts .
 	return callOperation[KnowledgeSourceExcludeOutput](s.client, ctx, "knowledge.source.exclude", in)
 }
 
+// SourceImportArchive calls knowledge.source.import_archive.
+// Use WithInput to supply additional request fields.
+func (s KnowledgeService) SourceImportArchive(ctx context.Context, name string, opts ...Option[KnowledgeSourceImportArchiveInput]) (*KnowledgeSourceImportArchiveOutput, error) {
+	in := applyOptions(opts)
+	in.Name = name
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSourceImportArchiveOutput](s.client, ctx, "knowledge.source.import_archive", in)
+}
+
 // SourceInspect calls knowledge.source.inspect.
 // Use WithInput to supply additional request fields.
 func (s KnowledgeService) SourceInspect(ctx context.Context, name string, opts ...Option[KnowledgeSourceInspectInput]) (*KnowledgeSourceInspectOutput, error) {
@@ -13838,6 +13867,7 @@ var operationPolicies = map[string]operationPolicy{
 	"knowledge.source.add":                   {idempotent: false, readOnly: false},
 	"knowledge.source.check":                 {idempotent: true, readOnly: false},
 	"knowledge.source.exclude":               {idempotent: false, readOnly: false},
+	"knowledge.source.import_archive":        {idempotent: false, readOnly: false},
 	"knowledge.source.inspect":               {idempotent: true, readOnly: true},
 	"knowledge.source.list":                  {idempotent: true, readOnly: true},
 	"knowledge.source.live":                  {idempotent: true, readOnly: true},

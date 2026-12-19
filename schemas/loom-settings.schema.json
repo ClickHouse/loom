@@ -4228,6 +4228,20 @@
           "type": "integer",
           "description": "Seconds a replaced chunk version of a document of class `imported` is kept before knowledge_retired_purge deletes it (a deleted one's, at least 90 days after the delete); 0 keeps every version, 1 to 3599 is refused. Other classes keep every version."
         },
+        "knowledge_revalidate_age_days": {
+          "default": 7,
+          "maximum": 90,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Days after its last check or write before the revalidation pass re-reads a copy."
+        },
+        "knowledge_revalidate_items_per_pass": {
+          "default": 1000,
+          "maximum": 20000,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Copies the revalidation pass at the end of a sync turn of a kind with a revalidator re-reads at most, oldest-checked first; 0 turns it off. At most the 20,000 a pass scans."
+        },
         "knowledge_search_fanout_kinds": {
           "default": "memory,collection,personal",
           "type": "string",
@@ -4282,6 +4296,19 @@
           "minimum": 1,
           "type": "integer",
           "description": "Mirrored reads require a complete listing and group observation within this many seconds; missing or older evidence admits nobody."
+        },
+        "knowledge_source_archive_jobs_max_per_org": {
+          "default": 2,
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Archive import jobs of one org that may be previewing, queued, running, waiting to undo or undoing at once; a dry run past it answers OVERLOADED (busy) and writes nothing."
+        },
+        "knowledge_source_archive_max_bytes": {
+          "default": 21474836480,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Bytes the upload parts of one chat archive import may hold together; a dry run past it is refused (ARCHIVE_TOO_LARGE) and reads no part's bytes."
         },
         "knowledge_source_governance_behind_interval_seconds": {
           "default": 30,

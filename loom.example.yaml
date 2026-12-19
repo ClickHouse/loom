@@ -3993,6 +3993,15 @@ settings:
   # the loss. A source of fewer than 20 copies is not held; 1 never holds. [live]
   # knowledge_source_absent_share_max: 0.1
 
+  # Copies the revalidation pass at the end of a sync turn of a kind with a revalidator
+  # re-reads at most, oldest-checked first; 0 turns it off. At most the 20,000 a pass
+  # scans. [live]
+  # knowledge_revalidate_items_per_pass: 1000
+
+  # Days after its last check or write before the revalidation pass re-reads a copy.
+  # [live]
+  # knowledge_revalidate_age_days: 7
+
   # Seconds a source assigned to a worker subject keeps its copies after its last turn
   # with no error (`sync.verified_at`). Keep it above
   # `knowledge_source_sync_full_interval_seconds` plus a turn's bound and one sweep.
@@ -4015,6 +4024,15 @@ settings:
   # as 50,000. A repository's checked-in documents and a source assigned to a worker
   # stay at most 200,000 whatever the value. [live]
   # knowledge_source_max_documents: 500000
+
+  # Bytes the upload parts of one chat archive import may hold together; a dry run past
+  # it is refused (ARCHIVE_TOO_LARGE) and reads no part's bytes. [live]
+  # knowledge_source_archive_max_bytes: 21474836480
+
+  # Archive import jobs of one org that may be previewing, queued, running, waiting to
+  # undo or undoing at once; a dry run past it answers OVERLOADED (busy) and writes
+  # nothing. [live]
+  # knowledge_source_archive_jobs_max_per_org: 2
 
   # Seconds after which a source's next pass lists every file, not only those changed
   # since the last one: what finds a file trashed or moved out of a folder. [live]

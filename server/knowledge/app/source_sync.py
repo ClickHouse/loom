@@ -59,6 +59,10 @@ listed again and its written files are skipped by revision. A listing that outla
 pass budget writes nothing (no time is left to write), so a source's listing must fit in
 one pass; the item and walk bounds keep it there.
 
+A turn of a kind whose listing cannot report a removal, a move or a child record's edit
+ends with that kind's revalidation pass (`revalidation`), which hands the kind's
+revalidator its oldest-checked copies and retires nothing.
+
 After the sync, the extraction leg mines into decision rows in the same namespace
 (`decision_extract.extract_document`, as `loom decisions extract` does) each of a
 namespace source's documents (a mirror's, and those of a source with `mine_decisions`
@@ -1104,7 +1108,11 @@ async def _kind_turn(
     src: KnowledgeSource, state: dict[str, str], run: Pass
 ) -> tuple[TurnResult, source_gate.Gate | None]:
     """The turn's own work in its draw scope, the connected credential checked around it:
-    how it ended, and the gate it opened. Raises SourceGone."""
+    how it ended, and the gate it opened. Its last phase is the kind's revalidation pass
+    (`revalidation`), in the same gate and on the same budget. Raises SourceGone."""
+    # Imported here: it builds on this module's turn types.
+    from server.knowledge.app import revalidation
+
     gate: source_gate.Gate | None = None
     try:
         if src.credential_mode == "connected":
@@ -1115,6 +1123,7 @@ async def _kind_turn(
             gate = await source_gate.open_gate(src, state)
         with source_gate.bound(gate), discussion_writes.pass_reads(run.suppressors, run.holds):
             turn = await _turn_of(src)(src, await _read_held(src, state), run)
+            await revalidation.run_phase(src, state, run, turn)
         if src.credential_mode == "connected":
             await ensure_current(src)
     except upstream_budget.Unavailable:
@@ -2599,6 +2608,7 @@ async def write_document(
             review_route="internal:source-sync",
             hidden=hidden,
             turn_map=turn_map,
+            embed_path="discussion" if turn_map is not None else "sync",
         )
     return True
 

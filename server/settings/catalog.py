@@ -3324,6 +3324,11 @@ class KnowledgeSettings(BaseModel):
     # of them until `knowledge.source.sync_now` with `accept_absent` accepts the loss. A source
     # of fewer than 20 copies is not held; 1 never holds.
     knowledge_source_absent_share_max: Annotated[float, LIVE] = Field(default=0.10, ge=0.0, le=1.0)
+    # Copies the revalidation pass at the end of a sync turn of a kind with a revalidator
+    # re-reads at most, oldest-checked first; 0 turns it off. At most the 20,000 a pass scans.
+    knowledge_revalidate_items_per_pass: Annotated[int, LIVE] = Field(default=1000, ge=0, le=20_000)
+    # Days after its last check or write before the revalidation pass re-reads a copy.
+    knowledge_revalidate_age_days: Annotated[int, LIVE] = Field(default=7, ge=1, le=90)
     # Seconds a source assigned to a worker subject keeps its copies after its last turn with no
     # error (`sync.verified_at`). Keep it above `knowledge_source_sync_full_interval_seconds` plus a
     # turn's bound and one sweep. Lowering it retires the copies of sources not verified within it.
@@ -3347,6 +3352,12 @@ class KnowledgeSettings(BaseModel):
     # value as 50,000. A repository's checked-in documents and a source assigned to a
     # worker stay at most 200,000 whatever the value.
     knowledge_source_max_documents: Annotated[int, LIVE] = Field(default=500_000, ge=1)
+    # Bytes the upload parts of one chat archive import may hold together; a dry run past it
+    # is refused (ARCHIVE_TOO_LARGE) and reads no part's bytes.
+    knowledge_source_archive_max_bytes: Annotated[int, LIVE] = Field(default=21_474_836_480, ge=1)
+    # Archive import jobs of one org that may be previewing, queued, running, waiting to
+    # undo or undoing at once; a dry run past it answers OVERLOADED (busy) and writes nothing.
+    knowledge_source_archive_jobs_max_per_org: Annotated[int, LIVE] = Field(default=2, ge=1, le=100)
     # Seconds after which a source's next pass lists every file, not only those
     # changed since the last one: what finds a file trashed or moved out of a folder.
     knowledge_source_sync_full_interval_seconds: Annotated[int, LIVE] = Field(default=86400, ge=900)
@@ -8398,6 +8409,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # One read of the named copies, the list's row and one knowledge.bulk_delete of
     # at most 100 documents. Not measured.
     "knowledge.source.exclude": 5000,
+    # The fleet read, one batch read of the upload parts, two lease claims, a few keyed
+    # reads of the source, its jobs and the org's jobs, and three inserts. Not measured.
+    "knowledge.source.import_archive": 3000,
     "knowledge.source.inspect": 400,
     "knowledge.source.list": 300,
     "knowledge.source.live": 8000,

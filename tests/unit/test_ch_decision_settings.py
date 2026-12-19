@@ -230,6 +230,14 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ["kb://acme/notes.md"],
         ch=c,  # type: ignore[arg-type]
     ),
+    "source revalidation page": lambda c: source_store.revalidation_page(
+        "acme",
+        "docs",
+        "source:notes",
+        "",
+        500,
+        ch=c,  # type: ignore[arg-type]
+    ),
     "source document count": lambda c: source_store.count_documents(
         "acme", "docs", "source:notes", ch=c
     ),  # type: ignore[arg-type]

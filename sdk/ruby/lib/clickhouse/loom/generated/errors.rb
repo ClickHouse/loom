@@ -30,6 +30,16 @@ module ClickHouse
       CODE = "ANALYSIS_UNAVAILABLE"
     end
 
+    # `ARCHIVE_KIND_UNSUPPORTED`: Server code
+    class ArchiveKindUnsupported < Error
+      CODE = "ARCHIVE_KIND_UNSUPPORTED"
+    end
+
+    # `ARCHIVE_TOO_LARGE`: Server code
+    class ArchiveTooLarge < Error
+      CODE = "ARCHIVE_TOO_LARGE"
+    end
+
     # `ASSISTANT_SELF_CALL`: HTTP 403. An assistant answer's own token, or a token delegated from one, asked the assistant: the assistant never calls itself (docs/architecture/assistant.md).
     class AssistantSelfCall < Error
       CODE = "ASSISTANT_SELF_CALL"
@@ -555,6 +565,11 @@ module ClickHouse
       CODE = "IDENTITY_INDEX_OFF"
     end
 
+    # `IMPORT_IN_PROGRESS`: HTTP 409. 409 — the document source already has an archive import job previewing, queued, running, cancelling, waiting to undo or undoing (`job_id`, `state`).
+    class ImportInProgress < Error
+      CODE = "IMPORT_IN_PROGRESS"
+    end
+
     # `INDEXED_ELSEWHERE`: Server code
     class IndexedElsewhere < Error
       CODE = "INDEXED_ELSEWHERE"
@@ -683,6 +698,16 @@ module ClickHouse
     # `MODEL_VALIDATION_FAILED`: Server code
     class ModelValidationFailed < Error
       CODE = "MODEL_VALIDATION_FAILED"
+    end
+
+    # `MODES_CONFLICT`: Server code
+    class ModesConflict < Error
+      CODE = "MODES_CONFLICT"
+    end
+
+    # `MODE_REQUIRED`: Server code
+    class ModeRequired < Error
+      CODE = "MODE_REQUIRED"
     end
 
     # `NAMESPACE_CLAIMED`: Server code
@@ -1260,7 +1285,7 @@ module ClickHouse
       CODE = "SOURCE_QUOTA"
     end
 
-    # `SOURCE_REPLACED`: HTTP 409. 409 — the document source was removed and added again as another source during the call (an update's or a rotate's probe, a sync request, a push confirmation); act on the current one.
+    # `SOURCE_REPLACED`: HTTP 409. 409 — the document source was removed and added again as another source during the call (an update's or a rotate's probe, a sync request, a push confirmation, an archive import); act on the current…
     class SourceReplaced < Error
       CODE = "SOURCE_REPLACED"
     end
@@ -1397,6 +1422,8 @@ module ClickHouse
       "ADMISSION_CONTENDED" => AdmissionContended,
       "AMBIGUOUS_KEY" => AmbiguousKey,
       "ANALYSIS_UNAVAILABLE" => AnalysisUnavailable,
+      "ARCHIVE_KIND_UNSUPPORTED" => ArchiveKindUnsupported,
+      "ARCHIVE_TOO_LARGE" => ArchiveTooLarge,
       "ASSISTANT_SELF_CALL" => AssistantSelfCall,
       "ASSISTANT_UNAVAILABLE" => AssistantUnavailable,
       "ASSISTANT_UPSTREAM_FAILED" => AssistantUpstreamFailed,
@@ -1502,6 +1529,7 @@ module ClickHouse
       "IDEMPOTENT_TAKEN_OVER" => IdempotentTakenOver,
       "IDENTITY_INCOMPLETE" => IdentityIncomplete,
       "IDENTITY_INDEX_OFF" => IdentityIndexOff,
+      "IMPORT_IN_PROGRESS" => ImportInProgress,
       "INDEXED_ELSEWHERE" => IndexedElsewhere,
       "INTEGRATION_NOT_CONFIGURED" => IntegrationNotConfigured,
       "INTERNAL_ERROR" => InternalError,
@@ -1528,6 +1556,8 @@ module ClickHouse
       "MODEL_CHANGE_IN_PROGRESS" => ModelChangeInProgress,
       "MODEL_ENDPOINT_INSECURE" => ModelEndpointInsecure,
       "MODEL_VALIDATION_FAILED" => ModelValidationFailed,
+      "MODES_CONFLICT" => ModesConflict,
+      "MODE_REQUIRED" => ModeRequired,
       "NAMESPACE_CLAIMED" => NamespaceClaimed,
       "NAMESPACE_HAS_ADMIN" => NamespaceHasAdmin,
       "NAMESPACE_HOLDS_ASSIGNED_SOURCE" => NamespaceHoldsAssignedSource,

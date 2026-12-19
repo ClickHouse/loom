@@ -5972,6 +5972,11 @@ fn knowledge_source_inspect() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.inspect:card"
     );
+    assert_eq!(
+        encoded["archive_imports"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.source.inspect:archive_imports"
+    );
 }
 #[test]
 fn knowledge_source_add() {
@@ -6447,6 +6452,25 @@ fn knowledge_source_set_rules() {
         encoded["removed"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.source.set_rules:removed"
+    );
+}
+#[test]
+fn knowledge_source_import_archive() {
+    let value: clickhouse_loom::KnowledgeSourceImportArchiveInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"name\":\"sample\"}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::KnowledgeSourceImportArchiveOutput = serde_json::from_str(
+        "{\"name\":\"sample\",\"job\":{\"job_id\":\"sample\",\"state\":\"sample\"}}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["starts_after"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.source.import_archive:starts_after"
     );
 }
 #[test]

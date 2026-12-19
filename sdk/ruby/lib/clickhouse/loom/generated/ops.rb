@@ -243,6 +243,7 @@ module ClickHouse
         "knowledge.source.add" => OpSpec.new("knowledge.source.add", "knowledge", "source_add", false, false, "writer", "experimental", %w[org namespace name kind items links config include credential_mode crawl_options credential mine_decisions repo members_notified backfill_days retention rules recording_links description tags item_descriptions item_tags authority dry_run].freeze, %w[org namespace name kind].freeze),
         "knowledge.source.check" => OpSpec.new("knowledge.source.check", "knowledge", "source_check", true, false, "writer", "experimental", %w[org namespace name].freeze, %w[org namespace name].freeze),
         "knowledge.source.exclude" => OpSpec.new("knowledge.source.exclude", "knowledge", "source_exclude", false, false, "writer", "experimental", %w[org namespace name add remove].freeze, %w[org namespace name].freeze),
+        "knowledge.source.import_archive" => OpSpec.new("knowledge.source.import_archive", "knowledge", "source_import_archive", false, false, "admin", "experimental", %w[org namespace name upload_ids channels since until dry_run cancel_job].freeze, %w[org namespace name].freeze),
         "knowledge.source.inspect" => OpSpec.new("knowledge.source.inspect", "knowledge", "source_inspect", true, true, "viewer", "experimental", %w[org namespace name].freeze, %w[org namespace name].freeze),
         "knowledge.source.list" => OpSpec.new("knowledge.source.list", "knowledge", "source_list", true, true, "viewer", "experimental", %w[org namespace].freeze, %w[org namespace].freeze),
         "knowledge.source.live" => OpSpec.new("knowledge.source.live", "knowledge", "source_live", true, true, "viewer", "experimental", %w[org namespace name resource_id].freeze, %w[org namespace name resource_id].freeze),
@@ -2274,6 +2275,13 @@ module ClickHouse
         # Required: org, namespace, name.
         def source_exclude(body = nil, request_options: nil, **fields)
           call_op("knowledge.source.exclude", body, fields, request_options)
+        end
+
+        # `knowledge.source.import_archive` (admin, experimental).
+        # Preview or cancel a chat source's import of its platform's workspace export: one
+        # Required: org, namespace, name.
+        def source_import_archive(body = nil, request_options: nil, **fields)
+          call_op("knowledge.source.import_archive", body, fields, request_options)
         end
 
         # `knowledge.source.inspect` (viewer, read-only, experimental).

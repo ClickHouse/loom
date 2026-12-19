@@ -266,6 +266,81 @@ resources the server named as changed
 No pass polls an assigned source: its worker subject runs its turns, and one run of the
 worker starts at most 8.
 
+### Revalidation
+
+Some kinds list or feed changes in a way that cannot report a deletion, a move, or an edit
+to a child record that leaves the parent's revision alone. Such a kind registers a
+revalidator (`server/knowledge/app/revalidation.py`), and each turn of one of its sources
+ends with a revalidation pass: the turn's last phase, inside the turn's sync gate and on
+the turn's [upstream budget](upstream-budgets.md). The pass runs only after a turn that
+ended `ok`, while the pass's document and time bounds are not reached. A mirrored source
+runs none.
+
+- **What it hands over.** The pass reads the source's copies in address order from where
+  the last pass stopped, 500 addresses a read and at most 40 reads a pass, so a source
+  full of young or unselected copies costs one turn 20,000 copies scanned at most. It
+  hands the revalidator up to `LOOM_KNOWLEDGE_REVALIDATE_ITEMS_PER_PASS` copies (1,000,
+  at most 20,000; 0 turns the pass off) that are due and that the revalidator selects.
+- **When a copy is due.** Its last write, when its live version was written, and its last
+  check are both at least `LOOM_KNOWLEDGE_REVALIDATE_AGE_DAYS` (7) old. The pass walks
+  the source in rotations, each a walk of every address over as many passes as it takes,
+  and keeps one mark per pass: the address the pass is done with and the time the pass
+  started. The previous rotation re-read an address no later than its first mark at or
+  past the address plus `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`, the longest a
+  pass runs, so that bound is never early and no copy is re-read within the age of its
+  check. A rotation keeps at most 24 marks; past that it drops every second one and
+  keeps the last, which only makes the bound later.
+- **Oldest-checked first.** Each rotation visits the addresses in the order the previous
+  one did, so the next due copy is the oldest-checked one left, and the first copy
+  checked within the age ends the pass. A new rotation starts once the age has passed
+  since the previous one started. A copy written after the previous rotation passed its
+  address waits while it is young and is re-read in the next rotation, so with enough
+  budget each copy is re-read within twice the age of its last check or write.
+- **Budget and time.** The revalidator draws each upstream call from a scope of the
+  pass's own on the turn's budget. The pass checks the turn's bounds before each page it
+  reads, and the revalidator before each copy. A budget store that stops answering
+  during the pass ends the pass `rate_limited` and leaves the turn's status as it was;
+  one that stopped answering during the turn ends the turn
+  `upstream_budget_unavailable`, and no pass runs. The pass gets only the time
+  the turn left, so a source with a backlog revalidates once its turns have caught up.
+- **What the revalidator answers.** It works through the copies in the order given and
+  says how far it got, from the first: `checked`, of which `changed` it wrote again,
+  `skipped`, `gone` and `moved`. A copy is `gone` only when the upstream answered 404 or
+  410 for it; a 401, a 403, a 5xx, a timeout, a rate limit or absence from a listing is
+  never `gone`. A changed child record is written through the kind's own write path as a
+  new version, with the turn's provenance. A write refused for that copy alone (another
+  writer holds the address, the exclusion list names it, a required suite holds the new
+  text, the write is invalid) is recorded as the sync records it for one item and counted
+  `skipped`, so one copy cannot hold the rotation in place. A rate limit, a budget
+  refusal past the scope's wait or a budget store that cannot answer ends the call
+  `rate_limited`, and the turn's bounds end it `deadline`.
+- **What the pass keeps.** A pass the revalidator ended early moves the cursor only over
+  the copies it got through, so the first copy it did not reach is handed first next
+  time. A copy reported gone or moved is counted and kept as stored: the pass retires
+  nothing and writes no alias. A kind with a complete listing retires an absent copy
+  through that listing.
+- **Failures.** A failure that is not one copy's, such as a store failure, is logged with
+  the source's id and the error's type, counted as `error`, and leaves the rotation as
+  stored; the turn's status stands, and the next turn tries again.
+- **State.** The rotation is kept in the source's sync state under `revalidate`: `after`,
+  `rotation_started_at`, `marks`, the previous rotation's start, end and marks, and
+  `last`, the last pass's outcome (`complete`, `partial` or `error`) with its counts. It
+  holds addresses and times, never text; a key it does not know is kept as stored. One
+  `info` line per pass gives the counts and no address, and `loom.knowledge.revalidation`
+  counts the outcomes by kind ([telemetry](../features/observability/telemetry.md#backlogs-and-process-state)).
+  Each statement of the pass, the revalidator's writes included, carries the turn's
+  `log_comment` with ` knowledge.revalidation` appended as its third word, so
+  `splitByChar(' ', log_comment)[3] = 'knowledge.revalidation'` finds them in
+  `system.query_log`, a statement digest or call site appended after it included
+  ([query attribution](clickhouse.md#query-attribution)).
+
+A kind registers at import, with `revalidation.register(...)` and an object that has
+`kind`, `selects(copy)` and `revalidate(src, copies, run)`; a second registration for a
+kind raises. Each `RevalidationCopy` carries the copy's address, item id, revision, link,
+when its live version was written and the string values of its metadata, never its text.
+`run.turn` is the turn's record, which the kind's write path takes, and `run.cut_by()`
+names the turn's bound once it is reached.
+
 ## A source a worker syncs for an agent
 
 An agent that runs beside an account host has no person to own a source and no
@@ -3008,9 +3083,49 @@ it once the reaction was cleared, and keeps it waiting while the controls cannot
 ### Archive import
 
 An archive import loads a Slack workspace export, held as upload parts, into the
-addresses live sync writes. No op starts one. Loom holds what every live process must run
-before a job exists: the job table, the rule that reads a job's state, the hold on a job's
-upload parts and the guard that keeps live sync off an imported copy.
+addresses live sync writes. A namespace admin records one as a job with
+`knowledge.source.import_archive` and its dry run. No sync worker turn takes a job on
+yet: a recorded job stays `previewing`, or `cancelling` after a cancel, until it stalls
+after seven days, and holds its source's one open job until then. The op writes a job
+only once every live process runs the migration that brings the job table, the rule that
+reads a job's state, the hold on a job's upload parts and the guard that keeps live sync
+off an imported copy.
+
+**The op.** `server/knowledge/app/archive_import.py` serves two modes, `dry_run` with
+`upload_ids` and `cancel_job`; a call sends exactly one (`MODE_REQUIRED`,
+`MODES_CONFLICT`). It refuses before it writes anything, in this order:
+
+1. The fleet gate: 503 `rollout_incomplete` until every live process runs the job table's
+   migration.
+2. The mode. A dry run with no `upload_ids` is a probe: it answers 503 `busy` while the org
+   is at its job cap, else 422 `MODE_REQUIRED` with `max_bytes` and `max_parts`, so a
+   client learns both before it uploads.
+3. The source's kind: only a chat source imports (`ARCHIVE_KIND_UNSUPPORTED`).
+4. The upload parts, read in one batch: each must be the caller's own upload in the
+   source's namespace (else 404, with the same body for another writer's, another
+   namespace's or an unknown id) and unexpired (409), as an ingest checks its upload.
+5. The export's size against `knowledge_source_archive_max_bytes` (`ARCHIVE_TOO_LARGE`).
+6. Under the org's claim and then the namespace's sources lease, the order every writer of
+   a job takes them, with the source read again (`SOURCE_REPLACED`): the source's one open
+   job (409 `IMPORT_IN_PROGRESS`, naming it) and the org's active jobs against
+   `knowledge_source_archive_jobs_max_per_org` (503 `busy`, retry in 60 s). A state this
+   build does not know counts toward both. A claim held past 5 s answers `busy` too.
+
+A dry run then cancels the source's previewed jobs nobody confirmed (reason
+`superseded`), writes a `previewing` job and its `preview` decision, asks the source for a
+turn and audits `knowledge.source.archive_import.preview`. The job has no expiry until
+its preview ends; from its insert it holds its parts. A cancel writes a `cancel` decision
+on a previewing, previewed, queued or running job of the source, asks for a turn when the
+worker must stop it (a previewing or running job), and audits
+`knowledge.source.archive_import.cancel`; a job in any other state is answered as it is.
+A job of another source, an earlier source of the name or another namespace answers as an
+unknown id. `knowledge.source.inspect` lists a chat source's newest five jobs in
+`archive_imports` to the namespace's admins, and `[]` to anyone else. A source's removal
+writes a `cancel` with reason `source_removed` on each of its open and previewed jobs
+under the sources lease. A job in a state this build knows then reads ended at once and
+frees its parts (a job whose undo waits or runs reads the ended state under the undo); a
+job in a later build's state is ended by that build. A failure there is logged and the
+removal goes on, and a job it left open stalls after seven days.
 
 **Jobs.** `loom.knowledge_source_archive_imports`
 (`server/knowledge/store/archive_imports.py`) holds one `job` row per job, one row per
@@ -3183,6 +3298,9 @@ requests. That design has to answer what this page found:
   `copies_withheld_at`, `copies_delete_at` and `copies_withheld`; `list` answers
   `copy_counts.withheld_sources`
   ([copies of a connection nobody verified](#copies-of-a-connection-nobody-verified)).
+  `knowledge.source.import_archive` records a chat source's archive import as a dry run
+  job, or cancels one, for a namespace admin over HTTP or an SDK, and `inspect` lists the
+  source's jobs to its admins ([archive import](#archive-import)).
   Python and TypeScript SDKs are regenerated.
 - **CLI.** `loom knowledge source add|update|list --namespace <ns> --link <url>...`
   (`--credential-file`, `--connected`), `loom knowledge source assign` (`--dry-run`
@@ -3514,6 +3632,11 @@ statements and census keys against these, and its tests pin each one:
   the share in a turn. The observations a turn has carried are counted under the turn's
   id, so a commit of the same turn answered by a build without the rule leaves no count
   for the next turn.
+- **Revalidation.** The rotation is a key of a state row both builds write, so it needs no
+  migration: a build without the pass runs none and writes the key back as it read it,
+  so the rotation pauses on that build's turns
+  ([revalidation](#revalidation)). Both builds take the source's turn lease, so a pass
+  never overlaps a turn of the other build.
 
 Each implementing pull request adds its rule to [rolling upgrades](rolling-upgrades.md),
 and pins this section's N-1 behaviour with a test that runs today's `check`, `rotate`,
@@ -3535,19 +3658,23 @@ and pins this section's N-1 behaviour with a test that runs today's `check`, `ro
 
 ## Settings
 
-| Setting                                              | Default | Meaning                                                                                                    |
-| ---------------------------------------------------- | ------- | ---------------------------------------------------------------------------------------------------------- |
-| `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`            | 3600    | a source's listing or group members row older than this admits nobody                                      |
-| `LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS`                | 500000  | a source's stored documents plus the new ones a turn writes; at it a turn tries no new file                |
-| `LOOM_KNOWLEDGE_CONNECTED_SOURCES_MAX_PER_PERSON`    | 8       | a person's connected and worker sources in one namespace                                                   |
-| `LOOM_KNOWLEDGE_CONNECTED_SOURCES_MAX_PER_NAMESPACE` | 64      | a namespace's connected and worker sources                                                                 |
-| `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED`            | false   | mirrored sources may be added; set once every Loom client and hook honours `mirrored: true`                |
-| `LOOM_KNOWLEDGE_SOURCE_MIRROR_DOCUMENTS_PER_PASS`    | 40      | documents a pass fetches, writes and retires for mirrored sources, apart from the namespace sources' bound |
-| `LOOM_KNOWLEDGE_SOURCE_ABSENT_SHARE_MAX`             | 0.10    | the share of an assigned source's copies one full turn may retire as `absent`; above it none is retired    |
-| `LOOM_KNOWLEDGE_SOURCE_REVOKED_PURGE_DAYS`           | 10      | days a Slack token may stay revoked before its source's copies are deleted for good; 1 to 14               |
-| `LOOM_CONNECT_GDRIVE_CLIENT_ID`, `_SECRET`           | unset   | the shared-folder store's OAuth client; unset, those connections are off                                   |
-| `LOOM_CONNECT_NOTION_CLIENT_ID`, `_SECRET`           | unset   | the page store's public integration                                                                        |
-| `LOOM_CONNECT_LINEAR_CLIENT_ID`, `_SECRET`           | unset   | the project tracker's OAuth application                                                                    |
+| Setting                                              | Default     | Meaning                                                                                                    |
+| ---------------------------------------------------- | ----------- | ---------------------------------------------------------------------------------------------------------- |
+| `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`            | 3600        | a source's listing or group members row older than this admits nobody                                      |
+| `LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS`                | 500000      | a source's stored documents plus the new ones a turn writes; at it a turn tries no new file                |
+| `LOOM_KNOWLEDGE_SOURCE_ARCHIVE_MAX_BYTES`            | 21474836480 | the upload parts of one archive import together; past it a dry run is refused                              |
+| `LOOM_KNOWLEDGE_SOURCE_ARCHIVE_JOBS_MAX_PER_ORG`     | 2           | an org's archive import jobs previewing, queued, running, waiting to undo or undoing at once               |
+| `LOOM_KNOWLEDGE_CONNECTED_SOURCES_MAX_PER_PERSON`    | 8           | a person's connected and worker sources in one namespace                                                   |
+| `LOOM_KNOWLEDGE_CONNECTED_SOURCES_MAX_PER_NAMESPACE` | 64          | a namespace's connected and worker sources                                                                 |
+| `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED`            | false       | mirrored sources may be added; set once every Loom client and hook honours `mirrored: true`                |
+| `LOOM_KNOWLEDGE_SOURCE_MIRROR_DOCUMENTS_PER_PASS`    | 40          | documents a pass fetches, writes and retires for mirrored sources, apart from the namespace sources' bound |
+| `LOOM_KNOWLEDGE_SOURCE_ABSENT_SHARE_MAX`             | 0.10        | the share of an assigned source's copies one full turn may retire as `absent`; above it none is retired    |
+| `LOOM_KNOWLEDGE_SOURCE_REVOKED_PURGE_DAYS`           | 10          | days a Slack token may stay revoked before its source's copies are deleted for good; 1 to 14               |
+| `LOOM_KNOWLEDGE_REVALIDATE_ITEMS_PER_PASS`           | 1000        | copies one [revalidation pass](#revalidation) hands its kind's revalidator; 0 turns the pass off           |
+| `LOOM_KNOWLEDGE_REVALIDATE_AGE_DAYS`                 | 7           | days after its last check or write before the revalidation pass re-reads a copy                            |
+| `LOOM_CONNECT_GDRIVE_CLIENT_ID`, `_SECRET`           | unset       | the shared-folder store's OAuth client; unset, those connections are off                                   |
+| `LOOM_CONNECT_NOTION_CLIENT_ID`, `_SECRET`           | unset       | the page store's public integration                                                                        |
+| `LOOM_CONNECT_LINEAR_CLIENT_ID`, `_SECRET`           | unset       | the project tracker's OAuth application                                                                    |
 
 The redirect URI to register with each store is
 `<LOOM_PUBLIC_BASE_URL>/v1/connect/<kind>/callback`.
@@ -3617,6 +3744,8 @@ The redirect URI to register with each store is
   `server/knowledge/domain/source_exclusions.py` and
   `server/knowledge/store/source_exclusions.py`: a source's exclusion list, its op, its
   row and what the turn ops ask of it.
+- `server/knowledge/app/revalidation.py` and `server/knowledge/domain/revalidation.py`:
+  the revalidation pass, its registry and its rotation.
 - `server/knowledge/app/source_access.py`: the permission check and the mirror legs.
 - `server/knowledge/app/connection_routes.py`: the browser consent routes.
 - `server/clients/gdrive.py`, `notion.py`, `linear.py`, `recording.py`: the stores.
@@ -3976,6 +4105,20 @@ Each implementing pull request lists its own; these pin the model:
 - Worker: `source_worker/tests/test_sync_engine.py`: the commits that report absent
   documents declare the whole number the listing no longer names, and a turn told its
   retirement is held sends no further `absent` observation.
+- Unit: `tests/unit/test_revalidation_rotation.py`, `tests/unit/test_revalidation_core.py`
+  and `tests/unit/test_revalidation_turn.py`: of 2,500 copies, a pass hands at most the
+  setting, oldest-checked first, and stops at the first copy checked within the age; a
+  young copy waits and an unselected one is never handed; a refused, held or invalid
+  write is skipped and the cursor passes it; a gone or moved copy is kept; a pass the
+  revalidator or the budget stops resumes at the first copy it did not reach; a failure,
+  a budget store outage during the pass included, leaves the rotation as stored and the
+  turn `ok`; a key a later build adds stays; no pass runs after a failed turn, for a
+  mirror, for a kind with no revalidator or with the setting at 0; a page of retired
+  addresses ends nothing; a whole turn runs the pass on its budget.
+- Integration: `tests/integration/test_revalidation_ch.py`: a page reads only the
+  source's own live copies, in order, past a retired one, with the condition cache off and
+  near its own range with 200,000 more of the source's copies after it; a whole sync turn
+  writes a changed record as a new version and retires nothing.
 
 ## Related
 

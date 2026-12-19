@@ -9660,6 +9660,115 @@ export interface KnowledgeSourceExcludeOutput {
   retired?: string[];
 }
 
+export interface KnowledgeSourceImportArchiveInput {
+  /** The org. */
+  org: string;
+  /** The namespace the source's documents live in. */
+  namespace: string;
+  /** The source name. */
+  name: string;
+  /** The export's parts in order, each from POST /v1/knowledge.upload by the caller in this namespace; needed with dry_run. */
+  upload_ids?: string[];
+  /** Channel ids to import; default every channel the source reads live. */
+  channels?: string[];
+  /** Import messages (of a thread, its root) at or after this time; default the export's start. */
+  since?: string | null;
+  /** Import messages (of a thread, its root) before this time; default the source's read floor. */
+  until?: string | null;
+  /** Record a previewing job for the export; its counts, preview_sha256 and expiry appear once a sync turn has read the export. Writes no document. */
+  dry_run?: boolean;
+  /** The id of the source's job to stop; what it wrote stays. Nothing else may be sent with it. */
+  cancel_job?: string;
+}
+
+export interface KnowledgeSourceArchiveImport {
+  /** The job's id, 'ai_' and 24 hex digits. */
+  job_id: string;
+  /** previewing, previewed, expired, superseded, refused, queued, running, cancelling, cancelled, done, failed or stalled; a later server may add states. */
+  state: string;
+  /** The code the job ended on: archive_wrong_workspace, archive_unreadable, archive_parts_missing, job_stalled or leg_failed; '' when none. */
+  error?: string;
+  /** The reason code under error, such as bad_zip, too_many_members or part_not_found; '' when none. */
+  error_reason?: string;
+  /** Why the job waits: screen_unavailable, participants_unreadable or publication_pending; '' when it does not. */
+  paused_reason?: string;
+  /** Who started the job with a dry run. */
+  requested_by?: string;
+  /** Who cancelled the job; '' when nobody did. */
+  cancelled_by?: string;
+  /** When the dry run recorded the job, ISO UTC. */
+  created_at?: string;
+  /** When the job's work started, ISO UTC; '' before. */
+  started_at?: string;
+  /** When the job ended, ISO UTC; '' while it is open. */
+  ended_at?: string;
+  /** The dry run's counts; null until the preview is done. */
+  preview?: ArchiveCountsOut | null;
+  /** The hash a confirm of the preview names; '' until the preview is done. */
+  preview_sha256?: string;
+  /** When the preview stops taking a confirm, ISO UTC; '' before it is done. */
+  preview_expires_at?: string;
+  /** The job's counts so far. */
+  counts?: ArchiveCountsOut;
+}
+
+export interface ArchiveCountsOut {
+  /** Channels the export lists. */
+  channels_found?: number;
+  /** Channels the import reads. */
+  channels_importable?: number;
+  /** Messages in the day files read: those of the channels the import reads; a channel skipped whole is counted in not_read. */
+  messages?: number;
+  /** Threads among the messages read. */
+  threads?: number;
+  /** Documents to write (preview) or written (run). */
+  documents?: number;
+  /** Documents whose address live sync already holds. */
+  documents_held_live?: number;
+  /** Day files of the export's channels; 0 until the job has read the export's listing. */
+  days_total?: number;
+  /** Day files the job is past: a channel skipped whole at once, a channel it reads as its thread index pass reads them; progress only. */
+  days_read?: number;
+  /** Messages per skip reason, from the day files read. */
+  skipped?: Record<string, number>;
+  /** Day files per reason that were never read: direct and group conversations (conversation_not_read), files over the size bound (member_too_large), and every day f */
+  not_read?: Record<string, number>;
+  /** At most 500, most messages first, then most day files. */
+  by_channel?: ArchiveChannelCountOut[];
+  /** Channels left out of by_channel. */
+  channels_omitted?: number;
+  /** The oldest message counted, ISO UTC; '' for none. */
+  oldest_at?: string;
+  /** The newest message counted, ISO UTC; '' for none. */
+  newest_at?: string;
+}
+
+export interface ArchiveChannelCountOut {
+  /** The channel's id. */
+  channel_id: string;
+  /** The channel's name in the export. */
+  name?: string;
+  /** Why the channel imports nothing (a skip reason); '' when it imports. */
+  reason?: string;
+  /** For not_read_live: not_held when the source does not hold the channel, else the source's follow status of it (pending_notice, stopped, capped, overlap); '' othe */
+  live_status?: string;
+  /** Messages read in the channel's day files. */
+  messages?: number;
+  /** Documents to write (preview) or written (run). */
+  documents?: number;
+  /** Day files of a channel skipped whole, never read; 0 for a channel the import read. */
+  days?: number;
+}
+
+export interface KnowledgeSourceImportArchiveOutput {
+  /** The source name. */
+  name: string;
+  /** The job the call recorded or stopped. */
+  job: KnowledgeSourceArchiveImport;
+  /** When the source's next turn may start, ISO UTC; '' when none was requested. */
+  starts_after?: string;
+}
+
 export interface KnowledgeSourceInspectInput {
   /** The org. */
   org: string;
@@ -9934,6 +10043,8 @@ export interface KnowledgeSourceInspectOutput {
   decisions?: SourceDecisions;
   /** The source's card: the admin's description, tags and grade, and to a namespace admin its item descriptions, item tags and the lint findings on it; null when it  */
   card?: SourceCardSummary | null;
+  /** A chat source's newest five archive import jobs, newest first; namespace admins only, [] for anyone else. */
+  archive_imports?: KnowledgeSourceArchiveImport[];
 }
 
 export interface KnowledgeSourceListInput {
@@ -17252,7 +17363,7 @@ export interface OpsIncidentsInput {
 }
 
 export interface OpsIncident {
-  kind: "readiness" | "provider" | "worker" | "requests";
+  kind: "readiness" | "provider" | "worker" | "requests" | "quota";
   subject: string;
   severity: "warn" | "error";
   detail: string;
@@ -21129,6 +21240,7 @@ export type OpName =
   | "knowledge.source.add"
   | "knowledge.source.check"
   | "knowledge.source.exclude"
+  | "knowledge.source.import_archive"
   | "knowledge.source.inspect"
   | "knowledge.source.list"
   | "knowledge.source.live"
@@ -21681,6 +21793,7 @@ export interface OpMap {
   "knowledge.source.add": { input: KnowledgeSourceAddInput; output: KnowledgeSourceAddOutput };
   "knowledge.source.check": { input: KnowledgeSourceCheckInput; output: KnowledgeSourceCheckOutput };
   "knowledge.source.exclude": { input: KnowledgeSourceExcludeInput; output: KnowledgeSourceExcludeOutput };
+  "knowledge.source.import_archive": { input: KnowledgeSourceImportArchiveInput; output: KnowledgeSourceImportArchiveOutput };
   "knowledge.source.inspect": { input: KnowledgeSourceInspectInput; output: KnowledgeSourceInspectOutput };
   "knowledge.source.list": { input: KnowledgeSourceListInput; output: KnowledgeSourceListOutput };
   "knowledge.source.live": { input: KnowledgeSourceLiveInput; output: KnowledgeSourceLiveOutput };
@@ -22233,6 +22346,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.source.add", group: "knowledge", method: "sourceAdd", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "members_notified": "", "backfill_days": "", "recording_links": "", "authority": "card", "description": "card", "item_descriptions": "card", "item_tags": "card", "tags": "card"} },
   { name: "knowledge.source.check", group: "knowledge", method: "sourceCheck", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: false, readOnly: false },
   { name: "knowledge.source.exclude", group: "knowledge", method: "sourceExclude", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
+  { name: "knowledge.source.import_archive", group: "knowledge", method: "sourceImportArchive", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: false },
   { name: "knowledge.source.inspect", group: "knowledge", method: "sourceInspect", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true },
   { name: "knowledge.source.list", group: "knowledge", method: "sourceList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
   { name: "knowledge.source.live", group: "knowledge", method: "sourceLive", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 8000, audit: false, readOnly: true },

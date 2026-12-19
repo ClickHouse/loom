@@ -10489,19 +10489,24 @@ in ClickHouse as before.
      keeps the upload parts of an open job in both storage modes, and N's Slack turns never
      remove or rewrite a copy an archive import wrote (`source_import_job`) on an absence
      answer; `every_copy` reads one more metadata key, with no schema change. The table,
-     the hold and the guard ship together, and nothing in N writes a job.
-     `archive_import.require_fleet`, the gate for writing one, refuses (503 `OVERLOADED`,
-     reason `rollout_incomplete`, `retry_after_s` 30) until every live replica of every
-     deployment runs migration 280 (`machines.fleet_at`; an unread fleet refuses), so no
-     job or archived copy can exist while an N-1 sweep or turn runs. A job state or
+     the hold and the guard ship together. `knowledge.source.import_archive` is N's one
+     writer of a job, and `archive_import.require_fleet`, its first check, refuses every
+     call, an empty dry run included (503 `OVERLOADED`, reason `rollout_incomplete`,
+     `retry_after_s` 30), until every live replica of every deployment runs migration 280
+     (`machines.fleet_at`; an unread fleet refuses), so no job or archived copy can exist
+     while an N-1 sweep or turn runs. N-1 answers the op as unknown, and its
+     `knowledge.source.inspect` answers no `archive_imports`, which the SDKs read as
+     empty. A job state or
      decision a later build writes counts as active, open and holding until it stalls, so
      the caps and the hold fail closed. A rollback past N is supported only while no job
      is open and no archived copy has been written: N-1's sweep holds no part, and its
      turns guard no archived copy. An erasure an N-1 build runs skips
      `archive_imports.delete`, and nothing repairs that afterwards; the table holds the
      deciding principals' names, no memory content
-     ([document sources](document-sources.md#archive-import)). The mixed-version gate does
-     not check this rule.
+     ([document sources](document-sources.md#archive-import)). The mixed-version gate
+     checks the op's side: beside a base build without migration 280, N answers an empty
+     dry run 503 `rollout_incomplete`, and once every process runs it, 422
+     `MODE_REQUIRED`.
 511. **A Slack token that stays revoked** (`282_revoked_purge_gate.sql`, no statement):
      N removes the copies of a Slack source whose token stayed revoked past
      `knowledge_source_revoked_purge_days` as privacy removals with the cause
@@ -10521,7 +10526,7 @@ in ClickHouse as before.
      `tests/unit/test_source_revocation.py` checks the gate, and the mixed-version gate
      does not check this rule.
 
-511. **A source's document bound above 200,000** (`281_source_max_documents_gate.sql`,
+512. **A source's document bound above 200,000** (`281_source_max_documents_gate.sql`,
      no statement). In N `LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS` has no upper bound and
      defaults to 500,000, and N decodes an assigned source of any `max_documents`, while
      its `knowledge.source.worker_assign` still stores at most 200,000
@@ -10609,6 +10614,23 @@ in ClickHouse as before.
      fetch, without those lines. `tests/unit/test_discussion_turns_store.py` and
      `tests/unit/test_knowledge_source_sync_slack.py` check N's side; the mixed-version
      gate does not check this rule.
+516. **A sync turn ends with its kind's revalidation pass** (no migration): N ends each
+     turn of a kind with a registered revalidator with a pass that hands it the source's
+     oldest-checked copies, and keeps the pass's rotation in the source's sync state
+     under `revalidate`, with `LOOM_KNOWLEDGE_REVALIDATE_ITEMS_PER_PASS` and
+     `LOOM_KNOWLEDGE_REVALIDATE_AGE_DAYS` as live settings
+     ([revalidation](document-sources.md#revalidation)). While both builds serve:
+     - N-1 runs no pass and writes `revalidate` back as it read it, as it does every
+       detail key it does not know, so the rotation pauses on N-1's turns and resumes on
+       N's. N writes the entry over the one it read, so a key a later build adds stays.
+     - A pass and an N-1 turn of one source never overlap: both take the source's turn
+       lease.
+     - N-1 does not know the two settings; `loom settings` lists them on N alone.
+
+     The pass retires nothing and writes no alias, so a rollback leaves `revalidate`
+     unread and nothing else behind. `tests/unit/test_revalidation_core.py` (a state
+     without the key starts a rotation, and an unknown key in it stays) checks N's side;
+     the mixed-version gate does not check this rule.
 
 ## What checks them
 
@@ -10675,6 +10697,11 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   136); this build serves `knowledge.schema_checks.list` and
   `knowledge.schema_checks.get` beside either base, and a base build with the table
   serves the list;
+- while a base build without the archive import job table serves, this build answers
+  `knowledge.source.import_archive`, an empty dry run included, with a 503 and a
+  30-second retry, and the base build answers it as 404; once the base build has
+  stopped, this build answers the empty dry run 422 `MODE_REQUIRED` with its limits, and
+  beside a base build with the table it does so at once (rule 510);
 - a report filed through this build that cites a schema check's result is served by
   this build with the reference, and this build takes more evidence on it; a base build
   that does not know the reference kind serves the report without the reference and

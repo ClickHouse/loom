@@ -1434,6 +1434,30 @@ Keep documents of one source out of it, or let them back in.
 | `excluded` | `int` | How many documents the list holds now. |
 | `retired` | `list[str]` | The addresses of the copies this call retired. |
 
+## `knowledge.source.import_archive`
+
+Preview or cancel a chat source's import of its platform's workspace export: one mode per request, `dry_run` with `upload_ids` or `cancel_job`.
+
+`POST /v1/knowledge.source.import_archive` · not served over MCP · role `admin` · write · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The org. |
+| `namespace` | `str` | required | The namespace the source's documents live in. |
+| `name` | `str` | required | The source name. |
+| `upload_ids` | `list[UUID]` | *(computed)* | The export's parts in order, each from POST /v1/knowledge.upload by the caller in this namespace; needed with dry_run. |
+| `channels` | `list[str]` | *(computed)* | Channel ids to import; default every channel the source reads live. |
+| `since` | `AwareDatetime \| None` | `None` | Import messages (of a thread, its root) at or after this time; default the export's start. |
+| `until` | `AwareDatetime \| None` | `None` | Import messages (of a thread, its root) before this time; default the source's read floor. |
+| `dry_run` | `bool` | `False` | Record a previewing job for the export; its counts, preview_sha256 and expiry appear once a sync turn has read the export. |
+| `cancel_job` | `str` | `''` | The id of the source's job to stop; what it wrote stays. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `name` | `str` | The source name. |
+| `job` | `KnowledgeSourceArchiveImport` | The job the call recorded or stopped. |
+| `starts_after` | `str` | When the source's next turn may start, ISO UTC; '' when none was requested. |
+
 ## `knowledge.source.inspect`
 
 One document source: its items, sync state, documents and who reads its copies.
@@ -1502,6 +1526,7 @@ One document source: its items, sync state, documents and who reads its copies.
 | `cascade` | `CascadeCounts` | Decisions mined from this source's documents that the cascade retired, deleted for good or kept after their document was removed. |
 | `decisions` | `SourceDecisions` | Decisions mined from this source's live documents: those a removal would retire or delete, and those a person stands behind that would stay. |
 | `card` | `SourceCardSummary \| None` | The source's card: the admin's description, tags and grade, and to a namespace admin its item descriptions, item tags and the lint findings on it; null when it could not be read. |
+| `archive_imports` | `list[KnowledgeSourceArchiveImport]` | A chat source's newest five archive import jobs, newest first; namespace admins only, [] for anyone else. |
 
 ## `knowledge.source.list`
 

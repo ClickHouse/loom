@@ -87,6 +87,7 @@ _governance_removed: Any = None
 _governance_deferred: Any = None
 _store_check_checked: Any = None
 _catalog_lint_findings: Any = None
+_revalidation: Any = None
 _decision_cascade: Any = None
 _turn_map_writes: Any = None
 _enumeration_shaped: Any = None
@@ -120,6 +121,8 @@ _budget_backoff_served: Any = None
 _budget_unverified: Any = None
 _embed_inputs_cut: Any = None
 _embed_inputs_refused: Any = None
+_embed_reuse: Any = None
+_embed_calls_saved: Any = None
 _listing_tokens: Any = None
 _knowledge_windows: Any = None
 
@@ -178,6 +181,7 @@ def init_domain_metrics(meter: Any) -> None:
         _init_anchor_instruments(meter)
         _init_governance_instruments(meter)
         _init_catalog_instruments(meter)
+        _init_revalidation_instruments(meter)
         _init_hidden_text_instruments(meter)
         _init_document_purge_instruments(meter)
         _init_lineage_instruments(meter)
@@ -187,6 +191,7 @@ def init_domain_metrics(meter: Any) -> None:
         _init_build_cost_instruments(meter)
         _init_cost_instruments(meter)
         _init_embed_input_instruments(meter)
+        _init_embed_reuse_instruments(meter)
         _init_knowledge_window_instruments(meter)
         _init_worker_instruments(meter)
         _init_auth_instruments(meter)
@@ -466,6 +471,17 @@ def _init_catalog_instruments(meter: Any) -> None:
     )
 
 
+def _init_revalidation_instruments(meter: Any) -> None:
+    """The instrument of the revalidation pass at the end of a source's sync turn."""
+    global _revalidation
+    _revalidation = meter.create_counter(
+        name="loom.knowledge.revalidation",
+        description="Revalidation pass outcomes by kind: checked, changed, gone, moved, "
+        "skipped, partial, error",
+        unit="1",
+    )
+
+
 def _init_document_purge_instruments(meter: Any) -> None:
     """The instrument of the purge of documents removed for privacy."""
     global _document_purge
@@ -704,6 +720,24 @@ def _init_embed_input_instruments(meter: Any) -> None:
     _embed_inputs_refused = meter.create_counter(
         name="loom.embed.inputs_refused",
         description="Embedding inputs refused past the embedder's limit, by model",
+        unit="1",
+    )
+
+
+def _init_embed_reuse_instruments(meter: Any) -> None:
+    """How often a knowledge write's embedding inputs keep a stored vector
+    (`server/knowledge/app/vector_reuse.py`), and the provider calls that saved."""
+    global _embed_reuse, _embed_calls_saved
+    _embed_reuse = meter.create_counter(
+        name="loom.embed.reuse",
+        description="Embedding inputs of knowledge writes checked against stored vectors, "
+        "by write path, model and outcome",
+        unit="1",
+    )
+    _embed_calls_saved = meter.create_counter(
+        name="loom.embed.calls_saved",
+        description="Knowledge write embeddings answered wholly by stored vectors, so no "
+        "provider call was sent",
         unit="1",
     )
 
@@ -1303,7 +1337,7 @@ UNLISTED_MODEL = "unlisted"
 
 def model_label(model: str) -> str:
     """A model name as a metric label: a model the pricing table lists or the
-    deployment's own LLM / fallback model keeps its name, anything else is
+    deployment's own LLM / fallback / embedding model keeps its name, anything else is
     `unlisted`. A model name can arrive from a request (`memory.ask`'s
     `mid_model`) or a namespace's rerank endpoint, and as a raw label every
     distinct string would mint series."""
@@ -1313,6 +1347,7 @@ def model_label(model: str) -> str:
     if name in PRICE_PER_1K_TOKENS or name in (
         _settings.llm_model,
         _settings.llm_fallback_model.strip(),
+        _settings.embedding_model,
     ):
         return name
     return UNLISTED_MODEL
@@ -1574,6 +1609,21 @@ def record_store_check(*, mode: str, verdict: str) -> None:
     try:
         if _store_check_checked is not None:
             _store_check_checked.add(1, attributes={"mode": mode, "verdict": verdict})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_revalidation(kind: str, outcomes: Mapping[str, int]) -> None:
+    """Add one revalidation pass's counts by outcome: copies checked, changed, gone,
+    moved and skipped, and a pass that ended partial or with an error. `kind`: the
+    source kind, cut at 32 characters. No org, source or address. Never raises."""
+    try:
+        if _revalidation is None:
+            return
+        for outcome, n in outcomes.items():
+            if n > 0:
+                _revalidation.add(n, attributes={"kind": kind[:32], "outcome": outcome})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -2083,6 +2133,29 @@ def record_knowledge_windows(content_class: str, n: int) -> None:
         return
     try:
         _knowledge_windows.add(n, attributes={"content_class": content_class})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_embed_reuse(
+    *, path: str, model: str, hits: int, misses: int, lookup_failed: bool
+) -> None:
+    """One knowledge write's embedding inputs checked against stored vectors: `hits` kept
+    a stored vector, and the `misses` go to the embedder, counted as `lookup_failed` when
+    a lookup could not answer. A write with no miss saved a provider call. Bounded labels:
+    `path` is one of `vector_reuse.ReusePath`'s names, the model goes through
+    `model_label`."""
+    if _embed_reuse is None or _embed_calls_saved is None:
+        return
+    try:
+        labels = {"path": path, "model": model_label(model)}
+        miss = "lookup_failed" if lookup_failed else "miss"
+        for outcome, n in (("hit", hits), (miss, misses)):
+            if n:
+                _embed_reuse.add(n, attributes={**labels, "outcome": outcome})
+        if hits and not misses:
+            _embed_calls_saved.add(1, attributes=labels)
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

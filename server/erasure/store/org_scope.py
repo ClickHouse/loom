@@ -371,6 +371,7 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
         "loom.record_fields",
         (("namespace", "text"), ("record_id", "uuid"), ("field_name", "text")),
     ),
+    Batch("loom.org_model_calls", ()),
 )
 
 # The org-keyed Postgres tables whose rows stay, and why.

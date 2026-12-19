@@ -17,6 +17,7 @@ from pydantic import (
 
 from server.code.domain.index.remote import OptionalRepoReference, RepoReference
 from server.core.input_bounds import ClosedModel
+from server.knowledge.api.models_archive_import import KnowledgeSourceArchiveImport
 from server.knowledge.api.models_catalog import (
     AuthorityField,
     CardDescriptionField,
@@ -1792,6 +1793,11 @@ class KnowledgeSourceInspectOutput(BaseModel):
     # person edited counts as unfrozen here; knowledge.inspect `decisions_of` is exact.
     decisions: SourceDecisions = Field(default_factory=SourceDecisions)
     card: SourceCardSummary | None = Field(default=None, description=_CARD_INSPECTED)
+    archive_imports: list[KnowledgeSourceArchiveImport] = Field(
+        default_factory=list,
+        description="A chat source's newest five archive import jobs, newest first; namespace "
+        "admins only, [] for anyone else.",
+    )
 
     @model_serializer(mode="wrap")
     def _omit_admin_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:

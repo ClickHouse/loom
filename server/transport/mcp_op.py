@@ -404,6 +404,11 @@ _INSTEAD: dict[str, str] = {
         "in the dashboard, a source's Privacy and retention… → Exclusion rules",
         "`loom sources rules` (the SDK CLI)",
     ),
+    "knowledge.source.import_archive": person_decision(
+        "over HTTP or an SDK, where a namespace admin previews a chat source's archive "
+        "import or cancels one",
+        "the CLI's `loom call` with this operation",
+    ),
     "cost.summary": operator_read(
         "on the dashboard's Usage page", "the CLI's `loom call` with this operation"
     ),

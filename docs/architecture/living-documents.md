@@ -605,8 +605,10 @@ claim, on the head read there:
    (which folds whitespace and compatibility characters), stores nothing and answers
    `unchanged` with the live revision, whatever revision it names. So the repeat of a
    guarded write whose answer was lost gets the revision it stored. An unguarded write
-   that sends the same text is stored again: a reindex, a rechunk and a new embedding send
-   it on purpose. For `knowledge.update_metadata`, an edit that changes nothing and asks
+   that sends the same text is stored again: a reindex and a rechunk send it on purpose. A
+   window whose embedding input is unchanged keeps its stored vector, so only a new
+   embedding model embeds it again ([vector cost](failure-and-recovery.md#vector-cost)).
+   For `knowledge.update_metadata`, an edit that changes nothing and asks
    no `reindex`; with `replace`, a `knowledge.bulk_add` entry the live document holds,
    whose live chunks are that version's alone; an unguarded entry compares only the
    fields an entry can send, whatever original the document keeps.

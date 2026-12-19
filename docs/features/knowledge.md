@@ -220,6 +220,11 @@ operation.
 - `knowledge.source.set_rules` ([reference](../reference/operations/knowledge.md#knowledgesourceset_rules)):
   in the dashboard, a source's Privacy and retention… → Exclusion rules; `loom sources rules add`;
   `loom call knowledge.source.set_rules`. Not served over MCP: only a person sets these rules.
+- `knowledge.source.import_archive` ([reference](../reference/operations/knowledge.md#knowledgesourceimport_archive)):
+  a namespace admin records a chat source's import of its workspace export as a dry run job,
+  or cancels one, with `loom call knowledge.source.import_archive`; `knowledge.source.inspect`
+  shows the source's jobs to its namespace's admins. Not served over MCP: a person decides
+  what history a source takes in.
 
 ## Document sources
 
@@ -2067,10 +2072,10 @@ the revision; one read sooner is read and written again with its new read time, 
 edit made just before or after a read is not lost to an equal stamp or a clock skew, and
 the page is skipped once its stored copy was read past the margin. The stamp trails the
 listing by 150 seconds, the minute above plus the 90-second margin, so a database page
-read within the margin is listed again by the next incremental turn. The rewrite embeds
-the page again (the writer embeds every write), so a page read within 90 seconds of its
-revision costs one more embedding, once in practice, since the next pass reads it past
-the margin. A turn handles the pages that changed (no stored copy, another revision or
+read within the margin is listed again by the next incremental turn. The rewrite keeps
+each unchanged window's stored vector, so a page read within 90 seconds of its revision
+is written once more with no embedding, once in practice, since the next pass reads it
+past the margin. A turn handles the pages that changed (no stored copy, another revision or
 another address) before such re-reads, so a pass bound spent on them delays no edit. A
 changed page's blocks are read, nested blocks included, at most 300 requests a page, and
 turned into Markdown one to one: headings, paragraphs, bulleted and numbered lists,
@@ -4884,7 +4889,9 @@ and stores and embeds nothing, whatever revision it names: a client whose answer
 sends the write again and gets the revision it stored. An edit of whitespace alone is
 stored. A `knowledge.update_metadata` with nothing to change and no `reindex` answers
 `unchanged` too. Without `expected_revision`, a write that sends the text the document
-holds is stored again, so a reindex or a new embedding still runs.
+holds is stored again, so a reindex still runs. A window whose embedding input (its
+context and text) is unchanged keeps its stored vector under the same embedding model, so
+an unchanged re-send costs no embedding call.
 
 The check runs under the source's claim, on the document read there, so once every replica
 runs this build, of any number of text writes that name one revision at most one is
@@ -5385,8 +5392,11 @@ its format is routed to, which returns the extraction artifact the server checks
 untrusted input ([document extraction](../architecture/document-extraction.md)); the
 server parses nothing itself but a transcript upload, which it converts ([transcript
 uploads](#transcript-uploads)). It stores the artifact, cuts structural chunks, embeds
-them (an input this namespace already embedded under the same model keeps its stored
-vector) and publishes the next **revision** of the source: chunks first, then the
+them (a window whose input a live chunk at the source's address holds under the same
+model keeps that vector, as does one a live chunk elsewhere in the namespace holds when at
+most 16 windows are still missing and the namespace is small enough for that read: [vector
+cost](../architecture/failure-and-recovery.md#vector-cost)) and publishes the next
+**revision** of the source: chunks first, then the
 document row, then the earlier version's chunks retired. A document row carries its
 `revision`, `format`, `parser` and `coverage`, which `knowledge.get` returns; each
 chunk's `chunk_metadata` carries its `locator` (line span, char span, TOML key path, PDF
@@ -6018,9 +6028,16 @@ a decision's **More** menu.
 
 ## Limits
 
-- **Embedding happens on the write.** `knowledge.add` embeds every chunk before it
-  returns, in one batched provider call, so a large document costs one embed call per
-  chunk and a slow provider makes the add slow.
+- **Embedding happens on the write.** `knowledge.add` embeds its chunks before it
+  returns, in one batched provider call, so a slow provider makes the add slow. A chunk
+  whose embedding input a live chunk at the document's own address holds under the same
+  model keeps that vector and is not sent, as does one a live chunk elsewhere in the
+  namespace holds when at most 16 chunks are still missing and the namespace is small
+  enough for that read. So a re-send, an edit or a re-chunk pays only for its new or
+  changed text, while a document of more than 16 chunks written at a new address embeds
+  them all ([vector cost](../architecture/failure-and-recovery.md#vector-cost)). The
+  model's name is the key: point `LOOM_EMBEDDING_MODEL` at a new name when the model
+  behind it changes.
 - **Search reads only the live embedding model's vectors.** After changing
   `LOOM_EMBEDDING_MODEL`, documents are invisible to vector search until re-embedded
   (`loom rechunk --apply` re-chunks and re-embeds them).

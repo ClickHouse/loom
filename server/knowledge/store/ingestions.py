@@ -19,6 +19,7 @@ from typing import Any
 
 from server.core import governance_journal, org_registry
 from server.core.cell_ch import WHOLE_SETTINGS
+from server.core.ch import query_tag
 from server.core.ch_params import chunks
 from server.core.repo_base import _CHClient, _default_client
 
@@ -183,6 +184,25 @@ async def get_upload(
         params={"org": org, "ns": namespace, "id": upload_id},
     )
     return {**row, "upload_id": str(row["upload_id"])} if row else None
+
+
+async def get_uploads(
+    org: str, namespace: str, upload_ids: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, dict[str, Any]]:
+    """The namespace's uploads among `upload_ids`, by id, in one read: upload_id, sha256,
+    size, actor and expires_at, what an archive import checks of each part before it
+    records a job."""
+    if not upload_ids:
+        return {}
+    ch = ch or _default_client()
+    with query_tag("knowledge.upload.batch_get"):
+        rows = await ch.query_all(
+            "SELECT upload_id, toString(sha256) AS sha256, size, actor, expires_at"
+            f" FROM {UPLOADS} WHERE org = {{org:String}} AND namespace = {{ns:String}}"
+            " AND upload_id IN {ids:Array(UUID)}",
+            params={"org": org, "ns": namespace, "ids": list(upload_ids)},
+        )
+    return {str(r["upload_id"]): {**r, "upload_id": str(r["upload_id"])} for r in rows}
 
 
 async def unexpired_uploads(

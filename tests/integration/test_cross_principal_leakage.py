@@ -14069,3 +14069,55 @@ def test_the_owner_a_first_write_named_sets_it_up_from_a_session_that_names_it_n
     assert completes(owner) == []
     r = _post(control_plane_url, owner, "namespace.get", where)
     assert r.status_code == 403, r.text[:300]
+
+
+def test_knowledge_source_import_archive_out_of_reach_answers_as_missing(
+    control_plane_url, mint_test_token
+) -> None:
+    """The admin of namespace B names, from its own chat source of the same name, an upload
+    part and an archive import job of namespace A. Fails when either answer differs from
+    the one for an id that does not exist, when B's admin acts on A's source, or when
+    inspect shows A's job to anyone but A's admins."""
+    from tests.integration._archive import seed_chat_source, upload_part
+
+    org, tag = unique_org("archive-leak"), uuid.uuid4().hex[:6]
+    ns_a, ns_b, name = f"chat-a-{tag}", f"chat-b-{tag}", "chat"
+    for ns in (ns_a, ns_b):
+        _in_process.run(lambda ns=ns: seed_chat_source(org, ns, name))
+
+    def token(role: str, ns: str) -> str:
+        return mint_test_token(org=org, namespaces=[ns], roles=[role], subject=f"{role}-{ns}")
+
+    admin_a, viewer_a, admin_b = token("admin", ns_a), token("viewer", ns_a), token("admin", ns_b)
+    at_a = {"org": org, "namespace": ns_a, "name": name}
+    at_b = {"org": org, "namespace": ns_b, "name": name}
+    op = "knowledge.source.import_archive"
+    part = upload_part(control_plane_url, admin_a, org, ns_a, os.urandom(64))
+
+    # Positive control: A's admin records a job and sees it.
+    made = _post(control_plane_url, admin_a, op, {**at_a, "dry_run": True, "upload_ids": [part]})
+    assert made.status_code == 200, made.text[:300]
+    job_id = made.json()["job"]["job_id"]
+    seen = _post(control_plane_url, admin_a, "knowledge.source.inspect", at_a)
+    assert [j["job_id"] for j in seen.json()["archive_imports"]] == [job_id], seen.text[:300]
+
+    def answers(body: dict[str, Any], real: str, random: str) -> None:
+        theirs = _post(control_plane_url, admin_b, op, body)
+        absent = _post(
+            control_plane_url, admin_b, op, json.loads(json.dumps(body).replace(real, random))
+        )
+        assert theirs.status_code == absent.status_code == 404, theirs.text[:300]
+        assert theirs.text.replace(real, "<id>") == absent.text.replace(random, "<id>")
+
+    answers({**at_b, "dry_run": True, "upload_ids": [part]}, part, str(uuid.uuid4()))
+    answers({**at_b, "cancel_job": job_id}, job_id, "ai_" + "0" * 24)
+
+    # B's admin on A's namespace is refused; A's viewer sees no job.
+    refused = _post(control_plane_url, admin_b, op, {**at_a, "cancel_job": job_id})
+    assert refused.status_code == 403, refused.text[:300]
+    inspected = _post(control_plane_url, admin_b, "knowledge.source.inspect", at_a)
+    assert inspected.status_code in (403, 404) and job_id not in inspected.text
+    viewed = _post(control_plane_url, viewer_a, "knowledge.source.inspect", at_a)
+    assert viewed.status_code == 200 and viewed.json()["archive_imports"] == [], viewed.text[:300]
+    kept = _post(control_plane_url, admin_a, "knowledge.source.inspect", at_a)
+    assert kept.json()["archive_imports"][0]["state"] == "previewing", kept.text[:300]

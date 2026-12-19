@@ -64,6 +64,7 @@ from server.core.errors import (
 from server.core.hashing import sha256_text
 from server.core.secrets_at_rest import seal, unseal
 from server.identity.app.request_scope import request_narrowed
+from server.knowledge.api.models_archive_import import KnowledgeSourceArchiveImport
 from server.knowledge.api.models_inspect import CascadeCounts
 from server.knowledge.api.models_sources import (
     KnowledgeSourceAccessRule,
@@ -132,6 +133,7 @@ from server.knowledge.domain.mcp_worker_source import (
     decode_worker_source,
     encode_worker_source,
 )
+from server.knowledge.domain.slack_archive import ARCHIVE_KINDS
 from server.knowledge.domain.source_links import (
     document_addresses,
     is_slack_message_link,
@@ -1263,7 +1265,21 @@ async def handle_knowledge_source_inspect(
             output.permission_evidence = _permission_evidence(plan, src)
         await _fill_decisions(src, output)
         _fill_governance([src], [output], views)
+        output.archive_imports = await _archive_imports(src, viewer)
         return output
+
+
+async def _archive_imports(
+    src: KnowledgeSource, viewer: _WorkerViewer
+) -> list[KnowledgeSourceArchiveImport]:
+    """A chat source's newest archive import jobs, for its namespace's admins alone; []
+    for anyone else and for another kind. A failed read raises, as inspect's other reads
+    of the source do."""
+    if src.kind not in ARCHIVE_KINDS or not await viewer.admin(src):
+        return []
+    from server.knowledge.app import archive_import  # it imports this module
+
+    return await archive_import.jobs_for_inspect(src)
 
 
 async def _fill_turn_times(
@@ -2487,6 +2503,8 @@ async def handle_knowledge_source_remove(
             await _drop_exclusions(src)
             await catalog_admin.blank_card(src)
             unsettled = await _drop_governance(src.org, src.namespace, [src])
+            if src.kind in ARCHIVE_KINDS:
+                await _end_import_jobs(src)
     # After the lease: candidates are paged, and a failure leaves them to governance.
     from server.knowledge.app import document_removals  # it builds on the write path
 
@@ -2507,6 +2525,18 @@ async def handle_knowledge_source_remove(
     return KnowledgeSourceRemoveOutput(
         name=src.name, documents_pending=pending, documents_on_hold=on_hold, copies=copies
     )
+
+
+async def _end_import_jobs(src: KnowledgeSource) -> None:
+    """End the open archive import jobs of a removed chat source. The caller holds the
+    sources lease."""
+    from server.knowledge.app import archive_import  # it imports this module
+
+    try:
+        await archive_import.end_jobs(src)
+    # A job left open stalls after a week, and then frees its parts.
+    except Exception as e:  # noqa: BLE001 — a removal must not wait on its import jobs
+        log.warning("source %s: archive import jobs not ended: %s", src.source_id, type(e).__name__)
 
 
 async def _removed_copies(src: KnowledgeSource, *, queued: bool) -> str:
@@ -2728,19 +2758,26 @@ async def handle_knowledge_source_sync_now(
                 "knowledge.source.sync_now again for the current source"
             )
         await _require_syncable(fresh)
-        state = await _read_state(fresh)
-        # A full request waiting (an update's) already asks for more: a plain sync now
-        # leaves it as it is, neither narrowed nor started over. Only an assigned
-        # source holds a retirement, so here `accept_absent` asks for a full pass.
+        # Only an assigned source holds a retirement, so here `accept_absent` asks for a
+        # full pass.
         full = bool(input.full or input.accept_absent)
-        if full or not _full_request_waiting(state):
-            await _update_state(fresh, state, _asked(full=full))
-        starts_after = await start_soon(fresh, state)
+        starts_after = await ask_turn(fresh, await _read_state(fresh), full=full)
     return KnowledgeSourceSyncNowOutput(
         name=src.name,
         enabled=bool(settings.knowledge_source_sync_enabled),
         starts_after=starts_after,
     )
+
+
+async def ask_turn(src: KnowledgeSource, state: dict[str, str], *, full: bool = False) -> str:
+    """Record a person's sync request for `src` and mark it for the request worker; the
+    earliest time its turn starts, ISO UTC, or '' (`start_soon`). The caller holds
+    `sources_lease` and passes the sync state it read under it. A full request waiting
+    (an update's) already asks for more: a plain request leaves it as it is, neither
+    narrowed nor started over."""
+    if full or not _full_request_waiting(state):
+        await _update_state(src, state, _asked(full=full))
+    return await start_soon(src, state)
 
 
 async def start_soon(src: KnowledgeSource, state: dict[str, str]) -> str:
