@@ -3035,8 +3035,9 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
     the store kept, and no time in every table tells them from the rows it deleted. It is
     not carried, and no step runs (`_scope_rows`). A speaker's saga fences none, so one
     requested before then is not carried in such a copy either. Nor is one whose completed
-    row in the copy is an earlier run's (`_last_run_in_copy`): its later run ran again the
-    steps the failed row it resumed from lacked, which the copy does not show."""
+    row in the copy is an earlier run's, in any copy (`_last_run_in_copy`): its later run
+    ran again the steps the failed row it resumed from lacked, which the copy does not
+    show, and a step may reach rows no census counts."""
     from server.erasure.app.saga import (
         audit_namespace,
         complete_session_carried,
@@ -3080,24 +3081,22 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
             "since: no step runs; send `erasure.request` again for the session its line in "
             "the record names, which deletes them all" + await _resumed(run, erasure_id)
         )
-    # The copy's completed row is an earlier run's (`_last_run_in_copy`).
-    earlier = completed and e["scope_type"] != "session"
+    # The copy's completed row is an earlier run's (`_last_run_in_copy`): its steps may
+    # reach rows no census counts, a grant made since among them.
+    if completed and e["scope_type"] != "session":
+        run.not_carried.add(erasure_id)
+        return _scope_not_carried(e, None) + await _resumed(run, erasure_id)
     # A speaker's saga fences no write (`scopes.may_cover_intake`): from its request on.
     speaker = e["scope_type"] == "speaker"
     if (
         e["scope_type"] != "session"
-        and (earlier or _before_backup_end(run, _at(e["requested_at" if speaker else "at"])))
+        and _before_backup_end(run, _at(e["requested_at" if speaker else "at"]))
         and (rows := await _scope_rows(run, e))
     ):
         run.not_carried.add(erasure_id)
-        return _scope_not_carried(e, rows, earlier=earlier) + await _resumed(run, erasure_id)
-    # A session saga runs every step again, and an earlier run's completed row names none
-    # of the last run's steps: in a copy that holds no row of the scope they delete none.
-    done = (
-        set(trusted["done"])
-        if trusted is not None and not completed and e["scope_type"] != "session"
-        else set()
-    )
+        return _scope_not_carried(e, rows) + await _resumed(run, erasure_id)
+    # A session saga runs every step again.
+    done = set(trusted["done"]) if trusted is not None and e["scope_type"] != "session" else set()
     verified_at = None if unproven else census
     if not run.apply:
         if verified_at is not None:
@@ -3119,17 +3118,19 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
     return f"{ISSUED}, residue {out.residue_count}"
 
 
-def _scope_not_carried(e: dict[str, Any], rows: int, *, earlier: bool) -> str:
-    """The line of an erasure other than a session's that the copy holds `rows` rows of the
-    scope of, which no time tells from those its last run deleted: one whose completed row
-    in the copy is an earlier run's (`earlier`), whose later run, the recovery worker's of
-    a failed row it listed, ran only the steps that row lacked; or one that completed, or
-    for a speaker's was requested, before the backup's end."""
-    if earlier:
+def _scope_not_carried(e: dict[str, Any], rows: int | None) -> str:
+    """The line of an erasure other than a session's that is not carried: one whose
+    completed row in the copy is an earlier run's (`rows` None), whose later run, the
+    recovery worker's of a failed row it listed, ran again only the steps that row lacked,
+    which the copy shows none of; or one that completed, or for a speaker's was requested,
+    before the backup's end, of whose scope the copy holds `rows` rows, which no time tells
+    from those it deleted."""
+    if rows is None:
         why = (
             "the copy holds the completed row of an earlier run of it, and the record names "
             "a later run, which ran again only the steps the failed row it resumed from "
-            "lacked and which the copy shows none of"
+            "lacked and which the copy shows none of, so the copy's rows of its scope, and "
+            "those no census counts, may be ones that run deleted or ones the store kept"
         )
     else:
         when = (
@@ -3140,12 +3141,12 @@ def _scope_not_carried(e: dict[str, Any], rows: int, *, earlier: bool) -> str:
         why = (
             f"{when} before the backup's end and the clocks' skew after it (--backup-end), so "
             "a table the backup copied after it ran may hold what its scope wrote since, which "
-            "the store kept"
+            f"the store kept, and the copy holds {rows} rows of its scope, which no time in "
+            "them tells from those it deleted"
         )
     return (
-        f"not carried: {why}, and the copy holds {rows} rows of its scope, which no time in "
-        "them tells from those it deleted: no step runs; send `erasure.request` again for "
-        "the scope its line in the record names, which deletes them all"
+        f"not carried: {why}: no step runs; send `erasure.request` again for the scope its "
+        "line in the record names, which deletes them all"
     )
 
 
@@ -3231,16 +3232,16 @@ def _last_run_in_copy(run: _Apply, e: dict[str, Any], trusted: dict[str, Any]) -
     later run runs again the steps the listed row lacked, which delete what the scope
     wrote to their tables since the completion, as every saga but a session's fences its
     scope's writes only while it runs. The copy's row stands for the last run when it
-    completed no earlier than the file names, both stamped to the second by that run's
-    completed row; else the copy shows none of that run's steps, and its rows of the scope
-    are not told apart (`_scope_not_carried`). A session saga fences none, and the copy
+    completed when the file names, both stamped to the second by that run's completed row,
+    on that run's clock; else the copy shows none of that run's steps, and the erasure is
+    not carried (`_scope_not_carried`). A session saga fences none, and the copy
     holds its last run's deletes when its last census is before the point less the clocks'
     skew. With no census time in the file (a receipt of it names none, or the audit log
     holds no receipt of a saga the ledger holds), the erasure's time there, which follows
     every census, stands for it."""
     if e["scope_type"] != "session":
         done_at = trusted["completed_at"]
-        return done_at is not None and _at(done_at) >= _at(e["at"]).replace(microsecond=0)
+        return done_at is not None and _at(done_at) == _at(e["at"]).replace(microsecond=0)
     return _before_point(run, _last_census(e))
 
 

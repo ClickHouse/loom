@@ -1181,13 +1181,13 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   deployment runs when the copy holds the saga unfinished. A speaker's saga fences no
   write, so one requested before that time is not carried in such a copy either. In a copy
   that holds none it runs again. A completed row of the saga that the copy holds stands
-  for the erasure only when it completed no earlier than the file's time for it, both
-  stamped to the second: the recovery worker can run a saga again that it listed failed
+  for the erasure only when it completed at the file's time for it, both stamped to the
+  second by the same run: the recovery worker can run a saga again that it listed failed
   before a resume completed it, and that later run ran again the steps the listed row
   lacked, which deleted what the scope wrote to their tables since the completion. The
-  copy shows none of that run's steps: one that holds a row of the scope does not carry
-  the entry, as above, and one that holds none runs every step again, which deletes
-  nothing. A checkpoint later than `--backup-end`'s whole second and those 5 seconds is in
+  copy shows none of that run's steps, and a step may reach rows no census counts, such
+  as a grant made since: the entry is not carried in any copy, and no step runs. A
+  checkpoint later than `--backup-end`'s whole second and those 5 seconds is in
   no copy of that backup: the apply and its dry run refuse it, with
   `--checkpoints-after-point` too, and name it, for a wrong `--backup-end` or a store that
   is not that backup's copy. A session's saga runs every step again: it fences no write,
@@ -1265,7 +1265,9 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
 
 The apply runs an erasure again under its own id, tombstones a key the copy still serves
 at a version older than its delete or sweep, over a lock the copy holds (the delete came
-after its unlock, which the restore lost), finishes a tombstone an earlier apply of the
+after its unlock, which the restore lost), first writing that head's history row when the
+copy lacks it, so a redaction of its version reaches the row and the tombstone, which
+copies its text, finishes a tombstone an earlier apply of the
 file wrote and stopped after (it retires the rows derived from the value and writes the
 audit row), scrubs again a version the copy holds unredacted, or holds scrubbed by a
 redaction that may not have reached its derived rows and no apply has ended since, in
