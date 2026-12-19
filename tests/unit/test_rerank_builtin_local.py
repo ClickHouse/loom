@@ -969,7 +969,7 @@ async def test_a_search_from_another_org_takes_the_seat_from_the_slot_holders_or
     slice, and b runs after a's inference. The seat is one, b's, throughout."""
     await _loaded()
     monkeypatch.setattr(local_rerank, "_RECHECK_S", 30.0)
-    reranker = local_rerank.reranker("minilm-l6")
+    reranker = local_rerank.reranker(catalog.DEFAULT_LOCAL_RERANK_MODEL)
     turns = local_rerank._turns()
     stub_model.hold = threading.Event()
     try:
@@ -1001,7 +1001,7 @@ async def test_a_seat_is_taken_only_from_the_slot_holders_org_by_another_org(
     search keeps its order as busy at once and the seated one runs next."""
     await _loaded()
     monkeypatch.setattr(local_rerank, "_RECHECK_S", 30.0)
-    reranker = local_rerank.reranker("minilm-l6")
+    reranker = local_rerank.reranker(catalog.DEFAULT_LOCAL_RERANK_MODEL)
     turns = local_rerank._turns()
     stub_model.hold = threading.Event()
     try:
@@ -1027,7 +1027,7 @@ async def test_a_cancelled_displaced_or_displacing_search_holds_no_slot_or_seat(
     the slot is free once the held inference ends, and the next search takes it at once."""
     await _loaded()
     monkeypatch.setattr(local_rerank, "_RECHECK_S", 30.0)
-    reranker = local_rerank.reranker("minilm-l6")
+    reranker = local_rerank.reranker(catalog.DEFAULT_LOCAL_RERANK_MODEL)
     turns = local_rerank._turns()
     loop = asyncio.get_running_loop()
     stub_model.hold = threading.Event()
@@ -1068,7 +1068,7 @@ async def test_a_seat_taken_as_its_waiters_slice_ends_still_leaves_that_waiter_b
     # A slice of 0 queues its end on the loop as it starts: the steps below run in the
     # order they are queued, with no timer.
     monkeypatch.setattr(local_rerank, "_RECHECK_S", 0.0)
-    reranker = local_rerank.reranker("minilm-l6")
+    reranker = local_rerank.reranker(catalog.DEFAULT_LOCAL_RERANK_MODEL)
     turns = local_rerank._turns()
     loop = asyncio.get_running_loop()
     await turns.slot.acquire()
@@ -1098,7 +1098,7 @@ async def test_a_waiter_woken_by_a_release_keeps_its_turn_from_another_org(
     another org arriving then keeps its order as busy and the waiter runs."""
     await _loaded()
     monkeypatch.setattr(local_rerank, "_RECHECK_S", 30.0)
-    reranker = local_rerank.reranker("minilm-l6")
+    reranker = local_rerank.reranker(catalog.DEFAULT_LOCAL_RERANK_MODEL)
     turns = local_rerank._turns()
     loop = asyncio.get_running_loop()
     await turns.slot.acquire()
