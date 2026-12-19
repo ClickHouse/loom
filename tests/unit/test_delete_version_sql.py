@@ -1496,6 +1496,48 @@ async def test_a_carried_delete_retires_the_chunks_its_delete_retired(
 
 
 @pytest.mark.asyncio
+async def test_a_carried_delete_that_cannot_put_a_shared_passage_back_fails_and_its_retry_does(
+    ch: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # `loom restore-carry` carries a memory.delete_version strictly: the retire takes the
+    # opening passage another session's row of the key still serves, and a failure to put
+    # it back fails the carry, which the apply's next run finishes, putting it back.
+    from server.memory.app import set_chunks
+    from server.memory.domain.delete_marks import restore_carry_trace
+
+    ch.create("SET enable_quantized_codec = 1", ddl("memory_chunks"), ddl("memory_embeddings"))
+    head = time.time_ns() - 10_000_000_000
+    removed_value = _OPENING + "\n\n" + " ".join(f"old tail {i} of the note." for i in range(300))
+    other_value = _head_with_opening()
+    await ch.insert("loom.memory", [{**_row(removed_value, head), "memory_type": "semantic"}])
+    other = {**_row(other_value, head + 1_000_000_000), "memory_type": "semantic"}
+    other |= {"memory_id": "00000000-0000-0000-0000-00000000000b", "session_id": "s2"}
+    await ch.insert("loom.memory", [other])
+    kept = _chunk_rows(other_value)
+    await ch.insert("loom.memory_chunks", _chunk_rows(removed_value) + kept)
+    existing = await _read_back(ch)
+    trace = restore_carry_trace("2026-01-02T00:00:00+00:00", head + 1, head)
+    restore, calls = set_chunks.restore_set_chunks, []
+
+    async def fails_once(**kw: Any) -> Any:
+        calls.append(kw)
+        if len(calls) == 1:
+            raise RuntimeError("ClickHouse refused the insert")
+        return await restore(**kw)
+
+    monkeypatch.setattr(set_chunks, "restore_set_chunks", fails_once)
+    with pytest.raises(RuntimeError, match="refused the insert"):
+        await hm.carry_tombstone(existing, expire_reason="", trace=trace)
+    assert kept[0]["content"] not in await _live_chunk_contents(ch)
+    key = memory_repo.identity_key({**_ID, "memory_key": _KEY})
+    rows = await memory_repo.memory_rows_by_identity_keys([key], ch=ch, include_tombstoned=True)
+    tombstone = rows[key]
+    assert tombstone.tombstoned_at is not None and tombstone.source_trace == trace
+    await hm.retire_tombstoned(tombstone)
+    assert await _live_chunk_contents(ch) == sorted(r["content"] for r in kept)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("newer_state", ["live", "high", "deleted again"])
 async def test_a_set_after_the_check_keeps_the_chunks_it_shares_with_the_removed_version(
     ch: KeptCH, monkeypatch: pytest.MonkeyPatch, newer_state: str

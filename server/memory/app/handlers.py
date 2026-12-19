@@ -1548,7 +1548,9 @@ async def _head_carries(existing: Any, top: int, row: Any) -> bool:
     return all(mine[c] == theirs[c] for c in mine if c not in skip)
 
 
-async def _restore_newer_chunks(existing: Any, *, tombstone: int, op: str) -> None:
+async def _restore_newer_chunks(
+    existing: Any, *, tombstone: int, op: str, strict: bool = False
+) -> None:
     """Put back the chunks the removed row `existing` shares with a value search still
     serves: the key's newest value after it, and every other row of the key in the
     namespace, since a key's memory.set chunk rows are shared by every user, agent and
@@ -1559,7 +1561,9 @@ async def _restore_newer_chunks(existing: Any, *, tombstone: int, op: str) -> No
     Postgres a first write's row may follow its chunks, so the values are read from the
     authority's heads (`served_key_rows`), the deleter's own newer head included. The
     values are read again after the restore: a delete, or a write the chunks no longer
-    serve, that found them retired and left them has them retired again."""
+    serve, that found them retired and left them has them retired again. Each failure is
+    logged and passed, unless `strict` (`loom restore-carry`, which fails the entry and
+    finishes the delete on its next run, putting them back then): it raises."""
     from server.memory.app import set_chunks as _set_chunks
 
     removed = _set_chunks.passage_identities(existing.value, existing.memory_type)
@@ -1577,11 +1581,15 @@ async def _restore_newer_chunks(existing: Any, *, tombstone: int, op: str) -> No
         if not await _set_chunks.restore_set_chunks(identities=shared, ch=ch, **key_chunks):
             return
     except Exception as e:  # noqa: BLE001 — the newer row stands; its chunks only aid search
+        if strict:
+            raise
         log.warning("%s: shared chunks of %s not restored: %s", op, existing.memory_key, e)
         return
     try:
         stale = shared - await _served_chunks(existing, tombstone=tombstone)
     except Exception as e:  # noqa: BLE001 — unread, the restored chunks retire again
+        if strict:
+            raise
         log.warning("%s: head of %s unread: %s", op, existing.memory_key, e)
         stale = shared
     if not stale:
@@ -1589,6 +1597,8 @@ async def _restore_newer_chunks(existing: Any, *, tombstone: int, op: str) -> No
     try:
         await _set_chunks.tombstone_set_chunks(only=stale, strong=True, ch=ch, **key_chunks)
     except Exception as e:  # noqa: BLE001 — the delete stands; the chunks only aid search
+        if strict:
+            raise
         log.warning("%s: restored chunks of %s not retired again: %s", op, existing.memory_key, e)
 
 
@@ -1839,7 +1849,7 @@ async def _retire_derived(
         )
         await retire_chunks(existing, ch=ch, only_its_own=only_its_chunks)
         if only_its_chunks:
-            await _restore_newer_chunks(existing, tombstone=version, op=op)
+            await _restore_newer_chunks(existing, tombstone=version, op=op, strict=strict)
 
     # A procedure's run ledger must not outlive the procedure.
     # Best-effort unless strict: the tombstone above is the erasure of record; a ledger
