@@ -143,8 +143,6 @@ async def test_a_write_that_keeps_the_date_versions_one_above_the_stored_row() -
     ((sql, args),) = w.sent
     assert sql == pg_grants._UPSERT_KEPT_DATE and len(args) == len(pg_grants._WRITTEN)
     assert w.changes == [("acme", ["a@x.io"])]
-    with pytest.raises(ValueError, match="keep_date"):
-        await pg_grants.put(w, [_row()], versioned=True, keep_date=True)  # type: ignore[arg-type]
 
 
 async def test_a_versioned_write_refuses_a_version_postgres_cannot_hold_before_any_row() -> None:

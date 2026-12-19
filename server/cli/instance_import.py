@@ -1020,7 +1020,10 @@ async def _grants(run: _Run) -> None:
     docs/operations/consolidation.md says: written as `grants.create` writes one, with
     the person matched as the gate matches them (`gate_fold`). Its version is above the
     row's as read and as this run last wrote it, so a change made since the run began
-    does not outrank it, while one made after the read does."""
+    does not outrank it, while a writer's change made after the read does. A user
+    erasure's rewrite of a grant under the Postgres authority takes one version above
+    its row, so one made after the read does not: where it blanked the granter, this
+    run's row, which names the import as granter, replaces it."""
     from server.auth.aliases import canonical_subject, spellings, verified_spellings
     from server.operations.base import grant_rank
 
@@ -1093,7 +1096,8 @@ async def _grants(run: _Run) -> None:
 async def _write_grants(run: _Run, rows: list[dict[str, Any]]) -> None:
     """One write per target org, in order: an org's watermark move that raises stops the run
     before the next org's rows, which the rerun then writes and announces. The head keeps
-    each row's version as ClickHouse does, so a change made there after the read stands."""
+    each row's version as ClickHouse does, so a writer's change made there after the read
+    stands."""
     from server.identity.store import grants as grants_repo
 
     with _identity():

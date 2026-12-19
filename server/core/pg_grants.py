@@ -11,8 +11,8 @@ under its row lock above the row it replaces, then the org's `grants` generation
 policy, so every process drops the grant maps the write made stale and a memory write
 admitted under the old grants starts over. A row is written whole, as an insert replaces it
 in ClickHouse: a column it leaves out takes the table's default. A writer that versions its
-rows below now, so that a change made after its read outranks them, writes them at their own
-versions instead (`write_versioned`).
+rows below now, so that a writer's change made after its read outranks them, writes them at
+their own versions instead (`write_versioned`).
 
 The SQL fragments of `server.core.grant_sql` read the same here but for the ones spelled
 below (`RANK`, `rank_sql`): `LIVE_GRANT` is plain SQL. ClickHouse-only deployments never
@@ -218,8 +218,6 @@ async def put(
     erasure's rewrite) each takes one version above the row it replaces whatever the clock
     says, so the version still dates the row's last write by a writer, which the check
     after a Postgres failover reads (`steps_pg._ACCESS_WRITES`)."""
-    if versioned and keep_date:
-        raise ValueError("a grant write is versioned by its writer or keep_date, not both")
     upsert = _UPSERT_KEPT_DATE if keep_date else _UPSERT
     # Every row checked before the first is sent.
     heads = sorted(
@@ -249,9 +247,10 @@ async def write(grants: Sequence[Mapping[str, Any]], *, keep_date: bool = False)
 
 
 async def write_versioned(grants: Sequence[Mapping[str, Any]]) -> int:
-    """`write` for a writer that versions a row below now, so that a change made after its
-    read outranks it, as it does in ClickHouse: each row at its own `version`, over a stored
-    row of a lower one only. How many it wrote."""
+    """`write` for a writer that versions a row below now, so that a writer's change made
+    after its read outranks it, as it does in ClickHouse: each row at its own `version`,
+    over a stored row of a lower one only. An erasure's rewrite (`keep_date`) takes one
+    above its row and does not. How many it wrote."""
     if not grants:
         return 0
     async with grant_cache.writing() as w:

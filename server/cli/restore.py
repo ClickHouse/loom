@@ -502,8 +502,8 @@ async def _reconcile(
         [*erasures, *still_open], point, steps
     ):
         return 1
-    failed = await _erasures(store, point, erasures, still_open, steps)
-    failed += await _land_then_reset(ch, store, steps)
+    failed = await _erasures(ch, store, point, erasures, still_open, steps)
+    failed += await _index_reset(steps)
     if store == "clickhouse":
         # After the erasures: a row republished before one ran would be deleted with it.
         with _timed(steps, "republish") as step:
@@ -556,7 +556,7 @@ async def _reopen_org_deletions(point: datetime, steps: list[StepTime]) -> None:
 async def _access_heads(ch: Any, steps: list[StepTime]) -> None:
     """The namespace registry's mirror rebuilt from its head, then the grants', groups' and
     collection tree's heads copied again where the restore undid their copies. After a
-    Postgres restore the mirror is rebuilt once more when the erasures left it owed a
+    Postgres restore the mirror is rebuilt again once the erasures ran, when it is owed a
     delivery (`_land_namespaces_mirror`)."""
     await _rebuild_namespaces_mirror(ch, steps)
     await _copy_access_heads(ch, steps)
@@ -578,10 +578,11 @@ async def _rebuild_namespaces_mirror(ch: Any, steps: list[StepTime]) -> None:
 async def _land_namespaces_mirror(ch: Any, steps: list[StepTime]) -> None:
     """After a Postgres restore, once the erasures ran: the registry's mirror rebuilt from
     its head again when it is owed a delivery, parked or not. A replayed user erasure
-    rewrites registry rows (the user's personal collection, the collections they made),
-    only a sender lands their mirror rows, and none runs beside a reconcile, so the run
-    ends with the mirror equal to the head. It runs whatever an erasure did, and with
-    `--allow-live` too, as the first rebuild does."""
+    rewrites registry rows (the user's personal collection, the collections they made) and
+    only a sender lands their mirror rows. A reconcile of a stopped deployment runs beside
+    no sender, so that run ends with the mirror equal to the head. It runs whatever an
+    erasure did; with `--allow-live`, beside live processes, it runs as the first rebuild
+    does, with that rebuild's exposure to a registry write committed while it runs."""
     from server.core import pg_mirrors, pg_registry
 
     backlog = await pg_mirrors.backlog(pg_registry.TABLE)
@@ -652,6 +653,7 @@ async def _copy_access_heads(ch: Any, steps: list[StepTime]) -> None:
 
 
 async def _erasures(
+    ch: Any,
     store: Restored,
     point: datetime,
     erasures: list[dict[str, Any]],
@@ -660,7 +662,8 @@ async def _erasures(
 ) -> int:
     """The completed erasures run again, then the open ones left to the recovery worker:
     how many did not complete. An entry whose run raises is counted and the rest run:
-    the republication runs whatever an erasure did."""
+    the republication runs whatever an erasure did. After a Postgres restore the registry's
+    mirror then takes the deliveries the replays owe it (`_land_namespaces_mirror`)."""
     from server.erasure.app import replay as erasure_replay
     from server.erasure.store.steps_pg import threads_copy_unchecked
 
@@ -676,16 +679,9 @@ async def _erasures(
         step.rows = len(still_open)
         for entry in still_open:
             failed += await _run_entry(erasure_replay.requeue(entry, store, point)) == "failed"
-    return failed
-
-
-async def _land_then_reset(ch: Any, store: Restored, steps: list[StepTime]) -> int:
-    """What follows the erasures whatever they did: after a Postgres restore the registry's
-    mirror made equal to its head again (`_land_namespaces_mirror`), then every document
-    vector index asked to be built again (`_index_reset`): 1 when that did not complete."""
     if store == "postgres":
         await _land_namespaces_mirror(ch, steps)
-    return await _index_reset(steps)
+    return failed
 
 
 async def _index_reset(steps: list[StepTime]) -> int:

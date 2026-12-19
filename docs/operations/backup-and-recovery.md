@@ -833,9 +833,11 @@ ledger's days by that much. It reads the code repository registry before it writ
 refuses when that read fails. Every step it runs is idempotent, so a reconcile cut off, or
 one that exits 1, is run again whole before the deployment starts; the knowledge deliveries
 it held are listed as parked by `GET /v1/health?include=postgres` until a run completes.
-After a Postgres restore it rebuilds the `namespaces` mirror from the registry head once
-more after the erasures when one of them rewrote a registry row (a user's personal
-collection, the collections they made), so a run ends with the mirror equal to the head.
+An `--apply` run rebuilds the `namespaces` mirror from the registry head before the
+erasures. After a Postgres restore it rebuilds it again after them when the registry has a
+delivery owed or parked, as a replayed user erasure's rewrite of a registry row owes (the
+user's personal collection, the collections they made), so a run with every process stopped
+ends with the mirror equal to the head.
 
 ### Republication
 
