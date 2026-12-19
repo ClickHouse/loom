@@ -1,19 +1,22 @@
 """A chat-completions server the operator runs (Ollama, llama.cpp's server, vLLM).
 
 The request and reply are OpenAI's chat-completions shape, so this is the OpenAI client
-speaking chat completions to `LOOM_LOCAL_LLM_BASE_URL`, sending no key. Off the inference
-gateway its calls cost nothing in the cost ledger, priced as `local` whatever the model;
-behind it they are the served model's, which a gateway may bill.
+speaking chat completions to the saved root or `LOOM_LOCAL_LLM_BASE_URL`, sending no key.
+Off the inference gateway the ledger prices every call as `local`, at no cost.
+Behind a gateway it uses the served model's price because the gateway may bill.
 """
 
 from __future__ import annotations
 
+from typing import Any
+
 import httpx
 
 from server.clients._http import KEY_HEADERS
-from server.llm import gateway
+from server.core.errors import ModelEndpointInsecure
+from server.llm import customer, endpoint_posture, gateway, traits
 from server.llm.chat_completions import ChatCompletions
-from server.llm.openai import OpenAILLMClient, Wire
+from server.llm.openai import Call, OpenAILLMClient, Reply, Wire
 from server.observability.cost_accumulator import LOCAL_MODEL_PRICE
 from server.settings import settings
 from server.settings.catalog import url_host
@@ -73,6 +76,8 @@ class LocalLLMClient(OpenAILLMClient):
         super().__init__(model)
         # A connection check targets the proposed root without changing live calls.
         self._base_url = base_url
+        self._traits_root = ""
+        self._learned: dict[str, traits.Traits] = {}
 
     @property
     def _price_model(self) -> str:
@@ -80,6 +85,22 @@ class LocalLLMClient(OpenAILLMClient):
 
     def _root(self) -> str:
         return self._base_url if self._base_url is not None else settings.local_llm_root()
+
+    async def _send(self, call: Call, who: customer.Customer, gen: Any) -> Reply:
+        root = self._root()
+        if (
+            self._base_url or settings._dashboard_local_llm_root
+        ) and not settings.local_llm_allowed(root):
+            raise ModelEndpointInsecure(
+                "The local LLM host needs a reason in LOOM_MODEL_ENDPOINT_INSECURE_ALLOWED",
+                hold_s=endpoint_posture.HOLD_S,
+            )
+        # The URL can change while this client stays cached. Leave in-flight
+        # calls with the limits their own server taught them.
+        if root != self._traits_root:
+            self._traits_root, self._learned = root, {}
+        with traits.local_traits(self._learned):
+            return await super()._send(call, who, gen)
 
     async def _headers(self, url: str) -> dict[str, str]:
         # No key of its own: behind an inference gateway the workload's token, which

@@ -6591,6 +6591,15 @@ class ProviderSettings(ModelSettings):
         """The server for model jobs. Ask AI keeps the deployment's live endpoint."""
         return self._dashboard_local_llm_root or self.local_llm_base_url
 
+    def local_llm_allowed(self, url: str) -> bool:
+        """A local server set in the dashboard needs a host exception outside loopback."""
+        from server.core.hosts import is_loopback_host
+
+        host = url_host(url)
+        return is_loopback_host(host) or host in parse_insecure_allowed(
+            self.model_endpoint_insecure_allowed
+        )
+
     def model_endpoints(self) -> list[tuple[str, str]]:
         """(setting, URL) of every model endpoint these settings configure that carries
         tenant content: the API roots (`_model_roots`) and each rerank endpoint as

@@ -31,7 +31,6 @@ from server.insights.api.models_provider_setup import (
     ProviderSetupInput,
     ProviderValidation,
 )
-from server.insights.app.provider_runtime import local_llm_allowed
 from server.llm import customer, gateway
 from server.llm.anthropic import AnthropicLLMClient
 from server.llm.bedrock import BedrockLLMClient
@@ -127,7 +126,7 @@ async def _check(
     if provider not in ("openai", "anthropic", "gemini", "compatible", "bedrock", "local"):
         check.code = "unsupported_provider"
         return check
-    if role == "llm" and provider == "local" and not local_llm_allowed(base_url):
+    if role == "llm" and provider == "local" and not settings.local_llm_allowed(base_url):
         check.code = "endpoint_not_allowed"
         return check
     keyless = provider in ("bedrock", "local") or (

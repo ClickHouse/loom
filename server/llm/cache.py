@@ -144,9 +144,16 @@ def scoped_key(
     *,
     org: str,
     key_scope: str = "",
+    provider: str = "",
 ) -> str:
     """The key a `CachedLLMClient` for `org` reads and writes by."""
+    from server.settings import settings
+
     scoped = {**(extra or {}), "_org": org}
+    # The extractor also computes this key directly for the deployment's LLM.
+    # Different local servers may serve different models under the same name.
+    if (provider or settings.llm_provider) == "local":
+        scoped["_local_root"] = settings.local_llm_root().rstrip("/")
     if key_scope:
         scoped["_scope"] = key_scope
     return cache_key(system, user, max_tokens, response_format, scoped)
@@ -295,7 +302,14 @@ class CachedLLMClient:
                 system, user, max_tokens=max_tokens, response_format=response_format, **kw
             )
         key = scoped_key(
-            system, user, max_tokens, response_format, kw, org=self.org, key_scope=self._key_scope
+            system,
+            user,
+            max_tokens,
+            response_format,
+            kw,
+            org=self.org,
+            key_scope=self._key_scope,
+            provider=self.provider,
         )
         t0 = time.perf_counter()
         row = await self._get(key)

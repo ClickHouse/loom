@@ -123,6 +123,24 @@ async def test_miss_calls_the_provider_and_writes_the_row_under_its_model() -> N
 
 
 @pytest.mark.asyncio
+async def test_local_servers_with_the_same_model_id_do_not_share_answers(monkeypatch):
+    from server.settings import settings
+
+    ch = _CH()
+    inner = _Inner(model="custom", text="first")
+    inner.provider = "local"
+    client = CachedLLMClient(inner, org="o", ch=ch)
+    monkeypatch.setattr(settings, "local_llm_base_url", "http://localhost:8080/v1")
+    await client.complete("sys", "user")
+    await _settle()
+    assert (await client.complete("sys", "user")).from_cache
+    monkeypatch.setattr(settings, "local_llm_base_url", "http://localhost:9090/v1")
+    inner.text = "second"
+    assert (await client.complete("sys", "user")).text == "second"
+    await _settle()
+
+
+@pytest.mark.asyncio
 async def test_hit_skips_the_provider_carries_tokens_and_counts_the_saving() -> None:
     lc.reset_stats()
     ch = _CH()

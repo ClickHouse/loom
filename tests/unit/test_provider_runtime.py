@@ -538,6 +538,29 @@ def test_live_settings_check_the_dashboard_llm_against_the_gateway(monkeypatch):
     assert runtime.settings_overrides.check("memory_ask_recency_weight", 0.5) == 0.5
 
 
+@pytest.mark.asyncio
+async def test_live_host_permission_holds_and_releases_the_same_saved_revision(monkeypatch):
+    setup = ProviderSetupInput.model_validate(
+        {
+            "llm": {"provider": "local", "model": "custom", "base_url": "http://models.example/v1"},
+            "embedding": {"provider": "local", "model": "local"},
+        }
+    )
+    rows = [{"config_id": "saved", "state": "active", "version": 1, "envelope": "sealed"}]
+    monkeypatch.setattr(runtime, "open_configuration", Mock(return_value=setup))
+    allowed = '{"models.example":"model server"}'
+    runtime.settings.model_endpoint_insecure_allowed = allowed
+    await runtime.load_active_configuration(rows)
+    gate = runtime.get_model_work_gate()
+    assert not gate.closed
+    runtime.settings.model_endpoint_insecure_allowed = "{}"
+    await runtime.load_active_configuration(rows)
+    assert gate.closed and "LOOM_MODEL_ENDPOINT_INSECURE_ALLOWED" in gate.refusal
+    runtime.settings.model_endpoint_insecure_allowed = allowed
+    await runtime.load_active_configuration(rows)
+    assert not gate.closed and not runtime.refused_configuration()
+
+
 def test_saved_local_server_must_still_be_allowed_and_on_the_required_gateway():
     s = runtime.settings
     _behind_the_gateway(s)

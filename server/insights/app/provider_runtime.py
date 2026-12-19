@@ -8,7 +8,6 @@ from typing import Any
 from server.core import deployment_config, embedding_space, settings_overrides
 from server.core.background import drain_task_sets
 from server.core.ch import get_client, set_query_tag
-from server.core.hosts import is_loopback_host
 from server.core.llm_provider import provider_of
 from server.core.model_work_gate import get_model_work_gate
 from server.core.provider_keys import install_provider_keys
@@ -26,7 +25,6 @@ from server.insights.domain.provider_setup import (
 from server.insights.store.provider_configuration import configurations, generation
 from server.llm import client as llm_client
 from server.settings import settings
-from server.settings.catalog import parse_insecure_allowed, url_host
 
 log = logging.getLogger(__name__)
 
@@ -105,18 +103,10 @@ def current_embedding() -> embedding_space.Identity:
     return embedding_space.identity(settings.model_dump())
 
 
-def local_llm_allowed(url: str) -> bool:
-    """A keyless server outside loopback needs an explicit host exception."""
-    host = url_host(url)
-    return is_loopback_host(host) or host in parse_insecure_allowed(
-        settings.model_endpoint_insecure_allowed
-    )
-
-
 def gateway_refusal(setup: ProviderSetupInput) -> str:
     """Apply the gateway policy to every route in the proposed saved setup."""
     llm, embedding = setup.llm, setup.embedding
-    if llm and llm.provider == "local" and not local_llm_allowed(llm.base_url):
+    if llm and llm.provider == "local" and not settings.local_llm_allowed(llm.base_url):
         return (
             "Use a loopback host or list the local LLM host in LOOM_MODEL_ENDPOINT_INSECURE_ALLOWED"
         )
@@ -296,8 +286,14 @@ async def load_active_configuration(rows: list[dict[str, Any]] | None = None) ->
         _hold_admission(str(pending["config_id"]))
     active = committed_configuration(rows)
     global _applied_version, _maintenance_config_id
-    if active is None or str(active["version"]) == _applied_version:
+    if active is None:
         return
+    if str(active["version"]) == _applied_version:
+        # A live host exception can change without a new provider revision.
+        root = settings._dashboard_local_llm_root
+        if not root or settings.local_llm_allowed(root):
+            return
+        _applied_version = ""  # retry this revision until the host is allowed again
     setup = _active_setup(active)
     target = _embedding_target(setup)
     changed = target != current_embedding()

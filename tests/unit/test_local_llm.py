@@ -96,6 +96,24 @@ def test_model_jobs_use_the_dashboard_root_and_follow_the_live_root_after_reset(
     assert not is_free_local_request(httpx.Request("POST", saved + "/chat/completions"))
 
 
+def test_removing_a_saved_hosts_permission_stops_the_next_call(
+    _setup: _Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.core.errors import ModelEndpointInsecure
+    from server.llm import local
+
+    settings = local.settings.model_copy()
+    monkeypatch.setattr(local, "settings", settings)
+    settings._dashboard_local_llm_root = "http://models.example/v1"
+    settings.model_endpoint_insecure_allowed = '{"models.example":"local model server"}'
+    client = LocalLLMClient("custom")
+    asyncio.run(client.complete("s", "u"))
+    settings.model_endpoint_insecure_allowed = "{}"
+    with pytest.raises(ModelEndpointInsecure):
+        asyncio.run(client.complete("s", "u"))
+    assert len(_setup.calls) == 1
+
+
 @pytest.mark.parametrize(("bearer_mode", "priced_as"), [("", "local"), ("bearer", "qwen2.5:3b")])
 def test_a_local_call_is_free_only_off_the_gateway(
     _setup: _Client, monkeypatch: pytest.MonkeyPatch, bearer_mode: str, priced_as: str

@@ -428,6 +428,29 @@ async def test_local_llm_checks_the_proposed_server_without_a_key(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_local_probe_does_not_change_the_live_models_output_limit(monkeypatch):
+    from server.llm import openai
+
+    root = "http://localhost:8080/v1"
+    request = httpx.Request("POST", root)
+    refusal = {"error": {"message": "supports at most 64 completion tokens"}}
+    ok = {"choices": [{"message": {"content": "OK"}}]}
+    client = Mock()
+    client.post = AsyncMock(
+        side_effect=[
+            httpx.Response(400, request=request, json=refusal),
+            httpx.Response(200, request=request, json=ok),
+            httpx.Response(200, request=request, json=ok),
+        ]
+    )
+    monkeypatch.setattr(openai, "_http_client", lambda: client)
+    await validation._probe_llm("local", "shared-name", "", root)
+    await validation.LocalLLMClient("shared-name").complete("s", "u", max_tokens=1024)
+    caps = [call.kwargs["json"]["max_tokens"] for call in client.post.await_args_list]
+    assert caps[1:] == [64, 1024]
+
+
+@pytest.mark.asyncio
 async def test_a_local_llm_requires_an_allowed_host_and_a_deadline(monkeypatch):
     async def slow(*args):
         await asyncio.sleep(0.05)
