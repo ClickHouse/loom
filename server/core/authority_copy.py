@@ -504,7 +504,7 @@ async def forget_org(copy: Marker, org: str, left_s: Callable[[], float]) -> Non
         return
     limit = settings.org_delete_batch_rows
     # On the org deletion's path, which the delete scan cannot match to this loop either: a
-    # test holds each batch to it.
+    # test holds each batch to a path naming every content table, as `org.delete` does.
     with governance_journal.journalled_by("org.delete"):
         for table in (*ORG_TABLES, *SCOPE_TABLES, _MOVER_SCOPES):
             marked = [FORGOTTEN] if table == _MOVER_SCOPES else []
