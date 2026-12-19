@@ -297,6 +297,35 @@ async def test_edges_resolve_both_directions_and_drop_unseen_ends(monkeypatch) -
 
 
 @pytest.mark.asyncio
+async def test_other_ids_resolving_to_one_ref_answer_one_edge_the_newest(monkeypatch) -> None:
+    me = qn.doc_id("github_pr", f"{REPO}#200")
+
+    def _fixes(to_id: str, day: int) -> dict[str, Any]:
+        return {
+            "relation": "fixes",
+            "from_type": "github_pr",
+            "to_type": "github_issue",
+            "from_id": me,
+            "from_reached": 1,
+            "to_id": to_id,
+            "created_at": datetime(2026, 9, day),
+        }
+
+    async def _q(sql, params=None, *, credential="qa", **kw):
+        if "FROM qa_intelligence.edges" in sql:
+            # the newest is neither the first row nor the last
+            return [_fixes("id-a", 3), _fixes("id-b", 7), _fixes("id-c", 5)]
+        # one issue held under three ids, such as a public and a private one
+        return [{"id": i, "source_id": f"{REPO}#100"} for i in ("id-a", "id-b", "id-c")]
+
+    monkeypatch.setattr(qi, "query_rows", _q)
+    edges = await src.TrackerSource(ORG, PUB).edges_from(ORG, PUB, [f"{REPO}#200"], [REL_FIXES])
+    assert [(e["rel_type"], e["dst_ref"], e["direction"], e["observed_at"]) for e in edges] == [
+        ("fixes", f"{REPO}#100", "out", datetime(2026, 9, 7))
+    ]
+
+
+@pytest.mark.asyncio
 async def test_flaky_and_component_reads_scope_to_the_namespace_repos(monkeypatch) -> None:
     up = _Upstream([])
     monkeypatch.setattr(qi, "query_rows", up)
@@ -525,3 +554,21 @@ async def test_the_registry_is_read_once_per_source_and_its_spellings_key_the_ca
     await src.TrackerSource(ORG, PUB).edges_from(ORG, PUB, [f"{REPO}#1"], [REL_REFERENCES])
     assert len(up.calls) == 3
     assert up.calls[2][1]["spellings"] == ["references", "related_to", "see_also"]
+
+
+@pytest.mark.asyncio
+async def test_readers_gathered_on_one_source_share_its_registry_read(monkeypatch) -> None:
+    monkeypatch.setattr(qi, "query_rows", _Upstream([]))
+    reads: list[str] = []
+
+    async def _load(org, ns):
+        reads.append(ns)
+        await asyncio.sleep(0.01)  # a cold registry: the second reader arrives mid-read
+        return relations.index(())
+
+    monkeypatch.setattr(namespace_ontology, "load_relations", _load)
+    s = src.TrackerSource(ORG, PUB)
+    await asyncio.gather(
+        s.edges_from(ORG, PUB, [f"{REPO}#1"], [REL_FIXES]), s.duplicates_of(ORG, PUB, number=1)
+    )
+    assert reads == [PUB]

@@ -306,7 +306,9 @@ Each `rel_type` value is a relation of the namespace's relation registry
 (`namespace.register_ontology`, [relation registry](../../architecture/links.md#relation-registry)):
 its name or one of its aliases, such as `related_to` for `references` or `backports` for
 `backport_of`. Loom answers the relation's name whichever spelling the view writes, and
-rows of one relation between the same two items are one link. A spelling that no
+rows of one relation between the same two items are one link. Loom matches the stored
+value exactly, without the case folding the registry applies to an upstream spelling: a
+view writes `fixes`, not `Fixes` or `fixed-by`. A spelling that no accepted or retired
 relation in the registry maps to is not served, and neither is an inverse such as
 `fixed_by`: write the edge from the PR to the issue as `fixes`.
 

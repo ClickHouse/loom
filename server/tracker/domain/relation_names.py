@@ -1,18 +1,26 @@
 """A namespace's relation registry as the tracker reads `edges.rel_type`.
 
 A view may write a relation's name or any alias the namespace's registry gives it
-(`namespace.register_ontology`), and a reader answers the name. A retired relation keeps
-its spellings, since its stored edges stay served. An inverse spelling is left out: an
-edge row states its direction by `from_id` and `to_id`, so a row spelled by an inverse
-would be served backwards. A spelling the registry does not map is not served.
+(`namespace.register_ontology`), and a reader answers the name. A reader matches the
+stored value exactly: registered spellings are lower-case letters, digits and
+underscores, and the case folding `normalise` applies to an upstream spelling does not
+apply to a stored row. A retired relation keeps its spellings, since its stored edges
+stay served. An inverse spelling is left out: an edge row states its direction by
+`from_id` and `to_id`, so a row spelled by an inverse would be served backwards. A
+pending relation, which `normalise` refuses, and a memory verb, which claims no
+spelling, are left out too, and a spelling the registry does not map is not served.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import Final
 
 from server.identity.domain.relations import RelationIndex
+
+# The statuses whose relations a reader serves: a retired relation's stored edges stay.
+_SERVED: Final = frozenset({"accepted", "tombstoned"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -22,10 +30,19 @@ class RelationNames:
 
     @classmethod
     def of(cls, index: RelationIndex) -> RelationNames:
-        """The registry's forward spellings. A spelling the index drops (one two
-        namespace entries claim) is absent here too."""
+        """The forward spellings of each accepted or retired relation of the index. A
+        spelling the index drops (one two namespace entries claim) is absent here too."""
+        served = {
+            name
+            for name, rel in index.relations.items()
+            if rel.status in _SERVED and rel.has_relation_fields()
+        }
         return cls(
-            {spelling: name for spelling, (name, inverse) in index.spellings.items() if not inverse}
+            {
+                spelling: name
+                for spelling, (name, inverse) in index.spellings.items()
+                if not inverse and name in served
+            }
         )
 
     def spellings(self, *names: str) -> list[str]:

@@ -177,12 +177,9 @@ class ItemReads(SourceBase):
         wanted = sorted({str(r) for r in refs if r})[:64]
         if not wanted:
             return []
-        rels = sorted({str(r) for r in (rel_types or []) if r})
-        names = await self._relation_names()
-        spellings = names.spellings(*rels) if rels else names.every()
+        spellings, relations = await self._relation_arrays(*{str(r) for r in rel_types or [] if r})
         if not spellings:
             return []
-        relations = names.names(spellings)
         assert self.cfg is not None
         ours = ids_of(wanted, bool(self.cfg.is_private))
         ids = sorted(ours)
@@ -277,11 +274,9 @@ class ItemReads(SourceBase):
         repos = self.repos()
         if not repos or int(number) <= 0:
             return []
-        names = await self._relation_names()
-        spellings = names.spellings(REL_DUPLICATE_OF, REL_REFERENCES)
+        spellings, relations = await self._relation_arrays(REL_DUPLICATE_OF, REL_REFERENCES)
         if not spellings:
             return []
-        relations = names.names(spellings)
         refs = [f"{repo}#{int(number)}" for repo in repos]
         priv = self._item_scope()
         assert self.cfg is not None

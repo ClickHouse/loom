@@ -1,6 +1,8 @@
 """An incident's recorded root cause (the RCA columns) is
 read with the head row and rendered first; escalations, which have no RCA
-columns, are read without them."""
+columns, are read without them. A record's links are read under every spelling
+the namespace's relation registry maps, one per relation and other end, each
+answered by its relation name."""
 
 from __future__ import annotations
 
@@ -13,8 +15,10 @@ import server.identity.app.namespace_classification as ncls
 import server.tracker.app.router as router
 import server.tracker.store.source as src
 import server.tracker.store.source.qa_intel as qi
+from server.identity.domain import relations
 from server.settings import settings
 from server.tracker.domain.errors import AudienceRequired
+from server.tracker.domain.relation_names import RelationNames
 from tests.unit._tracker_config import tracker_credentials_json, tracker_sources_json
 
 pytestmark = pytest.mark.usefixtures("seed_relations")
@@ -313,3 +317,52 @@ async def test_beside_a_read_incident_an_undescribed_lifecycle_table_is_left_out
     with pytest.raises(TrackerUnavailable):
         await s.incident_context(ORG, PRIV, number=2125)
     assert "FROM qa_intelligence.slack_incidents FINAL" in seen[-1]
+
+
+@pytest.mark.asyncio
+async def test_a_records_links_answer_relation_names_and_the_limit_counts_links(
+    monkeypatch,
+) -> None:
+    calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def _q(sql, params=None, *, credential="qa", **kw):
+        calls.append((" ".join(sql.split()), dict(params or {})))
+        if "support_cases FINAL WHERE source_id" in sql:
+            return [{**_head(rca=False), "source_id": "acme/escalations#8676"}]
+        if "FROM qa_intelligence.edges" in sql:
+            # the view wrote the alias `backports`: the read answers the name
+            return [
+                {
+                    "relation": "backport_of",
+                    "direction": "in",
+                    "other_type": "github_pr",
+                    "other_id": "id-4242",
+                }
+            ]
+        if "id IN {ids:Array(UUID)}" in sql:
+            return [{"id": "id-4242", "source_id": f"{PREPO}#4242", "url": "u", "title": "Port"}]
+        return []
+
+    monkeypatch.setattr(qi, "query_rows", _q)
+    s = src.TrackerSource(ORG, PRIV)
+    ctx = await s.escalation_context(ORG, PRIV, number=8676)
+    sql, params = next((q, p) for q, p in calls if "FROM qa_intelligence.edges" in q)
+    seed = RelationNames.of(relations.index(()))
+    assert params["spellings"] == seed.every() and "backports" in params["spellings"]
+    assert params["names"] == seed.names(seed.every())
+    assert "e.rel_type IN {spellings:Array(String)}" in sql
+    assert "transform(e.rel_type, {spellings:Array(String)}, {names:Array(String)}, '')" in sql
+    assert "GROUP BY relation, direction, other_type, other_id LIMIT {limit:UInt32}" in sql
+    assert ctx["links"] == [
+        {
+            "rel_type": "backport_of",
+            "direction": "in",
+            "kind": "github_pr",
+            "source_id": f"{PREPO}#4242",
+            "title": "Port",
+            "url": "u",
+        }
+    ]
+    # another limit is another read, never the first one's links from the cache
+    await s.escalation_context(ORG, PRIV, number=8676, limit=5)
+    assert [p["limit"] for q, p in calls if "FROM qa_intelligence.edges" in q] == [60, 15]

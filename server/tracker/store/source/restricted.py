@@ -312,9 +312,7 @@ class RestrictedReads(SourceBase):
             return {}
         # every relation the registry spells, each answered by its name; rows of
         # one relation and other end are one link, so the limit counts links
-        names = await self._relation_names()
-        spellings = names.every()
-        relations = names.names(spellings)
+        spellings, relations = await self._relation_arrays()
         edge_limit = max(1, min(int(limit) * 3, 120))
         # an optional table: a source without it, or not known to have it,
         # names no instance

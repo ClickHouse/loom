@@ -1,7 +1,7 @@
 """The tracker contract names relations the registry holds, and its readers ask for them by
 name: each relation the contract page, the served column note and the readers' literal
 relation lists name is in the seed vocabulary, and `RelationNames` maps every forward
-spelling of the namespace's registry to its relation name."""
+spelling of the namespace's accepted and retired relations to its relation name."""
 
 from __future__ import annotations
 
@@ -114,3 +114,19 @@ def test_a_namespace_entry_moves_or_drops_a_spelling() -> None:
     names = RelationNames.of(relations.index(claims))
     assert "released" not in names.by_spelling
     assert names.spellings("ships", "deploys") == ["deploys", "ships"]
+
+
+def test_a_pending_relation_and_a_memory_verb_are_not_served() -> None:
+    pending = RelationDef("ships", inverse="shipped_by", aliases=("released",), status="pending")
+    names = RelationNames.of(relations.index([pending, RelationDef("tested_by")]))
+    assert names.spellings("ships", "tested_by") == []
+    assert {"ships", "released", "tested_by"}.isdisjoint(names.by_spelling)
+    # a pending entry of a seed name replaces the seed's, so the relation waits for acceptance
+    override = RelationDef("references", aliases=("see_also",), status="pending")
+    assert RelationNames.of(relations.index([override])).spellings(rc.REL_REFERENCES) == []
+    # a memory verb under a seed name takes the seed's relation fields, and stays served
+    verb = RelationDef("references", description="a memory verb")
+    assert RelationNames.of(relations.index([verb])).spellings(rc.REL_REFERENCES) == [
+        "references",
+        "related_to",
+    ]
