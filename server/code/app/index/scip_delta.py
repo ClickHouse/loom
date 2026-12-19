@@ -1086,9 +1086,11 @@ def _reach(tier: str, changed: Collection[str], moved: Collection[str] = ()) -> 
     translation unit's flags. For the TypeScript tier an index file the window added or
     deleted (`moved`, `_ts_index`) reaches every file too: a package's export resolves to
     the first file of the forms its target can have, `src/index.ts` before
-    `src/index/index.ts`, so adding or deleting one moves the import of each member that
-    names the package, as the harness rebuilds every member for it
-    (`scip_ts_projects.sources_moved`); an edit of one moves no export."""
+    `src/index/index.ts`, so adding or deleting one can move the import of each member that
+    names the package. This over-approximates the harness, which rebuilds every member only
+    where its paths rewrite runs and the file moves an alias that rewrite writes
+    (`scip_ts_projects.sources_moved`): the server reads no manifest, so it counts each
+    such file a window adds or deletes. An edit of one moves no export."""
     out: set[str] = set()
     for path in changed:
         if not build_input(tier, path):
