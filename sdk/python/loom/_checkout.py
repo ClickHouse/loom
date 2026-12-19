@@ -309,17 +309,18 @@ def differs(checkout: Checkout, rel: str, commit: str) -> bool:
 def reads_checkout(checkout: Checkout, repo: str, namespace: str | None) -> bool:
     """Whether a command's paths and commit come from `checkout`: `repo` names the
     checkout's origin, or neither `repo` nor `namespace` is given. A `repo` that names a
-    host names the origin when the host/owner/name of both agree, the first three parts
-    of each; one that names none, an owner/name, when it is the last two parts of the
-    origin's path. A code namespace, named by either, or another repository is read as
-    outside a checkout: the server resolves its repository."""
+    host names the origin when a command sends one text for both (`repo_reference`,
+    `Checkout.remote`): the same host and the same parts of the path, in the same
+    number. One that names none, an owner/name, names it when it is the last two parts
+    of the origin's path. A code namespace, named by either, or another repository is
+    read as outside a checkout: the server resolves its repository."""
     if not repo:
         return not namespace
     if not checkout.remote:
         return False
-    full = canonical_remote(repo)
-    if full:
-        return full == "/".join(checkout.remote.split("/")[:3])
+    named = _host_and_path(repo)
+    if named:
+        return named == checkout.remote
     return owner_name(repo) == owner_name(checkout.remote)
 
 

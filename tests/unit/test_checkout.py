@@ -529,6 +529,54 @@ def test_a_checkout_of_a_nested_repository_is_named_by_every_part_of_its_path(
 
 
 @pytest.mark.parametrize(
+    ("origin", "reads"),
+    [
+        (
+            "https://ci:made-up@git.example/acme/1234/api.git",
+            {
+                # The origin's URL, its host and path, its owner/name.
+                "https://ci:made-up@git.example/acme/1234/api.git": True,
+                "git.example/acme/1234/api": True,
+                "1234/api": True,
+                # A repository beside it under the same first two parts of the path.
+                "https://git.example/acme/1234/web.git": False,
+                "git.example/acme/1234/web": False,
+                "git@git.example:acme/1234/web.git": False,
+                # Parts after the origin's, and the origin's first three parts alone.
+                "https://git.example/acme/1234/api/tree/main": False,
+                "https://git.example/acme/1234": False,
+                # The first two parts of the origin's path, given as an owner/name.
+                "acme/1234": False,
+            },
+        ),
+        (
+            "https://git.example/acme/api.git",
+            {
+                "https://git.example/acme/api.git": True,
+                "acme/api": True,
+                "https://git.example/acme/api/tree/main": False,
+                "https://git.example/acme/api/web.git": False,
+            },
+        ),
+    ],
+    ids=["a path of three parts", "a path of two parts"],
+)
+def test_a_repo_that_names_a_host_reads_the_checkout_by_every_part_of_its_path(
+    tmp_path: Path, origin: str, reads: dict[str, bool]
+) -> None:
+    """Fails when a `--repo` that names a host reads as the checkout though a command
+    sends another text for it than for the checkout: a repository beside the origin's
+    under the same first two parts of the path, a value with parts after the origin's,
+    or the first three parts of an origin whose path has more; or when the origin's
+    URL, its host and path or its `owner/name` does not read as the checkout."""
+    work = _repo(tmp_path)
+    git(work, "remote", "set-url", "origin", origin)
+    found = _checkout.find(str(work))
+    assert found is not None
+    assert {repo: _checkout.reads_checkout(found, repo, None) for repo in reads} == reads
+
+
+@pytest.mark.parametrize(
     "origin",
     [
         # The reduction keeps a `:` or a `.git` in a part.
@@ -544,8 +592,7 @@ def test_a_checkout_of_a_nested_repository_is_named_by_every_part_of_its_path(
 def test_a_repo_of_the_origins_url_reads_the_checkout(tmp_path: Path, origin: str) -> None:
     """Fails when a checkout is named by another text than a `--repo` of its origin's
     URL sends, or when that `--repo` does not read the checkout: the remote of a
-    checkout is one reduction of its origin, compared by its first three parts as they
-    stand."""
+    checkout is one reduction of its origin, compared by every part as it stands."""
     work = _repo(tmp_path)
     git(work, "remote", "set-url", "origin", origin)
     found = _checkout.find(str(work))

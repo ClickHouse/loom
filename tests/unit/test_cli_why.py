@@ -403,6 +403,35 @@ def test_a_repo_other_than_the_checkouts_reads_as_outside_it(
         }
 
 
+@pytest.mark.parametrize(
+    ("named", "sent"),
+    [
+        # A repository beside the origin's under the same first two parts of the path.
+        ("https://ci:made-up@git.example/acme/1234/web.git", "git.example/acme/1234/web"),
+        ("git.example/acme/1234/web", "git.example/acme/1234/web"),
+        ("git@git.example:acme/1234/web.git", "git.example/acme/1234/web"),
+        # Parts after the origin's, and the origin's first three parts alone.
+        ("https://git.example/acme/1234/api/tree/main", "git.example/acme/1234/api/tree/main"),
+        ("https://git.example/acme/1234", "git.example/acme/1234"),
+    ],
+)
+def test_a_repo_that_differs_from_a_nested_origin_in_a_part_reads_as_outside_it(
+    monkeypatch, tmp_path, checkout, capsys, named: str, sent: str
+) -> None:
+    """Fails when a `--repo` that names a host is read as the checkout though its host
+    and path are not the origin's, part for part and in the same number: such a value
+    is sent as its own host and path, with the path as typed and no commit."""
+    work, pushed = checkout
+    git(work, "remote", "set-url", "origin", "https://ci:made-up@git.example/acme/1234/api.git")
+    server = _wired(monkeypatch, tmp_path, _Server(FOUND))
+    code, _, err = _why(capsys, "lib/x.py:10", "--repo", named)
+    assert (code, err) == (0, "")
+    assert server.sent == [
+        {"path": "lib/x.py", "start_line": 10, "end_line": 10, "limit_prs": 3, "repo": sent}
+    ]
+    assert "made-up" not in json.dumps(server.sent) and pushed not in json.dumps(server.sent)
+
+
 def test_a_namespace_without_a_repo_reads_as_outside_the_checkout(
     monkeypatch, tmp_path, checkout, capsys
 ) -> None:

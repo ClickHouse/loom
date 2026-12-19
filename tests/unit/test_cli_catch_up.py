@@ -347,6 +347,41 @@ def test_a_checkout_of_a_nested_repository_is_sent_by_every_part_of_its_path(
     assert "made-up" not in json.dumps(server.sent)
 
 
+NESTED_ORIGIN = "https://ci:made-up@git.example/acme/1234/api.git"
+
+
+@pytest.mark.parametrize(
+    ("named", "path", "sent"),
+    [
+        # A repository beside the origin's under the same first two parts of the path.
+        ("https://ci:made-up@git.example/acme/1234/web.git", "a.py", "git.example/acme/1234/web"),
+        # Parts after the origin's, and the origin's first three parts alone.
+        (
+            "https://git.example/acme/1234/api/tree/main",
+            "a.py",
+            "git.example/acme/1234/api/tree/main",
+        ),
+        ("https://git.example/acme/1234", "a.py", "git.example/acme/1234"),
+        # The origin's URL and its owner/name are the checkout.
+        (NESTED_ORIGIN, "src/a.py", "git.example/acme/1234/api"),
+        ("1234/api", "src/a.py", "git.example/acme/1234/api"),
+    ],
+)
+def test_a_repo_reads_a_nested_checkout_by_the_origins_host_and_every_part_of_its_path(
+    monkeypatch, tmp_path, checkout, capsys, named: str, path: str, sent: str
+) -> None:
+    """Fails when a `--repo` that names a host is read as the checkout though its host
+    and path are not the origin's, part for part and in the same number: such a value
+    is sent as its own host and path with the scope as typed. The origin's URL and its
+    `owner/name` are the checkout."""
+    git(checkout, "remote", "set-url", "origin", NESTED_ORIGIN)
+    server = _wired(monkeypatch, tmp_path, _Server(LISTED))
+    code, _, err = _catch_up(capsys, "a.py", "--repo", named)
+    assert (code, err) == (0, "")
+    assert server.sent == [{"path": path, "limit": 100, "repo": sent}]
+    assert "made-up" not in json.dumps(server.sent)
+
+
 def test_a_path_outside_the_checkout_exits_2(monkeypatch, tmp_path, checkout, capsys) -> None:
     server = _wired(monkeypatch, tmp_path, _Server(LISTED))
     code, out, err = _catch_up(capsys, "../../elsewhere.py")
