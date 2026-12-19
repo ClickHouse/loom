@@ -7,10 +7,11 @@ site not listed fails, and so does a listed one that no longer matches.
 1. Clear-on-full: an `if` or `while` whose test calls `len(E)` and whose body calls
    `E.clear()`. A full cache that empties itself sends every key's next request to its
    miss read at once.
-2. Maps with no bound: a module-level empty dict or set that a function writes into, or
-   hands to a helper of `WRITES_ITS_ARGUMENT` that writes into it, in a module that never
-   calls `len()` on it. Each listed one carries a reason that starts with a tag saying why
-   it stays small.
+2. Maps with no bound: a module-level empty dict or set that a function writes into,
+   itself or by handing it to a parameter some function writes into, in a module that
+   never calls `len()` on it, itself or through such a parameter. A callee is matched by
+   name alone. Each listed one carries a reason that starts with a tag saying why it
+   stays small.
 3. Every `TtlCache(` call in server/ is a module-level assignment, or the argument of
    one's call (a cache handed to its wrapper), and passes `name=` as a string literal no
    other call uses, the names are `CACHE_NAMES`, and the ones whose `maxsize` is a lambda
@@ -24,12 +25,11 @@ site not listed fails, and so does a listed one that no longer matches.
 from __future__ import annotations
 
 import ast
-import inspect
+import functools
 from pathlib import Path
 
 import pytest
 
-from server.core.slots import org_shared_slot
 from server.core.ttl_cache import CACHE_NAMES, OWN_SETTING_CAPS
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -70,6 +70,7 @@ UNBOUNDED: dict[str, str] = {
     "server/auth/aliases.py::_GENERATION": "per-org: a change count, never dropped (a lower one could equal an in-flight read's)",
     "server/auth/attempts.py::_blocks": "code-keyed: one block per attempt kind the code names",
     "server/auth/attempts.py::_refused_at": "code-keyed: one time per attempt kind the code names",
+    "server/auth/authz.py::_READING": _IN_FLIGHT,
     "server/auth/authz.py::_forgets": "per-org: a forget count, never dropped (a lower one could equal an in-flight read's)",
     "server/auth/issuer_keys.py::_fetching": _IN_FLIGHT,
     "server/auth/keyring.py::_warned": _CODE_KEYED,
@@ -77,6 +78,8 @@ UNBOUNDED: dict[str, str] = {
     "server/auth/oauth.py::_exchanging": _IN_FLIGHT,
     "server/auth/oauth.py::_refused_logged_at": _CODE_KEYED,
     "server/auth/tenancy.py::_held": _PER_ORG,
+    "server/auth/tenancy.py::_placement_reads": _IN_FLIGHT,
+    "server/auth/tenancy.py::_placing": _IN_FLIGHT,
     "server/core/org_registry.py::_legacy": "per-org: the cell's live orgs marked legacy_name",
     "server/boot.py::_BOOT_TASKS": _IN_FLIGHT,
     "server/boot.py::_WARM": _CODE_KEYED,
@@ -120,7 +123,10 @@ UNBOUNDED: dict[str, str] = {
     "server/core/fail_open.py::_FAIL_OPEN_TOTAL": _CODE_KEYED,
     "server/core/governance_journal.py::_WARNED": _CODE_KEYED,
     "server/core/grant_cache.py::_generation": "per-org: a change count per (org, kind), never dropped",
+    "server/core/grant_cache.py::_loading": _IN_FLIGHT,
     "server/core/grant_cache.py::_marks": "per-org: a watermark mark per (org, kind), never dropped",
+    "server/core/grant_cache.py::_member_loading": _IN_FLIGHT,
+    "server/core/grant_cache.py::_org_loading": _IN_FLIGHT,
     "server/core/grant_cache.py::_running": _IN_FLIGHT,
     "server/core/grant_cache.py::_seen": "per-org: a change count per (org, kind), never dropped",
     "server/core/grant_cache.py::_warned": _CODE_KEYED,
@@ -144,6 +150,7 @@ UNBOUNDED: dict[str, str] = {
     "server/core/settings_overrides.py::_assigned": _CODE_KEYED,
     "server/core/settings_overrides.py::_started_with": _CODE_KEYED,
     "server/core/settings_overrides.py::_warned": _CODE_KEYED,
+    "server/core/tenant_slots.py::_HELD": _IN_FLIGHT,
     "server/core/tenant_slots.py::_VECTOR_SCANS": _PER_ORG,
     "server/core/tenant_slots.py::_inflight_overrides": _CODE_KEYED,
     "server/core/tenant_slots.py::_unusable": _CODE_KEYED,
@@ -227,6 +234,15 @@ UNBOUNDED: dict[str, str] = {
     "server/observability/metrics_gauges.py::_code_tier_sweeps": "code-keyed: one per compiler tier and scope",
     "server/observability/metrics_gauges.py::_code_mirror_bytes": "code-keyed: one per other workers pod, replaced whole each host round",
     "server/observability/metrics_gauges.py::_lineage_lags": "code-keyed: one per decision cascade gauge",
+    "server/observability/pg_pipeline.py::_database": _CODE_KEYED,
+    "server/observability/pg_pipeline.py::_journal": _CODE_KEYED,
+    "server/observability/pg_pipeline.py::_lane_checks": _CODE_KEYED,
+    "server/observability/pg_pipeline.py::_readings": _CODE_KEYED,
+    "server/observability/pg_pipeline.py::_stats_reads": _CODE_KEYED,
+    "server/observability/pg_pipeline.py::_sweep_backlogs": _CODE_KEYED,
+    "server/observability/pg_pipeline.py::_sweep_rescans": _CODE_KEYED,
+    "server/observability/pg_pipeline.py::_tables": _CODE_KEYED,
+    "server/observability/pg_pipeline.py::_unconfirmed": _CODE_KEYED,
     "server/observability/provider_health.py::_state": _CODE_KEYED,
     "server/observability/usage_meter.py::_totals": "per-org: a total per (org, day, meter), dropped after its day once flushed",
     "server/settings/_loaded.py::LOADING": _CODE_KEYED,
@@ -241,14 +257,6 @@ UNBOUNDED: dict[str, str] = {
     "server/workers/pg_publish_jobs.py::_after": "code-keyed: one org per publish kind",
     "server/workers/pg_publish_jobs.py::_partitions": "code-keyed: one entry per projection",
     "source_worker/loom_source_worker/sync.py::_claim_failed_logged_at": _CODE_KEYED,
-}
-
-# Census 2. Helpers that write into a map their caller passes, with the parameter that takes
-# it: a module-level map handed to one counts as written by the module that hands it.
-WRITES_ITS_ARGUMENT = {org_shared_slot: "held"}
-_MAP_PARAMETER = {
-    helper.__name__: (list(inspect.signature(helper).parameters).index(param), param)
-    for helper, param in WRITES_ITS_ARGUMENT.items()
 }
 
 # Census 4.
@@ -331,6 +339,73 @@ def _empty_map(value: ast.expr | None) -> bool:
     return name in ("dict", "set", "OrderedDict") and not value.args and not value.keywords
 
 
+# A parameter a function writes into: its position (None when it is keyword-only), its
+# name, and whether the function also measures it with `len()`.
+type _Param = tuple[int | None, str, bool]
+
+
+def _uses(node: ast.AST, writers: dict[str, set[_Param]]) -> tuple[set[str], set[str]]:
+    """The names `node` writes into (a subscript assignment, `add`, `setdefault`, `update`,
+    or a parameter of `writers` it is handed to) and the names it measures with `len()`,
+    itself or through a writer that measures that parameter."""
+    written, measured = set(), set()
+    for sub in ast.walk(node):
+        if isinstance(sub, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
+            targets = sub.targets if isinstance(sub, ast.Assign) else [sub.target]
+            for target in targets:
+                for t in ast.walk(target):
+                    if isinstance(t, ast.Subscript) and isinstance(t.value, ast.Name):
+                        written.add(t.value.id)
+        if not isinstance(sub, ast.Call):
+            continue
+        func = sub.func
+        if isinstance(func, ast.Name) and func.id == "len":
+            if sub.args and isinstance(sub.args[0], ast.Name):
+                measured.add(sub.args[0].id)
+        if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
+            if func.attr in ("add", "setdefault", "update"):
+                written.add(func.value.id)
+        callee = func.id if isinstance(func, ast.Name) else getattr(func, "attr", "")
+        for at, param, measures in writers.get(callee, ()):
+            handed = [k.value for k in sub.keywords if k.arg == param]
+            if at is not None:
+                handed += sub.args[at : at + 1]
+            names = {arg.id for arg in handed if isinstance(arg, ast.Name)}
+            written |= names
+            if measures:
+                measured |= names
+    return written, measured
+
+
+def map_writers(trees: list[tuple[str, ast.Module]]) -> dict[str, set[_Param]]:
+    """Each function name, with the parameters the function writes into. Names repeat
+    across modules, so a name keeps the parameters of every function so named. A method's
+    positions start after its `self` or `cls`, as a call through an attribute passes them."""
+    out: dict[str, set[_Param]] = {}
+    for _, tree in trees:
+        methods = set()
+        for fn in ast.walk(tree):  # breadth first: a class before its methods
+            if isinstance(fn, ast.ClassDef):
+                methods.update(id(f) for f in fn.body)
+            if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            positional = [a.arg for a in fn.args.posonlyargs + fn.args.args]
+            static = any(getattr(d, "id", "") == "staticmethod" for d in fn.decorator_list)
+            if id(fn) in methods and not static:
+                positional = positional[1:]
+            params = list(enumerate(positional)) + [(None, a.arg) for a in fn.args.kwonlyargs]
+            written, measured = _uses(fn, {})
+            for at, name in params:
+                if name in written:
+                    out.setdefault(fn.name, set()).add((at, name, name in measured))
+    return out
+
+
+@functools.cache
+def _root_map_writers() -> dict[str, set[_Param]]:
+    return map_writers(TREES)
+
+
 def unbounded_maps(rel: str, tree: ast.Module) -> set[str]:
     maps = set()
     for node in tree.body:
@@ -344,42 +419,14 @@ def unbounded_maps(rel: str, tree: ast.Module) -> set[str]:
             maps.add(target.id)
     if not maps:
         return set()
-    measured, written = set(), set()
-    for node in ast.walk(tree):
-        if (
-            isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Name)
-            and node.func.id == "len"
-            and node.args
-            and isinstance(node.args[0], ast.Name)
-        ):
-            measured.add(node.args[0].id)
+    # The module's own functions too: a planted source is not one of TREES.
+    roots = _root_map_writers()
+    own = map_writers([(rel, tree)])
+    writers = roots | {k: roots.get(k, set()) | v for k, v in own.items()}
+    measured, written = _uses(tree, writers)[1], set()
     for fn in ast.walk(tree):
-        if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            continue
-        for node in ast.walk(fn):
-            if isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
-                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-                for target in targets:
-                    for sub in ast.walk(target):
-                        if isinstance(sub, ast.Subscript) and isinstance(sub.value, ast.Name):
-                            written.add(sub.value.id)
-            if (
-                isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Attribute)
-                and node.func.attr in ("add", "setdefault", "update")
-                and isinstance(node.func.value, ast.Name)
-            ):
-                written.add(node.func.value.id)
-            if isinstance(node, ast.Call):
-                func = node.func
-                callee = func.id if isinstance(func, ast.Name) else getattr(func, "attr", "")
-                if callee in _MAP_PARAMETER:
-                    at, param = _MAP_PARAMETER[callee]
-                    handed = node.args[at : at + 1] + [
-                        k.value for k in node.keywords if k.arg == param
-                    ]
-                    written.update(arg.id for arg in handed if isinstance(arg, ast.Name))
+        if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            written |= _uses(fn, writers)[0]
     return {f"{rel}::{name}" for name in (maps & written) - measured}
 
 
@@ -542,11 +589,28 @@ def test_a_planted_clear_on_full_is_found(source: str) -> None:
         "_X: dict[str, int] = {}\ndef f(org):\n    return org_shared_slot(_X, org, 2, s, 'x')\n",
         "_X = {}\nasync def f(org):\n    async with slots.org_shared_slot(org=org, held=_X):\n"
         "        pass\n",
+        "_X = {}\ndef _put(m, k):\n    m[k] = 1\ndef f(k):\n    _put(_X, k)\n",
+        "_X = {}\ndef _put(*, m):\n    m.update(a=1)\ndef f():\n    _put(m=_X)\n",
+        "_X = {}\nclass C:\n    def put(self, m, k):\n        m.add(k)\n"
+        "def f(c, k):\n    c.put(_X, k)\n",
     ],
 )
 def test_a_planted_unbounded_map_is_found(source: str) -> None:
     assert _walk(source, unbounded_maps) == {"planted.py::_X"}
     assert _walk(source + "def g():\n    return len(_X)\n", unbounded_maps) == set()
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "_X = {}\ndef f(org, other):\n    return org_shared_slot(other, org, 2, _X, 'x')\n",
+        "_X = {}\ndef _put(m, k):\n    m[k] = 1\ndef f(m):\n    _put(m, _X)\n",
+        "_X = {}\ndef _put(m, k):\n    if len(m) > 8:\n        m.clear()\n    m[k] = 1\n"
+        "def f(k):\n    _put(_X, k)\n",
+    ],
+)
+def test_a_handed_map_the_helper_leaves_unwritten_or_measures_is_not_found(source: str) -> None:
+    assert _walk(source, unbounded_maps) == set()
 
 
 def test_a_planted_ttl_cache_without_a_name_or_inside_a_function_is_found() -> None:
