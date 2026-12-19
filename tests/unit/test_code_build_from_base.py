@@ -1982,7 +1982,12 @@ def _stat(path: str, error: str, *, new: int = 0, kept: int = 0) -> Any:
 
 
 async def _resume_unrecorded(
-    monkeypatch: pytest.MonkeyPatch, stats: list[Any], paths: list[str]
+    monkeypatch: pytest.MonkeyPatch,
+    stats: list[Any],
+    paths: list[str],
+    *,
+    owed: int = 0,
+    tries: dict[str, int] | None = None,
 ) -> tuple[list[tuple[str, bool]], list[list[str]]]:
     """Resume HEAL on `paths` carrying an error row above the mark and no recorded
     verdict, the ingest again answering `stats`; returns what was retired and the ingests."""
@@ -2015,8 +2020,8 @@ async def _resume_unrecorded(
     monkeypatch.setattr(ingest, "tombstone_file", tombstone_file)
     monkeypatch.setattr(embedder, "get_embedder", lambda: type("E", (), {"model_name": "m"})())
     _hold(seed.HEAL, base="code-main", copy_mark=100)
-    left = await seed._retire_error_payloads(_CrashedRepo({}), _cfg(), {}, "c" * 40)
-    assert left == 0
+    left = await seed._retire_error_payloads(_CrashedRepo({}), _cfg(), {}, "c" * 40, tries=tries)
+    assert left == owed
     return retired, ingested
 
 
@@ -2060,7 +2065,9 @@ async def test_a_restart_whose_second_ingest_is_clean_retires_nothing(
 ) -> None:
     """The ingest that left an error row succeeds the second time: the row is clean, the
     payload is the branch's own, and no verdict or retirement is owed."""
-    retired, _ingested = await _resume_unrecorded(monkeypatch, [], ["src/flaky.rb"])
+    retired, _ingested = await _resume_unrecorded(
+        monkeypatch, [_stat("src/flaky.rb", "", new=1)], ["src/flaky.rb"]
+    )
     assert retired == []
     assert seed._PAYLOAD_EMPTY not in _doc()
 
@@ -4650,8 +4657,8 @@ async def test_changed_file_cleanup_filters_the_served_label_in_the_default_tabl
 
 
 async def test_error_payloads_are_only_paths_with_a_live_copied_payload() -> None:
-    """An error file whose copied payload was already retired has no live row at or below
-    the copy mark and is not returned again; the query checks every copied table."""
+    """An error file whose payload was already retired has no live row and is not returned
+    again; the query checks every copied table."""
     from server.code.store.index import CodeRepo
 
     asked: list[tuple[str, dict[str, Any]]] = []
@@ -4668,7 +4675,7 @@ async def test_error_payloads_are_only_paths_with_a_live_copied_payload() -> Non
     union_sql, union_params = asked[-1]
     assert "loom.code_symbols FINAL" in union_sql
     assert "loom.code_contract_facets FINAL" in union_sql
-    assert "version <= {mark:UInt64}" in union_sql and union_params["mark"] == 100
+    assert "version" not in union_sql and "mark" not in union_params, "no ceiling on the payload"
 
 
 async def test_error_payloads_resume_checks_the_contract_facets_after_chunks_and_symbols() -> None:
@@ -4810,3 +4817,249 @@ async def test_a_give_up_with_nothing_reserved_ends_cleanly_or_stops(
         docs["doc"] = doc
         with pytest.raises(seed.seed_state.SeedMoved):
             await seed._give_up(_Repo(), _cfg(), "the base is no longer an index here")
+
+
+async def test_a_retry_whose_ingest_raises_keeps_the_path_owed_until_its_tries_are_spent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review 4987067278: a resume at an error row with no verdict, the ingest raising
+    again. The heal counts the attempt and records the exception, and returns no stats
+    for the file: the row and the copied payload are as they were. The path stays owed
+    (the heal does not advance past it, the build does not publish the copied chunk),
+    and the try it spent counts, so a path that never ingests is retired, not retried for
+    ever."""
+    tries: dict[str, int] = {}
+    retired, ingested = await _resume_unrecorded(
+        monkeypatch, [], ["src/boom.rb"], owed=1, tries=tries
+    )
+    assert ingested == [["src/boom.rb"]] and retired == []
+    assert tries == {"src/boom.rb": 1}
+    assert seed._PAYLOAD_EMPTY not in _doc(), "no verdict: the ingest decided nothing"
+
+    retired, ingested = await _resume_unrecorded(
+        monkeypatch, [], ["src/boom.rb"], owed=0, tries=tries
+    )
+    assert retired == [("src/boom.rb", True)], "the second try is spent: the stale payload goes"
+    assert _doc()[seed._PAYLOAD_EMPTY] == {"src/boom.rb": 1}
+
+
+async def test_the_unsettled_error_payload_holds_the_heal_and_its_tries_survive_a_restart(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The heal phase returns the unsettled path as owed (so it never reaches the edges
+    or the publication) and persists the attempt in the document."""
+    reconcile = importlib.import_module("server.code.app.index.reconcile")
+    ingest = importlib.import_module("server.code.app.index.ingest")
+    embedder = importlib.import_module("server.embedding.embedder")
+
+    async def heal(repo_: Any, cfg: Any, head: str, paths_: list[str], **_kw: Any) -> Any:
+        return reconcile.HealResult(attempted=len(paths_), file_stats=[])
+
+    async def owe(*_a: Any, **_k: Any) -> None:
+        return None
+
+    async def scope(cfg: Any, head: str) -> Any:
+        return lambda path: True
+
+    class _Crashed(_Repo):
+        async def seed_error_payloads(self, org: str, ns: str, mark: int) -> list[str]:
+            return ["src/boom.rb"]
+
+    async def tombstone_file(*_a: Any, **_k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(reconcile, "heal", heal)
+    monkeypatch.setattr(reconcile, "owe_dependents", owe)
+    monkeypatch.setattr(ingest, "tombstone_file", tombstone_file)
+    monkeypatch.setattr(seed, "_scope", scope)
+    monkeypatch.setattr(embedder, "get_embedder", lambda: type("E", (), {"model_name": "m"})())
+    head = "c" * 40
+    _hold(seed.HEAL, base="code-main", copy_mark=100, head=head)
+    owed = await seed._heal_phase(_Crashed({}), _cfg(), head, _doc(), None, None)
+    assert owed == 1, "the path is owed, so the build neither advances nor publishes"
+    assert _doc()[seed._ERROR_TRIES] == {"src/boom.rb": 1}
+    assert _doc()["phase"] == seed.HEAL
+
+
+async def test_a_verdict_of_an_earlier_ingest_does_not_stand_for_the_next_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review 4987067281: head A kept a copied chunk, wrote a new one and degraded on its
+    edges (verdict 0); the branch moved on and was rewound for head B, whose ingest of the
+    same path failed chunking, and the call stopped before its verdict (1) landed. The
+    restart read A's 0 as B's and published the copied chunk. Each ingest starts from no
+    verdict for its paths, so the restart ingests the path again."""
+    reconcile = importlib.import_module("server.code.app.index.reconcile")
+    ingest = importlib.import_module("server.code.app.index.ingest")
+    embedder = importlib.import_module("server.embedding.embedder")
+    seen: list[dict[str, Any]] = []
+
+    async def owe(*_a: Any, **_k: Any) -> None:
+        return None
+
+    async def heal(repo_: Any, cfg: Any, head: str, paths: list[str], **_kw: Any) -> Any:
+        seen.append(dict(_doc().get(seed._PAYLOAD_EMPTY) or {}))
+        raise _StoppedBeforeTheVerdict("the call died after the ingest wrote its error row")
+
+    async def tombstone_file(*_a: Any, **_k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(reconcile, "owe_dependents", owe)
+    monkeypatch.setattr(reconcile, "heal", heal)
+    monkeypatch.setattr(ingest, "tombstone_file", tombstone_file)
+    monkeypatch.setattr(embedder, "get_embedder", lambda: type("E", (), {"model_name": "m"})())
+    _hold(seed.HEAL, base="code-main", copy_mark=100, payload_empty={"src/a.rb": 0, "src/z.rb": 0})
+    with pytest.raises(_StoppedBeforeTheVerdict):
+        await seed._heal_batch(
+            _HealRepo(["src/a.rb"]), _cfg(), "d" * 40, (["src/a.rb"], {}, []), {}, None, None
+        )
+    assert seen == [{"src/z.rb": 0}], "the ingest of a.rb ran with no verdict standing for it"
+    assert _doc()[seed._PAYLOAD_EMPTY] == {"src/z.rb": 0}, (
+        "a path the batch did not ingest keeps its"
+    )
+
+    ingested: list[list[str]] = []
+
+    async def heal_again(repo_: Any, cfg: Any, head: str, paths_: list[str], **_kw: Any) -> Any:
+        ingested.append(list(paths_))
+        return reconcile.HealResult(attempted=len(paths_), file_stats=[_stat("src/a.rb", "")])
+
+    class _Restart(_Repo):
+        async def seed_error_payloads(self, org: str, ns: str, mark: int) -> list[str]:
+            return ["src/a.rb"]
+
+    monkeypatch.setattr(reconcile, "heal", heal_again)
+    await seed._retire_error_payloads(_Restart({}), _cfg(), {}, "d" * 40)
+    assert ingested == [["src/a.rb"]], "the restart ingests the path again"
+
+
+class _StoppedBeforeTheVerdict(Exception):
+    pass
+
+
+async def test_error_payloads_count_a_payload_whatever_its_version() -> None:
+    """Review 4987067283: payload rows an earlier heal of this build wrote (above the copy
+    mark) are owed the same cleanup as the copy's, so the query does not bound them by the
+    mark: only the error row is."""
+    from server.code.store.index import CodeRepo
+
+    asked: list[tuple[str, dict[str, Any]]] = []
+
+    class _Ch:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            asked.append((sql, params))
+            if "loom.code_files FINAL" in sql:
+                return [{"path": "src/replaced.py"}]
+            return [{"path": "src/replaced.py"}]
+
+    assert await CodeRepo(_Ch()).seed_error_payloads(_ORG, "code-feat", 100) == ["src/replaced.py"]
+    files_sql, _ = asked[0]
+    union_sql, union_params = asked[-1]
+    assert "version > {mark:UInt64}" in files_sql, "the error row is the one above the mark"
+    assert "version" not in union_sql and "mark" not in union_params, "the payload is not"
+
+
+class _Manual:
+    """The `CodeRepo` of a pass planning one entry whose head a manual writer moved."""
+
+    detail = "code.reindex (was aaaaaaaaaaaa)"
+
+    async def get_states(self, org: str, ns: str, keys: Any) -> dict[str, str]:
+        return {"git_head": "b" * 40}
+
+    async def state_rows_for_keys(self, keys: Any, pairs: Any = None) -> Any:
+        rows = {(o, n): {"value": "b" * 40, "detail": type(self).detail} for o, n in pairs or []}
+        return {key: rows for key in keys}, 0
+
+
+async def _plan(monkeypatch: pytest.MonkeyPatch, tmp_path: Any, repo: Any) -> Any:
+    from server.code.app.index import bootstrap, gitrepo, ingest_pass, registry, tier_lags
+    from server.code.app.index.pass_budget import CodeIngestResult
+
+    store = importlib.import_module("server.code.store.index")
+    cfg = repo_config(org=_ORG, namespace="code-feat", source="registry", git_dir=str(tmp_path))
+
+    async def nothing(*_a: Any, **_k: Any) -> None:
+        return None
+
+    async def fetched(*_a: Any, **_k: Any) -> bool:
+        return True
+
+    async def head_sha(*_a: Any, **_k: Any) -> str:
+        return "b" * 40
+
+    monkeypatch.setattr(store, "CodeRepo", repo)
+    monkeypatch.setattr(registry, "ensure_registered", nothing)
+    monkeypatch.setattr(bootstrap, "restrict_if_restricted", nothing)
+    monkeypatch.setattr(ingest_pass, "fetch_entry", fetched)
+    monkeypatch.setattr(ingest_pass, "_publish_clone_head", nothing)
+    monkeypatch.setattr(gitrepo, "head_sha", head_sha)
+    monkeypatch.setattr(tier_lags, "publish", nothing)
+    return await ingest_pass._run_repo(cfg, CodeIngestResult())
+
+
+@pytest.mark.seeding_read
+async def test_a_manual_head_under_a_healing_build_takes_the_builds_step_not_a_walk(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """Review 4987067285: `code.reindex` started while the document was at `choose` and
+    landed when the build had moved on to `heal`. The head is no publication (the read
+    gate stays closed), and a pass that planned a walk from it never reached the build's
+    step: the stale head would never be repaired. The entry is planned into the build's
+    own leg, which clears it (`seed._repair_stale_head`)."""
+    _Manual.detail = "code.reindex (was aaaaaaaaaaaa)"
+    _hold(seed.HEAL, base="code-main", copy_mark=100, head="b" * 40)
+    plan = await _plan(monkeypatch, tmp_path, _Manual)
+    assert plan.bootstrap and not plan.walk, "the build owns the entry until it publishes"
+
+
+@pytest.mark.seeding_read
+async def test_a_head_a_build_published_is_walked_as_before(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    _Manual.detail = "seeded"
+    _hold(seed.FINISH, base="code-main", copy_mark=100, head="b" * 40)
+    plan = await _plan(monkeypatch, tmp_path, _Manual)
+    assert plan.walk and not plan.bootstrap
+
+
+async def test_a_worker_whose_seed_read_failed_writes_the_seed_another_worker_finished(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review 4987067286: this worker loaded the seeds while the branch was at `choose`
+    (none), a second worker finished the branch with an inherited seed, and this worker's
+    next read failed and kept its map. The entry was written with the branch's name and
+    lost the ids its copied chunks carry. The owner reads its own document before it
+    writes."""
+    from server.code.app.index import id_seed
+
+    id_seed.reset(loaded=True)
+    _hold(seed_state.DONE, chunk_id_seed="code-main")
+    _Seeds.down = True
+    try:
+        order, _ = await _pass(monkeypatch)
+        assert order == ["commits:code-feat"]
+        assert id_seed.seed_for(_ORG, "code-feat") == "code-main"
+    finally:
+        _Seeds.down = True
+        id_seed.reset()
+
+
+async def test_an_entry_whose_seed_document_cannot_be_read_is_deferred(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.app.index import id_seed
+
+    async def down(org: str, ns: str) -> dict[str, Any]:
+        raise RuntimeError("keeper down")
+
+    id_seed.reset(loaded=True)
+    monkeypatch.setattr(seed_state, "body", down)
+    _Seeds.down = False
+    try:
+        order, result = await _pass(monkeypatch)
+        assert order == [] and result.partial
+        assert (_ORG, "code-feat") in result.unserved
+    finally:
+        _Seeds.down = True
+        id_seed.reset()

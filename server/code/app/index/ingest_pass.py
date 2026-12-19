@@ -284,6 +284,8 @@ async def _serve(
                 )
                 break
             pass_context.set_namespace(cfg.namespace)  # Where a cut pass stopped
+            if not await _seed_confirmed(cfg, result):
+                continue
             if await customer.switched_off(cfg.org):
                 # Its chunks are embedded and described: the repository waits,
                 # watermark unmoved, until the org's model calls are back on.
@@ -362,6 +364,24 @@ async def _run_legs(
     for plan in plans:
         if (plan.cfg.org, plan.cfg.namespace) not in finished:
             await _finish(plan, result, held)
+
+
+async def _seed_confirmed(cfg: Any, result: CodeIngestResult) -> bool:
+    """Confirm the entry's chunk-id seed from its own document before anything of the
+    pass writes it (`id_seed.confirm`). The snapshot `_load_entries` read may be older
+    than the entry's last build: another process finished the branch with an inherited
+    seed after this one loaded it, or this process's read failed and kept what it had.
+    An entry whose document cannot be read now is cut, as one whose seeds were never
+    read is: the next pass confirms it again."""
+    from server.code.app.index import id_seed
+
+    try:
+        await id_seed.confirm(cfg.org, cfg.namespace)
+    except Exception as e:  # noqa: BLE001 — the entry waits for a pass that can read it
+        logger.warning("code_ingest: %s: chunk id seed not confirmed: %s", cfg.label, e)
+        result.cut(f"{cfg.namespace}:commits", cfg=cfg)
+        return False
+    return True
 
 
 def _without_unread_seeds(repos: list[Any], result: CodeIngestResult) -> list[Any]:
@@ -700,6 +720,15 @@ async def _run_repo(
         walk=bool(watermark),
         documents=bool(state.get(REPO_DOCUMENTS_KEY)),
     )
+    if watermark and await _seeding_head(org, ns):
+        # A watermark a build did not publish, under a seed document that still holds
+        # copied rows (a manual `code.reindex` that landed while the build moved on, a
+        # reset or a backfill): the read gate is closed until the build publishes, and a
+        # walk from that head would never open it. The build's own step takes the entry:
+        # it clears the stale head when it heals (`seed._repair_stale_head`) and goes on
+        # from its phase, so the walk is not planned over rows it is still healing.
+        plan.bootstrap, plan.walk = True, False
+        return plan
     if not watermark:
         if self_service:
             # The first index is built a slice per pass, with a
@@ -729,6 +758,15 @@ async def _run_repo(
         return plan
     plan.pending = commits  # Ingested round-robin across entries
     return plan
+
+
+async def _seeding_head(org: str, ns: str) -> bool:
+    """Whether the namespace's read gate is closed on a head: its seed document holds
+    copied rows and the `git_head` is not a build's publication (`common.seeding_among`,
+    the gate every code read passes)."""
+    from server.code.app.common import seeding_among
+
+    return await seeding_among([(org, ns)]) is not None
 
 
 async def _steady_state(

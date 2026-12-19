@@ -179,6 +179,21 @@ async def refresh(repo: Any) -> None:
         _REMEMBERED[:] = [entry for entry in _REMEMBERED if entry[0] > oldest]
 
 
+async def confirm(org: str, ns: str) -> None:
+    """Read the seed `ns` computes its chunk ids with from its own document, and use it:
+    the entry's owner calls this before the pass writes the entry. `refresh`'s snapshot
+    is per pass and per process: another process that finished the branch after it was
+    read, or a read that failed and left the older map standing, would have the entry
+    written with its own name and lose the ids its copied chunks carry. A document with
+    no inherited seed (none, or a settled one) puts the entry back on its name. A read
+    that fails raises: the caller defers the entry."""
+    from server.code.app.index import seed_state
+
+    body = await seed_state.body(org, ns)
+    seed = str(body.get("chunk_id_seed") or "")
+    remember(org, ns, seed if seed != ns else "")
+
+
 def reset(*, loaded: bool = False) -> None:
     """Test hook: forget every loaded seed; `loaded` says a read has succeeded."""
     global _loaded, _unknown, _SEQ, _REFRESH_LOCK, _REFRESH_LOCK_LOOP

@@ -590,16 +590,18 @@ class FilesMixin(CodeRepoBase):
         return {str(r["path"]): int(r.get("version") or 0) for r in rows}
 
     async def seed_error_payloads(self, org: str, ns: str, mark: int) -> list[str]:
-        """Paths whose row carries an `index_error` at a version above `mark` while the
-        copy's payload under it is still live: at least one row of a copied per-file
-        table (every chunk table, the symbols, edges, call sites, guards, test facets
-        and contract facets) sits at or below the mark. The ingest that failed wrote
-        the error over the copy's row and the payload it could not replace is still the
-        copy's, live under the branch's head. A path whose payload was already retired
-        (a spent try's tombstone) has no live row at or below the mark and is not
-        returned again; one whose rows came after the mark is not this build's to take.
-        Every copied table is checked so a cleanup interrupted after chunks and symbols
-        still resumes on the remaining tables, the contract facets included."""
+        """Paths whose row carries an `index_error` at a version above `mark` while a
+        payload under it is still live: at least one live row of a per-file table (every
+        chunk table, the symbols, edges, call sites, guards, test facets and contract
+        facets) at any version. The ingest that failed wrote the error over the file's
+        row and the payload it could not replace is still live under the branch's head:
+        the copy's, or one an earlier heal of this build wrote (a heal that replaced the
+        copy's chunks wholly leaves rows above the mark only, and a later heal's error
+        row hides none of them). A path whose payload was already retired (a tombstone)
+        has no live row and is not returned again. Which of these paths keeps its
+        payload is the verdict's to say (`seed._retire_error_payloads`), not the row
+        versions'. Every table is checked so a cleanup interrupted after chunks and
+        symbols still resumes on the remaining tables, the contract facets included."""
         from server.code.store.index.seed_copy import seed_tables
 
         rows = await self._ch.query_all(
@@ -616,14 +618,13 @@ class FilesMixin(CodeRepoBase):
         parts = [
             f"SELECT path FROM {t.table} FINAL WHERE org = {{org:String}}"
             " AND namespace = {ns:String} AND path IN {paths:Array(String)}"
-            " AND tombstoned_at IS NULL AND version <= {mark:UInt64}"
-            + (f" AND {t.where}" if t.where else "")
+            " AND tombstoned_at IS NULL" + (f" AND {t.where}" if t.where else "")
             for t in seed_tables()
             if t.table != "loom.code_files"
         ]
         held = await self._ch.query_all(
             f"SELECT DISTINCT path FROM ({' UNION ALL '.join(parts)})",
-            {"org": org, "ns": ns, "paths": paths, "mark": mark},
+            {"org": org, "ns": ns, "paths": paths},
         )
         return sorted(str(r["path"]) for r in held)
 

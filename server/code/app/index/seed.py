@@ -84,6 +84,10 @@ _RETIRED = "retired"
 # per-file verdict, persisted when it decides, so a restart with mixed chunk versions
 # retires by that verdict and not by re-deriving from chunk versions.
 _PAYLOAD_EMPTY = "payload_empty"
+# The resumes that ingested an error row's file again and did not settle it (the ingest
+# raised, or the stop came first), by path, per head: `_HEAL_TRIES` of them retire the
+# stale payload, as a spent try does.
+_ERROR_TRIES = "error_tries"
 # The base is between a commit's slices and its `git_head` write (`pass_stream.SLICE_KEY`):
 # a copy taken now would take one commit's rows under another's head.
 MID_COMMIT = "it is mid-commit"
@@ -907,16 +911,15 @@ async def _heal_phase(
     tries: dict[str, int] = dict(detail.get("tries") or {}) if same_head else {}
     retired: set[str] = set(detail.get(_RETIRED) or []) if same_head else set()
     unindexable: dict[str, str] = dict(detail.get(_UNINDEXABLE) or {})
+    error_tries: dict[str, int] = dict(detail.get(_ERROR_TRIES) or {}) if same_head else {}
     in_scope = await _scope(cfg, head)
     record = await _owed_record(repo, cfg)
-    unsettled = await _retire_error_payloads(repo, cfg, record, head, stop_after=stop_after)
-    if unsettled:
-        return unsettled + len(record)
 
     async def _record() -> None:
         merged: dict[str, Any] = {
             _UNINDEXABLE: unindexable,
             _RETIRED: sorted(retired),
+            _ERROR_TRIES: error_tries,
         }
         await seed_state.advance(
             cfg.org,
@@ -927,6 +930,13 @@ async def _heal_phase(
             tries=tries,
             **merged,
         )
+
+    unsettled = await _retire_error_payloads(
+        repo, cfg, record, head, stop_after=stop_after, tries=error_tries
+    )
+    if unsettled:
+        await _record()  # the attempts that did not settle count towards the spent try
+        return unsettled + len(record)
 
     while True:
         found = await find_stale_paths(
@@ -1053,7 +1063,13 @@ async def _retire_payload(repo: Any, cfg: Any, paths: list[str], *, keep_row: bo
 
 
 async def _retire_error_payloads(
-    repo: Any, cfg: Any, owed: dict[str, Any], head: str, *, stop_after: float | None = None
+    repo: Any,
+    cfg: Any,
+    owed: dict[str, Any],
+    head: str,
+    *,
+    stop_after: float | None = None,
+    tries: dict[str, int] | None = None,
 ) -> int:
     """The payload a build that stopped between an ingest's error row and its tombstone
     left live: a file whose row carries `index_error` above the copy's mark with the
@@ -1070,9 +1086,13 @@ async def _retire_error_payloads(
     A path with no verdict is a path whose ingest ran and whose verdict write did not
     land: that is not a negative verdict (the ingest may have kept a payload), so the
     resume ingests it again (the ingest is idempotent over the head, and the same stats
-    decide as in the batch), records the verdict and only then retires. Returns the
-    paths it could not settle before `stop_after`; the heal stays owed for those. The
-    callers named in the symbols that go re-resolve.
+    decide as in the batch), records the verdict and only then retires. A path is
+    settled when that ingest returned stats for it: one that raised, or that the stop
+    came before, left the row and the payload as they were, so the path stays owed
+    (counted in the return) until a retry settles it; `_HEAL_TRIES` retries that did not
+    (`tries`, the document's, per head) are a spent try, and the stale payload is
+    retired as an empty verdict's is. Returns the paths still owed; the heal stays owed
+    for those. The callers named in the symbols that go re-resolve.
     """
     from server.code.app.index import reconcile
     from server.embedding.embedder import get_embedder
@@ -1086,14 +1106,30 @@ async def _retire_error_payloads(
     unknown = [p for p in paths if p not in verdicts]
     left = 0
     if unknown:
-        healed = await reconcile.heal(
-            repo, cfg, head, unknown, embedder=get_embedder(), stop_after=stop_after
-        )
-        degraded, empty = _classify_errors(healed.file_stats)
-        await _record_verdicts(cfg, degraded, empty)
-        verdicts.update(dict.fromkeys(degraded, 0))
-        verdicts.update(dict.fromkeys(empty, 1))
-        left = max(0, len(unknown) - healed.attempted)  # a clean re-ingest needs no verdict
+        tries = tries if tries is not None else {}
+        spent = [p for p in unknown if tries.get(p, 0) >= _HEAL_TRIES]
+        retry = [p for p in unknown if p not in spent]
+        if retry:
+            healed = await reconcile.heal(
+                repo, cfg, head, retry, embedder=get_embedder(), stop_after=stop_after
+            )
+            degraded, empty = _classify_errors(healed.file_stats)
+            await _record_verdicts(cfg, degraded, empty)
+            verdicts.update(dict.fromkeys(degraded, 0))
+            verdicts.update(dict.fromkeys(empty, 1))
+            # Stats exist for the files an ingest returned from; a clean one needs no
+            # verdict. A raise is no stats and no settlement.
+            returned = {str(getattr(s, "path", "")) for s in healed.file_stats}
+            for p in retry:
+                if p not in returned:
+                    tries[p] = tries.get(p, 0) + 1
+                    if tries[p] >= _HEAL_TRIES:
+                        spent.append(p)
+                    else:
+                        left += 1
+        if spent:
+            await _record_verdicts(cfg, [], spent)
+            verdicts.update(dict.fromkeys(spent, 1))
     paths = [p for p in paths if verdicts.get(p)]
     if not paths:
         return left
@@ -1122,6 +1158,20 @@ def _classify_errors(file_stats: list[Any]) -> tuple[list[str], list[str]]:
         )
         (degraded if wrote else empty).append(s.path)
     return degraded, empty
+
+
+async def _forget_verdicts(cfg: Any, paths: list[str]) -> None:
+    """Drop the recorded verdicts of `paths`, before an ingest of them: the verdict is
+    bound to the ingest that decided it, and the one about to run may leave an error row
+    its own verdict never lands for."""
+    doc = await seed_state.body(cfg.org, cfg.namespace)
+    verdicts = dict(doc.get(_PAYLOAD_EMPTY) or {})
+    held = [p for p in paths if p in verdicts]
+    if not held:
+        return
+    for p in held:
+        del verdicts[p]
+    await seed_state.note(cfg.org, cfg.namespace, payload_empty=verdicts)
 
 
 async def _record_verdicts(cfg: Any, degraded: list[str], empty: list[str]) -> None:
@@ -1161,6 +1211,13 @@ async def _heal_batch(
     stale, missing, gone = paths
     budget = max(1, int(settings.code_bootstrap_files_per_pass))
     embedder = get_embedder()
+    # A verdict is the verdict of the ingest that recorded it: each ingest below starts
+    # from none for its paths, so a call that stops after the error row and before its
+    # own verdict resumes with the path unrecorded (and ingests it again), never with an
+    # earlier head's verdict standing for it.
+    await _forget_verdicts(
+        cfg, [*stale[:budget], *list(missing)[: max(0, budget - len(stale[:budget]))]]
+    )
     await reconcile.owe_dependents(repo, cfg, owed, stale[:budget])
     if stale[:budget]:
         # A changed file re-embeds the served model only; the copy's rows in every other

@@ -1297,3 +1297,45 @@ async def _model_rows(ch: Any, table: str, cfg: Any, path: str) -> list[str]:
         {"org": cfg.org, "ns": cfg.namespace, "path": path},
     )
     return sorted(str(r["embedding_model"]) for r in rows)
+
+
+async def test_an_error_row_over_the_payload_an_earlier_heal_wrote_is_still_owed_cleanup(
+    env,
+) -> None:
+    """Review 4987067283: an earlier heal of the build replaced the copy's rows of a file
+    wholly (every row of every per-file table is above the copy mark), and a later
+    heal's ingest wrote an error row whose verdict never landed. The rows the cleanup
+    finds the file by are the live payload at any version, not only the copy's."""
+    from server.code.store.index.seed_copy import seed_tables
+    from server.core.ch import get_client
+
+    repo, entries, work = env
+    base = entries["base"]
+    main_sha = _commit(work, _BASE)
+    await _build_full(repo, base, main_sha)
+    ch = get_client()
+    params = {"org": base.org, "ns": base.namespace, "path": "src/changed.py"}
+    row = await ch.query_one(
+        "SELECT max(version) AS v FROM loom.code_files FINAL WHERE org = {org:String}"
+        " AND namespace = {ns:String} AND path = {path:String}",
+        params,
+    )
+    mark = int(row["v"])
+    assert await repo.seed_error_payloads(base.org, base.namespace, mark) == []
+    for t in seed_tables():
+        if t.table == "loom.code_files":
+            continue
+        await ch.execute(
+            f"INSERT INTO {t.table} SELECT * REPLACE ({{v:UInt64}} AS version)"
+            f" FROM {t.table} FINAL WHERE org = {{org:String}} AND namespace = {{ns:String}}"
+            f" AND {t.path_column} = {{path:String}} AND tombstoned_at IS NULL"
+            + (f" AND {t.where}" if t.where else ""),
+            {**params, "v": mark + 10},
+        )
+    await ch.execute(
+        "INSERT INTO loom.code_files SELECT * REPLACE ('chunk: boom' AS index_error,"
+        " {v:UInt64} AS version) FROM loom.code_files FINAL WHERE org = {org:String}"
+        " AND namespace = {ns:String} AND path = {path:String} AND tombstoned_at IS NULL",
+        {**params, "v": mark + 20},
+    )
+    assert await repo.seed_error_payloads(base.org, base.namespace, mark) == ["src/changed.py"]
