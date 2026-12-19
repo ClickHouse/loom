@@ -133,11 +133,11 @@ def test_the_task_by_task_tables_on_the_page_are_what_the_rows_give() -> None:
     page = (ROOT / "docs/benchmarks/results.md").read_text(encoding="utf-8").splitlines()
     on_page = [cells(x) for x in page if x.startswith("| ")]
     for rows, total in (
-        ("issue_fix_timeline_sessions.tsv", ["44", "14 → 13 of 37"]),
-        ("issue_fix_long_sessions.tsv", ["111", "34 → 33 of 91"]),
+        ("issue_fix_timeline_sessions.tsv", ["44", "0.238 → 0.210", "−12%", "242 → 165", "−32%"]),
+        ("issue_fix_long_sessions.tsv", ["111", "0.223 → 0.214", "−4%", "228 → 190", "−17%"]),
     ):
         cmd = [sys.executable, str(BENCH / "by_task.py"), str(ROOT / "bench/results" / rows)]
         out = subprocess.run(cmd, capture_output=True, text=True, check=True).stdout.splitlines()
-        assert len(out) == 24 and cells(out[-1])[1:3] == total
+        assert len(out) == 24 and cells(out[-1])[1:] == total
         for line in out:
             assert cells(line) in on_page, line

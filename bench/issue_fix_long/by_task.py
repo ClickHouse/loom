@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prints the long tasks one by one from a rows file: resolved sessions, dollars and seconds.
+"""Prints the long tasks one by one from a rows file: a session's dollars and seconds, by arm.
 
     python3 by_task.py bench/results/issue_fix_long_sessions.tsv
     python3 by_task.py bench/results/issue_fix_timeline_sessions.tsv
@@ -35,10 +35,7 @@ def table(rows_file: str) -> list[str]:
             change = f"{100 * (loom / none - 1):+.0f}%".replace("-", "−")
             return f"{none:.{digits}f} → {loom:.{digits}f} | {change}"
 
-        graded = [p for p in pairs if p[0]["graded"] == "yes"]
-        solved = [sum(p[arm]["resolved"] == "yes" for p in graded) for arm in (0, 1)]
-        quality = f"{solved[0]} → {solved[1]} of {len(graded)}" if graded else "not graded"
-        cells = (name, str(len(pairs)), quality, cell("dollars", 3), cell("wall_seconds", 0))
+        cells = (name, str(len(pairs)), cell("dollars", 3), cell("wall_seconds", 0))
         return "| " + " | ".join(cells) + " |"
 
     out, every = [], []
