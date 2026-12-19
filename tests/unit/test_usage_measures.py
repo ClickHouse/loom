@@ -220,6 +220,7 @@ def test_index_memory_counts_no_figure_the_release_before_recorded(
     records one."""
     deployment = 9 * 2**30
     failed = {"reason": vi.CACHE_TOO_SMALL, vi.GRAPH_BYTES: deployment}
+    # The failed rows carry `ready_at` only so that the case reaches `loaded_bytes()`.
     states = [
         _state("team-a", vi.READY, _counted(4096)),
         _state("team-b", vi.FAILED, failed, **{vi.READY_AT: 10}),

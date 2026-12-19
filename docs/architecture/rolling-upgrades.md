@@ -10395,10 +10395,11 @@ in ClickHouse as before.
      `NotAppliedError` for it, and that N-1 refuses `group_by` `bot` with a 422.
 
 507. **The vector index memory budget** (no migration; the `queued` and `held` values of a
-     `build` row and the `limit`, `loaded_by`, `observed_parts` and `queued_at` keys of
-     its `detail`; the live settings `vector_index_memory_budget_bytes`,
-     `vector_index_memory_org_share_max`, `vector_index_builds_in_flight`,
-     `vector_index_builds_in_flight_per_org` and `vector_index_part_budget`, which replace
+     `build` row and the `limit`, `loaded_by`, `observed_bytes`, `observed_parts` and
+     `queued_at` keys of its `detail`; the live settings
+     `vector_index_memory_budget_bytes`, `vector_index_memory_org_share_max`,
+     `vector_index_builds_in_flight`, `vector_index_builds_in_flight_per_org` and
+     `vector_index_part_budget`, which replace
      `knowledge_vector_index_max_namespaces_per_org`,
      `memory_vector_index_max_namespaces_per_org` and `memory_vector_index_min_rows`):
      N counts every graph at its loaded bytes against one budget and holds or queues a
@@ -10416,10 +10417,17 @@ in ClickHouse as before.
      the row names how it was counted and is not such a row, and the block model of the
      namespace's own parts otherwise; `cost.summary`'s index memory counts no figure
      of such a row, nor of a ready row N has not verified yet. N-1 records a graph's
-     serialized bytes, which are smaller than its loaded ones: N's first pass verifies
-     every ready index before any build checks the room, and writes each one's loaded
-     bytes. N-1's cache
-     check reads N's larger figure, so it only holds back sooner. An override of a
+     serialized bytes, which are smaller than its loaded ones, and writes them over the
+     `graph_bytes` of a ready row N wrote, keeping N's keys: the budget, the status and
+     `cost.summary` count N-1's figure until N's pass verifies the row again, and that
+     pass counts the block model of the parts unless `graph_bytes` still equals the
+     observed figure N kept in `observed_bytes`. N's pass takes the fresh ready indexes of
+     the orgs that take work before any other turn, so each one's loaded bytes are written
+     before a build checks the room. A ready index whose stamp is older than ten minutes
+     takes its turn beside the builds under way and writes its figure once its catch-up
+     walk ends, which a pass's budget can cut, and N verifies no index of an org that
+     takes no work: the room counts N-1's figure for both until N verifies them. N-1's
+     cache check reads N's larger figure, so it only holds back sooner. An override of a
      removed setting is logged and ignored by N, and N-1 keeps reading it; N-1 refuses
      a change of a setting it does not know, so the new settings are set on an N
      replica. N-1 with a cap at 0 has that index off: its writers copy no vector into

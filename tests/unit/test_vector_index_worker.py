@@ -14,15 +14,16 @@ a process below the migration was live, a stale stamp renewed without a catch-up
 sent through the build's checks again, a build called ready in the room of an index
 that is catching up, a held build written `building` by a pass with no budget for
 its check, more builds in flight than their bounds or a queued build passed by a
-newer one, an observed growth outside the band of the model kept, a walk whose row counts a copied row read as one that copied nothing after
-a pass ended in the middle of it, a missing chunk the audit does not copy or
-count, dead rows left past their bound or past the last address that holds a chunk, a
-count that reads the whole partition in one statement, a recall check that starts at
-its first vector in every pass, one that goes on with another sample than the one it
-began with or calls an index ready from a part of one, an exact scan that names a key
-twice, a pass that may outlast a stamp's freshness, a stale
-index that takes its turn before the fresh ones, a statement the client drops at its
-class deadline, a stamp or a drop by a pass that was stopped, a stored vector read
+newer one, an observed growth outside the band of the model kept, an observed figure
+kept after the release before wrote serialized bytes over it, a walk whose row counts a
+copied row read as one that copied nothing after a pass ended in the middle of it, a
+missing chunk the audit does not copy or count, dead rows left past their bound or past
+the last address that holds a chunk, a count that reads the whole partition in one
+statement, a recall check that starts at its first vector in every pass, one that goes
+on with another sample than the one it began with or calls an index ready from a part of
+one, an exact scan that names a key twice, a pass that may outlast a stamp's freshness,
+a stale index that takes its turn before the fresh ones, a statement the client drops at
+its class deadline, a stamp or a drop by a pass that was stopped, a stored vector read
 into the process, a retired version or the vector's own chunk among the keys the
 recall check compares, chunks of one vector that fail a sound graph, a partition kept
 after the method is turned off or its namespace has no method row, a row deleted or a
@@ -1090,6 +1091,32 @@ async def test_an_observed_growth_inside_the_band_replaces_the_model(ch: _CH) ->
     assert (d["graph_bytes"], d["loaded_by"]) == (900, budget.BLOCK_CAPACITY)
 
 
+async def test_an_observed_figure_the_release_before_wrote_over_is_not_kept(ch: _CH) -> None:
+    """A pass of the release before this one verifies a ready index by writing its
+    parts' serialized bytes over the observed figure and keeping every other key, the
+    part sizes of the measurement among them. The parts are the same, but the figure is
+    no longer the one observed: the next pass counts the model of the parts, in the row
+    and in the budget."""
+    ch.add(1)
+    ch.method(vi.HNSW)
+    ch.settling()
+    ch.graph_bytes = {SCOPE: 1000}
+    ch.cache_used, ch.load_growth = 5000, 1100
+    await build.run_once()
+    observed = ch.state().detail
+    assert (observed["graph_bytes"], observed["observed_bytes"]) == (1100, 1100)
+    ch.rows[SCOPE]["build_detail"] = json.dumps({**observed, "graph_bytes": 600})
+    ch.elapse(60)
+
+    await build.run_once()
+
+    state = ch.state()
+    assert state.build == vi.READY and _vouched(state)
+    assert (state.detail["graph_bytes"], state.detail["loaded_by"]) == (1000, budget.BLOCK_CAPACITY)
+    assert not {"observed_bytes", "observed_parts"} & set(state.detail)
+    assert budget.levels()[DOCUMENT_INDEX.index_name].used == 1000
+
+
 @pytest.mark.parametrize("growth", [2000, 0])
 async def test_a_growth_outside_the_band_keeps_the_model(ch: _CH, growth: int) -> None:
     """A growth past the band is another load's or an eviction's: the model counts and
@@ -1175,7 +1202,8 @@ async def test_a_row_the_release_before_failed_for_the_cache_is_read_as_held(ch:
     ch.method(vi.HNSW)
     ch.settling()
     old = {**json.loads(ch.rows[SCOPE]["build_detail"]), "reason": vi.CACHE_TOO_SMALL}
-    old.update(graph_bytes=5000, cache_bytes=1000, loaded_by=budget.OBSERVED, observed_parts=[801])
+    old.update(graph_bytes=5000, cache_bytes=1000, loaded_by=budget.OBSERVED)
+    old.update(observed_bytes=850, observed_parts=[801])
     ch.rows[SCOPE].update(build=vi.FAILED, build_detail=json.dumps(old))
     assert ch.state().held() and ch.state().loaded_bytes() is None
     ch.cache_bytes, ch.graph_bytes = 1000, {SCOPE: 801}
@@ -1183,7 +1211,7 @@ async def test_a_row_the_release_before_failed_for_the_cache_is_read_as_held(ch:
     await build.run_once()
     state = ch.state()
     assert (state.build, state.detail["limit"]) == (vi.HELD, BUDGET)
-    assert "cache_bytes" not in state.detail and "observed_parts" not in state.detail
+    assert not {"cache_bytes", "observed_bytes", "observed_parts"} & set(state.detail)
     assert state.loaded_bytes() == 801 and state.detail["loaded_by"] == budget.BLOCK_CAPACITY
 
     ch.cache_bytes = 2000
