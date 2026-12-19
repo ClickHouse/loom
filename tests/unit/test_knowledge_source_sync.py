@@ -185,13 +185,12 @@ class _World:
         self.sources = [s for s in self.sources if s.name != src.name] + [src]
 
     async def source_revisions(
-        self,
-        org: str,
-        ns: str,
-        tag: str,
-        *,
-        searchable_only: bool = True,
-        pictures: bool = False,
+        self, org: str, ns: str, tag: str, *, searchable_only: bool = True
+    ) -> list[dict[str, str]]:
+        return self._copies(ns, tag, searchable_only=searchable_only, pictures=False)
+
+    def _copies(
+        self, ns: str, tag: str, *, searchable_only: bool, pictures: bool
     ) -> list[dict[str, str]]:
         return [
             {
@@ -213,8 +212,15 @@ class _World:
             and (d.get("chunks", True) or not searchable_only)
         ]
 
-    async def every_copy(self, org: str, ns: str, tag: str) -> list[dict[str, str]]:
-        return await self.source_revisions(org, ns, tag, searchable_only=False)
+    async def every_copy(
+        self, org: str, ns: str, tag: str, *, pictures: bool = False
+    ) -> list[dict[str, str]]:
+        return self._copies(ns, tag, searchable_only=False, pictures=pictures)
+
+    async def revisions_at(self, org: str, ns: str, tag: str, uris: Any) -> list[dict[str, str]]:
+        wanted = set(uris)
+        copies = await self.source_revisions(org, ns, tag, searchable_only=True)
+        return [d for d in copies if d["source_uri"] in wanted]
 
     async def source_documents(self, org: str, ns: str, tag: str) -> list[dict[str, Any]]:
         return await self.source_revisions(org, ns, tag, searchable_only=False)
@@ -272,6 +278,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         "insert_source",
         "source_revisions",
         "every_copy",
+        "revisions_at",
         "source_documents",
         "count_documents",
     ):
@@ -1489,19 +1496,18 @@ def test_a_synced_document_with_a_hidden_passage_reaches_the_upsert_with_its_mar
     assert "merge join" not in hidden_text.served(inp.content, hidden.json()).text
 
 
-def test_a_changed_address_retires_the_old_one(world: _World) -> None:
+def test_a_changed_address_retires_the_old_one_at_the_next_full_listing(world: _World) -> None:
     world.files = [_file("doc1", DOCS, "2026-01-01T00:00:00.000Z")]
     asyncio.run(source_sync.run_sync())
-    world.files = [
-        _file(
-            "doc1",
-            DOCS,
-            "2026-01-02T00:00:00.000Z",
-            webViewLink="https://docs.example.com/document/d/doc1/view",
-        )
-    ]
+    moved = "https://docs.example.com/document/d/doc1/view"
+    world.files = [_file("doc1", DOCS, "2026-01-02T00:00:00.000Z", webViewLink=moved)]
+    # An incremental turn reads the copies at its listed addresses alone, so the moved
+    # file is a new one there.
     result = asyncio.run(source_sync.run_sync())
-    assert list(world.docs) == ["https://docs.example.com/document/d/doc1/view"]
+    assert sorted(world.docs) == [_uri("doc1"), moved]
+    assert result.removed == 0
+    result = asyncio.run(source_sync.run_sync(full=True))
+    assert list(world.docs) == [moved]
     assert result.removed == 1
 
 
@@ -2073,7 +2079,8 @@ def test_a_turn_that_raises_records_a_failed_state_and_keeps_the_waits(
     async def _down(*a: Any, **kw: Any) -> Any:
         raise ConnectionError("store down")
 
-    monkeypatch.setattr(source_sync.store, "source_revisions", _down)
+    monkeypatch.setattr(source_sync.store, "every_copy", _down)
+    monkeypatch.setattr(source_sync.store, "revisions_at", _down)
     asyncio.run(source_sync.run_sync())
     detail = _detail(world)
     assert (detail["status"], detail["error"]) == ("failed", "ConnectionError")
@@ -3545,16 +3552,15 @@ def test_a_turn_out_of_pass_time_reads_no_stored_copies(
     world.files = [_file("doc1", DOCS, "2026-01-01T00:00:00.000Z")]
     world.sources = [_source(items=[{"type": "folder", "id": FOLDER, "recursive": True}])]
     reads: list[str] = []
-    real = world.source_revisions
+    real = world.every_copy
 
     async def _counted(*a: Any, **kw: Any) -> list[dict[str, str]]:
-        # The turn's own read asks for the pictures on a full listing; the retirement
-        # and the extraction leg read without them.
+        # The turn's own read of every copy asks for the pictures on a full listing.
         if kw.get("pictures"):
             reads.append("turn")
         return await real(*a, **kw)
 
-    monkeypatch.setattr(source_sync.store, "source_revisions", _counted)
+    monkeypatch.setattr(source_sync.store, "every_copy", _counted)
     asyncio.run(source_sync.run_sync(full=True))
     assert reads == ["turn"]  # a full turn with time to spare reads them once
     reads.clear()

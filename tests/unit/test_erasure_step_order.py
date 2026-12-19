@@ -195,6 +195,13 @@ _DOCUMENT_DRAFTS = ("document_drafts.delete", ((L, "loom.document_drafts"),))
 # The turn maps, lightweight deletes: a user's by whole key.
 _DISCUSSION_TURNS_USER = ("discussion_turns.delete_by_user", ((L, "loom.discussion_turns"),))
 _DISCUSSION_TURNS_NS = ("discussion_turns.delete", ((L, "loom.discussion_turns"),))
+# The archive import decisions naming the user rewritten without the name, then their older
+# versions deleted; a namespace's jobs and decisions whole.
+_ARCHIVE_IMPORTS_USER = (
+    "archive_imports.delete",
+    (("OTHER", "INSERT"), (D, "loom.knowledge_source_archive_imports")),
+)
+_ARCHIVE_IMPORTS_NS = ("archive_imports.delete", ((D, "loom.knowledge_source_archive_imports"),))
 
 # The stub answers one namespace that holds sources: its lease taken and released (every
 # erased namespace's lease and the turn lease are only read, which writes nothing).
@@ -615,6 +622,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     _DOCUMENT_DRAFTS,
     _LIVING_DOCUMENTS_USER,
     _DISCUSSION_TURNS_USER,
+    _ARCHIVE_IMPORTS_USER,
     ("grants.revoke", ((D, "loom.namespace_grants"),)),
     ("stewardship.scrub", ((U, "loom.stewardship_events"),)),
     ("decision_reviews.scrub", ((U, "loom.decision_reviews"),)),
@@ -775,6 +783,7 @@ async def test_namespace_saga_trace(
     want = [
         ("memory.refusals", _SILENT),
         _SOURCES_RETIRE,
+        _ARCHIVE_IMPORTS_NS,
         _push_delete(1 if scope_type == "namespace" else 2),
         (
             "query_history_sources.delete",

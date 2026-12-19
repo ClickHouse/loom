@@ -2939,8 +2939,18 @@ def pg_census(scope_type: str) -> dict[str, str]:
     return {t: step for t, step in PG_CENSUS.items() if t not in PG_NAMESPACE_ONLY}
 
 
+# The governance outbox, in Postgres and in ClickHouse (`census.NO_MEMORY_CONTENT`).
+GOVERNANCE_OUTBOX_REASON = (
+    "One row per removal or governance change: ids, org-salted person hashes, offsets and "
+    "replay values, never memory content. Actor, user, subject and pattern ids and a "
+    "keep-out entry's person hashes stay plain until the row is journalled and sealed. "
+    "Nothing journals, seals or drops outbox rows yet, so an erased person's ids stay here "
+    "with no bound; once rows are journalled, they stay for at most the keep period (the "
+    "longest backup interval plus 7 days) after it, when the row's day leaves the outbox."
+)
 # The Postgres tables that hold none, with the reason.
 PG_NO_MEMORY_CONTENT: dict[str, str] = {
+    "loom.governance_outbox": GOVERNANCE_OUTBOX_REASON,
     "loom.memory_refusals": "durable consent fingerprints, no removed plaintext; survives erasure",
     "loom.authority": "the deployment's recorded authority and epoch; no tenant data.",
     "loom.authority_mover_scopes": (
@@ -3134,6 +3144,11 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "a one-time step's name and when it passed; while it runs, the last key its copy "
         "committed, which may name a user, cleared when it passes, and no saga runs until "
         "then; no content."
+    ),
+    "loom.runtime_overrides": (
+        "operator rate-limit, latency-budget, setting and org-limit overrides: numbers and "
+        "operator-written names and patterns (namespaces, orgs, agents, tool globs), no "
+        "memory content; copied once from the ClickHouse table at the first boot."
     ),
     "loom.suite_sends": (
         "a random token and a deadline per row; no content, and no build writes it."

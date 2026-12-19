@@ -880,7 +880,7 @@ module ClickHouse
       CODE = "OVERLOADED"
     end
 
-    # `OVERRIDE_NOT_STORED`: HTTP 409. 409 — ClickHouse refused to store the override (a read-only user, for example), so no process changed; the server log has the reason.
+    # `OVERRIDE_NOT_STORED`: HTTP 409. 409 — the store refused the override (a read-only user, for example), so no process changed; the server log has the reason.
     class OverrideNotStored < Error
       CODE = "OVERRIDE_NOT_STORED"
     end
@@ -1125,7 +1125,7 @@ module ClickHouse
       CODE = "SCHEMA_REQUIRES_KEY"
     end
 
-    # `SCOPE_TOO_LARGE`: HTTP 422. 422 — the scope is too large: a memory.search or memory.search_trace of a namespace past `search_scope_ceiling_rows` vector rows, or a `code.agent_use` or `code.agent_sessions` read past its budget.
+    # `SCOPE_TOO_LARGE`: HTTP 422. 422 — the scope is too large: a search, a coding-agent report or a source's retention preview would read past its bound.
     class ScopeTooLarge < Error
       CODE = "SCOPE_TOO_LARGE"
     end

@@ -2095,8 +2095,12 @@ the org active again, and its name is never given to another org.
   org, S is `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS`, past which every process refuses the
   org, and D is the largest pass deadline of the enabled workers and of their last passes,
   which ends any pass that took an item of the org before. A larger D read when the wait
-  ends extends it (`tests/unit/test_org_stop_model.py`). A cell whose registry is not
-  required starts no deletion, and says so in a log line each pass.
+  ends extends it (`tests/unit/test_org_stop_model.py`). When the wait ends, the worker
+  writes the deletion's restrictive record to the governance outbox before the org's first
+  erase step, so a restore to a point after it erases the org again ([governance
+  journal](governance-journal.md)); a refused write leaves the org waiting for the next pass.
+  A cell whose registry is not required starts no deletion, and says so in a log line each
+  pass.
 - **The erasure.** On a cell, the source workers first delete the tokens of the org's worker
   accounts, as for a namespace erasure ([worker account
   stores](mcp-source-worker-boundary.md#worker-account-stores)): an account's row goes once
@@ -2117,8 +2121,8 @@ the org active again, and its name is never given to another org.
   (`LOOM_PG_STATEMENT_TIMEOUT_MS`) while the pass has that much left. An org its share runs
   out on, or that finds every long Postgres session of the process in use, goes on at the
   next pass; one the step cannot reach otherwise counts a round. The audit trail, the
-  directory row and the record are kept (`server/erasure/store/org_scope.py` classes every
-  table).
+  governance outbox, the directory row and the record are kept
+  (`server/erasure/store/org_scope.py` classes every table).
 - **The count.** Once the insert bound has passed after the delete, the worker counts the
   org's rows in every org-keyed table, the Postgres batch tables, the outbox and the bucket,
   and in the pre-copy while one exists. Rows found send the org back to the erasure, and a

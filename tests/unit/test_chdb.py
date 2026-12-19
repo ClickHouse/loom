@@ -623,6 +623,22 @@ async def test_async_client_round_trips_through_the_engine(engine: Path) -> None
             )
         result = await client.query("SELECT k, s FROM u ORDER BY s")
         assert result.result_rows == [(2, "x"), (2, "y")]
+        # A read of external data, as a source's keyed copy read sends it, read-only as a
+        # read cut by its caller is sent: the connection's next write is not refused.
+        for text in ("y", "z"):
+            listed = ExternalData(
+                file_name="listed",
+                data=f'{{"s": "{text}"}}'.encode(),
+                fmt="JSONEachRow",
+                structure=["s String"],
+            )
+            result = await client.query(
+                "SELECT k FROM u WHERE s IN (SELECT s FROM listed)",
+                settings={"readonly": 2},
+                external_data=listed,
+            )
+            assert result.result_rows == ([(2,)] if text == "y" else [])
+            await client.command("INSERT INTO u VALUES (3, 'w')")
         # A guarded batch lands only while its guard holds, judged as its statement
         # starts; twice each, so the staged rows never outlive their statement.
         for k in (10, 11):

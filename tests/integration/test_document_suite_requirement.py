@@ -772,7 +772,10 @@ async def test_a_refused_upsert_writes_no_chunk_and_calls_no_embedder(
     embedded: list[int] = []
 
     class _Counting:
-        model_name, dim = embedder.model_name, embedder.dim
+        """The embedder, counting its embed calls; its token count and limits as they are."""
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(embedder, name)
 
         async def embed(self, text: str) -> list[float]:
             embedded.append(1)

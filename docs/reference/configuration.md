@@ -44,6 +44,7 @@ Every change to a setting's default, from `server/settings/_history.py`. A deplo
 
 | Release | Variable | Was | Is | Why |
 | --- | --- | --- | --- | --- |
+| 1.5.0 | `LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS` | `50000` | `500000` | A full listing reads each stored copy a bounded number of times, in address ranges, and an incremental turn reads the copies at the addresses it lists, so a source may hold ten times as many documents. A repository's checked-in documents and a source assigned to a worker are held to the same bound, and never more than 200,000. |
 | 1.5.0 | `LOOM_CODE_SCIP_JVM_DELTA_ENABLED` | `False` | `True` | The JVM compiler-tier worker runs the repository's Maven build once per touched root, names a failed build's cause and owner, and keeps each entry's dependency caches across passes, so it is on wherever the other compiler tiers are; Loom Lite keeps it off. Stop host runs of the JVM upload harness before the upgrade: an upload now yields to the worker where it runs. |
 | 1.5.0 | `LOOM_PG_PUBLISH_INTERVAL_MS` | `250` | `100` | Under the Postgres authority the publication lanes send every memory write, so a write waits up to one lane pass for its first send; a cell's two lanes at 100 ms still send at most 20 inserts a second into each memory table. |
 | 1.5.0 | `LOOM_CONVERSATION_SEARCH_EXCERPT_CHARS` | `240` | `200` | A centred 200-character excerpt carries the match; the prompt budget holds more turns. |
@@ -1231,7 +1232,7 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_SOURCE_ABSENT_SHARE_MAX` | `float` | `0.1` | live | The share of the copies of a source assigned to a worker subject that one full turn may retire because its listing no longer names them. A turn that finds more absent retires none of them until `knowledge.source.sync_now` with `accept_absent` accepts the loss. A source of fewer than 20 copies is not held; 1 never holds. |
 | `LOOM_KNOWLEDGE_SOURCE_WORKER_COPY_MAX_AGE_SECONDS` | `int` | `604800` | live | Seconds a source assigned to a worker subject keeps its copies after its last turn with no error (`sync.verified_at`). Keep it above `knowledge_source_sync_full_interval_seconds` plus a turn's bound and one sweep. Lowering it retires the copies of sources not verified within it. |
 | `LOOM_KNOWLEDGE_SOURCE_WORKER_COPY_WITHHOLD_SECONDS` | `int` | `129600` | live | Seconds after which the copies of a source assigned to a worker subject stop being served when its last turn with no error (`sync.verified_at`) is older. They are served again when a turn ends with no error, and nothing is deleted. The smaller of this and `knowledge_source_worker_copy_max_age_seconds` applies. Keep it above `knowledge_source_sync_full_interval_seconds` plus a turn: at 36 hours a source that lists everything once a day and misses one turn is still served. |
-| `LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS` | `int` | `50000` | live | Documents one source holds: its stored ones plus the new ones a turn writes. At it a turn tries no new file, notes how many as `too_many_documents`, and still updates and retires. At most 200,000: each read of the stored copies grows with its square. |
+| `LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS` | `int` | `500000` | live | Documents one source holds: its stored ones plus the new ones a turn writes. At it a turn tries no new file, notes how many as `too_many_documents`, and still updates and retires. No upper bound: a sync turn's reads of a source's stored copies are linear in them. `settings.set` refuses a value above 200,000 until every live process runs this release, and until then a repository's documents read such a value as 50,000. A repository's checked-in documents and a source assigned to a worker stay at most 200,000 whatever the value. |
 | `LOOM_KNOWLEDGE_SOURCE_SYNC_FULL_INTERVAL_SECONDS` | `int` | `86400` | live | Seconds after which a source's next pass lists every file, not only those changed since the last one: what finds a file trashed or moved out of a folder. |
 | `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_FILE_BYTES` | `int` | `67108864` | live | Bytes of one file a sync downloads or exports; a larger file is not ingested. |
 | `LOOM_KNOWLEDGE_SOURCE_SYNC_CAP_SHARE` | `float` | `0.25` | live | The share of a namespace's daily LLM cost cap the sync may spend mining changed documents for decisions, counted over its own calls; the rest stays for requests. |
@@ -2195,6 +2196,12 @@ Storage: document originals, per-table retention and warm-tier moves.
 | `LOOM_DOCUMENT_S3_REGION` | `str` | `''` |  | Region of document_s3_bucket; empty takes the credential chain's region. |
 | `LOOM_DOCUMENT_S3_CONNECT_TIMEOUT_S` | `float` | `5.0` |  | Seconds a request to document_s3_bucket may take to connect; past it the request fails as a store error (503). |
 | `LOOM_DOCUMENT_S3_READ_TIMEOUT_S` | `float` | `30.0` |  | Seconds a request to document_s3_bucket may take to answer (a streamed download, per chunk); past it the request fails as a store error (503). |
+
+### Governance journal
+
+| Variable | Type | Default | Live | Meaning |
+| --- | --- | --- | --- | --- |
+| `LOOM_GOVERNANCE_JOURNAL_STORE` | `'' \| 'bucket' \| 'postgres'` | `''` |  | Where the governance journal lives: '' picks the document bucket when document_object_store is s3, else Postgres under the Postgres memory authority, else none, and no governance outbox row is written. Read at startup. |
 
 ### Retention
 

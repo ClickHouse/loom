@@ -264,6 +264,24 @@ def _no_retention_stamp_reads() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _no_governance_outbox() -> Iterator[None]:
+    """A removal writes its governance record to the outbox
+    (`server/core/store/governance_outbox.py`) when the deployment has a journal store. The
+    unit fakes hold no outbox, so here a record's write lands nowhere; a test that checks
+    records replaces the two writes itself."""
+    from server.core.store import governance_outbox
+
+    async def _nowhere(rows: list[dict[str, Any]], **_: Any) -> None:
+        return None
+
+    before = (governance_outbox.insert_ch, governance_outbox.insert_pg)
+    governance_outbox.insert_ch = _nowhere  # type: ignore[assignment]
+    governance_outbox.insert_pg = _nowhere  # type: ignore[assignment]
+    yield
+    governance_outbox.insert_ch, governance_outbox.insert_pg = before
+
+
+@pytest.fixture(autouse=True)
 def _retention_clauses_name_namespaces(request: pytest.FixtureRequest) -> Iterator[None]:
     """Until a table's retention backfill finishes, its TTL names each namespace
     (`server/storage/retention_overrides.py`). The unit fakes hold no backfill markers
@@ -514,6 +532,9 @@ def _no_source_controls(request: pytest.FixtureRequest) -> Iterator[None]:
     async def _nothing_counted(*_args: Any, **_kwargs: Any) -> Any:
         return governance.Counts(0, 0, 0)
 
+    async def _nothing_planned(*_args: Any, **_kwargs: Any) -> tuple[list[Any], int]:
+        return [], 0
+
     async def _no_namespace_retention(*_args: Any, **_kwargs: Any) -> tuple[int, str]:
         return 0, ""
 
@@ -539,7 +560,7 @@ def _no_source_controls(request: pytest.FixtureRequest) -> Iterator[None]:
             "read_states_across": _no_map,
             "update_state": _no_map,
             "update_states": _no_map,
-            "plan_items": _no_rows,
+            "plan_items": _nothing_planned,
             "plan_threads": _no_rows,
             "retention_page": _no_rows,
             "thread_page": _no_rows,

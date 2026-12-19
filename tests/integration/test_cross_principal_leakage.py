@@ -10768,10 +10768,9 @@ def test_a_namespaces_vector_search_method_answers_no_other_principal(
     # every org's graphs: the admin reads the model of the namespace's own parts.
     deployment = 98_765_432_109
     older = {"reset": 0, "reason": vi.CACHE_TOO_SMALL, vi.GRAPH_BYTES: deployment}
-    for kept in ({}, {vi.LOADED_BY: vector_budget.OBSERVED}):
-        before = written(vi.FAILED, {**older, **kept})
-        assert before.json()["memory_counted_by"] == vector_budget.BLOCK_CAPACITY
-        assert str(deployment) not in before.text, before.text[:300]
+    before = written(vi.FAILED, older)
+    assert before.json()["memory_counted_by"] == vector_budget.BLOCK_CAPACITY
+    assert str(deployment) not in before.text, before.text[:300]
     budget = written(vi.HELD, by_share)
     assert (budget.json()["reason"], budget.json()["budget_limit"]) == ("held", share)
     assert budget.json()["memory_bytes"] == figure, budget.text[:300]

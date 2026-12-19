@@ -160,6 +160,15 @@ P_ALLOWED: tuple[Allowed, ...] = (
     # The document reads of a search, a get, the writers and the heads a proposal cites:
     # read without sequential consistency, since the heads answer for an own write.
     *_allowed((*_DOCUMENT_READERS, _PROPOSED), ["final:documents"], _HEADS),
+    # The ties of the grant map a search over the caller's namespaces takes their grants
+    # from, sent by the request that finds the map cold: the account rows that tie the
+    # person's spellings. The map's ranks come from the grants' head.
+    *_allowed(
+        ("knowledge.search",),
+        _seq("core.grant_cache._ties", "namespaces", "sso_links"),
+        _SETTINGS,
+        sent_by="some_request",
+    ),
     # What a user erasure reads of the user's identity and documents.
     *_allowed(
         (_USER_ERASURE,),
@@ -183,14 +192,13 @@ P_ALLOWED: tuple[Allowed, ...] = (
         _seq("knowledge.app.conversations.handle_conversation_get", "org_retention"),
         _SETTINGS,
     ),
-    # Reads a process caches: retention stamps, capture consent and a caller's aliases.
+    # Reads a process caches: retention stamps and capture consent.
     *_allowed(
         ANY,
         [
             *_seq("identity.app.retention_stamp._read", "org_retention"),
             # The namespace registry's mirror reads, behind its barrier.
             *_seq("observability.capture_consent._read", "namespaces"),
-            *_seq("auth.aliases._rows", "namespaces", "sso_links"),
         ],
         _SETTINGS,
         sent_by="some_request",
@@ -615,6 +623,7 @@ P_KEPT: tuple[Kept, ...] = (
                 "erasure.store.steps_principals.rewrite_live_rows",
                 "code_index_state",
                 "document_rules",
+                "knowledge_source_archive_imports",
             ),
             *_seq("erasure.store.steps_lineage._scrub", "decision_sources", "documents"),
             # the legal holds the steps work beside

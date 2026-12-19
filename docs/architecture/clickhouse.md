@@ -67,9 +67,9 @@ originals are rows of `document_blobs`, addressed per namespace by SHA-256
 (`server/knowledge/store/blobs.py`); with `LOOM_DOCUMENT_OBJECT_STORE=s3` each row is
 the catalog entry of an object in an S3-compatible bucket, which holds the bytes
 ([knowledge](../features/knowledge.md#where-originals-are-stored)). The token signing
-keys (`signing_keys`) and sign-in attempt counts (`auth_attempts`), both kept in Postgres
-instead under the Postgres authority, admin runtime overrides of rate limits, latency
-budgets and live settings (`runtime_overrides`), graph-walk marks (`graph_projections`: the
+keys (`signing_keys`), sign-in attempt counts (`auth_attempts`) and admin runtime overrides
+of rate limits, latency budgets and live settings (`runtime_overrides`), all three kept in
+Postgres instead under the Postgres authority, graph-walk marks (`graph_projections`: the
 projections in flight and each namespace's last graph write, kept in Postgres instead under
 the Postgres authority), the write keys (`namespace_write_keys`: when a namespace's identity
 decisions last changed, and on ClickHouse alone its last write) and, on ClickHouse alone,
@@ -2922,13 +2922,14 @@ Every statement carries a `log_comment` setting naming its origin, so `system.qu
 groups by operation and joins Loom's ledger. It is a setting, not query text, so plans and
 query hashes are unaffected.
 
-| Origin                          | `log_comment`                                                            |
-| ------------------------------- | ------------------------------------------------------------------------ |
-| HTTP or MCP request             | `<op> <request_id>` (for example `memory.search 5f…`)                    |
-| Caller-API request (`/v1/me/*`) | `me.<route> <request_id>` in the route, `me <request_id>` before it runs |
-| Worker pass                     | `worker.<name>`                                                          |
-| `loom` command                  | `cli.<command>[.<subcommand>]` (not `loom serve`)                        |
-| Anything else                   | `untagged:<module>.<function>` of the caller                             |
+| Origin                          | `log_comment`                                                                       |
+| ------------------------------- | ----------------------------------------------------------------------------------- |
+| HTTP or MCP request             | `<op> <request_id>` (for example `memory.search 5f…`)                               |
+| Caller-API request (`/v1/me/*`) | `me.<route> <request_id>` in the route, `me <request_id>` before it runs            |
+| Worker pass                     | `worker.<name>`                                                                     |
+| Document source's turn          | `worker.<name>.turn st_<id>`, else `worker.<name>:<source id>`; empty when mirrored |
+| `loom` command                  | `cli.<command>[.<subcommand>]` (not `loom serve`)                                   |
+| Anything else                   | `untagged:<module>.<function>` of the caller                                        |
 
 Request statements also send
 `query_id = "<request_id>:<n>:<nonce>"`. `n` counts the request's statements and the
@@ -2952,6 +2953,13 @@ WHERE event_time > now() - INTERVAL 1 HOUR
 GROUP BY op
 ORDER BY read_bytes DESC;
 ```
+
+A document source's turn runs under its own id (`st_<id>`), the `request_id` of the
+turn's ledger row, whose `args['source_id']` names the source: `cost.summary` reads the
+turn's work per source by that join. The statements of a source's worker outside a turn's
+ledger row, such as the turn's start, name the source itself; the query gives them a row
+per source, and grouping by `splitByChar(':', op)[1]` instead gives a row per worker, and
+one row for all untagged callers.
 
 On ClickHouse Cloud, use `clusterAllReplicas('default', system.query_log)`.
 
@@ -3266,8 +3274,9 @@ funnels that do are the erasure residue census, the speaker erasure's census, th
 deletion's residue count, the residue count of a released hold's documents and the whole
 speaker release runner, the directory read of a person's spellings, the revocation
 snapshot and the keyed and outright revocation reads, the grant load, a mirror's per-row
-permission check, the source retirement listing and the idempotency replay read
-(`tests/unit/test_ch_decision_settings.py`, where a new decision statement adds its own).
+permission check, the source retirement listing, a document source's reads of its
+stored copies and the idempotency replay read (`tests/unit/test_ch_decision_settings.py`,
+where a new decision statement adds its own).
 Other reads keep the cache: a sequential read is not a decision read, so the mirror
 candidate stream, whose every candidate still passes the permission check, keeps what the
 cache skips. No statement under `server/` turns the query cache or the condition cache on,

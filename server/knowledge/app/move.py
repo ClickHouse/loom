@@ -17,7 +17,7 @@ from typing import Any, Literal, NoReturn, TypeGuard
 
 from server.auth.context import current_auth
 from server.auth.gateway import personal_namespace
-from server.core import org_quota
+from server.core import governance_journal, org_quota, pg
 from server.core.ch import own_write_reads, sequential_reads
 from server.core.datetimes import naive_utc_now, naive_utc_now_ms
 from server.core.errors import HoldsUnreadableError, LegalHoldError, ValidationError
@@ -54,6 +54,7 @@ from server.knowledge.app import (
     writes,
 )
 from server.knowledge.app.document_effects import WriteContext
+from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain import document_review
 from server.knowledge.domain.discussion import (
     DiscussionItem,
@@ -688,19 +689,34 @@ async def _delete_source(doc: DocumentRow) -> bool:
     """Delete `doc` where it was, as `knowledge.delete` does, over its own version (under
     the Postgres authority, HeadMoved when a write took the source since); its tables go
     after the claims (`_forget_tables`). False when the tombstone is committed and still
-    owed to ClickHouse."""
-    # The stamp first: a writer's tombstone is never stamped after its version's second,
-    # which is how `loom authority migrate` tells it from an erasure's stamp.
-    deleted_at = naive_utc_now()
+    owed to ClickHouse. The source's side alone is a removal: the copy where it went is
+    the row a restore lacks."""
     try:
-        await documents_repo.insert_one(
-            documents_repo.build_document_row(
-                doc, version=documents_repo.version_past(doc.version), superseded_at=deleted_at
-            ),
-            admission=NO_NEW_TEXT,
-            over=doc.version,
-            retire_older=True,
-        )
+        async with governance_journal.removal(
+            "knowledge.move.source",
+            org=doc.org,
+            namespace=doc.namespace,
+            body={"addresses": [address_sha256(doc.source_uri)], "doc_id": doc.doc_id},
+            actor=writer_actor(),
+            in_pg_commit=pg.enabled(),
+        ):
+            # The stamp first: a writer's tombstone is never stamped after its version's
+            # second, which is how `loom authority migrate` tells it from an erasure's stamp.
+            deleted_at = naive_utc_now()
+            try:
+                await documents_repo.insert_one(
+                    documents_repo.build_document_row(
+                        doc,
+                        version=documents_repo.version_past(doc.version),
+                        superseded_at=deleted_at,
+                    ),
+                    admission=NO_NEW_TEXT,
+                    over=doc.version,
+                    retire_older=True,
+                )
+            except writes.STORE_REFUSALS:  # refused before it wrote anything: no record
+                governance_journal.removed_nothing()
+                raise
     except PublicationPending:  # committed: the delivery worker publishes it
         return False
     return True
@@ -730,7 +746,7 @@ async def _delete_and_record(
     # Refused under the Postgres authority, or by a legal hold placed, or the holds unread,
     # since the call's check (the store refuses its tombstone): not deleted, and its copy
     # is taken back. The call's other documents still move (`_raise_first`).
-    except (HeadMoved, DocumentErased, LegalHoldError, HoldsUnreadableError):
+    except writes.STORE_REFUSALS:
         if copy is not None:
             await _remove_copy(copy)
         raise
@@ -775,20 +791,21 @@ async def _remove_copy(copy: _Copy) -> None:
     its commit), its chunks, its turn map and its tables. Its originals stay for the
     sweep."""
     org, dst, uri, version = copy.doc.org, copy.dst, copy.doc.source_uri, copy.version
-    # The chunks are retired first, in one statement that ends inside the claims' TTL, so
-    # a later move reads the copy short (failure-and-recovery.md, "Knowledge move").
-    await chunks_repo.retire_versions(
-        org, dst, [(uri, version)], embedding_models=copy.models, when=naive_utc_now()
-    )
-    await documents_repo.drop_committed(org, dst, uri, version)
-    await restore_repo.delete_row(org, dst, uri, version)
-    await chunks_repo.delete_versions(org, dst, [(uri, version)])
-    if discussion_kind(json_object(copy.doc.metadata)):
-        revision = int(copy.row["revision"])
-        await discussion_turns.delete_revisions(_default_client(), org, dst, [(uri, revision)])
-    await datasets_repo.forget(org, dst, [uri], only=version)
-    for t in copy.tables:
-        await datasets_repo.forget_snapshot(t)
+    with governance_journal.not_journalled("knowledge.reingest"):
+        # The chunks are retired first, in one statement that ends inside the claims' TTL, so
+        # a later move reads the copy short (failure-and-recovery.md, "Knowledge move").
+        await chunks_repo.retire_versions(
+            org, dst, [(uri, version)], embedding_models=copy.models, when=naive_utc_now()
+        )
+        await documents_repo.drop_committed(org, dst, uri, version)
+        await restore_repo.delete_row(org, dst, uri, version)
+        await chunks_repo.delete_versions(org, dst, [(uri, version)])
+        if discussion_kind(json_object(copy.doc.metadata)):
+            revision = int(copy.row["revision"])
+            await discussion_turns.delete_revisions(_default_client(), org, dst, [(uri, revision)])
+        await datasets_repo.forget(org, dst, [uri], only=version)
+        for t in copy.tables:
+            await datasets_repo.forget_snapshot(t)
 
 
 async def _store_originals(doc: DocumentRow, dst: str) -> dict[str, Any]:

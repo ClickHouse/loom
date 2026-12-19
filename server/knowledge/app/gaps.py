@@ -19,7 +19,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from server.core import request_work
+from server.core import governance_journal, request_work
 from server.core.diagnostics import public_diagnostics
 from server.knowledge.api.models_gaps import (
     KnowledgeGapsListInput,
@@ -153,7 +153,8 @@ async def _insert(row: dict[str, Any], started_s: int) -> None:
         # Read again once the row is visible: an erasure that began meanwhile may have run
         # its step before the row landed.
         if await erasure_since(org, namespace, started_s, reaching):
-            await gaps_store.delete_miss(org, namespace, miss_id)
+            with governance_journal.not_journalled("erasure.fence"):
+                await gaps_store.delete_miss(org, namespace, miss_id)
     except Exception as e:  # noqa: BLE001 — a miss is telemetry; it never fails a search
         log.warning("knowledge gap miss not recorded: %s", e)
     finally:

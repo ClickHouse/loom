@@ -27,7 +27,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
-from server.core import authority_copy, ch_params, pg, usage_counters
+from server.core import authority_copy, ch_params, governance_journal, pg, usage_counters
 from server.core.cell_ch import WHOLE_SETTINGS
 from server.core.ch import as_analyst, set_query_tag, statement_timeout
 from server.core.errors import ValidationError
@@ -311,7 +311,7 @@ async def check_next_user(ch: Any, loom_user: str, next_user: str, password: str
 # reach the copy. It has no statement: a build from the marker's migration, 162, removes
 # from the copy on its erasures and redactions alone, short of another writer's documents
 # that name an erased user, and an older one on none.
-COPY_MIGRATION = 279
+COPY_MIGRATION = 282
 
 
 async def check_live_builds(ch: Any) -> None:
@@ -1679,10 +1679,11 @@ async def copy_scope(
         if why := _held_back(await pending_mutations(ch, pin)):
             raise Deferred(why)
         ch = _Touching(ch, conn)
-        for table in authority_copy.SCOPE_TABLES:
-            await conn.execute(
-                f"DELETE FROM loom.{table} WHERE org = $1 AND namespace = $2", org, namespace
-            )
+        with governance_journal.not_journalled("authority.move"):
+            for table in authority_copy.SCOPE_TABLES:
+                await conn.execute(
+                    f"DELETE FROM loom.{table} WHERE org = $1 AND namespace = $2", org, namespace
+                )
         for create, _insert_stage in (_STAGE_HEADS, _STAGE_REVISIONS):
             await conn.execute(create)
         totals = await _scope_totals(ch, scope, threads)
