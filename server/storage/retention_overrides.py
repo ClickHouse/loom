@@ -45,7 +45,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from server.core import pg, pg_registry
+from server.core import pg, pg_org_retention, pg_registry
 from server.core.ch_errors import error_code
 from server.core.ch_names import split_table
 from server.core.ch_params import FIELD_BYTES
@@ -440,7 +440,9 @@ async def fetch_namespace_overrides(ch: Any) -> list[dict[str, Any]]:
 
 async def fetch_org_defaults(ch: Any) -> dict[str, int]:
     """Each org's default retention, read as consistently as the overrides. Only the
-    Postgres mode has org defaults (`org.set_retention`)."""
+    Postgres mode has org defaults (`org.set_retention`), in its Postgres table."""
+    if pg.enabled():
+        return await pg_org_retention.defaults()
     rows = await ch.query_all(
         "SELECT org, retention_days FROM loom.org_retention FINAL WHERE retention_days > 0"
         " SETTINGS select_sequential_consistency = 1"

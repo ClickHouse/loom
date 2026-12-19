@@ -119,6 +119,13 @@ RANGES = {
     "evidence_threshold": (0, 4294967295),
     "conversation_logging_set_at": (0, 2**63 - 1),
 }
+# Not a head column: the org's default retention days (0 when never set), which `row` and
+# `select` alone read beside a namespace's own in the same statement (`_select_list`).
+ORG_DAYS = "org_retention_days"
+_ORG_DAYS_SQL = (
+    "coalesce((SELECT o.retention_days FROM loom.org_retention AS o "
+    "WHERE o.org = namespaces.org), 0) AS org_retention_days"
+)
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _WALK_PAGE = 5000  # not a setting: rows a page of a cell-wide read of the head
 # The columns that name a person: one Postgres cannot store is copied as '' (the row is
@@ -235,7 +242,7 @@ async def row(org: str, namespace: str, columns: Sequence[str] = ()) -> dict[str
         return None
     sql = _ROW
     if columns:
-        names = ", ".join(_column(c) for c in columns)
+        names = _select_list(columns)
         sql = f"SELECT {names} FROM loom.namespaces WHERE org = $1 AND namespace = $2"
     found = await pg.fetchrow(sql, org, namespace)
     return None if found is None else as_row(found)
@@ -272,7 +279,7 @@ async def select(
     bound = _storable(args)
     if bound is None:
         return []
-    names = ", ".join(_column(c) for c in columns)
+    names = _select_list(columns)
     sql = f"SELECT {names} FROM loom.namespaces WHERE {where}"
     if order:
         sql += " ORDER BY " + ", ".join(_sort_key(c) for c in order)
@@ -415,6 +422,11 @@ def exactly(column: str, param: str) -> str:
     ClickHouse-only makes."""
     folded_key = index_key(folded(param + "::text"))
     return f"({index_key(folded(column))} = {folded_key} AND {column} = {param})"
+
+
+def _select_list(columns: Sequence[str]) -> str:
+    """The select list of `columns`, where `ORG_DAYS` reads the org's default."""
+    return ", ".join(_ORG_DAYS_SQL if c == ORG_DAYS else _column(c) for c in columns)
 
 
 def _column(name: str) -> str:
@@ -710,15 +722,11 @@ class Patching:
         if not term:
             return unpatched
         names = ", ".join(self.columns)
-        types = ", ".join(TYPES[c] for c in self.columns)
-        picks = ", ".join(f"tupleElement(p, {i}) AS {c}" for i, c in enumerate(self.columns, 1))
         parts = [f"SELECT {names} FROM loom.namespaces FINAL WHERE 1{term}"]
-        # A parameter per form field's worth: ClickHouse refuses a field past 128 KiB.
-        for n, some in enumerate(ch_params.chunks(rows)):
-            key = f"{pg_mirrors.PATCH_PARAM}{n}"
-            params[key] = some
+        if rows:
+            types = [TYPES[c] for c in self.columns]
             parts.append(
-                f"SELECT {picks} FROM (SELECT arrayJoin({{{key}:Array(Tuple({types}))}}) AS p)"
+                ch_params.bound_rows(params, pg_mirrors.PATCH_PARAM, self.columns, types, rows)
             )
         return "(" + " UNION ALL ".join(parts) + ")"
 

@@ -17,7 +17,7 @@ from typing import Any
 import pytest
 
 from server import boot
-from server.core import pg, pg_model_calls
+from server.core import mode_steps, pg, pg_model_calls
 from server.core.errors import ValidationError
 from server.erasure.domain.scopes import Unfinished
 from server.identity.api.models_model_calls import OrgModelCallsInput, OrgSetModelCallsInput
@@ -222,9 +222,9 @@ class _ClickHouse:
         self.reads: list[dict[str, Any]] = []
 
     async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        assert "FROM loom.org_model_calls FINAL WHERE org > {after:String} ORDER BY org" in sql
+        assert "FROM loom.org_model_calls FINAL WHERE (org) > ({k0:String}) ORDER BY org" in sql
         self.reads.append(params)
-        return [r for r in self.rows if r["org"] > params["after"]][: params["n"]]
+        return [r for r in self.rows if r["org"] > params["k0"]][: params["n"]]
 
 
 def _ch_row(org: str, enabled: int = 0, reason: str = "") -> dict[str, Any]:
@@ -257,7 +257,7 @@ async def _run(step: Any, db: _Postgres) -> int:
 async def test_the_copy_leaves_out_the_orgs_deleting_or_deleted(
     db: _Postgres, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(repo, "_COPY_PAGE", 2)
+    monkeypatch.setattr(mode_steps, "_COPY_PAGE", 2)
     ch = _ClickHouse(
         [
             _ch_row("acme", reason="AI off\x00"),
@@ -278,7 +278,7 @@ async def test_the_copy_leaves_out_the_orgs_deleting_or_deleted(
     assert acme["updated_at"] == datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
     assert db.rows["beta"]["enabled"] is True and db.rows["zeta"]["enabled"] is True
     # A cursor past each full page, and the retired orgs asked of each page's orgs.
-    assert [r["after"] for r in ch.reads] == ["", "beta", "leaving"]
+    assert [r["k0"] for r in ch.reads] == ["", "beta", "leaving"]
     retired = [entry for entry in db.log if isinstance(entry, tuple) and entry[0] == "retired"]
     assert retired == [
         ("retired", ["acme", "beta"]),
@@ -290,25 +290,22 @@ async def test_the_copy_leaves_out_the_orgs_deleting_or_deleted(
 async def test_the_copy_skips_an_org_postgres_cannot_store_and_pages_past_it(
     db: _Postgres, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    monkeypatch.setattr(repo, "_COPY_PAGE", 2)
+    monkeypatch.setattr(mode_steps, "_COPY_PAGE", 2)
     # A ClickHouse-authority switch whose org holds a NUL, last of the first full page.
     ch = _ClickHouse([_ch_row("acme"), _ch_row("b\x00d"), _ch_row("zeta")])
-    with caplog.at_level(logging.WARNING, logger=repo.__name__):
+    with caplog.at_level(logging.WARNING, logger=mode_steps.log.name):
         copied = await _run(boot.MODE_STEPS[boot.COPY_MODEL_CALLS](ch, Unfinished()), db)
     assert copied == 2 and sorted(db.rows) == ["acme", "zeta"]
-    assert [r["after"] for r in ch.reads] == ["", "b\x00d"]
+    assert [r["k0"] for r in ch.reads] == ["", "b\x00d"]
     retired = [entry for entry in db.log if isinstance(entry, tuple) and entry[0] == "retired"]
     assert retired == [("retired", ["acme"]), ("retired", ["zeta"])]
     assert "skips org b\\x00d: Postgres cannot store its name" in caplog.text
 
 
 async def test_a_copy_of_nothing_inserts_nothing(db: _Postgres) -> None:
-    assert await _run(repo.copy_step(_ClickHouse([]), _no_org_retired), db) == 0
+    step = boot.MODE_STEPS[boot.COPY_MODEL_CALLS](_ClickHouse([]), Unfinished())
+    assert await _run(step, db) == 0
     assert db.rows == {}
-
-
-async def _no_org_retired(orgs: list[str]) -> list[str]:
-    return []
 
 
 # -- ClickHouse-only --------------------------------------------------------------------------

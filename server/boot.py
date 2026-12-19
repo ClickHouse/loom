@@ -799,31 +799,54 @@ def _copy_providers(ch: Any, unfinished: Unfinished) -> Step:
     return provider_configuration.copy_step(ch)
 
 
-# The orgs' model-call switches into their Postgres table (`server.core.pg_model_calls`).
+# The org tables copied into their Postgres tables, each leaving its ClickHouse table as
+# it was (`mode_steps.org_copy_step`): the model-call switches
+# (`server.core.pg_model_calls`), the namespaces' memory types
+# (`server.core.pg_namespace_types`) and the default retentions
+# (`server.core.pg_org_retention`).
 COPY_MODEL_CALLS = "table_copied:org_model_calls"
+COPY_TYPES = "table_copied:namespace_types"
+COPY_ORG_RETENTION = "table_copied:org_retention"
+
+
+def _org_copy(
+    ch: Any,
+    table: str,
+    key: tuple[str, ...],
+    columns: tuple[str, ...],
+    copy_rows: Callable[[Any, list[dict[str, Any]]], Awaitable[int]],
+) -> Step:
+    """None is left out: no erasure saga reaches an org table copied this way
+    (`mode_steps.org_copy_step` says which orgs it skips)."""
+    from server.core import mode_steps
+    from server.erasure.store import org_deletions
+
+    return mode_steps.org_copy_step(ch, table, key, columns, copy_rows, org_deletions.retired_orgs)
 
 
 def _copy_model_calls(ch: Any, unfinished: Unfinished) -> Step:
-    """None is left out: no erasure saga reaches the table (`model_calls.copy_step` says
-    which orgs the copy skips)."""
-    from server.erasure.store import org_deletions
-    from server.identity.store import model_calls
+    from server.core import pg_model_calls
 
-    return model_calls.copy_step(ch, org_deletions.retired_orgs)
-
-
-# The namespaces' memory types into their Postgres table (`server.core.pg_namespace_types`);
-# the ClickHouse table stays as it was.
-COPY_TYPES = "table_copied:namespace_types"
+    return _org_copy(
+        ch, "loom.org_model_calls", ("org",), pg_model_calls.COLUMNS, pg_model_calls.copy_rows
+    )
 
 
 def _copy_types(ch: Any, unfinished: Unfinished) -> Step:
-    """None is left out: no erasure saga reaches the table, which holds no memory content.
-    The orgs deleting or deleted are, their names never used again."""
-    from server.erasure.store import org_deletions
-    from server.memory.app import namespace_types
+    from server.core import pg_namespace_types
 
-    return namespace_types.copy_step(ch, org_deletions.retired_orgs)
+    key = ("org", "namespace", "memory_type")
+    return _org_copy(
+        ch, "loom.namespace_types", key, pg_namespace_types.COLUMNS, pg_namespace_types.copy_rows
+    )
+
+
+def _copy_org_retention(ch: Any, unfinished: Unfinished) -> Step:
+    from server.core import pg_org_retention
+
+    return _org_copy(
+        ch, "loom.org_retention", ("org",), pg_org_retention.COLUMNS, pg_org_retention.copy_rows
+    )
 
 
 # The one-time steps of the first boot under the Postgres authority, in the order a boot runs
@@ -898,6 +921,7 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
     COPY_PROVIDERS: _copy_providers,
     COPY_MODEL_CALLS: _copy_model_calls,
     COPY_TYPES: _copy_types,
+    COPY_ORG_RETENTION: _copy_org_retention,
     # Each source name's, push setup's, mirror's and exclusion list's newest row and each
     # pending retirement; the ClickHouse rows stay.
     "heads_copied:knowledge_sources": _knowledge_sources,

@@ -280,7 +280,7 @@ async def test_the_copy_takes_the_clickhouse_rows_but_those_of_an_org_deleting(
     dsn: str, client: CHClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # One row a page, so each is the last of a full page and its key the stored cursor.
-    monkeypatch.setattr(namespace_types, "_COPY_PAGE", 1)
+    monkeypatch.setattr(mode_steps, "_COPY_PAGE", 1)
     kept, leaving = unique_org("types-copy"), unique_org("types-leaving")
     rows = [_type(org, "team", "fact") for org in (kept, leaving)]
     rows.append(_type(kept, "team", "note", dedup_threshold=None, conflict_policy=""))

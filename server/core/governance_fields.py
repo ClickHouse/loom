@@ -743,7 +743,7 @@ TABLE_KEYS: Final[Mapping[str, TableKey]] = {
     "loom.code_repos": TableKey((("org", "String"), ("namespace", "String")), in_postgres=True),
     "loom.code_repo_groups": TableKey((("org", "String"), ("repo_group", "String"))),
     "loom.org_admins": TableKey((("org", "String"), ("subject", "String")), in_postgres=True),
-    "loom.org_retention": TableKey((("org", "String"),)),
+    "loom.org_retention": TableKey((("org", "String"),), in_postgres=True),
     "loom.namespace_invites": TableKey(
         (("org", "String"), ("namespace", "String"), ("invite_id", "String")), in_postgres=True
     ),

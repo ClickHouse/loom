@@ -19,7 +19,7 @@ from typing import Any
 import pytest
 
 from server import boot
-from server.core import grant_cache, pg, pg_mirrors, pg_namespace_types
+from server.core import grant_cache, mode_steps, pg, pg_mirrors, pg_namespace_types
 from server.core.errors import ValidationError
 from server.erasure.domain.scopes import Unfinished
 from server.memory.app import conflicts, namespace_types, write
@@ -432,7 +432,7 @@ class _ClickHouse:
         assert "FROM loom.namespace_types FINAL" in sql
         assert "ORDER BY org, namespace, memory_type" in sql
         self.reads.append(params)
-        after = (params["o"], params["ns"], params["mt"])
+        after = (params["k0"], params["k1"], params["k2"])
         found = [r for r in self.rows if (r["org"], r["namespace"], r["memory_type"]) > after]
         return found[: params["n"]]
 
@@ -455,7 +455,7 @@ async def _run(step: Any, db: _Postgres) -> int:
 async def test_the_copy_leaves_out_the_orgs_deleting_or_deleted(
     db: _Postgres, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(namespace_types, "_COPY_PAGE", 2)
+    monkeypatch.setattr(mode_steps, "_COPY_PAGE", 2)
     ch = _ClickHouse(
         [
             _type("acme", "a", "fact", conflict_policy="x\x00"),
@@ -482,7 +482,7 @@ async def test_the_copy_leaves_out_the_orgs_deleting_or_deleted(
     assert db.rows[("acme", "b", "fact")]["created_at"] == _AT.replace(tzinfo=UTC)
     assert db.rows[("zeta", "a", "fact")]["retention_days"] == 99
     # A cursor past each full page, and the retired orgs asked of each page's orgs.
-    assert [(r["o"], r["ns"], r["mt"]) for r in ch.reads] == [
+    assert [(r["k0"], r["k1"], r["k2"]) for r in ch.reads] == [
         ("", "", ""),
         ("acme", "a", "note"),
         ("gone", "a", "fact"),
@@ -499,28 +499,25 @@ async def test_the_copy_leaves_out_the_orgs_deleting_or_deleted(
 async def test_a_memory_type_with_a_nul_ends_a_page_and_the_copy_goes_on(
     db: _Postgres, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(namespace_types, "_COPY_PAGE", 2)
+    monkeypatch.setattr(mode_steps, "_COPY_PAGE", 2)
     # A type ClickHouse-only registered with a NUL, last of the first full page.
     ch = _ClickHouse(
         [_type("acme", "a", "fact"), _type("acme", "a", "n\x00te"), _type("zeta", "a", "fact")]
     )
-    copied = await _run(namespace_types.copy_step(ch, _none_retired), db)
+    copied = await _run(boot.MODE_STEPS[boot.COPY_TYPES](ch, Unfinished()), db)
     assert copied == 3
     assert sorted(db.rows) == [
         ("acme", "a", "fact"),
         ("acme", "a", "n\ufffdte"),
         ("zeta", "a", "fact"),
     ]
-    assert [r["mt"] for r in ch.reads] == ["", "n\x00te"]
+    assert [r["k2"] for r in ch.reads] == ["", "n\x00te"]
 
 
 async def test_a_copy_of_nothing_inserts_nothing(db: _Postgres) -> None:
-    assert await _run(namespace_types.copy_step(_ClickHouse([]), _none_retired), db) == 0
+    step = boot.MODE_STEPS[boot.COPY_TYPES](_ClickHouse([]), Unfinished())
+    assert await _run(step, db) == 0
     assert db.rows == {}
-
-
-async def _none_retired(orgs: list[str]) -> list[str]:
-    return []
 
 
 # -- the table --------------------------------------------------------------------------------
