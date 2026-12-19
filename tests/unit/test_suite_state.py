@@ -43,9 +43,11 @@ def test_a_set_for_other_content_or_an_earlier_revision_is_outdated() -> None:
 
 
 def test_counts_are_of_the_candidate_outcomes() -> None:
-    counts = suite_state.counts(["pass", "fail", "unavailable", "pass"])
+    counts = suite_state.counts_excluding(
+        ["a", "b", "c", "d"], ["pass", "fail", "unavailable", "pass"], ()
+    )
     assert counts == Counts(passed=2, failed=1, unavailable=1)
-    assert suite_state.counts([]) == Counts(0, 0, 0)
+    assert suite_state.counts_excluding([], [], ()) == Counts(0, 0, 0)
 
 
 def test_a_drifted_case_leaves_the_outcome_counts() -> None:
@@ -94,7 +96,7 @@ def test_unavailable_is_neither_fixed_nor_regressed(baseline: str, candidate: st
     """An outage on either side is not a regression, a fix or a failure."""
     assert suite_state.change(baseline, candidate) == "unavailable"
     if candidate == "unavailable":
-        counts = suite_state.counts([candidate, "pass"])
+        counts = suite_state.counts_excluding(["a", "b"], [candidate, "pass"], ())
         assert counts.failed == 0 and suite_state.state(counts, other_set=False) == "missing"
 
 

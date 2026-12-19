@@ -11391,6 +11391,7 @@ export interface KnowledgeSuitesSubmitResultsOutput {
   passed: number;
   failed: number;
   unavailable: number;
+  drifted?: number;
 }
 
 export interface KnowledgeSynthesizeInput {

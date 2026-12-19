@@ -160,8 +160,9 @@ the namespace. It is taken with settled writes: an insert sent under the claim e
 before the claim can pass to another publish, so the insert of a cancelled or timed-out
 call cannot land after the next publish has read the head.
 
-Keys and prefixes are stored sorted and without duplicates and cases sorted by id, so a
-reordered file is the same document and writes nothing.
+Keys and prefixes are stored sorted and without duplicates, cases sorted by id and a
+case's pins sorted by what they name, so a reordered file is the same document and
+writes nothing.
 
 ### Evidence pins
 
@@ -188,7 +189,13 @@ follows the row a read with no agent filter serves, the newest, so a newer write
 agent reads as drift. Under the Postgres authority the document and memory
 reads go to Postgres, so a write ClickHouse has not received yet does not read as drift.
 A memory row is read only for its version and the digest of its value: the value is
-never kept, logged or served.
+never kept, logged or served. The read fetches each pinned row's value and hashes it as
+`memory.get` does, rather than taking the stored `content_sha256` with no value: the
+stored hash differs from the served one for some values (an object with a null member),
+and a row stored without a hash has none, so only the served hash gives every pin the
+digest a read of that version answers. The fetch is one statement a batch of 200 keys,
+and its cost grows with the size of the pinned values, which a covered write, an
+acceptance, the proposals listing and `get` each read once.
 
 A case drifts when an item it pins now holds another digest, or no longer exists; a new
 revision with the same digest is no drift. `knowledge.suites.get` reads the current
@@ -367,13 +374,20 @@ document selections, so a suite that covers the key `a` does not cover the addre
    once, and a `config` with a non-empty `model` and pairs in shape.
 2. The fleet gate: 503 unless every live replica can erase a result set and, for a
    document, stores a set's kind ([rolling upgrades](#rolling-upgrades)).
-3. One read of the suite's current revision: what it covers and its case ids, no case
+3. The drifted cases of the revision the request names, read as `results` reads them
+   (`suite_pins.drift_by_suite`) inside `own_write_reads()`: one read of the revision's
+   pins, then the current digests of their items, none without a pin. It runs before
+   the write, so a read that fails stores nothing.
+4. One read of the suite's current revision: what it covers and its case ids, no case
    text. It runs inside `own_write_reads()`.
-4. The refusals: 404 when the suite has no revision, 409 when `revision` is not the
+5. The refusals: 404 when the suite has no revision, 409 when `revision` is not the
    current one, 422 when the suite does not cover the key or the address, or the
    outcomes do not name every case of the revision exactly once.
-5. One insert, with the address in `memory_key` and `target_kind = 'document'` for a
-   document. The answer is the state and counts of the set as sent.
+6. One insert of the set as sent, with the address in `memory_key` and
+   `target_kind = 'document'` for a document. The answer is the state and counts of the
+   set as `results` reads them for this content: a drifted case is counted in `drifted`
+   alone (`suite_state.counts_excluding`), so a job that gates on the answer agrees with
+   the accept.
 
 A request that names both targets, or neither, is refused with 422 before any of this.
 A namespace whose suites select no document covers no address, so every submit for one
@@ -413,8 +427,12 @@ no case text (`suites.pinned_cases`), then the reads of the items' current diges
 a kind and batch of 200, one after another. The read of the sets then takes the
 deciding set's case ids with its outcomes, as one tuple of one row, so an id is never
 paired with another set's outcome. A suite without pins reads no item and no case id.
-The listing, a held write and an acceptance read the state through this one function,
-so the three agree.
+The listing, a held write, an acceptance and a submit's answer read the state through
+this one function, so they agree. A held write's entry and an acceptance carry the
+revision's drifted count also when no set decides, and the refusal names the drift
+before outdated or missing results (`proposal_triage.checks_reason`): the publish that
+pins the current evidence writes a revision, so a run recorded before it would be
+spent.
 
 The function is the same for a document: the key is its address, S the suite whose
 document selection covers the address, and H the hash of one revision's text. A
@@ -881,8 +899,9 @@ read it, and must not record how they did on it:
   is the one suite row that names an address, so that a reader of the audit log sees
   which documents stopped being held.
 - The audit row of a submit holds the suite's name, the revision, the memory key or the
-  document's address (`source_uri`), the content hash, the number of cases by outcome and
-  the names of the `config` pairs. It holds no case id and no `config` value.
+  document's address (`source_uri`), the content hash, the number of cases by outcome as
+  the answer counts them, drifted included, and the names of the `config` pairs. It holds
+  no case id and no `config` value.
 - The audit row of a draft holds the memory key, the id the server issued, the case's
   kind, the length and a keyed hash prefix of the stored case and the number of origin
   entries. The audit row of a dismissal holds the suite's name, the ids named and how
@@ -972,8 +991,9 @@ A build without pins parses a case without `pins` and drops the key when it copi
 case, so `knowledge.suites.publish` with a pin answers 503 `OVERLOADED` until every live
 replica runs the migration that marks the build that stores pins, and while the fleet
 cannot be read. A publish without pins lands on either build with the same stored text,
-because the newer build stores no empty `pins`. The older build answers `get` and
-`results` without `drifted`, which the newer clients read as no drift. After a rollback,
+because the newer build stores no empty `pins`. The older build answers `get`,
+`results` and `submit_results` without `drifted`, which the newer clients read as no
+drift. After a rollback,
 a publish made from the older build's `get` drops the pins of the cases it sends
 ([rule 520](rolling-upgrades.md#the-rules)).
 

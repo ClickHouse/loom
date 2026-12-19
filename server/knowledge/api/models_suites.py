@@ -338,13 +338,17 @@ class KnowledgeSuitesSubmitResultsInput(BaseModel):
 
 
 class KnowledgeSuitesSubmitResultsOutput(BaseModel):
-    # What the recorded set says: `failed` when a case failed, `missing` when none
-    # failed and one could not run, `satisfied` when every case passed.
+    # What the recorded set says, as `knowledge.suites.results` reads it for this
+    # content: `failed` when a case failed, `missing` when none failed and one could not
+    # run or drifted, `satisfied` when every case passed.
     state: Literal["satisfied", "failed", "missing"]
-    # Cases of the set by their outcome with the candidate.
+    # Cases of the set by their outcome with the candidate, a drifted case left out.
     passed: int
     failed: int
     unavailable: int
+    # The revision's cases whose pinned evidence changed or is gone: no evidence until a
+    # revision pins the current evidence.
+    drifted: int = 0
 
 
 class KnowledgeSuitesResultsInput(BaseModel):

@@ -40,10 +40,6 @@ class Counts:
     drifted: int = 0
 
 
-def counts(candidate: Sequence[str]) -> Counts:
-    return Counts(candidate.count("pass"), candidate.count("fail"), candidate.count("unavailable"))
-
-
 def counts_excluding(
     case_ids: Sequence[str], candidate: Sequence[str], drifted: Collection[str]
 ) -> Counts:

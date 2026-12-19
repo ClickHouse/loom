@@ -33,7 +33,9 @@ class Checks:
     """The checks of one content of a memory key or of a document: the suite that
     covers it, its current revision, the state of the content under it, the deciding
     set's cases by outcome (zeros without one), whether the suite is required, and the
-    deciding set's cases left out of the counts because their pinned evidence drifted."""
+    current revision's cases whose pinned evidence drifted, left out of those counts.
+    `drifted` is counted with no deciding set too: a run before the publish that pins
+    the current evidence would be spent."""
 
     suite: str
     revision: int
@@ -140,7 +142,7 @@ async def _checks(
             failed=counts.failed,
             unavailable=counts.unavailable,
             required=suite in required,
-            drifted=counts.drifted,
+            drifted=len(drift.get(suite, ())),
         )
     return out
 

@@ -18,8 +18,13 @@ describe("ProposalChecksCell", () => {
       text: "2 drifted: pin current evidence",
       state: "warning",
     });
-    // drift is named before a case that could not run
+    // drift is named before a case that could not run, and before results for an earlier
+    // revision: a run before the publish that pins the current evidence would be spent
     expect(checksWords({ ...missing, unavailable: 1, drifted: 1 }).text).toBe("1 drifted: pin current evidence");
+    expect(checksWords({ ...missing, state: "outdated", passed: 0, drifted: 1 }).text).toBe(
+      "1 drifted: pin current evidence",
+    );
+    expect(checksWords({ ...missing, state: "outdated", passed: 0, drifted: 0 }).text).toBe("Results outdated");
     // a server a release behind serves no `drifted`
     expect(checksWords(missing).text).toBe("No results yet");
     expect(checksWords({ ...missing, unavailable: 3, drifted: 0 }).text).toBe("3 could not run");

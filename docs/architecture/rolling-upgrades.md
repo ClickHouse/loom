@@ -10700,13 +10700,15 @@ in ClickHouse as before.
      `loom.suite_revisions`, `drifted` on the suite reads): N-1 parses a case without
      `pins` and drops the key when it copies a case, so `knowledge.suites.publish` with
      a pin answers 503 `OVERLOADED` with `retry_after_s: 30` until every live replica of
-     every deployment on the store runs the migration (`PINS_MIGRATION`, `machines.fleet_at`), and while the fleet cannot be
-     read. A publish without pins lands on either build with the same stored text,
-     because N stores no empty `pins`. N-1 answers `knowledge.suites.get` and
-     `knowledge.suites.results`, a proposal's `checks` and a held write's entries without
-     `drifted`, and N's clients read the absent field as no drift; while both serve, an
-     N-1 replica counts a drifted case's outcome where N leaves it out, so the two may
-     answer another state for one content until the rollout ends. After a rollback, a
+     every deployment on the store runs the migration (`PINS_MIGRATION`,
+     `machines.fleet_at`), and while the fleet cannot be read. A publish without pins
+     lands on either build with the same stored text, because N stores no empty `pins`
+     and sorts the pins of a case. N-1 answers `knowledge.suites.get`,
+     `knowledge.suites.results`, `knowledge.suites.submit_results`, a proposal's
+     `checks` and a held write's entries without `drifted`, and N's clients read the
+     absent field as no drift; while both serve, an N-1 replica counts a drifted case's
+     outcome where N leaves it out, so the two may answer another state for one content
+     until the rollout ends. After a rollback, a
      publish made from N-1's `get` drops the pins of the cases it sends, and the stored
      pins of earlier revisions apply again once N serves.
      `tests/unit/test_knowledge_suites.py` checks the gate and the constant against the

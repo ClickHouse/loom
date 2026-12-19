@@ -2419,10 +2419,11 @@ Record how every case of a suite's current revision went for one exact content o
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `state` | `Literal['satisfied', 'failed', 'missing']` | What the recorded set says: `failed` when a case failed, `missing` when none failed and one could not run, `satisfied` when every case passed. |
-| `passed` | `int` | Cases of the set by their outcome with the candidate. |
+| `state` | `Literal['satisfied', 'failed', 'missing']` | What the recorded set says, as `knowledge.suites.results` reads it for this content: `failed` when a case failed, `missing` when none failed and one could not run or drifted, `satisfied` when every case passed. |
+| `passed` | `int` | Cases of the set by their outcome with the candidate, a drifted case left out. |
 | `failed` | `int` |  |
 | `unavailable` | `int` |  |
+| `drifted` | `int` | The revision's cases whose pinned evidence changed or is gone: no evidence until a revision pins the current evidence. |
 
 ## `knowledge.synthesize`
 

@@ -107,11 +107,12 @@ def check_pins(cases: Sequence[Case], namespace: str) -> None:
 def stored(case: Case) -> Case:
     """The case as a revision stores it: without `pins` when it holds none, so a case
     without pins keeps the text a build without them stores, and with each pin's
-    namespace empty, the suite's own."""
+    namespace empty, the suite's own, and its pins sorted by what they name, so a file
+    that only reorders them is the same document."""
     pins = case.get("pins")
     if not pins:
         return {name: value for name, value in case.items() if name != "pins"}
-    return {**case, "pins": [{**pin, "namespace": ""} for pin in pins]}
+    return {**case, "pins": sorted(({**pin, "namespace": ""} for pin in pins), key=ref)}
 
 
 def plan(cases: Sequence[Case], head_cases: Sequence[Case]) -> tuple[list[Case], list[ToResolve]]:

@@ -1022,7 +1022,7 @@ def test_a_memory_pin_drifts_when_the_key_changes_until_a_publish_pins_it_again(
     sha = "ab" * 32
     outcomes = [{"case_id": "refund-window", "candidate": "pass"}]
     target = {"memory_key": "billing/refunds", "content_sha256": sha}
-    _ok(
+    sent = _ok(
         url,
         admin,
         "knowledge.suites.submit_results",
@@ -1037,6 +1037,8 @@ def test_a_memory_pin_drifts_when_the_key_changes_until_a_publish_pins_it_again(
     )
     results = _ok(url, admin, "knowledge.suites.results", {**base, **target})
     counts = ("state", "passed", "failed", "unavailable", "drifted")
+    # the submit answers what the results read: a job that gates on it agrees
+    assert [sent[name] for name in counts] == ["missing", 0, 0, 0, 1]
     assert [results[name] for name in counts] == ["missing", 0, 0, 0, 1]
     assert [(c["case_id"], c["drifted"]) for c in results["cases"]] == [("refund-window", True)]
 

@@ -105,6 +105,16 @@ def test_a_stored_pin_names_the_suites_own_namespace_by_an_empty_one() -> None:
     assert pin == _pin(*_KEY, revision="7", digest=_SHA_A)
 
 
+def test_a_stored_cases_pins_are_sorted_by_what_they_name() -> None:
+    """Fails when a file that only reorders a case's pins stores another text: the
+    publish would write a revision and leave every recorded set `outdated`."""
+    pins = [_pin(*_KEY), _pin(*_FILE), _pin(*_DOC)]
+    stored = suite_pins.stored(_case("a", *pins))
+    assert [suite_pins.ref(pin) for pin in stored["pins"]] == sorted([_KEY, _FILE, _DOC])
+    reordered = suite_pins.stored(_case("a", *reversed(pins)))
+    assert suites.canonical([reordered]) == suites.canonical([stored])
+
+
 def test_a_pin_with_its_stored_revision_is_kept_as_stored_with_no_read() -> None:
     """A republish of what `get` served keeps each pin, digest included: an unchanged
     suite resolves nothing, and a drifted pin stays drifted."""
@@ -408,12 +418,12 @@ def test_a_stored_pin_of_each_kind_is_served_back() -> None:
     """Fails when `get` cannot serve a pin a publish stored: a file's digest is its git
     blob id, 40 hex characters, and a document's or a memory value's is a SHA-256."""
     pins = [
+        _pin(*_FILE, revision=_COMMIT, digest="d" * 40),
         _pin(*_DOC, revision="4", digest=_SHA_A),
         _pin(*_KEY, revision="18446744073709551615", digest=_SHA_B),
-        _pin(*_FILE, revision=_COMMIT, digest="d" * 40),
     ]
     case = SuiteCase.model_validate(suite_pins.stored(_case("a", *pins)))
     assert [pin.model_dump() for pin in case.pins] == pins
     for wrong in ({"digest": "d" * 39}, {"revision": "v1"}, {"digest": "D" * 64}):
         with pytest.raises(pydantic.ValidationError):
-            SuitePin.model_validate({**pins[2], **wrong})
+            SuitePin.model_validate({**pins[0], **wrong})

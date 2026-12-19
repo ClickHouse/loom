@@ -464,8 +464,8 @@ export interface SuiteChecks {
   passed: number;
   failed: number;
   unavailable: number;
-  /** The deciding set's cases left out of the counts because their pinned evidence
-   *  changed; absent from a server a release behind. */
+  /** The current revision's cases whose pinned evidence changed or is gone, left out of
+   *  the counts, with or without a deciding set; absent from a server a release behind. */
   drifted?: number;
   /** Whether an accept needs the checks satisfied; absent from a server a release behind. */
   required?: boolean;

@@ -20223,6 +20223,11 @@ fn knowledge_suites_submit_results() {
     .unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["drifted"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "knowledge.suites.submit_results:drifted"
+    );
 }
 #[test]
 fn knowledge_suites_results() {

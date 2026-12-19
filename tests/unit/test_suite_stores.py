@@ -147,6 +147,9 @@ class _Stores:
         async def counts(*a: Any, **k: Any) -> dict[str, int]:
             return {}
 
+        async def no_pins(*a: Any, **k: Any) -> dict[str, list[Any]]:
+            return {}
+
         async def ids(org: str, ns: str, suite: str, case_ids: Any, **k: Any) -> list[str]:
             self.log.append("read")
             return list(case_ids)
@@ -162,6 +165,8 @@ class _Stores:
         monkeypatch.setattr(suite_stores, "head", head)
         monkeypatch.setattr(suite_stores, "pending", nothing)
         monkeypatch.setattr(suite_stores, "pending_counts", counts)
+        # A submit reads the pins of the revision it names before its write: none here.
+        monkeypatch.setattr(suite_stores, "pinned_cases", no_pins)
         monkeypatch.setattr(suite_stores, "pending_ids", ids)
         for store in (suites_repo, suite_results, suite_drafts):
             monkeypatch.setattr(store, "insert_rows", _no_clickhouse)

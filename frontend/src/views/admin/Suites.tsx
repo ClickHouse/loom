@@ -777,8 +777,8 @@ function SuitePage({ name }: { name: string }) {
       // The server's words (the case and the field, the key and the other suite, or to
       // retry), with the changes kept. Only a re-pin resolves a pin here, so a pin that
       // names no item is a re-pinned item that is gone: the words say what clears it.
-      const gone = e instanceof ApiError && e.detail.reason === "pin_not_found";
-      setRefusal(isOpAbsent(e) ? NOT_SERVED : gone ? `${asSentence(errorLine(e))} ${PIN_GONE}` : errorLine(e));
+      const pinGone = e instanceof ApiError && e.detail.reason === "pin_not_found";
+      setRefusal(isOpAbsent(e) ? NOT_SERVED : pinGone ? `${asSentence(errorLine(e))} ${PIN_GONE}` : errorLine(e));
     } finally {
       setBusy(false);
       setConfirming(false);

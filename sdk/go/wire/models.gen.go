@@ -11505,6 +11505,7 @@ type KnowledgeSuitesSubmitResultsOutput struct {
 	Passed      int64              `json:"passed"`
 	Failed      int64              `json:"failed"`
 	Unavailable int64              `json:"unavailable"`
+	Drifted     *int64             `json:"drifted,omitempty"`
 }
 
 // KnowledgeSynthesizeInput is the request to knowledge.synthesize.

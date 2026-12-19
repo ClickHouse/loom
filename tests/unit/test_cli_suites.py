@@ -1279,7 +1279,20 @@ def test_submit_apply_sends_the_file_and_prints_the_state(
     _piped(monkeypatch, json.dumps(RESULT_FILE).encode())
     code, out, err = _run(capsys, "submit", "-", "--apply", "--json")
     assert (code, err) == (0, "")
-    assert json.loads(out) == {"state": "failed", "passed": 1, "failed": 1, "unavailable": 0}
+    assert json.loads(out) == {
+        "state": "failed",
+        "passed": 1,
+        "failed": 1,
+        "unavailable": 0,
+        "drifted": 0,
+    }
+    # A drifted case is counted apart, as `results` counts it.
+    server.extra[SUBMIT] = {"state": "missing", "passed": 1, "failed": 0, "drifted": 1}
+    code, out, _ = _run(capsys, "submit", _written(tmp_path, RESULT_FILE), "--apply")
+    assert code == 0
+    assert out == (
+        "recorded for finance revision 5: missing; 1 passed, 0 failed, 0 unavailable, 1 drifted\n"
+    )
 
 
 def test_a_submit_for_another_revision_exits_1(

@@ -15,8 +15,8 @@ here reads or writes a memory row or a document, so a set for a hash no proposal
 stored revision holds is stored. The state is derived on each read
 (`server/knowledge/domain/suite_state.py`) and never stored. The runner is the actor of
 the token, never a body field. A case whose pinned evidence drifted since the revision
-was published is no evidence: `results` leaves it out of the deciding set's counts
-(`server/knowledge/app/suite_pins.py`).
+was published is no evidence: a submit's answer and `results` leave it out of the
+counts (`server/knowledge/app/suite_pins.py`).
 
 A submit's audit row records counts and the `config` keys (`submit_audit_subject`):
 the audit log is read by every reader of the namespace and outlives an erasure, so no
@@ -85,7 +85,9 @@ async def handle_knowledge_suites_submit_results(
 ) -> KnowledgeSuitesSubmitResultsOutput:
     """Store one result set when it is for the suite's current revision, the suite
     covers the key or the document and the outcomes name every case of the revision
-    once. The answer is the state and counts of the set as sent."""
+    once. The answer is the state and counts of the set as `results` reads them, a case
+    whose pinned evidence drifted counted in `drifted` alone. The drift is read before
+    the write, so a read that fails stores nothing."""
     case_ids = [outcome.case_id for outcome in input.outcomes]
     suite_state.check_case_ids(case_ids)
     suite_state.check_config(input.config)
@@ -96,7 +98,11 @@ async def handle_knowledge_suites_submit_results(
             f"not every replica {serves} yet; retry once the rollout is done",
             retry_after_s=30,
         )
-    submit = _submit(input, case_ids, kind, name)
+    with own_write_reads():  # a runner submits right after a publish, on any replica
+        drift = await suite_pins.drift_by_suite(
+            input.org, input.namespace, {input.suite: input.revision}
+        )
+    submit = _submit(input, case_ids, kind, name, drift.get(input.suite, frozenset()))
     if pg.enabled():
         # A cancelled request still runs its transaction to its commit.
         return await shielded.to_its_end(submit, name="knowledge.suites.submit_results")
@@ -104,10 +110,14 @@ async def handle_knowledge_suites_submit_results(
 
 
 async def _submit(
-    input: KnowledgeSuitesSubmitResultsInput, case_ids: list[str], kind: str, name: str
+    input: KnowledgeSuitesSubmitResultsInput,
+    case_ids: list[str],
+    kind: str,
+    name: str,
+    drifted: frozenset[str],
 ) -> KnowledgeSuitesSubmitResultsOutput:
     async with suite_stores.writing(input.org, input.namespace) as write:
-        return await _submit_in(input, case_ids, kind, name, write)
+        return await _submit_in(input, case_ids, kind, name, drifted, write)
 
 
 async def _submit_in(
@@ -115,6 +125,7 @@ async def _submit_in(
     case_ids: list[str],
     kind: str,
     name: str,
+    drifted: frozenset[str],
     write: suite_stores.Writing,
 ) -> KnowledgeSuitesSubmitResultsOutput:
     with own_write_reads():  # a runner submits right after a publish, on any replica
@@ -134,6 +145,7 @@ async def _submit_in(
         raise ValidationError(f"suite {input.suite!r} does not cover {_NOUN[kind]} {name!r}")
     suite_state.check_complete(current, head["case_ids"], case_ids)
     outcomes = sorted(input.outcomes, key=lambda outcome: outcome.case_id)
+    ids = [outcome.case_id for outcome in outcomes]
     candidate = [outcome.candidate for outcome in outcomes]
     await write.insert(
         "loom.knowledge_suite_results",
@@ -148,7 +160,7 @@ async def _submit_in(
                 "target_kind": kind,
                 "content_sha256": input.content_sha256,
                 "suite_revision": current,
-                "case_ids": [outcome.case_id for outcome in outcomes],
+                "case_ids": ids,
                 "candidate": candidate,
                 "baseline": [outcome.baseline or "" for outcome in outcomes],
                 "config": dict(input.config),
@@ -158,12 +170,13 @@ async def _submit_in(
         ],
         repo.insert_rows,
     )
-    counts = suite_state.counts(candidate)
+    counts = suite_state.counts_excluding(ids, candidate, drifted)
     return KnowledgeSuitesSubmitResultsOutput(
         state=suite_state.set_state(counts),
         passed=counts.passed,
         failed=counts.failed,
         unavailable=counts.unavailable,
+        drifted=counts.drifted,
     )
 
 
@@ -280,8 +293,8 @@ def submit_audit_subject(
 ) -> dict[str, Any]:
     """What a submit's audit row records, never a case's id or a `config` value: the
     suite and revision, the content hash the set is about with its memory key
-    (`memory_key`) or its document's address (`source_uri`), its cases by outcome, and
-    the names of the `config` pairs."""
+    (`memory_key`) or its document's address (`source_uri`), its cases by outcome as
+    the answer counts them, and the names of the `config` pairs."""
     kind, name = _target(input)
     return {
         "org": input.org,
@@ -293,5 +306,6 @@ def submit_audit_subject(
         "passed": int(response["passed"]),
         "failed": int(response["failed"]),
         "unavailable": int(response["unavailable"]),
+        "drifted": int(response["drifted"]),
         "config_keys": sorted(input.config),
     }

@@ -25,8 +25,8 @@ export function withChecksHeader<H extends { label: unknown }>(headers: H[], sho
 
 /** A state in a few words and the badge that carries them. A satisfied state is neutral,
  *  never a success: a pass says nothing about the questions the suite does not ask. A
- *  `missing` state with drifted cases says so first: only a publish that pins the current
- *  evidence clears them. */
+ *  `missing` or `outdated` state with drifted cases says so first: only a publish that pins
+ *  the current evidence clears them, and a run before it would be spent. */
 export function checksWords(c: Pick<SuiteChecks, "state" | "passed" | "failed" | "unavailable" | "drifted">): {
   text: string;
   state: BadgeState;
@@ -34,9 +34,10 @@ export function checksWords(c: Pick<SuiteChecks, "state" | "passed" | "failed" |
   if (c.state === "satisfied")
     return { text: `${fmtInt(c.passed)} of ${fmtInt(c.passed + c.failed + c.unavailable)} passed`, state: "neutral" };
   if (c.state === "failed") return { text: `${fmtInt(c.failed)} failed`, state: "danger" };
+  const drifted = c.drifted ?? 0;
+  if ((c.state === "missing" || c.state === "outdated") && drifted > 0)
+    return { text: `${fmtInt(drifted)} drifted: pin current evidence`, state: "warning" };
   if (c.state === "outdated") return { text: "Results outdated", state: "warning" };
-  if (c.state === "missing" && (c.drifted ?? 0) > 0)
-    return { text: `${fmtInt(c.drifted ?? 0)} drifted: pin current evidence`, state: "warning" };
   if (c.state === "missing")
     return { text: c.unavailable > 0 ? `${fmtInt(c.unavailable)} could not run` : "No results yet", state: "warning" };
   // A state this build does not hold: the server's word for it.

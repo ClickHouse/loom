@@ -54230,6 +54230,8 @@ pub struct KnowledgeSuitesSubmitResultsOutput {
     pub passed: Integer,
     pub failed: Integer,
     pub unavailable: Integer,
+    #[serde(default = "default_knowledge_suites_submit_results_output_drifted")]
+    pub drifted: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -112711,6 +112713,9 @@ fn default_knowledge_suites_results_output_cases() -> Vec<SuiteCaseResult> {
 }
 fn default_knowledge_suites_results_output_kinds() -> std::collections::HashMap<String, Integer> {
     serde_json::from_str("{}").expect("schema default")
+}
+fn default_knowledge_suites_submit_results_output_drifted() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_knowledge_synthesize_output_citations() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")

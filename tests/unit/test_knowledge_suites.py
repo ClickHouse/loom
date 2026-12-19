@@ -1569,6 +1569,18 @@ def test_republishing_what_get_served_reads_no_item_and_writes_nothing(
     assert items.asked == [("memory_version", [_PIN_KEY])]
 
 
+def test_a_file_that_only_reorders_a_cases_pins_writes_nothing(
+    stored: _Suites, items: _Items
+) -> None:
+    items.held["document_revision"] = {"a.md": Current("3", _CHANGED_SHA)}
+    document = _pin(kind="document_revision", key="a.md")
+    _publish(0, [_case(pins=[_pin(), document])])
+    (served,) = _served(_get())
+    again = _publish(1, [{**served, "pins": served["pins"][::-1]}])
+    assert (again.written, again.revision) == (False, 1)
+    assert len(stored.rows) == 1
+
+
 def test_a_changed_item_reads_drifted_until_a_publish_pins_it_again(
     stored: _Suites, items: _Items
 ) -> None:

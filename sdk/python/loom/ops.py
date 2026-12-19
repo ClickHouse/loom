@@ -22942,6 +22942,7 @@ class KnowledgeSuitesSubmitResultsOutput(TypedDict, total=False):
     passed: Required[int]
     failed: Required[int]
     unavailable: Required[int]
+    drifted: NotRequired[int]
 
 
 class KnowledgeSynthesizeInput(TypedDict, total=False):

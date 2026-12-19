@@ -125,8 +125,8 @@ with `loom suites publish`:
 A case drifts when an item it pins now holds another digest, or no longer exists.
 `knowledge.suites.get` serves the ids of the revision's drifted cases in `drifted`. A
 drifted case's outcome is no evidence: [the results](#read-the-results-of-a-proposal)
-leave it out of `passed`, `failed` and `unavailable` and count it in `drifted`, and a set
-with a drifted case is never `satisfied`. A new revision of an item with the same digest
+and the answer of a submit leave it out of `passed`, `failed` and `unavailable` and count
+it in `drifted`, and a set with a drifted case is never `satisfied`. A new revision of an item with the same digest
 is no drift. A drifted case stays drifted until a publish pins the current evidence: send
 its pins with an empty `revision` (`loom suites publish --repin`, or **Pin current
 evidence** in the dashboard), and record results for the new revision. A pin whose item
@@ -488,9 +488,12 @@ covers whether or not a document is stored there, and for any hash. A memory key
 document address are separate: a set recorded for the address is never read for a
 memory key of the same text.
 
-The answer is the state and the counts of the set as sent: `state` (`satisfied`,
-`failed` or `missing`), `passed`, `failed` and `unavailable`. An answered call exits 0
-whatever the state, so a job checks `.state`. Loom computes no pass rate and takes no
+The answer is the state and the counts of the set as `knowledge.suites.results` reads
+them for this content: `state` (`satisfied`, `failed` or `missing`), `passed`, `failed`,
+`unavailable` and `drifted`. A case whose [pinned evidence](#evidence-pins) drifted is
+counted in `drifted` alone, and the set reads `missing` unless another case failed; the
+set is stored as sent. An answered call exits 0 whatever the state, so a job checks
+`.state`. Loom computes no pass rate and takes no
 threshold or trial count: the runner applies its trial rule, sends one outcome per case
 and states the rule in `config`.
 
@@ -555,8 +558,9 @@ Results are the suite's cases for this exact content.
 
 [`memory.proposals`](memory/writing.md#proposals) lists the same state on each proposal
 it returns, as `checks`: the suite, its current revision, the state and the deciding
-set's `passed`, `failed`, `unavailable` and `drifted`, for the content hash stored with the row,
-and `required`, whether the suite [requires](#require-passing-results) them. A
+set's `passed`, `failed` and `unavailable` for the content hash stored with the row,
+`drifted`, the revision's drifted cases with or without a set, and `required`, whether
+the suite [requires](#require-passing-results) them. A
 `high` row, whose hash the listing does not serve, lists its state too. `checks` is null
 for a key no suite covers. The listing serves it to every reader of the namespace and
 holds no case id or text; a token narrowed to one user or session gets no `checks`. When
@@ -583,6 +587,7 @@ beside **Graded runs**. The column is drawn when a listed proposal has checks:
 | `missing`, no set               | **No results yet**                  | a warning mark                       |
 | `missing`, a case could not run | **1 could not run**                 | a warning mark                       |
 | `missing`, a case drifted       | **1 drifted: pin current evidence** | a warning mark                       |
+| `outdated`, a case drifted      | **1 drifted: pin current evidence** | a warning mark                       |
 | `outdated`                      | **Results outdated**                | a warning mark                       |
 | not read (`checks_unread`)      | Checks unavailable                  | plain text, on every row of the list |
 
@@ -683,16 +688,19 @@ the suite's current revision. Otherwise the key answers the code `checks_require
 stays pending, the other keys of the call are decided, and `reason` names the suite, its
 revision and what the results say:
 
-| State                           | `reason` ends with                                                            |
-| ------------------------------- | ----------------------------------------------------------------------------- |
-| `failed`                        | `1 case failed for this content`, or `2 cases failed …`                       |
-| `outdated`                      | `its results are for other content or an earlier revision`                    |
-| `missing`, a case drifted       | `1 case drifted: their pinned evidence changed or is gone. …`, or `2 cases …` |
-| `missing`, a case could not run | `1 case could not run for this content`, or `2 cases …`                       |
-| `missing`, no set               | `no results for this content`                                                 |
+| State                           | `reason` ends with                                                          |
+| ------------------------------- | --------------------------------------------------------------------------- |
+| `failed`                        | `1 case failed for this content`, or `2 cases failed …`                     |
+| any other, a case drifted       | `1 case drifted: the pinned evidence changed or is gone. …`, or `2 cases …` |
+| `outdated`                      | `its results are for other content or an earlier revision`                  |
+| `missing`, a case could not run | `1 case could not run for this content`, or `2 cases …`                     |
+| `missing`, no set               | `no results for this content`                                               |
 
-A drifted case is named before a case that could not run: the sentence says to pin the
-current evidence on the Regression suites page (**Pin current evidence**), or to run
+A drifted case of the current revision is named before results that are outdated,
+missing or incomplete, with or without a set for the content: a run before the publish
+that pins the current evidence would be spent on a revision that publish replaces. The
+sentence says to pin the current evidence on the Regression suites page (**Pin current
+evidence**), or to run
 `loom suites show <suite> --namespace <namespace> --out suite.json`, then
 `loom suites publish suite.json --namespace <namespace> --repin --apply`. For evidence
 that is gone it says to remove the pin or its case from `suite.json` first, since a

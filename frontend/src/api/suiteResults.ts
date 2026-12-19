@@ -48,8 +48,9 @@ export interface SuiteResults {
   passed: number;
   failed: number;
   unavailable: number;
-  /** The deciding set's cases left out of the counts because their pinned evidence changed
-   *  since the revision was published; absent from a server a release behind. */
+  /** The current revision's cases whose pinned evidence changed or is gone, with or
+   *  without a deciding set; left out of the counts. Absent from a server a release
+   *  behind. */
   drifted?: number;
   /** Who recorded the deciding set, what it said produced the outcomes, and when; empty
    *  and null without one. */

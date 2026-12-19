@@ -258,6 +258,7 @@ def test_a_document_result_names_its_kind(ch: RecordingCH) -> None:
         "passed": 3,
         "failed": 0,
         "unavailable": 0,
+        "drifted": 0,
         "config_keys": ["grader", "model", "trials"],
     }
 
@@ -359,11 +360,13 @@ def test_the_runner_comes_from_the_token(ch: RecordingCH) -> None:
 
 
 def test_submit_reads_no_memory_row(ch: RecordingCH) -> None:
-    """A set is stored for a hash no proposal holds: the submit reads the suite's
-    current revision and nothing else."""
+    """A set is stored for a hash no proposal holds: the submit reads the pins of the
+    revision it names, then the suite's current revision, and no item when no case
+    holds a pin."""
     _submit(content_sha256="c" * 64)
     assert len(_stored(ch)) == 1
-    [read] = ch.statements()
+    pins, read = ch.statements()
+    assert pins.params["revisions"] == [("billing", 5)] and "AS pinned" in pins.sql
     sql = " ".join(read.sql.split())
     assert "FROM loom.knowledge_suites WHERE org = {org:String} AND namespace = {ns:String}" in sql
     assert "suite = {suite:String}" in sql and "case_ids" in sql
@@ -432,6 +435,7 @@ def test_the_audit_subject_holds_counts_and_no_case_id(ch: RecordingCH) -> None:
         "passed": 1,
         "failed": 1,
         "unavailable": 1,
+        "drifted": 0,
         "config_keys": ["candidate_read", "grader", "model"],
     }
     recorded = json.dumps(subject)
@@ -695,10 +699,14 @@ def test_the_checks_count_a_drifted_case_as_the_results_read_does(
         return excluding(case_ids, candidate, drifted)
 
     monkeypatch.setattr(suite_checks.suite_state, "counts_excluding", _recount)
-    # (state, passed, failed, unavailable, drifted) of each content at the revision
+    # (state, passed, failed, unavailable, drifted) of each content at the revision; a
+    # content with no set counts the revision's drifted cases too, so a refusal names the
+    # re-pin before a run is spent
+    no_set = "c" * 64
     expected = {
         SHA: ("missing", 2, 0, 0, 1) if pinned else ("failed", 2, 1, 0, 0),
         OTHER_SHA: ("missing", 1, 0, 1, 1) if pinned else ("missing", 2, 0, 1, 0),
+        no_set: ("outdated", 0, 0, 0, 1) if pinned else ("outdated", 0, 0, 0, 0),
     }
     for target, read in ((KEY, suite_checks.for_keys), (ADDRESS, suite_checks.for_documents)):
         checks = asyncio.run(read("o", "ns", [(target, sha) for sha in expected]))
@@ -707,13 +715,45 @@ def test_the_checks_count_a_drifted_case_as_the_results_read_does(
             got = checks[(target, sha)]
             assert (got.state, got.passed, got.failed, got.unavailable, got.drifted) == answer
             assert (out.state, out.passed, out.failed, out.unavailable, out.drifted) == answer
-            assert [c.case_id for c in out.cases if c.drifted] == ["card-number"] * answer[4]
+            rows = 0 if sha == no_set else answer[4]
+            assert [c.case_id for c in out.cases if c.drifted] == ["card-number"] * rows
     # Only the sets at the current revision are counted again, and none without a pin:
     # the counts statement then selects no case id.
     assert ["fail", "fail", "fail"] not in recounted
     assert bool(recounted) == bool(pinned)
     counted = [c.sql for c in fake.statements("{keys:Array(String)}")]
     assert counted and all(("AS case_ids" in sql) == bool(pinned) for sql in counted)
+
+
+def test_a_submit_counts_a_drifted_case_as_the_results_read_does(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a submit answers `satisfied` for a set whose case drifted while
+    `knowledge.suites.results`, the accept and a held write read `missing`: a job that
+    gates on the submit's state would pass a suite whose required check refuses."""
+    fake = RecordingCH().on("FROM loom.knowledge_suites", [{**HEAD, "pinned": [_PINNED_CASE]}])
+    fake.on("FROM loom.knowledge_suite_results", [])
+    fake.install(monkeypatch, "server.knowledge.app.suite_results")
+
+    async def _fleet(client: Any, migration: int) -> bool:
+        return True
+
+    async def _changed(org: str, namespace: str, keys: list[str]) -> dict[str, Current]:
+        return {"policy/cards": Current("8", "2" * 64)}
+
+    monkeypatch.setattr(app.machines, "fleet_at", _fleet)
+    monkeypatch.setattr(app.suite_pins, "_READS", {"memory_version": _changed})
+    out = _submit()
+    assert (out.state, out.passed, out.failed, out.unavailable, out.drifted) == (
+        "missing",
+        2,
+        0,
+        0,
+        1,
+    )
+    # the set is stored as sent: drift is read again on every read of it
+    assert _stored(fake)[0]["candidate"] == ["pass", "pass", "pass"]
+    assert app.submit_audit_subject(_body(), out.model_dump())["drifted"] == 1
 
 
 def test_a_set_for_other_content_alone_reads_outdated(monkeypatch: pytest.MonkeyPatch) -> None:

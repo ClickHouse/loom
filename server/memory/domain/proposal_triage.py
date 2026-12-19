@@ -60,27 +60,30 @@ def checks_reason(
 ) -> str:
     """The sentence of `checks_required`: the required suite that covers the key, at its
     current revision, and what its checks say of the proposed content. `state` is the
-    content's state under the suite, not `satisfied`; `failed`, `unavailable` and
-    `drifted` count the deciding set's cases. A set with a case that could not run, one
-    with a case whose pinned evidence drifted and no set at all all read `missing`, and
-    the sentence tells them apart. Drift comes before a case that could not run: only a
-    new pin clears it, and the next refusal names what still needs results."""
+    content's state under the suite, not `satisfied`; `failed` and `unavailable` count
+    the deciding set's cases, `drifted` the revision's cases whose pinned evidence
+    drifted, with or without a set. A set with a case that could not run, one with a
+    drifted case and no set at all all read `missing`, and the sentence tells them
+    apart. Drift comes before results that are outdated, missing or incomplete: only a
+    publish that pins the current evidence clears it, and that publish makes a revision
+    whose results a runner then records, so the next refusal names what still needs
+    results."""
 
     def cases(n: int) -> str:
         return f"{n} case" if n == 1 else f"{n} cases"
 
     if state == "failed":
         what = f"{cases(failed)} failed for this content"
-    elif state == "outdated":
-        what = "its results are for other content or an earlier revision"
     elif drifted:
         what = (
-            f"{cases(drifted)} drifted: their pinned evidence changed or is gone. Pin the "
+            f"{cases(drifted)} drifted: the pinned evidence changed or is gone. Pin the "
             "current evidence on the Regression suites page (Pin current evidence), or run "
             f"`loom suites show {suite} --namespace <namespace> --out suite.json`, then "
             "`loom suites publish suite.json --namespace <namespace> --repin --apply`; "
             "for evidence that is gone, remove its pin or its case from suite.json first"
         )
+    elif state == "outdated":
+        what = "its results are for other content or an earlier revision"
     elif unavailable:
         what = f"{cases(unavailable)} could not run for this content"
     else:

@@ -50,7 +50,7 @@ def _accept_refusal(row: Any, reviewer: Reviewer, sent: str, checks: Any) -> str
 
 # What a refusal for drifted cases tells the reviewer to do, for the suite `finance`.
 _REPIN = (
-    "their pinned evidence changed or is gone. Pin the current evidence on the Regression "
+    "the pinned evidence changed or is gone. Pin the current evidence on the Regression "
     "suites page (Pin current evidence), or run `loom suites show finance --namespace "
     "<namespace> --out suite.json`, then `loom suites publish suite.json --namespace "
     "<namespace> --repin --apply`; for evidence that is gone, remove its pin or its case "
@@ -185,6 +185,10 @@ async def test_the_accept_reads_checks_sequentially(monkeypatch: pytest.MonkeyPa
         (_checks("missing", passed=2, drifted=1), f"1 case drifted: {_REPIN}"),
         # drift is named first: the next refusal names what still needs results
         (_checks("missing", passed=1, unavailable=1, drifted=2), f"2 cases drifted: {_REPIN}"),
+        # with no set at the revision, or only sets for other content or an earlier
+        # revision, too: a run before the re-pin would be spent on a revision it replaces
+        (_checks("missing", drifted=1), f"1 case drifted: {_REPIN}"),
+        (_checks("outdated", drifted=2), f"2 cases drifted: {_REPIN}"),
         (_checks("failed", failed=1, drifted=1), "1 case failed for this content"),
     ],
 )

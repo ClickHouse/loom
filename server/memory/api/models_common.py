@@ -76,8 +76,9 @@ class ChecksHeld(BaseModel):
     # The state of the entry's text under that revision; '' for a token narrowed below
     # the namespace, which also reads no counts (null).
     state: str = ""
-    # The deciding result set's cases by outcome, and those left out because their
-    # pinned evidence changed: only a publish that pins the current evidence clears them.
+    # The deciding result set's cases by outcome, and the revision's cases whose pinned
+    # evidence changed or is gone, left out of those counts: only a publish that pins
+    # the current evidence clears them.
     passed: int | None = None
     failed: int | None = None
     unavailable: int | None = None
