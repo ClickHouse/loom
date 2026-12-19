@@ -268,6 +268,16 @@ def _command(monkeypatch: pytest.MonkeyPatch, **over: Any) -> int:
     return ops._cmd_rechunk(_args(**over))
 
 
+def _pages_of(monkeypatch: pytest.MonkeyPatch, size: int) -> None:
+    """The command's runs read pages of `size` documents."""
+    real = ops.rechunk_documents
+
+    async def paged(*a: Any, **kw: Any) -> ops.RechunkCounts:
+        return await real(*a, **{**kw, "page_size": size})
+
+    monkeypatch.setattr(ops, "rechunk_documents", paged)
+
+
 def test_source_and_source_uri_together_exit_2(capsys: pytest.CaptureFixture[str]) -> None:
     argv = ["rechunk", "--org", ORG, "--namespace", NS, "--source", "a", "--source-uri", "u"]
     with pytest.raises(SystemExit) as refused:
@@ -444,12 +454,7 @@ def test_progress_rows_share_the_pass_and_the_final_row_is_partial_when_held(
         world.add(_row(f"notes/{n}.md", _prose(), n))
     world.over_cap = [False, True]
     monkeypatch.setattr(ops, "PROGRESS_EVERY_S", 0.0)
-    real = ops.rechunk_documents
-
-    async def paged(*a: Any, **kw: Any) -> ops.RechunkCounts:
-        return await real(*a, **{**kw, "page_size": 2})
-
-    monkeypatch.setattr(ops, "rechunk_documents", paged)
+    _pages_of(monkeypatch, 2)
     assert _command(monkeypatch) == ops.EXIT_HELD
     *progress, final = world.rows
     assert progress and all(r["status"] == "partial" for r in progress)
@@ -461,12 +466,17 @@ def test_progress_rows_share_the_pass_and_the_final_row_is_partial_when_held(
     assert final["items_planned"] == 2 and final["items_done"] == 2
 
 
-def test_a_mirrors_pass_rows_carry_its_state_alone(
+def test_a_mirrors_run_writes_its_end_row_alone_with_its_state_alone(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Every row of a mirror's run carries its start as its finish, so a progress row could
+    not be told from the end: the run writes none."""
     world.source = dataclasses.replace(world.source, access="mirrored", source_id="s-2")
-    world.add(_row("gdrive:f1#s-2", _prose(), 1, namespace=MIRROR, tags=["source-id:s-2"]))
+    for n in range(2):
+        world.add(_row(f"gdrive:f{n}#s-2", _prose(), n, namespace=MIRROR, tags=["source-id:s-2"]))
+    monkeypatch.setattr(ops, "PROGRESS_EVERY_S", 0.0)
     assert _command(monkeypatch, source="handbook") == 0
+    assert len(world.upserts) == 2
     (row,) = world.rows
     assert (row["namespace"], row["status"]) == (NS, "ok")
     assert row["finished"] == row["started"]
@@ -474,11 +484,60 @@ def test_a_mirrors_pass_rows_carry_its_state_alone(
     assert json.loads(row["detail"]) == {"command": "loom rechunk", "state": "done"}
 
 
+@pytest.mark.parametrize(
+    ("error", "status"),
+    [(ConnectionError("the store is unreachable"), "failed"), (KeyboardInterrupt(), "cancelled")],
+)
+def test_a_run_that_raises_after_a_progress_row_ends_it_with_its_counts(
+    world: _World, monkeypatch: pytest.MonkeyPatch, error: BaseException, status: str
+) -> None:
+    for n in range(3):
+        world.add(_row(f"notes/{n}.md", _prose(), n))
+    monkeypatch.setattr(ops, "PROGRESS_EVERY_S", 0.0)
+    _pages_of(monkeypatch, 2)
+
+    async def second_page_raises(org: str, namespaces: list[str], **kw: Any) -> Any:
+        if world.listings:
+            raise error
+        return await world._list(org, namespaces, **kw)
+
+    monkeypatch.setattr(documents_repo, "list_with_chunk_counts", second_page_raises)
+    with pytest.raises(type(error)):
+        _command(monkeypatch)
+    *progress, final = world.rows
+    assert progress and all(r["status"] == "partial" for r in progress)
+    assert {(r["pass_id"], r["started"]) for r in progress} == {
+        (final["pass_id"], final["started"])
+    }
+    assert final["status"] == status
+    assert json.loads(final["detail"])["state"] == f"stopped: {type(error).__name__}"
+    assert (final["items_planned"], final["items_done"]) == (2, 2)
+
+
+def test_a_run_that_raises_before_any_progress_row_ends_with_its_state_alone(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def unreadable(*_: Any, **__: Any) -> Any:
+        raise ConnectionError("the store is unreachable")
+
+    monkeypatch.setattr(documents_repo, "list_with_chunk_counts", unreadable)
+    with pytest.raises(ConnectionError):
+        _command(monkeypatch)
+    (row,) = world.rows
+    assert (row["namespace"], row["status"], row["finished"]) == (NS, "failed", row["started"])
+    assert "items_planned" not in row
+    assert json.loads(row["detail"]) == {
+        "command": "loom rechunk",
+        "state": "stopped: ConnectionError",
+    }
+
+
 def test_a_write_refused_for_a_moved_head_is_failed_and_the_run_goes_on(
     world: _World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     for n in range(2):
         world.add(_row(f"notes/{n}.md", _prose(), n))
+    world.add(_row("upload/a.pdf", _prose(), 2, artifact_sha256="ab" * 32))
     world.raises["notes/1.md"] = HeadMoved("notes/1.md")
     assert _command(monkeypatch) == 1
     assert len(world.upserts) == 2
@@ -486,6 +545,15 @@ def test_a_write_refused_for_a_moved_head_is_failed_and_the_run_goes_on(
     assert "  failed: notes/1.md: HeadMoved: 'notes/1.md' was written by another request" in out
     (row,) = world.rows
     assert (row["status"], row["partial_failures"]) == ("failed", 1)
+    # The skipped upload is done; the refused document's windows are not written.
+    assert (row["items_planned"], row["items_done"]) == (3, 2)
+    assert row["rows_written"] == len(world.digests(world.docs["notes/0.md"]))
+
+
+def test_a_listed_address_with_no_live_row_is_a_failed_document(world: _World) -> None:
+    counts = _run(source_uri="notes/gone.md", dry_run=False)
+    assert (counts.documents, counts.failed) == (1, ["notes/gone.md: no live document row"])
+    assert counts.exit_code() == 1 and world.live_reads == []
 
 
 def test_an_uploaded_file_is_skipped_and_counted(world: _World) -> None:

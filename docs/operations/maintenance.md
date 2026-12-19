@@ -81,7 +81,8 @@ before ClickHouse applies it; watch `system.mutations`.
   object. It exits 0 when done, 1 when a document failed, 2 when it refused to start and
   3 when the namespace's daily spend cap held it: run it again after the cap resets. A
   run with `--apply` reports to the **Health** view as the worker `knowledge_rechunk`,
-  with a row each minute while it runs and its result at the end
+  with a row each minute while it runs (none for a mirror's documents) and its result at
+  the end, `failed` or `cancelled` for a run an error or an interrupt stopped
   ([worker status](./monitoring.md)). The deployment's operator runs it, like every
   command on this page. `knowledge.update_metadata` with `reindex=true` rewrites one text
   document through the API, and the chunk findings of

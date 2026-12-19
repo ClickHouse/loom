@@ -13,7 +13,7 @@ import sys
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
@@ -98,10 +98,11 @@ class ClassCounts:
 @dataclass
 class RechunkCounts:
     """One run of `loom rechunk`. `home` is where the documents live: the namespace, or a
-    mirrored source's mirror. Of the `documents` read, `unchanged` already have the
+    mirrored source's mirror. Of the `documents` listed, `unchanged` already have the
     windows the current settings cut and are left as they are, `skipped_uploads` are files
-    `knowledge.ingest` stored, and the rest are `rewritten` or `failed`; `classes` counts
-    the changed ones by content class."""
+    `knowledge.ingest` stored, and the rest are `rewritten` or `failed`, an address with no
+    live row among the failed; `classes` counts the changed ones by content class, and
+    `windows_written` the windows of the rewritten ones."""
 
     org: str
     namespace: str
@@ -112,6 +113,7 @@ class RechunkCounts:
     unchanged: int = 0
     skipped_uploads: int = 0
     rewritten: int = 0
+    windows_written: int = 0
     failed: list[str] = field(default_factory=list)
     classes: dict[str, ClassCounts] = field(default_factory=dict)
     held_at_cap: bool = False
@@ -269,6 +271,7 @@ class _Rechunk:
         found = {
             r.source_uri: r for r in await documents_repo.get_many_by_uris(c.org, c.home, uris)
         }
+        c.documents += len(uris)
         rows: list[DocumentRow] = []
         for uri in uris:
             row = found.get(uri)
@@ -277,10 +280,8 @@ class _Rechunk:
             elif row.artifact_sha256:
                 # A file knowledge.ingest stored: its windows come from the file, which a
                 # new ingest of it cuts again; its text alone would lose its locators.
-                c.documents += 1
                 c.skipped_uploads += 1
             else:
-                c.documents += 1
                 rows.append(row)
         if not rows:
             return False
@@ -323,7 +324,7 @@ class _Rechunk:
         if self.counts.dry_run:
             self._estimate(counted, plan, digests, live or [])
             return False
-        return await self._rewrite(row, body, turn_map, counted)
+        return await self._rewrite(row, body, turn_map, counted, len(plan))
 
     def _estimate(
         self, counted: ClassCounts, plan: list[Chunk], digests: list[str], live: list[str]
@@ -346,10 +347,11 @@ class _Rechunk:
         body: KnowledgeUpsertInput,
         turn_map: TurnMap | None,
         counted: ClassCounts,
+        windows: int,
     ) -> bool:
-        """Write the document's text again as a revision under its own access list, author
-        and hidden passages, its unchanged windows keeping their vectors, and book the spend
-        where the namespace cap reads it. True when it spent."""
+        """Write the document's `windows` again as a revision under its own access list,
+        author and hidden passages, its unchanged windows keeping their vectors, and book the
+        spend where the namespace cap reads it. True when it spent."""
         from server.core.pg_lease import PublicationPending
         from server.knowledge.app import vector_reuse, writes
         from server.knowledge.domain import access_list
@@ -365,18 +367,19 @@ class _Rechunk:
             vector_reuse.tally() as tally,
         ):
             try:
-                await writes.handle_knowledge_upsert(
-                    body,
-                    # A write of the document since the read refuses this one (HeadMoved).
-                    read_version=row.version,
-                    permissions=access_list.from_json(row.access_json),
-                    review_route="internal:rechunk",
-                    turn_map=turn_map,
-                    embed_path="rechunk",
-                )
+                # PublicationPending: committed, and the delivery worker publishes it.
+                with suppress(PublicationPending):
+                    await writes.handle_knowledge_upsert(
+                        body,
+                        # A write of the document since the read refuses this one (HeadMoved).
+                        read_version=row.version,
+                        permissions=access_list.from_json(row.access_json),
+                        review_route="internal:rechunk",
+                        turn_map=turn_map,
+                        embed_path="rechunk",
+                    )
                 c.rewritten += 1
-            except PublicationPending:
-                c.rewritten += 1  # committed: the delivery worker publishes it
+                c.windows_written += windows
             except Exception as e:  # noqa: BLE001 — one bad document must not stop the run
                 self._failed(row.source_uri, f"{type(e).__name__}: {e}")
             finally:
@@ -530,23 +533,40 @@ def rechunk_lines(c: RechunkCounts) -> list[str]:
 @dataclass
 class _PassRows:
     """A run's rows in loom.worker_status, which Health → Workers shows: its progress, then
-    its end. They share the run's pass id and start, so each replaces the one before. A
-    run on a mirror writes its state alone, as every private pass does: no count, spend
-    or duration."""
+    its end. They share the run's pass id and start, and each later finish replaces the row
+    before. A run on a mirror writes only its end, its state with no count, spend or
+    duration, as every private pass does: each of its rows would carry its start as its
+    finish, and the last of them could not be told from the others."""
 
+    namespace: str
     started: datetime = field(default_factory=lambda: datetime.now(UTC))
     pass_id: uuid.UUID = field(default_factory=uuid.uuid4)
+    # The run's counts once a progress row shows it running.
+    running: RechunkCounts | None = None
 
     async def progress(self, counts: RechunkCounts) -> None:
-        await self.write(counts, "partial", "running")
+        from server.core.naming import is_mirror_name
 
-    async def write(self, counts: RechunkCounts, status: str, state: str) -> None:
+        if is_mirror_name(counts.home):
+            return
+        self.running = counts
+        await self.write("partial", "running", counts)
+
+    async def stop(self, error: BaseException) -> None:
+        """End a run that raised: `cancelled` when interrupted, else `failed`, with the
+        counts of its last progress row, or its state alone when it wrote none."""
+        status = "failed" if isinstance(error, Exception) else "cancelled"
+        await self.write(status, f"stopped: {type(error).__name__}", self.running)
+
+    async def write(self, status: str, state: str, counts: RechunkCounts | None) -> None:
+        """One row: the state with `counts` and the duration, or the state alone without
+        counts or on a mirror."""
         from server.core.naming import is_mirror_name
         from server.workers import status_store
 
         extra = {"command": "loom rechunk", "state": state}
         try:
-            if is_mirror_name(counts.home):
+            if counts is None or is_mirror_name(counts.home):
                 fields: dict[str, Any] = {
                     "finished": self.started,
                     "detail": status_store.detail_text(None, extra),
@@ -556,8 +576,8 @@ class _PassRows:
                 fields = {
                     "finished": datetime.now(UTC),
                     "items_planned": counts.documents,
-                    "items_done": counts.rewritten + counts.unchanged,
-                    "rows_written": total.windows,
+                    "items_done": counts.rewritten + counts.unchanged + counts.skipped_uploads,
+                    "rows_written": counts.windows_written,
                     "spent_usd": total.cost_usd,
                     "partial_failures": len(counts.failed),
                     "detail": status_store.detail_text(
@@ -571,7 +591,7 @@ class _PassRows:
                 }
             await status_store.record_manual_pass(
                 RECHUNK_WORKER,
-                namespace=counts.namespace,
+                namespace=self.namespace,
                 status=status,
                 started=self.started,
                 pass_id=self.pass_id,
@@ -596,7 +616,7 @@ def _cmd_rechunk(args: argparse.Namespace) -> int:
     or an unknown source, 3 when held at the daily spend cap."""
 
     async def _run(ch: Any) -> int:
-        rows = None if args.dry_run else _PassRows()
+        rows = None if args.dry_run else _PassRows(args.namespace)
         try:
             counts = await rechunk_documents(
                 args.org,
@@ -609,9 +629,13 @@ def _cmd_rechunk(args: argparse.Namespace) -> int:
         except RechunkRefused as e:
             print(f"error: {e}", file=sys.stderr)
             return EXIT_REFUSED
+        except BaseException as e:  # The row ends the run failed or cancelled; the error goes on.
+            if rows is not None:
+                await rows.stop(e)
+            raise
         rc = counts.exit_code()
         if rows is not None:
-            await rows.write(counts, *_RECHUNK_ENDS[rc])
+            await rows.write(*_RECHUNK_ENDS[rc], counts)
         if args.json:
             print(json.dumps(dataclasses.asdict(counts)))
         else:

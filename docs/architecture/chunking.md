@@ -172,8 +172,9 @@ The run pages the documents newest first, so a rewritten document moves above th
 and is not read again. Before each page it flushes the spend it booked and reads the
 namespace's daily spend cap, failing closed: over the cap, or with the cap unread, it
 stops and exits 3, past the cap by at most one page's spend. The spend of a mirror's
-documents goes to the private ledger, as every private pass's does, and its pass rows in
-`loom.worker_status` carry the state alone.
+documents goes to the private ledger, as every private pass's does, and its run writes
+only its end row in `loom.worker_status`, which carries the state alone. A run that
+raises ends its row as `failed`, or `cancelled` when interrupted.
 
 ## Limits
 

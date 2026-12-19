@@ -201,7 +201,7 @@ async def test_rechunk_reuse_and_counts(
             prior[k] for k in ("actor", "agent", "user_id", "source_class")
         ], uri
 
-    # The cap sits one window's price past what the namespace spent: the first page that
+    # The cap sits one token's price past what the namespace spent: the first page that
     # spends crosses it, and no page after it is read.
     spent = (await budget.budget_snapshot(org, NS, serve="uncached")).spent
     assert spent > 0, "the run's spend did not reach the ledger"

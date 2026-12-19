@@ -80,7 +80,8 @@ def test_rechunk_rewrites_a_document_from_its_stored_row(
     monkeypatch.setattr("server.knowledge.app.writes.handle_knowledge_upsert", _upsert)
 
     out = asyncio.run(ops.rechunk_documents("o", "ns", dry_run=False, page_size=100))
-    assert (out.documents, out.rewritten) == (1, 1)
+    # The vanished address is a listed document that failed.
+    assert (out.documents, out.rewritten) == (2, 1)
     assert out.failed == ["kb://b: no live document row"]
     assert seen_cursors == [None]  # one short page -> no second fetch
     u = upserts[0]
