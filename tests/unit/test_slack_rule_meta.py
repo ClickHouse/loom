@@ -107,6 +107,19 @@ def test_a_listed_thread_is_judged_by_its_newest_reply_its_first_line_and_its_pe
     assert slack.listed_ids(parent) == {ANA, BEN, CAROL}
 
 
+def test_a_parent_with_no_text_is_judged_by_its_attachment_and_names_its_members() -> None:
+    """Fails when the listing looks up only the members the text names: an alert's line
+    would then show a member id where the stored copy shows the name, and a title rule
+    on the name would pass the listing and remove the stored copy later."""
+    alert = {"pretext": "Paging <@U0123ABCF>", "title": "Disk usage high", "color": "danger"}
+    parent = {**_parent(reply_users_count=1, attachments=[alert]), "text": ""}
+    assert slack.listed_ids(parent) == {ANA, BEN, CAROL}
+    assert _listing(parent).first_line == "Paging @Carol"
+    named = {"type": "rich_text_section", "elements": [{"type": "user", "user_id": CAROL}]}
+    blocks = [{"type": "rich_text", "elements": [named]}]
+    assert slack.listed_ids({**_parent(blocks=blocks), "text": ""}) == {ANA, BEN, CAROL}
+
+
 def test_a_title_rule_reads_the_first_200_characters_of_the_first_message() -> None:
     parent = _parent(reply_users_count=1)
     head = "plan " + "x" * 195

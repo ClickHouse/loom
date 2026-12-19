@@ -136,14 +136,13 @@ async def count(where: str, *args: Any) -> int:
     return int(await pg.fetchval(sql, *args))
 
 
-async def granted_namespaces(org: str, subjects: Sequence[str], where: str = "true") -> list[str]:
-    """The namespaces of `org` where one of `subjects`, in any case, holds a row matching
-    `where` (a predicate with no arguments of its own), in name order. Both sides fold
-    ASCII letters alone, as ClickHouse's lower() does."""
+async def granted_namespaces(org: str, subjects: Sequence[str]) -> list[str]:
+    """The namespaces of `org` where one of `subjects`, in any case, holds a row, in name
+    order. Both sides fold ASCII letters alone, as ClickHouse's lower() does."""
     found = await pg.fetch_rows(
         "SELECT DISTINCT namespace FROM loom.namespace_grants WHERE org = $1"
         ' AND lower(subject) = ANY(SELECT lower(s COLLATE "C") FROM unnest($2::text[]) AS s)'
-        f" AND ({where}) ORDER BY namespace",
+        " ORDER BY namespace",
         org,
         list(subjects),
     )

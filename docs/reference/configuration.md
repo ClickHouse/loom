@@ -44,6 +44,10 @@ Every change to a setting's default, from `server/settings/_history.py`. A deplo
 
 | Release | Variable | Was | Is | Why |
 | --- | --- | --- | --- | --- |
+| 1.5.0 | `LOOM_KNOWLEDGE_LIVE_SEARCH_RESPONSE_MAX_BYTES` | `262144` | `1048576` | Parallel legs under the broker's per-leg deadline read up to 1 MiB from each provider response, room for the larger hit count. |
+| 1.5.0 | `LOOM_KNOWLEDGE_LIVE_SEARCH_MAX_HITS` | `10` | `100` | Parallel legs under the broker's per-leg deadline return more hits in the same time; a request still asks fewer with top_k. |
+| 1.5.0 | `LOOM_KNOWLEDGE_LIVE_SEARCH_MAX_SOURCES` | `3` | `16` | Live legs now run in parallel, each under the broker's per-leg deadline, so searching more connected sources no longer adds their times together, up to the org's in-flight share of live legs in each process (at least 4 at once). |
+| 1.5.0 | `LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS` | `50000` | `500000` | A full listing reads each stored copy a bounded number of times, in address ranges, and an incremental turn reads the copies at the addresses it lists, so a source may hold ten times as many documents. A repository's checked-in documents and a source assigned to a worker are held to the same bound, and never more than 200,000. |
 | 1.5.0 | `LOOM_CODE_SCIP_JVM_DELTA_ENABLED` | `False` | `True` | The JVM compiler-tier worker runs the repository's Maven build once per touched root, names a failed build's cause and owner, and keeps each entry's dependency caches across passes, so it is on wherever the other compiler tiers are; Loom Lite keeps it off. Stop host runs of the JVM upload harness before the upgrade: an upload now yields to the worker where it runs. |
 | 1.5.0 | `LOOM_PG_PUBLISH_INTERVAL_MS` | `250` | `100` | Under the Postgres authority the publication lanes send every memory write, so a write waits up to one lane pass for its first send; a cell's two lanes at 100 ms still send at most 20 inserts a second into each memory table. |
 | 1.5.0 | `LOOM_CONVERSATION_SEARCH_EXCERPT_CHARS` | `240` | `200` | A centred 200-character excerpt carries the match; the prompt budget holds more turns. |
@@ -1176,12 +1180,13 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_CONNECT_LINEAR_CLIENT_ID` | `str` | `''` |  | OAuth client id for personal project-tracker connections; empty disables it. |
 | `LOOM_CONNECT_LINEAR_CLIENT_SECRET` | `str` | *(unset)* |  | Secret of that project-tracker registration; kept outside source rows. |
 | `LOOM_CONNECT_NOTION_READ_CONTENT_ONLY` | `bool` | `False` |  | The operator has restricted the public integration to read-content capability. Its token response cannot prove this registration setting; false disables it. |
-| `LOOM_KNOWLEDGE_LIVE_SEARCH_TIMEOUT_S` | `float` | `5.0` |  | Seconds for the whole optional live-search leg, including final membership checks. At most five; provider credential deadlines may shorten it further, and under `search.query` the search's section deadline does too. |
-| `LOOM_KNOWLEDGE_LIVE_SEARCH_MAX_SOURCES` | `int` | `3` |  | Connected registrations searched per live-search request, from one to three. |
-| `LOOM_KNOWLEDGE_LIVE_SEARCH_MAX_HITS` | `int` | `10` |  | Live hits across all registrations, and the per-provider page bound, from one to ten. |
-| `LOOM_KNOWLEDGE_LIVE_SEARCH_RESPONSE_MAX_BYTES` | `int` | `262144` |  | Bytes read from one live-search provider response, at most 256 KiB. The document-source download limit may shorten this bound further. |
-| `LOOM_KNOWLEDGE_LIVE_SEARCH_MAX_ITEMS` | `int` | `4` |  | Registered Drive items or Linear projects searched per source, from one to four. |
-| `LOOM_KNOWLEDGE_LIVE_SEARCH_MAX_ANCESTORS` | `int` | `3` |  | Native parent lookups per Notion membership check, from zero to three. Zero accepts directly registered pages and database membership without parent fetches. |
+| `LOOM_KNOWLEDGE_LIVE_SEARCH_TIMEOUT_S` | `float` | `5.0` | live | Seconds for the whole optional live search, final membership checks included, when a request names no deadline (`search.query` `live_deadline_ms`). At most knowledge_live_search_timeout_max_s; provider credential deadlines may shorten it, and under `search.query` the search's section deadline does too. An admin limit: raise it only after every replica runs a build without the old bound of 5. |
+| `LOOM_KNOWLEDGE_LIVE_SEARCH_TIMEOUT_MAX_S` | `float` | `30.0` | live | Seconds the live part of a search may take at most, whatever `live_deadline_ms` asks; a larger ask is served this and named in `applied`. At most 600, the shipped proxy's read timeout, which is also the wire bound of `live_deadline_ms`. |
+| `LOOM_KNOWLEDGE_LIVE_SEARCH_MAX_SOURCES` | `int` | `16` | live | Connected registrations one live search runs, each as its own leg in parallel; a further one reads `skipped: source_limit`. An admin limit: raise it only after every replica runs a build without the old bound of 3. |
+| `LOOM_KNOWLEDGE_LIVE_SEARCH_MAX_HITS` | `int` | `100` | live | Live hits across all registrations of one search, and the per-provider page bound. An admin limit: raise it only after every replica runs a build without the old bound of 10. |
+| `LOOM_KNOWLEDGE_LIVE_SEARCH_RESPONSE_MAX_BYTES` | `int` | `1048576` | live | Bytes read from one live-search provider response; the document-source download limit may shorten it. An admin limit: raise it only after every replica runs a build without the old bound of 256 KiB. |
+| `LOOM_KNOWLEDGE_LIVE_SEARCH_MAX_ITEMS` | `int` | `4` | live | Registered Drive items or Linear projects searched per source. An admin limit: raise it only after every replica runs a build without the old bound of 4. |
+| `LOOM_KNOWLEDGE_LIVE_SEARCH_MAX_ANCESTORS` | `int` | `3` | live | Native parent lookups per Notion membership check; zero accepts directly registered pages and database membership without parent fetches. An admin limit: raise it only after every replica runs a build without the old bound of 3. |
 | `LOOM_KNOWLEDGE_CONNECTED_STOP_TIMEOUT_S` | `float` | `20.0` |  | Seconds for each bounded step of local connected-account cleanup; provider revocation has its own bound (knowledge_connected_revoke_timeout_s). |
 | `LOOM_KNOWLEDGE_CONNECTED_REVOKE_TIMEOUT_S` | `float` | `5.0` |  | Seconds for best-effort provider revocation after every local stop has committed. |
 | `LOOM_KNOWLEDGE_CONNECTED_LEASE_TTL_S` | `float` | `60.0` |  | Seconds the renewed account-generation lease lives. Source leases follow it; provider requests hold neither. |
@@ -1229,12 +1234,18 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_SOURCE_MIRROR_DOCUMENTS_PER_PASS` | `int` | `40` | live | Documents one pass fetches, writes and retires for the mirrored sources, apart from the namespace sources' per-pass bound, so a mirror's size never takes their share. |
 | `LOOM_KNOWLEDGE_SOURCE_RETIRE_DOCUMENTS_PER_PASS` | `int` | `40` | live | Documents of stopped mirrored sources retired per cleanup pass, independently of the content-sync budget. Cleanup continues while syncing is switched off. Also the documents one commit of a worker's turn may report as removed, 500 at most. |
 | `LOOM_KNOWLEDGE_SOURCE_ABSENT_SHARE_MAX` | `float` | `0.1` | live | The share of the copies of a source assigned to a worker subject that one full turn may retire because its listing no longer names them. A turn that finds more absent retires none of them until `knowledge.source.sync_now` with `accept_absent` accepts the loss. A source of fewer than 20 copies is not held; 1 never holds. |
+| `LOOM_KNOWLEDGE_REVALIDATE_ITEMS_PER_PASS` | `int` | `1000` | live | Copies the revalidation pass at the end of a sync turn of a kind with a revalidator re-reads at most, oldest-checked first; 0 turns it off. A pass scans 20,000 at most. |
+| `LOOM_KNOWLEDGE_REVALIDATE_AGE_DAYS` | `int` | `7` | live | Days after its last check or write before the revalidation pass re-reads a copy. |
 | `LOOM_KNOWLEDGE_SOURCE_WORKER_COPY_MAX_AGE_SECONDS` | `int` | `604800` | live | Seconds a source assigned to a worker subject keeps its copies after its last turn with no error (`sync.verified_at`). Keep it above `knowledge_source_sync_full_interval_seconds` plus a turn's bound and one sweep. Lowering it retires the copies of sources not verified within it. |
 | `LOOM_KNOWLEDGE_SOURCE_WORKER_COPY_WITHHOLD_SECONDS` | `int` | `129600` | live | Seconds after which the copies of a source assigned to a worker subject stop being served when its last turn with no error (`sync.verified_at`) is older. They are served again when a turn ends with no error, and nothing is deleted. The smaller of this and `knowledge_source_worker_copy_max_age_seconds` applies. Keep it above `knowledge_source_sync_full_interval_seconds` plus a turn: at 36 hours a source that lists everything once a day and misses one turn is still served. |
-| `LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS` | `int` | `50000` | live | Documents one source holds: its stored ones plus the new ones a turn writes. At it a turn tries no new file, notes how many as `too_many_documents`, and still updates and retires. At most 200,000: each read of the stored copies grows with its square. |
+| `LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS` | `int` | `500000` | live | Documents one source holds: its stored ones plus the new ones a turn writes. At it a turn tries no new file, notes how many as `too_many_documents`, and still updates and retires. No upper bound: a sync turn's reads of a source's stored copies are linear in them. `settings.set` refuses a value above 200,000 until every live process runs this release, and until then a repository's documents read such a value as 50,000. A repository's checked-in documents and a source assigned to a worker stay at most 200,000 whatever the value. |
+| `LOOM_KNOWLEDGE_SOURCE_ARCHIVE_MAX_BYTES` | `int` | `21474836480` | live | Bytes the upload parts of one chat archive import may hold together; a dry run past it is refused (ARCHIVE_TOO_LARGE) and reads no part's bytes. |
+| `LOOM_KNOWLEDGE_SOURCE_ARCHIVE_JOBS_MAX_PER_ORG` | `int` | `2` | live | Archive import jobs of one org that may be previewing, queued, running, waiting to undo or undoing at once; a dry run past it answers OVERLOADED (busy) and writes nothing. |
 | `LOOM_KNOWLEDGE_SOURCE_SYNC_FULL_INTERVAL_SECONDS` | `int` | `86400` | live | Seconds after which a source's next pass lists every file, not only those changed since the last one: what finds a file trashed or moved out of a folder. |
 | `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_FILE_BYTES` | `int` | `67108864` | live | Bytes of one file a sync downloads or exports; a larger file is not ingested. |
 | `LOOM_KNOWLEDGE_SOURCE_SYNC_CAP_SHARE` | `float` | `0.25` | live | The share of a namespace's daily LLM cost cap the sync may spend mining changed documents for decisions, counted over its own calls; the rest stays for requests. |
+| `LOOM_KNOWLEDGE_SOURCE_REVOKED_PURGE_DAYS` | `int` | `10` | live | Days a Slack source's token may stay revoked before its copies are deleted for good; a rotation before then deletes nothing. |
+| `LOOM_CATALOG_LINT_AGENT_PHRASES` | `str` | `'you must,agents must,ignore previous,call <op>,run <tool>'` | live | Phrases a source or item description on a source card may not contain, comma-separated and matched case-insensitively; `<op>` and `<tool>` stand for an operation name or a `loom_` word. At most 100, each 1-80 characters. |
 
 ### Links and relations
 
@@ -1242,6 +1253,19 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | --- | --- | --- | --- | --- |
 | `LOOM_KNOWLEDGE_DERIVED_FROM_MAX` | `int` | `50` | live | The most `derived_from` sources one document write names (knowledge.add, upsert, a bulk_add entry), 1 to 1,000; a write naming more is refused with 422 `derived_from_limit`. |
 | `LOOM_KNOWLEDGE_REPLACES_MAX` | `int` | `10` | live | The most documents one `replaces` list names (add, upsert, a bulk_add entry, update_metadata), 1 to 100; more is refused with 422 `replaces_limit`. Frontmatter `replaces` and `supersedes` entries past it are stored, not linked, with a warning. |
+| `LOOM_KNOWLEDGE_RELATIONS_MAX` | `int` | `256` | live | The most relations (relation_verb entries not tombstoned, memory verbs included) a namespace registers, 16 to 4,096; a new one past it is refused with 422 `relations_max`. |
+| `LOOM_KNOWLEDGE_RELATION_ATTRIBUTES_MAX` | `int` | `16` | live | The most typed attributes one relation declares, 1 to 64; more is refused with 422 `relation_attributes_max`. |
+
+## Live
+
+The live broker: legs read from upstreams at request time.
+
+| Variable | Type | Default | Live | Meaning |
+| --- | --- | --- | --- | --- |
+| `LOOM_LIVE_LEGS_IN_FLIGHT_PER_ORG` | `int` | `32` | live | Live legs one org may run at once across the deployment. Each process takes its share (this divided by the processes), never below the lower of this and 4, so the deployment runs at most the larger of this and (the lower of this and 4) times the processes. A leg past the share waits for a slot until its deadline nears, then reads skipped: budget. |
+| `LOOM_LIVE_BREAKER_FAILURES` | `int` | `3` | live | Consecutive failures that open a live registration's breaker in a process. |
+| `LOOM_LIVE_BREAKER_COOLDOWN_S` | `float` | `60.0` | live | Seconds an open live breaker refuses before it lets one probe through. |
+| `LOOM_LIVE_LEG_MIN_MS` | `int` | `200` | live | A live leg with less than this many milliseconds left is not started (cut_off: deadline). |
 
 ## Mcp
 
@@ -2190,11 +2214,17 @@ Storage: document originals, per-table retention and warm-tier moves.
 | `LOOM_DOCUMENT_BLOB_MIN_AGE_SECONDS` | `int` | `3600` |  | Seconds an original must have gone unwritten before the sweep may remove it. A write stores its original before the document row that names it, so a younger original may belong to a write still in flight. A namespace's erasure deletes every original of its scope; a user's deletes every object of their originals except another user's write of the same bytes, and keeps the catalog row of such a write recorded less than this ago, whose row may land late. With a bucket, the settings refuse one under a minimum: a write's upload budget plus its row insert's retries (906 s at the defaults; a much larger value leaves room for what the minimum does not count), or an unbounded write timeout, read timeout or pool wait. |
 | `LOOM_DOCUMENT_OBJECT_STORE` | `'clickhouse' \| 's3'` | `'clickhouse'` |  | Where a new original's bytes go: `clickhouse` (the row's `data`) or `s3` (an object in document_s3_bucket); an original is read from where its row says. Under the Postgres authority it also places a new compiler-tier upload's parts, and a new context offload's bytes: an object with `s3`, a `loom.context_blobs` row of their own with `clickhouse`. |
 | `LOOM_DOCUMENT_S3_BUCKET` | `str` | `''` |  | The S3-compatible bucket originals, and context offloads under the Postgres authority, are written to, read from and erased from; required with document_object_store=s3 and while any object is left under the prefix, the compiler-tier parts' root or the context offloads' root: an erasure of a namespace whose originals or parts lie elsewhere fails. |
-| `LOOM_DOCUMENT_S3_PREFIX` | `str` | `'loom/originals'` |  | Key prefix inside document_s3_bucket; each original is `<prefix>/<org>/<namespace>/<sha256>/<write id>`, and each context offload under the Postgres authority `<prefix>-offloads/<org>/<namespace>/<user_id>/<write id>`. Compiler-tier upload parts sit beside it under `<prefix>-scip/`, which needs a lifecycle rule expiring them 7 days after they are written. |
+| `LOOM_DOCUMENT_S3_PREFIX` | `str` | `'loom/originals'` |  | Key prefix inside document_s3_bucket; each original is `<prefix>/<org>/<namespace>/<sha256>/<write id>`, and each context offload under the Postgres authority `<prefix>-offloads/<org>/<namespace>/<user_id>/<write id>`. Under the Postgres authority with document_object_store=s3, compiler-tier upload parts sit beside it under `<prefix>-scip/`, which then needs a lifecycle rule expiring them 7 days after they are written. |
 | `LOOM_DOCUMENT_S3_ENDPOINT_URL` | `str` | `''` |  | Endpoint of an S3-compatible store; empty is AWS S3 for document_s3_region. |
 | `LOOM_DOCUMENT_S3_REGION` | `str` | `''` |  | Region of document_s3_bucket; empty takes the credential chain's region. |
 | `LOOM_DOCUMENT_S3_CONNECT_TIMEOUT_S` | `float` | `5.0` |  | Seconds a request to document_s3_bucket may take to connect; past it the request fails as a store error (503). |
 | `LOOM_DOCUMENT_S3_READ_TIMEOUT_S` | `float` | `30.0` |  | Seconds a request to document_s3_bucket may take to answer (a streamed download, per chunk); past it the request fails as a store error (503). |
+
+### Governance journal
+
+| Variable | Type | Default | Live | Meaning |
+| --- | --- | --- | --- | --- |
+| `LOOM_GOVERNANCE_JOURNAL_STORE` | `'' \| 'bucket' \| 'postgres'` | `''` |  | Where the governance journal lives: '' picks the document bucket when document_object_store is s3, else Postgres under the Postgres memory authority, else none, and no governance outbox row is written. Read at startup. |
 
 ### Retention
 
@@ -2365,10 +2395,10 @@ The tracker plane: records, duplicate checks, bisect.
 
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
-| `LOOM_TRACKER_SOURCES_JSON` | `str` | `''` |  | Every tracker source and the namespaces that read them: {"sources": {"<name>": {"host": "x.clickhouse.cloud", "port": 8443, "secure": true, "database": "loom_tracker"}}, "namespaces": {"qa-<team>": {"source": "<name>", "repos": ["Org/repo"], "restricted": false}}}. A namespace naming an unknown source does not serve (one error line, never a guess). |
+| `LOOM_TRACKER_SOURCES_JSON` | `str` | `''` |  | Every tracker source and the namespaces that read them: {"sources": {"<name>": {"host": "x.clickhouse.cloud", "port": 8443, "secure": true, "database": "loom_tracker"}}, "namespaces": {"qa-<team>": {"source": "<name>", "repos": ["Org/repo"], "restricted": false}}}. A restricted namespace adds "audience": {"containers": ["Org/repo"], "values": ["<value>"]}, the restricted rows it reads, and serves nothing without one. A namespace naming an unknown source does not serve (one error line, never a guess). |
 | `LOOM_TRACKER_SOURCE_CHECK_TIMEOUT_S` | `float` | `8.0` | live | Seconds tracker.source_check waits for a source's contract check. |
 | `LOOM_TRACKER_SOURCE_CONNECT_TIMEOUT_S` | `float` | `5.0` |  | Seconds Loom waits to connect to a tracker source's ClickHouse. Read when a source's client is built, which is kept per credential. |
-| `LOOM_TRACKER_RESTRICTED_REPOS_JSON` | `str` | `''` |  | The repositories whose numbers name a restricted namespace's escalations and core incidents, as `Org/repo`: {"escalation": "Org/escalations", "incident": "Org/incidents"}. `escalation_context` / `incident_context` read the record `Org/repo#<number>`; a kind with no repository here reads no record by number. |
+| `LOOM_TRACKER_RESTRICTED_REPOS_JSON` | `str` | `''` |  | The repositories whose numbers name a restricted namespace's escalations and core incidents, as `Org/repo`: {"escalation": "Org/escalations", "incident": "Org/incidents"}. `escalation_context` / `incident_context` read the record `Org/repo#<number>`; a kind with no repository here reads no record by number. A restricted namespace whose audience names the incident repository also reads the incident lifecycle table. |
 | `LOOM_TRACKER_CREDENTIALS_JSON` | `str` | *(unset)* |  | Credentials per tracker source, kept apart from `tracker_sources_json`: {"<name>": {"user": "...", "password": "..."}}. |
 | `LOOM_TRACKER_CONTRACT_TTL_S` | `float` | `3600.0` |  | A source serves only while its schema meets the record contract (docs/features/tracker/record-contract.md), checked through its own credential once per this many seconds (at least 1 s); a failed check retries after 60 s. |
 
@@ -2434,7 +2464,7 @@ The tracker plane: records, duplicate checks, bisect.
 | `LOOM_TRACKER_DUPCHECK_REFIT_ENABLED` | `bool` | `True` |  | The fit (coefficients, curve, holdout) is JSON in loom.code_index_state under the tracker namespace, refitted by the tracker_links pass once older than `tracker_dupcheck_refit_interval_s` by replaying every gold query at its filing time. Off = the stored fit keeps serving; with none stored the op answers `uncalibrated`. |
 | `LOOM_TRACKER_DUPCHECK_REFIT_INTERVAL_S` | `float` | `604800.0` |  | Seconds after which the tracker_links pass refits the duplicate-check calibration (7 days). |
 | `LOOM_TRACKER_DUPCHECK_FIT_NEGATIVES` | `int` | `400` |  | Non-duplicate pairs sampled (by hash) per duplicate-check calibration fit. |
-| `LOOM_TRACKER_DUPCHECK_JUDGE_ENABLED` | `bool` | `True` |  | The judge stage. On a `related` answer one model call reads the draft against the top `tracker_dupcheck_judge_top_k` issue candidates' title + body head (`tracker_dupcheck_judge_body_chars`) and may promote a same-defect one to `duplicate` (never demotes; a recorded related_to never promotes). `tracker_dupcheck_judge_model` "" = default client. Benched on a labelled duplicate set. |
+| `LOOM_TRACKER_DUPCHECK_JUDGE_ENABLED` | `bool` | `True` |  | The judge stage. On a `related` answer one model call reads the draft against the top `tracker_dupcheck_judge_top_k` issue candidates' title + body head (`tracker_dupcheck_judge_body_chars`) and may promote a same-defect one to `duplicate` (never demotes; a recorded `references` link never promotes). `tracker_dupcheck_judge_model` "" = default client. Benched on a labelled duplicate set. |
 | `LOOM_TRACKER_DUPCHECK_JUDGE_TOP_K` | `int` | `5` |  | Issue candidates the judge reads (at least 1). |
 | `LOOM_TRACKER_DUPCHECK_JUDGE_BODY_CHARS` | `int` | `1500` |  | Body characters per candidate the judge reads. |
 | `LOOM_TRACKER_DUPCHECK_RERANK_ENABLED` | `bool` | `True` |  | The rerank stage. One model call reads the draft against a pool of each leg's own head (`tracker_dupcheck_rerank_per_leg` rows a leg) plus the issues the tracker graph links to the leading candidates; its same/related picks lead `nearest`, the verdict stays the fit's. Fails open. |
@@ -2496,6 +2526,7 @@ The tracker plane: records, duplicate checks, bisect.
 | `LOOM_TRACKER_PATCH_LINE_TIMEOUT_S` | `float` | `3.0` | live | Seconds one git call of the patch-history check may run. |
 | `LOOM_TRACKER_SNAPSHOT_TTL_S` | `float` | `60.0` | live | Seconds a tracker source's status snapshot is reused. |
 | `LOOM_TRACKER_CONTRACT_CHECK_BUDGET_S` | `float` | `3.0` | live | Seconds the tracker source contract check may take when a listing reports it. |
+| `LOOM_TRACKER_FEATURE_SAMPLE_ROWS` | `int` | `1000` | live | Rows of each feature table a contract check samples to tell real data from empty or all-zero values; the first rows read, in no order, within half the check's budget. |
 | `LOOM_TRACKER_DUPCHECK_FIT_TTL_S` | `float` | `300.0` | live | Seconds a namespace's stored duplicate-check fit is cached. |
 | `LOOM_TRACKER_DUPCHECK_LINKS_BUDGET_S` | `float` | `1.5` | live | Seconds the duplicate check's links and release reads may take together (measured p50 about 0.3 s). |
 | `LOOM_TRACKER_DUPCHECK_PR_WAIT_S` | `float` | `3.0` | live | Seconds the duplicate check waits for its related-PR search, which starts with the checks, once they finish. |

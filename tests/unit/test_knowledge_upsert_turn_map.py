@@ -506,7 +506,7 @@ def test_a_recut_of_a_discussion_snaps_to_its_live_map(monkeypatch: pytest.Monke
     maps.stored[("team", "zoom://m/1", 2)] = _spoken("live")
     monkeypatch.setattr("server.embedding.get_embedder", lambda: _FakeEmbedder())
 
-    async def vectors(job: Any, inputs: list[str], embedder: Any) -> Any:
+    async def vectors(job: Any, inputs: list[str], embedder: Any, **_: Any) -> Any:
         return [[0.0] * embedder.dim for _ in inputs], 0
 
     monkeypatch.setattr(ingest_run, "_vectors", vectors)

@@ -117,6 +117,27 @@ def _no_search_scope_state() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _no_live_broker_state() -> Iterator[None]:
+    """The live broker keeps a breaker per registration and each org's legs in flight per
+    process, and writes audit rows. Each test starts with none, and the rows go nowhere
+    unless the test captures `broker._emit` itself. Set by hand, not through
+    `monkeypatch`, which would then undo the test's settings after their check."""
+    from server.live.app import broker
+
+    async def no_rows(*args: Any, **kwargs: Any) -> None:
+        return None
+
+    emit = broker._emit
+    broker._BREAKERS.clear()
+    broker._CAPS = broker._Caps()
+    broker._emit = no_rows  # type: ignore[assignment]
+    yield
+    broker._emit = emit  # type: ignore[method-assign]
+    broker._BREAKERS.clear()
+    broker._CAPS = broker._Caps()
+
+
+@pytest.fixture(autouse=True)
 def _no_usage_meter_state() -> Iterator[None]:
     """A metered request or model call adds to this process's usage meter, which would
     start a flush loop on the session's event loop and flush at exit to whatever
@@ -183,6 +204,20 @@ def _no_speaker_suppressions() -> Iterator[None]:
     speaker_entries.entry_ids = no_ids  # type: ignore[assignment]
     yield
     speaker_entries.active_entries, speaker_entries.entry_ids = real  # type: ignore[assignment]
+
+
+@pytest.fixture
+def seed_relations(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every namespace's relation registry is the seed vocabulary, with no read: for a
+    test whose tracker reads pass the real source gate, which reads the registry before
+    an edge statement."""
+    from server.identity.app import namespace_ontology
+    from server.identity.domain import relations
+
+    async def seed(org: str, namespace: str) -> relations.RelationIndex:
+        return relations.index(())
+
+    monkeypatch.setattr(namespace_ontology, "load_relations", seed)
 
 
 @pytest.fixture(autouse=True)
@@ -261,6 +296,24 @@ def _no_retention_stamp_reads() -> Iterator[None]:
     retention_stamps.set_row_stamper(_unread)
     yield
     retention_stamps._stamper = before
+
+
+@pytest.fixture(autouse=True)
+def _no_governance_outbox() -> Iterator[None]:
+    """A removal writes its governance record to the outbox
+    (`server/core/store/governance_outbox.py`) when the deployment has a journal store. The
+    unit fakes hold no outbox, so here a record's write lands nowhere; a test that checks
+    records replaces the two writes itself."""
+    from server.core.store import governance_outbox
+
+    async def _nowhere(rows: list[dict[str, Any]], **_: Any) -> None:
+        return None
+
+    before = (governance_outbox.insert_ch, governance_outbox.insert_pg)
+    governance_outbox.insert_ch = _nowhere  # type: ignore[assignment]
+    governance_outbox.insert_pg = _nowhere  # type: ignore[assignment]
+    yield
+    governance_outbox.insert_ch, governance_outbox.insert_pg = before
 
 
 @pytest.fixture(autouse=True)
@@ -533,12 +586,14 @@ def _no_legal_holds(request: pytest.FixtureRequest) -> Iterator[None]:
 def _no_source_controls(request: pytest.FixtureRequest) -> Iterator[None]:
     """A sync turn reads its source's retention, its acting changes and its exclusion
     rules, and a source's add, list, inspect and removal read or write its controls,
-    changes, rules and governance row (`server.knowledge.store.source_controls`,
-    `source_rules`, `source_governance`), and list and inspect read the namespace's
-    documents retention beside it. The unit fakes hold none of them: each read finds no
-    row and no namespace retention and each write is dropped, unless a test is marked
-    `source_controls` or patches the statement it runs. No `monkeypatch`, as above."""
+    changes, rules, governance row and card (`server.knowledge.store.source_controls`,
+    `source_rules`, `source_governance`, `catalog`), and list and inspect read the
+    namespace's documents retention beside it. The unit fakes hold none of them: each read
+    finds no row and no namespace retention and each write is dropped, unless a test is
+    marked `source_controls` or patches the statement it runs. No `monkeypatch`, as
+    above."""
     from server.knowledge.app import source_controls as controls_app
+    from server.knowledge.store import catalog as cards
     from server.knowledge.store import source_controls as controls
     from server.knowledge.store import source_governance as governance
     from server.knowledge.store import source_rules as rules
@@ -563,6 +618,9 @@ def _no_source_controls(request: pytest.FixtureRequest) -> Iterator[None]:
 
     async def _nothing_counted(*_args: Any, **_kwargs: Any) -> Any:
         return governance.Counts(0, 0, 0)
+
+    async def _nothing_planned(*_args: Any, **_kwargs: Any) -> tuple[list[Any], int]:
+        return [], 0
 
     async def _no_namespace_retention(*_args: Any, **_kwargs: Any) -> tuple[int, str]:
         return 0, ""
@@ -589,7 +647,7 @@ def _no_source_controls(request: pytest.FixtureRequest) -> Iterator[None]:
             "read_states_across": _no_map,
             "update_state": _no_map,
             "update_states": _no_map,
-            "plan_items": _no_rows,
+            "plan_items": _nothing_planned,
             "plan_threads": _no_rows,
             "retention_page": _no_rows,
             "thread_page": _no_rows,
@@ -611,6 +669,14 @@ def _no_source_controls(request: pytest.FixtureRequest) -> Iterator[None]:
             "rules_next_version": _first,
             "insert": _none,
             "delete_namespaces": _none,
+        },
+        cards: {
+            "read_cards": _no_map,
+            "read_shown_cards": _no_map,
+            "card_next_version": _first,
+            "write_card": _none,
+            "delete_namespaces": _none,
+            "source_link_hosts": _no_rows,
         },
         controls_app: {"namespace_retention": _no_namespace_retention},
     }

@@ -42,14 +42,15 @@ older release exported while a newer one served beside it (rule 491 of
 within the row that leave out the `-` of a call that named none; a sum over rows counts a
 user once per row. `slow` and the latency quantiles are the SLI rollup's: they count the
 `ok` requests that rollup reads (an operation with an SLO class), `slow` those whose Loom
-time, their latency less their waits on model providers, passed their budget (a budget of 0
-makes every one slow), and a row with none has latencies of 0. A `/v1/me/*` route, a
-deferred judgement or a worker pass counts in neither. The `namespaces` file is the state at
-`snapshot_at`, whatever `--day` says: a backfill of an old day gets that day's usage and
-today's namespaces. An unregistered namespace has `registered = false` and NULL registry
-columns. `created_on` and `last_memory_on` are days, not times: an exact time beside a
-hashed personal namespace could be matched to the person who signed up or wrote then. Rows
-are sorted by the hashed names, never by the names themselves.
+time, their latency less their waits on model providers and live sources, passed their
+budget (a budget of 0 makes every one slow), and a row with none has latencies of 0. A
+`/v1/me/*` route, a deferred judgement or a worker pass counts in neither. The
+`namespaces` file is the state at `snapshot_at`, whatever `--day` says: a backfill of an
+old day gets that day's usage and today's namespaces. An unregistered namespace has
+`registered = false` and NULL registry columns. `created_on` and `last_memory_on` are
+days, not times: an exact time beside a hashed personal namespace could be matched to the
+person who signed up or wrote then. Rows are sorted by the hashed names, never by the names
+themselves.
 
 ## What never leaves Loom
 

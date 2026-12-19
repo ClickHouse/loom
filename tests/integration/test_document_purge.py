@@ -203,6 +203,56 @@ async def test_a_removed_document_leaves_every_table(ch_client: Any) -> None:
         assert uri not in subject and TITLE not in subject
 
 
+async def test_a_revoked_source_s_document_answers_purged_with_its_cause(ch_client: Any) -> None:
+    """The removal a revoked token's purge makes: `knowledge.restore` names the cause, in
+    the document's namespace alone, and the source's records of the cause are counted by
+    state from the clock's start."""
+    org, ns, uri = unique_org("dpurge"), f"dp-{uuid.uuid4().hex[:6]}", "threads/design-1"
+    since = datetime.now(UTC) - timedelta(minutes=1)
+    out = await writes.handle_knowledge_upsert(
+        KnowledgeUpsertInput(
+            org=org,
+            namespace=ns,
+            source_uri=uri,
+            content="The thread that settled the launch date.",
+            title=TITLE,
+            tags=["source:eng-chat"],
+        )
+    )
+    assert out.written, out
+    removed = await document_removals.privacy_remove(
+        org,
+        ns,
+        [uri],
+        cause="credential_revoked",
+        source=None,
+        pass_id="p_t1",
+        actor=ACTOR,
+        held=NoHolds(),
+    )
+    assert removed.removed == [uri] and await documents.get_one(org, ns, uri) is None
+
+    async def counted(cause: str, after: datetime) -> dict[str, int]:
+        return await removals_store.state_counts(
+            org, ns, cause=cause, source_name="eng-chat", since=after
+        )
+
+    assert await counted("credential_revoked", since) == {"removed": 1}
+    assert await _purge(org, ns) == (1, 0, 0)
+    await _gone(ch_client, org, ns, uri)
+    after = await _restore(org, ns, uri)
+    assert (after.restored, after.reason, after.purge_cause) == (
+        False,
+        "purged",
+        "credential_revoked",
+    )
+    assert await counted("credential_revoked", since) == {"purged": 1}
+    assert await counted("retention", since) == {}
+    assert await counted("credential_revoked", datetime.now(UTC) + timedelta(hours=1)) == {}
+    elsewhere = await _restore(org, f"{ns}-other", uri)
+    assert (elsewhere.reason, elsewhere.purge_cause) == ("not_found", "")
+
+
 # A decision mark's rows and a rests_on edge of the address, as the build that links
 # decisions leaves them: an open mark, a closed episode and a part's close.
 _DECISION_MARKS = (

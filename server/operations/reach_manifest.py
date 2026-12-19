@@ -824,6 +824,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "knowledge.source.import_archive": (
+        "sdk_method",
+        "sdk_example",
+    ),
     "knowledge.source.inspect": (
         "sdk_method",
         "dashboard",
@@ -1414,6 +1418,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "namespace.list_ontology": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "namespace.mark_seen": (
@@ -1431,6 +1436,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "namespace.register_ontology": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "namespace.restore": (
@@ -1858,6 +1864,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "dashboard",
     ),
     "tracker.source.rotate": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "tracker.source.set_audience": (
         "sdk_method",
         "dashboard",
     ),

@@ -156,16 +156,18 @@ def _absent_world(
 ) -> tuple[_Deletes, list[str]]:
     deletes = _Deletes(set())
     asked: list[str] = []
+    monkeypatch.setattr(source_sync.writes, "handle_knowledge_delete", deletes)
+    return deletes, asked
 
-    async def revisions(*a: Any, **k: Any) -> list[dict[str, str]]:
-        return [
+
+def _read_every_copy() -> source_sync.TurnResult:
+    """A turn that read every copy, which absence is found in."""
+    return source_sync.TurnResult(
+        copies=[
             {"source_uri": "kb://eng/held.md", "file_id": "f-held"},
             {"source_uri": "kb://eng/free.md", "file_id": "f-free"},
         ]
-
-    monkeypatch.setattr(source_sync.writes, "handle_knowledge_delete", deletes)
-    monkeypatch.setattr(source_sync.store, "source_revisions", revisions)
-    return deletes, asked
+    )
 
 
 def test_a_deferred_held_document_missing_from_the_listing_is_never_looked_up(
@@ -179,7 +181,7 @@ def test_a_deferred_held_document_missing_from_the_listing_is_never_looked_up(
         asked.append(file_id)
         return True
 
-    turn = source_sync.TurnResult()
+    turn = _read_every_copy()
     asyncio.run(source_sync.retire_absent(_source(), {}, gone, _pass(), turn))
     assert asked == ["f-free"]
     assert deletes.deleted == ["kb://eng/free.md"]
@@ -206,7 +208,7 @@ def test_a_deferred_document_held_by_another_source_tag_is_never_looked_up(
         return True
 
     monkeypatch.setattr(legal_holds.store, "source_tags_of", source_tags_of)
-    asyncio.run(source_sync.retire_absent(_source(), {}, gone, _pass(), source_sync.TurnResult()))
+    asyncio.run(source_sync.retire_absent(_source(), {}, gone, _pass(), _read_every_copy()))
     assert heads == [["kb://eng/held.md", "kb://eng/free.md"]]
     assert (asked, deletes.deleted) == (["f-free"], ["kb://eng/free.md"])
 
@@ -221,7 +223,7 @@ def test_unread_holds_retire_nothing_absent_from_the_listing(
         asked.append(file_id)
         return True
 
-    asyncio.run(source_sync.retire_absent(_source(), {}, gone, _pass(), source_sync.TurnResult()))
+    asyncio.run(source_sync.retire_absent(_source(), {}, gone, _pass(), _read_every_copy()))
     assert (asked, deletes.deleted) == ([], [])
 
 

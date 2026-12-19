@@ -950,7 +950,8 @@ out. `complete` is false when any of them was skipped.
 reviewed rework plan. Vocabulary is registered with `namespace.register_category`,
 `namespace.list_categories`, `namespace.search_categories` (categories) and
 `namespace.register_ontology`, `namespace.list_ontology` (entity types and relation verbs
-for the [entity graph](entity-graph.md)).
+for the [entity graph](entity-graph.md), and the relations links name, listed over the
+seed vocabulary: [relation registry](../architecture/links.md#relation-registry)).
 
 Registering a name that is registered replaces its description and summary. A register
 that carries `if_match_sha256` is refused with 409 `PRECONDITION_FAILED` unless what its
@@ -1966,10 +1967,16 @@ for entity type drafts when an admin presses its **Draft entity types**.
   timeout each draft nothing and are listed in `skipped` under `ontology.entity_types`.
 
 A draft's `apply` is `namespace.register_ontology` with `status: "accepted"` and its
-`reject` the same write with `status: "tombstoned"`, both an admin's. Neither has a guard:
-registering a name again replaces its entry. Accepting changes no stored row; memories
-written after it are extracted with the new entry. `namespace.tune_apply` answers
-`not_applicable` for these drafts.
+`reject` the same write with `status: "tombstoned"`, both an admin's. Accepting a verb
+draft is refused with 422 `relations_max` once the namespace holds
+`knowledge_relations_max` live relation verbs; rejecting one is not. Either write of a
+verb replaces the entry's status, description and cardinality, keeps the relation fields
+stored for the name, and is refused with 422 `relation_unreadable` when this server
+cannot read them ([relation registry](../architecture/links.md#relation-registry)).
+Rejecting a verb draft whose name is a seed relation, such as `blocks` or `member_of`,
+retires that relation for links in the namespace; **Restore** under Settings → Structure
+brings it back. Accepting changes no stored row; memories written after it are extracted
+with the new entry. `namespace.tune_apply` answers `not_applicable` for these drafts.
 
 ### Document drafts
 

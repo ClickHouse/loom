@@ -679,6 +679,7 @@ def clickhouse_only(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
         "group_page",
         "member_groups",
         "groups_with_members",
+        "memberships",
         "write_group",
         "remove_member",
         "collection",

@@ -9,6 +9,7 @@ from typing import Any
 import httpx
 import pytest
 
+from server.clients import gdrive
 from server.clients._vendor import CredentialRefused, TooLarge
 from server.code.app.index.pass_budget import PassBudget
 from server.knowledge.app import crawl_authority, source_sync_crawl
@@ -52,7 +53,8 @@ async def test_actual_native_single_item_observation_keeps_ownership_without_own
 
     async def provider(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/drive/v3/files/file":
-            assert request.url.params["fields"].endswith("owners(me,emailAddress),trashed")
+            fields = request.url.params["fields"]
+            assert fields == f"{gdrive.CRAWL_LISTED},trashed" and fields.count("owners(") == 1
             crawl_world.native_requests.append(request)
             return httpx.Response(200, json=_file())
         return await original(request)

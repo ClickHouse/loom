@@ -15,6 +15,7 @@ the first brings the user back nowhere."""
 from __future__ import annotations
 
 import contextlib
+import json
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -120,10 +121,17 @@ async def test_a_principals_groups_come_from_its_member_rows(dsn: str) -> None:
     await pg_groups.write_group(_group())
     await pg_groups.write_group(_group(group_id="audit", members=["user:bob"]))
     await pg_groups.write_group(_group(group_id="empty", members=[]))
-    await pg_groups.write_group(_group(group_id="gone", members=[], deleted=True))
+    await pg_groups.write_group(_group(group_id="gone", members=["user:bob"], deleted=True))
     assert await sharing.groups_of(ORG, "user:bob") == ["group:audit", "group:finance"]
     assert await sharing.groups_of(ORG, "user:zed") == []
     assert await sharing.groups_with_members(ORG) == frozenset({"group:audit", "group:finance"})
+    rows = [json.loads(line) for line in (await pg_groups.memberships(ORG)).splitlines()]
+    assert sorted((r["member"], r["group_id"]) for r in rows) == [
+        ("user:amy", "finance"),
+        ("user:bob", "audit"),
+        ("user:bob", "finance"),
+    ]
+    assert await pg_groups.memberships(unique_org("groups-none")) == ""
     total, page = await pg_groups.group_page(ORG, ("external_id", "fin"), 10, 0)
     assert total == 3 and [g["group_id"] for g in page] == ["audit", "empty", "finance"]
     assert (await pg_groups.group_page(ORG, None, 1, 1))[1][0]["group_id"] == "empty"

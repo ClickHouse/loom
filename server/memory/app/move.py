@@ -45,7 +45,7 @@ from typing import TYPE_CHECKING, Any
 from fastapi import HTTPException
 
 import server.memory.store as memory_repo
-from server.core import org_quota
+from server.core import governance_journal, org_quota
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.errors import ChecksRequiredError, LoomServerError, ValidationError
@@ -371,9 +371,11 @@ async def _tombstone_source(source: MemoryRow, dest_id: str) -> None:
     `duplicate_of`, as the redirect does, so the upstream rule follows the row
     to its new key."""
     version = version_over(source)
-    await _mem._write_tombstone_row(source, version=version, exact=True, moved_to=dest_id)
+    with governance_journal.not_journalled("memory.move"):
+        await _mem._write_tombstone_row(source, version=version, exact=True, moved_to=dest_id)
     try:
-        await _mem._retire_derived(source, version=version, op="memory.move")
+        with governance_journal.not_journalled("memory.move"):
+            await _mem._retire_derived(source, version=version, op="memory.move")
     finally:
         if await webhooks.announce([("memory.tombstoned", memory_change(source, version))]):
             _mem.note_webhook_shape()

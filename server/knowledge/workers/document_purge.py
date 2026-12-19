@@ -47,6 +47,7 @@ from datetime import datetime
 from itertools import groupby
 from typing import Any, Final
 
+from server.core import governance_journal
 from server.core.ch import set_query_tag
 from server.core.logging_config import log_value
 from server.core.vectors.index.domain import PURGE_DUE_BY
@@ -345,7 +346,7 @@ async def run_pass() -> dict[str, Any]:
     from server.workers.registry import pass_deadline_seconds
 
     set_query_tag(f"worker.{WORKER}")
-    with record_pass(WORKER) as rec:
+    with record_pass(WORKER) as rec, governance_journal.not_journalled("knowledge.document_purge"):
         # First, so a pass that returns early still publishes it.
         metrics_gauges.set_purge_lag(await removals_store.oldest_removed_age_s())
         until = time.monotonic() + pass_deadline_seconds(WORKER) * BUDGET_SHARE

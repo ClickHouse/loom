@@ -417,6 +417,21 @@ newer replicas write under `report` or `enforce`
 migration 274 turns the check off on the rolled-back replicas, which ignore the stored
 setting; any replica of the newer release still running raises `egress_pending`.
 
+## Tracker audiences
+
+A restricted tracker namespace reads only the private rows its declared audience reaches,
+and nothing without one ([public and private](../features/tracker/record-contract.md#public-and-private)).
+Before upgrading, add an `audience` to each restricted namespace of
+`LOOM_TRACKER_SOURCES_JSON`; until then the namespace serves nothing: `tracker.answer`
+sections answer `not_provided` with `lacking: ["audience"]`, every other read answers as
+for a source that cannot serve (`tracker_unavailable: true` on `tracker.item`), and
+`loom tracker-contract-check` exits 1 naming it. No migration is involved. During the
+rollout an older replica still serves restricted namespaces without an audience, and a
+newer one serves only declared audiences. For a registered source, a namespace admin
+declares the audience (`tracker.source.set_audience`) once every replica runs the new
+release: an older replica that rewrites the source's row (a rotate or a mapping change)
+drops the audience, and the namespace then serves nothing until it is declared again.
+
 ## The speaker erasure request
 
 `erasure.request` with `scope_type` `speaker` (the speaker erasure) changes in a later minor
@@ -1020,13 +1035,54 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    its first copy, its log naming the row's org, and nothing serves until the row is
    corrected: correct it before step 3.
 
-   Under the Postgres authority with `LOOM_DOCUMENT_OBJECT_STORE=s3`, give the server's
+   Under the Postgres authority with `LOOM_DOCUMENT_S3_BUCKET` set, give the server's
    credentials `s3:PutObject`, `s3:GetObject`, `s3:DeleteObject` and `s3:ListBucket` on
-   `<document_s3_prefix>-offloads/` too, beside `<document_s3_prefix>/`: the new build keeps
-   context offloads' bytes there
-   ([where originals are stored](../features/knowledge.md#where-originals-are-stored)).
-   Without them every `context.offload` answers 503, and every user or namespace erasure,
-   org deletion and `loom cell prepare` fails.
+   `<document_s3_prefix>-offloads/` and `<document_s3_prefix>-scip/` too, beside
+   `<document_s3_prefix>/`: with `LOOM_DOCUMENT_OBJECT_STORE=s3` the new build keeps context
+   offloads' bytes and compiler-tier upload parts there ([where originals are
+   stored](../features/knowledge.md#where-originals-are-stored)), and with either store it
+   lists and deletes under both roots. Without them every user or namespace erasure, org
+   deletion and `loom cell prepare` fails, and with `s3` every `context.offload` answers 503
+   and a compiler-tier upload fails.
+
+   With cells, a 1.4 router refused only two cells' prefixes that nest in a bucket of the
+   same name, and the new build's cells also write under `<prefix>-scip/` and
+   `<prefix>-offloads/`. List the pairs that then share objects, against the router's
+   database:
+
+   ```sql
+   SELECT a.cell, a.is_first, a.state, a.placed, a.bucket_prefix,
+          b.cell, b.is_first, b.state, b.placed, b.bucket_prefix
+   FROM loom_router.cells a
+   JOIN loom_router.cells b ON a.bucket = b.bucket AND a.cell <> b.cell
+   CROSS JOIN unnest(ARRAY['-scip', '-offloads']) AS s(suffix)
+   WHERE a.bucket <> ''
+     AND (a.bucket_prefix = b.bucket_prefix || s.suffix
+          OR starts_with(a.bucket_prefix, b.bucket_prefix || s.suffix || '/'))
+   ```
+
+   The two cells of a pair then share a root, where one of them can delete the other's
+   objects as its own. While a later cell (`is_first` false) of a pair is `attaching` with
+   no placement (`placed` 0), back that cell out ([fenced state
+   cleanup](cell-control.md#clear-a-registered-unattached-cells-state), then
+   `loom cell remove --cell <cell>`) and prepare it again under a prefix the query then no
+   longer lists. Any other pair has no fix, since a cell's prefix never changes after
+   prepare: keep that router and its cells on 1.4.
+
+   Deployments in one bucket that no one router compares (two without a router, cells of two
+   routers, or a cell and a deployment outside its router) pair the same way when one's
+   prefix equals, or lies under, the other's `<prefix>-scip` or `<prefix>-offloads`, unless
+   both run ClickHouse-only, which lists and writes neither root until it moves to the
+   Postgres authority. Which of the two can then delete the other's objects depends on the
+   case and on each one's document store; treat every such pair as sharing objects, though
+   not every one does. Check those by hand. Back out a later cell of such a pair that is
+   still `attaching` with no placement, as above, and prepare it again under a prefix that
+   pairs with no other deployment (a first cell's prefix holds its deployment's objects,
+   which a new prefix does not move). Otherwise, keep the deployment whose `<prefix>-scip`
+   or `<prefix>-offloads` holds the other's prefix on 1.4, and for a cell its router and
+   that router's cells. The other may upgrade: 1.4 writes nothing under either root, so the
+   new build's sweeps, erasures and lifecycle rules find nothing of the deployment kept on
+   1.4 there.
 
 2. Pause the scheduled jobs and maintenance commands that run `loom` (cron jobs, CI,
    scripts), and keep the old image from starting again.
@@ -1183,10 +1239,11 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    The full stop publishes nothing: keep `LOOM_JWT_SECRET` as it is, run no
    `loom deployment publish`, and on Helm leave `mustMatchChange.publish` unchanged. Under
    the Postgres authority `loom secrets reseal` (with `--dry-run` and `--check`) refuses
-   until the first boot, or `loom migrate`, has copied the signing keys and the sessions'
-   refresh grants, and `loom signing-key record-root` until it has copied the signing keys,
-   so a publish run before that fails. Publish a root change with a later upgrade, once the
-   new build serves ([the root secret](./deployment.md#identity-and-authentication)).
+   until the first boot, or `loom migrate`, has copied the signing keys, the sessions'
+   refresh grants and the model provider configurations, and `loom signing-key record-root`
+   until it has copied the signing keys, so a publish run before that fails. Publish a root
+   change with a later upgrade, once the new build serves ([the root
+   secret](./deployment.md#identity-and-authentication)).
    - **Helm**: `helm upgrade` with the new `image.tag`, `--wait` and a `--timeout` above the
      startup budget (15 minutes) plus `minReadySeconds` (the grace period, with
      `postgres.connectionBudget` set), and never with `--atomic` or a deploy tool's

@@ -20,7 +20,8 @@ from server.tracker.api.models import (
 from server.tracker.app import common
 from server.tracker.app import source as tsource
 from server.tracker.app.handlers import links_record
-from server.tracker.domain.errors import TrackerUnavailable
+from server.tracker.domain.contract import REL_DUPLICATE_OF, REL_REFERENCES
+from server.tracker.domain.errors import AudienceRequired, TrackerUnavailable
 
 logger = logging.getLogger(__name__)
 
@@ -383,15 +384,22 @@ async def _similar_frames_leg(
         if kind == "incident" and not contract.provides(cfg, "core_incidents"):
             status["frames_incident"] = "not_provided"
             continue
-        rows = await src.similar_frames(
-            input.org,
-            input.namespace,
-            kind=kind,
-            frame_tokens=frame_tokens,
-            paths=paths,
-            before=before,
-            exclude=exclude,
-        )
+        try:
+            rows = await src.similar_frames(
+                input.org,
+                input.namespace,
+                kind=kind,
+                frame_tokens=frame_tokens,
+                paths=paths,
+                before=before,
+                exclude=exclude,
+            )
+        except AudienceRequired:
+            if kind != "incident":
+                raise
+            # an audience that does not reach the incidents keeps the issues scored
+            status["frames_incident"] = "not_provided"
+            continue
         for r in rows:
             hits = list(r.get("frame_hits") or [])
             hits += [False] * (len(q.frames) - len(hits))
@@ -631,7 +639,7 @@ async def _similar_record(
     item: dict[str, Any] | None,
 ) -> dict[str, Any]:
     """The relation the tracker graph already records between the query item and
-    a candidate — `duplicate_of` | `related_to` | `fixed_by` — so a caller
+    a candidate — `duplicate_of` | `references` | `fixed_by` — so a caller
     can tell "this IS the same issue" from "this is the same pattern"; the leg's job stays
     recall, the verdict is the caller's. Reuses the `duplicates_of` and `fixes` readers;
     only an `issue_number` query has an anchor to read from."""
@@ -650,7 +658,7 @@ async def _similar_record(
     rel: dict[str, str] = {}
     for edge in edges:
         sid, kind = str(edge.get("source_id") or ""), str(edge.get("rel_type") or "")
-        if sid and kind in ("duplicate_of", "related_to") and rel.get(sid) != "duplicate_of":
+        if sid and kind in (REL_DUPLICATE_OF, REL_REFERENCES) and rel.get(sid) != REL_DUPLICATE_OF:
             rel[sid] = kind
     from server.tracker.domain.namespaces import ref_of
 

@@ -142,6 +142,7 @@ CENSUS_OPS: dict[str, Literal["new", "changed"]] = {
             "knowledge.query",
             "knowledge.query_history.add",
             "knowledge.reports.request_removal",
+            "knowledge.restore",
             "knowledge.search",
             "knowledge.source.add",
             "knowledge.source.check",
