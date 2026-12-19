@@ -79,6 +79,7 @@ from bench.knowledge_retrieval import (
 )
 from bench.quality import run_metadata
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
+from server.knowledge.domain.discussion import discussion_kind
 from server.knowledge.domain.documents import MAX_SEARCH_TOP_K
 
 RELEASE = "https://public.ukp.informatik.tu-darmstadt.de/thakur/BEIR/datasets/{name}.zip"
@@ -144,8 +145,9 @@ def read_qrels(path: Path) -> dict[str, dict[str, int]]:
 def load(root: Path) -> tuple[list[dict], dict[str, str], dict[str, dict[str, int]]]:
     """(the corpus as knowledge documents, the test queries by id, their qrels by query
     id then document id). A query no judgement names is left out; a judgement of 0
-    stays in the qrels and counts as not relevant. A passage's `metadata` object, when
-    its row has one, is its document's."""
+    stays in the qrels and counts as not relevant. A passage's `metadata` object is its
+    document's when it makes the passage a discussion (`discussion_kind`); other metadata,
+    such as a public corpus's links or authors, stays out of the document and its tag."""
     qrels = read_qrels(root / "qrels" / "test.tsv")
     queries = {q["_id"]: q["text"] for q in _jsonl(root / "queries.jsonl") if q["_id"] in qrels}
     docs = []
@@ -154,8 +156,8 @@ def load(root: Path) -> tuple[list[dict], dict[str, str], dict[str, dict[str, in
         if text or title:  # a passage with neither has nothing to index
             uri = f"{URI_PREFIX}{row['_id']}"
             doc = {"source_uri": uri, "title": title, "content": text or title}
-            if row.get("metadata"):
-                doc["metadata"] = row["metadata"]
+            if discussion_kind(metadata := row.get("metadata") or {}):
+                doc["metadata"] = metadata
             docs.append(doc)
     if not queries:
         raise SystemExit(f"{root}: no query in queries.jsonl has a test judgement")

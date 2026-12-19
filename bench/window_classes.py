@@ -8,8 +8,10 @@ on the class's queries (nDCG@10 and recall@10, `beir_knowledge.score`):
 * `today`: a baseline server of the last release before token windows, which cuts every
   document into 1,500-character windows, a new one every 1,230 characters;
 * one arm per size (`--sizes`, default 256, 320, 400 and 512 tokens), on the candidate
-  server with the class's window setting at that size. A size the candidate refuses as past
-  its embedder's limit less 10% is dropped, and the record names it.
+  server with the class's window setting at that size, and the cjk window too for code,
+  tables, chat and transcript, whose CJK text the server would otherwise window at the
+  smaller of the two. A size the candidate refuses as past its embedder's limit less 10% is
+  dropped, and the record names it.
 
 A size passes a class when the paired bootstrap's lower bound against `today`, over the
 class's queries (`bench._gate.paired_score_gate`, each query its own cluster), is above
@@ -17,26 +19,30 @@ class's queries (`bench._gate.paired_score_gate`, each query its own cluster), i
 best nDCG@10, the smaller on a tie. A class where no size passes keeps the catalog's
 default, and so does a class with fewer than 300 queries, whose verdict is withheld and
 whose arms are not run. Then the replies `loom_search` gives at the chosen sizes, weighted
-by each class's queries, must be at most 10% longer than at `today`. The record also gives
+by each class's queries, must be at most 10% longer than at `today`: the whole text of each
+reply, so a change of the reply's format between the two builds counts too, and the record
+gives the characters of the windows the replies carry beside it. The record also gives
 each default's characters per window step: the mean characters of the windows its searches
 returned, times `knowledge_window_stride_share`.
 
 Inputs are BEIR directories (`corpus.jsonl`, `queries.jsonl`, `qrels/test.tsv`):
 
-* `--corpus CLASS=DIR`, repeated: documents of one class. `content_class` must put at least
-  90% of them in the class, judged as a text write is judged: on the text, the address (a
-  code corpus's ids carry their file extension) and the discussion kind, which the run
-  writes into each document of a chat or transcript corpus;
+* `--corpus CLASS=DIR`, once per class: documents of that class. `content_class` must put
+  at least 90% of them in the class, judged as a text write is judged: on the text, the
+  address (a code corpus's ids carry their file extension) and the discussion kind, which
+  the run writes into each document of a chat or transcript corpus;
 * `--replay DIR`: the replay set `export-replay` writes from a parity recording, outside the
   repository. Each document is in the class `content_class` gives it, and each query in the
   class of its highest-graded document, judged on that class's documents alone.
 
 Each class needs at least 1,000 documents across both. A text write carries no turn map, so
 chat and transcript windows are cut at text boundaries, not at turns. The run needs two
-servers that embed with the same model and an admin token for each (`--token-env`,
+servers that embed with the same model at the same width, the baseline cutting the
+character windows above, and an admin token for each (`--token-env`,
 `--baseline-token-env`): it sets the candidate's window settings, each put back as it was
 when its class ends however the run ends, mints one search token per arm and erases each
-arm's namespace when the arm ends.
+arm's namespace when the arm ends. It writes the record after each class, marked partial
+until the last.
 
     PYTHONPATH=$PWD .venv/bin/python bench/window_classes.py export-replay \\
         --recording recording.jsonl --id-map idmap.csv --base-url "$LOOM_BASE_URL" \\
@@ -49,8 +55,9 @@ arm's namespace when the arm ends.
         bench/out/window_classes.json
 
 The record holds figures only, never a document, a query or an address, and so do the lines
-the run logs. Exit codes: 0 done; 2 an input refused; 3 a window setting not in force within
-30 s; 4 replies past the bound, with the record written.
+the run logs. Exit codes: 0 done; 1 a run that failed after it started, with the record of
+the classes it finished; 2 an input refused; 3 a window setting not in force within 30 s;
+4 replies past the bound, with the record written.
 """
 
 from __future__ import annotations
@@ -64,7 +71,7 @@ import secrets
 import statistics
 import sys
 import time
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import ModuleType
@@ -104,11 +111,24 @@ TODAY: Final = "today"  # the arm of the baseline server's character windows
 GATED: Final = (("ndcg", "ndcg@10"), ("recall", "recall@10"))
 WINDOW_PREFIX: Final = "knowledge_window_"  # the class window settings and the stride share
 STRIDE_SHARE: Final = "knowledge_window_stride_share"
+# The baseline's window settings and the character windows the defaults are measured
+# against: 1,500 characters, a new one every 1,230.
+CHUNK_PREFIX: Final = "knowledge_chunk_"
+CHARACTER_WINDOWS: Final[Mapping[str, int]] = {
+    "knowledge_chunk_size": 1500,
+    "knowledge_chunk_stride": 1230,
+}
+REFRESH: Final = "runtime_overrides_refresh_seconds"
+# The structural classes whose CJK text `content_class` puts in whichever of the class and
+# cjk has the smaller window, the structural one on a tie: their arms set both windows.
+CJK_TIED: Final[frozenset[ContentClass]] = frozenset({"code", "tables", "chat", "transcript"})
 SEARCH_TOOL: Final = "loom_search"
+TOOL_ATTEMPTS: Final = 4  # not a setting: tries of one `loom_search` call, transient failures
 AGENT: Final = "window-classes"
 ARM_TOKEN_TTL_DAYS: Final = 1
 MANIFEST: Final = "replay.json"  # what export-replay wrote, beside the BEIR files
-# Every class's window alike: CJK text of a structural class then takes that class.
+# Every class's window alike, as in a size arm, which sets the cjk window with a structural
+# class's: CJK text of a structural class then takes that class.
 EVEN: Final[Mapping[ContentClass, int]] = dict.fromkeys(CLASSES, 1)
 # The metadata that makes a text write a discussion of each kind (`discussion_kind`).
 DISCUSSION_METADATA: Final[Mapping[str, Mapping[str, str]]] = {
@@ -129,6 +149,15 @@ class Stop(Exception):
     def __init__(self, code: int, why: str) -> None:
         super().__init__(why)
         self.code = code
+
+
+@contextlib.contextmanager
+def refusing() -> Iterator[None]:
+    """A reused check's refusal (a SystemExit with its reason) as a refused input."""
+    try:
+        yield
+    except SystemExit as e:
+        raise Stop(REFUSED, str(e)) from e
 
 
 # ---------------------------------------------------------------- the class sets
@@ -159,7 +188,8 @@ def labelled(
 ) -> tuple[list[dict[str, Any]], dict[str, str], dict[str, dict[str, int]]]:
     """`beir_knowledge.load` with every document and query id under `<label>/`, so two
     corpora that reuse an id stay apart."""
-    docs, queries, qrels = load(root)
+    with refusing():
+        docs, queries, qrels = load(root)
     p = f"{label}/"
     return (
         [{**d, "source_uri": f"{URI_PREFIX}{p}{doc_id(d)}"} for d in docs],
@@ -281,22 +311,29 @@ class Server:
             raise Stop(REFUSED, f"{self.base_url}/v1/health answered {r.status_code}: no run")
         health = r.json()
         out = {**run_metadata(health), "version": str(health.get("version") or "")}
-        require_real_embedder(out)
+        with refusing():
+            require_real_embedder(out)
         return out
 
 
 def same_embedder(candidate: Mapping[str, Any], baseline: Mapping[str, Any]) -> str:
-    """The one embedding model both servers embed with; refused when they differ."""
-    a, b = baseline["embedding_model"], candidate["embedding_model"]
+    """The one embedding model both servers embed with, at one width; refused when the
+    model or its width differs."""
+    a = (baseline["embedding_model"], baseline["embedding_dim"])
+    b = (candidate["embedding_model"], candidate["embedding_dim"])
     if a != b:
-        raise Stop(REFUSED, f"the baseline server embeds with {a}, the candidate with {b}")
-    return str(b)
+        raise Stop(
+            REFUSED,
+            f"the baseline server embeds with {a[0]} at {a[1]} dimensions, the candidate "
+            f"with {b[0]} at {b[1]}",
+        )
+    return str(b[0])
 
 
 def window_rows(candidate: Server, baseline: Server) -> dict[str, dict[str, Any]]:
     """The candidate's window settings and stride share as they stand, by name; refused
     when the candidate lacks one or the baseline has any, since one must cut token windows
-    and the other character windows."""
+    and the other character windows, and when the baseline's are not CHARACTER_WINDOWS."""
     rows = candidate.settings(WINDOW_PREFIX)
     missing = [n for n in (*map(setting_name, CLASSES), STRIDE_SHARE) if n not in rows]
     if missing:
@@ -307,7 +344,20 @@ def window_rows(candidate: Server, baseline: Server) -> dict[str, dict[str, Any]
         )
     if baseline.settings(WINDOW_PREFIX):
         raise Stop(REFUSED, "the baseline server cuts token windows: run the release before them")
+    chunks = baseline.settings(CHUNK_PREFIX)
+    found = {n: chunks.get(n, {}).get("value") for n in CHARACTER_WINDOWS}
+    if found != CHARACTER_WINDOWS:
+        have = ", ".join(f"{n} {v}" for n, v in found.items())
+        want = " and ".join(map(str, CHARACTER_WINDOWS.values()))
+        raise Stop(REFUSED, f"the baseline server has {have}, not {want}: clear its overrides")
     return rows
+
+
+def spread_seconds(server: Server) -> float:
+    """How long after a setting shows in force on the process that answers every process
+    of `server` has it: one re-read interval of the overrides, at least the second each
+    process waits, and a second for the re-read itself."""
+    return max(1.0, float(server.settings(REFRESH)[REFRESH]["value"])) + 1.0
 
 
 def past_limit(response: httpx.Response) -> int | None:
@@ -343,17 +393,27 @@ def wait_in_force(
         sleep(1.0)
 
 
-def set_window(server: Server, name: str, tokens: int) -> int | None:
-    """Set window setting `name` to `tokens` and wait until it is in force; the bound the
-    server names when it refuses `tokens` as past its embedder's limit, else None."""
-    try:
-        server.post("/v1/admin/settings.set", {"name": name, "value": tokens})
-    except httpx.HTTPStatusError as e:
-        if (bound := past_limit(e.response)) is None:
-            raise
-        return bound
-    wait_in_force(server, name, tokens)
+def set_windows(server: Server, names: Sequence[str], tokens: int, spread_s: float) -> int | None:
+    """Set each window setting of `names` to `tokens` and wait until every process has
+    them (`spread_seconds`); the bound the server names when it refuses `tokens` as past its
+    embedder's limit, else None."""
+    for name in names:
+        try:
+            server.post("/v1/admin/settings.set", {"name": name, "value": tokens})
+        except httpx.HTTPStatusError as e:
+            if (bound := past_limit(e.response)) is None:
+                raise
+            return bound
+    for name in names:
+        wait_in_force(server, name, tokens)
+    time.sleep(spread_s)
     return None
+
+
+def window_names(cls: ContentClass) -> list[str]:
+    """The window settings a size arm of `cls` sets: its own, and the cjk window for a
+    CJK_TIED class, so that its CJK text takes the arm's size too."""
+    return [setting_name(cls), setting_name("cjk")] if cls in CJK_TIED else [setting_name(cls)]
 
 
 @contextlib.contextmanager
@@ -404,13 +464,14 @@ def revoke(server: Server, org: str, name: str) -> None:
 @dataclass(frozen=True, slots=True)
 class Arm:
     """What one arm measured: each query's scores by query id (never written out), the
-    namespace's windows, the mean characters of the windows its searches returned and of a
-    `loom_search` reply."""
+    namespace's windows, the mean characters of the windows its searches returned, of a
+    `loom_search` reply's text and of the windows a reply carries."""
 
     scores: Mapping[str, Mapping[str, float]]
     windows: int
     chars_per_window: float
     reply_chars: float
+    hit_chars: float
 
     def mean(self, metric: str) -> float:
         return statistics.fmean(s[metric] for s in self.scores.values())
@@ -420,6 +481,7 @@ class Arm:
             "ndcg10": round(self.mean("ndcg@10"), 4),
             "recall10": round(self.mean("recall@10"), 4),
             "reply_chars": round(self.reply_chars, 1),
+            "hit_chars": round(self.hit_chars, 1),
             "windows": self.windows,
             "chars_per_window": round(self.chars_per_window, 1),
         }
@@ -438,32 +500,69 @@ def windows_seen(post: SyncPost, seen: dict[tuple[str, int], int]) -> SyncPost:
     return keeping
 
 
-async def reply_chars(server: Server, org: str, namespace: str, queries: Sequence[str]) -> float:
-    """The mean characters of the text `loom_search` answers each query with at its
-    default options, over MCP under a token whose home is `namespace`."""
+async def search_reply(
+    session: Any,
+    query: str,
+    *,
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+) -> dict[str, Any]:
+    """`loom_search`'s result for `query` at its default options, the call tried up to
+    TOOL_ATTEMPTS times when it fails transiently: an HTTP 429 or 5xx, a dropped connection,
+    a failed call, or a refusal that names a wait or says it may be retried."""
+    from bench.agent_arms import McpError  # slow to import, and only a run reads it
+
+    call = {"name": SEARCH_TOOL, "arguments": {"query": query}}
+    for attempt in range(1, TOOL_ATTEMPTS + 1):
+        last, wait = attempt == TOOL_ATTEMPTS, float(2**attempt)
+        try:
+            result = await session.rpc("tools/call", call)
+        except httpx.HTTPStatusError as e:
+            if last or (e.response.status_code != 429 and e.response.status_code < 500):
+                raise
+        except (httpx.TransportError, McpError):
+            if last:
+                raise
+        else:
+            if not result.get("isError"):
+                return dict(result)
+            body = result.get("structuredContent") or {}
+            if last or not ("retry_after_s" in body or body.get("retryable")):
+                raise SystemExit(f"{SEARCH_TOOL} answered {body.get('code') or 'an error'}")
+            wait = float(body.get("retry_after_s") or wait)
+        await sleep(wait)
+    raise AssertionError("the last attempt returns or raises")
+
+
+def hit_chars(result: Mapping[str, Any]) -> int:
+    """The characters of the windows a `loom_search` result's knowledge hits carry."""
+    knowledge = (result.get("structuredContent") or {}).get("knowledge") or {}
+    return sum(len(h.get("content") or "") for h in knowledge.get("results") or [])
+
+
+async def replies(
+    server: Server, org: str, namespace: str, queries: Sequence[str]
+) -> tuple[float, float]:
+    """The mean characters of the text `loom_search` answers each query with and of the
+    windows its answer carries, over MCP under a token whose home is `namespace`."""
     from bench.agent_arms import McpSession  # slow to import, and only a run reads it
 
     name, token = mint_arm_token(server, org, namespace)
-    total = 0
+    text = hits = 0
     try:
         async with httpx.AsyncClient() as client:
             session = McpSession(client, server.base_url, token, name=AGENT)
             await session.open()
             try:
                 for query in queries:
-                    call = {"name": SEARCH_TOOL, "arguments": {"query": query}}
-                    result = await session.rpc("tools/call", call)
-                    if result.get("isError"):
-                        raise SystemExit(f"{SEARCH_TOOL} answered an error on {server.base_url}")
+                    result = await search_reply(session, query)
                     blocks = result.get("content") or []
-                    total += sum(
-                        len(b.get("text") or "") for b in blocks if b.get("type") == "text"
-                    )
+                    text += sum(len(b.get("text") or "") for b in blocks if b.get("type") == "text")
+                    hits += hit_chars(result)
             finally:
                 await session.close()
     finally:
         revoke(server, org, name)
-    return total / len(queries)
+    return text / len(queries), hits / len(queries)
 
 
 # ---------------------------------------------------------------- gates and defaults
@@ -552,17 +651,20 @@ def class_record(
     }
 
 
-def reply_ratio(classes: Mapping[str, Mapping[str, Any]]) -> tuple[float | None, list[str]]:
-    """Characters per `loom_search` reply at each class's default over those at `today`,
-    weighted by the class's queries, and the classes it covers: those measured at their
-    default. None when it covers none."""
+def reply_ratio(
+    classes: Mapping[str, Mapping[str, Any]], key: str = "reply_chars"
+) -> tuple[float | None, list[str]]:
+    """Characters per `loom_search` reply (`key`: of its text, or `hit_chars`, of the
+    windows it carries) at each class's default over those at `today`, weighted by the
+    class's queries, and the classes it covers: those measured at their default. None when
+    it covers none."""
     chosen = today = 0.0
     covered = []
     for c, rec in classes.items():
         arm, base = rec["arms"].get(str(rec["default"])), rec["arms"].get(TODAY)
         if arm is not None and base is not None:
-            chosen += arm["reply_chars"] * rec["n_queries"]
-            today += base["reply_chars"] * rec["n_queries"]
+            chosen += arm[key] * rec["n_queries"]
+            today += base[key] * rec["n_queries"]
             covered.append(c)
     return (chosen / today if today else None), covered
 
@@ -591,8 +693,9 @@ def stride_chars(classes: Mapping[str, Mapping[str, Any]], share: float) -> dict
 
 @dataclass
 class Run:
-    """One run: its two servers, its sizes and gate band, and the candidate's bound once a
-    refusal names it."""
+    """One run: its two servers, its sizes and gate band, how long a setting takes to reach
+    every candidate process (`spread_seconds`), and the candidate's bound once a refusal
+    names it."""
 
     candidate: Server
     baseline: Server
@@ -600,6 +703,7 @@ class Run:
     sizes: Sequence[int]
     band_pp: float
     model: str
+    spread_s: float
     run_id: str = field(default_factory=lambda: secrets.token_hex(4))
     # The candidate's window bound, once a refusal named it, and the sizes past it.
     bound: int | None = None
@@ -616,25 +720,24 @@ class Run:
             windows = check_corpus(server.post, self.org, ns, s.docs, tag)
             post = windows_seen(server.post, seen)
             report = search(post, self.org, ns, s.queries, s.qrels, params={})
-            queries = list(s.queries.values())
-            replies = asyncio.run(reply_chars(server, self.org, ns, queries))
+            text, hits = asyncio.run(replies(server, self.org, ns, list(s.queries.values())))
         scores = {row["id"]: row["metrics"] for row in report["queries"]}
-        measured = Arm(scores, windows, statistics.fmean(seen.values()) if seen else 0.0, replies)
+        per_window = statistics.fmean(seen.values()) if seen else 0.0
+        measured = Arm(scores, windows, per_window, text, hits)
         print(
             f"{cls} {arm}: n={len(scores)} nDCG@10 {measured.mean('ndcg@10'):.4f} recall@10 "
-            f"{measured.mean('recall@10'):.4f} reply characters {replies:.0f}",
+            f"{measured.mean('recall@10'):.4f} reply characters {text:.0f}",
             file=sys.stderr,
         )
         return measured
 
-    def sized(self, cls: ContentClass, s: ClassSet) -> dict[int, Arm]:
-        """One arm per size within the candidate's bound, with the class's window setting
+    def sized(self, cls: ContentClass, s: ClassSet, names: Sequence[str]) -> dict[int, Arm]:
+        """One arm per size within the candidate's bound, with the window settings `names`
         at that size; a size past the bound is dropped."""
-        name = setting_name(cls)
         arms: dict[int, Arm] = {}
         for size in self.sizes:
             if self.bound is None or size <= self.bound:
-                bound = set_window(self.candidate, name, size)
+                bound = set_windows(self.candidate, names, size, self.spread_s)
                 if bound is None:
                     arms[size] = self.arm(self.candidate, cls, str(size), s)
                     continue
@@ -643,15 +746,20 @@ class Run:
                 self.dropped.append(size)
         return arms
 
-    def measure(self, cls: ContentClass, s: ClassSet, row: Mapping[str, Any]) -> dict[str, Any]:
-        """The class's record, its window setting (`row`) put back as it was when its
-        arms end; no arm runs for a class with fewer than MIN_CLASS_QUERIES queries."""
-        current = int(row["default"])
+    def measure(
+        self, cls: ContentClass, s: ClassSet, rows: Mapping[str, Mapping[str, Any]]
+    ) -> dict[str, Any]:
+        """The class's record, each window setting its arms set put back as `rows` has it
+        when they end; no arm runs for a class with fewer than MIN_CLASS_QUERIES queries."""
+        current = int(rows[setting_name(cls)]["default"])
         if len(s.queries) < MIN_CLASS_QUERIES:
             return class_record(s, None, {}, current, self.band_pp)
         today = self.arm(self.baseline, cls, TODAY, s)
-        with restored(self.candidate, row):
-            sized = self.sized(cls, s)
+        names = window_names(cls)
+        with contextlib.ExitStack() as stack:
+            for name in names:
+                stack.enter_context(restored(self.candidate, rows[name]))
+            sized = self.sized(cls, s, names)
         return class_record(s, today, sized, current, self.band_pp)
 
     def record(
@@ -662,10 +770,13 @@ class Run:
         share: float,
         labels: str,
     ) -> dict[str, Any]:
-        """The run's record: figures only, no document, query or address."""
+        """The run's record: figures only, no document, query or address; partial until
+        every class is in."""
         ratio, covered = reply_ratio(classes)
+        hits, _ = reply_ratio(classes, "hit_chars")
         return {
             "run_id": self.run_id,
+            "partial": len(classes) < len(CLASSES),
             "embedder": self.model,
             "candidate": {k: candidate[k] for k in ("build_commit", "version")},
             "baseline_release": baseline["version"],
@@ -675,6 +786,7 @@ class Run:
             "margin_pp": MARGIN_PP,
             "classes": dict(classes),
             "reply_ratio": None if ratio is None else round(ratio, 4),
+            "hit_ratio": None if hits is None else round(hits, 4),
             "reply_classes": covered,
             "stride_share": share,
             "stride_chars": stride_chars(classes, share),
@@ -682,20 +794,38 @@ class Run:
         }
 
 
+def corpus_dirs(pairs: Sequence[tuple[ContentClass, Path]]) -> dict[ContentClass, Path]:
+    """The `--corpus` directories by class; refused when two name one class, since a class
+    reads one corpus."""
+    dirs: dict[ContentClass, Path] = {}
+    for label, root in pairs:
+        if label in dirs:
+            raise Stop(REFUSED, f"--corpus names {label} twice: give one corpus per class")
+        dirs[label] = root
+    return dirs
+
+
 def run(args: argparse.Namespace) -> int:
-    sets = class_sets(dict(args.corpus), args.replay)
+    sets = class_sets(corpus_dirs(args.corpus), args.replay)
     labels = replay_labels(args.replay)
+    args.out.parent.mkdir(parents=True, exist_ok=True)
     with httpx.Client() as client:
         candidate = Server(client, args.base_url, os.environ.get(args.token_env, ""))
         baseline = Server(client, args.baseline_url, os.environ.get(args.baseline_token_env, ""))
         cand, base = candidate.instrument(), baseline.instrument()
         model = same_embedder(cand, base)
         rows = window_rows(candidate, baseline)
-        r = Run(candidate, baseline, args.org, sorted(set(args.sizes)), args.gate_band, model)
-        classes = {c: r.measure(c, sets[c], rows[setting_name(c)]) for c in CLASSES}
-    record = r.record(classes, cand, base, float(rows[STRIDE_SHARE]["value"]), labels)
-    args.out.parent.mkdir(parents=True, exist_ok=True)
-    args.out.write_text(json.dumps(record, indent=1) + "\n")
+        sizes = sorted(set(args.sizes))
+        r = Run(
+            candidate, baseline, args.org, sizes, args.gate_band, model, spread_seconds(candidate)
+        )
+        share = float(rows[STRIDE_SHARE]["value"])
+        classes: dict[str, dict[str, Any]] = {}
+        for c in CLASSES:
+            classes[c] = r.measure(c, sets[c], rows)
+            # Written after each class, so a run that stops keeps the classes it finished.
+            record = r.record(classes, cand, base, share, labels)
+            args.out.write_text(json.dumps(record, indent=1) + "\n")
     print("\n".join(render(record)))
     check_replies(record["reply_ratio"])
     return 0
@@ -725,16 +855,19 @@ def render(record: Mapping[str, Any]) -> list[str]:
         cells += [_cell(arms.get(str(s))) for s in sizes]
         lines.append("| " + " | ".join([*cells, str(rec["default"]), rec["verdict"]]) + " |")
     lines.append("")
+    if record["partial"]:
+        lines.append(f"Partial: {len(record['classes'])} of {len(CLASSES)} classes measured")
     if record["dropped"]:
         dropped = ", ".join(map(str, record["dropped"]))
         lines.append(f"Past the candidate embedder's bound of {record['bound']} tokens: {dropped}")
-    ratio = record["reply_ratio"]
+    ratio, hits = record["reply_ratio"], record["hit_ratio"]
     if ratio is None:
         lines.append("Replies: no class was measured at its default")
     else:
         lines.append(
             f"Replies at the defaults: {ratio:.3f} x those at the character windows "
-            f"({', '.join(record['reply_classes'])})"
+            f"({', '.join(record['reply_classes'])}); the windows they carry: "
+            + ("none at the character windows" if hits is None else f"{hits:.3f} x")
         )
     steps = ", ".join(f"{c} {n:,}" for c, n in record["stride_chars"].items())
     lines.append(f"Characters per window step at the defaults: {steps or '—'}")
@@ -936,7 +1069,14 @@ def parser() -> argparse.ArgumentParser:
         help="the variable holding the baseline server's token",
     )
     r.add_argument("--org", default="bench")
-    r.add_argument("--corpus", type=corpus_arg, action="append", default=[], metavar="CLASS=DIR")
+    r.add_argument(
+        "--corpus",
+        type=corpus_arg,
+        action="append",
+        default=[],
+        metavar="CLASS=DIR",
+        help="a public corpus of one class, once per class",
+    )
     r.add_argument("--replay", type=Path, help="the directory export-replay wrote")
     r.add_argument(
         "--sizes",
@@ -944,6 +1084,8 @@ def parser() -> argparse.ArgumentParser:
         default=list(CANDIDATE_TOKENS),
         help=f"window sizes in tokens (default {','.join(map(str, CANDIDATE_TOKENS))})",
     )
+    # Not `add_gate_arguments`: its margin, calibration and failure-limit flags have nothing
+    # to act on here, since the margin is MARGIN_PP and every query has its scores.
     r.add_argument(
         "--gate-band",
         type=float,

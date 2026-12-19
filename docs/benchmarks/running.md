@@ -487,24 +487,27 @@ setting ([chunking](../architecture/chunking.md#defaults)): per content class, t
 size in the serving embedder's tokens that is not worse than the character windows it
 replaces, with the best nDCG@10 among those.
 
-It needs two servers that embed with the same model, and an admin token for each:
+It needs two servers that embed with the same model at the same width, and an admin token
+for each:
 
 - the candidate, a build that cuts token windows and serves nothing else, since the run sets
   its window settings for the whole deployment (`--base-url`, its token in `LOOM_API_KEY`);
 - the baseline, the last release before token windows, which cuts a 1,500-character window
   every 1,230 characters (`--baseline-url`, its token in `LOOM_BASELINE_API_KEY`).
 
-The run is refused when the two embed with different models, when the candidate lacks a
-window setting, and when the baseline has one.
+The run is refused when the two embed with different models or widths, when the candidate
+lacks a window setting, when the baseline has one, and when the baseline's
+`knowledge_chunk_size` and `knowledge_chunk_stride` are not 1,500 and 1,230.
 
 **Inputs.** BEIR directories (`corpus.jsonl`, `queries.jsonl`, `qrels/test.tsv`) that
 together hold at least 1,000 documents of each of the six classes:
 
-- `--corpus CLASS=DIR`, repeated: a public corpus of one class. A document is classed as a
-  text write is, by its text, its address and its discussion kind, so a code corpus's ids
-  carry their file extension (`src/app.py`), and each document of a `chat` or `transcript`
-  corpus is written as a discussion of that kind. A corpus is refused, with the share, when
-  `content_class` puts fewer than 90% of its documents in its class.
+- `--corpus CLASS=DIR`, once per class (a class given twice is refused): a public corpus of
+  that class. A document is classed as a text write is, by its text, its address and its
+  discussion kind, so a code corpus's ids carry their file extension (`src/app.py`), and
+  each document of a `chat` or `transcript` corpus is written as a discussion of that kind.
+  A corpus is refused, with the share, when `content_class` puts fewer than 90% of its
+  documents in its class.
 - `--replay DIR`: the replay set, the documents a [parity recording](#parity-replay) ranks,
   read from the deployment it was recorded against, and the recording's queries.
 
@@ -536,13 +539,18 @@ PYTHONPATH=$PWD .venv/bin/python bench/window_classes.py report bench/out/window
 A replay document is in the class `content_class` gives it, and a replay query in the class
 of its highest-graded document, judged on that class's documents alone. Per class, the arms
 are `today` on the baseline, then one arm per `--sizes` value (256, 320, 400 and 512 tokens
-by default) on the candidate with the class's setting at that size. Each arm ingests the
-class's documents into a fresh namespace, searches each query with `knowledge.search`
-(hybrid, `rerank: "none"`), asks `loom_search` the same queries over MCP under a token whose
-home is the namespace, and erases the namespace. A size the candidate refuses as past its
-embedder's limit less 10% is dropped, and the record names it. Each setting is put back as it
-was when its class ends, however the run ends; when that fails, the run prints the
-`loom settings` command that puts it back.
+by default) on the candidate with the class's setting at that size. For code, tables, chat
+and transcript the cjk setting takes the same size: the server windows CJK text of those
+classes at the smaller of the two windows, the class's own on a tie. A setting is in force
+once the candidate reports it and one `runtime_overrides_refresh_seconds` more has passed,
+by when every process has re-read it. Each arm ingests the class's documents into a fresh
+namespace, searches each query with `knowledge.search` (hybrid, `rerank: "none"`), asks
+`loom_search` the same queries over MCP under a token whose home is the namespace, and
+erases the namespace. A `loom_search` call that fails transiently (a rate limit, an HTTP 429
+or 5xx, a dropped connection) is tried up to four times. A size the candidate refuses as
+past its embedder's limit less 10% is dropped, and the record names it. Each setting is put
+back as it was when its class ends, however the run ends; when that fails, the run prints
+the `loom settings` command that puts it back.
 
 | Rule              | Value                                                                                                 |
 | ----------------- | ----------------------------------------------------------------------------------------------------- |
@@ -552,13 +560,21 @@ was when its class ends, however the run ends; when that fails, the run prints t
 | Under 300 queries | the verdict is `withheld`, no arm runs, and the catalog's default stays                               |
 | Replies           | characters per `loom_search` reply at the defaults, weighted by queries, at most 1.10 times `today`'s |
 
+The reply bound reads the whole text of each reply, its lines and envelope included, and
+the two arms run on different builds, so a change of the reply's format between them moves
+the ratio too. `hit_chars`, the characters of the windows each reply's structured result
+carries, and its ratio `hit_ratio` tell window growth apart.
+
 The record holds figures only, no document, query or address: per class and arm, nDCG@10,
-recall@10, characters per reply, the windows and the mean characters of those the searches
-returned, each size's two gates, then the class's default and verdict; and the reply ratio
-and each default's characters per window step (its mean characters per window times
-`knowledge_window_stride_share`). `report` prints the record as a table, followed by the
-settings whose default moves. Exit codes: 0 done, 2 an input refused, 3 a window setting not
-in force within 30 s, 4 replies past the bound, with the record written first.
+recall@10, characters per reply and of the windows it carries, the windows and the mean
+characters of those the searches returned, each size's two gates, then the class's default
+and verdict; and the reply ratios and each default's characters per window step (its mean
+characters per window times `knowledge_window_stride_share`). The run writes the record after
+each class, with `partial: true` until the last, so a run that stops keeps the classes it
+finished. `report` prints the record as a table, followed by the settings whose default
+moves. Exit codes: 0 done, 1 a run that failed after it started, 2 an input refused, 3 a
+window setting not in force within 30 s, 4 replies past the bound, with the record written
+first.
 
 A text write carries no turn map, so the run cuts chat and transcript windows at text
 boundaries, not at turns. To ship a run, set each moved default in
