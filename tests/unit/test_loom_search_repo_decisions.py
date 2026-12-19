@@ -874,6 +874,7 @@ async def test_a_later_page_says_a_hits_code_changed_on_its_plain_line(monkeypat
         tail=tail,
         namespaces_searched=["me"],
         namespaces_skipped=[],
+        tag_filter=[["repo:kj"], "exact_any", []],  # what a BASE first page parks
     )
 
     class _Parked:

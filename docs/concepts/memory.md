@@ -553,9 +553,9 @@ Every arrow is a new version; the old one stays in `loom.memory_versions`.
 
 ## Tags, entities and files
 
-- `tags` are free labels (`case:1234`, `kind:evidence`). A search filters on them
-  (`tags`, any one or with `tags_every` every one), leaves out rows carrying them
-  (`exclude_tags`), boosts with them (`tags_soft`), or sinks them (`demote_tags`). A namespace's
+- `tags` are free labels (`case:1234`, `kind:evidence`). A search filters on them (`tags`,
+  any one or with `tags_every` every one), leaves out rows carrying them (`exclude_tags`),
+  boosts with them (`tags_soft`), or sinks them (`demote_tags`). A namespace's
   `tag_registry` can attach retention, dedup and conflict policy to a tag. Tags keep the
   case they were written in: `memory.list` and `knowledge.list` match them in any case,
   and every other tag filter, `memory.search` and `memory.apply` included, matches them
