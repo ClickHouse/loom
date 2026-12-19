@@ -30,8 +30,9 @@ BUILTIN_PICK = "builtin:pick"
 # them. One CPU inference grows with each one: on one ONNX thread (two web workers on two
 # CPUs) 30 excerpts of 300 characters take about a second with minilm-l6. The default
 # pools are no larger (memory.search's top_k 5 times its rerank multiplier 6,
-# knowledge.search's rerank top 30, code.search's default rerank top 20); code.search's
-# pool of 50 for a reranker its request names is cut to it (`scored_top`).
+# knowledge.search's rerank top 30, code.search's default rerank top 20). The rerank cuts
+# any larger pool to it, and code.search's request pool of 50 and its default top are cut
+# to it in its plan too (`scored_top`), so its stage names only the units scored.
 LOCAL_RERANK_TOP = 30
 
 

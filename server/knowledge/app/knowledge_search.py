@@ -830,7 +830,9 @@ def _rerank_endpoint(input: KnowledgeSearchInput) -> str:
 
 
 def _rerank_pool(endpoint: str) -> int:
-    """The fused hits the reranker `endpoint` reorders; 0 with no reranker."""
+    """The fused hits handed to the reranker `endpoint`, which the legs fetch at least;
+    builtin:local scores the first 30 of them (`LOCAL_RERANK_TOP`), the rest following in
+    fused order. 0 with no reranker."""
     return settings.knowledge_search_rerank_top if endpoint else 0
 
 
