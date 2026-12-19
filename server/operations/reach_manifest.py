@@ -23,10 +23,12 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "blacklist.add": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "blacklist.list": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "blacklist.remove": (
@@ -110,7 +112,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "plugin_hook",
     ),
     "code.examples": ("sdk_method",),
-    "code.files": ("sdk_method",),
+    "code.files": (
+        "sdk_method",
+        "sdk_example",
+    ),
     "code.first_build": ("sdk_method",),
     "code.grep": (
         "sdk_method",
@@ -324,8 +329,14 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
-    "context.fetch": ("sdk_method",),
-    "context.offload": ("sdk_method",),
+    "context.fetch": (
+        "sdk_method",
+        "sdk_example",
+    ),
+    "context.offload": (
+        "sdk_method",
+        "sdk_example",
+    ),
     "context.pack": (
         "sdk_method",
         "sdk_example",
@@ -348,6 +359,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "conversation.get": (
         "sdk_method",
+        "sdk_example",
         "plugin_hook",
         "dashboard",
     ),
@@ -435,6 +447,11 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "deployment.status": (
+        "sdk_method",
+        "sdk_example",
+        "dashboard",
+    ),
     "entity.decide": (
         "sdk_method",
         "dashboard",
@@ -518,6 +535,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "grants.create": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "grants.invite": (
@@ -526,6 +544,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "grants.list": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "grants.list_invites": (
@@ -563,6 +582,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "inbox.register": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "insights.catalog": ("sdk_method",),
@@ -572,6 +592,11 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "insights.sql_access": (
         "sdk_method",
+        "dashboard",
+    ),
+    "instance.absorb": (
+        "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "instance.bundle.get_part": (
@@ -596,6 +621,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "instance.transfer.get": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "instance.transfer.list": (
@@ -726,6 +752,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "knowledge.list": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "knowledge.move": (
@@ -1014,6 +1041,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "memory.brief": ("sdk_method",),
     "memory.bulk_get": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "memory.bulk_set": (
@@ -1193,6 +1221,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "memory.pin": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "memory.promote": (
@@ -1577,10 +1606,16 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
-    "procedure.add": ("sdk_method",),
+    "procedure.add": (
+        "sdk_method",
+        "sdk_example",
+    ),
     "procedure.evolve": ("sdk_method",),
     "procedure.fork": ("sdk_method",),
-    "procedure.list": ("sdk_method",),
+    "procedure.list": (
+        "sdk_method",
+        "sdk_example",
+    ),
     "procedure.locate": ("sdk_method",),
     "procedure.match": ("sdk_method",),
     "procedure.record_run": ("sdk_method",),
@@ -1774,6 +1809,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "task.create": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "task.defer": (
@@ -1786,6 +1822,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "task.get": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "task.heartbeat": ("sdk_method",),

@@ -852,6 +852,15 @@
             ]
           }
         },
+        "deployment": {
+          "class": "DeploymentOps",
+          "methods": {
+            "status": [
+              "body",
+              "options"
+            ]
+          }
+        },
         "entity": {
           "class": "EntityOps",
           "methods": {
@@ -1065,6 +1074,10 @@
         "instance": {
           "class": "InstanceOps",
           "methods": {
+            "absorb": [
+              "body",
+              "options"
+            ],
             "bundle_get_part": [
               "body",
               "options"

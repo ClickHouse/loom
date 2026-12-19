@@ -142,6 +142,7 @@ module ClickHouse
         "decision.record" => OpSpec.new("decision.record", "decision", "record", true, false, "writer", "experimental", %w[org namespace agent user_id session_id run_id category scenario reasoning outcome alternatives confidence stage decision_maker caused_by influenced_by depends_on tags valid_at files source_class source_resource_id answered_via supersedes].freeze, %w[org namespace agent category scenario reasoning outcome].freeze),
         "decision.review" => OpSpec.new("decision.review", "decision", "review", true, false, "viewer", "experimental", %w[org namespace memory_id action if_match_sha256 fields reason note].freeze, %w[org namespace memory_id action].freeze),
         "decision.review_queue" => OpSpec.new("decision.review_queue", "decision", "review_queue", true, true, "viewer", "experimental", %w[org namespace origin source has_check_flags needs_evidence participant_mine window_days source_uri memory_key marked_wrong include_quotes limit cursor].freeze, %w[org namespace].freeze),
+        "deployment.status" => OpSpec.new("deployment.status", "deployment", "status", true, false, "platform_admin", "experimental", %w[moves_limit].freeze, [].freeze),
         "entity.decide" => OpSpec.new("entity.decide", "entity", "decide", true, false, "admin", "experimental", %w[org namespace decision entity other keep decision_id reason dry_run allow_identifier_mismatch allow_unknown].freeze, %w[org namespace decision].freeze),
         "entity.history" => OpSpec.new("entity.history", "entity", "history", true, true, "viewer", "experimental", %w[org namespace entity prefix decided_by gate_reason exclude_restored exclude_decided include_revoked only limit cursor].freeze, %w[org namespace].freeze),
         "erasure.export" => OpSpec.new("erasure.export", "erasure", "export", true, false, "admin", "stable", %w[org scope_type scope_value requester include_tombstoned section_limit].freeze, %w[org scope_type scope_value requester].freeze),
@@ -182,6 +183,7 @@ module ClickHouse
         "insights.catalog" => OpSpec.new("insights.catalog", "insights", "catalog", true, true, "viewer", "experimental", %w[org namespace].freeze, %w[org namespace].freeze),
         "insights.query" => OpSpec.new("insights.query", "insights", "query", true, true, "viewer", "experimental", %w[org namespace sql limit].freeze, %w[org namespace sql].freeze),
         "insights.sql_access" => OpSpec.new("insights.sql_access", "insights", "sql_access", true, true, "viewer", "experimental", %w[org namespace].freeze, %w[org namespace].freeze),
+        "instance.absorb" => OpSpec.new("instance.absorb", "instance", "absorb", false, false, "platform_admin", "experimental", %w[from_clickhouse clickhouse_password from_postgres postgres_password orgs source_secret live apply].freeze, %w[from_clickhouse].freeze, false),
         "instance.bundle.get_part" => OpSpec.new("instance.bundle.get_part", "instance", "bundle_get_part", true, false, "platform_admin", "experimental", %w[transfer_id seq].freeze, %w[transfer_id seq].freeze, false),
         "instance.bundle.put_part" => OpSpec.new("instance.bundle.put_part", "instance", "bundle_put_part", true, false, "platform_admin", "experimental", %w[transfer_id seq data_b64 last sha256].freeze, %w[seq data_b64].freeze, false),
         "instance.export" => OpSpec.new("instance.export", "instance", "export", false, false, "platform_admin", "experimental", %w[orgs namespaces].freeze, %w[orgs].freeze, false),
@@ -1563,6 +1565,15 @@ module ClickHouse
         end
       end
 
+      # The `deployment.*` operations.
+      class DeploymentOps < OpGroup
+        # `deployment.status` (platform_admin, Idempotency-Key, experimental).
+        # This deployment's shape, stores, memory authority and moves (platform admin).
+        def status(body = nil, request_options: nil, **fields)
+          call_op("deployment.status", body, fields, request_options)
+        end
+      end
+
       # The `entity.*` operations.
       class EntityOps < OpGroup
         # `entity.decide` (admin, Idempotency-Key, experimental).
@@ -1853,6 +1864,13 @@ module ClickHouse
 
       # The `instance.*` operations.
       class InstanceOps < OpGroup
+        # `instance.absorb` (platform_admin, no replay, experimental).
+        # Queue an absorb of another deployment's orgs, read from its stores: a plan, a pass
+        # Required: from_clickhouse.
+        def absorb(body = nil, request_options: nil, **fields)
+          call_op("instance.absorb", body, fields, request_options)
+        end
+
         # `instance.bundle.get_part` (platform_admin, Idempotency-Key, no replay, experimental).
         # One part of a stored bundle's tar, base64 (platform admin).
         # Required: transfer_id, seq.
@@ -4556,6 +4574,7 @@ module ClickHouse
         "cost" => CostOps,
         "curator" => CuratorOps,
         "decision" => DecisionOps,
+        "deployment" => DeploymentOps,
         "entity" => EntityOps,
         "erasure" => ErasureOps,
         "experiment" => ExperimentOps,
@@ -4660,6 +4679,10 @@ module ClickHouse
 
         def decision
           op_group("decision")
+        end
+
+        def deployment
+          op_group("deployment")
         end
 
         def entity

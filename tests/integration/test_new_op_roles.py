@@ -60,6 +60,7 @@ _REFUSES_AS: dict[str, tuple[int, str, dict[str, Any], str]] = {
 # the model wants filled, a field with a pattern, or a field the builder leaves out.
 _PAYLOADS: dict[str, dict[str, Any]] = {
     "cost.summary": {"from_date": "2026-01-01", "to_date": "2026-01-02"},
+    "instance.export": {"orgs": ["canary"]},
     "knowledge.bulk_add": {"entries": [{"content": "canary", "source_uri": "doc://canary"}]},
     "knowledge.query": {"datasets": [{"source_uri": "doc://canary.csv", "dataset_id": "canary"}]},
     "knowledge.query_history.add": {"databases": ["canary"]},

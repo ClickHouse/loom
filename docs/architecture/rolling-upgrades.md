@@ -11138,6 +11138,7 @@ in ClickHouse as before.
      `tests/unit/test_analysis_boundary.py`, `tests/unit/test_sql_surface.py`,
      `tests/unit/test_live_checklist_unit.py` and `tests/integration/test_analyst_profile.py`
      check N's side; the mixed-version gate does not check this rule.
+
 537. **Decision people tags carry through every write** (migration
      `298_decision_lineage.sql`, `DECISION_LINEAGE_MIGRATION` in
      `server/memory/domain/decision_schema.py`): the migration adds the
@@ -11189,6 +11190,35 @@ in ClickHouse as before.
      each is confirmed again, and its reading restores the retired copies.
      `tests/unit/test_knowledge_source_slack_follow.py` checks the gate; the
      mixed-version gate does not check this rule.
+
+539. **Deployment moves and absorbs** (`loom.deployment_moves`, `loom.move_partitions` and
+     the columns `source` and `sealed` on `loom.instance_transfers`, migration
+     `300_deployment_moves.sql`; under the Postgres authority `loom.absorb_copies`,
+     Postgres migration `125_absorb_copies.sql`; the transfer kind `absorb`; the op
+     `deployment.status`): N-1 neither reads nor writes the three tables, and its ledger
+     rows name their columns, so the two new columns take their empty defaults. N-1's
+     `instance.transfer.get` and `instance.transfer.list` validate a row's kind against a
+     `Literal` without `absorb` and would answer 500 on one (rule 3). So while any live
+     replica, in every deployment sharing the database, has a schema version below 299, or
+     no heartbeat has been read, `instance.absorb` answers 503 (`absorb_ready`), and no
+     absorb row exists while N-1 serves. N-1 answers `deployment.status` as an op it does
+     not serve. `loom deployment move` and `loom instance absorb` are N's commands: each
+     refuses stores whose migration ledgers differ from its own, a move copies with the
+     source stopped, and an absorb runs its last pass so. N's boot refuses stores a move
+     recorded as moved (`server/core/moved_away.py`); a build before N does not read that
+     record, so a moved deployment's old stores stay stopped. A source an absorb fenced
+     whole stays fenced only while it runs N or later: a build before N does not read the
+     record that fences it. The orgs an absorb suspended in a source that keeps others
+     stay refused by N-1 too, whose gate and workers refuse an org its org directory holds
+     suspended. N-1 reads an absorb's transfer as it reads its own: its list and get answer
+     500 on the kind, and its worker runs a queued one as an upload. So before a rollback,
+     wait for every absorb to end and delete its record, which `instance.transfer.delete`
+     keeps (as `deleted`, or as a `cancelled` job) until its TTL: under the ClickHouse
+     authority `DELETE FROM loom.instance_transfers WHERE kind = 'absorb'`, and
+     under the Postgres authority, where a transfer is a job (rule 304),
+     `DELETE FROM loom.jobs WHERE kind = 'instance_transfer' AND payload->>'kind' = 'absorb'`.
+     `tests/unit/test_instance_absorb_op.py` checks the refusal; the mixed-version gate
+     does not check this rule.
 
 ## What checks them
 

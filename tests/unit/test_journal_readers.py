@@ -48,6 +48,10 @@ _READERS = {
     ("server/cli/authority_mover.py", "_TORN_HEADS"): _MOVER,
     ("server/cli/authority_mover.py", "_INSERT_HEADS"): _MOVER,
     ("server/cli/authority_mover.py", "verify_scope"): _MOVER,
+    ("server/cli/authority_switch.py", "_switch_postgres"): (
+        "the offline switch takes each namespace's generation from the revisions the mover "
+        "copied into the table"
+    ),
 }
 _WRITERS = {
     ("server/memory/store/pg_memory.py", "redact"): (

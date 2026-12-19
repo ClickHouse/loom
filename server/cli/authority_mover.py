@@ -150,7 +150,7 @@ async def ch_record(ch: Any) -> dict[str, Any]:
     if ch_authority["authority"] == "migrating":
         raise Refused(
             "ClickHouse records `migrating`: the switch has begun; finish it with "
-            "`loom authority migrate --apply`, or undo it with `--abort`"
+            "`loom authority switch --apply`, or undo it with `loom authority switch --abort`"
         )
     if ch_authority["authority"] != "clickhouse":
         raise Refused(f"this deployment's memory authority is already {ch_authority['authority']}")
@@ -1922,6 +1922,15 @@ class Report:
         self.skipped.update(copied.skipped)
         self.left_out += copied.left_out
         self.replaced += copied.replaced
+
+    def not_copied(self) -> str:
+        """What the pass read and left out, for its report."""
+        skipped = ", ".join(f"{t} {n}" for t, n in self.skipped.items() if n) or "none"
+        return (
+            f"not copied: {self.left_out} deleted document heads an erasure reached; rows "
+            f"Postgres cannot store or may not index: {skipped}; orgs whose name Postgres "
+            f"cannot store, whose refusals are skipped: {self.unstorable_orgs}"
+        )
 
 
 # The default deadline of a pass's fingerprint reads (`--fingerprint-timeout`). One read
