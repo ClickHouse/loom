@@ -172,6 +172,38 @@ def test_memory_versions_are_those_written_with_a_record_or_stating_it() -> None
     }
 
 
+def test_a_copy_of_a_record_s_text_is_that_record_s_whatever_is_stamped_after_it() -> None:
+    """Fails when a version that copies r1's text is given by its stamp to a record stamped
+    after it: a closed record written with no row of its own, after a pin of the head."""
+    a = _sha("Use cron")
+    history = [
+        Version(100, a),  # written with r1
+        Version(110, a),  # a pin copies r1's text
+    ]
+    records = [
+        RecordStamp("r1", 105, json.dumps(_payload("Use cron")), "decision"),
+        # A history version written after the pin, with no row of its own.
+        RecordStamp("h", 115, json.dumps(_payload("Use files")), "decision"),
+    ]
+    assert versions_of_records(history, records) == {"r1": (100, 110), "h": ()}
+
+
+def test_a_record_whose_first_version_moved_past_a_copy_takes_none_of_its_versions() -> None:
+    """Fails when a record rewritten above the key's versions, so its first stamp is now
+    past r2's copies, takes the latest of them by its stamp."""
+    a, b = _sha("Use cron"), _sha("Use the queue")
+    history = [
+        Version(100, a),  # written with r1, whose text was emptied since
+        Version(200, b),  # written with r2
+        Version(300, b),  # a pin copies r2's text
+    ]
+    records = [
+        RecordStamp("r1", 350, json.dumps(_payload("")), "decision"),
+        RecordStamp("r2", 205, json.dumps(_payload("Use the queue")), "decision"),
+    ]
+    assert versions_of_records(history, records) == {"r1": (), "r2": (200, 300)}
+
+
 def test_a_version_without_a_content_hash_maps_by_its_stamp_only() -> None:
     history = [Version(100, ""), Version(200, "")]
     records = [RecordStamp("r1", 150, "{}", "decision"), RecordStamp("r2", 210, "not json", "x")]

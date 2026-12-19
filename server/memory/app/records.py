@@ -863,7 +863,9 @@ async def restamp_records(
     holds at another version than the one read, or made active while the head is a record
     the call leaves, is left (`pg_records.restamp_heads`). Answers the records rewritten:
     one stored at a version other than its change's `read_version`, or moved during the
-    call, is left and logged, so its caller reads again."""
+    call, is left and logged, so its caller reads again. A call any of whose changes sets
+    a status leaves every record when it leaves one, so a swap of the active record never
+    lands half."""
     if not changes:
         return 0
     _schema_id, field_defs, field_map = await _active_schema(org, namespace, schema)
@@ -875,6 +877,9 @@ async def restamp_records(
         for rid, c in changes.items()
         if rid in stored and c.read_version in (None, stored[rid].version)
     }
+    swaps = any(c.status is not UNSET for c in changes.values())
+    if swaps and len(todo) < len(changes):
+        todo = {}  # a status change lands with the rest of its call or not at all
     now = naive_utc_now()
     values = {rid: _restamped(stored[rid], c, now) for rid, c in todo.items()}
     live = (active - set(values)) | {
@@ -908,7 +913,15 @@ async def restamp_records(
             for rid, v in values.items()
         ]
         held = await pg_records.restamp_heads(
-            org, namespace, schema, memory_key, rows, field_rows, read_versions, scrub=scrub
+            org,
+            namespace,
+            schema,
+            memory_key,
+            rows,
+            field_rows,
+            read_versions,
+            scrub=scrub,
+            whole=swaps,
         )
         values = {rid: v for rid, v in values.items() if rid not in held.left}
         if scrub:

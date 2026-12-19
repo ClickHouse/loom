@@ -1,6 +1,6 @@
 """Active typed records of loom.memory_records: reads, and the supersede and kind record
 tombstone copies; and the reads of a decision key's record history, of its rows inside a
-read scope and of the namespaces holding it."""
+read scope, of its writer's versions and of the namespaces holding it."""
 
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ from server.memory.domain.decision_schema import PROPOSED_TAG, SCHEMA_NAME
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON, ANONYMIZED_SHA
 from server.memory.domain.pr_block_select import KeyRowFacts
 from server.memory.domain.record_kinds import ASSESSED_FIELDS, ASSESSMENT
+from server.memory.domain.redaction_lineage import Version
 from server.memory.domain.temporal_sql import served_status_sql
 from server.memory.store.sql import _SEQUENTIAL
 
@@ -709,6 +710,36 @@ async def first_versions(
     params = {"org": org, "ns": namespace, "schema": schema, "keys": sorted(set(keys))}
     rows = await query_all_sliced(ch or _default_client(), _FIRST_VERSIONS, params, "keys")
     return {str(r["rid"]): int(r["first_version"]) for r in rows}
+
+
+# Every version each writer holds of its key, with its content hash, over the sort key's
+# prefix and with no cap: the stamps the key's records are matched to
+# (`redaction_lineage.versions_of_records`), so no older copy of a record's text is missed.
+_WRITER_VERSIONS = """
+SELECT memory_key, version, toStringCutToZero(content_sha256) AS sha
+FROM loom.memory_versions
+WHERE org = {org:String}
+  AND namespace = {ns:String}
+  AND (agent, user_id, session_id, memory_key)
+      IN {ids:Array(Tuple(String, String, String, String))}"""
+
+
+async def writer_versions(
+    org: str,
+    namespace: str,
+    writers: Iterable[tuple[str, str, str, str]],
+    *,
+    ch: _CHClient | None = None,
+) -> dict[str, list[Version]]:
+    """Key -> every version of it its writer holds, with its content hash, in no order, for
+    each `(agent, user_id, session_id, memory_key)` of `writers`, bound a slice at a time.
+    A version read twice is listed twice."""
+    params = {"org": org, "ns": namespace, "ids": sorted(set(writers))}
+    rows = await query_all_sliced(ch or _default_client(), _WRITER_VERSIONS, params, "ids")
+    out: dict[str, list[Version]] = {}
+    for r in rows:
+        out.setdefault(str(r["memory_key"]), []).append(Version(int(r["version"]), str(r["sha"])))
+    return out
 
 
 async def active_decision_records(

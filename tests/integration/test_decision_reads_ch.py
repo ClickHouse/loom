@@ -284,8 +284,8 @@ async def test_a_closed_record_joins_the_key_and_leaves_its_active_one(org: str)
 
 async def test_a_rewrite_keeps_the_id_and_sets_only_what_it_names(org: str) -> None:
     """Fails when a rewrite mints a record, drops a stored `valid_to`, status or
-    `tombstoned_at` it did not name, ignores one it named, or lets a key hold two active
-    records."""
+    `tombstoned_at` it did not name, ignores one it named, lets a key hold two active
+    records, or lands half of a status swap whose other record moved since its read."""
     key = await _decide(org, f"Where audit logs live {uuid.uuid4().hex[:6]}")
     rid, record = await _active(org, key)
     closed = await _closed(org, key, record, said=utc_now() - timedelta(days=2))
@@ -308,6 +308,14 @@ async def test_a_rewrite_keeps_the_id_and_sets_only_what_it_names(org: str) -> N
         await record_app.restamp_records(
             org, NS, SCHEMA_NAME, key, {closed: record_app.RecordChange(record, status="active")}
         )
+    read = {r: int(v["version"]) for r, v in (await _records(org, key)).items()}
+    half = {
+        closed: record_app.RecordChange(record, status="active", read_version=read[closed] - 1),
+        rid: record_app.RecordChange(record, status="superseded", read_version=read[rid]),
+    }
+    assert await record_app.restamp_records(org, NS, SCHEMA_NAME, key, half) == 0
+    stored = await _records(org, key)
+    assert {r: stored[r]["state"] for r in stored} == {closed: "superseded", rid: "active"}
     swap = {
         closed: record_app.RecordChange(record, status="active", valid_to=None),
         rid: record_app.RecordChange(record, status="superseded", valid_to=ends),
@@ -476,7 +484,7 @@ async def test_the_erasure_form_deletes_every_lower_row_with_one_statement_a_tab
 async def test_stamp_versions_empties_only_the_quotes_of_the_versions_named(org: str) -> None:
     """Fails when a version stamp leaves a quote that supports only stamped versions, empties
     another version's quote, empties the speaker while a quote of another version stays,
-    or keeps it once no quote is left."""
+    keeps it once no quote is left, or rewrites an edge it changes nothing on."""
     key = await _decide(org, f"Who reviews schema changes {uuid.uuid4().hex[:6]}")
     rid, record = await _active(org, key)
     closed = await _closed(org, key, record, said=utc_now() - timedelta(days=1))
@@ -494,6 +502,10 @@ async def test_stamp_versions_empties_only_the_quotes_of_the_versions_named(org:
     (once,) = (await decision_sources.edges_of_decisions(org, [edge.key]))[edge.key]
     assert [(q.text, q.record_id) for q in once.quotes] == [("One reviewer", rid)]
     assert (once.speaker, once.speaker_keys, once.cause) == ("Ben", ("k-ben",), "redact")
+    # Stamped again, the edge holds nothing of that version: it is not rewritten.
+    assert await stamp(org, edge.key, [closed], active_id=rid, cause="again") == 0
+    (still,) = (await decision_sources.edges_of_decisions(org, [edge.key]))[edge.key]
+    assert (still.version, still.cause) == (once.version, "redact")
     # The last quote goes with the second version, and the speaker with it.
     assert await stamp(org, edge.key, [rid], active_id=rid, cause="redact") == 1
     (twice,) = (await decision_sources.edges_of_decisions(org, [edge.key]))[edge.key]

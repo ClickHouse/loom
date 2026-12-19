@@ -2,7 +2,8 @@
 against recording stores: the head replace runs inside its removal path, so the strict
 governance guard counts no bypass, and a record the authority holds at another version
 than ClickHouse's copy, or one made active while the head is a record the call leaves, is
-left in both stores. The statements run against Postgres in
+left in both stores, and so is every record of a call that sets a status when one is
+left. The statements run against Postgres in
 tests/integration/test_decision_records_pg.py."""
 
 from __future__ import annotations
@@ -155,11 +156,29 @@ async def test_a_record_a_newer_write_replaced_is_left_in_both_stores(stores: _S
     assert stores.clickhouse == []
 
 
-async def test_a_record_made_active_beside_another_head_is_left(stores: _Stores) -> None:
-    """Fails when a change that makes R2 active swaps out a head the call does not rewrite:
-    the authority's head is the key's current record, whatever ClickHouse read."""
+async def test_a_record_made_active_beside_another_head_leaves_the_whole_swap(
+    stores: _Stores,
+) -> None:
+    """Fails when a change that makes R2 active swaps out a head the call does not rewrite
+    (the authority's head is the key's current record, whatever ClickHouse read), or when
+    the swap's other half, R1 leaving active, lands without it."""
     stores.head = (OTHER, 7)
     swap = {R2: _change(status="active"), R1: _change(status="superseded")}
-    assert await record_app.restamp_records("acme", "team", "decision", KEY, swap) == 1
-    assert "DELETE FROM loom.records" not in stores.log
-    assert stores.clickhouse == [R1]
+    assert await record_app.restamp_records("acme", "team", "decision", KEY, swap) == 0
+    assert not [s for s in stores.log if s.startswith(("DELETE", "INSERT", "UPDATE"))]
+    assert stores.clickhouse == []
+
+
+async def test_a_swap_whose_promoted_record_moved_is_left_in_both_stores(
+    stores: _Stores,
+) -> None:
+    """Fails when a swap built from a stale read of R2 still lands R1 superseded: the
+    authority's head would be deleted with none written, and the key would hold no active
+    record."""
+    swap = {
+        R1: _change(status="superseded", read_version=2),
+        R2: _change(status="active", read_version=0),
+    }
+    assert await record_app.restamp_records("acme", "team", "decision", KEY, swap) == 0
+    assert not [s for s in stores.log if s.startswith(("DELETE", "INSERT", "UPDATE"))]
+    assert stores.clickhouse == []

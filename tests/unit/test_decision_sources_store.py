@@ -195,8 +195,9 @@ def _stamped(edge: LineageEdge, ids: list[str], active: str | None = None) -> An
 
 def test_a_version_stamp_takes_each_quote_whose_versions_it_names_all_of() -> None:
     """Fails when a stamp keeps a quote that supports only stamped versions (an untagged
-    one included), takes one another version still holds, or keeps the speaker once no
-    quote is left or no other version is supported."""
+    one included), takes one another version still holds, keeps the speaker once no
+    quote is left or no other version is supported, or rewrites an edge it changes
+    nothing on."""
     tagged = _edge(
         quotes=(_said("two", "v1"), _said("one", "v2")),
         record_ids=("v1", "v2"),
@@ -211,8 +212,15 @@ def test_a_version_stamp_takes_each_quote_whose_versions_it_names_all_of() -> No
 
     # An untagged quote supports the edge's versions: it goes with the last of them.
     shared = replace(tagged, quotes=(_said("both"),))
-    assert _stamped(shared, ["v1"]) == (["both"], "Ben", ["k-ben"])
+    assert _stamped(shared, ["v1"]) is None
     assert _stamped(shared, ["v1", "v2"]) == ([], "", [])
+    # Every quote another version holds and the speaker kept: nothing to rewrite.
+    other = replace(tagged, quotes=(_said("one", "v2"), _said("two", "v2")))
+    assert _stamped(other, ["v1"]) is None
+    # A speaker no quote is left to label goes; an edge with neither is left alone.
+    bare = replace(tagged, quotes=())
+    assert _stamped(bare, ["v1"]) == ([], "", [])
+    assert _stamped(replace(bare, speaker="", speaker_keys=()), ["v1"]) is None
     alone = replace(tagged, quotes=(_said("only"),), record_ids=("v1",))
     assert _stamped(alone, ["v1"]) == ([], "", [])
 

@@ -15,9 +15,12 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Any, Final
 
-from server.memory.domain.decision_schema import BASES, MAKER_TAG, OWNER_TAG, Basis
+from server.memory.domain.decision_schema import BASES, MAKER_TAG, OWNER_TAG
+from server.memory.domain.decision_schema import Basis as Basis  # re-exported: a people type
 from server.memory.domain.lineage import EXTRACTOR_AGENT
 
+# The people fields of a decision, each with a `<field>_basis` record key.
+PEOPLE_FIELDS: Final = ("decision_maker", "owner", "due")
 # The decision extractor: a decision maker it stored is no person, and reads as none.
 MINING_PROCESS: Final = EXTRACTOR_AGENT
 # not a setting: the longest name a ref keeps, as quoted or sent

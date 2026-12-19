@@ -629,9 +629,10 @@ def _unstamped(
 ) -> tuple[Any, ...] | None:
     """`edge`'s `_STAMPED` values with every quote whose versions are all of `record_ids`
     gone, with the check flags on them, and with no speaker once no quote remains or the
-    edge supports no other version; None when the edge supports none of `record_ids`. A
-    quote naming no version supports the edge's versions: its `record_ids`, or the key's
-    active one (`active_id`) on an edge that names none."""
+    edge supports no other version; None when the edge supports none of `record_ids` or
+    the stamp would change none of its quotes, flags, speaker and person keys. A quote
+    naming no version supports the edge's versions: its `record_ids`, or the key's active
+    one (`active_id`) on an edge that names none."""
     gone = set(record_ids)
     versions = set(edge.record_ids) or ({active_id} if active_id else set())
     held = [{q.record_id} if q.record_id else versions for q in edge.quotes]
@@ -649,6 +650,8 @@ def _unstamped(
         if f.quote_index is None or f.quote_index in moved
     ]
     labelled = bool(kept) and bool(supported - gone)
+    if not dropped and (labelled or not (edge.speaker or edge.speaker_keys)):
+        return None  # nothing to empty
     speaker, keys = (edge.speaker, list(edge.speaker_keys)) if labelled else ("", [])
     return (quotes_to_json(kept), flags_to_json(flags), speaker, keys, cause)
 
@@ -676,8 +679,8 @@ async def stamp_versions(
     keys of an edge left with no quote or supporting no other version; each edge keeps its
     address, state and `record_ids` and takes `cause`. A quote naming no version supports
     its edge's versions, the key's active record (`active_id`) on an edge that names none.
-    Answers the edges whose stamp landed: an edge rewritten since its read is left for the
-    caller's next read."""
+    An edge the stamp would not change is not rewritten. Answers the edges whose stamp
+    landed: an edge rewritten since its read is left for the caller's next read."""
     if not record_ids:
         return 0
     client = ch or _default_client()

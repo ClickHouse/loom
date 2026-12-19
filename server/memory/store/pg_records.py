@@ -361,14 +361,17 @@ def _left(
     held: Sequence[tuple[str, int]],
     head_id: str | None,
     read_versions: Mapping[str, int],
+    *,
+    whole: bool,
 ) -> set[str]:
     """The records of `rows` a rewrite leaves: each the authority holds (`held`, the head's
     and the pending jobs' record ids and versions) at another version than the one read,
-    and a row made active while the head is a record the rewrite does not take."""
+    and a row made active while the head is a record the rewrite does not take. With
+    `whole` (the call sets a status) leaving one leaves them all."""
     left = {rid for rid, v in held if rid in rows and v != read_versions[rid]}
     if head_id is not None and (head_id not in rows or head_id in left):
         left |= {rid for rid, r in rows.items() if _active(r)}
-    return left
+    return set(rows) if whole and left else left
 
 
 class HeadRestamp(NamedTuple):
@@ -389,6 +392,7 @@ async def restamp_heads(
     read_versions: Mapping[str, int],
     *,
     scrub: bool,
+    whole: bool,
 ) -> HeadRestamp:
     """A record rewrite's Postgres step, before its ClickHouse insert: under the key's
     record lock, in one transaction, the held head rewritten from `rows` (the call's new
@@ -401,8 +405,10 @@ async def restamp_heads(
     ClickHouse, where the caller read the records, lags the authority, so the step leaves
     a record the authority holds at a version other than its `read_versions` one (the
     head, or a pending job's row) and a row made active while the head is another record
-    the call does not rewrite: the call was built from a state a newer write replaced. A
-    head replaced this way serves in place of the rows it drops (`store.superseded`)."""
+    the call does not rewrite: the call was built from a state a newer write replaced. With
+    `whole`, a call that sets a status, leaving one row leaves every row, so the head is
+    never deleted for a swap whose other half is left. A head replaced this way serves in
+    place of the rows it drops (`store.superseded`)."""
     if not rows or not _storable(org, namespace, schema, memory_key):
         return HeadRestamp(frozenset(), [])
     by_id = {str(r["record_id"]): r for r in rows}
@@ -423,7 +429,7 @@ async def restamp_heads(
             head_id = None if head is None else str(head["rid"])
             if head is not None:
                 held.append((str(head_id), int(head["version"])))
-            left = _left(by_id, held, head_id, read_versions)
+            left = _left(by_id, held, head_id, read_versions, whole=whole)
             kept = {rid: r for rid, r in by_id.items() if rid not in left}
             active = next((r for r in kept.values() if _active(r)), None)
             if head_id in kept:

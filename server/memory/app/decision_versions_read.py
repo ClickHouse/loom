@@ -12,7 +12,6 @@ key's record history answers it. Every statement runs as a decision statement
 from __future__ import annotations
 
 import asyncio
-import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -20,13 +19,13 @@ from typing import Any, Final
 
 from server.core.ch import decision_reads
 from server.core.datetimes import as_aware_utc
-from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.memory.app.decisions import parse_record_json
 from server.memory.domain import decision_versions
 from server.memory.domain.decision_people import People, read_people
 from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.lineage import LineageEdge, MemoryKey, Quote
 from server.memory.domain.redaction_lineage import RecordStamp, Version, versions_of_records
-from server.memory.store import decision_proposals, decision_sources, records, upstream_reads
+from server.memory.store import decision_proposals, decision_sources, records
 from server.memory.store.decision_proposals import Proposal
 from server.memory.store.records import KindRecord
 
@@ -65,14 +64,6 @@ class VersionRead:
     source_gone: bool = False
     scrubbed: bool = False
     proposal: bool = False  # a pending proposal, listed after the versions
-
-
-def _record(text: str) -> dict[str, Any]:
-    try:
-        parsed = json.loads(text or "{}")
-    except ValueError:
-        return {}
-    return parsed if isinstance(parsed, dict) else {}
 
 
 def _edge(e: LineageEdge) -> EdgeRead:
@@ -125,7 +116,7 @@ def key_versions(
     out = []
     for stamp in decision_versions.oldest_first(stamps):
         r = by_id[stamp.record_id]
-        record = _record(r.record_json)
+        record = parse_record_json(r.record_json)
         out.append(
             VersionRead(
                 version_id=r.record_id,
@@ -150,7 +141,7 @@ def key_versions(
 
 def proposal_version(p: Proposal, writer_agent: str) -> VersionRead:
     """A pending proposal as a version entry, with its source as its one edge."""
-    record = _record(p.record_json)
+    record = parse_record_json(p.record_json)
     return VersionRead(
         version_id=p.proposal_id,
         said_at=p.said_at,
@@ -210,10 +201,10 @@ async def _page(
         return {}
     named = sorted(writers)
     member: list[MemoryKey] = [(namespace, *writers[k], k) for k in named]
-    held, edges, (ladder, _cut), first, proposals = await asyncio.gather(
+    held, edges, histories, first, proposals = await asyncio.gather(
         records.kind_record_history(org, namespace, SCHEMA_NAME, [(k, *writers[k]) for k in named]),
         decision_sources.edges_of_decisions(org, member),
-        upstream_reads.ladder_versions(org, namespace, named, scope=WHOLE_NAMESPACE, states=False),
+        records.writer_versions(org, namespace, [(*writers[k], k) for k in named]),
         records.first_versions(org, namespace, SCHEMA_NAME, named),
         _pending(org, namespace, named, with_proposals),
     )
@@ -224,16 +215,11 @@ async def _page(
     out: dict[str, list[VersionRead]] = {}
     for k in named:
         agent, user_id, session_id = writers[k]
-        history = [
-            Version(v.version, v.content_sha256)
-            for v in ladder.get(k, [])
-            if (v.agent, v.user_id, v.session_id) == writers[k]
-        ]
         out[k] = key_versions(
             agent,
             by_key.get(k, []),
             edges.get((namespace, agent, user_id, session_id, k), []),
-            history,
+            histories.get(k, []),
             first,
         )
         out[k] += [

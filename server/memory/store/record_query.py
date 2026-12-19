@@ -206,7 +206,7 @@ _AS_OF_SOURCE = """
     SELECT memory_key, record_id,
            argMaxIf(tuple(memory_id, record_json, status, valid_at, valid_to, tombstoned_at,
                           created_at, version, user_id), version, version <= {k:UInt64}) AS s,
-           argMax(record_json, version) AS latest_json,
+           argMax(cityHash64(record_json), version) AS latest_hash,
            min(version) AS first_version,
            minIf(version, version > {k:UInt64}) AS next_version,
            argMax(tombstoned_at IS NOT NULL, version) AS retired_now
@@ -218,7 +218,7 @@ _AS_OF_SOURCE = """
 _AT_K = f"""
     SELECT memory_key, record_id, s.1 AS memory_id, s.2 AS record_json, s.3 AS status,
            s.4 AS valid_at, s.5 AS valid_to, s.6 AS tombstoned_at, s.7 AS created_at,
-           s.8 AS version, s.9 AS user_id, latest_json, first_version, next_version,
+           s.8 AS version, s.9 AS user_id, latest_hash, first_version, next_version,
            retired_now
     FROM ({_AS_OF_SOURCE})"""
 
@@ -282,7 +282,7 @@ def _build_record_query_at(
     if terms:
         rows = f"{_FIELDS_PASS}{' AND '.join(_row_terms(terms))})"
         held = " AND ".join(_json_terms(terms, "r.record_json"))
-        fields = f" AND if(r.record_json = r.latest_json, {rows}, {held})"
+        fields = f" AND if(cityHash64(r.record_json) = r.latest_hash, {rows}, {held})"
     sql = (
         "SELECT toString(r.record_id) AS rid, r.memory_key AS memory_key, "
         "ifNull(toString(r.memory_id), '') AS mid, r.record_json AS record_json, "

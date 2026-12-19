@@ -211,8 +211,8 @@ def test_a_record_rewritten_since_the_bound_is_judged_by_the_json_it_served() ->
         ],
     )
     sql, params = _build_record_query_at(input, _K, None)
-    assert "argMax(record_json, version) AS latest_json" in sql
-    rows, held = sql.split("if(r.record_json = r.latest_json, ", 1)[1].split(", (", 1)
+    assert "argMax(cityHash64(record_json), version) AS latest_hash" in sql
+    rows, held = sql.split("if(cityHash64(r.record_json) = r.latest_hash, ", 1)[1].split(", (", 1)
     assert rows.startswith("r.record_id IN (") and "f.value_string = {v0:String}" in rows
     assert "JSONExtractString(r.record_json, {fn0:String})" in held
     assert "= {v0:String}" in held and ">= {v1:Float64}" in held and "f." not in held

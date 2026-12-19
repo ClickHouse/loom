@@ -834,9 +834,10 @@ Two reads serve every consumer, each as a decision statement (`ch.decision_reads
 - `decision_versions_read.versions` answers every version of a key held by an active
   record, oldest first, keys in batches of 1,000: its texts, its people fields, its edges
   (those whose `record_ids` or quotes name it; an edge that names none supports the active
-  version) and the memory versions that hold its text (the one written with its record and
-  every one stating it, `redaction_lineage.versions_of_records`), and optionally the
-  key's pending proposals after them.
+  version) and the memory versions that hold its text (every one stating it, and the one
+  written with its record when no record states that one,
+  `redaction_lineage.versions_of_records`, over every version its writer holds of the
+  key), and optionally the key's pending proposals after them.
 - `decision_people_read.naming` answers the decision keys of some namespaces whose rows
   not deleted carry a people tag of any of a set of person keys, with the fields that
   matched, by `(namespace, key)` after a keyset cursor, served by the `tags_skip` bloom
@@ -855,14 +856,16 @@ read at an earlier time serves what it served then. With `scrub`, the erasure fo
 records' rows below the new version in the three record tables and the conflict rows
 naming them are then deleted, one lightweight `DELETE` per table for the call, and an
 emptied required field is written `absent`. A change that would leave the key two active
-records is refused. Under the Postgres memory authority the key's held head and the
-pending `record.publish` rows of the records are rewritten first, under the key's record
-lock, and a record the authority holds at another version than the one read, or one
-made active while the head is a record the call leaves, is left for its caller to read
-again. `decision_sources.stamp_versions` empties the quotes that support only some
-versions (a quote naming no version supports its edge's versions, or the key's active
-record on an edge that names none) and, on an edge left with no quote or supporting no
-other version, the speaker and its person keys.
+records is refused, and a call that sets a status lands whole or leaves every record, so
+a swap of the active record never lands half. Under the Postgres memory authority the
+key's held head and the pending `record.publish` rows of the records are rewritten
+first, under the key's record lock, and a record the authority holds at another version
+than the one read, or one made active while the head is a record the call leaves, is
+left for its caller to read again. `decision_sources.stamp_versions` empties the quotes
+that support only some versions (a quote naming no version supports its edge's
+versions, or the key's active record on an edge that names none) and, on an edge left
+with no quote or supporting no other version, the speaker and its person keys; an edge
+the stamp would not change is not rewritten.
 
 ## Storage and rolling upgrades
 
