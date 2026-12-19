@@ -252,6 +252,9 @@ def test_payment_and_identity_numbers_are_labelled_on_write(
         "expire_reason": "",
         "valid_at": None,
         "valid_to": None,
+        # no recheck time: never due, and the cadence is left out
+        "recheck_at": None,
+        "recheck_due": False,
         "temporal_anchor": None,
         "temporal_confidence": 0.0,
         "pinned": False,
