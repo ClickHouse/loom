@@ -468,9 +468,11 @@ def publish_audit_subject(
 ) -> dict[str, Any]:
     """What a publish's audit row records, never a case's text or id: the suite, what
     the publish was made from and what it answered, counts of what the document covers
-    and holds, and the length and keyed hash of its cases as sent. A document list the
-    request stated is counted; one it left out is absent, and so are the pins when no
-    case holds one. No pin's key or path is recorded: only how many there are."""
+    and holds, and the length and keyed hash of its cases as a revision stores them
+    before pin resolution (`pin_rules.stored`: no `pins` on a case that holds none, each
+    pin's namespace emptied, the pins sorted). A document list the request stated is
+    counted; one it left out is absent, and so are the pins when no case holds one. No
+    pin's key or path is recorded: only how many there are."""
     document = suites.canonical([pin_rules.stored(case.model_dump()) for case in input.cases])
     pins = sum(len(case.pins) for case in input.cases)
     stated = {

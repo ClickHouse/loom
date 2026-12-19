@@ -126,14 +126,15 @@ A case drifts when an item it pins now holds another digest, or no longer exists
 `knowledge.suites.get` serves the ids of the revision's drifted cases in `drifted`. A
 drifted case's outcome is no evidence: [the results](#read-the-results-of-a-proposal)
 and the answer of a submit leave it out of `passed`, `failed` and `unavailable` and count
-it in `drifted`, and a set with a drifted case is never `satisfied`. A new revision of an item with the same digest
-is no drift. A drifted case stays drifted until a publish pins the current evidence: send
-its pins with an empty `revision` (`loom suites publish --repin`, or **Pin current
-evidence** in the dashboard), and record results for the new revision. A pin whose item
-is gone cannot be pinned again: the publish answers `pin_not_found`. Remove that pin from
-the suite file (`loom suites show <suite> --namespace <namespace> --out suite.json`, edit
-the case's `pins`, then `loom suites publish suite.json --namespace <namespace> --apply`),
-or remove the case.
+it in `drifted`, and a set with a drifted case is never `satisfied`. A new revision of
+an item with the same digest is no drift. A drifted case stays drifted until a publish
+pins the current evidence: send its pins with an empty `revision`
+(`loom suites publish --repin`, or **Pin current evidence** in the dashboard), and
+record results for the new revision. A pin whose item is gone cannot be pinned again:
+the publish answers `pin_not_found`. Remove that pin from the suite file
+(`loom suites show <suite> --namespace <namespace> --out suite.json`, edit the case's
+`pins`, then `loom suites publish suite.json --namespace <namespace> --apply`), or
+remove the case.
 
 A pin is refused with 422 and the case and the field named, before anything is stored:
 
@@ -606,27 +607,32 @@ has no panel.
 
 The panel opens with the state, then names the suite and its current revision:
 
-| State       | The panel says                                                                    |
-| ----------- | --------------------------------------------------------------------------------- |
-| `satisfied` | **4 of 4 passed · revision 5**, drawn as a neutral mark and never as a success.   |
-| `failed`    | **1 failed**                                                                      |
-| `missing`   | **No results yet**, or **1 could not run** when the newest set holds such a case. |
-| `outdated`  | **Results are for other content or an earlier revision**                          |
+| State                   | The panel says                                                                    |
+| ----------------------- | --------------------------------------------------------------------------------- |
+| `satisfied`             | **4 of 4 passed · revision 5**, drawn as a neutral mark and never as a success.   |
+| `failed`                | **1 failed**                                                                      |
+| `missing`               | **No results yet**, or **1 could not run** when the newest set holds such a case. |
+| `missing` or `outdated` | **1 drifted: pin current evidence** when a case of the revision drifted.          |
+| `outdated`              | **Results are for other content or an earlier revision**                          |
 
 With a deciding set it shows who recorded the set, when, and every pair of its `config`,
 the `model` first, and "2 earlier result sets, 1 failed" when older sets exist. A table
-then lists the cases, 20 at a time: regressed first, then failed, could not run, fixed
-and unchanged. A row gives the case's id and prompt, its kind, the baseline and the
-candidate outcome as **Passed**, **Failed** or **Could not run**, and the change: **Regressed**,
-**Fixed**, **Unchanged** (the case does not tell the two apart), **Could not run** or
-**No baseline**. A case's id opens the row to its expected behaviour or rubric, or to
-the statement it withdraws, read from the revision the results name.
+then lists the cases, 20 at a time: regressed first, then failed, drifted, could not
+run, fixed and unchanged. A row gives the case's id and prompt, its kind, the baseline
+and the candidate outcome as **Passed**, **Failed** or **Could not run**, and the
+change: **Regressed**, **Fixed**, **Unchanged** (the case does not tell the two apart),
+**Could not run** or **No baseline**. A drifted case's change reads **Drifted**, left
+out of the counts, whatever its outcome. A case's id opens the row to its expected
+behaviour or rubric, or to the statement it withdraws, read from the revision the
+results name.
 
 Under the table the panel names each kind the suite holds no case of, and says what a
 pass does and does not say. Without a deciding set it says that a runner records
-results and links to [Record results from a runner](#record-results-from-a-runner). When
-the suite stopped covering the key after the list was read, it says **No regression
-suite covers this key** and links to the Regression suites page.
+results and links to [Record results from a runner](#record-results-from-a-runner).
+When a case drifted it says instead to pin the current evidence first, since results
+count only at the revision that publish writes, and opens the suite's page. When the
+suite stopped covering the key after the list was read, it says **No regression suite
+covers this key** and links to the Regression suites page.
 
 The panel decides nothing for a suite that is not required: both decisions work the same
 whatever it shows. For a [required](#require-passing-results) suite whose results the
@@ -763,17 +769,17 @@ current revision answers 409 `CHECKS_REQUIRED` and stores nothing:
 hash to send to `knowledge.suites.submit_results`; a client never computes it.
 `drifted` counts the suite's cases whose [pinned evidence](#evidence-pins) changed or is
 gone. Results cannot clear them, so for an entry with `drifted` above 0 the message
-names first the re-pin that an acceptance's `reason` names above, then results for the
-hash at the new revision that publish writes. A token
-narrowed to one user or session reads `state` as `""` and no counts. For a row graded
-`high` whose value the request did not carry (a restore, a copy, a move) the hash is
-`""`. After a copy or a move, read the row the request named with `memory.get_by_id` for
-it. After a restore the key holds no live row: read `memory.history` of the key and take
-the `content_sha256` of its newest version. A write that stores no new text is never
-held: a delete, a pin of the same value, a tag, a lock, an expiry. `namespace.rollback`
-and `namespace.restore` check everything they would write before their first write: one
-held key answers the 409 for the whole call and nothing is written, and a rollback's dry
-run lists the held keys
+names first the re-pin, the same steps an acceptance's `reason` names above, as an
+administrator's step, then results for the hash at the new revision that publish
+writes. A token narrowed to one user or session reads `state` as `""` and no counts.
+For a row graded `high` whose value the request did not carry (a restore, a copy, a
+move) the hash is `""`. After a copy or a move, read the row the request named with
+`memory.get_by_id` for it. After a restore the key holds no live row: read
+`memory.history` of the key and take the `content_sha256` of its newest version. A
+write that stores no new text is never held: a delete, a pin of the same value, a tag,
+a lock, an expiry. `namespace.rollback` and `namespace.restore` check everything they
+would write before their first write: one held key answers the 409 for the whole call
+and nothing is written, and a rollback's dry run lists the held keys
 ([rolling a namespace back](memory/history-and-provenance.md#rolling-a-namespace-back-namespacerollback)).
 When the suites cannot be read, a write of new text answers 503 `BACKEND_UNAVAILABLE`
 and a write that stores none still goes through.

@@ -715,18 +715,28 @@ class ChecksRequiredError(LoomServerError):
         self.args = (self.message,)
 
 
-def suite_repin_remedy(suite: str, drifted: int) -> str:
-    """What clears the drifted cases of a required suite, as a refusal words it: only a
-    publish that pins the current evidence, and a pin of evidence that is gone is
-    removed first, since a re-pin of it answers `pin_not_found`. The suite's namespace
-    stays a placeholder: the caller acts in the namespace it called."""
+def _cases_drifted(drifted: int) -> str:
     cases = f"{drifted} case" if drifted == 1 else f"{drifted} cases"
+    return f"{cases} drifted: the pinned evidence changed or is gone"
+
+
+def _repin_commands(suite: str) -> str:
+    """The CLI's re-pin of `suite`, whole. The suite's namespace stays a placeholder: the
+    caller acts in the namespace it called."""
     return (
-        f"{cases} drifted: the pinned evidence changed or is gone. Pin the current evidence "
-        "on the Regression suites page (Pin current evidence), or run "
         f"`loom suites show {suite} --namespace <namespace> --out suite.json`, then "
-        "`loom suites publish suite.json --namespace <namespace> --repin --apply`; "
-        "for evidence that is gone, remove its pin or its case from suite.json first"
+        "`loom suites publish suite.json --namespace <namespace> --repin --apply`"
+    )
+
+
+def suite_repin_remedy(suite: str, drifted: int) -> str:
+    """What clears the drifted cases of a required suite, as a reviewer reads it: only a
+    publish that pins the current evidence, and a pin of evidence that is gone is
+    removed first, since a re-pin of it answers `pin_not_found`."""
+    return (
+        f"{_cases_drifted(drifted)}. Pin the current evidence on the Regression suites "
+        f"page (Pin current evidence), or run {_repin_commands(suite)}; for evidence that "
+        "is gone, remove its pin or its case from suite.json first"
     )
 
 
@@ -739,21 +749,30 @@ def _checks_required_message(wire: list[dict[str, Any]], hash_read: str) -> str:
     state = f", {first['state']}" if first["state"] else ""
     # A narrowed token is served no counts, so its entry names no drift.
     drifted = first.get("drifted") or 0
+    # The re-pin is the administrator's step, as the results are: the writer reading the
+    # refusal may not be the one who acts.
+    repin = (
+        "pins the current evidence (Pin current evidence on the Regression suites page, or "
+        f"{_repin_commands(first['suite'])}, with any pin whose evidence is gone, or its "
+        "case, removed from suite.json first), then "
+        if drifted
+        else ""
+    )
     at = " at the new revision" if drifted else ""
     if first["content_sha256"]:
         act = (
-            f"an administrator of the namespace records passing results{at} for content hash "
-            f"{first['content_sha256']} with knowledge.suites.submit_results"
+            f"an administrator of the namespace {repin}records passing results{at} for "
+            f"content hash {first['content_sha256']} with knowledge.suites.submit_results"
             f"{' (source_uri)' if document else ''}, then send the same write again"
         )
     else:
         act = (
             f"read {hash_read} for its content hash; an administrator of the namespace "
-            f"records passing results{at} for it with knowledge.suites.submit_results, then "
-            "send the same write again"
+            f"{repin}records passing results{at} for it with "
+            "knowledge.suites.submit_results, then send the same write again"
         )
     if drifted:
-        act = f"{suite_repin_remedy(first['suite'], drifted)}; then {act}"
+        act = f"{_cases_drifted(drifted)}; {act}"
     more = len(wire) - 1
     one, many = ("document is", "documents are") if document else ("key is", "keys are")
     rest = f"; {more} more {one if more == 1 else many} held" if more else ""

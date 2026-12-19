@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -422,7 +421,9 @@ async def test_a_drift_read_fetches_only_the_values_of_rows_that_moved(
     """Fails when a drift read fetches the value of a row still at the version its pins
     stored, or skips the fetch of a row at another version or redacted at the same one
     (a redaction rewrites a version in place), or when a publish's resolution, which
-    stores no digest yet, reads anything but the values."""
+    stores no digest yet, or a read under the Postgres authority, whose heads come whole
+    either way, reads anything but the values."""
+    from server.core import pg
     from server.core.hashing import served_content_sha256
     from server.memory.app import handlers
 
@@ -451,19 +452,21 @@ async def test_a_drift_read_fetches_only_the_values_of_rows_that_moved(
     resolved = await pin_reads._memories("acme", "team", {"same": {}})
     assert resolved == {"same": Current("7", served_content_sha256({"k": "same"}))}
     assert asked == [("values", ["same"])]
+    asked.clear()
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    under_pg = await pin_reads._memories("acme", "team", {"same": {"7": _SHA_A}})
+    assert under_pg == {"same": Current("7", served_content_sha256({"k": "same"}))}
+    assert asked == [("values", ["same"])]
 
 
 @pytest.mark.asyncio
 async def test_the_version_read_picks_the_row_the_value_read_picks_with_no_value(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when the read of a pinned key's version filters other rows than the read of
-    its value, in either store, or selects any part of a value: a pin would then be
-    compared with a row the value read does not serve."""
-    from server.core import pg
+    """Fails when the read of a pinned key's version filters or picks other rows than the
+    locate of its value, or selects any part of a value: a pin would then be compared
+    with a row the value read does not serve."""
     from server.memory.app.handlers import namespace_head_versions, namespace_rows_by_keys
-    from server.memory.store import pg_memory
-    from server.memory.store.reads import WILDCARD_KEY_ORDER
     from tests.unit.ch_fake import RecordingCH
 
     rows = [
@@ -474,37 +477,15 @@ async def test_the_version_read_picks_the_row_the_value_read_picks_with_no_value
     ch = RecordingCH().on("FROM loom.memory FINAL", rows).install(monkeypatch)
     versions = await namespace_head_versions("acme", "team", ["a", "b", "c"])
     assert versions == {"a": (7, False), "b": (8, True)}
-    (locate,) = ch.statements("FROM loom.memory FINAL")
-    assert "user_id = {scope_uid:String}" in locate.sql
-    assert "session_id = {scope_sid:String}" in locate.sql
-    assert (locate.params["scope_uid"], locate.params["scope_sid"]) == ("-", "-")
-    assert "sensitivity != 'high'" in locate.sql and "{agent:String}" not in locate.sql
-    assert f"ORDER BY memory_key ASC, {WILDCARD_KEY_ORDER} LIMIT 1 BY memory_key" in locate.sql
-    assert "value" not in locate.sql
+    (version_read,) = ch.statements("FROM loom.memory FINAL")
+    assert "value" not in version_read.sql.split("FROM", 1)[0]
 
-    calls: list[tuple[Any, ...]] = []
-
-    async def _heads(*args: Any, **kwargs: Any) -> dict[str, dict[str, Any]]:
-        calls.append((args, kwargs))
-        return {}
-
-    monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(pg_memory, "heads_for_identity", _heads)
-    assert await namespace_head_versions("acme", "team", ["a"]) == {}
-    assert await namespace_rows_by_keys("acme", "team", ["a"]) == []
-    versions_call, values_call = calls
-    assert versions_call == values_call
-
-    async def _answered(*_a: Any, **_k: Any) -> dict[str, dict[str, Any]]:
-        return {
-            "a": {"version": 7, "redacted_at": None, "status": "active"},
-            "b": {"version": 8, "redacted_at": datetime(2026, 1, 2), "status": "active"},
-            "c": {"version": 9, "redacted_at": None, "status": "proposed"},
-        }
-
-    monkeypatch.setattr(pg_memory, "heads_for_identity", _answered)
-    versions = await namespace_head_versions("acme", "team", ["a", "b", "c"])
-    assert versions == {"a": (7, False), "b": (8, True)}
+    ch = RecordingCH().on("FROM loom.memory FINAL", []).install(monkeypatch)
+    assert await namespace_rows_by_keys("acme", "team", ["a", "b", "c"]) == []
+    value_locate = ch.statements("FROM loom.memory FINAL")[0]
+    # Everything after the column list is the same statement with the same parameters.
+    assert version_read.sql.split("FROM", 1)[1] == value_locate.sql.split("FROM", 1)[1]
+    assert version_read.params == value_locate.params
 
 
 def test_a_stored_case_parses_back_with_its_pins() -> None:

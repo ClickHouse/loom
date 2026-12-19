@@ -10708,9 +10708,9 @@ in ClickHouse as before.
      `checks` and a held write's entries without `drifted`, and N's clients read the
      absent field as no drift; while both serve, an N-1 replica counts a drifted case's
      outcome where N leaves it out, so the two may answer another state for one content
-     until the rollout ends. After a rollback, a
-     publish made from N-1's `get` drops the pins of the cases it sends, and the stored
-     pins of earlier revisions apply again once N serves.
+     until the rollout ends. After a rollback, a publish made from N-1's `get` drops the
+     pins of the cases it sends, and the stored pins of earlier revisions apply again
+     once N serves.
      `tests/unit/test_knowledge_suites.py` checks the gate and the constant against the
      migration's file name, and the mixed-version gate does not check this rule
      ([regression suites](regression-suites.md#rolling-upgrades)).

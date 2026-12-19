@@ -186,9 +186,9 @@ rows (`namespace_rows_by_keys`), which serves no row graded `high` and no pendin
 proposal; and the code index's live file rows for a file. A pin's answer therefore
 never depends on who asks. Of a key several agents hold at the namespace level, the pin
 follows the row a read with no agent filter serves, the newest, so a newer write by any
-agent reads as drift. Under the Postgres authority the document and memory
-reads go to Postgres, so a write ClickHouse has not received yet does not read as drift.
-A memory row is read only for its version and the digest of its value: the value is
+agent reads as drift. Under the Postgres authority the document and memory reads go to
+Postgres, so a write ClickHouse has not received yet does not read as drift. A memory
+row is read only for its version and the digest of its value: the value is
 never kept, logged or served. A resolution fetches each pinned row's value and hashes it
 as `memory.get` does, rather than taking the stored `content_sha256` with no value: the
 stored hash differs from the served one for some values (an object with a null member),
@@ -196,13 +196,13 @@ and a row stored without a hash has none, so only the served hash gives every pi
 digest a read of that version answers. A drift read, which a covered write, an
 acceptance, the proposals listing and `get` each make, first reads each pinned key's
 row by its key columns alone (`namespace_head_versions`), one statement a batch of 200
-keys under the same filters and pick as the value read. A version row changes in place
-only by a redaction, so a row still at a version the pins stored, and not redacted,
-serves the value they hashed, and their digest stands. Only the values of the other
-keys, written, deleted or redacted since the publish, are fetched and hashed. Under the
-ClickHouse authority a pinned key that did not change therefore costs no value read,
-whatever the size of its value; under the Postgres authority the heads come whole from
-Postgres, and an unchanged key's value is not hashed.
+keys built from the same locate as the value read, so the two pick the same row. A
+version row changes in place only by a redaction, so a row still at a version the pins
+stored, and not redacted, serves the value they hashed, and their digest stands. Only
+the values of the other keys, written, deleted or redacted since the publish, are
+fetched and hashed. A pinned key that did not change therefore costs no value read,
+whatever the size of its value. Under the Postgres authority a head comes whole either
+way, so the drift read makes one read of the rows and hashes every value.
 
 A case drifts when an item it pins now holds another digest, or no longer exists; a new
 revision with the same digest is no drift. `knowledge.suites.get` reads the current
@@ -583,13 +583,14 @@ A row more than one of them refuses answers the earliest one's refusal.
   authorities. `detail.held` lists up to 50 held keys with the suite, its revision, the
   state, the counts and the content hash that results are recorded under, and
   `detail.held_total` counts them all. When the first entry counts drifted cases, the
-  message names the publish that pins the current evidence before the results, which
-  count only at the revision that publish writes: a submit cannot clear drift. A token
-  narrowed below the namespace is served no state and no counts, and the hash of a row graded `high` is served only to a request
-  that carried the row's value. Any other request reads it: a copy or a move from the
-  row it named, a restore from the key's newest version in `memory.history`, since the
-  key holds no live row. No audit row is written for a pass or a refusal: the write's
-  own audit row and the result sets reconstruct both.
+  message names the publish that pins the current evidence, as an administrator's step,
+  before the results, which count only at the revision that publish writes: a submit
+  cannot clear drift. A token narrowed below the namespace is served no state and no
+  counts, and the hash of a row graded `high` is served only to a request that carried
+  the row's value. Any other request reads it: a copy or a move from the row it named, a
+  restore from the key's newest version in `memory.history`, since the key holds no live
+  row. No audit row is written for a pass or a refusal: the write's own audit row and
+  the result sets reconstruct both.
 - **An acceptance.** `memory.proposal_decide` keeps its own read, so its answer is the
   per-key `checks_required` above. A requirement published during the call is met at the
   commit: the keys it holds are answered `checks_required`, and the others are written.
@@ -1003,9 +1004,8 @@ replica runs the migration that marks the build that stores pins, and while the 
 cannot be read. A publish without pins lands on either build with the same stored text,
 because the newer build stores no empty `pins`. The older build answers `get`,
 `results` and `submit_results` without `drifted`, which the newer clients read as no
-drift. After a rollback,
-a publish made from the older build's `get` drops the pins of the cases it sends
-([rule 520](rolling-upgrades.md#the-rules)).
+drift. After a rollback, a publish made from the older build's `get` drops the pins of
+the cases it sends ([rule 520](rolling-upgrades.md#the-rules)).
 
 A result set about a document follows the same rule and waits on the same migration. A
 build without the `target_kind` column names its own columns when it inserts a set, so

@@ -660,10 +660,16 @@ async def namespace_head_versions(
 ) -> dict[str, tuple[int, bool]]:
     """The version of the row `namespace_rows_by_keys` answers for each of `keys`, and
     whether a redaction rewrote it at that version, read with no part of its value: a
-    row at a version read before, and not redacted, serves the value it served then."""
+    row at a version read before, and not redacted, serves the value it served then.
+    ClickHouse only (`head_versions_by_keys`): under the Postgres authority, which reads
+    whole heads either way, read the rows with `namespace_rows_by_keys`."""
     import server.memory.store as memory_repo
 
-    rows = await memory_repo.head_versions_by_keys(org, namespace, keys, scope=_NAMESPACE_OWN)
+    # The same arguments as `namespace_rows_by_keys`: the two locate the same row.
+    wide = memory_repo.Identity(org=org, namespace=namespace, agent="*")
+    rows = await memory_repo.head_versions_by_keys(
+        wide, keys, scope=_NAMESPACE_OWN, exclude_high_sensitivity=True
+    )
     return {
         str(r["memory_key"]): (int(r["version"]), bool(r["redacted"]))
         for r in rows

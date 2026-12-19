@@ -9,8 +9,9 @@ copy of an assigned source nobody verified within the bound. Each read goes thro
 store that serves the item, Postgres-aware where the item's store is, so a write
 ClickHouse has not received yet does not read as drift. A memory row is read only to
 find its version and the digest of its value: no value is kept, logged or served. A
-drift read fetches a pinned row's value only when the row is not at a version its pins
-stored, or was redacted: a version row changes in place only by a redaction.
+drift read under ClickHouse fetches a pinned row's value only when the row is not at a
+version its pins stored, or was redacted: a version row changes in place only by a
+redaction.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ from collections.abc import Mapping, Sequence
 from itertools import batched
 
 from server.code.app import memory_links
+from server.core import pg
 from server.core.hashing import served_content_sha256
 from server.core.naming import SENTINEL
 from server.core.repo_base import _CHClient
@@ -43,15 +45,17 @@ async def _documents(org: str, namespace: str, stored: Stored) -> dict[str, Curr
 
 
 async def _memories(org: str, namespace: str, stored: Stored) -> dict[str, Current]:
-    """The current version and served digest of each key. A row still at a version its
-    pins stored, and not redacted, serves the value they hashed, so with stored pins one
-    statement of key columns finds the rows, and only the others' values are fetched."""
+    """The current version and served digest of each key. Under ClickHouse, with stored
+    pins, one statement of key columns finds the rows first: a row still at a version
+    its pins stored, and not redacted, serves the value they hashed, so only the others'
+    values are fetched. The Postgres authority reads whole heads either way, so there one
+    read of the rows serves every key."""
     # Imported here: the memory write path reads the suites through this module.
     from server.memory.app.handlers import namespace_head_versions, namespace_rows_by_keys
 
     current: dict[str, Current] = {}
     moved = list(stored)
-    if any(stored.values()):
+    if any(stored.values()) and not pg.enabled():
         heads = await namespace_head_versions(org, namespace, moved)
         moved = []
         for key, (version, redacted) in heads.items():

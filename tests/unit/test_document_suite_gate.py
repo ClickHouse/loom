@@ -330,16 +330,16 @@ def test_a_held_text_keeps_its_drifted_cases_in_the_refusal_and_the_sync_record(
     assert error.extra["held"][0]["drifted"] == 2
     # Results cannot clear drift: the message names the re-pin, then results for the
     # address at the revision it writes.
-    assert (
+    assert error.message.startswith(
         f"'{URI}' is held by required regression suite 'billing' (revision 3, missing): "
-        + ("2 cases drifted: the pinned evidence changed or is gone. Pin the current evidence ")
-        in error.message
+        "2 cases drifted: the pinned evidence changed or is gone; an administrator of the "
+        "namespace pins the current evidence (Pin current evidence on the Regression suites "
+        "page, or `loom suites show billing --namespace <namespace> --out suite.json`, then "
     )
-    assert "`loom suites show billing --namespace <namespace> --out suite.json`" in error.message
     assert error.message.endswith(
-        "first; then an administrator of the namespace records passing results at the new "
-        f"revision for content hash {NEW} with knowledge.suites.submit_results (source_uri), "
-        "then send the same write again."
+        "removed from suite.json first), then records passing results at the new revision "
+        f"for content hash {NEW} with knowledge.suites.submit_results (source_uri), then "
+        "send the same write again."
     )
     for message in (
         ChecksRequiredError([_held()], narrowed=False).message,

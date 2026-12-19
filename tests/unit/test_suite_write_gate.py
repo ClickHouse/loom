@@ -496,21 +496,29 @@ def test_a_drifted_hold_names_the_re_pin_before_the_results() -> None:
     held = gate.hold(pair, drifted, high=False, identity=())
     assert ChecksRequiredError([held]).message == (
         "'deploy_window' is held by required regression suite 'deploys' (revision 3, "
-        "missing): 2 cases drifted: the pinned evidence changed or is gone. Pin the current "
-        "evidence on the Regression suites page (Pin current evidence), or run "
-        "`loom suites show deploys --namespace <namespace> --out suite.json`, then "
-        "`loom suites publish suite.json --namespace <namespace> --repin --apply`; for "
-        "evidence that is gone, remove its pin or its case from suite.json first; then an "
-        "administrator of the namespace records passing results at the new revision for "
-        f"content hash {'c' * 64} with knowledge.suites.submit_results, then send the same "
-        "write again."
+        "missing): 2 cases drifted: the pinned evidence changed or is gone; an administrator "
+        "of the namespace pins the current evidence (Pin current evidence on the Regression "
+        "suites page, or `loom suites show deploys --namespace <namespace> --out "
+        "suite.json`, then `loom suites publish suite.json --namespace <namespace> --repin "
+        "--apply`, with any pin whose evidence is gone, or its case, removed from "
+        "suite.json first), then records passing results at the new revision for content "
+        f"hash {'c' * 64} with knowledge.suites.submit_results, then send the same write "
+        "again."
     )
     high = gate.hold(pair, Check(_SUITE, _REVISION, "missing", drifted=1), high=True, identity=())
-    assert ChecksRequiredError([high]).message.endswith(
-        "first; then read the row with memory.get_by_id for its content hash; an "
-        "administrator of the namespace records passing results at the new revision for it "
-        "with knowledge.suites.submit_results, then send the same write again."
+    message = ChecksRequiredError([high]).message
+    assert message.startswith(
+        "'deploy_window' is held by required regression suite 'deploys' (revision 3, "
+        "missing): 1 case drifted: the pinned evidence changed or is gone; read the row "
+        "with memory.get_by_id for its content hash; an administrator of the namespace pins "
+        "the current evidence ("
     )
+    assert message.endswith(
+        "removed from suite.json first), then records passing results at the new revision "
+        "for it with knowledge.suites.submit_results, then send the same write again."
+    )
+    # The re-pin is worded as the administrator's step, never as the writer's.
+    assert "Pin the current evidence" not in message and "; then " not in message
     narrowed = ChecksRequiredError([held], narrowed=True).message
     undrifted = gate.hold(pair, Check(_SUITE, _REVISION, "missing"), high=False, identity=())
     for message in (narrowed, ChecksRequiredError([undrifted]).message):
