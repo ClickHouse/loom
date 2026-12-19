@@ -12,11 +12,13 @@ the gap are read from Postgres:
 - `memory.bulk_set` commits when none of them is one of its verdicts' peers or can
   be a peer of any entry (`gap_is_clear`) and starts over otherwise.
 
-A gap row is ruled out when it cannot count as a peer (`could_be_peer`), by its type,
-its key, or a vector clearly farther than the check reaches, measured on this process's
-copy of the vectors it committed or on ClickHouse's copy once the row is published; a
-row near the reach is never ruled out on the local copy. A policy generation that moved
-(a blacklist or access change) always sends the write back to its check.
+A gap row is ruled out when it cannot count as a peer (`could_be_peer`), by its type, its
+key, or a vector clearly farther than the check reaches, measured on this process's copy of
+the vectors it committed; a row near the reach is never ruled out on the local copy. Outside
+the transaction, a row another process committed is measured on the vectors its commit
+staged in Postgres while ClickHouse lacks its search document, and on ClickHouse's copy once
+it is published (`_measure`). A policy generation that moved (a blacklist or access change)
+always sends the write back to its check.
 """
 
 from __future__ import annotations
@@ -54,7 +56,7 @@ _recent: TtlCache[tuple[*IdentityKey, int], list[float]] = TtlCache(
     fresh_s=_CHECK_S,
 )
 # Stored vectors are lower precision than these: a row this close to the reach is
-# measured on ClickHouse's copy, as a fresh check would measure it.
+# measured on the stored copy (`_measure`), as a fresh check would measure it.
 _LOCAL_MARGIN = 0.02
 # The confirm running for each (org, sorted namespaces or None) a search waits on.
 _confirms: SingleFlight[tuple[str, tuple[str, ...] | None], list[unconfirmed.Stored]] = (
@@ -270,6 +272,16 @@ async def _gap(
     return None if rows is None else (through, rows)
 
 
+def _newest_by_key(rows: list[dict[str, Any]]) -> dict[KeyInNamespace, dict[str, Any]]:
+    """Each key's newest revision among `rows`."""
+    newest: dict[KeyInNamespace, dict[str, Any]] = {}
+    for r in rows:
+        ident = key_in_namespace(r)
+        if ident not in newest or int(r["version"]) >= int(newest[ident]["version"]):
+            newest[ident] = r
+    return newest
+
+
 async def _measure(
     org: str,
     namespace: str,
@@ -279,20 +291,39 @@ async def _measure(
     gap: list[dict[str, Any]],
     deadline: float,
 ) -> list[list[float] | None]:
-    """The rows' vectors as ClickHouse stores them, the embedder's own model's, once it
-    holds every revision of their keys in the `gap`: a revision that copies its key's
-    content (an unpin, a status change) carries no search document of its own, so the
-    vector is the earlier revision's. Other keys' revisions are not waited for.
-    ProjectionBehindError when the write's admission `deadline` passes first."""
+    """The rows' vectors as ClickHouse stores them, the embedder's own model's: those of the
+    search document the newest revision of each row's key in the `gap` serves. A revision
+    that copies its key's content (an unpin, a status change) carries no search document of
+    its own, so the vector is the earlier revision's.
+
+    A key whose document is still staged (`loom.memory_vector_stage`, written by its commit
+    and deleted once ClickHouse holds the document) is measured on the stage, with no wait.
+    For the other keys the write waits until ClickHouse holds every search document their
+    gap revisions owe, then reads ClickHouse's copy: a key published since owes none and is
+    read at once. Nothing else is waited for: not a copy's memory row, not a retirement of
+    older vectors (it tombstones only the versions below its own), not other keys'
+    revisions. ProjectionBehindError when the write's admission `deadline` passes first."""
     from server.embedding import get_embedder
 
-    keys = {key_in_namespace(r) for r in rows}
-    seqs = [int(g["seq"]) for g in gap if key_in_namespace(g) in keys]
-    await wait_searchable(org, namespace, through, seqs=seqs, deadline=deadline)
-    stored = await embeddings.live_vectors(
-        org, namespace, list(keys), model=get_embedder().model_name
-    )
-    return [stored.get(key_in_namespace(r)) for r in rows]
+    model = get_embedder().model_name
+    newest = _newest_by_key(gap)
+    keys = list(dict.fromkeys(key_in_namespace(r) for r in rows))
+    # A delete, a 'high' or a redacted revision serves no document, so its key is not looked
+    # up on the stage: it is read from ClickHouse once its other gap revisions' documents
+    # are there, and its answer cannot make the row a peer.
+    served = [
+        k for k in keys if newest[k].get("tombstoned_at") is None and pg_memory.embedded(newest[k])
+    ]
+    staged = await pg_memory.staged_vectors(org, namespace, [newest[k] for k in served], model)
+    vectors = {k: v for k, v in zip(served, staged, strict=True) if v is not None}
+    unstaged = {k for k in keys if k not in vectors}
+    if unstaged:
+        seqs = [int(g["seq"]) for g in gap if key_in_namespace(g) in unstaged]
+        await wait_searchable(
+            org, namespace, through, owed=pg_memory.SEARCH_DOC, seqs=seqs, deadline=deadline
+        )
+        vectors.update(await embeddings.live_vectors(org, namespace, list(unstaged), model=model))
+    return [vectors.get(key_in_namespace(r)) for r in rows]
 
 
 def set_gap_check(
@@ -363,13 +394,13 @@ async def absorb(
     write_scope: tuple[str, ...],
     deadline: float,
 ) -> tuple[dict[tuple[str, str], int], list[dict[str, Any]]] | None:
-    """The generations and peer rows a `memory.set` verdict is reached again at: each
-    key the gap committed replaces what `peers` held for it, and joins them when it is
-    a peer (same type, another key, not the key a move renames, within `max_distance`
-    on ClickHouse's copy). None when the write must read its peers anew: a policy
-    change, a long gap, or a peer dropped from a full list (a farther row may take its
-    place). A gap revision of a key to measure still unpublished at the write's
-    admission `deadline` raises ProjectionBehindError (`_measure`)."""
+    """The generations and peer rows a `memory.set` verdict is reached again at: each key
+    the gap committed replaces what `peers` held for it, and joins them when it is a peer
+    (same type, another key, not the key a move renames, within `max_distance` on the stored
+    copy). None when the write must read its peers anew: a policy change, a long gap, or a
+    peer dropped from a full list (a farther row may take its place). A key to measure whose
+    vectors are neither staged nor published at the write's admission `deadline` raises
+    ProjectionBehindError (`_measure`)."""
     from server.memory.app.conflicts import _own_keys, could_be_peer, peer_row, trim_peers
     from server.memory.store.conflict_candidates import PEER_LIMIT
 
@@ -378,11 +409,7 @@ async def absorb(
     if gap is None:
         return None
     through, rows = gap
-    newest: dict[KeyInNamespace, dict[str, Any]] = {}
-    for r in rows:
-        ident = key_in_namespace(r)
-        if ident not in newest or int(r["version"]) >= int(newest[ident]["version"]):
-            newest[ident] = r
+    newest = _newest_by_key(rows)
     # Every peer the gap wrote is replaced by its newest row, a delete, a retirement or
     # an unpin included; only a row that is still a peer joins again.
     kept = [p for p in peers if key_in_namespace(p) not in newest]
@@ -425,10 +452,10 @@ async def gap_is_clear(
 ) -> dict[tuple[str, str], int] | None:
     """For a batch: the generations to commit at when no row of the gap is one of the
     verdicts' peers (`peer_ids`) and none that could be one is within an entry's reach,
-    measured on ClickHouse's copy where this process's has none (ProjectionBehindError
-    when a gap revision of a key to measure is still unpublished at the batch's
-    `deadline`, `_measure`); else None and the batch starts over. A delete or a
-    retirement of a memory no verdict read clears, as for `memory.set`."""
+    measured on the stored copy where this process's has none (ProjectionBehindError when a
+    key to measure has its vectors neither staged nor published at the batch's `deadline`,
+    `_measure`); else None and the batch starts over. A delete or a retirement of a memory
+    no verdict read clears, as for `memory.set`."""
     gap = await _gap(captured, moved, org, namespace)
     if gap is None:
         return None
