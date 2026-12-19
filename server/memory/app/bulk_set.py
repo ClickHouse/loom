@@ -1846,11 +1846,11 @@ async def _bulk_confirm(ch: Any, input: MemoryBulkSetInput, state: _BulkWriteSta
     re-emitted at the new version with every column kept, as memory.verify confirms. The
     batch's verdicts, projections and webhooks pass it by, as they pass any unchanged
     restatement. A row whose value a blacklist pattern now refuses is not confirmed, as
-    memory.set refuses its restatement, nor is one the request's regex budget leaves
-    unchecked. Either, a check of the stored value that fails (a busy matcher) or a
-    refusal of the copy (the head moved since the lookup, the policy moved since the batch
-    read it, the recheck rollout gate) leaves the time where it was: the row stays due,
-    and the answer says `recheck_unconfirmed` among its degradations."""
+    memory.set refuses its restatement, nor is one the regex budget leaves unchecked. In
+    those two cases, and when the check fails (a busy matcher) or the copy is refused (the
+    head moved since the lookup, the policy moved since the batch read it, the recheck
+    rollout gate), the time stays where it was: the row stays due, and the answer says
+    `recheck_unconfirmed` among its degradations."""
     import server.memory.store as memory_repo
     from server.memory.store.rows import stored_value_text
 
@@ -1870,7 +1870,9 @@ async def _bulk_confirm(ch: Any, input: MemoryBulkSetInput, state: _BulkWriteSta
                 heads.append(head)
             elif match.pattern_id:
                 refused += 1
-            else:  # past the request's regex budget: a smaller batch checks it
+            else:
+                # Past the regex budget: a smaller batch checks it, unless the value alone is
+                # past it, which only memory.verify confirms (it runs no blacklist check).
                 unchecked += 1
         if refused:
             degradations.partial(

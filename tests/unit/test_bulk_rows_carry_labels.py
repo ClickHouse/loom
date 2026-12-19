@@ -518,7 +518,7 @@ async def test_the_audit_row_lists_a_confirmation_under_the_batchs_trace(monkeyp
     ("pattern_id", "note"),
     [
         ("p1", "the blacklist refuses 1 stored value(s)"),
-        # past the request's regex budget (`_over_budget`): a smaller batch checks it
+        # past the regex budget (`_over_budget`): no pattern refused it
         ("", "1 stored value(s) too long to check against the blacklist here"),
     ],
     ids=["refused", "unchecked"],
