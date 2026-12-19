@@ -20,7 +20,7 @@ import pytest
 
 from server.cli import authority_migrate
 from server.cli import authority_mover as mover
-from server.core import authority_copy, cell_ch, pg
+from server.core import authority_copy, cell_ch, governance_journal, pg
 from server.core.errors import ValidationError
 from server.core.paths import DOCS_DIR, MIGRATIONS_DIR, PG_MIGRATIONS_DIR
 from server.memory.store import pg_memory
@@ -91,6 +91,13 @@ def test_an_erasure_reaches_every_table_the_pre_copy_fills_but_the_refusals() ->
         sql = "\n".join(p.read_text() for p in sorted(PG_MIGRATIONS_DIR.glob("*.sql")))
         body = sql.split(f"CREATE TABLE IF NOT EXISTS loom.{table} (", 1)[1].split(");", 1)[0]
         assert "namespace text" in body and "user_id text" in body, table
+
+
+def test_the_move_rule_names_every_table_a_scope_copy_replaces() -> None:
+    """The mover deletes a scope's rows of each copied table before its copy, under the
+    `authority.move` removal path, which must name exactly those tables."""
+    rule = governance_journal.REMOVAL_PATHS["authority.move"]
+    assert rule.tables == {f"pg:loom.{t}" for t in authority_copy.SCOPE_TABLES}
 
 
 def _writer_row(**over: Any) -> dict[str, Any]:
