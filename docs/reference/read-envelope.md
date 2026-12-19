@@ -269,7 +269,9 @@ per reason. Either list makes the answer incomplete. `recheck_unavailable` names
 the answer serves: each was admitted by its stored access list and is served as last
 synced, so it leaves `complete` alone, and a hit the recheck found the caller can no
 longer read is dropped with no trace in coverage. `search.query` and `knowledge.search`
-carry the notes of the search whose hits they serve.
+carry the notes of every search whose hits they serve: under a code scope the scoped
+repository's search beside the base search, and with `glossary` the glossary's pass
+beside the ordinary search once a passage of that pass is served.
 
 ## Summary sentence
 

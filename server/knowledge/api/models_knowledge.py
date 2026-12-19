@@ -818,7 +818,9 @@ class KnowledgeSearchOutput(BaseModel):
     _lexical: str | None = PrivateAttr(default=None)
     # Not on the wire: the coverage notes of these results, which the op's handler puts in
     # `coverage`. Every producer extends them with `add`; none assigns the slot, so the
-    # notes of every producer on one render reach the answer.
+    # notes of every producer on one render reach the answer. `model_copy` shares the
+    # slot, so an output that merges several searches' hits takes a new one
+    # (`CoverageNotes.joined`).
     _coverage_notes: CoverageNotes = PrivateAttr(default_factory=CoverageNotes)
 
     @property

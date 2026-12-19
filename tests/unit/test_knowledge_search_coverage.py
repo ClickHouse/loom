@@ -21,7 +21,9 @@ BEHIND = SourceCoverage(name="archive", kind="web", state="behind")
 
 
 def _input(**fields: Any) -> KnowledgeSearchInput:
-    return KnowledgeSearchInput(org="acme", namespace="team", query="q", **fields)
+    return KnowledgeSearchInput.model_validate(
+        {"org": "acme", "namespace": "team", "query": "q", **fields}
+    )
 
 
 def _output(lexical: str | None = None) -> KnowledgeSearchOutput:
@@ -115,3 +117,77 @@ async def test_every_producer_on_one_render_reaches_the_answer(
     dumped = answer.model_dump(mode="json")
     assert dumped["coverage"]["source_withheld"] == [{"name": "Handbook", "namespace": "team"}]
     assert "_coverage_notes" not in dumped
+
+
+async def test_the_glossary_pass_hands_the_notes_of_its_passages_to_the_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when knowledge.search with `glossary` serves a passage of the glossary's pass
+    without that pass's notes, drops the ordinary search's, or adds the pass's to the
+    ordinary output's slot."""
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+
+    from server.knowledge.api.models_knowledge import _SearchHit
+    from server.knowledge.app import glossary_search
+    from server.memory.app.search.term_leg import NamedDefinitions
+    from server.memory.domain.definition_check import SharedDefinition
+
+    handbook = SourceNote(name="Handbook", namespace="team")
+    ordinary = _sourced(_output("pruned"), [CURRENT])
+    ordinary._coverage_notes.add(CoverageNotes(sources=[("source_withheld", handbook)]))
+    passage = _SearchHit(
+        source_uri="glossary-doc",
+        content="Annual recurring revenue is billed yearly.",
+        chunk_idx=0,
+        tags=[],
+        distance=0.5,
+        similarity=0.5,
+        namespace="team",
+    )
+    found = KnowledgeSearchOutput(results=[passage], embedding_model="m")
+    found._coverage_notes.add(CoverageNotes(rechecked=1, recheck_unavailable=["r1"]))
+    arr = SharedDefinition(
+        "definition/arr",
+        {"term": "annual recurring revenue", "aliases": ["ARR"]},
+        ("acme", "team"),
+        datetime.now(UTC),
+        "event-1",
+        1,
+        "a" * 64,
+    )
+
+    async def ordinary_search(input: KnowledgeSearchInput, **_: Any) -> KnowledgeSearchOutput:
+        return ordinary
+
+    async def compared(input: KnowledgeSearchInput) -> list[str]:
+        return ["team"]
+
+    async def named(org: str, namespace: str, query: str) -> NamedDefinitions:
+        return NamedDefinitions(
+            "complete", [arr], {arr.memory_key: ["annual recurring revenue", "ARR"]}
+        )
+
+    async def resolve(input: KnowledgeSearchInput) -> Any:
+        return knowledge_search.SearchRequest(input, ("team",), ())
+
+    async def prepare(org: str, namespaces: list[str]) -> None:
+        return None
+
+    async def run(request: Any, plan: Any) -> Any:
+        return SimpleNamespace(output=found, proofs=None)
+
+    monkeypatch.setattr(knowledge_search, "_ordinary_search", ordinary_search)
+    monkeypatch.setattr(glossary_search, "compared_namespaces", compared)
+    monkeypatch.setattr(glossary_search, "named_definitions", named)
+    monkeypatch.setattr(glossary_search, "resolve_search", resolve)
+    monkeypatch.setattr(glossary_search, "prepare", prepare)
+    monkeypatch.setattr(glossary_search, "run_checked_search", run)
+    answer = await knowledge_search.handle_knowledge_search(
+        _input(query="what is our ARR", glossary=True, coverage="full")
+    )
+    assert [h.source_uri for h in answer.results] == ["glossary-doc"]
+    assert answer.coverage is not None
+    assert answer.coverage.source_withheld == [handbook]
+    assert (answer.coverage.rechecked, answer.coverage.recheck_unavailable) == (1, ["r1"])
+    assert ordinary._coverage_notes.recheck_unavailable == []

@@ -303,7 +303,8 @@ class SourceNote(_NullsLeftOut):
 class CoverageNotes:
     """What a read hands the coverage builder beside its legs and counts. A producer
     extends a notes slot with `add` and never assigns it, so every producer's notes on
-    one answer reach it."""
+    one answer reach it; an answer served from several reads' hits takes a new slot
+    that joins theirs (`joined`)."""
 
     sources: list[tuple[NoteReason, SourceNote]] = dataclasses.field(default_factory=list)
     # How many of the top hits the read rechecked live; None when it rechecked none.
@@ -317,6 +318,15 @@ class CoverageNotes:
         self.sources += other.sources
         self.rechecked = _larger(self.rechecked, other.rechecked)
         self.recheck_unavailable = _merged(self.recheck_unavailable, other.recheck_unavailable)
+
+    @classmethod
+    def joined(cls, *slots: CoverageNotes) -> CoverageNotes:
+        """A new slot holding `slots`' notes in order. Adding to one of them instead would
+        change the notes of the output that holds it."""
+        notes = cls()
+        for slot in slots:
+            notes.add(slot)
+        return notes
 
 
 def _larger(held: int | None, more: int | None) -> int | None:

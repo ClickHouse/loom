@@ -67,7 +67,10 @@ Coverage is computed after the per-row access check, from what the caller may re
 A read hands its notes to the builder in one `CoverageNotes` slot per answer:
 `SectionResult.notes` for a `search.query` section, `KnowledgeSearchOutput._coverage_notes`
 for a knowledge search. Several reads can note one answer, so each extends the slot with
-`CoverageNotes.add` and none assigns it. The notes' words (`NOTE_WORDS`, `recheck_words`)
+`CoverageNotes.add` and none assigns it. A copy of an output shares its slot, so an
+answer that serves the hits of several searches (a code scope's repository search beside
+the base search, the glossary's pass beside the ordinary search) takes a new slot that
+joins theirs (`CoverageNotes.joined`). The notes' words (`NOTE_WORDS`, `recheck_words`)
 are in `read_envelope.py` with no port: every view renders them inside `summary`.
 
 ## Why the module is pure

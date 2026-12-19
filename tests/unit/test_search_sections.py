@@ -782,6 +782,41 @@ async def test_the_knowledge_section_takes_the_notes_of_the_search_it_serves(
     assert "_coverage_notes" not in section
 
 
+async def test_the_knowledge_section_serves_the_notes_of_the_repository_search_too() -> None:
+    """Fails when the coverage of a knowledge section merged from the base search and the
+    scoped repository's search keeps only the base search's notes."""
+    from types import SimpleNamespace
+
+    from server.knowledge.api.models_knowledge import KnowledgeSearchInput
+    from server.knowledge.app import knowledge_search, repo_docs
+    from server.knowledge.app.source_access import ReadPlan
+
+    wiki = SourceNote(name="Team wiki", namespace=HOME)
+    tracker = SourceNote(name="Tracker", namespace="repo", link="https://loom.example.com/c")
+    base = _noted_output([_hit("a")], "base")
+    base._coverage_notes.add(CoverageNotes(sources=[("source_withheld", wiki)]))
+    repo = _noted_output([_hit("repo-doc")], "repo")
+    repo._coverage_notes.add(CoverageNotes(sources=[("connect_to_read", tracker)]))
+
+    def request(namespace: str) -> Any:
+        input = KnowledgeSearchInput(org=ORG, namespace=namespace, query="deploy day")
+        return knowledge_search.SearchRequest(input, (namespace,), ())
+
+    unmarked: Any = SimpleNamespace(marked=False)
+    merged = repo_docs.RepoSearch(
+        repo_docs.RepoSearchRequest(
+            request(HOME), request("repo"), "repo", asyncio.get_running_loop().time() + 60
+        ),
+        *(knowledge_search.CheckedSearch(out, None, unmarked, [], 0) for out in (base, repo)),
+    )
+    result = await fanout._knowledge_result(merged, ReadPlan(ORG), "support-bot", [])
+    cov = finish_coverage(
+        fanout._coverage([result], {"knowledge": result.value}, {}), empty=False, view="full"
+    )
+    assert (cov.source_withheld, cov.connect_to_read) == ([wiki], [tracker])
+    assert (cov.rechecked, cov.recheck_unavailable) == (1, ["base", "repo"])
+
+
 async def test_unread_source_states_leave_the_documents_leg_partial(
     reads: _Reads, monkeypatch: pytest.MonkeyPatch
 ) -> None:
