@@ -240,7 +240,7 @@ class LocalReranker:
         model = self.model()
         query = query[:QUERY_CHARS]
         batch = batch_for(self._threads)
-        chars = max(1, sum(len(query) + len(p) + PAIR_CHARS for p in passages))
+        chars = sum(len(query) + len(p) + PAIR_CHARS for p in passages)
         loop = asyncio.get_running_loop()
         deadline = loop.time() + budget_s
         turns = _turns()

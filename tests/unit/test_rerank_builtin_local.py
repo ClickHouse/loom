@@ -540,7 +540,7 @@ async def test_one_search_runs_one_waits_and_the_rest_keep_their_order_at_once(
 
 @pytest.mark.asyncio
 async def test_the_rerank_keeps_the_order_for_an_alias_the_setting_does_not_list_and_never_loads(
-    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch, installed: None
+    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The rerank itself keeps the order for an alias LOOM_LOCAL_RERANKERS does not list,
     named in `degraded`, with no provider failure and no model loaded. A search drops a
@@ -1252,7 +1252,7 @@ async def test_without_fastembed_each_search_names_the_missing_package(
 
 @pytest.mark.asyncio
 async def test_an_llm_free_read_keeps_the_local_reranker(
-    stub_model: type[_StubCrossEncoder], installed: None
+    stub_model: type[_StubCrossEncoder],
 ) -> None:
     from server.core import llm_free
     from server.knowledge.app import knowledge_search as ks
@@ -1443,7 +1443,7 @@ async def test_knowledge_search_cutting_an_inference_at_its_own_deadline_is_no_f
 
 
 def test_code_search_default_builtin_local_scores_at_most_its_cap(
-    installed: None, monkeypatch: pytest.MonkeyPatch
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The deployment's code.search default rerank takes `code_search_rerank_top` units, and
     builtin:local at most LOCAL_RERANK_TOP of them, as a request naming it does."""
