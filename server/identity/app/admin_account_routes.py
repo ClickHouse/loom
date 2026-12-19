@@ -506,18 +506,18 @@ async def revocations(
 ) -> dict[str, Any]:
     """The unexpired revocations the caller may read, newest first, at most `limit`
     (1000 by default); `?subject=` narrows them to one subject's own row, an operator
-    cutoff's, SCIM's and its org admin removals, `?since=` to those written since (see
-    `loom revoke-token --list`).
+    cutoff's, SCIM's, and its org admin removals and org SCIM revocations, `?since=` to
+    those written since (see `loom revoke-token --list`).
 
-    A row that names an org (an org admin removal there, or a revocation of one of its
-    end users, `<org>/user:<id>`) is left out when the subject the token acts for is
-    refused in that org, before `limit` is applied. So is a row of a registered bot
-    (`sa:<name>`) or of one of its agents (`sa:<name>:<agent>`), under its own key, an
-    operator cutoff's or SCIM's, and a row such a bot or agent revoked (its `revoked_by`):
-    a row is the org's whose bot its key or its revoker names, the org the bot is
-    registered in. A row that names no org and no registered bot is always listed, an
-    `sa:` subject that is no registered bot's among them (a person's own token, a subject
-    minted by hand). A decision that cannot be read in one org answers 503."""
+    A row that names an org (an org admin removal there, an org's own SCIM revocation, or
+    a revocation of one of its end users, `<org>/user:<id>`) is left out when the subject
+    the token acts for is refused in that org, before `limit` is applied. So is a row of a
+    registered bot (`sa:<name>`) or of one of its agents (`sa:<name>:<agent>`), under its
+    own key, an operator cutoff's or SCIM's, and a row such a bot or agent revoked (its
+    `revoked_by`): a row is the org's whose bot its key or its revoker names, the org the
+    bot is registered in. A row that names no org and no registered bot is always listed,
+    an `sa:` subject that is no registered bot's among them (a person's own token, a
+    subject minted by hand). A decision that cannot be read in one org answers 503."""
     if since is not None and since.tzinfo is None:
         raise _invalid(ValueError("since needs its UTC offset (RFC 3339)"))
     narrowed = None if subject is None else subject.strip()

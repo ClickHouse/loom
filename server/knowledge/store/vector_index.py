@@ -16,6 +16,7 @@ from typing import Any, Protocol
 
 from server.core import pg
 from server.core.ch import statement_timeout
+from server.core.ch_class_settings import traffic_class_settings
 from server.core.repo_base import _CHClient, _default_client
 from server.core.vectors.index import pg_state
 from server.core.vectors.index.domain import (
@@ -26,7 +27,13 @@ from server.core.vectors.index.domain import (
 )
 from server.knowledge.domain.live_chunks import live_chunk_sql
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX, INDEX_COLUMNS
-from server.knowledge.store.chunks import SERVED_SQL
+from server.knowledge.store.chunks import (
+    MOVED_SQL,
+    SERVED_SQL,
+    RevisionMove,
+    moves_params,
+    moves_parts,
+)
 
 
 class _SearchReader(Protocol):
@@ -81,6 +88,18 @@ COPY_REVISION = _copy_revision(_INDEXABLE)
 # A re-flagged copy (`chunks.copy_revision` with flags): the chunks its flags leave
 # visible, whatever the copied rows held.
 COPY_REVISION_SHOWN = _copy_revision(f"{_OF_MODEL} AND has({{shown:Array(UInt32)}}, chunk_idx)")
+
+# The index rows of the chunks `chunks.copy_revisions` copies, as `COPY_REVISION` gives
+# one document's: one row per (address, chunk), the newest ingestion's.
+COPY_REVISIONS = (
+    f"INSERT INTO loom.chunk_vectors {_INDEX_COLUMNS} "
+    "SELECT org, namespace, embedding_model, source_uri, chunk_idx, "
+    "{to_vs:Array(UInt64)}[indexOf({uris:Array(String)}, source_uri)], "
+    "agent, user_id, session_id, embedding FROM loom.chunks "
+    "WHERE org = {org:String} AND namespace = {ns:String} "
+    f"AND {MOVED_SQL} AND {_INDEXABLE} "
+    "ORDER BY source_uri, chunk_idx, doc_version DESC LIMIT 1 BY source_uri, chunk_idx"
+)
 
 # The index rows of a document's ingestions that hold none yet: a version retired
 # before its namespace took the method has no row, and one written under it kept its
@@ -165,10 +184,10 @@ PARTITION_IDS = (
 # The active parts of those partitions on the replica that answers. `estimate` is the
 # rows a candidate read fetches at full precision: `graph_rows` at most from a part
 # that holds a graph, and every row of a part that holds none, which is scanned.
+# `part_rows` is each part's rows, which the graphs' loaded bytes are modelled from.
 PARTS = (
     "SELECT count() AS parts, sum(rows) AS n, sum(if(secondary_indices_uncompressed_bytes > 0, "
-    "least(rows, {graph_rows:UInt32}), rows)) AS estimate, "
-    "sum(secondary_indices_uncompressed_bytes) AS graph_bytes, "
+    "least(rows, {graph_rows:UInt32}), rows)) AS estimate, groupArray(rows) AS part_rows, "
     "sum(bytes_on_disk) AS disk_bytes FROM system.parts "
     "WHERE database = currentDatabase() AND table = {table:String} AND active "
     "AND partition_id IN {ids:Array(String)}"
@@ -240,6 +259,10 @@ EXACT_NEIGHBOURS = (
     f"AND {_INDEXABLE} AND {_LIVE} AND ({_KEY}) != {_OF_KEY} "
     f"ORDER BY distance ASC, {_KEY} LIMIT 1 BY {_KEY} LIMIT {{k:UInt32}}"
 )
+# The candidate read of a stored vector, counted on the replica that runs it: it loads
+# the graphs of the namespace's parts there, which the build measures the cache's
+# growth by.
+LOAD_PROBE = f"SELECT hostName() AS replica, count() AS n FROM ({CANDIDATES_OF_STORED})"
 # The namespaces that hold a row of the index table, read from the table's partition
 # metadata, and of those the ones that hold no `method` row.
 INDEXED = "SELECT org, namespace FROM loom.chunk_vectors GROUP BY org, namespace"
@@ -294,6 +317,26 @@ async def copy_revision_rows(
         },
         settings=INDEX_INSERT_SETTINGS,
     )
+
+
+async def copy_revisions_rows(
+    org: str,
+    namespace: str,
+    moves: Sequence[RevisionMove],
+    *,
+    model: str,
+    dim: int,
+    ch: _CHClient | None = None,
+) -> None:
+    """The index rows of the chunks `chunks.copy_revisions` copies, inside ClickHouse: one
+    statement for every list of moves one set of parameters carries."""
+    client = ch or _default_client()
+    for part in moves_parts(moves):
+        await client.execute(
+            COPY_REVISIONS,
+            params=moves_params(part) | {"org": org, "ns": namespace, "model": model, "dim": dim},
+            settings=INDEX_INSERT_SETTINGS,
+        )
 
 
 async def fill_versions(
@@ -378,12 +421,14 @@ async def fill(
     ch: _CHClient | None = None,
 ) -> None:
     """Copy the index rows of at most `rows` of those chunks, inside ClickHouse: no
-    vector passes through the process, and the part is written without its graph."""
+    vector passes through the process, and the part is written without its graph. The
+    statement runs at the `background` traffic class's priority, below every read a
+    request makes."""
     with statement_timeout(FILL_SECONDS):
         await (ch or _default_client()).execute(
             FILL,
             params={**_range_params(org, namespace, model, dim, after, upto), "rows": rows},
-            settings=FILL_SETTINGS,
+            settings={**traffic_class_settings("background"), **FILL_SETTINGS},
         )
 
 
@@ -411,27 +456,30 @@ async def counts(
 
 async def parts(
     org: str, namespace: str, *, model: str, ch: _CHClient | None = None
-) -> dict[str, int]:
+) -> dict[str, Any]:
     """The index's active parts on the replica that answers: how many (`parts`), their
-    rows (`n`), the rescoring estimate (`estimate`) and the bytes of their graphs
-    (`graph_bytes`) and their bytes on disk (`disk_bytes`). The partition ids are read
-    under the namespace's own predicate and checked to be hexadecimal before they name
-    a partition."""
+    rows (`n`), the rescoring estimate (`estimate`), their bytes on disk (`disk_bytes`)
+    and each part's rows (`part_rows`). The partition ids are read under the
+    namespace's own predicate and checked to be hexadecimal before they name a
+    partition."""
     ch = ch or _default_client()
     rows = await ch.query_all(PARTITION_IDS, params={"org": org, "ns": namespace, "model": model})
     ids = [str(row["partition_id"]) for row in rows]
     if not all(_HEX.fullmatch(i) for i in ids):
         raise ValueError("loom.chunk_vectors returned a partition id that is not hexadecimal")
-    names = ("parts", "n", "estimate", "graph_bytes", "disk_bytes")
+    names = ("parts", "n", "estimate", "disk_bytes")
     if not ids:
-        return dict.fromkeys(names, 0)
+        return {**dict.fromkeys(names, 0), "part_rows": []}
     row = await ch.query_one(
         PARTS,
         {"table": DOCUMENT_INDEX.index_name, "ids": ids, "graph_rows": RESCORED_ROWS_PER_GRAPH},
     )
     if row is None:
         raise ValueError("system.parts returned no row for loom.chunk_vectors")
-    return {name: int(row[name] or 0) for name in names}
+    return {
+        **{name: int(row[name] or 0) for name in names},
+        "part_rows": [int(n) for n in row["part_rows"] or ()],
+    }
 
 
 async def live_chunks(org: str, namespace: str, *, model: str, ch: _CHClient | None = None) -> int:
@@ -553,6 +601,28 @@ async def candidates_of_stored(
             params=_stored_params(org, namespace, model, of, count),
             settings=_search_settings(candidate_list, seconds),
         )
+
+
+async def load_probe(
+    org: str,
+    namespace: str,
+    *,
+    model: str,
+    of: tuple[str, int, int],
+    count: int,
+    candidate_list: int,
+    seconds: int,
+    ch: _CHClient | None = None,
+) -> str:
+    """Load the namespace's graphs with the candidate read of the stored vector of the
+    key `of`; the replica that ran it. The read has `seconds`."""
+    with statement_timeout(seconds):
+        rows = await (ch or _default_client()).query_all(
+            LOAD_PROBE,
+            params=_stored_params(org, namespace, model, of, count),
+            settings=_search_settings(candidate_list, seconds),
+        )
+    return str(rows[0]["replica"]) if rows else ""
 
 
 async def nearest_keys(

@@ -96,7 +96,8 @@ def cache_cap_s() -> int:
     return retention_cache_cap_s()
 
 
-def _key(row: Mapping[str, Any]) -> tuple[str, str]:
+def row_key(row: Mapping[str, Any]) -> tuple[str, str]:
+    """A row's (org, namespace), each '' when it has none."""
     return (str(row.get("org") or ""), str(row.get("namespace") or ""))
 
 
@@ -108,11 +109,13 @@ async def read_ahead(ch: Any, rows: Sequence[Mapping[str, Any]]) -> AsyncIterato
     and a read inside the block waits for a second connection, which as many such blocks
     as the pool has connections never get. Their attempts start by that read plus the
     cap, as from any read (`refuse_late_send`)."""
-    probes: list[dict[str, Any]] = [{"org": o, "namespace": n} for o, n in {_key(r) for r in rows}]
+    probes: list[dict[str, Any]] = [
+        {"org": o, "namespace": n} for o, n in {row_key(r) for r in rows}
+    ]
     send_by = await stamp_rows(ch, "loom.memory", probes)
     # What the stamper set on each probe: the three columns (the unit tests' stamper sets
     # none).
-    stamps = {_key(p): {c: p[c] for c in STAMP_COLUMNS if c in p} for p in probes}
+    stamps = {row_key(p): {c: p[c] for c in STAMP_COLUMNS if c in p} for p in probes}
     token = _AHEAD.set(_Ahead(stamps, send_by))
     try:
         yield
@@ -130,9 +133,9 @@ async def stamp_rows(ch: Any, table: str, rows: list[dict[str, Any]]) -> float |
     if not rows or not stamped(table):
         return None
     ahead = _AHEAD.get()
-    if ahead is not None and all(_key(r) in ahead.stamps for r in rows):
+    if ahead is not None and all(row_key(r) in ahead.stamps for r in rows):
         for row in rows:
-            row.update(ahead.stamps[_key(row)])
+            row.update(ahead.stamps[row_key(row)])
         return ahead.send_by
     if _stamper is None:
         raise RuntimeError(f"{table}: no retention stamper is registered (server.wiring.wire)")
@@ -174,6 +177,7 @@ __all__ = [
     "read_time",
     "refuse_late_send",
     "reset_send_by",
+    "row_key",
     "send_by",
     "set_row_stamper",
     "stamp_rows",

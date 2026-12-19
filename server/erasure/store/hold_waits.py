@@ -8,7 +8,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any, Final
 
-from server.core import ch_params
+from server.core import ch_params, governance_journal
 from server.core.ch import sequential_reads
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.erasure.store.mutations import delete_scoped
@@ -132,17 +132,18 @@ async def delete_done(
         for r in rows
         if int(r["version"]) <= done.get((str(r["erasure_id"]), str(r["source_uri"])), -1)
     )
-    for part in ch_params.chunks(triples):
-        await delete_scoped(
-            TABLE,
-            org=org,
-            scope_where=(
-                "namespace = {ns:String} AND (erasure_id, source_uri, version) "
-                "IN {rows:Array(Tuple(UUID, String, UInt64))}"
-            ),
-            params={"ns": namespace, "rows": list(part)},
-            ch=client,
-        )
+    with governance_journal.not_journalled("store.settled"):
+        for part in ch_params.chunks(triples):
+            await delete_scoped(
+                TABLE,
+                org=org,
+                scope_where=(
+                    "namespace = {ns:String} AND (erasure_id, source_uri, version) "
+                    "IN {rows:Array(Tuple(UUID, String, UInt64))}"
+                ),
+                params={"ns": namespace, "rows": list(part)},
+                ch=client,
+            )
     return len(triples)
 
 

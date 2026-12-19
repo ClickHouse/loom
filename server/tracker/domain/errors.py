@@ -15,6 +15,16 @@ class NotProvided(TrackerUnavailable):
     nothing true. `tracker.answer` states the section `not_provided`; a caller
     that does not tell the two apart answers as for an unavailable read."""
 
-    def __init__(self, lacking: list[str]) -> None:
-        super().__init__(", ".join(lacking))
+    def __init__(self, lacking: list[str], message: str = "") -> None:
+        super().__init__(message or ", ".join(lacking))
         self.lacking = lacking
+
+
+class AudienceRequired(NotProvided):
+    """A restricted namespace whose declared audience does not reach the read:
+    `lacking` is `["audience"]` when it declares none, or `audience:<table>` for
+    each table its audience does not cover. The message names where a namespace
+    admin declares one."""
+
+    def __init__(self, lacking: list[str], message: str) -> None:
+        super().__init__(lacking, message)

@@ -22,7 +22,7 @@ import logging
 import os
 import re
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from server.code.domain.index.remote import parse_remote
@@ -35,7 +35,7 @@ from server.code.domain.index.repos import (
     set_registry_repos,
 )
 from server.code.domain.index.repos import reset_for_tests as reset_snapshot_for_tests
-from server.core import pg, readiness
+from server.core import governance_journal, pg, readiness
 from server.core.secrets_at_rest import seal, unseal
 from server.observability import degradations
 from server.settings import settings
@@ -346,6 +346,13 @@ async def active_count(org: str, ch: Any | None = None) -> int:
     return await CodeRepo(ch).active_code_repo_count(org)
 
 
+async def active_counts(orgs: Sequence[str], ch: Any | None = None) -> dict[str, int]:
+    """`active_count` of each of `orgs`, in one statement; no read for no org."""
+    from server.code.store.index import CodeRepo
+
+    return await CodeRepo(ch).active_code_repo_counts(orgs)
+
+
 async def insert_entry(
     *,
     org: str,
@@ -505,12 +512,21 @@ async def upsert_access(
     from server.core import pg_code_repos
 
     if current and pg.enabled():
-        changed = await pg_code_repos.change_access(
-            cfg.org,
-            cfg.namespace,
-            classification=classification,
-            join_policy=join_policy,
-            created_by=created_by,
+        changed = await governance_journal.governed_write(
+            "loom.code_repos",
+            [current],
+            lambda: pg_code_repos.change_access(
+                cfg.org,
+                cfg.namespace,
+                classification=classification,
+                join_policy=join_policy,
+                created_by=created_by,
+            ),
+            sets={
+                "classification": classification,
+                "join_policy": join_policy,
+                "created_by": created_by,
+            },
         )
         if changed:
             return

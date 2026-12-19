@@ -192,7 +192,8 @@ end of this section are the exceptions. The plugin sends:
   line and the output lines that name what failed), and pull request and commit
   identifier. The server stores none of it, summary or log, when the namespace has
   conversation logging off (`LOOM_SESSION_BRIEF=off` stops sending it);
-- token usage and the model name (Claude Code only);
+- token usage, the model name and the id of the prompt each turn answered (Claude Code
+  only);
 - after each edit in an indexed checkout, the outline of that file's uncommitted diff
   against `HEAD`, to `code.impact` (`LOOM_BLAST_RADIUS=off` stops it);
 - the first time a session changes a file in an indexed checkout, with an edit tool or a
@@ -1899,9 +1900,10 @@ pair. Dropping or editing a held memory drops its suggestions, as does keeping o
 text is saved over a pinned, locked or definition memory it replaces. A link that needs a
 suggested kind is accepted with that kind or not at all. "undo" does not reverse a decided
 suggestion; remove an accepted link with `memory.link` and `tombstone=true`. The list says
-when more suggestions name memories you cannot read, when a suggestion is on a held
-memory the list does not show (it can be decided once that memory is kept), when
-suggestions are paused or off for the namespace, and when they could not be read.
+when more suggestions name memories you cannot read or that changed or were deleted since
+the suggestion was made, when a suggestion is on a held memory the list does not show (it
+can be decided once that memory is kept), when suggestions are paused or off for the
+namespace, and when they could not be read.
 
 Suggestions need a server that makes them; with an older one nothing is counted or
 offered.

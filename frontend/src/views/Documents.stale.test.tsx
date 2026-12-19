@@ -214,7 +214,7 @@ describe("The Library's stale sections", () => {
 
   it("opens a marked document on its text, each callout above its section, with no axe violation", async () => {
     const dialog = await openSetup();
-    const disclosure = within(dialog).getByRole("button", { name: /Extracted text/ });
+    const disclosure = within(dialog).getByRole("button", { name: "Text (what your agents search)" });
     expect(disclosure).toHaveAttribute("aria-expanded", "true");
     // The text stands where the original file would be: no placeholder for a missing one.
     expect(within(dialog).queryByText(/No original file/)).toBeNull();
@@ -235,7 +235,7 @@ describe("The Library's stale sections", () => {
   it("puts the jump list above the disclosure and outside it, titled by the trust word", async () => {
     const dialog = await openSetup();
     const jump = within(dialog).getByRole("region", { name: "Possibly stale (1) · Code moved (1)" });
-    const disclosure = within(dialog).getByRole("button", { name: /Extracted text/ });
+    const disclosure = within(dialog).getByRole("button", { name: "Text (what your agents search)" });
     expect(disclosure.parentElement?.contains(jump)).toBe(false);
     expect(jump.compareDocumentPosition(disclosure) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     await userEvent.click(disclosure);
@@ -279,7 +279,7 @@ describe("The Library's stale sections", () => {
     const jump = within(dialog).getByRole("region", { name: "Possibly stale (1) · Code moved (1)" });
     await userEvent.click(within(jump).getByRole("button", { name: /Setup > Install/ }));
     expect(within(dialog).getByRole("region", { name: "Setup > Install" })).toHaveFocus();
-    const disclosure = within(dialog).getByRole("button", { name: /Extracted text/ });
+    const disclosure = within(dialog).getByRole("button", { name: "Text (what your agents search)" });
     await userEvent.click(disclosure);
     expect(within(dialog).queryByRole("region", { name: "Setup > Config" })).toBeNull();
     await userEvent.click(within(jump).getByRole("button", { name: /Setup > Config/ }));

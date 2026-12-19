@@ -145,6 +145,8 @@ grants_invite = Operation(
     required_role=Role.ADMIN,
     audit=True,
     audit_subject=invite_audit_subject,
+    # The answer carries the invite link: the idempotency cache never keeps it.
+    replays=False,
 )
 
 grants_list_invites = Operation(

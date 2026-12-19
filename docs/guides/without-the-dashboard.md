@@ -191,6 +191,7 @@ are on `agent.account` and `agent.deployment`.
 | Review queue (set a schema check)       | `loom knowledge schema-checks set <key> --kind <kind> --from <file>`, `loom knowledge schema-checks detach <key> --kind <kind>`, both dry runs until `--apply`; `knowledge.schema_checks.set`                                                                                                                                                                                                                                                                   | `agent.client.knowledge.schema_checks_set(...)`                                                                                                                    |
 | Review queue (curator)                  | `loom curator status --namespace <ns>` (`--section <name>`), `loom curator opinions`, `loom curator mode`, `loom call namespace.findings_history namespace=<ns> days=30` ([what a namespace needs](#what-a-namespace-needs-from-a-person))                                                                                                                                                                                                                      | `agent.client.curator.status(...)`, `agent.client.namespace.findings_history(...)`                                                                                 |
 | Review queue (learnings)                | `loom learnings list --namespace <ns>`, `loom learnings accept <id>`, `loom learnings reject <id> --reason "<why>"` (both dry runs until `--apply`) ([learnings](../features/memory/procedures-and-learnings.md#learnings-review-queue))                                                                                                                                                                                                                        | `agent.learnings.list(...)`, `.review(...)`                                                                                                                        |
+| Review queue (suggestions)              | `loom call memory.suggestions namespace=<ns>` (`mine:=true` for the caller's own sessions), `memory.suggestion_decide` ([review and decisions](../features/memory/link-suggestions.md#review-and-decisions))                                                                                                                                                                                                                                                    | `agent.client.memory.suggestions(...)`, `.suggestion_decide(...)`                                                                                                  |
 | Review queue (duplicate pairs)          | `loom call memory.dedup_list namespace=<ns>`, `memory.dedup_resolve` ([duplicates](../features/memory/conflicts-and-refusal.md#duplicates))                                                                                                                                                                                                                                                                                                                     | `agent.client.memory.dedup_list(...)`, `.dedup_resolve(...)`                                                                                                       |
 | Review queue (document drafts)          | `loom docs drafts --namespace <ns>` (`--mine`), `loom docs diff <draft_id>` ([reviewing drafts](../features/living-documents.md#reviewing-drafts-from-a-terminal))                                                                                                                                                                                                                                                                                              | `agent.client.knowledge.list(...)` with `has_open_draft`                                                                                                           |
 | Review queue (decide a draft)           | `loom docs publish <draft_id> --namespace <ns>`, `loom docs reject <draft_id> --note "<why>"`: a person's acts, each needs a terminal and asks before it sends anything; `knowledge.draft_decide`                                                                                                                                                                                                                                                               | `agent.client.knowledge.draft_decide(...)`, as a signed-in person                                                                                                  |
@@ -933,7 +934,7 @@ evidence_changed: 1 waiting, settled by writer (memory.update_by_id)
   The fact cites a document whose title or text has changed since it was cited, or that was deleted. Read the document and save the fact's text, changed or not: the save stands behind the text as it is now.
   settle one with `loom call memory.update_by_id --namespace support` (add `--help` for its fields; this command's `--json` prints each row's ids)
 upstream_changed: 3 waiting on 2 changed upstreams, settled by writer (memory.link)
-  The memory rests on another through a depends_on or derived_from edge, and that memory was revised, superseded, retired, expired, refuted or set aside after this one was written or last confirmed; a refutation or set-aside counts even when it came before someone other than this memory's writer linked the two. Read the change first. A writer settles the note on the edge by writing the edge again with memory.link, which settles it for every row at the memory's key; when the upstream was replaced at another key, point the edge at the replacement instead, since an edge left on the old key never raises a note again. Revising the memory (memory.update_by_id), verifying it (memory.verify) or, for a requirement, hypothesis, experiment or decision not already set aside or refuted, setting it aside (memory.set_aside) also settles its note and leaves its edges where they are. The settle applies to the memory that rests on the change, never to the upstream.
+  The memory rests on another through a depends_on or derived_from edge, and that memory was revised, superseded, retired, expired, refuted or set aside after this one was written or last confirmed; a refutation or set-aside counts even when it came before someone other than this memory's writer linked the two. Read the change first. A writer settles the note on the edge by writing the edge again with memory.link, which settles it for every row at the memory's key; when the upstream was replaced at another key, point the edge at the replacement instead, since an edge left on the old key never raises a note again. Revising the memory (memory.update_by_id), verifying it (memory.verify) or, for a requirement, hypothesis, experiment or decision not already set aside or refuted, setting it aside (memory.set_aside) also settles its note and leaves its edges where they are. A memory set aside with reason premise and the upstream's key as its note also waits when that upstream is no longer refuted or set aside (reinstated): writing the edge again keeps the memory set aside, and memory.set_aside with restore brings it back. The settle applies to the memory that rests on the change, never to the upstream.
   settle one with `loom call memory.link --namespace support` (add `--help` for its fields; this command's `--json` prints each row's ids)
 stale_section: 4 waiting, settled by writer (knowledge.update_metadata)
   A document section may no longer match what it describes: code it is anchored to changed, moved or went, or a document it was built from changed. A writer fixes the text where it is owned (knowledge.upsert; a repository document's file, which the mirror copies) or, after reading the change, confirms it with knowledge.update_metadata.
@@ -950,6 +951,9 @@ discussion_decision: 2 waiting, settled by writer (decision.review)
 proposal: 3 waiting, settled by admin (memory.proposal_decide)
   The row was written as a proposal and waits for a person to accept or reject it. A signed-in admin of the namespace who did not propose it accepts it, and an admin rejects it; in a namespace that is its writer's own, the writer keeps or drops a session memory it wrote. Outside the caller's own namespace a session memory another writer captured waits unseen for its writer and is not counted, as memory.proposals leaves it out. Its served count holds the reads of every live copy of its key; 0 means no read returned the key, and a read returns a proposal only when it asks for proposals.
   read one with `loom proposals show REF --namespace support` (REF: a row's first cell, listed with `--kind proposal`)
+link_suggestion: 4 waiting, settled by writer (memory.suggestion_decide)
+  Loom suggested a kind or a link for a memory a coding session wrote. A writer accepts it, which writes the edge or kind, or rejects it, which stops it coming back.
+  read one with `loom call memory.suggestions limit:=100 --namespace support` (it lists each suggestion by its id, a row's first cell listed with `--kind link_suggestion`, with the content_sha256 `memory.suggestion_decide` takes as approved_sha256 to accept it)
 duplicate: 1 waiting, settled by admin (memory.dedup_resolve)
   The row was stored as a duplicate of another live row of the namespace, the same fact in other words, and readers are served the other row in its place. An admin keeps one of the two, which deletes the other (it can be restored for 14 days), or keeps both. A duplicate whose other row was deleted is made active again by memory.resolve_orphan_duplicates.
   read one with `loom call memory.dedup_list --namespace support` (it lists each duplicate under its canonical, with the ids and the canonical key `memory.dedup_resolve` takes)
@@ -984,7 +988,8 @@ conflict: 2 of 12 listed
 
 A kind's third line names the command that reads one of its rows, or `loom call` on the
 operation that settles one where no command reads it. `REF` stands for a row's first
-cell as `--kind` lists it.
+cell as `--kind` lists it. Under `link_suggestion` a fourth line says when no new
+suggestions are being made: they are off, or their cost limit is reached.
 
 A kind that was not read for you is printed under `not listed` with its cause, `not
 shown to your role` or `could not be read`, and never with a number. `--json` prints the
@@ -1459,6 +1464,7 @@ $ loom suites list --namespace <ns>
 $ loom suites show finance --namespace <ns> --out suite.json
 $ loom suites publish suite.json --namespace <ns>
 $ loom suites publish suite.json --namespace <ns> --apply
+$ loom suites publish suite.json --namespace <ns> --repin --apply
 $ loom suites results --key <key> --sha256 <hash> --namespace <ns>
 $ loom suites results --source-uri <address> --sha256 <hash> --namespace <ns>
 $ loom suites submit results.json --namespace <ns> --apply
@@ -1475,6 +1481,14 @@ the cases went for one content of a memory key (`--key`) or of a document
 (`--source-uri`), named by the hash the server served for it. `retire` publishes the
 suite's cases with nothing covered, and a dismissed draft cannot be brought back. Every
 action needs the admin role on the namespace.
+
+`show` marks a case whose [pinned evidence](../features/regression-suites.md#evidence-pins)
+changed since it was published `drifted` and prints each pin, and `results` counts the
+drifted cases apart. `publish --repin` sends every pin with an empty revision and digest,
+so the publish pins the current evidence and clears the drift. Its dry run marks each
+such case `re-pinned` without reading the items, so `--apply` may still find nothing to
+publish. A pin whose item is gone cannot be pinned again: remove it from the file, or
+remove its case.
 
 The same calls through `loom call`, for a script:
 

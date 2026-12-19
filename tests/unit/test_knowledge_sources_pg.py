@@ -635,7 +635,7 @@ def test_the_reseal_writes_postgres_and_the_frozen_rows(
     reached: list[Any] = []
 
     async def column(
-        table: str, keys: Any, col: str, purpose: str, row_filter: str, dry_run: bool
+        table: str, keys: Any, col: str, path: Any, purpose: str, row_filter: str, dry_run: bool
     ) -> Any:
         reached.append(("postgres", table, keys, col))
         return 2, ["acme/team/docs"]

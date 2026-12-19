@@ -4,8 +4,9 @@ a pending change a viewer sees without the rule's value, cancelled (which remove
 rule), confirmed again and applied by the governance pass, which deletes the series'
 transcripts for good and leaves the rest; removing the rule needs the name; a `document`
 rule deletes its copy at once; a profile row in the rules table is no rule, moves no
-rules version and blocks no sync. What a sync turn keeps out before a fetch is
-tests/unit/test_source_gate.py's.
+rules version and blocks no sync. A `document` rule records its reason and requester,
+and the purge then deletes every version of its copy. What a sync turn keeps out before a
+fetch is tests/unit/test_source_gate.py's.
 The transcripts are written in-process as the sync worker writes them, and the pass runs
 in-process (`knowledge_source_governance`'s `run_pass`)."""
 
@@ -243,6 +244,29 @@ async def test_a_document_rule_deletes_its_copy_at_once(
     assert _live(url, admin, ns, kept)
     [rule] = _post(url, admin, "knowledge.source.inspect", at).json()["rules"]
     assert (rule["kind"], rule["note"]) == ("document", "Board prep")
+    # The rule records why and who asked: privacy and the caller, as none was sent.
+    [(reason, requester)] = ch_client.query(
+        "SELECT reason, requester FROM loom.knowledge_source_rules FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} AND rule_id = {id:String}",
+        parameters={"org": ORG, "ns": ns, "id": rule["rule_id"]},
+    ).result_rows
+    assert reason == "privacy" and requester.endswith("ana@acme.com")
+
+    # The purge then deletes every version of the copy, and a restore answers it is gone.
+    from server.knowledge.app import document_removals
+    from server.knowledge.workers import document_purge
+
+    records = await document_removals.removals_where(ORG, ns, state="removed", limit=100)
+    assert [(r.source_uri, r.kind, r.cause) for r in records] == [(uri, "privacy", "rule")]
+    assert await document_purge._purge_batch(ORG, ns, records, "p_rules") == (1, 0, 0)
+    [(versions,)] = ch_client.query(
+        "SELECT count() FROM loom.documents WHERE org = {org:String} "
+        "AND namespace = {ns:String} AND source_uri = {uri:String}",
+        parameters={"org": ORG, "ns": ns, "uri": uri},
+    ).result_rows
+    assert versions == 0
+    back = _post(url, admin, "knowledge.restore", {"org": ORG, "namespace": ns, "source_uri": uri})
+    assert (back.json()["reason"], back.json()["purge_cause"]) == ("purged", "rule")
 
 
 @pytest.mark.asyncio

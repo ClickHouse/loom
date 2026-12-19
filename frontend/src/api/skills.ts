@@ -45,13 +45,26 @@ export interface SkillRow {
   updated_at?: string | null;
 }
 
+/** One corpus a read searched, as its coverage block names it. */
+export interface CoverageLeg {
+  leg: string;
+  /** `searched`, `partial`, `cut_off`, `unavailable` or `skipped`. */
+  state: string;
+  reason?: string | null;
+  hits?: number | null;
+  /** The caller's namespaces a limit left unread. */
+  namespaces?: string[] | null;
+  /** How many more of them the summary view counts without naming them. */
+  namespaces_more?: number | null;
+}
+
 export interface SkillListResponse {
   skills: SkillRow[];
   /** How many skills match the kind, the state and the search, over every page. */
   total: number;
   next_cursor: string;
-  /** The caller's namespaces the read left out. */
-  namespaces_skipped?: string[];
+  /** What the read covered: its `skills` leg names the caller's namespaces it left out. */
+  coverage?: { legs?: CoverageLeg[]; summary?: string } | null;
   /** The namespaces read whose skills no session of the caller is listed: the caller may
    *  read them and has not taken them up. */
   namespaces_not_listed?: string[];

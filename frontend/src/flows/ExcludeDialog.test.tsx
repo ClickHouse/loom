@@ -5,14 +5,15 @@
  * a rule the source already has, the meeting series of a Zoom transcript, and the
  * outcome each choice reports.
  */
-import { render, screen, waitFor } from "../test/rtl";
+import { render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { inspectRemovalEffects } from "../api/knowledge";
 import { excludeFromSource, setSourceRules, type SetRulesResult } from "../api/knowledgeSources";
 import { toast } from "../components/Toast";
 import { ApiError } from "../lib/errors";
-import type { PendingChange, RulePreview, WouldDelete } from "../lib/knowledgeSources";
+import { useStore } from "../lib/state";
+import { EXCLUDE_CHOICES_LABEL, type PendingChange, type RulePreview, type WouldDelete } from "../lib/knowledgeSources";
 import { axeViolations } from "../test/axe";
 import { ExcludeDialog, startingChoice, type ExcludeOutcome } from "./ExcludeDialog";
 
@@ -36,7 +37,14 @@ const TITLE = "Board prep · 2026-11-04 15:00 UTC";
 const DOC = { source_uri: "https://api.zoom.us/v2/meetings/4Qm2dXXzQ0eXyZ1aBcD9wA==/recordings", title: TITLE };
 const HASH = "a".repeat(64);
 const FRESH_HASH = "b".repeat(64);
-const DOCUMENT_RULE = { kind: "document", value: { address: DOC.source_uri }, note: TITLE };
+// The fields open on privacy and an empty requester: the server records the caller.
+const FIRST_ASK = { reason: "privacy", requester: "" };
+const DOCUMENT_RULE = {
+  kind: "document",
+  value: { address: DOC.source_uri },
+  note: TITLE,
+  reason: "privacy",
+};
 const SERIES_RULE = { kind: "meeting", value: { meeting_id: "84512345678" } };
 const HELD_REASON = "It's on legal hold, so it can't be excluded now. Deleting for good waits until no hold covers it.";
 const STALE = "The stored items changed since this preview. Review the new counts and confirm again.";
@@ -167,7 +175,7 @@ describe("ExcludeDialog", () => {
     expect(typedName()).toBeNull();
     await user.click(screen.getByRole("button", { name: "Exclude" }));
     await waitFor(() => expect(onDone).toHaveBeenCalledWith({ kind: "excluded" }));
-    expect(excludeFromSource).toHaveBeenCalledWith(PLACE, SOURCE, { add: [DOC.source_uri] });
+    expect(excludeFromSource).toHaveBeenCalledWith(PLACE, SOURCE, { add: [DOC.source_uri] }, FIRST_ASK);
     expect(setSourceRules).not.toHaveBeenCalled();
     expect(toasts()).toEqual([`Excluded ${TITLE}. It left search.`]);
     expect(onClose).toHaveBeenCalled();
@@ -225,6 +233,64 @@ describe("ExcludeDialog", () => {
       confirm: SOURCE,
       preview_sha256: FRESH_HASH,
     });
+  });
+
+  // Fails when the reason or requester asked is lost on either choice, or the requester
+  // does not default to the signed-in person.
+  it("records why and who asked on both choices", async () => {
+    const before = useStore.getState().whoami;
+    onTestFinished(() => useStore.setState({ whoami: before }));
+    useStore.setState({
+      whoami: { authenticated: true, subject: "ana@example.com", org: "acme", roles: ["admin"] },
+    });
+    const { user, onDone } = open();
+    const requester = screen.getByRole("textbox", { name: "Requester" });
+    expect(requester).toHaveValue("");
+    expect(requester).toHaveAttribute("placeholder", "ana@example.com");
+    expect(radio("Privacy")).toBeChecked();
+    await user.click(radio("Legal"));
+    await user.type(requester, "bo@example.com");
+    await user.click(screen.getByRole("button", { name: "Exclude" }));
+    await waitFor(() => expect(onDone).toHaveBeenCalledWith({ kind: "excluded" }));
+    expect(excludeFromSource).toHaveBeenCalledWith(
+      PLACE,
+      SOURCE,
+      { add: [DOC.source_uri] },
+      { reason: "legal", requester: "bo@example.com" },
+    );
+  });
+
+  // Fails when a confirm sends the shown preview's hash for another reason or requester
+  // (the server answers preview_stale), or goes on after the counts moved.
+  it("Delete for good now counts again for another reason or requester", async () => {
+    const asked = { ...DOCUMENT_RULE, reason: "quality", requester: "user:u-7" };
+    vi.mocked(setSourceRules)
+      .mockResolvedValueOnce(answer({ would_delete: would({ preview_sha256: FRESH_HASH }) }))
+      .mockResolvedValueOnce(answer({ previews: [preview({ rule_id: "r_16" })], changed: true }));
+    const { user, onDone } = open({ initialChoice: "delete" });
+    await user.click(radio("Quality"));
+    await user.type(screen.getByRole("textbox", { name: "Requester" }), "user:u-7");
+    await user.type(typedName()!, SOURCE);
+    await user.click(screen.getByRole("button", { name: "Delete for good" }));
+    await waitFor(() => expect(onDone).toHaveBeenCalledWith({ kind: "deleted_for_good", rule_id: "r_16" }));
+    expect(vi.mocked(setSourceRules).mock.calls.map(([, , body]) => body)).toEqual([
+      { add: [asked], dry_run: true },
+      { add: [asked], confirm: SOURCE, preview_sha256: FRESH_HASH },
+    ]);
+  });
+
+  it("Delete for good now stops when the counts for another reason moved", async () => {
+    vi.mocked(setSourceRules).mockResolvedValueOnce(
+      answer({ would_delete: would({ documents_on_hold: 1, preview_sha256: FRESH_HASH }) }),
+    );
+    const { user, onDone } = open({ initialChoice: "delete" });
+    await user.click(radio("Legal"));
+    await user.type(typedName()!, SOURCE);
+    await user.click(screen.getByRole("button", { name: "Delete for good" }));
+    expect(await screen.findByText(STALE)).toBeInTheDocument();
+    expect(typedName()).toHaveValue("");
+    expect(setSourceRules).toHaveBeenCalledTimes(1);
+    expect(onDone).not.toHaveBeenCalled();
   });
 
   // Fails when a new dry run from the caller moves the choice the person is on.
@@ -492,7 +558,8 @@ describe("ExcludeDialog", () => {
   // Fails when a document with no meeting series is offered one.
   it("offers no series choice for a document with no meeting id", () => {
     open();
-    expect(screen.getAllByRole("radio")).toHaveLength(2);
+    const choices = screen.getByRole("radiogroup", { name: EXCLUDE_CHOICES_LABEL });
+    expect(within(choices).getAllByRole("radio")).toHaveLength(2);
     expect(screen.queryByRole("radio", { name: /Never read this meeting series/ })).toBeNull();
   });
 

@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 from server.auth import authz
 from server.auth.fail_closed import note_answered_unverified
 from server.auth.fanout import namespaces_to_search
-from server.core import ch_params, pg
+from server.core import ch_params, governance_journal, pg
 from server.core.cursors import decode_cursor as _decode_cursor
 from server.core.cursors import encode_cursor as _encode_cursor
 from server.core.datetimes import naive_utc_now, to_naive_utc
@@ -29,6 +29,7 @@ from server.core.listed_names import quoted_name
 from server.core.naming import SENTINEL, named
 from server.core.past_time import CLOCK_MARGIN_S
 from server.core.pg_lease import PublicationPending
+from server.core.read_envelope import CoverageView, fanout_coverage
 from server.embedding import get_embedder
 from server.embedding.documents import document_vector
 from server.erasure.app import handlers as erasure_handlers
@@ -104,7 +105,7 @@ from server.knowledge.domain.session_refs import (
     parse_ref,
 )
 from server.knowledge.store import pg_threads, session_lexical
-from server.memory.app.provenance import session_owner
+from server.memory.app.provenance import session_owner, writer_actor
 from server.memory.domain.sensitivity import (
     listed_text,
     reads_high,
@@ -1068,30 +1069,40 @@ async def _unsave_message(input: ConversationUnsaveMessageInput) -> Conversation
         )
     with traced("ch.query.conversation_logging_enabled"):
         recording = await conversation_repo.namespace_logging_enabled(input.org, input.namespace)
-    # Reconciliation needs the transcript to interpret older embedding excerpts.
-    for table in reversed(conversation_repo.SAVED_MESSAGE_TABLES):
-        with traced("ch.mutate.conversation_unsave", table=table):
-            await conversation_repo.unsave_message(
-                table,
-                key.org,
-                key.namespace,
-                key.agent,
-                key.thread_id,
-                key.msg_id,
-                user_id=input.user_id,
-                remove=not recording,
-                when=now,
+    async with governance_journal.removal(
+        "conversation.unsave",
+        org=key.org,
+        namespace=key.namespace,
+        body={"conversation_id": key.thread_id, "message_id": key.msg_id, "removed": not recording},
+        actor=writer_actor(),
+        agent=key.agent,
+        user_id=input.user_id or "-",
+        session_id=key.thread_id,
+    ):
+        # Reconciliation needs the transcript to interpret older embedding excerpts.
+        for table in reversed(conversation_repo.SAVED_MESSAGE_TABLES):
+            with traced("ch.mutate.conversation_unsave", table=table):
+                await conversation_repo.unsave_message(
+                    table,
+                    key.org,
+                    key.namespace,
+                    key.agent,
+                    key.thread_id,
+                    key.msg_id,
+                    user_id=input.user_id,
+                    remove=not recording,
+                    when=now,
+                )
+        if headless:
+            # With no saved version the owner came from the embeddings, which the loop unsaved.
+            if saved is not None:
+                await state_saves.unsave_headless(saved, remove=not recording)
+        elif pg.enabled():
+            held = await state_saves.unsave(
+                key.org, key.namespace, turn, user_id=input.user_id, remove=not recording
             )
-    if headless:
-        # With no saved version the owner came from the embeddings, which the loop unsaved.
-        if saved is not None:
-            await state_saves.unsave_headless(saved, remove=not recording)
-    elif pg.enabled():
-        held = await state_saves.unsave(
-            key.org, key.namespace, turn, user_id=input.user_id, remove=not recording
-        )
-        # The unsave's last write: a send that does not land answers PUBLICATION_PENDING.
-        await state_publish.send(held)
+            # The unsave's last write: a send that does not land answers PUBLICATION_PENDING.
+            await state_publish.send(held)
     return ConversationUnsaveMessageOutput(
         conversation_id=input.conversation_id,
         message_id=input.message_id,
@@ -1268,7 +1279,10 @@ async def handle_conversation_delete(
                 "your earlier session deletes have not finished; retry in a minute",
                 retry_after_s=60,
             )
-        out = await erasure_handlers.erase_session(org, namespace, session_id, requester=requester)
+        with governance_journal.not_journalled("conversation.delete"):
+            out = await erasure_handlers.erase_session(
+                org, namespace, session_id, requester=requester
+            )
     rows = {step.step: step.rows_affected for step in out.steps if step.step in _SESSION_STEPS}
     return ConversationDeleteOutput(
         thread_id=session_id,
@@ -1657,12 +1671,17 @@ async def readable_turns(
 
 
 async def handle_conversation_search(
-    input: ConversationSearchInput, *, deletable: bool = True
+    input: ConversationSearchInput,
+    *,
+    deletable: bool = True,
+    view: CoverageView = "summary",
 ) -> ConversationSearchOutput:
     """Past-session turns by words, phrase or meaning (`session_search`). The identity
     sentinel "-" the SDKs stamp on run_id and user_id filters nothing here. Each hit says
     whether the caller may delete its session (`deletable_sessions`), unless a caller that
-    never shows it passes `deletable=False` and saves the reads."""
+    never shows it passes `deletable=False` and saves the reads. The coverage block is
+    finished in `view`: a caller that joins its leg into a block of its own asks for
+    `full`, which leaves every unread namespace named."""
     scope = _conversation_read_scope()
     namespaces, skipped = await namespaces_to_search(
         input.org, input.namespace, input.namespace_scope
@@ -1698,7 +1717,7 @@ async def handle_conversation_search(
             _wire_hit(h, home=input.namespace, deletable=(h.namespace, h.session_id) in may_delete)
             for h in page.hits
         ],
-        namespaces_skipped=skipped,
+        coverage=fanout_coverage("conversations", unread=skipped, hits=len(page.hits), view=view),
         lexical_truncated=page.lexical_truncated,
         empty_note=page.empty_note,
     )

@@ -14,7 +14,7 @@ import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from server.core import jobs
+from server.core import governance_journal, jobs
 from server.core.error_summary import error_summary
 from server.knowledge.app import state_publish, thread_publish
 from server.memory.app import shared_publish
@@ -61,7 +61,7 @@ async def run_pass() -> DeliveryResult:
 
     result = DeliveryResult()
     until = pg_publish_jobs.budget_end()
-    with record_pass("pg_delivery") as rec:
+    with record_pass("pg_delivery") as rec, governance_journal.not_journalled("pg.delivery"):
         await _read_backlog()
         result.published_audits = await publish_audit_outbox(settings.pg_delivery_batch_rows)
         run = await pg_publish_jobs.run(PUBLISHERS, until=until)

@@ -5,10 +5,10 @@ from __future__ import annotations
 
 import logging
 
-from server.core import pg, pg_cursors
+from server.core import pg
 from server.knowledge.app.source_sync import WORKER, PassResult, run_sync
-from server.knowledge.domain.sources import SYNC_STATE_COPY, json_object
-from server.knowledge.store import pg_sources
+from server.knowledge.domain.sources import json_object
+from server.knowledge.store import sources
 from server.workers.status import log_pass_errors, record_pass
 
 logger = logging.getLogger("loom.workers.knowledge_source_sync")
@@ -35,8 +35,8 @@ async def _read_slack_follow() -> None:
     from server.observability import otel_probes
 
     try:
-        await pg_cursors.require_done(SYNC_STATE_COPY)
-        details = [json_object(d) for d in await pg_sources.slack_follow_details(limit=100_000)]
+        found = await sources.slack_follow_details(limit=otel_probes.SLACK_FOLLOW_LIMIT)
+        details = [json_object(d) for d in found]
     except Exception as e:  # noqa: BLE001 — a gauge reading must not fail the pass
         logger.warning("slack follow times unread: %s", e)
         return

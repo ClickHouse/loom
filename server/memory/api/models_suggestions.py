@@ -26,12 +26,14 @@ from server.memory.domain.link_suggestions import (
     SuggestionSaidBy,
     SuggestionType,
 )
+from server.operations.base import MCP_HIDDEN
 
 
 class MemorySuggestionsInput(BaseModel):
     """Pending link and kind suggestions in the caller's read scope, newest first.
 
-    Those naming a row the caller cannot read are counted, never listed."""
+    Those naming a row the caller cannot read, or one that changed or was deleted since the
+    suggestion was made, are counted in `hidden`, never listed."""
 
     org: str
     namespace: str
@@ -51,6 +53,10 @@ class MemorySuggestionsInput(BaseModel):
     workstream: str = Field(default="", max_length=200)
     # Answer `total` and `paused_reason` alone, with no suggestion read; default false.
     count_only: bool = False
+    # Read with sequential consistency, so a list or count asked right after a decision
+    # holds it on whichever replica answers (the dashboard sends it after a decision it
+    # made); default false.
+    fresh: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # At most this many suggestions returned; default 20.
     limit: int = Field(default=20, ge=1, le=100)
     # The `next_cursor` of the answer before, sent with the same filters, to read the page
@@ -125,7 +131,7 @@ class MemorySuggestionsOutput(BaseModel):
     # Send it as `cursor` to read the next page; "" when the list ended.
     next_cursor: str = ""
     # The suggestions this page read past that name a row the caller cannot read, or one
-    # whose text changed since the suggestion was made; they are never named.
+    # that changed or was deleted since the suggestion was made; they are never named.
     hidden: int = 0
     # Why no new suggestions are being made: `off` (switched off, or no model call can be
     # made) or `cost_cap` (the pass's share of the day's cost cap, the rest of the cap, or

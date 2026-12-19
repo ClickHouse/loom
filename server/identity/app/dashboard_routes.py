@@ -4,7 +4,9 @@
 `index.html` with the boot snippet; `/assets/*` serves the built Vite bundle
 and `/favicon.svg` the tab icon. Only the first path segments of the app's
 views (`PAGE_SEGMENTS`) are pages, with `assistant`, `help` and `library` for bookmarked
-addresses, and `/me`, where a sign-in lands; any other path keeps the router's 404.
+addresses, and `/me`, where a sign-in lands. A browser's page load of any other path that is
+no API path (`missing_page`) answers the page with status 404, whose router shows that no page
+is there; every other request keeps the router's JSON 404.
 """
 
 from __future__ import annotations
@@ -57,6 +59,9 @@ PAGE_SEGMENTS = frozenset(
         "worker-connect",
     }
 )
+# First segments of the API and its discovery: a path under one that no route serves keeps
+# the JSON 404, even for a browser's page load.
+API_SEGMENTS = frozenset({"v1", "mcp", ".well-known"})
 
 
 def dashboard_csp(nonce: str) -> str:
@@ -114,6 +119,22 @@ async def dashboard_page(request: Request) -> Response:
     return await _page(request)
 
 
+async def missing_page(request: Request) -> Response | None:
+    """The page for a browser's page load (a GET or HEAD that accepts HTML) of a path no
+    route serves, outside the API (`API_SEGMENTS`): with status 404 whatever
+    `dashboard_redirect_url` says, and the app's router says no page is there. None for any
+    other request, and where no bundle is built, which keeps the JSON 404."""
+    if request.method not in ("GET", "HEAD"):
+        return None
+    if "text/html" not in request.headers.get("accept", ""):
+        return None
+    if request.url.path.lstrip("/").split("/", 1)[0] in API_SEGMENTS:
+        return None
+    if not (_FRONTEND_DIST / "index.html").is_file():
+        return None
+    return await _page(request, 404)
+
+
 async def signed_in_page(request: Request) -> Response:
     """`/me`, where a sign-in lands with its token in the URL fragment: the
     page itself, never the aggregator redirect, which the browser would follow
@@ -142,8 +163,8 @@ def _from_own_origin(request: Request) -> bool:
     return same_origin(request.headers.get("referer", ""), own_origin(request))
 
 
-async def _page(request: Request) -> Response:
-    """index.html with the boot snippet."""
+async def _page(request: Request, status_code: int = 200) -> Response:
+    """index.html with the boot snippet, answered with `status_code`."""
     from starlette.responses import HTMLResponse, PlainTextResponse
 
     from server.auth import oauth, org_connections
@@ -240,7 +261,7 @@ async def _page(request: Request) -> Response:
         # The address holds an authorization code until the page's script takes it out, and
         # the browser asks for the bundle before that script runs.
         headers["Referrer-Policy"] = "no-referrer"
-    return HTMLResponse(content=html, headers=headers)
+    return HTMLResponse(content=html, status_code=status_code, headers=headers)
 
 
 class _BundleAssets(StaticFiles):
@@ -295,4 +316,12 @@ def attach(app: Any) -> None:
     )
 
 
-__all__ = ["PAGE_SEGMENTS", "attach", "dashboard_csp", "dashboard_page", "signed_in_page"]
+__all__ = [
+    "API_SEGMENTS",
+    "PAGE_SEGMENTS",
+    "attach",
+    "dashboard_csp",
+    "dashboard_page",
+    "missing_page",
+    "signed_in_page",
+]

@@ -233,6 +233,14 @@ and no other grant, on one of two settings profiles that hold the same settings,
   result sets: `LOOM_CH_ANALYSIS_MAX_EXECUTION_S`, `_MAX_ROWS_TO_READ`, `_MAX_MEMORY_BYTES`
   and `_MAX_THREADS`, and `_MAX_CONCURRENT` statements at a time.
 
+With `LOOM_CH_PROFILE_ANALYST` set, both profiles start with `INHERIT` of that operator
+profile, the one `insights.query` runs under, so its workload and priority apply to SQL
+users too and every setting above wins over it. The profiles change on the next
+`loom sql-access grant`, which rewrites both; a profile name ClickHouse does not know
+fails that command. Where `LOOM_CH_ANALYST_HOST` names a compute of its own for
+`insights.query`, point SQL clients at the same host, so their reads stay off the
+serving compute.
+
 Each view runs with its definer's privileges (`SQL SECURITY DEFINER`, the user that ran
 the migration) and admits only the rows whose `(org, namespace)` the table
 `loom.sql_access` grants to `currentUser()`, the user that sent the statement. A user with

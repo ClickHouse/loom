@@ -54,7 +54,12 @@ def _install(root: Path, private: Path | None) -> None:
     # Grant this start's AppContainer read and execute on an empty directory.
     sid = windows_job.container_sid(root.name)
     tool = Path(os.environ["SYSTEMROOT"]) / "System32" / "icacls.exe"
-    subprocess.run([tool, root, "/grant", f"*{sid}:(OI)(CI)RX"], check=True, capture_output=True)
+    subprocess.run(
+        [tool, root, "/grant", f"*{sid}:(OI)(CI)RX"],
+        check=True,
+        capture_output=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
     base = Path(sys.base_prefix)
     for name in ("python.exe", "DLLs", "Lib"):
         _copy(base / name, root / name, private)
@@ -110,6 +115,7 @@ def runtime(private_dir: str) -> Iterator[Path]:
             command(root, limits),
             stdin=subprocess.DEVNULL,
             capture_output=True,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             cwd=root,
             env=environment(root),
             timeout=60,

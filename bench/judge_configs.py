@@ -244,6 +244,9 @@ NOT_A_JUDGE: Final[Mapping[str, str]] = {
     "bench.documents_scale": "judges measured rates against fixed bars; calls no model",
     "bench.documents_scale_remedy": "judges each cell's p95, with the served overhead added, "
     "and its recall@10 against fixed bars; calls no model",
+    "bench.goal_records": "reads stored run records and their judged labels; calls no model",
+    "bench.goal_report": "reports from stored judged labels and the judge's recorded calibration;"
+    " calls no model",
     "bench.judge_calibration": "calibrates the locomo_qa judge through its judge_label and "
     "the longmemeval judge through its _llm_judge",
     "bench.judge_configs": "this registry; calls no model",

@@ -8,7 +8,12 @@ namespace ceiling. Admission refuses paid synthesis when either is reached, and 
 routing uses the larger spend fraction. `memory.ask`, including its whole-document
 route, `code.ask`, `knowledge.synthesize` and `code.search` query expansion supply the
 logical user recorded in the ledger. Namespace-wide workers keep their namespace accounting;
-a token subject is never substituted for an unattributed user. The extraction queue
+a token subject is never substituted for an unattributed user. A registered source's sync
+turn writes one worker row in the source's namespace with what the turn spent, its
+embedding calls included, so that namespace's cap counts its sources' syncs. The row's
+operation, `worker.<name>.turn`, is its own, so the mining leg's share of the cap reads
+the leg's model calls alone. A mirror's turn files its spend under the mirror instead
+(`server.knowledge.app.private_sync`). The extraction queue
 is the exception: a replay's row carries the user the deferred request named, so its
 spend counts toward that user's cap and can refuse that user's paid synthesis. These
 soft controls do not reserve spend or establish a billing identity.
@@ -217,8 +222,8 @@ must therefore preserve and restore policy rather than rely on it surviving roll
 
 - `server/observability/budget.py`: `budget_snapshot` answers the guards and status from the process's entry; `_read` reads it, in one statement (`spend_sql`) under ClickHouse-only and as the head's caps and the spend apart under the Postgres authority.
 - `schemas/migrations/170_agent_spend_hourly.sql`: the hourly spend rollup and its view.
-- `server/tasks/app/budget_notifications.py`: `deliver` owns warning claims and erasure fences.
-- `server/tasks/store/budget_notifications.py`: the event read and insert, and under the Postgres authority the claim row's statements.
+- `server/tasks/app/budget_notifications.py`: a warning as an inbox notice; `server/tasks/app/inbox_notices.py`: `deliver` owns notice claims and erasure fences.
+- `server/tasks/store/inbox_notices.py`: the event read and insert, and under the Postgres authority the claim row's statements.
 - `server/tasks/store/repo.py`: `events_since` applies warning scope before cursor pagination.
 - `server/tasks/app/reads.py` and `server/tasks/app/watch_routes.py`: polling and streaming readers bind that scope.
 - `server/erasure/store/steps_ledgers.py`: warning-writer leases protect task-event deletion.
