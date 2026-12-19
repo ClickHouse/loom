@@ -2232,15 +2232,15 @@ which fit an index entry beside the longest org name a cell holds (`cell.ORG_MAX
 `server/core/pg_registry.py`), since ClickHouse holds an email of any length. Without a cell
 an org name has no such bound: a row whose org is past it and whose email key is long in
 bytes can pass an index entry's limit, and Postgres refuses its write and stops the boot
-copy on it. The indexes:
-`contact_email` and `owner_email` over the active rows, for the deployment IdP's sign-in and
-SCIM's deactivation, which name no org; `owner_email` and `contact_email` folded within an
-org, on the expression the reads compare (`folded`: ASCII letters folded alone, as
-ClickHouse's `lower()` does), each read keeping its exact match beside the folded key where
-ClickHouse-only matches exactly (`exactly`); and a GIN index over the released spellings of
-the rows that keep one. Erasure deletes the org's replay answers in Postgres `idempotency`
-(its `idempotency_revisions` rows cascading) and sets the org's `idempotency_fences` row, as
-`server/erasure/store/steps_pg.py` does today: by org, since the table has no user column.
+copy on it. The indexes: `contact_email` and `owner_email` over the active rows, for the
+deployment IdP's sign-in and SCIM's deactivation, which name no org; `owner_email` and
+`contact_email` folded within an org, on the expression the reads compare (`folded`: ASCII
+letters folded alone, as ClickHouse's `lower()` does), each read keeping its exact match
+beside the folded key where ClickHouse-only matches exactly (`exactly`); and a GIN index
+over the released spellings of the rows that keep one. Erasure deletes the org's replay
+answers in Postgres `idempotency` (its `idempotency_revisions` rows cascading) and sets the
+org's `idempotency_fences` row, as `server/erasure/store/steps_pg.py` does today: by org,
+since the table has no user column.
 
 ## Waves
 

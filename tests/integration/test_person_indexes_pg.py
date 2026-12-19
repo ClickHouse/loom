@@ -70,19 +70,20 @@ _SEED = (
 # with no folded one beside it reads them all, or the whole org.
 _ELSEWHERE = """INSERT INTO loom.namespaces (org, namespace, owner_email, contact_email)
     SELECT 'org' || i, 'user', $1, $1 FROM generate_series(1, 2000) AS i"""
-# 2,000 orgs of one account each, with its owner's grant. A generic plan takes `org = $1`
-# for the mean org's rows, the rows over the distinct orgs: about 6.5 accounts beside a
-# 10,000-account ORG and 51 beside a 100,000-account one. The smaller that mean, the
-# cheaper reading ORG by an index led by `org` looks to it against the person's probe, so a
-# plan that holds at the larger seed can read the whole org at the smaller.
+# One-account orgs, as many as the argument, each with its owner's grant. A generic plan
+# takes `org = $1` for the mean org's rows, the rows over the distinct orgs: about 51
+# accounts for a 100,000-account ORG beside 2,000 small orgs, 6.5 for a 10,000-account one
+# and 1.5 for that one beside 20,000. The smaller that mean, the cheaper reading ORG by an
+# index led by `org` looks to it against the person's probe, so a plan that holds at a
+# larger mean can read the whole org at a smaller one.
 _SMALL_ORGS = (
     """INSERT INTO loom.namespaces (org, namespace, owner_email, contact_email)
        SELECT 'small' || i, 'user', 'small' || i || '@example.com',
               'small' || i || '@example.com'
-       FROM generate_series(1, 2000) AS i""",
+       FROM generate_series(1, $1::int) AS i""",
     """INSERT INTO loom.namespace_grants (org, namespace, subject, role)
-       SELECT org, namespace, owner_email, 'admin' FROM loom.namespaces
-       WHERE org LIKE 'small%'""",
+       SELECT 'small' || i, 'user', 'small' || i || '@example.com', 'admin'
+       FROM generate_series(1, $1::int) AS i""",
 )
 
 
@@ -232,15 +233,17 @@ async def test_the_folded_match_keeps_a_person_held_in_many_orgs_in_one_org(
     await _assert_indexed(admin, record_statements(admin, monkeypatch), reads)
 
 
-@pytest.mark.parametrize("accounts", [10_000, 100_000])
+@pytest.mark.parametrize(
+    ("accounts", "small_orgs"), [(10_000, 2_000), (10_000, 20_000), (100_000, 2_000)]
+)
 async def test_the_widening_in_a_large_org_beside_many_small_ones_reads_the_person(
-    admin: Any, accounts: int, monkeypatch: pytest.MonkeyPatch
+    admin: Any, accounts: int, small_orgs: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Beside 2,000 one-account orgs, the restricted-grant widening reads the person's
+    """Beside many one-account orgs, the restricted-grant widening reads the person's
     grants of a large org under the generic plan too."""
     person = await _seed(admin, accounts)
     for sql in _SMALL_ORGS:
-        await admin.execute(sql)
+        await admin.execute(sql, small_orgs)
     await admin.execute("ANALYZE loom.namespaces, loom.namespace_grants")
     reads = {"restricted grants": _reads(person)["restricted grants"]}
     await _assert_indexed(admin, record_statements(admin, monkeypatch), reads)
