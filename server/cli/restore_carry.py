@@ -1054,38 +1054,46 @@ _Removed = tuple[int, str, str]  # (version, agent, session) of a delete's tombs
 
 class _Call(NamedTuple):
     """A `memory.delete` call of a key: its agent and session, the time of its audit row,
-    and the tombstone it wrote, or None when it wrote none or its row names no answer (an
-    older build's)."""
+    whether that row names its answer (an older build's names none), and the tombstone it
+    wrote, or None when it wrote none or names no answer."""
 
     agent: str
     session: str
     last: datetime
+    answered: bool
     removed: _Removed | None
 
 
 def _answer(
     ts: Any, answered: Any, tombstoned: Any, version: Any, agent: Any, session: Any
-) -> tuple[datetime, _Removed | None]:
-    """A `_DELETE_CALLS` call's time and the tombstone it wrote (`_Call`)."""
+) -> tuple[datetime, bool, _Removed | None]:
+    """A `_DELETE_CALLS` call's time, whether its row names its answer, and the tombstone
+    it wrote (`_Call`)."""
     removed = (int(version), str(agent), str(session)) if answered and tombstoned else None
-    return _at(ts), removed
+    return _at(ts), bool(answered), removed
 
 
 def _called(r: dict[str, Any], at: datetime, calls: list[_Call]) -> bool:
     """Whether a `memory.delete` call of its key, from the tombstone's second `at` on,
-    asked for the tombstone `r`. One under its own agent and session did. Any other call
-    removes one row at most, under its own agent and session or, when those hold none,
-    one of the user's (`handle_memory_delete`), and asked for `r` when its audit row names
-    `r`'s version, agent and session: after a clear, writes under the clocks' skew can
-    give two identities' tombstones of a key one version. A row an older build wrote
-    names none, and which row that call removed, if any, cannot be told: it records its
+    asked for the tombstone `r`. A call removes one row at most, under its own agent and
+    session or, when those hold none, one of the user's (`handle_memory_delete`), and
+    asked for `r` when its audit row names `r`'s version, agent and session, its own
+    included: an expiry of a later version may land before the row, and after a clear,
+    writes under the clocks' skew can give two identities' tombstones of a key one
+    version. One that names that it wrote none asked for none. A row an older build
+    wrote names no answer: its call asked for `r` when it ran under `r`'s own agent and
+    session, and which row any other one removed, if any, cannot be told: it records its
     call after it retires what was derived from the row, so an expiry may land in
     between, a retention window may drop the history that shows it, and a token whose
     read scope is its own session reads that session alone, which the row does not name."""
     agent, session, version = str(r["agent"]), str(r["session_id"]), int(r["version"])
     return any(
         c.last >= at
-        and ((c.agent, c.session) == (agent, session) or c.removed == (version, agent, session))
+        and (
+            c.removed == (version, agent, session)
+            if c.answered
+            else (c.agent, c.session) == (agent, session)
+        )
         for c in calls
     )
 

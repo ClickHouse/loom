@@ -1008,14 +1008,15 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   when the store's audit log holds a call that asked for it, from the tombstone's second
   on: a `memory.delete` naming its namespace, user and key, or a `memory.clear` of its
   namespace whose user and agent, where it names them, are the tombstone's. A delete call
-  counts under its own agent and session. Any other removes one row at most, its own
-  identity's or, failing that, one of the user's, and its audit row names the version,
-  agent and session of the tombstone it wrote, or that it wrote none: it counts for that
-  tombstone alone (after a clear, writes under the clocks' skew can give two identities'
-  tombstones of a key one version). A row an older build wrote names none of them, and
-  that call counts for no other identity's tombstone: a delete records its call after it
-  retires what was derived from the row, so an expiry may land between its tombstone and
-  that row, and a token whose read scope is its own session reads only that session.
+  removes one row at most, its own identity's or, failing that, one of the user's, and its
+  audit row names the version, agent and session of the tombstone it wrote, or that it
+  wrote none: it counts for that tombstone alone, its own identity's included (an expiry
+  of a later version may land before the row, and after a clear, writes under the clocks'
+  skew can give two identities' tombstones of a key one version). A row an older build
+  wrote names none of them: that call counts under its own agent and session, and for no
+  other identity's tombstone, since a delete records its call after it retires what was
+  derived from the row, so an expiry may land between its tombstone and that row, and a
+  token whose read scope is its own session reads only that session.
   Without one its entry says `unproven`: the apply leaves the copy's head of
   its key, names the line of the file that holds the entry, and exits 3; delete the key if
   its writer did. A delete no op call made (the extraction's forget, a procedure's

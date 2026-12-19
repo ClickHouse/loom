@@ -4355,9 +4355,10 @@ def test_a_tombstone_its_value_s_refusal_alone_matched_needs_a_call_that_asked_f
     that A's is the one tombstone of the value. A `memory.clear` of the identity's user, or
     of its agent, or of any user (`*`), after a tombstone proves it, and one of another
     user, or one before the tombstone, does not. A delete call under the tombstone's own
-    agent and session proves it, an apply's own row none. Any other call proves the
-    tombstone whose version, agent and session its audit row names, and none when its row
-    names that it wrote none or names no row, as an older build's does."""
+    agent and session proves it when its audit row names no answer, as an older build's
+    does, and an apply's own row none. A call whose row names its answer proves the
+    tombstone whose version, agent and session it names, its own included, and none when
+    it wrote none. Any other call whose row names no row proves none."""
     from server.core.hashing import sha256_value
     from server.memory.domain.delete_marks import DELETE_VERSION_TRACE, RESTORE_CARRY_TRACE
     from server.memory.domain.expire_reasons import SWEEP_REASON_PREFIX
@@ -4428,16 +4429,20 @@ def test_a_tombstone_its_value_s_refusal_alone_matched_needs_a_call_that_asked_f
     # its delete of O2 removed p's, though j's went a second before, and of O3 another
     # version. Its delete of O4 removed its own row, whose version p's expiry shares after
     # a clear, and of O5 a row of p's in another session; its row of O6 names a version
-    # and no row.
+    # and no row. p's own delete of O7 removed version 9, below the version 12 that expired
+    # after it, and its own of O8 removed nothing: neither proves p's tombstone.
     x5 = {"user_id": "x5", "session_id": "s1"}
     refusals += [json.dumps(refusal | x5 | {"agent": "p"})]
     versions.append(
         _version_row("n", "O", next(ids), 2, beta, agent="p", tombstoned_at=expired, **x5)
     )
-    for key in ("O2", "O3", "O4", "O5", "O6"):
+    for key in ("O2", "O3", "O4", "O5", "O6", "O8"):
         versions.append(
             _version_row("n", key, next(ids), 2, beta, agent="p", tombstoned_at=removed, **x5)
         )
+    versions.append(
+        _version_row("n", "O7", next(ids), 12, beta, agent="p", tombstoned_at=removed, **x5)
+    )
     j5 = x5 | {"tombstoned_at": "2026-01-01 00:09:59"}
     versions.append(_version_row("n", "O2", next(ids), 5, alpha, agent="j", **j5))
     q5 = j5 | {"session_id": "s2"}
@@ -4484,6 +4489,13 @@ def test_a_tombstone_its_value_s_refusal_alone_matched_needs_a_call_that_asked_f
                 ("O6", {"tombstoned": True, "version": "2"}),
             )
         ),
+        *(
+            call("memory.delete", later, agent="p", **x5, memory_key=key, **answer)
+            for key, answer in (
+                ("O7", {"tombstoned": True, "version": "9", **removed_by("p", "s1")}),
+                ("O8", {"tombstoned": False, "version": "2", **removed_by()}),
+            )
+        ),
         call("memory.clear", later, user_id="", agent="c2"),
         call("memory.clear", later, user_id="*", agent="k"),
     ]
@@ -4513,6 +4525,7 @@ def test_a_tombstone_its_value_s_refusal_alone_matched_needs_a_call_that_asked_f
 
     every_a = [(agent, "A") for agent in removals]
     others = [("c2", "Y"), ("p", "O"), ("p", "O3"), ("p", "O4"), ("p", "O5"), ("p", "O6")]
+    others += [("p", "O7"), ("p", "O8")]
     others += [("p", "P"), ("p", "R"), ("p", "V"), ("p", "V2")]
     assert unproven() == sorted([*every_a, ("g", "K"), ("g", "M"), *others])
     # A clear of user w from after the tombstones proves K and M.
