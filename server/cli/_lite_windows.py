@@ -203,7 +203,7 @@ class WindowsService:
             self._launch(python)
             state = self.state()
         # Another command can replace the service between readiness polls.
-        self._expected_pid = state.pid
+        self._expected_pid = state.pid or None
 
     def _launch(self, python: Path) -> None:
         # A venv launcher and its Python process can have different PIDs. The

@@ -221,6 +221,22 @@ def test_start_holds_the_command_lock_until_a_delayed_child_publishes_its_pid(
             os.close(fd)
 
 
+def test_start_without_a_pid_can_join_a_concurrent_sign_in(
+    manager: windows.WindowsService, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = service._Config(tmp_path / "store", lite._free_port())
+    write_private(manager.path, manager.definition(config))
+    monkeypatch.setattr(windows, "_spawn", Mock(return_value=Mock(poll=lambda: 0)))
+    manager.start(manager.state(), "start")
+    lock = lite._lock(manager.path.parent)
+    assert lock is not None
+    try:
+        write_private(manager.pid, "123")
+        assert manager.state().pid == 123
+    finally:
+        os.close(lock)
+
+
 def test_timed_out_launch_cannot_start_after_a_successful_stop(
     manager: windows.WindowsService, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
