@@ -113,6 +113,7 @@ def _migrate_args(**flags: object) -> argparse.Namespace:
 @pytest.fixture
 def postgres_step(monkeypatch: pytest.MonkeyPatch):
     from server.core.schema import pg_migrate
+    from server.insights.app import sql_surface_pg
     from server.memory.store import pg_journal
 
     client = AsyncMock()
@@ -130,9 +131,15 @@ def postgres_step(monkeypatch: pytest.MonkeyPatch):
     async def start(*, migrating: bool) -> None:
         order.append(f"journal migrating={migrating}")
 
+    async def point(ch, *, rotate: bool) -> sql_surface_pg.Verdict:
+        assert ch is client and rotate
+        order.append("pointed")
+        return sql_surface_pg.Verdict()
+
     monkeypatch.setattr(pg_profile, "check_recorded_deployment", check)
     monkeypatch.setattr(pg_migrate, "migrate", apply)
     monkeypatch.setattr(pg_journal, "start", start)
+    monkeypatch.setattr(sql_surface_pg, "point", point)
     return client, order
 
 
@@ -178,9 +185,10 @@ def test_a_failed_postgres_file_says_so(postgres_step, monkeypatch, capsys) -> N
 def test_the_copies_share_one_client_and_one_deployment_check(
     postgres_step, monkeypatch, capsys, one_time_steps
 ) -> None:
-    """The document source sync states, then, with `one_time_steps`, the whole copies of
-    the conversation threads and the saved messages and the first Postgres boot's one-time
-    steps, all on the client the deployment check read."""
+    """The document source sync states and the SQL surface pointed at Postgres, then, with
+    `one_time_steps`, the whole copies of the conversation threads and the saved messages
+    and the first Postgres boot's one-time steps, all on the client the deployment check
+    read."""
     from server import boot
     from server.knowledge.app import saved_boot, source_states_boot, threads_boot
 
@@ -216,7 +224,7 @@ def test_the_copies_share_one_client_and_one_deployment_check(
     monkeypatch.setattr(boot, "carry_moved_queues", steps)
     assert _ch.run_postgres_copies(one_time_steps=one_time_steps) == 0
     copies = ["threads", "saved", "steps"] if one_time_steps else []
-    assert order == ["checked", "states", *copies]
+    assert order == ["checked", "states", "pointed", *copies]
     out = capsys.readouterr().out
     assert "2 document source sync state(s) copied" in out
     assert "995000 conversation thread" not in out

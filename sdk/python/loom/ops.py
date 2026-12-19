@@ -15848,6 +15848,7 @@ class ErasureSpeakerPreviewBody(TypedDict, total=False):
 
 class ErasureSpeakerPreviewOutput(TypedDict, total=False):
     namespaces: Required[list["SpeakerPreviewNamespace"]]
+    preview_id: Required[str]
     preview_sha256: Required[str]
     leads_with_unchecked: Required[bool]
     as_of: Required[str]  # date-time as ISO-8601 text

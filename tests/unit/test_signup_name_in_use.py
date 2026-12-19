@@ -293,6 +293,7 @@ def test_the_lookup_leaves_out_only_the_tables_it_names() -> None:
         "loom.decision_sources",  # its own predicate: a decision's edges, by either namespace
         "loom.document_links",  # its own predicate: a page's edges, by either namespace
         "loom.document_link_targets",  # the same edges, ordered by their target
+        "loom.decision_proposals",  # its own predicate: proposed versions, by either namespace
     }
     assert {"loom.memory", "loom.documents", "loom.chunks", "loom.code_chunks"} <= read
 

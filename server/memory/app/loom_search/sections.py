@@ -5,30 +5,29 @@ coverage leg.
 A section never reads the clock. `run_sections` owns the one `Deadline`: what is left of
 the op's latency budget less a fixed reserve for assembling and rendering the answer, and
 never less than a short window after the request's preparation; a section that bounds a
-wait of its own by it reads what is left (`time_left`). A section still running
+wait of its own by it reads what is left (`cut_deadline.left_s`). A section still running
 then is cancelled, its reads stop in ClickHouse (`ch.stops_when_cut`), and it is reported
-`cut_off` with reason `deadline` while its finished peers are served. A section that
-raised is reported `unavailable` with its error code, and one that its own bound stopped
-is `cut_off` with reason `timeout`. A section that cannot answer the request reports a
-`skipped` leg from `applies` and is not started. A section's last step that waits until
-every section answered runs under the same deadline (`finish_section`), and the sections
-before it under one brought forward by the step's reserve (`Earlier`), so a section that
-runs to the deadline leaves the step its time. The built-in sections are registered by
-`fanout.py`.
+`cut_off` with reason `deadline` while its finished peers are served; a wait in it that
+can fail open, the local reranker's for its slot, ends first. A section
+that raised is reported `unavailable` with its error code, and one that its own bound
+stopped is `cut_off` with reason `timeout`. A section that cannot answer the request
+reports a `skipped` leg from `applies` and is not started. A section's last step that
+waits until every section answered runs under the same deadline (`finish_section`), and
+the sections before it under one brought forward by the step's reserve (`Earlier`), so a
+section that runs to the deadline leaves the step its time. The built-in sections are
+registered by `fanout.py`.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-import math
 import time
 from collections.abc import Awaitable, Callable, Collection, Iterable
-from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
-from server.core import ch
+from server.core import ch, cut_deadline
 from server.core.background import retrieve_task
 from server.core.errors import LoomServerError, caller_text, error_code
 from server.core.read_envelope import (
@@ -114,9 +113,12 @@ class Deadline(Protocol):
 @dataclass(frozen=True)
 class BudgetDeadline:
     """What is left of `op`'s latency budget less `reserve_s`, and never less than what is
-    left of `min_window_s` from when it was made, after the request's preparation. Read
-    again on every call, so a provider wait, which the budget leaves out, extends it while
-    the call is still in flight; with no request bound there is no deadline."""
+    left of `min_window_s` from when it was made, after the request's preparation; with no
+    request bound there is no deadline. Read again on every call, it never rises unless an
+    operator changes the op's budget. The budget leaves out provider waits, one still in
+    flight included, so its part stops falling during one; the window counts wall time, so
+    while what is left of the window exceeds what is left of the budget less `reserve_s`,
+    the deadline falls during a provider wait too, down to the budget's part."""
 
     op: str = "search.query"
     reserve_s: float = SEARCH_RESERVE_S
@@ -138,16 +140,6 @@ class Earlier:
 
     def left(self) -> float:
         return self.deadline.left() - self.by_s
-
-
-# The deadline of the sections `run_sections` started, in each section's context.
-_deadline: ContextVar[Deadline | None] = ContextVar("search_section_deadline", default=None)
-
-
-def time_left() -> float:
-    """Seconds left before the running section's deadline; `math.inf` outside a section."""
-    deadline = _deadline.get()
-    return math.inf if deadline is None else deadline.left()
 
 
 @dataclass
@@ -252,16 +244,13 @@ async def run_sections(plan: SearchPlan, deadline: Deadline) -> list[SectionResu
         else:
             results[name] = SectionResult(name, None, skipped)
     # A cancelled section's reads stop on the server too, not only its wait; each task
-    # takes the deadline in its context (`time_left`).
-    started = _deadline.set(deadline)
-    try:
-        with ch.stops_when_cut():
-            tasks = {
-                s.name: asyncio.create_task(_timed(s, plan), name=f"search.query.{s.name}")
-                for s in runs
-            }
-    finally:
-        _deadline.reset(started)
+    # takes the deadline in its context (`cut_deadline`), so a wait in it bounds itself by
+    # what is left.
+    with ch.stops_when_cut(), cut_deadline.cut_by(deadline.left):
+        tasks = {
+            s.name: asyncio.create_task(_timed(s, plan), name=f"search.query.{s.name}")
+            for s in runs
+        }
     pending = await _wait_until(tasks.values(), deadline)
     for name, task in tasks.items():
         results[name] = _cut(name) if task in pending else _outcome(name, task)
@@ -276,7 +265,9 @@ async def finish_section(
     and under the same `deadline`. Cut there, the section is reported `cut_off` with
     reason `deadline`; an error the step raises is `failed`. The step starts at once, so
     one cut before its first wait still unwinds through its own handlers."""
-    with ch.stops_when_cut():
+    # The knowledge step's widened search reranks (`fanout._knowledge_section` through
+    # `repo_docs.run_repo_search`), and a local reranker's slot wait reads this cut.
+    with ch.stops_when_cut(), cut_deadline.cut_by(deadline.left):
         task = asyncio.eager_task_factory(
             asyncio.get_running_loop(),
             _settled(result, step),

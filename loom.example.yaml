@@ -246,7 +246,9 @@ settings:
 
   # Host of a second compute, on the same storage and access entities, for every
   # statement run as the analyst, on LOOM_CH_PORT and LOOM_CH_SECURE. Empty =
-  # LOOM_CH_HOST. [restart]
+  # LOOM_CH_HOST. Under the Postgres authority `loom migrate` splits the SQL surface's
+  # connections over both computes' replicas: run it after setting this or changing
+  # either compute's number of replicas. [restart]
   # ch_analyst_host: ""
 
   # --- traffic classes ---
@@ -351,10 +353,14 @@ settings:
   # `embedding_dim`; a new embedding space needs a full re-embed. [restart]
   # embedding_model: "fake-ngram-3072"
 
-  # Where `local` models live (relative: under the working directory), one directory per
-  # alias and revision; a missing file is fetched there. The image sets it by env.
-  # [restart]
+  # Where `local` embedding models and `builtin:local` rerankers (under `rerank/`) live
+  # (relative: under the working directory), one directory per alias and revision; a
+  # missing file is fetched there. The image sets it by env. [restart]
   # local_embedding_model_dir: "var/models"
+
+  # The `builtin:local` aliases this deployment serves, comma-separated (minilm-l6,
+  # minilm-l12); a name outside it is refused, and "" turns builtin:local off. [restart]
+  # local_rerankers: "minilm-l6"
 
   # Texts per local ONNX inference batch; smaller values reduce peak memory. Every input
   # is still embedded, in order; this does not limit input count or length. `loom code
@@ -2661,14 +2667,17 @@ settings:
 
   # Reranker code.search and code.ask use when the request names none (same values as
   # the per-request `rerank`: a builtin or a name in LOOM_RERANK_ENDPOINTS_JSON;
-  # rerank="none" turns it off). Empty = no default rerank. [restart]
+  # rerank="none" turns it off). Empty = no default rerank. A builtin:local alias that
+  # is not pinned or that LOOM_LOCAL_RERANKERS does not list fails the load; with no
+  # fastembed the server refuses to start. [restart]
   # code_search_rerank_default: ""
 
   # Prose question kinds the default rerank applies to (`any` = all); symbol-shaped or
   # constrained searches are never default-reranked. [restart]
   # code_search_rerank_kinds: "responsibility"
 
-  # How many fused units the default rerank reads. [restart]
+  # How many fused units the default rerank reads; builtin:local scores at most the
+  # first 30, the rest keeping their fused order. [restart]
   # code_search_rerank_top: 20
 
   # Characters of each candidate shown to the default rerank (path and signature first,
@@ -3151,6 +3160,10 @@ settings:
   # 50,000. [live]
   # erasure_keep_out_max_entries: 10000
 
+  # Namespaces with meetings or chats an org-wide person preview accepts, counted over
+  # the requester's view; more are refused 422 preview_org_too_large. [live]
+  # erasure_preview_org_max_namespaces: 100000
+
   # --- org deletion ---
 
   # Days after an org's suspension before org.delete may delete it; `immediate` with a
@@ -3458,10 +3471,16 @@ settings:
 
   # Reranker knowledge.search uses when the request names none (same values as the
   # per-request `rerank`: a builtin or a name in LOOM_RERANK_ENDPOINTS_JSON;
-  # rerank="none" turns it off for a call). Empty = no default rerank. [live]
+  # rerank="none" turns it off for a call). Empty = no default rerank. A builtin:local
+  # alias that is not pinned or that LOOM_LOCAL_RERANKERS does not list fails the load;
+  # a live change naming one is refused, and a stored override a replica cannot run is
+  # ignored there. With no fastembed the server refuses to start, and a live change to
+  # builtin:local is logged once as not used. [live]
   # knowledge_search_rerank_default: ""
 
-  # How many fused hits a rerank reads (the legs fetch at least this many). [live]
+  # How many fused hits a rerank reads (the legs fetch at least this many);
+  # builtin:local scores at most the first 30, the rest keeping their fused order.
+  # [live]
   # knowledge_search_rerank_top: 30
 
   # Characters of each hit a reranker reads: its context (title, description,
@@ -5647,8 +5666,9 @@ settings:
   # memory_search_fanout_max_namespaces: 32
 
   # Seconds memory.search's reranker (a named endpoint of rerank_endpoints_json,
-  # builtin:cohere or builtin:openai) may take to answer, connect included; past it the
-  # search keeps its input order and says so in `degraded`. [live]
+  # builtin:cohere, builtin:openai or builtin:local) may take to answer, connect
+  # included; past it the search keeps its input order and says so in `degraded`. It
+  # also bounds builtin:local for code.search. [live]
   # memory_search_rerank_timeout_s: 8.0
 
   # Places a memory or knowledge search hit moves down within the served results when
@@ -5701,7 +5721,8 @@ settings:
 
   # Rerank gets the widest pool: a reranker only reorders what the first stage surfaced
   # (measured: items it should promote sat at rank 11-30). Affects rerank-enabled
-  # searches only. [live]
+  # searches only; builtin:local scores at most the first 30, the rest keeping their
+  # fused order. [live]
   # memory_search_pool_multiplier_rerank: 6
 
   # A deep-budget search's pool multiplier (the budget class `deep`). [live]
@@ -7084,6 +7105,19 @@ settings:
   # ADMISSION_CONTENDED; memory.consolidate and a background writer leave the keys for
   # their next pass. [restart]
   # pg_admission_rounds: 3
+
+  # Under the Postgres authority, the connection limit of the SQL surface's Postgres
+  # role for the whole cell: each session lives for one read of a grant source by a SQL
+  # user's query. Changed by the next `loom migrate`. [restart]
+  # sql_surface_pg_connections: 32
+
+  # host:port at which ClickHouse reaches Postgres for the SQL surface; "" =
+  # LOOM_PG_DSN's host and port. [restart]
+  # sql_surface_pg_host: ""
+
+  # PEM of the CA that signed Postgres's certificate, for ClickHouse's connection; "" =
+  # the file LOOM_PG_DSN's sslrootcert names. [restart]
+  # sql_surface_pg_ca_pem: ""
 
   # Milliseconds a Postgres write (a memory or knowledge commit, a dataset write, a
   # ClickHouse send, an intake check, a shared-row write, the digest) or a

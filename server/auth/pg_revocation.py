@@ -252,10 +252,12 @@ async def active(
     if keys is not None:
         kinds, stored_keys = _pairs(keys)
         args += [kinds, stored_keys, pg.escape_text(subject or "")]
-        # An org's key is the org, a `/` and the subject, and an org name holds no `/`.
+        # An org's key is the org, a `/` and the subject. An org SCIM token's org is a DNS
+        # label, so its first `/` ends the org; an org admin removal's org may hold `/`, and
+        # every key that ends in `/` and the subject cuts it off in some org.
         where.append(
-            f"({_IN_KEYS} OR (kind IN ('org_admin', 'org_scim') "
-            "AND substr(key, strpos(key, '/') + 1) = $3))"
+            f"({_IN_KEYS} OR (kind = 'org_scim' AND substr(key, strpos(key, '/') + 1) = $3) "
+            "OR (kind = 'org_admin' AND right(key, length($3::text) + 1) = '/' || $3::text))"
         )
     if since is not None:
         args.append(_aware(since))
