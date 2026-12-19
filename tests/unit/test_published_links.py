@@ -15,6 +15,8 @@ CLAUDE = ROOT / "integrations" / "claude-code-plugin"
 CODEX = ROOT / "integrations" / "codex-plugin"
 
 SITE = "https://loom.clickhouse.com/docs/"
+# The largest README a plugin directory renders in a listing's preview, in bytes.
+README_PREVIEW_BYTES = 262_144
 
 
 def _site_anchors(page: Path) -> set[str]:
@@ -100,3 +102,14 @@ def test_plugin_readme_and_docs_page_name_the_same_local_commands() -> None:
     readme = (CLAUDE / "README.md").read_text()
     page = (ROOT / "docs/features/integrations/claude-code.md").read_text()
     assert paragraph(readme) == paragraph(page)
+
+
+def test_the_plugin_readme_fits_the_listing_preview() -> None:
+    """The plugin README is no larger than a plugin directory renders in a listing's
+    preview: `claude plugin validate --profile directory --strict` reports a larger one
+    as `README_NOT_RENDERED`, and the listing then shows no README. The tables under
+    "What it wires" and "Environment" are written compact, one space around each cell,
+    between the formatter's range markers; padded to their widest cell they alone take
+    the file past the bound."""
+    size = len((CLAUDE / "README.md").read_bytes())
+    assert size <= README_PREVIEW_BYTES, f"README.md is {size} bytes"
