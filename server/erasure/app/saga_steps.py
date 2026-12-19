@@ -760,7 +760,10 @@ async def held_by_address(
     (`hold_waits.waiting_addresses`, one read), and no other: the erasure records a wait
     for each held document it skips, so a held address with no such row holds no
     document it kept, and the head there is left to the statement, as a document
-    outside the holds. HoldsUnreadable when the holds or the wait rows cannot be read.
+    outside the holds. The filter also carries the originals every held document of the
+    scope's held namespaces names, read with the held scope, whose upload records a
+    user's catalog step keeps. HoldsUnreadable when the holds or the wait rows cannot be
+    read.
     `spellings`: the user's, when the caller read them. `ch`: the client the reads go
     through."""
     if not pg.enabled():
@@ -821,16 +824,21 @@ async def count_pg_document_people_beside_holds(
 
 
 async def _step_delete_pg_document_catalog_by_user(org: str, user_id: str) -> int:
-    """Beside a legal hold, first the originals this step's own read finds the user's to
-    erase, whole, as `documents.tombstone` erases them: the stored versions of a held
-    document can differ from those that step read, and a resume runs this step alone, so
-    the read that deletes an original's catalog row and upload record also deletes its
-    bytes. Then the catalog rows of the user's originals again, which a Postgres restore
-    can bring back, and the upload records Postgres holds of them. With no hold filter it
-    deletes those Postgres rows alone: a restore's replay runs this step by itself, and
-    ClickHouse holds what the user wrote after the erasure."""
+    """In a run of the erasure or of a release runner beside a legal hold, first the
+    originals this step's own read finds the user's to erase, whole, as
+    `documents.tombstone` erases them: the stored versions of a held document can differ
+    from those that step read, and a resume runs this step alone, so the read that
+    deletes an original's catalog row and upload record also deletes its bytes. Then the
+    catalog rows of the user's originals again, which a Postgres restore can bring back,
+    and the upload records Postgres holds of them. A replay after a Postgres restore
+    deletes those Postgres rows alone: it runs this step by itself, with no hold filter
+    or beside a hold under the filter by address, and ClickHouse holds what the user
+    wrote after the erasure."""
     erased = 0
-    if current_doc_filter() is not None:
+    f = current_doc_filter()
+    # The filter of a run beside a hold, in any of its three forms, and never a
+    # replay's: that one is by address, and says so.
+    if f is not None and not f.by_address:
         erased = await memory_steps.erase_blobs_by_user(org, user_id)
     own = await memory_steps.own_uploaded_originals(org, user_id)
     return erased + await pg_steps.delete_pg_document_catalog_by_user(org, user_id, own)

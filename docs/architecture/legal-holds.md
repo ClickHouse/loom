@@ -396,14 +396,16 @@ so a held address with no such row holds no document the erasure kept, and the
 statement takes the head there as it takes a document outside the holds.
 `held_by_address` reads those rows by the erasure's id (`hold_waits.waiting_addresses`),
 for every held address of the scope, and wait rows that cannot be read fail the caller
-as unreadable holds do. Such an `exclude` filter carries no hashes, so it adds no
-predicate to a ClickHouse statement on documents. Of the two ClickHouse reads those
-document steps send, the read of the scope's document ids for the deletion evidence
-leaves the filter's addresses out (`documents_in_clickhouse`: in the statement where a
-namespace's addresses fit four bound parameters, from each page it reads past that), so
-no evidence names a document the filter keeps, and the read of a user's own originals
-leaves out the held namespaces. The evidence names the versions ClickHouse holds at
-every other address of the scope.
+as unreadable holds do. Such an `exclude` filter carries no key and no chunk version,
+so it adds no predicate to a ClickHouse statement on documents. Of the two ClickHouse
+reads those document steps send, the read of the scope's document ids for the deletion
+evidence leaves the filter's addresses out (`documents_in_clickhouse`: in the statement
+where a namespace's addresses fit four bound parameters, from each page it reads past
+that), so no evidence names a document the filter keeps, and the read of a user's own
+originals leaves out the held namespaces. The evidence names the versions ClickHouse
+holds at every other address of the scope. The filter carries the originals the held
+documents name, read with the held scope, and is marked as one by address
+(`DocFilter.by_address`).
 
 **Originals.** A user's erasure keeps an original, with the record of who uploaded it,
 while a stored version of a held document names it, whoever wrote the document: the
@@ -430,7 +432,12 @@ their catalog rows and the records: one read of the kept originals decides an or
 bytes, catalog row and record, also when the stored versions changed since
 `documents.tombstone` ran or a resume runs the step alone. Past one filter its run
 outside the held namespaces deletes no record of a held namespace, and each page of
-originals deletes its own. With no hold filter the step deletes Postgres rows alone.
+originals deletes its own. A replay after a Postgres restore deletes Postgres rows
+alone, with no hold filter and beside a hold under the filter by address: ClickHouse
+then holds what the user wrote after the erasure, so the step erases no original there
+and stamps no document. Under the filter by address it keeps the user's upload records
+of the originals the held documents name, as the erasure's own run does, and the catalog
+rows of a held namespace.
 
 The step and the census read the kept originals with one statement
 (`_originals_sql(held=True, stored=True)`). The Postgres count takes the step's list,

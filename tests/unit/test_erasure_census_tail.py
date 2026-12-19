@@ -1588,7 +1588,9 @@ async def test_completed_since_counts_and_rewrites_the_postgres_heads_naming_the
     held = HeldScope(
         namespaces=("legal",), docs=(("legal", "doc://held", "plans"),), doc_keys=(11,)
     )
-    by_address = DocFilter(mode="exclude", docs=(("legal", "doc://held"),), namespaces=("legal",))
+    by_address = DocFilter(
+        mode="exclude", docs=(("legal", "doc://held"),), namespaces=("legal",), by_address=True
+    )
     owed = iter([2, 1])  # the heads and owed rows naming the user, before and after
     steps: list[Any] = []
     hold_reads: list[Any] = []
@@ -1741,7 +1743,9 @@ async def test_completed_since_leaves_out_a_held_head_only_where_its_saga_waits_
         client, row, "user_id", "alice", ["alice"], since, resume=False
     )
     assert left == 1
-    assert counted_under == [DocFilter(mode="exclude", docs=waiting, namespaces=("legal",))]
+    assert counted_under == [
+        DocFilter(mode="exclude", docs=waiting, namespaces=("legal",), by_address=True)
+    ]
     assert wait_reads == [("o", "c1", list(_HELD_PAIR), client)]
 
 

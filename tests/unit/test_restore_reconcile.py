@@ -2073,7 +2073,9 @@ def _completed(**kw: Any) -> dict[str, Any]:
 
 
 # The filter a Postgres replay's read of the user's held documents answers.
-_HELD = DocFilter(mode="exclude", docs=(("legal", "doc://held"),), namespaces=("legal",))
+_HELD = DocFilter(
+    mode="exclude", docs=(("legal", "doc://held"),), namespaces=("legal",), by_address=True
+)
 
 
 def _postgres_replay(
@@ -2816,7 +2818,9 @@ def test_a_replay_runs_beside_holds_the_steps_its_saga_runs_beside_them(
     assert all(f.mode == "exclude" and f.doc_keys == ((11,),) for f in in_saga.values())
     assert len(written) == 1
 
-    by_address = DocFilter(mode="exclude", docs=(("legal", "doc://held"),), namespaces=("legal",))
+    by_address = DocFilter(
+        mode="exclude", docs=(("legal", "doc://held"),), namespaces=("legal",), by_address=True
+    )
     for restored in ("clickhouse", "postgres"):
         seen.clear()
         written.clear()
@@ -2972,7 +2976,7 @@ def test_a_postgres_replay_leaves_out_a_held_head_only_where_its_erasure_waits_o
         monkeypatch, "postgres", scope_type=scope_type, scope_value=scope_value
     )
     assert status == "completed"
-    by_address = DocFilter(mode="exclude", docs=kept, namespaces=("legal",))
+    by_address = DocFilter(mode="exclude", docs=kept, namespaces=("legal",), by_address=True)
     beside = {name: f for name, f in seen.items() if f is not None}
     steps = {"pg_knowledge.delete", "pg_document_catalog.delete"}
     if scope_type == "user_id":

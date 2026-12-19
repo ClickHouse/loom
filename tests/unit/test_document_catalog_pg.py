@@ -997,11 +997,13 @@ def test_the_erasure_deletes_the_catalog_in_a_postgres_step_after_the_tombstone(
 def test_the_users_catalog_step_erases_originals_first_beside_a_hold_and_none_without(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Beside a legal hold the user's catalog step first erases whole the originals its own
-    read finds the user's to erase, then deletes their catalog rows and the upload
-    records, and answers the rows of both. With no hold filter, as a Postgres restore's
-    replay runs it, it erases no original: ClickHouse then holds what the user wrote after
-    the erasure, and the step deletes the Postgres rows alone."""
+    """In a run beside a legal hold, under each form of its filter, the user's catalog
+    step first erases whole the originals its own read finds the user's to erase, then
+    deletes their catalog rows and the upload records, and answers the rows of both. As
+    a Postgres restore's replay runs it, with no hold filter or under the filter by
+    address, whether its erasure waits on a held document or on none, it erases no
+    original: ClickHouse then holds what the user wrote after the erasure, and the step
+    deletes the Postgres rows alone."""
     from server.erasure.app import saga_steps
 
     ran: list[str] = []
@@ -1025,8 +1027,17 @@ def test_the_users_catalog_step_erases_originals_first_beside_a_hold_and_none_wi
     step = dict(USER_STEPS)["pg_document_catalog.delete"]
     rows = ["read the own originals", "delete the catalog rows and upload records"]
 
-    assert asyncio.run(step("o", "u")) == 3
-    assert ran == rows
+    held = HeldScope(
+        namespaces=("held",),
+        docs=(("held", "doc://a", ""),),
+        doc_keys=(1,),
+        blobs=(("held", SHA),),
+    )
+    for replayed in (None, held.by_address({("held", "doc://a")}), held.by_address(set())):
+        ran.clear()
+        with mutations.doc_filter_scope(replayed):
+            assert asyncio.run(step("o", "u")) == 3
+        assert ran == rows
 
     page = include(ch_params.chunks, [], [], [], [("held", SHA)])
     for f in (HELD.exclusion(ch_params.chunks), HELD.outside(), page):
@@ -1119,6 +1130,11 @@ def test_a_users_upload_records_go_beside_a_hold_but_those_of_the_held_originals
     exclude = HELD.exclusion(ch_params.chunks)
     assert exclude is not None and exclude.blobs == ()
     assert steps_pg._pg_upload_filter(exclude, 3) == (NOT_HELD_ORIGINALS, [["held"], [SHA]])
+    # A replay's filter by address is of that form, and keeps the same records.
+    assert steps_pg._pg_upload_filter(HELD.by_address(set()), 3) == (
+        NOT_HELD_ORIGINALS,
+        [["held"], [SHA]],
+    )
     assert steps_pg._pg_upload_filter(HELD.outside(), 3) == (
         " AND NOT (namespace = ANY($3::text[]))",
         [["held"]],

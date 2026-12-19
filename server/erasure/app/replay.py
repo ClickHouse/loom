@@ -77,7 +77,9 @@ holds no document the erasure kept, so its restored head goes, as one outside th
 holds does. The deletion evidence `pg_knowledge.delete` writes names no version of a
 document the filter keeps: its read of ClickHouse leaves the filter's addresses out
 (`steps_pg.documents_in_clickhouse`) and names the versions ClickHouse holds at every
-other address of the scope. No record runs.
+other address of the scope. Under that filter a user's `pg_document_catalog.delete`
+erases no original in ClickHouse, and keeps the user's upload records of the originals
+the held documents name. No record runs.
 
 External backends are not restored, so their steps are never run again. Every step is
 idempotent, so a reconcile cut off is run again whole. A user erasure's
@@ -313,9 +315,13 @@ def _beside_holds(scope_type: str, name: str, step: Any, erasure_id: str) -> Any
     documents are held: it leaves out the held documents the erasure waits on.
     `beside_holds` past one filter runs a page of the scope's addresses in ClickHouse
     that no hold covers, and a completed erasure left none, so no page would reach the
-    restored heads of a held namespace. A catalog row or upload record of a held
-    namespace stays whole: the originals only an erased document named are read from
-    ClickHouse rows the erasure removed. `chunk_vectors.drop` reads the held namespaces
+    restored heads of a held namespace. A catalog row of a held namespace stays
+    whole: the originals only an erased document named are read from ClickHouse rows
+    the erasure removed. So does an upload record of a held namespace in a namespace
+    erasure's replay; a user's stays where a held document names its original, which
+    the filter carries, and goes otherwise, as in the erasure's own run. Under this
+    filter a user's catalog step erases no original in ClickHouse, which holds what
+    the user wrote after the erasure. `chunk_vectors.drop` reads the held namespaces
     itself, as in the saga. Unreadable holds or wait rows fail the step before any of
     its statements."""
     if name not in DOCUMENT_STEPS - {"chunk_vectors.drop"}:

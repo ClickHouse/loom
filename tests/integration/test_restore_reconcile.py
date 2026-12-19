@@ -182,14 +182,14 @@ async def _writes_after_the_backup(o: _Org) -> None:
     )
 
 
-async def _copy_authority_rows(org: str) -> str:
+async def _copy_authority_rows(org: str, tables: tuple[str, ...] = _PG_TABLES) -> str:
     """The backup of a Postgres drill: a copy of the org's rows of every authority
-    table. Returns the tag `_put_back` finds the copy by."""
+    table, or of `tables`. Returns the tag `_put_back` finds the copy by."""
     from server.core import pg
 
     tag = uuid.uuid4().hex[:8]
     async with pg.dedicated() as conn:
-        for t in _PG_TABLES:
+        for t in tables:
             await conn.execute(
                 f"CREATE TABLE public.drill_{tag}_{t} AS SELECT * FROM loom.{t} WHERE org = $1",
                 org,
@@ -197,15 +197,16 @@ async def _copy_authority_rows(org: str) -> str:
     return tag
 
 
-async def _put_back(org: str, tag: str) -> None:
+async def _put_back(org: str, tag: str, tables: tuple[str, ...] = _PG_TABLES) -> None:
     """The point-in-time restore of a Postgres drill: the org's rows of every authority
-    table as the copy `tag` holds them, in one transaction; the copy is then dropped."""
+    table, or of the `tables` copied, as the copy `tag` holds them, in one transaction;
+    the copy is then dropped."""
     from server.core import pg
 
     async with pg.dedicated() as conn, conn.transaction():
-        for t in reversed(_PG_TABLES):
+        for t in reversed(tables):
             await conn.execute(f"DELETE FROM loom.{t} WHERE org = $1", org)
-        for t in _PG_TABLES:
+        for t in tables:
             cols = ", ".join(
                 r["column_name"]
                 for r in await conn.fetch(
@@ -218,7 +219,7 @@ async def _put_back(org: str, tag: str) -> None:
                 f"INSERT INTO loom.{t} ({cols}) SELECT {cols} FROM public.drill_{tag}_{t}"
             )
     async with pg.dedicated() as conn:
-        for t in _PG_TABLES:
+        for t in tables:
             await conn.execute(f"DROP TABLE public.drill_{tag}_{t}")
 
 
@@ -1281,6 +1282,124 @@ async def test_a_postgres_restore_replay_keeps_the_head_of_a_held_document(
     _release(api, "H-2")
     assert await _leg(org, ns) == 0
     assert _versions(ch_client, org, ns, free) == written_again
+
+
+# The Postgres tables of the originals: a restore puts them back with the heads.
+_ORIGINAL_TABLES = ("document_catalog", "document_uploaders")
+
+
+async def _originals(ch_sync: Any, org: str) -> dict[str, set[tuple[str, ...]]]:
+    """Where the org's originals are: the (namespace, hash) ClickHouse holds bytes of
+    and those Postgres holds a catalog row of, the upload records (user, namespace,
+    hash), and the addresses of the documents stamped as having no original left."""
+    from server.core import pg
+
+    held = _ch_rows(
+        ch_sync,
+        "SELECT DISTINCT namespace, toString(sha256) FROM loom.document_blobs "
+        "WHERE org = {o:String}",
+        org,
+    )
+    stamped = _ch_rows(
+        ch_sync,
+        "SELECT DISTINCT source_uri FROM loom.documents FINAL "
+        "WHERE org = {o:String} AND blob_erased_at IS NOT NULL",
+        org,
+    )
+    catalog = await pg.fetch(
+        "SELECT namespace, sha256 FROM loom.document_catalog WHERE org = $1", org
+    )
+    records = await pg.fetch(
+        "SELECT user_id, namespace, sha256 FROM loom.document_uploaders WHERE org = $1", org
+    )
+    return {
+        "bytes": held,
+        "catalog": {(str(r["namespace"]), str(r["sha256"])) for r in catalog},
+        "records": {(str(r["user_id"]), str(r["namespace"]), str(r["sha256"])) for r in records},
+        "stamped": stamped,
+    }
+
+
+async def test_a_postgres_restore_replay_beside_a_hold_erases_no_bytes_and_keeps_the_held_originals(
+    control_plane_url: str, mint_test_token: Any, stores: Any, ch_client: Any
+) -> None:
+    """The replay of a user erasure after a Postgres restore, beside a legal hold, sends
+    ClickHouse no erasure of an original: the bytes of what the user wrote after the
+    erasure stay, in a namespace with no hold and at an erased address of the held one,
+    and no document is stamped as having no original left. It keeps the catalog row
+    and the user's upload record of each original a held document names: the one of
+    the user's own held document, and the one another writer's held document and a
+    document of the user's both name. It keeps the held document with its waiting
+    row, deletes again the restored heads of the user's other documents, and deletes
+    the restored upload record of an original no held document names. The release leg
+    then erases the user's held document."""
+    from tests.integration.test_erasure_legal_holds import (
+        _admin,
+        _bytes_of,
+        _leg,
+        _place,
+        _release,
+        _sha,
+        _uploader,
+    )
+
+    org, tag = unique_org("restorepgorig"), uuid.uuid4().hex[:6]
+    ns, unheld, user, other = f"ro-{tag}", f"rf-{tag}", f"u-{tag}", f"o-{tag}"
+    own, twin, free, kept, later = (
+        f"doc://{name}-{tag}.md" for name in ("own", "twin", "free", "kept", "later")
+    )
+    shared = _bytes_of(kept)  # the bytes the other writer's held document and `twin` name
+    author = _uploader(control_plane_url, mint_test_token, org, ns, user)
+    author.add(own, original=_bytes_of(own))
+    author.add(twin, original=shared)
+    author.add(free, original=_bytes_of(free))
+    _uploader(control_plane_url, mint_test_token, org, ns, other).add(kept, original=shared)
+    api = _admin(control_plane_url, mint_test_token, org, ns)
+    assert _place(api, own, kept) == "H-1"
+    held = {(ns, _sha(_bytes_of(own))), (ns, _sha(shared))}
+    tables = (*_PG_TABLES, *_ORIGINAL_TABLES)
+    copy = await _copy_authority_rows(org, tables)
+    point = datetime.now(UTC)
+
+    out = api.ok("erasure.request", scope_type="user_id", scope_value=user, requester="drill")
+    assert out["status"] == "completed", out
+    waiting = {(own, "waiting")}
+    assert _waits(ch_client, org) == waiting
+    kept_records = {(user, *pair) for pair in held} | {(other, ns, _sha(shared))}
+    assert await _originals(ch_client, org) == {
+        "bytes": held,
+        "catalog": held,
+        "records": kept_records,
+        "stamped": set(),
+    }
+    # The user writes again after the erasure: at an erased address of the held
+    # namespace, with the bytes it had, and a document in a namespace with no hold.
+    author.add(free, original=_bytes_of(free))
+    _uploader(control_plane_url, mint_test_token, org, unheld, user).add(
+        later, original=_bytes_of(later)
+    )
+    written = {(ns, _sha(_bytes_of(free))), (unheld, _sha(_bytes_of(later)))}
+    assert (await _originals(ch_client, org))["bytes"] == held | written
+
+    await _put_back(org, copy, tables)
+    assert set(await _protectors(org, "knowledge_heads")) == {own, twin, free, kept}
+
+    assert await reconciled_live("postgres", point, apply=True, ch=stores) == 0
+    assert set(await _protectors(org, "knowledge_heads")) == {own, kept}
+    assert _waits(ch_client, org) == waiting
+    assert await _originals(ch_client, org) == {
+        "bytes": held | written,
+        # The restored catalog rows, the one at the erased address among them.
+        "catalog": held | {(ns, _sha(_bytes_of(free)))},
+        "records": kept_records,
+        "stamped": set(),
+    }
+
+    _release(api, "H-1")
+    assert await _leg(org, ns) == 1
+    await stores.connect()  # `_leg` left this process's stores closed
+    assert _waits(ch_client, org) == {(own, "done")}
+    assert set(await _protectors(org, "knowledge_heads")) == {kept}
 
 
 def _twin_rows(ch_sync: Any, org: str) -> set[tuple[Any, ...]]:

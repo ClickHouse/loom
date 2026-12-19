@@ -12,8 +12,10 @@ erasable originals of the held namespaces, with no document, or a page of a held
 namespace's erasable documents; or the release runner's documents once their holds are
 released. One statement does not skip the held documents under `exclude`: the delete of
 a user's upload records under the Postgres authority, which keeps only those of the
-originals in `held_blobs`, in a held namespace too.
-docs/architecture/legal-holds.md, "Erasures and legal holds", has the design.
+originals in `held_blobs`, in a held namespace too. A filter by address, which a replay
+after a Postgres restore runs its document steps under, says so (`by_address`): no step
+erases an original under it. docs/architecture/legal-holds.md, "Erasures and legal
+holds", has the design.
 """
 
 from __future__ import annotations
@@ -70,16 +72,22 @@ class DocFilter:
     docs: tuple[tuple[str, str], ...] = ()
     namespaces: tuple[str, ...] = ()  # exclude and outside: the held namespaces
     # (namespace, sha) of the originals the held documents name, whole: Postgres alone,
-    # where a user's upload records of them stay. Every `exclude` filter sets it: one built
-    # without it keeps no upload record. An `outside` filter needs none: it leaves the held
-    # namespaces' records to the pages of originals. For a user it is every original a
-    # stored version of a held document of the org's held namespaces names, of any writer
-    # and whatever the user uploaded. It is not cut to fit as the lists above are: the
-    # statement binds it whole with every page of its delete, and the census once per
-    # count, and Postgres anti-joins the user's records with it. A list the store refuses,
-    # as one past what a message carries, fails the step with nothing more deleted, and the
-    # census with it.
+    # where a user's upload records of them stay. Every `exclude` filter sets it, the one
+    # by address too: one built without it keeps no upload record. An `outside` filter
+    # needs none: it leaves the held namespaces' records to the pages of originals. For a
+    # user it is every original a stored version of a held document of the org's held
+    # namespaces names, of any writer and whatever the user uploaded. It is not cut to fit
+    # as the lists above are: the statement binds it whole with every page of its delete,
+    # and the census once per count, and Postgres anti-joins the user's records with it. A
+    # list the store refuses, as one past what a message carries, fails the step with
+    # nothing more deleted, and the census with it.
     held_blobs: tuple[tuple[str, str], ...] = ()
+    # The filter by address (`HeldScope.by_address`): a replay after a Postgres restore
+    # runs its Postgres document steps under it, and a name rewrite its Postgres
+    # statements. It holds no key, chunk version or erasable original for a ClickHouse
+    # statement, and after a restore ClickHouse holds what was written after the erasure:
+    # a step erases no original under it.
+    by_address: bool = False
     # `blobs` as one set: a bucket listing asks `keeps_object` once per key.
     _blob_set: frozenset[tuple[str, str]] = field(init=False, repr=False, compare=False)
 
@@ -182,14 +190,20 @@ class HeldScope:
         """The `exclude` filter, by address alone, of the held documents at the
         addresses `waited` (the ones an erasure waits on), however many they are, for a
         Postgres statement: it binds the addresses as two arrays of any length. The
-        filter holds no key, chunk version or original, so a ClickHouse statement on
-        documents takes no predicate from it, and one on originals leaves out the held
-        namespaces: the read of a scope's document ids under it leaves its addresses
-        out itself (`steps_pg.documents_in_clickhouse`)."""
+        filter holds no key, chunk version or erasable original, so a ClickHouse
+        statement on documents takes no predicate from it, and one on originals leaves
+        out the held namespaces: the read of a scope's document ids under it leaves its
+        addresses out itself (`steps_pg.documents_in_clickhouse`). It carries the
+        originals the held documents name, as `exclusion` does and from the same read,
+        so the delete of a user's upload records under it keeps those of every held
+        original, of a document waited on or not. It is marked `by_address`: a user's
+        catalog step under it erases no original."""
         return DocFilter(
             mode="exclude",
             docs=tuple((ns, uri) for ns, uri, _ in self.docs if (ns, uri) in waited),
             namespaces=self.namespaces,
+            held_blobs=self.blobs,
+            by_address=True,
         )
 
     def outside(self) -> DocFilter:

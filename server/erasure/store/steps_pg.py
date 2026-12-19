@@ -1419,7 +1419,8 @@ async def delete_pg_curation_by_namespace(org: str, namespace: str | Sequence[st
 # catalog rows of each batch it erases; the Postgres-only step `pg_document_catalog.delete`,
 # right after it, deletes the namespace's rows or the user's upload records, and is what a
 # Postgres restore's replay runs. Beside a legal hold the user's step first erases, the
-# same way, the own originals its own read finds.
+# same way, the own originals its own read finds, in a run of the erasure and never in
+# a replay.
 _CATALOG = "loom.document_catalog"
 _UPLOADERS = "loom.document_uploaders"
 _IN_PAIRS = "(namespace, sha256) IN (SELECT * FROM unnest($2::text[], $3::text[]))"
@@ -1552,10 +1553,11 @@ def _not_held_originals(first: int) -> str:
 def _pg_upload_filter(f: DocFilter | None, first: int) -> tuple[str, list[Any]]:
     """The legal-hold filter on a user's upload records, its arguments numbered from
     `first`: under `exclude` every record goes but those of an original a held document
-    names, in a held namespace too. Under `outside` the records of the held namespaces
-    stay, and under `include` only the filter's originals' are taken (`_pg_blob_filter`):
-    past one filter a record of a held namespace goes under the page of originals that
-    erases its original, which finds the original by the record."""
+    names, in a held namespace too, and so under a replay's filter by address, which is
+    of that form and carries the same list. Under `outside` the records of the held
+    namespaces stay, and under `include` only the filter's originals' are taken
+    (`_pg_blob_filter`): past one filter a record of a held namespace goes under the page
+    of originals that erases its original, which finds the original by the record."""
     if f is None or f.mode != "exclude":
         return _pg_blob_filter(f, first)
     return _not_held_originals(first), _storable_pairs(f.held_blobs)

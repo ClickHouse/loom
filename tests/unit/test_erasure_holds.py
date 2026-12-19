@@ -77,7 +77,7 @@ HELD_SCOPE = HeldScope(
     version_ids=(21,),
 )
 HELD = ("legal", "doc://held")
-HELD_BY_ADDRESS = DocFilter(mode="exclude", docs=(HELD,), namespaces=("legal",))
+HELD_BY_ADDRESS = DocFilter(mode="exclude", docs=(HELD,), namespaces=("legal",), by_address=True)
 CUT = datetime(2026, 1, 2, 0, 0, 1)
 
 
@@ -498,7 +498,9 @@ def test_the_postgres_people_scrub_keeps_a_held_documents_head(
     monkeypatch.setattr(steps_pg.pg, "enabled", lambda: True)
     monkeypatch.setattr(steps_pg.pg, "dedicated", dedicated)
     monkeypatch.setattr(steps_pg.pg, "wait_out", wait_out)
-    held = DocFilter(mode="exclude", docs=(("legal", "doc://held"),), namespaces=("legal",))
+    held = DocFilter(
+        mode="exclude", docs=(("legal", "doc://held"),), namespaces=("legal",), by_address=True
+    )
     with mutations.doc_filter_scope(held):
         done = asyncio.run(steps_pg.scrub_pg_document_people("o", ["ana"], before=None))
     assert len(conn.statements) == 7  # the lock, then a head and an owed update per column
@@ -750,7 +752,7 @@ def test_a_held_address_is_left_out_by_address_only_where_the_erasure_waits_on_i
     scope["held"] = TWO_HELD
     client = object()
     held = asyncio.run(_held_by_address(["u"], ch=client))
-    assert held == DocFilter(mode="exclude", docs=kept, namespaces=("legal",))
+    assert held == DocFilter(mode="exclude", docs=kept, namespaces=("legal",), by_address=True)
     assert reads == [("o", ERASURE, [HELD, SECOND], client)]
 
 
