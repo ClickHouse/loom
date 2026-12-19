@@ -2866,6 +2866,89 @@ def test_the_kept_heads_read_names_the_versions_an_apply_s_row_names() -> None:
     assert (got["head_quotes"], got["head_terms"]) == (head["quotes"], head["terms"])
 
 
+@pytest.mark.skipif(
+    __import__("tests.unit.clickhouse_local", fromlist=["CLICKHOUSE"]).CLICKHOUSE is None,
+    reason="clickhouse binary not installed",
+)
+def test_a_kept_head_the_copy_held_without_its_history_row_is_kept_again_by_a_second_restore(
+    tmp_path: Path,
+) -> None:
+    """On clickhouse-local, against the tables as schema.sql has them. A backup copied
+    loom.memory before loom.memory_versions, so the copy holds k1's head, version 2,
+    without its history row, and the kept-heads read names it by no row. The apply clears
+    its quote and terms in place, then writes the row as the head holds it
+    (`keep_history_row`), once. The next export names the head with the cleared digests,
+    after a later write replaced it too, and a second restore of that backup, whose head
+    holds the quote and the terms again, differs from both: the apply clears them again."""
+    from server.memory.store import redaction
+    from server.memory.store.sql import SERVED_VALUE
+    from tests.unit import clickhouse_local
+
+    s = "a" * 64
+    backed_up = _version_row("ns1", "k1", _M, 2, s, evidence="a quote", entities=["alice"])
+    subject = {"memory_id": _M, "version": 2, "redacted_by": "human:erin", "restore_carry": True}
+    audit = {"ts": "2026-01-02 00:00:00.000", "event_type": "memory.redact", "org": "o"}
+    audit |= {"namespace": "ns1", "actor": "x", "subject": json.dumps(subject), "request_id": ""}
+    digests = {"quotes": redaction.QUOTES_DIGEST, "terms": redaction.TERMS_DIGEST}
+    kept_sql = restore_carry._KEPT_HEADS.format(served=SERVED_VALUE, **digests)
+    params = {"org": "o", "reason": restore_carry.KEPT_REASON}
+    copy_heads = restore_carry._COPY_HEADS.format(
+        served=SERVED_VALUE,
+        holds_quotes=redaction.HOLDS_QUOTES,
+        holds_terms=redaction.HOLDS_TERMS,
+        **digests,
+    )
+
+    def restored(path: Path) -> clickhouse_local.KeptCH:
+        ch = clickhouse_local.KeptCH(path, *(clickhouse_local.ddl(t) for t in _TABLES))
+        ch.create(_insert("memory", backed_up), _insert("audit_log", json.dumps(audit)))
+        return ch
+
+    async def first_restore() -> tuple[list[Any], Any]:
+        ch = restored(tmp_path / "first")
+        assert await ch.query_all(kept_sql, params) == []
+        key = ("o", "ns1", "a", "u", "-", "k1")
+        await ch.execute(  # the apply's `scrub_beside_value` of the head's quote and terms
+            "ALTER TABLE loom.memory UPDATE evidence = '', entities = [] "
+            "WHERE memory_key = 'k1' SETTINGS mutations_sync = 2"
+        )
+        assert await redaction.keep_history_row(key, _M, 2, ch=ch) is True
+        assert await redaction.keep_history_row(key, _M, 2, ch=ch) is False
+        (cleared,) = await ch.query_all(copy_heads, {"org": "o", "pairs": [(_M, 2)]})
+        later = _version_row("ns1", "k1", _M, 6, "b" * 64, evidence="a later quote")
+        ch.create(*(_insert(t, later) for t in ("memory", "memory_versions")))
+        return await ch.query_all(kept_sql, params), cleared
+
+    (entry,), cleared = asyncio.run(first_restore())
+    assert (int(entry["version"]), entry["sha"]) == (2, s)
+    assert (entry["head_quotes"], entry["head_terms"]) == (cleared["quotes"], cleared["terms"])
+
+    async def second_restore() -> Any:
+        ch = restored(tmp_path / "second")
+        (head,) = await ch.query_all(copy_heads, {"org": "o", "pairs": [(_M, 2)]})
+        return head
+
+    head = asyncio.run(second_restore())
+    assert head["holds_quotes"] and head["quotes"] != entry["head_quotes"]
+    assert head["holds_terms"] and head["terms"] != entry["head_terms"]
+
+
+_TABLES = ("memory", "memory_versions", "audit_log")
+
+
+def test_a_kept_head_s_history_row_takes_the_columns_the_history_view_copies() -> None:
+    """`keep_history_row` writes the row `memory_versions_mv` would have: the columns its
+    SELECT names, by name, as schema.sql has it."""
+    from server.core.paths import REPO_ROOT
+    from server.memory.store import redaction
+
+    schema = (REPO_ROOT / "schemas" / "schema.sql").read_text()
+    view = schema[schema.index("CREATE MATERIALIZED VIEW IF NOT EXISTS loom.memory_versions_mv") :]
+    select = view[view.index("AS SELECT") + len("AS SELECT") : view.index("FROM loom.memory")]
+    copied = tuple(c.strip().rstrip(",") for c in select.splitlines() if c.strip())
+    assert sorted(redaction.HISTORY_COLUMNS) == sorted(set(copied)) == sorted(copied)
+
+
 def test_the_export_refuses_a_session_erasure_no_receipt_follows(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -4323,6 +4406,83 @@ def test_a_copy_s_head_without_its_history_row_is_scrubbed_by_its_own_mark(
     else:
         (kwargs,) = scrubbed
         assert kwargs["scrub_head"] is True and ": issued\n" in out
+
+
+@pytest.mark.parametrize("history", [False, True])
+def test_a_kept_head_without_its_history_row_gets_one_once_cleared(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    history: bool,
+) -> None:
+    """A head the apply keeps with what it clears beside the value, whose history row the
+    copy lacks, gets that row once cleared, so a later export reads the head from it after
+    a write replaced the head (`_KEPT_HEADS`); a run again after one that stopped before
+    it writes it too. One the copy holds the row of gets none."""
+    import server.memory.store as memory_repo
+
+    def heads(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        # The copy's head holds a quote until the apply clears it.
+        beside = {"holds_quotes": int(not cleared), "holds_terms": 0, "terms": ""}
+        head = {"served": '"text"', "redacted_at": None, "quotes": "q" * 64} | beside
+        return [{"mid": m, "version": v} | head for m, v in params["pairs"]]
+
+    def versions(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        rows = [{"mid": m, "version": v, "redacted_at": None} for m, v in params["pairs"]]
+        return rows if history else []
+
+    def ended(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        mid, last = _redaction(AFTER)["memory_id"], NOW + timedelta(minutes=1)
+        return [{"mid": mid, "version": 4, "last": last}] if copy.audits else []
+
+    ch = RecordingCH().on("FROM loom.memory FINAL", heads).on("FROM loom.audit_log", ended)
+    copy = _Copy(monkeypatch, _copy(ch.on("FROM loom.memory_versions FINAL", versions)))
+    kept: list[tuple[Any, ...]] = []
+    cleared: list[dict[str, Any]] = []
+
+    async def target(org: str, memory_id: str, version: int, **_: Any) -> Any:
+        return SimpleNamespace(
+            memory_id=memory_id,
+            namespace="n",
+            redacted_at=None,
+            **_KEY,
+            memory_type="semantic",
+            tags=[],
+        )
+
+    async def scrub(key: Any, memory_id: str, version: int, **kwargs: Any) -> int:
+        cleared.append(kwargs)
+        return 1
+
+    async def keep(key: Any, memory_id: str, version: int, **_: Any) -> bool:
+        kept.append((*key, memory_id, version))
+        return True
+
+    async def nothing(*_: Any, **__: Any) -> Any:
+        return 0
+
+    monkeypatch.setattr(memory_repo, "find_history_target", target)
+    monkeypatch.setattr(memory_repo, "scrub_beside_value", scrub)
+    monkeypatch.setattr(memory_repo, "keep_history_row", keep)
+    monkeypatch.setattr(memory_repo, "kind_records", nothing)
+    for name in (
+        "delete_llm_response_cache_by_key",
+        "delete_code_answers_by_key",
+        "delete_ask_precedents_by_key",
+    ):
+        monkeypatch.setattr(memory_repo, name, nothing)
+    entry = _redaction(AFTER) | {"head_keeps": 1, "head_quotes": "p" * 64}
+    path = _record(tmp_path, entry)
+    assert _run(path, apply=True, ch=copy.ch) == 0
+    assert "issued, its value kept" in capsys.readouterr().out
+    assert cleared == [{"quotes": True, "terms": False, "ch": copy.ch}]
+    key = ("o", "n", *_KEY.values(), entry["memory_id"], 4)
+    assert kept == ([] if history else [key])
+    # A run again after one that stopped before the row: its audit row says the head is
+    # cleared, and nothing is left to clear.
+    assert _run(path, apply=True, ch=copy.ch) == 0
+    assert "skipped: the copy's head, whose text" in capsys.readouterr().out
+    assert len(cleared) == 1 and kept == ([] if history else [key, key])
 
 
 # --------------------------------------------------------------------------- the SQL

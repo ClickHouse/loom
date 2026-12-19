@@ -2585,7 +2585,7 @@ async def _versions(run: _Apply, entries: list[dict[str, Any]]) -> list[Any]:
     of what a redaction clears beside the value, whether it holds quotes and terms and
     the digest of each, and whether an apply's redaction of it ended since the export, or
     an apply wrote its row since (`applied`). A head whose history row the copy lacks is
-    held by its own row, with its own mark."""
+    held by its own row, with its own mark (`history` False)."""
     from server.core.ch_params import chunks
     from server.memory.store import redaction
     from server.memory.store.sql import SERVED_VALUE
@@ -2598,7 +2598,7 @@ async def _versions(run: _Apply, entries: list[dict[str, Any]]) -> list[Any]:
             params = {"org": org, "pairs": chunk}
             for r in await run.ch.query_all(_COPY_VERSIONS, params=params):
                 at = (org, str(r["mid"]), int(r["version"]))
-                held[at] = {"redacted_at": r["redacted_at"], "head": False}
+                held[at] = {"redacted_at": r["redacted_at"], "head": False, "history": True}
             heads = _COPY_HEADS.format(
                 served=SERVED_VALUE,
                 holds_quotes=redaction.HOLDS_QUOTES,
@@ -2608,7 +2608,7 @@ async def _versions(run: _Apply, entries: list[dict[str, Any]]) -> list[Any]:
             )
             for r in await run.ch.query_all(heads, params=params):
                 if (at := (org, str(r["mid"]), int(r["version"]))) not in held:
-                    held[at] = {"redacted_at": r["redacted_at"]}
+                    held[at] = {"redacted_at": r["redacted_at"], "history": False}
                 held[at] |= {
                     "head": True,
                     "head_value": _value_sha(r["served"]),
@@ -2669,8 +2669,9 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
         if head is None:
             return "skipped: the copy does not hold the version"
         records = await _records_dropped(run, e, head)
+        done = {"applied": held["applied"], "history": held["history"]}
         return await _scrub_beside(
-            run, e, head, quotes=quotes, terms=terms, records=records, applied=held["applied"]
+            run, e, head, quotes=quotes, terms=terms, records=records, **done
         )
     if not run.apply:
         run.redactions.add(_call(e))
@@ -2715,6 +2716,7 @@ async def _scrub_beside(
     terms: bool,
     records: list[str],
     applied: bool,
+    history: bool,
 ) -> str:
     """The copy's head, a version the store redacted while its own head serves the same
     value: the value stays, and of what the redaction cleared beside it, its quotes
@@ -2727,8 +2729,10 @@ async def _scrub_beside(
     one is not, and a later export carries the head by it (`_KEPT_HEADS`). A run after an
     apply of the record wrote that row (`applied`), which leaves nothing to clear and
     finds no cache to delete, issues nothing: a restore of the cache tables alone brings
-    back caches it deletes again. The dry run counts no cache, so it lists such a head as
-    it would issue it."""
+    back caches it deletes again. A head whose history row the copy lacks (`history`
+    False) gets one, as the head holds it once cleared, which a later export reads it
+    from after a write replaced the head (`keep_history_row`). The dry run counts no
+    cache, so it lists such a head as it would issue it."""
     import server.memory.store as memory_repo
     from server.core import namespace_write_marks
     from server.memory.app.curation import record_schemas
@@ -2744,6 +2748,8 @@ async def _scrub_beside(
     )
     removed = [await delete(org, target.memory_key, ch=run.ch) for delete in deletes]
     if applied and not (quotes or terms or records) and not any(removed):
+        if not history:  # an earlier run stopped before it
+            await memory_repo.keep_history_row(key, memory_id, version, ch=run.ch)
         return "skipped: the copy's head, whose text the store's head still serves"
     await _redacted(e)
     if records:
@@ -2756,6 +2762,8 @@ async def _scrub_beside(
         await memory_repo.scrub_beside_value(
             key, memory_id, version, quotes=quotes, terms=terms, ch=run.ch
         )
+    if not history:
+        await memory_repo.keep_history_row(key, memory_id, version, ch=run.ch)
     return f"{ISSUED}, {_VALUE_KEPT}"
 
 

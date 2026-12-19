@@ -124,7 +124,7 @@ from server.memory.domain.search_types import SHARED_AGENT
 from server.memory.domain.set_chunk_session import set_chunk_session_id
 from server.memory.domain.vector_index import MEMORY_INDEX
 from server.memory.store import pg_memory, pg_records
-from server.memory.store.rows import IdentityKey
+from server.memory.store.rows import MEMORY_PERSISTED_COLS, IdentityKey
 from server.memory.store.sql import _SEQUENTIAL
 
 # The tags a scrub keeps: every one but a set-aside note, free text a person wrote.
@@ -379,6 +379,51 @@ async def scrub_beside_value(
         return 0
     await _reemit_beside(key, quotes=quotes, terms=terms, ch=ch)
     return sum((await run_scrubs(scrubs, apply=True, ch=ch)).values())
+
+
+# The columns `memory_versions_mv` copies from loom.memory, by name: the persisted ones
+# and the retention days a write stamps (tests/unit/test_restore_carry_cli.py ties them).
+HISTORY_COLUMNS = (*MEMORY_PERSISTED_COLS, "retention_days", "org_retention_days", "warm_days")
+_VERSION_OF_KEY = (
+    "org = {org:String} AND namespace = {ns:String} AND agent = {agent:String} "
+    "AND user_id = {u:String} AND session_id = {sid:String} AND memory_key = {key:String} "
+    "AND memory_id = {mid:UUID} AND version = {v:UInt64}"
+)
+_HISTORY_HELD = f"SELECT count() AS n FROM loom.memory_versions WHERE {_VERSION_OF_KEY}"
+_HISTORY_FROM_HEAD = (
+    f"INSERT INTO loom.memory_versions ({', '.join(HISTORY_COLUMNS)}) "
+    f"SELECT {', '.join(HISTORY_COLUMNS)} FROM loom.memory FINAL "
+    f"WHERE {_VERSION_OF_KEY} AND tombstoned_at IS NULL"
+)
+
+
+async def keep_history_row(
+    key: IdentityKey, memory_id: str, version: int, *, ch: _CHClient | None = None
+) -> bool:
+    """Write the history row of `key`'s head `(memory_id, version)` from its loom.memory
+    row, as `memory_versions_mv` copies it, when loom.memory_versions holds none: a backup
+    copies its tables one after another, so a restored copy can hold a head whose history
+    row it lacks. `loom restore-carry apply` writes it for a head it kept with what it
+    cleared beside the value (`scrub_beside_value`), which a later export reads from that
+    row, once a later write replaced the head too (`restore_carry._KEPT_HEADS`). Returns
+    whether it wrote one."""
+    ch = ch or _default_client()
+    org, namespace, agent, user_id, session_id, memory_key = key
+    params = {
+        "org": org,
+        "ns": namespace,
+        "agent": agent,
+        "u": user_id,
+        "sid": session_id,
+        "key": memory_key,
+        "mid": memory_id,
+        "v": version,
+    }
+    held = await ch.query_one(_HISTORY_HELD, params)
+    if held is not None and int(held["n"]):
+        return False
+    await ch.execute(_HISTORY_FROM_HEAD, params)
+    return True
 
 
 async def _reemit_beside(key: IdentityKey, *, quotes: bool, terms: bool, ch: _CHClient) -> None:

@@ -1265,7 +1265,8 @@ need not name the same maker. The cached answers and precedents of its key go wh
 not any of those differ, as the store's redaction deleted them, and a later export carries
 that head by the apply's audit row, with what its version holds as its history row keeps
 it, so a restore of the same backup again clears them again after a later write replaced
-the head. A record a pin copied forward with the store's head is the head's, which the
+the head. A head the copy holds without its history row gets one, as the head holds it
+once cleared. A record a pin copied forward with the store's head is the head's, which the
 store keeps. A redaction may have stopped when its call ended after the backup started, by
 the store's audit row of the version or of the version on its key whose call gave it the
 same mark, else by its time; or when a failed apply's call marked it. The apply also
