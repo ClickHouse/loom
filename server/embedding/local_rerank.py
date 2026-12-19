@@ -151,7 +151,7 @@ class LocalReranker:
     async def scores(self, query: str, passages: list[str], budget_s: float) -> list[float]:
         """One score per passage, in input order, within `budget_s` for the wait for the slot
         and the inference; only the inference is a provider wait. Raises Unready while the
-        model is not loaded; Busy while an inference runs and another search waits, when the
+        model is not loaded; Busy while another search waits for the slot, when the
         budget or the caller's cut less CUT_RESERVE_S (`cut_deadline`, read again every
         _RECHECK_S) ends during the wait, or when the search waited and has less of its budget
         left than its alias's last inference here took for as much text; TimeoutError when
@@ -173,21 +173,27 @@ class LocalReranker:
             return min(deadline - loop.time(), cut_deadline.left_s() - CUT_RESERVE_S)
 
         turns = _turns()
-        waited = turns.slot.locked()
-        if waited and (turns.waiting or wait_left() <= 0):
+        # A waiter is contention with the slot free too: between its slice's end and its next
+        # acquire, a search taking the slot would put it behind that inference as well.
+        waited = turns.slot.locked() or turns.waiting > 0
+        if not waited:
+            await turns.slot.acquire()  # free: returns without suspending
+        # The time left never grows: an in-flight provider wait holds it, it does not add back.
+        elif turns.waiting or wait_left() <= 0:
             raise Busy(self.alias)
-        turns.waiting += 1
-        try:
-            while True:
-                try:
-                    async with asyncio.timeout(min(wait_left(), _RECHECK_S) if waited else None):
-                        await turns.slot.acquire()
-                    break
-                except TimeoutError:
-                    if wait_left() <= 0:
-                        raise Busy(self.alias) from None
-        finally:
-            turns.waiting -= 1
+        else:
+            turns.waiting += 1
+            try:
+                while True:
+                    try:
+                        async with asyncio.timeout(min(wait_left(), _RECHECK_S)):
+                            await turns.slot.acquire()
+                        break
+                    except TimeoutError:
+                        if wait_left() <= 0:
+                            raise Busy(self.alias) from None
+            finally:
+                turns.waiting -= 1
         rate = turns.rate.get(self.alias)
         if waited and rate is not None and deadline - loop.time() < rate * chars:
             # Started, it would end past its deadline and hold the slot from the next search,

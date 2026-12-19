@@ -780,6 +780,37 @@ async def test_a_deadline_passed_waiting_for_the_slot_is_busy_not_a_failure(
     assert [c.content_excerpt for c in await running] == ["b 2", "a 1"]
 
 
+@pytest.mark.asyncio
+async def test_a_search_arriving_as_the_waiters_slice_ends_leaves_it_the_slot(
+    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A slice's end cancels the waiter's claim on the slot, so a release before the
+    waiter resumes leaves the slot free with nobody woken. A search arriving then gets
+    busy, and the waiter takes the slot rather than waiting behind that search too."""
+    await _loaded()
+    # A slice of 0 queues its end on the loop as it starts: the steps below run in the
+    # order they are queued, with no timer.
+    monkeypatch.setattr(local_rerank, "_RECHECK_S", 0.0)
+    reranker = local_rerank.reranker("minilm-l6")
+    turns = local_rerank._turns()
+    loop = asyncio.get_running_loop()
+    await turns.slot.acquire()  # the holder
+    arrived: list[asyncio.Task[list[float]]] = []
+
+    def release_then_arrive() -> None:
+        # runs after the waiter's slice ended and before the waiter resumes
+        turns.slot.release()
+        arrived.append(asyncio.eager_task_factory(loop, reranker.scores("q", ["n 1"], 5)))
+
+    waiter = asyncio.eager_task_factory(loop, reranker.scores("q", ["w 1", "w 2"], 5))
+    assert turns.waiting == 1
+    loop.call_soon(release_then_arrive)
+    assert await waiter == [1.0, 2.0]
+    with pytest.raises(local_rerank.Busy):
+        await arrived[0]
+    assert stub_model.calls == [("q", ["w 1", "w 2"])]
+
+
 class _Cut:
     """A search.query deadline `seconds` from now, as `run_sections` waits on it."""
 
@@ -1221,11 +1252,18 @@ async def test_knowledge_search_cutting_an_inference_at_its_own_deadline_is_no_f
     stub_model: type[_StubCrossEncoder],
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
+    in_memory_spans: Any,
 ) -> None:
     """As knowledge.search's cut of any other reranker: the search's own deadline, a
-    partial note, no provider failure; memory.search's timeout, the reranker's own, still
-    counts one."""
+    partial note, no provider failure, and a span that ends without an error;
+    memory.search's timeout, the reranker's own, still counts one and fails its span."""
+    from opentelemetry.trace import StatusCode
+
     from server.knowledge.app import knowledge_search as ks
+
+    def span_errors() -> list[bool]:
+        spans = in_memory_spans.get_finished_spans()
+        return [s.status.status_code is StatusCode.ERROR for s in spans if s.name == "rerank.local"]
 
     await _loaded()
     failures: list[str] = []
@@ -1241,12 +1279,14 @@ async def test_knowledge_search_cutting_an_inference_at_its_own_deadline_is_no_f
     assert reranked is False and out == hits
     assert degradations.current() == ["rerank:local: input_order_kept (TimeoutError)"]
     assert failures == [] and caplog.records == []
+    assert span_errors() == [False]
     await _until(lambda: not local_rerank._turns().slot.locked())
     cands = _cands("a 1", "b 2")
     degradations.begin()
     assert await _local(cands, timeout_s=0.05) is cands  # memory.search's own timeout
     assert degradations.current() == ["rerank:local: input_order_kept (TimeoutError)"]
     assert failures == ["rerank:local"]
+    assert span_errors() == [False, True]
     await _until(lambda: not local_rerank._turns().slot.locked())  # no thread outlives it
 
 

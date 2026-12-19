@@ -386,22 +386,24 @@ async def _rerank_with_builtin_local(
             # not provider_health.recording: it would count a loading model as a failure
             try:
                 scores = await local_rerank.reranker(alias).scores(query, passages, budget)
-            # caught inside the span: a loading model or a busy slot (a deadline passed
-            # while waiting for it included) is a kept order, not a failed span or call
+            # caught inside the span: a loading model, a busy slot (a deadline passed while
+            # waiting for it included) or an inference the caller's own deadline cut is a
+            # kept order, not a failed span or call
             except local_rerank.Unready as unready:
                 _note_unready(alias, unready.cause)
                 return candidates
             except local_rerank.Busy:
                 _degradations.partial("rerank:local", "input_order_kept", "busy")
                 return candidates
+            except TimeoutError as cut:
+                if not own_deadline:
+                    raise
+                _degradations.partial("rerank:local", "input_order_kept", cut)
+                log.info("builtin:local rerank cut at the caller's %ss deadline", budget)
+                return candidates
         if len(scores) != len(head):
             raise ValueError(f"{len(scores)} scores for {len(head)} candidates")
     except Exception as e:  # noqa: BLE001 — a failed local rerank keeps the input order
-        if own_deadline and isinstance(e, TimeoutError):
-            # the caller's own deadline cut the inference: no provider's failure
-            _degradations.partial("rerank:local", "input_order_kept", e)
-            log.info("builtin:local rerank cut at the caller's %ss deadline", budget)
-            return candidates
         log.warning("builtin:local rerank failed (%r); falling back to input order", e)
         _degradations.note("rerank:local", "input_order_kept", e)
         return candidates
