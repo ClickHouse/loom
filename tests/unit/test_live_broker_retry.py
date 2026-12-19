@@ -114,16 +114,29 @@ async def test_a_dropped_connection_is_retried(error: Callable[[], BaseException
 
 
 @pytest.mark.parametrize(
-    "error",
+    ("error", "state"),
     [
-        lambda: _raised_from(_vendor.Unreachable("live search"), httpx.ReadTimeout("slow")),
+        (
+            lambda: _raised_from(_vendor.Unreachable("live search"), httpx.ReadTimeout("slow")),
+            "unavailable",
+        ),
         # The ClickHouse driver raises this for its own read timeout as well: its runner
         # marks a dropped connection transient itself.
-        lambda: OperationalError("Network Error: timed out reading the response"),
-        lambda: FileNotFoundError("no such file"),
-        lambda: LegFailure("rate_limited", None, transient=True, retry_after_s=5),
-        lambda: _raised_from(
-            _vendor.RateLimited("live search", status=429), ConnectionResetError("reset")
+        (lambda: OperationalError("Network Error: timed out reading the response"), "unavailable"),
+        (lambda: FileNotFoundError("no such file"), "unavailable"),
+        (lambda: LegFailure("rate_limited", None, transient=True, retry_after_s=5), "rate_limited"),
+        (
+            lambda: _raised_from(
+                _vendor.RateLimited("live search", status=429), ConnectionResetError("reset")
+            ),
+            "rate_limited",
+        ),
+        (
+            lambda: _raised_from(
+                live_provider_search.SearchUnavailable("live source is unavailable"),
+                linear.RateLimited("search", "http_429", status=429),
+            ),
+            "rate_limited",
         ),
     ],
     ids=[
@@ -132,21 +145,29 @@ async def test_a_dropped_connection_is_retried(error: Callable[[], BaseException
         "other-os-error",
         "transient-rate-limit",
         "rate-limit-after-reset",
+        "wrapped-rate-limit",
     ],
 )
 async def test_a_timeout_another_error_or_a_rate_limit_is_not_retried(
-    error: Callable[[], BaseException],
+    error: Callable[[], BaseException], state: str
 ) -> None:
     runner, calls = _failing_once(error)
-    assert (await _run(runner)).state in ("unavailable", "rate_limited")
+    assert (await _run(runner)).state == state
     assert calls == [0]
+    # A rate limit, the upstream's own or under a client's error, says nothing of the
+    # upstream's health.
+    failures = broker._breaker(registration()).consecutive_failures
+    assert failures == (0 if state == "rate_limited" else 1)
 
 
-@pytest.mark.parametrize("step", [Fail(cls="other"), Fail(), RateLimit(5)])
-async def test_permanent_not_retried(engine: ScriptedEngine, step: Any) -> None:
+@pytest.mark.parametrize(
+    ("step", "state"),
+    [(Fail(cls="other"), "unavailable"), (Fail(), "unavailable"), (RateLimit(5), "rate_limited")],
+)
+async def test_permanent_not_retried(engine: ScriptedEngine, step: Any, state: str) -> None:
     engine.script("live:docs", step, Answer(items=1))
     result = await _run(engine)
-    assert result.state in ("unavailable", "rate_limited")
+    assert result.state == state
     assert engine.calls["live:docs"] == 1
 
 

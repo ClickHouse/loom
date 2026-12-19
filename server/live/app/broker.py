@@ -62,7 +62,14 @@ import httpx
 
 from server.auth.context import principal_of
 from server.clients import _vendor, github, linear, upstream_draw
-from server.core import instances, request_work, tenant_slots, upstream_budget, web_workers
+from server.core import (
+    admission,
+    instances,
+    request_work,
+    tenant_slots,
+    upstream_budget,
+    web_workers,
+)
 from server.core.background import TaskSet, retrieve_task
 from server.core.ch import get_client
 from server.core.diagnostics import codes_only
@@ -117,7 +124,6 @@ _SYSTEM_ACTOR: Final = "system:live"
 # not a setting: the floor of a request's fan-out, alike on every deployment
 ORG_FLOOR: Final = 4
 
-_MIB: Final = 1024 * 1024
 # not a setting: the cache's weight bound holds at least this many of the largest results
 # it keeps, so one result never empties it: 8 MiB of row JSON at the 256 MiB ceiling
 _ENTRIES_MIN: Final = 4
@@ -280,7 +286,7 @@ _ENDED_EARLY: Final = frozenset({("cut_off", "deadline"), ("skipped", "budget")}
 def _cache_max_bytes() -> int:
     """The cache's weight bound: an eighth of this process's memory share, 32 to
     256 MiB."""
-    return int(min(max(memory_share() / 8, 32 * _MIB), 256 * _MIB))
+    return int(min(max(memory_share() / 8, 32 * admission.MIB), 256 * admission.MIB))
 
 
 def _cache() -> TtlCache[tuple[Any, ...], _Cached]:
@@ -575,7 +581,8 @@ async def _flight(
 ) -> _Call:
     """The upstream call identical legs share. Its result is stored for later legs, for
     what is left of its `fresh` bound, when it searched, landed with some of that bound
-    left and is light enough that `_ENTRIES_MIN` of it fit the cache's bound."""
+    left, is light enough that `_ENTRIES_MIN` of it fit the cache's bound and no call asked
+    after it stored a result first."""
     asked_at = _cache_clock()
     call = await _upstream(index, leg, deadline, reach, started)
     left = fresh - (_cache_clock() - asked_at)
@@ -583,6 +590,7 @@ async def _flight(
         call.result.state == "searched"
         and left > 0
         and _ENTRIES_MIN * _weight(call.result) <= _cache().maxweight
+        and ((held := _cache().get(key)) is None or held.stored_at < asked_at)
     ):
         _cache().put(key, _Cached(call.result, asked_at), ttl_s=left)
         metrics.record_live_cache(outcome="stored")

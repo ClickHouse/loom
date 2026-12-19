@@ -5,6 +5,7 @@ registration generation and spec that read it."""
 
 from __future__ import annotations
 
+import asyncio
 import time
 from typing import Any
 
@@ -169,6 +170,29 @@ async def test_a_result_slower_than_its_bound_is_not_stored(clock: ManualClock) 
     took[0] = 0.0
     [cached] = await broker.run([call()], time.monotonic() + 2, reach())
     assert cached.from_cache is True
+
+
+async def test_an_older_call_landing_last_keeps_the_newer_result(clock: ManualClock) -> None:
+    """A call that lands after one asked later never replaces the later one's result,
+    which can answer for longer."""
+    engine = ScriptedEngine()
+    engine.script("older", Answer(delay_s=0.3, items=1))
+    engine.script("newer", Answer(items=2))
+    reg = registration("events")
+    op = operation(cache_ttl_s=60)
+
+    def call(leg_id: str, max_age_s: float | None = None) -> list[Leg]:
+        params = {"service": "api"}
+        return [leg(reg, engine, leg_id=leg_id, op=op, params=params, max_age_s=max_age_s)]
+
+    older = asyncio.create_task(broker.run(call("older"), time.monotonic() + 2, reach()))
+    await asyncio.sleep(0.05)
+    clock.advance(1)
+    await broker.run(call("newer", max_age_s=0), time.monotonic() + 2, reach())
+    await older
+    [cached] = await broker.run(call("later"), time.monotonic() + 2, reach())
+    assert (cached.from_cache, cached.rows) == (True, 2)
+    assert engine.calls == {"older": 1, "newer": 1}
 
 
 async def test_lowered_ttl_max_applies_at_once(

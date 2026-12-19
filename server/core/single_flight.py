@@ -1,5 +1,7 @@
-"""One task per key at a time in a process: callers that ask for a key while its task runs
-share that task's answer instead of sending the same read again."""
+"""Shared tasks by key in a process: callers that ask for a key while its task runs share
+that task's answer instead of sending the same read again, unless the task started longer
+ago than the caller accepts; a new task then replaces it for later callers, and the older
+one runs on beside it to its end."""
 
 from __future__ import annotations
 
