@@ -26,7 +26,16 @@ from server import boot
 from server.cli import instance_export, instance_import
 from server.cli.instance_bundle import BundleWriter
 from server.cli.instance_plan import NsDecision
-from server.core import ch, grant_cache, mode_steps, pg, pg_mirrors, pg_namespace_types, pg_registry
+from server.core import (
+    boot_copies,
+    ch,
+    grant_cache,
+    mode_steps,
+    pg,
+    pg_mirrors,
+    pg_namespace_types,
+    pg_registry,
+)
 from server.core.ch import CHClient, query_tag
 from server.core.errors import ValidationError
 from server.erasure.domain.scopes import Unfinished
@@ -279,8 +288,8 @@ async def test_a_restore_an_export_and_an_import_carry_the_types_through_postgre
 async def test_the_copy_takes_the_clickhouse_rows_but_those_of_an_org_deleting(
     dsn: str, client: CHClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # One row a page, so each is the last of a full page and its key the stored cursor.
-    monkeypatch.setattr(mode_steps, "_COPY_PAGE", 1)
+    # One stored row a page, so each row's key is a stored cursor.
+    monkeypatch.setattr(boot_copies, "PAGE", 1)
     kept, leaving = unique_org("types-copy"), unique_org("types-leaving")
     rows = [_type(org, "team", "fact") for org in (kept, leaving)]
     rows.append(_type(kept, "team", "note", dedup_threshold=None, conflict_policy=""))

@@ -11,6 +11,7 @@ mirror guard the ClickHouse client runs in Postgres mode."""
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
@@ -22,7 +23,7 @@ import pytest
 from clickhouse_connect.driver.binding import format_bind_value
 
 from server import boot
-from server.core import ch_params, mode_steps, pg, pg_mirrors, pg_org_retention, pg_registry
+from server.core import boot_copies, ch_params, pg, pg_mirrors, pg_org_retention, pg_registry
 from server.erasure.domain.scopes import Unfinished
 from server.erasure.store import retention_backfill, retention_recalc, retention_restamp
 from server.identity.api.models_org_retention import OrgRetentionInput, OrgSetRetentionInput
@@ -428,16 +429,24 @@ async def test_twenty_thousand_defaults_are_bound_a_form_field_at_a_time(db: _Po
 
 
 class _ClickHouse:
-    """The ClickHouse table, answering the copy's page read in org order."""
+    """The ClickHouse table as the copy's walk pages it, two rows a page in org order. walk
+    owns the reads and its JSON cursor (tests/unit/test_boot_copies.py); the step hands the
+    cursor on as it is. `reads` holds the key each page started past."""
 
-    def __init__(self, rows: dict[str, dict[str, Any]]) -> None:
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, rows: dict[str, dict[str, Any]]) -> None:
         self.rows = sorted(({"org": o, **r} for o, r in rows.items()), key=lambda r: r["org"])
-        self.reads: list[dict[str, Any]] = []
+        self.reads: list[list[str] | None] = []
+        monkeypatch.setattr(boot_copies, "walk", self.walk)
 
-    async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        assert "FROM loom.org_retention FINAL" in sql and "ORDER BY org" in sql
-        self.reads.append(params)
-        return [r for r in self.rows if r["org"] > params["k0"]][: params["n"]]
+    async def walk(
+        self, ch: Any, table: str, key: Any, columns: Any, after: str | None, *, partition: Any
+    ) -> tuple[list[dict[str, Any]], str | None]:
+        assert ch is self and table == "loom.org_retention" and key == ("org",)
+        assert columns == pg_org_retention.COLUMNS and partition == ()
+        start = None if after is None else json.loads(after)
+        self.reads.append(start)
+        found = [r for r in self.rows if start is None or [r["org"]] > start][:2]
+        return found, json.dumps([found[-1]["org"]]) if len(found) == 2 else None
 
 
 async def _run(step: Any, db: _Postgres) -> int:
@@ -456,16 +465,16 @@ async def _run(step: Any, db: _Postgres) -> int:
 async def test_the_copy_leaves_out_the_orgs_deleting_or_deleted(
     db: _Postgres, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(mode_steps, "_COPY_PAGE", 2)
     naive = CHANGED.replace(tzinfo=None)
     ch = _ClickHouse(
+        monkeypatch,
         {
             "acme": {**_org(90, naive, naive, naive), "updated_by": "ops\x00"},
             "beta": _org(30, naive, naive, naive),
             "gone": _org(1, naive, naive, naive),  # deleted, with no deletion record
             "leaving": _org(1, naive, naive, naive),  # deleting, its deletion open
             "zeta": _org(10, naive, naive, naive),
-        }
+        },
     )
     db.org_states = {"acme": "active", "gone": "deleted", "leaving": "deleting"}
     # A row an earlier pass copied, which the copy leaves as it is.
@@ -477,7 +486,7 @@ async def test_the_copy_leaves_out_the_orgs_deleting_or_deleted(
     assert (acme["retention_days"], acme["updated_by"], acme["version"]) == (90, "ops\ufffd", 5)
     assert acme["retention_changed_at"] == CHANGED and acme["updated_at"] == CHANGED
     assert db.orgs["zeta"]["retention_days"] == 20 and db.orgs["zeta"]["version"] == 20
-    assert [r["k0"] for r in ch.reads] == ["", "beta", "leaving"]
+    assert ch.reads == [None, ["beta"], ["leaving"]]
     retired = [entry for entry in db.log if isinstance(entry, tuple) and entry[0] == "retired"]
     assert retired == [
         ("retired", ["acme", "beta"]),

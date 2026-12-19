@@ -15,13 +15,12 @@ docs/architecture/storage-layout.md, "How a table moves".
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import datetime
 from typing import Any, NamedTuple
 
-from server.core import governance_journal, pg
+from server.core import boot_copies, governance_journal, pg
 from server.core.ch import sequential_reads
 from server.core.datetimes import as_aware_utc
 from server.core.logging_config import log_value
@@ -70,8 +69,6 @@ class Split(NamedTuple):
     page: Callable[[Any], Awaitable[Page]]
     clear: Callable[[], Awaitable[None]] | None = None
 
-
-_COPY_PAGE = 1000  # not a setting: rows a page of an org table's copy reads and inserts
 
 _LOCK = "SELECT pg_advisory_lock(hashtextextended('loom.mode_step/' || $1::text, 0))"
 _TRY_LOCK = "SELECT pg_try_advisory_lock(hashtextextended('loom.mode_step/' || $1::text, 0))"
@@ -271,29 +268,21 @@ def org_copy_step(
     columns: Sequence[str],
     copy_rows: Callable[[Any, list[dict[str, Any]]], Awaitable[int]],
     retired: Callable[[list[str]], Awaitable[list[str]]],
+    *,
+    partition: Sequence[str] = (),
 ) -> Step:
     """The step that copies the ClickHouse `table` of org rows into the Postgres table of
-    the same name a page at a time in the order of `key`, which leads with org:
-    `copy_rows(conn, rows)` inserts a page's `columns`, leaving a row already copied as it
-    is. It skips the orgs deleting or deleted (`retired`), whose names are never used
-    again, and an org whose name Postgres cannot store. No erasure saga reaches such a
-    table, which holds no memory content, so no saga's scope is left out. The ClickHouse
-    table stays as it was."""
-    names = ", ".join(key)
-    bounds = ", ".join(f"{{k{i}:String}}" for i in range(len(key)))
-    sql = (
-        f"SELECT {', '.join(columns)} FROM {table} FINAL WHERE ({names}) > ({bounds}) "
-        f"ORDER BY {names} LIMIT {{n:UInt32}}"
-    )
+    the same name a page at a time in the order of `key`, which leads with org, the table
+    partitioned by `partition` or not at all (`boot_copies.walk`): `copy_rows(conn, rows)`
+    inserts a page's `columns`, leaving a row already copied as it is. It skips the orgs
+    deleting or deleted (`retired`), whose names are never used again, and an org whose
+    name Postgres cannot store. No erasure saga reaches such a table, which holds no memory
+    content, so no saga's scope is left out. The ClickHouse table stays as it was."""
 
     async def page(after: str | None) -> Page:
-        # The cursor holds the key as JSON text: a jsonb value holds no NUL, and a key
-        # ClickHouse stored may.
-        start = json.loads(after) if after else [""] * len(key)
-        params: dict[str, Any] = {f"k{i}": value for i, value in enumerate(start)}
-        found = await ch.query_all(sql, params={**params, "n": _COPY_PAGE})
+        found, last = await boot_copies.walk(ch, table, key, columns, after, partition=partition)
         if not found:
-            return Page(None, None)
+            return Page(None, last)
         orgs = []
         for org in sorted({str(r["org"]) for r in found}):
             if pg.unstorable(org):
@@ -309,7 +298,6 @@ def org_copy_step(
         async def insert(conn: Any) -> int:
             return await copy_rows(conn, [r for r in found if str(r["org"]) in kept])
 
-        last = json.dumps([str(found[-1][k]) for k in key])
-        return Page(insert, last if len(found) == _COPY_PAGE else None)
+        return Page(insert, last)
 
     return Step(page)

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -19,7 +20,7 @@ from typing import Any
 import pytest
 
 from server import boot
-from server.core import grant_cache, mode_steps, pg, pg_mirrors, pg_namespace_types
+from server.core import boot_copies, grant_cache, pg, pg_mirrors, pg_namespace_types
 from server.core.errors import ValidationError
 from server.erasure.domain.scopes import Unfinished
 from server.memory.app import conflicts, namespace_types, write
@@ -421,25 +422,33 @@ async def test_an_import_carries_the_types_into_postgres(
 # -- the upgrade's copy -----------------------------------------------------------------------
 
 
+_KEY = ("org", "namespace", "memory_type")
+
+
 class _ClickHouse:
-    """The ClickHouse table, answering the copy's page read in key order."""
+    """The ClickHouse table, partitioned by org, as the copy's walk pages it, two rows a
+    page in key order. walk owns the reads and its JSON cursor
+    (tests/unit/test_boot_copies.py); the step hands the cursor on as it is. `reads` holds
+    the key each page started past."""
 
-    def __init__(self, rows: list[dict[str, Any]]) -> None:
-        self.rows = sorted(rows, key=lambda r: (r["org"], r["namespace"], r["memory_type"]))
-        self.reads: list[dict[str, Any]] = []
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, rows: list[dict[str, Any]]) -> None:
+        self.rows = sorted(rows, key=lambda r: [r[c] for c in _KEY])
+        self.reads: list[list[str] | None] = []
+        monkeypatch.setattr(boot_copies, "walk", self.walk)
 
-    async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        assert "FROM loom.namespace_types FINAL" in sql
-        assert "ORDER BY org, namespace, memory_type" in sql
-        self.reads.append(params)
-        after = (params["k0"], params["k1"], params["k2"])
-        found = [r for r in self.rows if (r["org"], r["namespace"], r["memory_type"]) > after]
-        return found[: params["n"]]
+    async def walk(
+        self, ch: Any, table: str, key: Any, columns: Any, after: str | None, *, partition: Any
+    ) -> tuple[list[dict[str, Any]], str | None]:
+        assert ch is self and table == "loom.namespace_types" and key == _KEY
+        assert columns == pg_namespace_types.COLUMNS and partition == ("org",)
+        start = None if after is None else json.loads(after)
+        self.reads.append(start)
+        found = [r for r in self.rows if start is None or [r[c] for c in _KEY] > start][:2]
+        return found, json.dumps([found[-1][c] for c in _KEY]) if len(found) == 2 else None
 
 
 async def _run(step: Any, db: _Postgres) -> int:
-    """The pages of a step as `mode_steps.run_once` runs them, each in a transaction that
-    stores its cursor in a jsonb column."""
+    """The pages of a step as `mode_steps.run_once` runs them, each in a transaction."""
     after, copied = None, 0
     while True:
         read = await step.page(after)
@@ -448,15 +457,14 @@ async def _run(step: Any, db: _Postgres) -> int:
                 copied += await read.insert(conn)
         if read.last is None:
             return copied
-        assert not pg.unstorable(read.last)  # jsonb refuses a NUL
         after = read.last
 
 
 async def test_the_copy_leaves_out_the_orgs_deleting_or_deleted(
     db: _Postgres, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(mode_steps, "_COPY_PAGE", 2)
     ch = _ClickHouse(
+        monkeypatch,
         [
             _type("acme", "a", "fact", conflict_policy="x\x00"),
             _type("acme", "a", "note", dedup_threshold=None),
@@ -464,7 +472,7 @@ async def test_the_copy_leaves_out_the_orgs_deleting_or_deleted(
             _type("gone", "a", "fact"),  # deleted, with no deletion record
             _type("leaving", "a", "fact"),  # deleting, its deletion open
             _type("zeta", "a", "fact"),
-        ]
+        ],
     )
     db.org_states = {"acme": "active", "gone": "deleted", "leaving": "deleting"}
     # A row an earlier pass copied, which the copy leaves as it is.
@@ -482,11 +490,11 @@ async def test_the_copy_leaves_out_the_orgs_deleting_or_deleted(
     assert db.rows[("acme", "b", "fact")]["created_at"] == _AT.replace(tzinfo=UTC)
     assert db.rows[("zeta", "a", "fact")]["retention_days"] == 99
     # A cursor past each full page, and the retired orgs asked of each page's orgs.
-    assert [(r["k0"], r["k1"], r["k2"]) for r in ch.reads] == [
-        ("", "", ""),
-        ("acme", "a", "note"),
-        ("gone", "a", "fact"),
-        ("zeta", "a", "fact"),
+    assert ch.reads == [
+        None,
+        ["acme", "a", "note"],
+        ["gone", "a", "fact"],
+        ["zeta", "a", "fact"],
     ]
     retired = [entry for entry in db.log if isinstance(entry, tuple) and entry[0] == "retired"]
     assert retired == [
@@ -499,10 +507,10 @@ async def test_the_copy_leaves_out_the_orgs_deleting_or_deleted(
 async def test_a_memory_type_with_a_nul_ends_a_page_and_the_copy_goes_on(
     db: _Postgres, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(mode_steps, "_COPY_PAGE", 2)
     # A type ClickHouse-only registered with a NUL, last of the first full page.
     ch = _ClickHouse(
-        [_type("acme", "a", "fact"), _type("acme", "a", "n\x00te"), _type("zeta", "a", "fact")]
+        monkeypatch,
+        [_type("acme", "a", "fact"), _type("acme", "a", "n\x00te"), _type("zeta", "a", "fact")],
     )
     copied = await _run(boot.MODE_STEPS[boot.COPY_TYPES](ch, Unfinished()), db)
     assert copied == 3
@@ -511,11 +519,13 @@ async def test_a_memory_type_with_a_nul_ends_a_page_and_the_copy_goes_on(
         ("acme", "a", "n\ufffdte"),
         ("zeta", "a", "fact"),
     ]
-    assert [r["k2"] for r in ch.reads] == ["", "n\x00te"]
+    assert ch.reads == [None, ["acme", "a", "n\x00te"]]
 
 
-async def test_a_copy_of_nothing_inserts_nothing(db: _Postgres) -> None:
-    step = boot.MODE_STEPS[boot.COPY_TYPES](_ClickHouse([]), Unfinished())
+async def test_a_copy_of_nothing_inserts_nothing(
+    db: _Postgres, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    step = boot.MODE_STEPS[boot.COPY_TYPES](_ClickHouse(monkeypatch, []), Unfinished())
     assert await _run(step, db) == 0
     assert db.rows == {}
 

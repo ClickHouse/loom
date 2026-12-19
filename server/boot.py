@@ -815,13 +815,16 @@ def _org_copy(
     key: tuple[str, ...],
     columns: tuple[str, ...],
     copy_rows: Callable[[Any, list[dict[str, Any]]], Awaitable[int]],
+    partition: tuple[str, ...] = (),
 ) -> Step:
     """None is left out: no erasure saga reaches an org table copied this way
     (`mode_steps.org_copy_step` says which orgs it skips)."""
     from server.core import mode_steps
     from server.erasure.store import org_deletions
 
-    return mode_steps.org_copy_step(ch, table, key, columns, copy_rows, org_deletions.retired_orgs)
+    return mode_steps.org_copy_step(
+        ch, table, key, columns, copy_rows, org_deletions.retired_orgs, partition=partition
+    )
 
 
 def _copy_model_calls(ch: Any, unfinished: Unfinished) -> Step:
@@ -835,9 +838,13 @@ def _copy_model_calls(ch: Any, unfinished: Unfinished) -> Step:
 def _copy_types(ch: Any, unfinished: Unfinished) -> Step:
     from server.core import pg_namespace_types
 
-    key = ("org", "namespace", "memory_type")
     return _org_copy(
-        ch, "loom.namespace_types", key, pg_namespace_types.COLUMNS, pg_namespace_types.copy_rows
+        ch,
+        "loom.namespace_types",
+        ("org", "namespace", "memory_type"),
+        pg_namespace_types.COLUMNS,
+        pg_namespace_types.copy_rows,
+        partition=("org",),
     )
 
 
