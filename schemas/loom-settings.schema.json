@@ -8704,6 +8704,13 @@
           "type": "number",
           "description": "Seconds a namespace's error-name to code map is cached."
         },
+        "tracker_feature_sample_rows": {
+          "default": 1000,
+          "maximum": 100000,
+          "minimum": 100,
+          "type": "integer",
+          "description": "Rows of each feature table a contract check samples to tell real data from empty or all-zero values; the first rows read, in no order, within half the check's budget."
+        },
         "tracker_freshness_budget_s": {
           "default": 2.0,
           "exclusiveMinimum": 0,

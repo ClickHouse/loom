@@ -263,6 +263,7 @@ function TrackerRow({
                 report={check.result.contract}
                 templates={check.result.view_templates}
                 audiences={check.result.audiences}
+                readiness={check.result.readiness}
               />
             </Suspense>
           )}

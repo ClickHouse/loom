@@ -1504,6 +1504,7 @@
  "tracker_embed_issue_closed_days": 3650,
  "tracker_embed_max_pass_seconds": 900.0,
  "tracker_error_names_ttl_s": 21600.0,
+ "tracker_feature_sample_rows": 1000,
  "tracker_freshness_budget_s": 2.0,
  "tracker_links_enabled": true,
  "tracker_links_interval_seconds": 86400.0,

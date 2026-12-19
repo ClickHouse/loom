@@ -20378,12 +20378,25 @@ export interface TrackerContractInput {
   org: string;
   /** The database the templates name (default a placeholder). */
   database?: string;
+  /** A tracker source whose readiness to report; empty reports declared inputs only. */
+  source?: string;
+}
+
+export interface TemplateReadiness {
+  template: string;
+  access: "public" | "restricted";
+  status: "ready" | "not_provided" | "unchecked";
+  not_provided?: string[];
+  parts_not_provided?: Record<string, string[]>;
+  when_not_provided?: Record<string, string[]>;
+  inputs?: string[];
 }
 
 export interface TrackerContractOutput {
   database: string;
   tables?: Array<Record<string, unknown>>;
   templates?: Record<string, string>;
+  readiness?: TemplateReadiness[];
 }
 
 export interface TrackerDuplicateCheckInput {
@@ -20611,6 +20624,7 @@ export interface TrackerSourceCheckOutput {
   contract?: Record<string, unknown>;
   view_templates?: Record<string, string>;
   audiences?: AudienceCheck[];
+  readiness?: TemplateReadiness[];
 }
 
 export interface TrackerSourceInspectInput {
@@ -22678,7 +22692,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "tracker.answer", group: "tracker", method: "answer", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1200, audit: false, readOnly: true },
   { name: "tracker.binding", group: "tracker", method: "binding", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: true },
   { name: "tracker.component", group: "tracker", method: "component", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
-  { name: "tracker.contract", group: "tracker", method: "contract", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: true },
+  { name: "tracker.contract", group: "tracker", method: "contract", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3500, audit: false, readOnly: true },
   { name: "tracker.duplicate_check", group: "tracker", method: "duplicateCheck", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: true },
   { name: "tracker.flaky", group: "tracker", method: "flaky", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
   { name: "tracker.item", group: "tracker", method: "item", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },

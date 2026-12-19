@@ -99571,6 +99571,42 @@ impl TrackerComponentInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum TemplateReadinessAccess {
+    #[serde(rename = "public")]
+    Public,
+    #[serde(rename = "restricted")]
+    Restricted,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum TemplateReadinessStatus {
+    #[serde(rename = "ready")]
+    Ready,
+    #[serde(rename = "not_provided")]
+    NotProvided,
+    #[serde(rename = "unchecked")]
+    Unchecked,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct TemplateReadiness {
+    pub template: String,
+    pub access: TemplateReadinessAccess,
+    pub status: TemplateReadinessStatus,
+    #[serde(default = "default_template_readiness_not_provided")]
+    pub not_provided: Vec<String>,
+    #[serde(default = "default_template_readiness_parts_not_provided")]
+    pub parts_not_provided: std::collections::HashMap<String, Vec<String>>,
+    #[serde(default = "default_template_readiness_when_not_provided")]
+    pub when_not_provided: std::collections::HashMap<String, Vec<String>>,
+    #[serde(default = "default_template_readiness_inputs")]
+    pub inputs: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct TrackerContractOutput {
@@ -99579,6 +99615,8 @@ pub struct TrackerContractOutput {
     pub tables: Vec<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_tracker_contract_output_templates")]
     pub templates: std::collections::HashMap<String, String>,
+    #[serde(default = "default_tracker_contract_output_readiness")]
+    pub readiness: Vec<TemplateReadiness>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -99596,6 +99634,12 @@ pub struct TrackerContractInput {
         deserialize_with = "present_value"
     )]
     pub database: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub source: Option<String>,
 }
 impl Default for TrackerContractInput {
     fn default() -> Self {
@@ -99607,6 +99651,7 @@ impl TrackerContractInput {
         Self {
             org: None,
             database: None,
+            source: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -99615,6 +99660,10 @@ impl TrackerContractInput {
     }
     pub fn database(mut self, database: impl Into<String>) -> Self {
         self.database = Some(database.into());
+        self
+    }
+    pub fn source(mut self, source: impl Into<String>) -> Self {
+        self.source = Some(source.into());
         self
     }
     pub async fn send(
@@ -100598,6 +100647,8 @@ pub struct TrackerSourceCheckOutput {
     pub view_templates: std::collections::HashMap<String, String>,
     #[serde(default = "default_tracker_source_check_output_audiences")]
     pub audiences: Vec<AudienceCheck>,
+    #[serde(default = "default_tracker_source_check_output_readiness")]
+    pub readiness: Vec<TemplateReadiness>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -119199,6 +119250,23 @@ fn default_tracker_contract_output_tables() -> Vec<std::collections::HashMap<Str
 fn default_tracker_contract_output_templates() -> std::collections::HashMap<String, String> {
     serde_json::from_str("{}").expect("schema default")
 }
+fn default_template_readiness_not_provided() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_template_readiness_parts_not_provided() -> std::collections::HashMap<String, Vec<String>>
+{
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_template_readiness_when_not_provided() -> std::collections::HashMap<String, Vec<String>>
+{
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_template_readiness_inputs() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_tracker_contract_output_readiness() -> Vec<TemplateReadiness> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_tracker_duplicate_check_output_verdict() -> String {
     serde_json::from_str("\"none\"").expect("schema default")
 }
@@ -119422,6 +119490,9 @@ fn default_tracker_source_check_output_view_templates() -> std::collections::Has
     serde_json::from_str("{}").expect("schema default")
 }
 fn default_tracker_source_check_output_audiences() -> Vec<AudienceCheck> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_tracker_source_check_output_readiness() -> Vec<TemplateReadiness> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_tracker_source_inspect_output_tables() -> Vec<std::collections::HashMap<String, Value>> {
