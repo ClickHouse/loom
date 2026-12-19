@@ -1105,10 +1105,11 @@ def test_the_other_planes_drop_their_llm_legs(no_llm: Any, monkeypatch) -> None:
 
 
 async def test_every_plane_keeps_the_local_reranker(
-    no_llm: Any, monkeypatch: pytest.MonkeyPatch
+    search_env, llm_attempts, no_llm: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # builtin:local is a cross-encoder in this process, not an LLM: none keeps it as a
-    # memory, code or knowledge search's reranker.
+    # memory search's reranker, named by the request or the namespace, as code.search's
+    # default and as a knowledge.search request's reranker.
     import server.memory.app.rerank as rerank_mod
     from server.code.app.search import rerank as code_rerank
     from server.knowledge.api.models_knowledge import KnowledgeSearchInput
@@ -1118,14 +1119,17 @@ async def test_every_plane_keeps_the_local_reranker(
 
     async def local(alias: str, query: str, candidates: list[Any], **kw: Any) -> list[Any]:
         scored.append(alias)
-        return candidates[::-1]
+        return candidates
+
+    async def namespace_rerank(org: str, ns: str) -> tuple[str, str]:
+        return ("builtin:local", "")
 
     monkeypatch.setattr(rerank_mod, "_rerank_with_builtin_local", local)
-    pool = [rerank_mod.RerankCandidate(f"k{i}", "ns", f"text {i}", "fact", 0.5) for i in range(2)]
-    out = await rerank_mod.rerank(
-        endpoint="builtin:local", prompt_template="", query="q", candidates=pool
-    )
-    assert len(scored) == 1 and out == pool[::-1]
+    await _run(search_env, rerank="builtin:local")
+    assert len(scored) == 1
+    monkeypatch.setattr(rerank_mod, "get_namespace_rerank_config", namespace_rerank)
+    await _run(search_env)
+    assert len(scored) == 2 and llm_attempts == []
     monkeypatch.setattr(
         "server.code.domain.index.question_kind.kind_allowed", lambda kind, kinds: True
     )

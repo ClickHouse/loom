@@ -356,8 +356,8 @@ class WorkerSupervisor:
                     # Read again once admitted: the configuration applied while the
                     # worker waited at a closed model-work gate may set
                     # LOOM_LLM_PROVIDER=none, and then no pass runs.
-                    held = _llm_held(spec)
-                    if not held:
+                    llm_held = _llm_held(spec)
+                    if not llm_held:
                         # Maintenance waiting consumes neither the pass deadline
                         # nor its duration/accounting. An admitted pass finishes
                         # normally; changing models never cancels it mid-write.
@@ -365,7 +365,7 @@ class WorkerSupervisor:
                         in_pass = True
                         deadline = _arm_deadline(spec, ctx)
                         await _bounded_pass(spec, ctx, deadline)
-                if held:
+                if llm_held:
                     # Nothing ran, so nothing is recorded; the wait starts once both
                     # gates are left, so it holds no admission.
                     await self._sleep_or_drain(_llm_recheck_seconds(spec))

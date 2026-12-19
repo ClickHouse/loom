@@ -2430,7 +2430,9 @@ async def test_none_taking_effect_mid_pass_leaves_the_rows_owed_with_no_error_or
             monkeypatch.setattr(settings, "llm_provider", "none")
             monkeypatch.setattr(settings, "llm_model", "")
             llm_client.reset()
-            resolver._client()
+            # the row's judgement, as resolve_row makes it: its refusal must reach the
+            # pass as LLMDisabledError, not as a model failure that pauses the worker
+            await resolver.judge(cr.Note("m1", q["memory_key"], "v"), [])
         return await resolve(q, **kw)
 
     monkeypatch.setattr(resolver, "resolve_row", none_during_the_first)
