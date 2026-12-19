@@ -657,6 +657,27 @@ describe("MemoryInspector recheck due", () => {
     for (const tag of ["ops", "dev"]) expect(screen.getByText(tag)).toBeVisible();
   });
 
+  it("reads the memory once when two tag changes are both refused over changed text", async () => {
+    const corrected: MemoryDetail = { ...DUE, tags: ["release"], value: "the release shipped", content_sha256: "def" };
+    await openDrawer({ ...DUE, tags: ["release"] });
+    let held: (d: MemoryDetail) => void = () => {};
+    vi.mocked(api.getMemory)
+      .mockImplementationOnce(
+        () =>
+          new Promise<MemoryDetail>((resolve) => {
+            held = resolve; // the read before ops's write
+          }),
+      )
+      .mockResolvedValue(corrected);
+    await userEvent.type(screen.getByLabelText("Add a tag"), "ops{Enter}");
+    await userEvent.type(screen.getByLabelText("Add a tag"), "dev{Enter}");
+    held(corrected);
+    expect(await screen.findByText("the release shipped")).toBeInTheDocument();
+    // The drawer's read, the read before each change, and one read after both.
+    await waitFor(() => expect(api.getMemory).toHaveBeenCalledTimes(4));
+    expect(api.setMemory).not.toHaveBeenCalled();
+  });
+
   it("leaves the memory the drawer moved to when a tag change fails after the move", async () => {
     const other: MemoryDetail = { ...DUE, memory_id: "m-2", value: "the deploy runbook lives in the wiki", tags: [] };
     let fail: (e: Error) => void = () => {};

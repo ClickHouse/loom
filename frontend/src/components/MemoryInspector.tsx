@@ -1284,10 +1284,12 @@ export function MemoryInspector({
   };
 
   // A write changes the row: read it again, unless the drawer moved off the key this
-  // closure was made for or `wanted` no longer holds when the read answers; a failed
-  // re-read leaves the drawer as it was. Answers the row it read, or null when it read none.
+  // closure was made for or `wanted` no longer holds, before the read or when it answers;
+  // a failed re-read leaves the drawer as it was. Answers the row it read, or null when it
+  // read none.
   const showing = () => shown.current === shownAs(identity, memoryKey);
   const reread = async (wanted = () => true): Promise<MemoryDetail | null> => {
+    if (!wanted()) return null;
     onChanged();
     if (!showing()) return null;
     try {
