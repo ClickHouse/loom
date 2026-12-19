@@ -66,7 +66,7 @@ from server.tracker.domain.scope import (
     reach,
     restricted_repo,
 )
-from server.tracker.domain.sources import SOURCE_NAME_RE, NamespaceEntry
+from server.tracker.domain.sources import SOURCE_NAME_RE, DbSource, NamespaceEntry
 from server.tracker.store.source import contract_reports, source_health
 
 if TYPE_CHECKING:
@@ -628,6 +628,18 @@ def _repos(sent: list[str], where: str) -> list[str]:
 _STANDARD_AUDIENCE = "{ns} is a standard tracker namespace; an audience applies to a restricted one"
 
 
+def _restricted_spec(src: DbSource, name: str, ns: str) -> dict[str, Any]:
+    """The registry spec of `ns`, which must be a restricted namespace of source `name`."""
+    spec = src.namespaces.get(ns)
+    if spec is None:
+        raise ValidationError(
+            f"{ns!r} is not a namespace of tracker source {name!r}", code="NOT_A_NAMESPACE"
+        )
+    if not spec.get("restricted"):
+        raise ValidationError(_STANDARD_AUDIENCE.format(ns=ns), code="BAD_AUDIENCE")
+    return spec
+
+
 def _namespace_specs(input: Any) -> list[dict[str, Any]]:
     """Validated namespace specs: names, repositories, restricted, join rule, and a
     restricted namespace's audience."""
@@ -1129,31 +1141,28 @@ async def handle_tracker_source_set_audience(
     `audience_check`, the check `tracker.source.check` shows an admin: what admits each
     restricted table the source provides, which declared containers no row carries, and
     values on a table with no `audience` column. Its findings refuse nothing. A new
-    version of the registry row carries every other namespace as it was. `audience:
-    null` removes it, and the namespace then serves nothing."""
+    version of the registry row, read again after the check, carries every other
+    namespace and the credential as they were. `audience: null` removes it, and the
+    namespace then serves nothing."""
     from server.tracker.app import registry_sources
 
     _require_self_service()
     name = str(input.name).strip().lower()
     src = await _authority(input.org, name, "one")
     ns = str(input.namespace).strip()
-    spec = src.namespaces.get(ns)
-    if spec is None:
-        raise ValidationError(
-            f"{ns!r} is not a namespace of tracker source {name!r}", code="NOT_A_NAMESPACE"
-        )
-    if not spec.get("restricted"):
-        raise ValidationError(_STANDARD_AUDIENCE.format(ns=ns), code="BAD_AUDIENCE")
+    _restricted_spec(src, name, ns)
     auth = current_auth()
-    if auth is not None and not await _admits(auth, input.org, ns, flagged=True):
-        subject, _ = current_caller()
-        raise AuthInsufficientError(
-            f"principal {subject!r} does not administer tracker namespace {ns!r}"
-        )
+    if auth is not None:
+        await _require_admin(auth, input.org, ns)
     deadline = time.monotonic() + float(settings.tracker_source_check_timeout_s)
     report = await _report_within(name, src.database, deadline)
     check = await audience_check(name, src.database, report, ns, input.audience, deadline=deadline)
     if not input.dry_run:
+        # The check can take seconds: a write another admin made meanwhile (another
+        # namespace's audience, a rotation) is in the row read now, and is kept.
+        await registry_sources.refresh_db_sources(force=True)
+        src = _registered(input.org, name)
+        spec = _restricted_spec(src, name, ns)
         kept = {k: v for k, v in spec.items() if k != "audience"}
         if input.audience is not None:
             kept["audience"] = input.audience.model_dump()
@@ -1324,12 +1333,21 @@ def _audience_verdict(
 
 
 async def _administered(org: str, namespaces: Iterable[str]) -> set[str]:
-    """The namespaces among `namespaces` the caller administers; all of them with auth off."""
+    """The namespaces among `namespaces` the caller administers; all of them with auth off.
+    It decides what an answer shows and refuses nothing, so a read it could not make is
+    not left noted for a later refusal (`fail_closed`)."""
+    from server.auth.fail_closed import reset, unreadable
+
     names = set(namespaces)
     auth = current_auth()
     if auth is None:
         return names
-    return {ns for ns in sorted(names) if await _admits(auth, org, ns, flagged=True)}
+    was = unreadable()
+    try:
+        return {ns for ns in sorted(names) if await _admits(auth, org, ns, flagged=True)}
+    finally:
+        if not was:
+            reset()
 
 
 # How much of a source a caller must administer: inspecting it reads its
@@ -1358,9 +1376,7 @@ async def _authority(org: str, name: str, need: Need) -> Any:
             f"{name!r} comes from the deployment's configuration; change it there and swap",
             code="SOURCE_FROM_CONFIG",
         )
-    src = registry_sources.find(org, name)
-    if src is None:
-        raise ValidationError(f"{name!r} is not a registered tracker source", code="NOT_A_SOURCE")
+    src = _registered(org, name)
     auth = current_auth()
     if auth is None:
         return src  # auth off: dev mode
@@ -1389,6 +1405,31 @@ async def _authority(org: str, name: str, need: Need) -> Any:
         noted = _decides(need, wielded)
         raise AuthInsufficientError(authz.unwielded_note(refusal, noted, auth))
     return src
+
+
+def _registered(org: str, name: str) -> DbSource:
+    """The registry row of `name` as last refreshed; refuses a source that is not
+    registered."""
+    from server.tracker.app import registry_sources
+
+    src = registry_sources.find(org, name)
+    if src is None:
+        raise ValidationError(f"{name!r} is not a registered tracker source", code="NOT_A_SOURCE")
+    return src
+
+
+async def _require_admin(auth: AuthInfo, org: str, namespace: str) -> None:
+    """Refuse a caller who does not administer `namespace`, a restricted namespace of a
+    source (`_admits`). A refusal a failed read made is the server's (`fail_closed`)."""
+    from server.auth.fail_closed import refused_unverified, reset
+
+    reset()  # this decision's own reads, not an earlier one's in the request
+    if not await _admits(auth, org, namespace, flagged=True):
+        refused_unverified()
+        subject, _ = current_caller()
+        raise AuthInsufficientError(
+            f"principal {subject!r} does not administer tracker namespace {namespace!r}"
+        )
 
 
 async def _admits(auth: AuthInfo, org: str, namespace: str, *, flagged: bool) -> bool:

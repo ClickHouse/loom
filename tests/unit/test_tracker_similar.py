@@ -333,9 +333,9 @@ async def test_frames_item_vocab_and_vector_statements(monkeypatch) -> None:
     assert {"loadDataParts", "loaddataparts", "LOADDATAPARTS", "Loaddataparts"} <= set(
         params["variants"]
     )
-    # incidents only through a restricted namespace: refused before any read
+    # incidents only through a restricted namespace: refused before any read, by name
     n = len(up.calls)
-    with pytest.raises(TrackerUnavailable, match="restricted"):
+    with pytest.raises(TrackerUnavailable, match="^incidents is served only through a restricted"):
         await s.similar_frames(ORG, NS, kind="incident", frame_tokens=["x"], paths=[], before=None)
     assert len(up.calls) == n
     # the item read: issue first, PR beside it, both keyed and predicated

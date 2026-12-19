@@ -251,22 +251,25 @@ class SourceBase:
         rep = contract_reports.cached(self._cfg().credential)
         return rep is not None and rep.has_column(table, "audience")
 
-    async def _restricted_clause(self, table: str, alias: str) -> ScopeClause:
-        self._require_restricted(table)
+    async def _restricted_clause(self, table: str, alias: str, what: str) -> ScopeClause:
+        self._require_restricted(what or table)
         column = await self._audience_column(table)
         return scope_sql(self._cfg(), table, alias=alias, audience_column=column)
 
-    async def _restricted_scope(self, table: str, *, alias: str = "") -> str:
-        """A restricted-only table's clause; a standard namespace is refused first,
-        and a table the audience does not reach raises `AudienceRequired`."""
-        clause = await self._restricted_clause(table, alias)
+    async def _restricted_scope(self, table: str, *, alias: str = "", what: str = "") -> str:
+        """A restricted-only table's clause; a standard namespace is refused first, naming
+        `what` (the table when not given), and a table the audience does not reach raises
+        `AudienceRequired`."""
+        clause = await self._restricted_clause(table, alias, what)
         if not clause.admits:
             raise self._unreached(table, list(clause.lacking))
         return clause.sql
 
-    async def _restricted_scope_or_none(self, table: str, *, alias: str = "") -> str | None:
+    async def _restricted_scope_or_none(
+        self, table: str, *, alias: str = "", what: str = ""
+    ) -> str | None:
         """`_restricted_scope` for one part of a larger read: None leaves the part out."""
-        clause = await self._restricted_clause(table, alias)
+        clause = await self._restricted_clause(table, alias, what)
         return clause.sql if clause.admits else None
 
     async def _bugs_scope(self) -> str:

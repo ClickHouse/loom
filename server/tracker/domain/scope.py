@@ -206,16 +206,16 @@ def bugs_scope(ns: TrackerNamespace, *, audience_column: bool = False) -> ScopeC
     public = f"source = 'github_issue' AND {c} IN {{scope_repos:Array(String)}}"
     if not ns.restricted:
         return ScopeClause(public, repos)
-    reach = f"{c} IN {{scope_containers:Array(String)}}"
+    reached = f"{c} IN {{scope_containers:Array(String)}}"
     params = {**repos, "scope_containers": list(ns.aud_containers)}
     if audience_column and ns.aud_values:
-        reach = f"{reach} OR audience IN {{scope_values:Array(String)}}"
+        reached = f"{reached} OR audience IN {{scope_values:Array(String)}}"
         params["scope_values"] = list(ns.aud_values)
     private = (
         f"source = 'github_issue_private' AND {c} IN {{scope_repos:Array(String)}}"
         f" AND {c} IN {{scope_containers:Array(String)}}"
     )
-    restricted = f"source IN ('core_incident', 'support_case') AND ({reach})"
+    restricted = f"source IN ('core_incident', 'support_case') AND ({reached})"
     return ScopeClause(f"(({public}) OR ({private}) OR ({restricted}))", params)
 
 

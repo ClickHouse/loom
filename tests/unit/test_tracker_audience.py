@@ -5,6 +5,7 @@ kept by every later write of the registry row."""
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 import time
@@ -170,6 +171,56 @@ async def test_an_admin_of_another_namespace_of_the_source_is_refused(_cfg) -> N
     assert len(ch.inserted["loom.qa_sources"]) == rows
 
 
+@pytest.mark.parametrize(
+    ("private", "server_s"),
+    [
+        # the namespace's own classification read failed: the refusal is the server's
+        (["failed", "failed"], True),
+        # refused outright: the read that failed in the source's check is not this one's
+        (["failed", "no"], False),
+    ],
+    ids=["unreadable", "refused-after-a-failed-read"],
+)
+async def test_a_refusal_is_the_servers_only_when_the_namespaces_read_failed(
+    _cfg, monkeypatch, private, server_s
+) -> None:
+    from server.auth import fail_closed
+    from server.core import request_work
+
+    ch = _cfg
+    await handle_tracker_source_add(_add_input())
+    rows = len(ch.inserted["loom.qa_sources"])
+    outcomes = {STANDARD: iter(["yes"]), PRIVATE: iter(private)}
+
+    async def _admits(auth: Any, org: str, namespace: str, *, flagged: bool) -> bool:
+        outcome = next(outcomes[namespace])
+        if outcome == "failed":
+            fail_closed.note_unreadable()
+        return outcome == "yes"
+
+    monkeypatch.setattr(h, "_admits", _admits)
+    request_work.begin()
+    with pytest.raises(AuthInsufficientError, match="does not administer tracker namespace"):
+        await _set(PRIVATE, {"containers": ["acme/a"]})
+    assert fail_closed.answered_unverified() is server_s
+    assert len(ch.inserted["loom.qa_sources"]) == rows
+
+
+async def test_an_admin_view_leaves_no_failed_read_noted(_cfg, monkeypatch) -> None:
+    """What an answer shows to an admin refuses nothing: a read it could not make is not
+    left for a later refusal to count as the server's."""
+    from server.auth import fail_closed
+
+    async def _unreadable(auth: Any, org: str, namespace: str, *, flagged: bool) -> bool:
+        fail_closed.note_unreadable()
+        return False
+
+    monkeypatch.setattr(h, "_admits", _unreadable)
+    fail_closed.reset()
+    assert await h._administered(ORG, [PRIVATE]) == set()
+    assert not fail_closed.unreadable()
+
+
 async def test_a_dry_run_checks_and_writes_nothing(_cfg, present) -> None:
     ch = _cfg
     await handle_tracker_source_add(_add_input())
@@ -204,6 +255,32 @@ async def test_a_write_stores_the_audience_and_leaves_every_other_namespace_as_i
     out = await _set(PRIVATE, None)
     assert "audience" not in _stored(ch)[PRIVATE] and not out.check.ok
     assert qs.namespace_entries()[PRIVATE].audience is None
+
+
+async def test_a_write_keeps_what_was_written_during_its_check(_cfg, present, monkeypatch) -> None:
+    """The check can take seconds: the row written is the one read after it, so a
+    rotation or another namespace's edit made meanwhile is kept."""
+    ch = _cfg
+    await handle_tracker_source_add(_add_input())
+    check = h.audience_check
+
+    async def _written_during(*a: Any, **kw: Any) -> Any:
+        src = rs.find(ORG, SOURCE)
+        assert src is not None
+        edited = {**src.namespaces[STANDARD], "repos": ["acme/a", "acme/b"]}
+        await rs.insert_source(
+            dataclasses.replace(
+                src, user="loom_ro2", namespaces={**src.namespaces, STANDARD: edited}
+            )
+        )
+        return await check(*a, **kw)
+
+    monkeypatch.setattr(h, "audience_check", _written_during)
+    await _set(PRIVATE, {"containers": ["acme/a"]})
+    assert ch.inserted["loom.qa_sources"][-1]["user"] == "loom_ro2"
+    stored = _stored(ch)
+    assert stored[STANDARD]["repos"] == ["acme/a", "acme/b"]
+    assert stored[PRIVATE]["audience"] == {"containers": ["acme/a"], "values": []}
 
 
 async def test_rotate_and_set_mapping_carry_the_audience_forward(_cfg, present) -> None:
@@ -304,7 +381,11 @@ def test_a_tracker_namespace_is_built_from_its_own_entry_only(monkeypatch) -> No
             {
                 "sources": {"qa": {"host": "db.example.com", "database": "loom"}},
                 "namespaces": {
-                    f"tracker-{i}": {"source": "qa", "repos": [f"acme/r{i}"]} for i in range(20)
+                    **{
+                        f"tracker-{i}": {"source": "qa", "repos": [f"acme/r{i}"]} for i in range(20)
+                    },
+                    # strips to a name already given: the later entry wins in both reads
+                    " tracker-7": {"source": "qa", "repos": ["acme/later"]},
                 },
             }
         ),
@@ -318,7 +399,8 @@ def test_a_tracker_namespace_is_built_from_its_own_entry_only(monkeypatch) -> No
 
     monkeypatch.setattr(qs, "_entry_from_json", _counted)
     built = namespaces.tracker_namespace(ORG, "tracker-7")
-    assert parsed == ["tracker-7"]
+    assert parsed == ["tracker-7", "tracker-7"]
+    assert built is not None and built.repos == ("acme/later",)
     assert built == namespaces.configured_namespaces()["tracker-7"]
     assert namespaces.tracker_namespace(ORG, "tracker-missing") is None
 

@@ -279,7 +279,7 @@ class SimilarReads(SourceBase):
             """
         else:
             params["paths"] = [p for p in paths if p] or ["\x00loom-no-path"]
-            scope = await self._restricted_scope("core_incidents")
+            scope = await self._restricted_scope("core_incidents", what="incidents")
             sql = f"""
                 SELECT 'incident' AS kind, source_id, url, title, created_at, closed_at,
                        '' AS state_reason, primary_component,

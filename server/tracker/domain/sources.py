@@ -24,6 +24,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -396,33 +397,32 @@ def _audience_of(ns: str, raw: Any, restricted: bool) -> Audience | None:
         return None
 
 
+def _entries(only: str | None = None) -> Iterator[NamespaceEntry]:
+    """Each entry of the merged map that parses, in the map's order; with `only`, that
+    namespace's entries alone, the others left unparsed. Two keys may strip to one
+    name: the later entry wins."""
+    merged = _merged_sources_json()
+    known = set(merged["sources"]) | {DEFAULT_SOURCE}
+    for ns, raw in merged["namespaces"].items():
+        key = str(ns or "").strip()
+        if key and (only is None or key == only):
+            entry = _entry_from_json(key, raw, known)
+            if entry is not None:
+                yield entry
+
+
 def namespace_entries() -> dict[str, NamespaceEntry]:
     """Namespace → entry, from the merged map. A namespace may name a source
     that has no endpoint yet (the directory, the boot registry and the
     bindings know the namespace; the client refuses the read) — only a
     source named nowhere at all is dropped, with one error line."""
-    merged = _merged_sources_json()
-    known = set(merged["sources"]) | {DEFAULT_SOURCE}
-    out: dict[str, NamespaceEntry] = {}
-    for ns, raw in merged["namespaces"].items():
-        key = str(ns or "").strip()
-        if not key:
-            continue
-        entry = _entry_from_json(key, raw, known)
-        if entry is not None:
-            out[key] = entry
-    return out
+    return {entry.namespace: entry for entry in _entries()}
 
 
 def namespace_entry(namespace: str) -> NamespaceEntry | None:
     """`namespace_entries().get(namespace)`, parsing that namespace's entry only."""
-    merged = _merged_sources_json()
-    known = set(merged["sources"]) | {DEFAULT_SOURCE}
-    out: NamespaceEntry | None = None
-    for ns, raw in merged["namespaces"].items():
-        if namespace and str(ns or "").strip() == namespace:
-            out = _entry_from_json(namespace, raw, known) or out
-    return out
+    found = list(_entries(namespace))
+    return found[-1] if found else None
 
 
 def credentials_for(source: str) -> tuple[str, str]:
