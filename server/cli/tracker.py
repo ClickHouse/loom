@@ -10,7 +10,7 @@ import sys
 from typing import TYPE_CHECKING, Any
 
 from server.cli._apply import add_apply_flags
-from server.cli._ch import dry_run_orgs, run_connected
+from server.cli._ch import check_acceptance, dry_run_orgs, run_connected
 
 if TYPE_CHECKING:
     from server.tracker.api.models import DanglingEdges, TemplateReadiness
@@ -18,8 +18,8 @@ if TYPE_CHECKING:
 
 def tracker_org_of(args: argparse.Namespace) -> str:
     """The org a tracker command acts in: its `--org`, else the one org the tracker
-    configuration this process has read names (the operator's entries, and the registry's
-    rows once the command has read them). Exits 2 when it names several, or none."""
+    configuration names (the operator's entries, and the registry's rows this process has
+    read). Exits 2 when it names several, or none."""
     from server.tracker.domain import sources
 
     if getattr(args, "org", None):
@@ -36,6 +36,20 @@ def tracker_org_of(args: argparse.Namespace) -> str:
         file=sys.stderr,
     )
     raise SystemExit(2)
+
+
+async def _connected_org(args: argparse.Namespace) -> None:
+    """Inside `run_connected`, with no `--org`: read the registry's rows, take the one org
+    the tracker sources then name (`tracker_org_of`), and check the cell holds it, as
+    `run_connected` checked the org a `--org` names."""
+    if args.org:
+        return
+    from server.tracker.app import registry_sources
+
+    # A new CLI process has read no registry rows: the org follows the sources read.
+    await registry_sources.refresh_db_sources(force=True)
+    args.org = tracker_org_of(args)
+    await check_acceptance(orgs=dry_run_orgs(args))
 
 
 _ORG_HELP = (
@@ -97,15 +111,14 @@ def _cmd_tracker_dupcheck_fit(args: argparse.Namespace) -> int:
     fit (coefficients, curve, holdout) and store it — the weekly leg of the
     tracker_links pass, run now. `--dry-run` fits and prints without writing."""
 
-    args.org = tracker_org_of(args)
-
     async def _run(ch: Any) -> tuple[int, dict[str, Any]]:
         from server.llm import customer
         from server.tracker.app import dupcheck_fit as df
         from server.tracker.app.source import tracker_source
         from server.tracker.store.source import qa_intel
 
-        org = str(args.org or "")
+        await _connected_org(args)
+        org = str(args.org)
         src = tracker_source(org, args.namespace)
 
         def progress(done: int, total: int) -> None:
@@ -176,11 +189,10 @@ def _cmd_tracker_embed_reset(args: argparse.Namespace) -> int:
     never revisit. Unchanged digests are skipped, so this costs one full
     read and only the embeddings that actually changed."""
 
-    args.org = tracker_org_of(args)
-
     async def _run(ch: Any) -> int:
         from server.tracker.app.embed_index import KINDS, cursor_state
 
+        await _connected_org(args)
         kinds = [k for k in KINDS if not args.kind or k == args.kind]
         state = cursor_state()
         for kind in kinds:
@@ -294,6 +306,29 @@ def _render_ids(basis: str, note: str, dangling: DanglingEdges) -> list[str]:
     return lines
 
 
+def _checked_keys(args: argparse.Namespace) -> tuple[list[str], str] | None:
+    """The keys of the sources `loom tracker-contract-check` reads, and the org its
+    `--namespace` or `--source` is looked up in ("" for every org's sources); None, with
+    the reason printed, when that org has no such namespace or source."""
+    from server.tracker.domain import sources
+
+    if only := getattr(args, "namespace", ""):
+        org = tracker_org_of(args)
+        entry = sources.namespace_entries_for(org).get(only)
+        if entry is None:
+            print(f"namespace {only!r} is not a tracker namespace of org {org!r}", file=sys.stderr)
+            return None
+        return [entry.source], org
+    if getattr(args, "source", ""):
+        org = tracker_org_of(args)
+        key = sources.key_for(org, args.source)
+        if key is None:
+            print(f"{args.source!r} is not a tracker source of org {org!r}", file=sys.stderr)
+            return None
+        return [key], org
+    return sorted(sources.endpoints()), ""
+
+
 def _cmd_tracker_contract_check(args: argparse.Namespace) -> int:
     """Read each configured tracker source's schema through its own credential
     and compare it with the record contract: required tables and columns,
@@ -320,42 +355,27 @@ def _cmd_tracker_contract_check(args: argparse.Namespace) -> int:
         from server.tracker.store.source import qa_intel
 
         eps = sources.endpoints()
-        names = sorted(eps)
-        only, org = getattr(args, "namespace", ""), ""
-        if only:
-            org = tracker_org_of(args)
-            entry = sources.namespace_entries_for(org).get(only)
-            if entry is None:
-                print(
-                    f"namespace {only!r} is not a tracker namespace of org {org!r}",
-                    file=sys.stderr,
-                )
-                return 1
-            names = [entry.source]
-        elif getattr(args, "source", ""):
-            org = tracker_org_of(args)
-            key = sources.key_for(org, args.source)
-            if key is None:
-                print(f"{args.source!r} is not a tracker source of org {org!r}", file=sys.stderr)
-                return 1
-            names = [key]
+        only = getattr(args, "namespace", "")
+        if (picked := _checked_keys(args)) is None:
+            return 1
+        keys, org = picked
         reports: dict[str, Any] = {}
         rc = 0
         try:
-            for name in names:
-                ep = eps.get(name)
-                if ep is None or not sources.credential_configured(name):
+            for key in keys:
+                ep = eps.get(key)
+                if ep is None or not sources.credential_configured(key):
                     print(
-                        f"{name}: not configured (endpoint or credential missing)",
+                        f"{key}: not configured (endpoint or credential missing)",
                         file=sys.stderr,
                     )
                     rc = 1
                     continue
                 try:
-                    rep = await contract.check(name, ep.database)
+                    rep = await contract.check(key, ep.database)
                 except Exception as e:  # noqa: BLE001 — the source did not answer
                     print(
-                        f"{name} ({ep.database}): UNAVAILABLE — {type(e).__name__}: {e}",
+                        f"{key} ({ep.database}): UNAVAILABLE — {type(e).__name__}: {e}",
                         file=sys.stderr,
                     )
                     rc = 1
@@ -370,17 +390,17 @@ def _cmd_tracker_contract_check(args: argparse.Namespace) -> int:
                 # dangling edges
                 checks, dangling = await asyncio.gather(
                     audience_checks(
-                        name,
+                        key,
                         ep.database,
                         rep,
                         entries,
                         admin={e.namespace for e in entries},
                         deadline=deadline,
                     ),
-                    dangling_edges(name, ep.database, rep, deadline=deadline),
+                    dangling_edges(key, ep.database, rep, deadline=deadline),
                 )
                 basis, note = id_basis(rep)
-                reports[name] = {
+                reports[key] = {
                     **rep.to_dict(),
                     "audiences": [c.model_dump() for c in checks],
                     "id_basis": basis,
@@ -388,7 +408,7 @@ def _cmd_tracker_contract_check(args: argparse.Namespace) -> int:
                     "dangling_edges": dangling.model_dump(),
                 }
                 if getattr(args, "json", False):
-                    reports[name]["readiness"] = [r.model_dump() for r in template_readiness(rep)]
+                    reports[key]["readiness"] = [r.model_dump() for r in template_readiness(rep)]
                 else:
                     print(
                         "\n".join(

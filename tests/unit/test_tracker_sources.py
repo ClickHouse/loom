@@ -54,7 +54,7 @@ CREDS = {"clickstack": {"user": "cs_ro", "password": "s3cret"}}
 def _cfg(monkeypatch):
     qi.reset_for_tests()
     src.reset_cache_for_tests()
-    qs.reset_warnings_for_tests()
+    qs.reset_for_tests()
     monkeypatch.setattr(
         settings,
         "tracker_sources_json",

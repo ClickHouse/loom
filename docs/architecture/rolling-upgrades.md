@@ -10979,12 +10979,20 @@ in ClickHouse as before.
      on N-1, so a client names `org` until every replica runs N; the SDKs, the CLI and the
      dashboard already do. While both builds serve, `tracker.source.add` in another org
      answers `BAD_ORG` from an N-1 replica, and a source registered there on N answers as
-     an unknown name from one. The operator adds `org` to every entry before the rollout,
-     removes `LOOM_TRACKER_ORG` after it, and adds entries of other orgs only once no N-1
-     replica runs ([upgrades](../operations/upgrades.md#tracker-bindings-per-org)). A
-     rollback needs `LOOM_TRACKER_ORG` set again and leaves the registry rows of other
-     orgs, which N-1 does not serve. `tests/unit/test_tracker_sources_per_org.py` and
-     `tests/unit/test_tracker_org_removed.py` check N's side; the mixed-version gate does
+     an unknown name from one. A cell's configured orgs count the orgs of the operator's
+     entries on N and `LOOM_TRACKER_ORG` on N-1, so where no entry or other setting names
+     the former tracker org, N's configuration fingerprint differs from N-1's, and an N
+     replica that matches neither value of the cell's own row answers 503 to every
+     request but its health probes. The operator adds `org` to every entry and reserves
+     N's fingerprint as the cell's next value (`loom cell update --config`) before the
+     rollout (a later cell, whose configured orgs are fixed, keeps the org named by an
+     operator entry instead), removes `LOOM_TRACKER_ORG` and finishes the update after
+     it, and adds entries of other orgs only once no N-1 replica runs
+     ([upgrades](../operations/upgrades.md#tracker-bindings-per-org)). A rollback needs
+     `LOOM_TRACKER_ORG` set again, N-1's fingerprint reserved the same way before it, and
+     leaves the registry rows of other orgs, which N-1 does not serve.
+     `tests/unit/test_tracker_sources_per_org.py`, `tests/unit/test_tracker_org_removed.py`
+     and `tests/unit/test_cell_update_target.py` check N's side; the mixed-version gate does
      not check this rule.
 
 ## What checks them

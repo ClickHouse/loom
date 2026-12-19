@@ -441,15 +441,29 @@ involved. Upgrade in this order:
 
 1. Before the upgrade, add `"org": "<the current LOOM_TRACKER_ORG>"` to every namespace
    entry. An older replica ignores the key.
-2. Roll out the release. Until `LOOM_TRACKER_ORG` is removed, every replica of the new
+2. On a cell, stage the new configuration fingerprint before the rollout. A cell's
+   configured orgs count the orgs operator namespace entries name in place of
+   `LOOM_TRACKER_ORG`, so the fingerprint changes when no entry or other setting names
+   the former tracker org, as with self-service sources alone. Run the new release's
+   `loom doctor` with the new configuration. When it reports a changed fingerprint,
+   reserve it as the cell's next value with that release's `loom cell update --config`
+   ([update a cell's configuration](cell-update.md)): a replica whose fingerprint
+   matches neither of the cell's values answers 503 to every request but its health
+   probes. A later cell's configured orgs are fixed at registration, so there keep the
+   former tracker org named by an operator namespace entry, which may read that org's
+   self-service source by its name.
+3. Roll out the release. Until `LOOM_TRACKER_ORG` is removed, every replica of the new
    release logs it as an unknown setting.
-3. Remove `LOOM_TRACKER_ORG`, and `tracker_org` from a settings file.
-4. Add namespace entries of other orgs only once no older replica runs: an older replica
+4. Remove `LOOM_TRACKER_ORG`, and `tracker_org` from a settings file. When step 2 reserved
+   a fingerprint, run `loom cell update --finish` once every replica runs the new
+   release.
+5. Add namespace entries of other orgs only once no older replica runs: an older replica
    serves every entry under its `LOOM_TRACKER_ORG` and registers its directory rows
    there.
-5. When `loom doctor` reports a changed configuration fingerprint, because the former
-   tracker org was named by no other setting or entry, stage it with
-   `loom cell update --config`.
+
+A rollback stages the reverse: set `LOOM_TRACKER_ORG` again, reserve the older release's
+fingerprint with its `loom cell update --config` before the rollback when it differs, and
+run `loom cell update --finish` once no replica of the new release runs.
 
 During the rollout an older replica serves only its former tracker org's self-service
 sources; a call for another org's source that lands on it answers as for an unknown name.

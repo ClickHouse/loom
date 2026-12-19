@@ -82,7 +82,7 @@ def test_the_registry_keeps_a_valid_audience_and_drops_a_malformed_one(caplog) -
             },
         }
     )
-    qs.reset_warnings_for_tests()
+    qs.reset_for_tests()
     with caplog.at_level(logging.WARNING):
         out = rs._namespaces_of(raw, org=ORG, name=SOURCE)
         # the next sources refresh parses it again, and says nothing more
@@ -94,7 +94,7 @@ def test_the_registry_keeps_a_valid_audience_and_drops_a_malformed_one(caplog) -
 
 
 def test_the_sources_json_keeps_a_valid_audience_and_ignores_a_standard_ones(caplog) -> None:
-    qs.reset_warnings_for_tests()
+    qs.reset_for_tests()
     with caplog.at_level(logging.WARNING):
         ok = qs._entry_from_json(
             ORG,
@@ -387,7 +387,7 @@ def test_tracker_namespaces_are_parsed_once_per_configuration(monkeypatch) -> No
         return json.dumps({"sources": sources, "namespaces": entries})
 
     monkeypatch.setattr(qs.settings, "tracker_sources_json", _configured("acme/later"))
-    qs.reset_warnings_for_tests()
+    qs.reset_for_tests()
     parsed: list[str] = []
     parse = qs._entry_from_json
 

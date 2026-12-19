@@ -49,11 +49,11 @@ def _row(org: str, name: str, namespaces: dict[str, Any], **over: Any) -> qs.DbS
 @pytest.fixture(autouse=True)
 def _fresh(monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(settings, "tracker_self_service_enabled", True)
-    qs.reset_warnings_for_tests()
+    qs.reset_for_tests()
     qs.set_registered([])
     yield
     qs.set_registered([])
-    qs.reset_warnings_for_tests()
+    qs.reset_for_tests()
 
 
 def test_each_org_reads_only_the_sources_and_namespaces_its_entries_name(monkeypatch) -> None:
@@ -80,18 +80,18 @@ def test_each_org_reads_only_the_sources_and_namespaces_its_entries_name(monkeyp
 
 
 def test_two_orgs_may_name_the_same_namespace(monkeypatch) -> None:
+    """The operator's entry binds org A's `tracker-x`, and org B's registry row binds a
+    `tracker-x` of its own."""
     _configure(
         monkeypatch,
-        {"rec-a": ENDPOINT, "rec-b": {"host": "b.example.com", "database": "record_b"}},
-        {
-            "tracker-x": {"org": A, "source": "rec-a", "repos": ["acme/widgets"]},
-            " tracker-x": {"org": B, "source": "rec-b", "repos": ["globex/gears"]},
-        },
+        {"rec-a": ENDPOINT},
+        {"tracker-x": {"org": A, "source": "rec-a", "repos": ["acme/widgets"]}},
     )
+    qs.set_registered([_row(B, "rec-b", {"tracker-x": {"repos": ["globex/gears"]}})])
     a, b = qn.tracker_namespace(A, "tracker-x"), qn.tracker_namespace(B, "tracker-x")
     assert a is not None and b is not None
     assert (a.credential, a.repos) == ("rec-a", ("acme/widgets",))
-    assert (b.credential, b.repos) == ("rec-b", ("globex/gears",))
+    assert (b.credential, b.repos) == (qs.registry_key(B, "rec-b"), ("globex/gears",))
     assert [(c.org, c.namespace) for c in qn.configured_namespaces()] == [
         (A, "tracker-x"),
         (B, "tracker-x"),

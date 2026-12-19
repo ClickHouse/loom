@@ -1,7 +1,6 @@
-"""The single tracker org setting is gone: each tracker namespace names its org. A
-deployment that still sets the old variable or file key boots, with the name logged as
-one this build does not read, and nothing in the code, tests or docs reads it, except
-the upgrade guide that says to remove it."""
+"""No tracker setting names an org; each tracker namespace names its own. The removed
+setting's environment variable or settings file key is logged as unknown and does not stop
+boot, and only the upgrade notes mention it."""
 
 from __future__ import annotations
 

@@ -150,7 +150,7 @@ def test_a_source_of_the_same_name_in_another_org_is_not_the_org_s(monkeypatch):
     monkeypatch.setattr(
         settings, "tracker_credentials_json", tracker_credentials_json(source="feed")
     )
-    sources.reset_warnings_for_tests()
+    sources.reset_for_tests()
     with pytest.raises(FeedInputError, match="'feed' is not a tracker source of org 'other'"):
         cli._registered(SimpleNamespace(org="other", source="feed", writer_user="writer"))
     endpoint, allowed, open_repos, reader = cli._registered(

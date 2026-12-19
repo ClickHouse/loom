@@ -454,7 +454,11 @@ def _suggestable(monkeypatch: pytest.MonkeyPatch, *named: str) -> list[str]:
     """The namespaces a refusal may name to a person of org `o` whose token names
     `named`; one tracker namespace is configured, whose classification is asked too."""
     tracker = tracker_namespaces.TrackerNamespace(org="o", namespace="tracker-widgets")
-    monkeypatch.setattr(tracker_namespaces, "configured_namespaces", lambda: [tracker])
+    monkeypatch.setattr(
+        tracker_namespaces,
+        "org_namespaces",
+        lambda org: {tracker.namespace: tracker} if org == "o" else {},
+    )
     caller = principal(Role.VIEWER, org="o", namespaces=named, subject=ME, service_account=False)
     return namespace_resolve.suggestable("o", caller.can_access)
 

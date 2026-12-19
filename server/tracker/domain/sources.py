@@ -58,7 +58,9 @@ def _warn_once(key: str, message: str) -> None:
         log.error(message)
 
 
-def reset_warnings_for_tests() -> None:
+def reset_for_tests() -> None:
+    """Forget the warnings logged and the merged map built, so the next read parses the
+    settings again and logs each warning anew."""
     global _memo
     _warned.clear()
     _memo = None
@@ -619,6 +621,6 @@ __all__ = [
     "operator_orgs",
     "operator_orgs_for",
     "registry_key",
-    "reset_warnings_for_tests",
+    "reset_for_tests",
     "source_origin",
 ]

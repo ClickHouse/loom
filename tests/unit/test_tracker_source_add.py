@@ -228,7 +228,7 @@ def _cfg(monkeypatch):
     reports.reset_for_tests()
     rs.reset_for_tests()
     reg.reset_for_tests()
-    qs.reset_warnings_for_tests()
+    qs.reset_for_tests()
     monkeypatch.setattr(
         settings,
         "tracker_sources_json",

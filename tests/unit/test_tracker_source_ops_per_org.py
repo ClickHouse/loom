@@ -22,6 +22,8 @@ from server.tracker.api.models import (
     TrackerSourceNamespaceSpec,
     TrackerSourceRemoveInput,
     TrackerSourceRotateInput,
+    TrackerSourceSetAudienceInput,
+    TrackerSourceSetMappingInput,
 )
 from server.tracker.app.sources import (
     handle_tracker_contract,
@@ -30,6 +32,8 @@ from server.tracker.app.sources import (
     handle_tracker_source_list,
     handle_tracker_source_remove,
     handle_tracker_source_rotate,
+    handle_tracker_source_set_audience,
+    handle_tracker_source_set_mapping,
 )
 from tests.unit.test_tracker_source_add import ORG, _add_input, _cfg  # noqa: F401
 
@@ -88,6 +92,7 @@ async def test_an_org_cannot_register_a_name_its_operator_gave_a_source(_cfg) ->
 @pytest.mark.asyncio
 async def test_a_source_of_another_org_answers_as_an_unknown_name(_cfg) -> None:  # noqa: F811
     await _register_in_other("clickstack")
+    registered = rs.find(OTHER, "clickstack")
 
     async def refusals(name: str) -> list[tuple[str, str]]:
         calls = (
@@ -98,6 +103,12 @@ async def test_a_source_of_another_org_answers_as_an_unknown_name(_cfg) -> None:
             ),
             handle_tracker_source_rotate(
                 TrackerSourceRotateInput(org=ORG, name=name, user="u", password="p")
+            ),
+            handle_tracker_source_set_mapping(
+                TrackerSourceSetMappingInput(org=ORG, name=name, mapping=None)
+            ),
+            handle_tracker_source_set_audience(
+                TrackerSourceSetAudienceInput(org=ORG, name=name, namespace="tracker-acme")
             ),
         )
         out = []
@@ -110,5 +121,6 @@ async def test_a_source_of_another_org_answers_as_an_unknown_name(_cfg) -> None:
 
     assert await refusals("clickstack") == await refusals("nosuch")
     assert {code for code, _ in await refusals("clickstack")} == {"NOT_A_SOURCE"}
-    assert rs.find(OTHER, "clickstack") is not None
+    # OTHER's row, its mapping and credential included, is as it was registered
+    assert registered is not None and rs.find(OTHER, "clickstack") == registered
     assert qs.credential_configured(qs.registry_key(OTHER, "clickstack"))

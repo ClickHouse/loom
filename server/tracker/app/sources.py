@@ -1265,7 +1265,7 @@ async def _report_within(key: str, database: str, deadline: float) -> Any:
 
 
 async def audience_check(
-    name: str,
+    key: str,
     database: str,
     report: Any,
     namespace: str,
@@ -1273,17 +1273,17 @@ async def audience_check(
     *,
     deadline: float,
 ) -> AudienceCheck:
-    """Whether a restricted namespace of source `name` serves under `audience`, and what
-    each restricted table the source provides is admitted by, for an admin of the
+    """Whether a restricted namespace of the source keyed `key` serves under `audience`,
+    and what each restricted table the source provides is admitted by, for an admin of the
     namespace. It fails only without an audience; declared containers no row carries are
     named. A read that fails or runs past `deadline` leaves a note."""
     containers = audience.containers if audience is not None else []
-    present = await _containers_found(name, database, report, containers, deadline=deadline)
+    present = await _containers_found(key, database, report, containers, deadline=deadline)
     return _audience_verdict(report, namespace, audience, admin=True, present=present)
 
 
 async def audience_checks(
-    name: str,
+    key: str,
     database: str,
     report: Any,
     entries: Iterable[NamespaceEntry],
@@ -1292,16 +1292,16 @@ async def audience_checks(
     deadline: float,
     stored: bool = True,
 ) -> list[AudienceCheck]:
-    """`audience_check` for every restricted namespace of `entries` that reads source
-    `name`, with one read of the containers they declare; `admin` names those whose
+    """`audience_check` for every restricted namespace of `entries` that reads the source
+    keyed `key`, with one read of the containers they declare; `admin` names those whose
     unmatched containers are listed. A source not `stored` yet (an add's dry run) has no
     credential to read the containers with: they are left unchecked."""
     restricted = sorted(
-        (e for e in entries if e.source == name and e.restricted), key=lambda e: e.namespace
+        (e for e in entries if e.source == key and e.restricted), key=lambda e: e.namespace
     )
     containers = sorted({c for e in restricted if e.audience for c in e.audience.containers})
     present = await _containers_found(
-        name, database, report, containers, deadline=deadline, stored=stored
+        key, database, report, containers, deadline=deadline, stored=stored
     )
     return [
         _audience_verdict(
@@ -1312,7 +1312,7 @@ async def audience_checks(
 
 
 async def _containers_found(
-    name: str,
+    key: str,
     database: str,
     report: Any,
     containers: list[str],
@@ -1331,7 +1331,7 @@ async def _containers_found(
     try:
         present = await asyncio.wait_for(
             source_health.containers_present(
-                name, database, report, containers, max_execution_s=_remaining(deadline)
+                key, database, report, containers, max_execution_s=_remaining(deadline)
             ),
             _remaining(deadline),
         )
@@ -1631,15 +1631,15 @@ def id_basis(
 
 
 async def dangling_edges(
-    name: str, database: str, report: record_contract.ContractReport, *, deadline: float
+    key: str, database: str, report: record_contract.ContractReport, *, deadline: float
 ) -> DanglingEdges:
-    """The dangling edges of a bounded sample of source `name`'s edges, added to
-    `loom.tracker.edges_dropped` once per check. A read that fails or runs past
+    """The dangling edges of a bounded sample of the edges of the source keyed `key`,
+    added to `loom.tracker.edges_dropped` once per check. A read that fails or runs past
     `deadline` leaves a note."""
     try:
         sample = await asyncio.wait_for(
             source_health.dangling_edge_sample(
-                name,
+                key,
                 database,
                 report,
                 int(settings.tracker_feature_sample_rows),

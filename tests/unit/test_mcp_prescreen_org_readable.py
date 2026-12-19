@@ -145,7 +145,11 @@ def tracker_namespaces(wired: None, monkeypatch: pytest.MonkeyPatch) -> None:
     names = ("tracker-acme", "tracker-other")
     configured = [tracker_ns.TrackerNamespace(org=ORG, namespace=ns) for ns in names]
     monkeypatch.setattr(settings, "self_signup_org", ORG)
-    monkeypatch.setattr(tracker_ns, "configured_namespaces", lambda: configured)
+    monkeypatch.setattr(
+        tracker_ns,
+        "org_namespaces",
+        lambda org: {t.namespace: t for t in configured if t.org == org},
+    )
     monkeypatch.setattr("server.auth.authz.grant_role_for", _grant)
 
 

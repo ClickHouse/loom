@@ -156,7 +156,7 @@ def configure(monkeypatch: pytest.MonkeyPatch, namespaces: Mapping[str, Mapping[
     )
     qi.reset_for_tests()
     src.reset_cache_for_tests()
-    tracker_sources.reset_warnings_for_tests()
+    tracker_sources.reset_for_tests()
 
 
 Call = tuple[tuple[Any, ...], dict[str, Any]]

@@ -103,7 +103,10 @@ def test_a_closed_namespace_is_suggested_only_where_the_claim_names_it(
         SimpleNamespace(org="clickhouse", namespace="tracker-docs", restricted=False),
     ]
     monkeypatch.setattr("server.code.domain.index.repos.configured_repos", lambda: [])
-    monkeypatch.setattr("server.tracker.domain.namespaces.configured_namespaces", lambda: trackers)
+    monkeypatch.setattr(
+        "server.tracker.domain.namespaces.org_namespaces",
+        lambda org: {t.namespace: t for t in trackers if t.org == org},
+    )
     monkeypatch.setattr(
         "server.identity.app.namespace_classification._closed",
         {"clickhouse": frozenset({"tracker-ops"})},

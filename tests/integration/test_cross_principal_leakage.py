@@ -1944,6 +1944,34 @@ def test_a_viewer_writes_no_tracker_source(control_plane_url, seed, tokens) -> N
         assert r.json()["detail"]["code"] != "AUTH_INSUFFICIENT", f"{op}: {r.text[:200]}"
 
 
+def test_a_tracker_read_of_another_orgs_namespace_answers_as_a_missing_one(
+    control_plane_url, seed, tokens
+) -> None:
+    """A principal of another org reads tenant A's namespace with each tracker read, naming
+    tenant A's org and naming none (its own org then): every answer is the one a namespace
+    nobody configured gets, so none confirms the namespace. Two orgs that each hold a
+    tracker binding are checked in tests/integration/test_tracker_two_orgs.py."""
+    reads = {
+        "tracker.item": {"numbers": [1]},
+        "tracker.links": {"issue_number": 1},
+        "tracker.answer": {"anchors": {"numbers": [1]}},
+    }
+    nobody = f"tracker-nobody-{uuid.uuid4().hex[:8]}"
+
+    def shown(op: str, body: dict[str, Any], namespace: str) -> tuple[int, Any]:
+        r = _post(control_plane_url, tokens["other_org"], op, {**body, "namespace": namespace})
+        assert r.status_code in _OK_STATUSES, f"{op}: {r.status_code} {r.text[:200]}"
+        answer = json.loads(r.text.replace(namespace, "NS"))
+        # the time each section took is the one field two equal answers may differ in
+        for section in answer.get("sections", []) if isinstance(answer, dict) else []:
+            section.pop("ms", None)
+        return r.status_code, answer
+
+    for op, body in reads.items():
+        for named in ({"org": seed.org}, {}):
+            assert shown(op, {**named, **body}, seed.ns_a) == shown(op, {**named, **body}, nobody)
+
+
 def test_a_dash_org_is_the_tokens_own_org(control_plane_url, seed, tokens) -> None:
     """An org of "-" is absent to the gate, which authorizes the call in the
     token's org; the write lands there, and another org's token naming "-"

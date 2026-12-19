@@ -188,8 +188,9 @@ async def test_a_caller_who_views_none_of_its_namespaces_is_answered_as_for_an_u
 async def test_a_caller_in_another_org_who_views_a_namespace_of_the_same_name_is_refused(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The source's namespaces are the tracker org's: another org's viewer of a namespace
-    spelled the same gets the unknown name's answer, and no check reads the source."""
+    """The source's namespaces belong to the org their entries name: another org's viewer
+    of a namespace spelled the same gets the unknown name's answer, and no check reads the
+    source."""
     other = "globex"
     asked: list[str] = []
 
