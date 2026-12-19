@@ -113,7 +113,7 @@ _WALK_FROM = "walk_from"
 # one: the release before this one writes serialized bytes over it and keeps these keys.
 _OBSERVED_BYTES = "observed_bytes"
 _OBSERVED_PARTS = "observed_parts"
-_OBSERVED = (_OBSERVED_BYTES, _OBSERVED_PARTS)
+_OBSERVED_KEYS = (_OBSERVED_BYTES, _OBSERVED_PARTS)
 # What a held row must already say for a pass that holds the build again to write
 # nothing: the setting and the graphs' figure, with how it was counted.
 _HELD_KEYS = (vi.LIMIT, vi.GRAPH_BYTES, vi.LOADED_BY)
@@ -360,7 +360,7 @@ def _record_parts(d: dict[str, Any], parts: dict[str, Any], width: int) -> None:
         and d.get(_OBSERVED_BYTES) == d.get(vi.GRAPH_BYTES)
     ):
         return
-    for key in _OBSERVED:
+    for key in _OBSERVED_KEYS:
         d.pop(key, None)
     d.update(
         {
@@ -534,7 +534,7 @@ async def advance(state: IndexState, env: Pass) -> str:
         if state.failed_for_cache():
             # Its graphs' figure sums every graph of the deployment, and it kept the
             # keys of an observed figure: the checks count the parts' model again.
-            for key in ("reason", "cache_bytes", vi.GRAPH_BYTES, vi.LOADED_BY, *_OBSERVED):
+            for key in ("reason", "cache_bytes", vi.GRAPH_BYTES, vi.LOADED_BY, *_OBSERVED_KEYS):
                 turn.detail.pop(key, None)
     ready = state.build == vi.READY
     begun_ms = state.build_age_ms if ready else state.ages_ms.get(vi.STARTED_AT, 0)
