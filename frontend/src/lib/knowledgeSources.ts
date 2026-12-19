@@ -1048,6 +1048,7 @@ const CUT_LINE: Record<string, string> = {
   time: "Stopped at the per-pass time limit",
   rate_limited: "Stopped by the source's rate limit",
   reader_bound: "Stopped at the reader's own limit before the end of the listing",
+  absence_check: "Ran out of time before it checked which documents the listing no longer names",
 };
 
 /** What stopped the last turn short and when it goes on; "" when nothing did. A later
@@ -1055,8 +1056,9 @@ const CUT_LINE: Record<string, string> = {
  *  rate limit has a time to wait for, the end of its back-off: the upstream budget's
  *  pause (`paused_until`), or an assigned source's next turn (`next_due_at`). A source cut
  *  any other way is due at once, and the server then answers the time of the list call as
- *  its `next_due_at`. So an assigned source goes on at its worker's next turn, and every
- *  other source at the next sync pass. */
+ *  its `next_due_at`, except after a cut absence check, which waits the source's interval.
+ *  So an assigned source goes on at its worker's next turn, and every other source at the
+ *  next sync pass. */
 export function cutLine(sync: KnowledgeSourceSync, credentialMode?: string): string {
   const word = sync.cut_reason;
   if (!word) return "";

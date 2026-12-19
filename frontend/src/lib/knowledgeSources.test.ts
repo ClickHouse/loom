@@ -162,6 +162,9 @@ describe("syncBadge", () => {
     expect(line("reader_bound")).toBe(
       "Stopped at the reader's own limit before the end of the listing; continues at the next sync pass.",
     );
+    expect(cutLine(sync({ status: "ok", cut_reason: "absence_check" }), "worker")).toBe(
+      "Ran out of time before it checked which documents the listing no longer names; continues at its worker's next turn.",
+    );
     // A word a later server sends is shown as it is.
     expect(line("quota")).toBe("Stopped early (quota); continues at the next sync pass.");
     expect(cutLine(sync({ status: "ok" }))).toBe("");

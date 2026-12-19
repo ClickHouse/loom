@@ -197,15 +197,16 @@ every document each turn or the document changes upstream.
 ### Which bound cut a turn
 
 A turn that stopped before its end says which bound stopped it, in one word:
-`sync.cut_reason` of `knowledge.source.list` and `inspect`. The word is one of four, and
+`sync.cut_reason` of `knowledge.source.list` and `inspect`. The word is one of five, and
 it is empty when the turn ran to its end.
 
-| Word           | Set when                                                                                                                                                               | What to change                                                                      |
-| -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
-| `documents`    | The pass had handled the documents `LOOM_KNOWLEDGE_SOURCE_SYNC_DOCUMENTS_PER_PASS` allows.                                                                             | That setting, or nothing: the next pass goes on where the turn stopped.             |
-| `time`         | The pass's time ran out (`LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`).                                                                                               | That setting, or nothing: the next pass goes on.                                    |
-| `rate_limited` | The store refused a request for its rate limit, or the source's upstream budget paused it past what the turn may wait, and the turn ended `rate_limited`.              | Nothing: the source is tried again by itself once `sync.paused_until` has passed.   |
-| `reader_bound` | A listing ended at a cap of its reader: a search the store answered in part, an item that listed nothing, or an assigned source's listing its worker stopped part-way. | The store's listing, or for an assigned source the turn bound its worker runs with. |
+| Word            | Set when                                                                                                                                                               | What to change                                                                                                                                       |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `documents`     | The pass had handled the documents `LOOM_KNOWLEDGE_SOURCE_SYNC_DOCUMENTS_PER_PASS` allows.                                                                             | That setting, or nothing: the next pass goes on where the turn stopped.                                                                              |
+| `time`          | The pass's time ran out (`LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS`).                                                                                               | That setting, or nothing: the next pass goes on.                                                                                                     |
+| `rate_limited`  | The store refused a request for its rate limit, or the source's upstream budget paused it past what the turn may wait, and the turn ended `rate_limited`.              | Nothing: the source is tried again by itself once `sync.paused_until` has passed.                                                                    |
+| `reader_bound`  | A listing ended at a cap of its reader: a search the store answered in part, an item that listed nothing, or an assigned source's listing its worker stopped part-way. | The store's listing, or for an assigned source the turn bound its worker runs with.                                                                  |
+| `absence_check` | An assigned source's full listing completed, and the turn's time ended before its worker found which copies the listing no longer names.                               | Nothing, or a turn with less to read; [a held retirement](../guides/document-worker-as-a-service.md#a-held-retirement) says when to accept it again. |
 
 The pass's bound leads: a turn the pass stopped answers `documents` or `time`, the first
 of the two it met, whatever else the turn noted; a turn the pass did not stop answers
@@ -218,9 +219,12 @@ a turn writes `cut_reason` and the time it ended, `cut_at`, with its other count
 the list shows the reason only while `cut_at` equals `last_synced_at`, so the word is
 always the last turn's. A source assigned to a worker subject answers it from its ended
 turn: `reader_bound` after a listing that stopped part-way, `rate_limited` after a turn
-that failed on a rate limit ([a worker subject's turn](#a-worker-subjects-turn)). A
-mirrored source and a registered worker source answer none: neither shows a `sync`
-block that could hold one, and a mirrored source's state row stores neither key.
+that failed on a rate limit, `absence_check` after a turn whose last commit carried
+`absence_cut` ([a worker subject's turn](#a-worker-subjects-turn)). The turn's end
+writes that flag as `absence_cut_at`, the stamp it ended at, so a later turn ended by a
+build that does not write the key shows no reason. A mirrored source and a registered
+worker source answer none: neither shows a `sync` block that could hold one, and a
+mirrored source's state row stores neither key.
 
 The pass says the same of itself: `cut_reason` beside `cut` in its outcome is the first
 bound that stopped it, stored in the `detail` of its `loom.worker_status` row and
@@ -677,12 +681,13 @@ writes both again. The last commit of a turn that carried none sets them to zero
 its listing is the evidence an `absent` observation needs: full, complete, without an
 error and naming at least one document, and the commit carries no `absence_cut`, which
 says that the turn's time ended inside the worker's absence check
-([source mapping](source-mapping.md#the-engines-turn)). So a listing that recovers
-clears the hold, and one that comes back empty leaves it. A full listing that reaches its end in a call that
-resumed it from a checkpoint clears it too: the engine takes such a listing as no
-evidence of absence and reports none, and its last commit meets the same conditions. No
-copy is retired, and the next full turn that reads the listing from its start holds
-again when the listing is still short.
+([source mapping](source-mapping.md#the-engines-turn)) and leaves `sync.cut_reason`
+`absence_check`. So a listing that recovers clears the hold, and one that comes back
+empty leaves it. A full listing that reaches its end in a call that resumed it from a
+checkpoint clears it too: the engine takes such a listing as no evidence of absence and
+reports none, and its last commit meets the same conditions. No copy is retired, and the
+next full turn that reads the listing from its start holds again when the listing is
+still short.
 
 `knowledge.source.sync_now` with `accept_absent` accepts the loss. It is taken from the
 callers that may remove the source, the subject that assigned it and a platform admin

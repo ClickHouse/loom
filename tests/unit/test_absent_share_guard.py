@@ -366,7 +366,8 @@ def test_a_cut_absence_check_keeps_the_held_count_and_answers_the_acceptance(
     world: ops._World, library: ops._Library, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a full turn whose complete listing ended with `absence_cut` clears the
-    held count, or keeps the request that accepts it. A kept request starts the next turn
+    held count, keeps the request that accepts it, or does not show `absence_check` as
+    its cut reason until a turn whose check ran ends. A kept request starts the next turn
     at once and full, so a source whose absence check never fits in one turn would run
     full turns back to back, with no back-off and nothing retired: two cut turns in a row
     each answer their acceptance and leave the source due an interval later."""
@@ -380,6 +381,7 @@ def test_a_cut_absence_check_keeps_the_held_count_and_answers_the_acceptance(
     ops._done(turn.claim, counts={"listed": 10}, absence_cut=True)
     sync = _shown(monkeypatch)
     assert (world.detail()["absent_held"], sync.absent_held, sync.copies) == (30, 30, 40)
+    assert sync.cut_reason == "absence_check"
     for _ in range(2):
         world.tick(1)
         _sync_now(_registrant(), accept_absent=True)
@@ -391,6 +393,7 @@ def test_a_cut_absence_check_keeps_the_held_count_and_answers_the_acceptance(
         assert not after.keys() & {"requested_at", "full", "accept_absent"}
         sync = _shown(monkeypatch)
         assert (after["absent_held"], sync.absent_held, sync.copies) == (30, 30, 40)
+        assert sync.cut_reason == "absence_check"
         world.tick(1)
         assert ops._claim().status == "none"
     assert len(library.copies(src.source_id)) == 40
@@ -402,6 +405,7 @@ def test_a_cut_absence_check_keeps_the_held_count_and_answers_the_acceptance(
     ops._done(turn.claim, 2, counts={"listed": 10, "absent": 30})
     assert "accept_absent" not in world.detail()
     assert len(library.copies(src.source_id)) == 10
+    assert _shown(monkeypatch).cut_reason == ""
 
 
 def test_absence_cut_is_refused_where_no_absence_check_was_cut(
@@ -431,9 +435,12 @@ def test_absence_cut_is_refused_where_no_absence_check_was_cut(
     # An earlier commit of the turn reported a copy absent.
     (applied,) = _report(claim, _ids(1), declared=1)
     assert applied.retired == 1
+    writes, before = world.state_writes, world.detail()
     with pytest.raises(LoomServerError) as refused:
         ops._done(claim, 2, counts={"listed": 10, "absent": 1}, absence_cut=True)
-    assert refused.value.to_detail()["message"] == reported
+    error = refused.value
+    assert (error.status_code, error.to_detail()["message"]) == (422, reported)
+    assert (world.state_writes, world.detail()) == (writes, before)
     # The sentinel: the same last commit without the flag ends the turn.
     assert ops._done(claim, 2, counts={"listed": 10, "absent": 1}).status == "ok"
     assert "requested_at" not in world.detail()

@@ -262,6 +262,34 @@ def test_a_partial_listing_reads_reader_bound(
     )
 
 
+def test_absence_cut_is_refused_off_a_complete_last_commit_and_shown_on_one(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when a commit that sets `absence_cut` without `done` and `listing: complete`
+    is not refused with a 422 over HTTP, or writes the source's state, or when a last
+    commit that carries it does not leave `absence_check` as the cut reason a viewer is
+    shown."""
+    org, worker = _assigned(
+        control_plane_url, mint_test_token, ch_client, worker_source_org, "worker-absence"
+    )
+    viewer = mint_test_token(org=org, namespaces=[HOME], roles=["viewer"], subject="vera")
+    commit = "knowledge.source.worker.commit"
+    turn = _claimed(control_plane_url, worker, org)
+    at = {"org": org, "namespace": HOME, "name": "notes", "claim": turn["claim"], "seq": 1}
+
+    for bad in ({"done": False, "listing": "complete"}, {"done": True, "listing": "partial"}):
+        refused = _post(control_plane_url, worker, commit, {**at, **bad, "absence_cut": True})
+        assert refused.status_code == 422, refused.text[:300]
+        assert "absence_cut: only with `done`" in refused.json()["detail"]["message"]
+    assert _shown(control_plane_url, viewer, org)["status"] == ""
+
+    last = {**at, "done": True, "listing": "complete", "absence_cut": True}
+    ended = _post(control_plane_url, worker, commit, last)
+    assert ended.status_code == 200, ended.text[:300]
+    sync = _shown(control_plane_url, viewer, org)
+    assert (sync["status"], sync["cut_reason"]) == ("ok", "absence_check")
+
+
 def test_the_readers_report_of_a_done_commit_is_shown_to_every_viewer(
     control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
 ) -> None:
