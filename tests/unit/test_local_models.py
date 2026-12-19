@@ -45,8 +45,10 @@ def test_every_local_alias_is_pinned_to_a_commit_and_file_hashes() -> None:
         assert len(model.revision) == 40 and all(len(sha) == 64 for sha in model.files.values())
 
 
-def test_fastembed_knows_each_alias_source_and_files() -> None:
+def test_fastembed_knows_each_alias_source_and_files(monkeypatch: pytest.MonkeyPatch) -> None:
     """Also checked by the image build (`fetch`), where fastembed is installed."""
+    # FastEmbed sets this on import. Restore the caller's environment after the test.
+    monkeypatch.setenv("ORT_DISABLE_TELEMETRY", "1")
     pytest.importorskip("fastembed")
     local_models.check_listing()
     assert all("/" in local_models._source(alias) for alias in PINNED)
