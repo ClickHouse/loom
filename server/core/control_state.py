@@ -49,6 +49,11 @@ once. A compare-and-set, delete or revive answers whether this call's write land
 by its nonce where the backend cannot say; `create` answers the revision it wrote (1, or the
 tombstone's revision + 1 for a revive), or False when a live key is there. A lost race is an
 answer and any other error is raised.
+
+A key is checked (`check_key`) before either store is reached, so both refuse the same keys with
+the same `ValueError`. A document over `DOC_INLINE_BYTES` of JSON text goes to ClickHouse as an
+external table, not a bound value, which its form field limit (128 KiB) would refuse; neither
+store has a size limit of Loom's.
 """
 
 from __future__ import annotations
@@ -65,6 +70,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, Literal, Protocol
+
+from clickhouse_connect.driver.external import ExternalData
 
 from server.core import background, election_fence, pg, write_deadline
 from server.core.errors import OverloadedError
@@ -111,6 +118,39 @@ TOMBSTONE_UPDATE = (
     f"WHERE key = {{key:String}} AND rev = {{rev:UInt64}} AND gen = {{gen:String}} "
     f"AND body != {{tombstone:String}} {_STRICT}"
 )
+
+# A document of more than `DOC_INLINE_BYTES` bytes of text is not bound as a value: ClickHouse
+# refuses a bound value (a form field of the request) over `http_max_field_value_size`, 128 KiB
+# by default, however small the document is for Keeper (a 134,000-character body, or 15,000
+# emoji whose JSON escapes come to about 180 KB, are refused by the server). It is sent as an
+# external table, a file part of the request that no field limit meets, and the statement reads
+# it as `control_doc`: the same write, the same `WHERE` on `rev` and `gen`, with the body taken
+# from the table instead of a bound value.
+INSERT_DOC = (
+    "INSERT INTO loom.control_state (key, rev, by, gen, body) "
+    "SELECT {key:String}, 1, {by:String}, {gen:String}, body FROM control_doc "
+    f"{_STRICT}, async_insert = 0, insert_keeper_max_retries = 0"
+)
+UPDATE_DOC = (
+    "ALTER TABLE loom.control_state UPDATE rev = rev + 1, by = {by:String}, "
+    "body = (SELECT body FROM control_doc) "
+    f"WHERE key = {{key:String}} AND rev = {{rev:UInt64}} AND gen = {{gen:String}} "
+    f"AND body != {{tombstone:String}} {_STRICT}"
+)
+REVIVE_DOC = (
+    "ALTER TABLE loom.control_state UPDATE rev = rev + 1, by = {by:String}, gen = {gen:String}, "
+    "body = (SELECT body FROM control_doc) "
+    f"WHERE key = {{key:String}} AND rev = {{rev:UInt64}} AND gen = {{old_gen:String}} "
+    f"AND body = {{tombstone:String}} {_STRICT}"
+)
+# The text length (ASCII: non-ASCII is escaped) from which a document goes as `control_doc`;
+# half the server's default field limit, so a changed default or the other bound values of the
+# statement never put an inline document over it.
+DOC_INLINE_BYTES = 64 * 1024  # not a setting: the largest document bound inline
+# The longest key, in UTF-8 bytes: Postgres cannot index a longer one (a btree row is 2704 bytes
+# at most, and a key that does not compress fails at about 2.6 KB), ClickHouse refuses a key
+# that fills its form field (128 KiB), and no feature's key is a tenth of it.
+MAX_KEY_BYTES = 1024  # not a setting: the longest document key, the same on both stores
 
 # How often a change decides again after the key moved under it before it answers OVERLOADED.
 ATTEMPTS = 30  # not a setting: bounds a loop that only repeats while other writers win
@@ -159,6 +199,26 @@ def is_tombstone(body: Any) -> bool:
         and type(body.get("__tombstone__")) is bool
         and body.get("__tombstone__") is True
     )
+
+
+def check_key(key: str) -> None:
+    """Refuse, before either store is reached, a key the two stores do not treat alike: one
+    with a NUL character (KeeperMap stores it, a Postgres text column refuses it with
+    SQLSTATE 22021), a lone surrogate (no UTF-8 encoding: Postgres refuses it with 22000,
+    ClickHouse's driver with a 422, and KeeperMap would store another string's escape) or
+    more than `MAX_KEY_BYTES` bytes (Postgres refuses an index row over 2704 bytes, ClickHouse
+    a field over 128 KiB). The same `ValueError` whichever store the deployment runs, for a
+    write, a read, a delete and the prefix or cursor of a prefix selector. What both stores
+    accept alike stays accepted: the empty key, control characters, `/`, any other text."""
+    if "\x00" in key:
+        why = "holds a NUL character"
+    elif _unencodable(key):
+        why = "holds a lone surrogate (not UTF-8 text)"
+    elif len(key.encode("utf-8")) > MAX_KEY_BYTES:
+        why = f"is longer than {MAX_KEY_BYTES} bytes"
+    else:
+        return
+    raise ValueError(f"a control-state key {why}")
 
 
 def _reject_tombstone_body(body: dict[str, Any]) -> None:
@@ -336,6 +396,20 @@ def _nonce() -> str:
     return secrets.token_hex(8)
 
 
+def _with_body(
+    inline: str, doc: str, params: dict[str, Any], text: str
+) -> tuple[str, dict[str, Any], dict[str, Any]]:
+    """The statement, its bound values and the extra arguments of the call that writes `text`:
+    bound as `body` up to `DOC_INLINE_BYTES`, above it as the external table `control_doc`
+    (one `RawBLOB` row: the text as it is, whole)."""
+    if len(text) <= DOC_INLINE_BYTES:
+        return inline, {**params, "body": text}, {}
+    table = ExternalData(
+        file_name="control_doc", data=text.encode("utf-8"), fmt="RawBLOB", structure=["body String"]
+    )
+    return doc, params, {"external_data": table}
+
+
 def _client(ch: Any) -> Any:
     if ch is not None:
         return ch
@@ -357,6 +431,7 @@ class KeeperControlState:
     async def _read_raw(self, key: str) -> Versioned | None:
         from server.core.ch import sequential_reads
 
+        check_key(key)
         with sequential_reads():
             row = await self.ch.query_one(f"{READ} WHERE key = {{key:String}}", {"key": key})
         return None if row is None else _versioned(row)
@@ -370,6 +445,9 @@ class KeeperControlState:
     ) -> list[Versioned]:
         from server.core.ch import sequential_reads
 
+        check_key(prefix)
+        if after_key is not None:
+            check_key(after_key)
         sql = f"{READ} WHERE startsWith(key, {{prefix:String}}) AND body != {{tombstone:String}}"
         params: dict[str, Any] = {"prefix": prefix, "tombstone": TOMBSTONE_JSON}
         if after_key is not None:
@@ -417,10 +495,13 @@ class KeeperControlState:
         before the read-back."""
         from server.core.ch import checked_attempts
 
+        check_key(key)
         _reject_tombstone_body(body)
         by = _nonce()
         gen = _nonce()
-        params = {"key": key, "by": by, "gen": gen, "body": _body_text(body)}
+        sql, params, extra = _with_body(
+            INSERT, INSERT_DOC, {"key": key, "by": by, "gen": gen}, _body_text(body)
+        )
         write_deadline.check("a control-state create")
         before = await self._read_raw(key)
         if before is not None:
@@ -431,7 +512,7 @@ class KeeperControlState:
             # The deadline gates every attempt the client may send internally (a 242
             # retry included), not just the first.
             with checked_attempts(lambda: write_deadline.check("a control-state create")):
-                await self.ch.execute(INSERT, params=params)
+                await self.ch.execute(sql, params=params, **extra)
             return 1
         except Exception as e:
             now = await self._read_raw(key)
@@ -446,22 +527,26 @@ class KeeperControlState:
     ) -> int | Literal[False]:
         from server.core.ch import checked_attempts
 
-        params = {
-            "key": key,
-            "rev": tombstone.rev,
-            "old_gen": tombstone.gen,
-            "gen": gen,
-            "by": by,
-            "body": _body_text(body),
-            "tombstone": TOMBSTONE_JSON,
-        }
+        sql, params, extra = _with_body(
+            REVIVE,
+            REVIVE_DOC,
+            {
+                "key": key,
+                "rev": tombstone.rev,
+                "old_gen": tombstone.gen,
+                "gen": gen,
+                "by": by,
+                "tombstone": TOMBSTONE_JSON,
+            },
+            _body_text(body),
+        )
         write_deadline.check("a control-state revive")
         written = tombstone.rev + 1
         try:
             # The deadline gates every attempt the client may send internally (a 242
             # retry included), not just the first.
             with checked_attempts(lambda: write_deadline.check("a control-state revive")):
-                await self.ch.execute(REVIVE, params=params)
+                await self.ch.execute(sql, params=params, **extra)
         except Exception as e:
             if not lost_race(e):
                 now = await self._read_raw(key)
@@ -480,22 +565,21 @@ class KeeperControlState:
         `mutate` create the key again and revive the deleted one."""
         from server.core.ch import checked_attempts
 
+        check_key(key)
         _reject_tombstone_body(body)
         by = _nonce()
-        params = {
-            "key": key,
-            "rev": rev,
-            "gen": gen,
-            "by": by,
-            "body": _body_text(body),
-            "tombstone": TOMBSTONE_JSON,
-        }
+        sql, params, extra = _with_body(
+            UPDATE,
+            UPDATE_DOC,
+            {"key": key, "rev": rev, "gen": gen, "by": by, "tombstone": TOMBSTONE_JSON},
+            _body_text(body),
+        )
         write_deadline.check("a control-state write")
         try:
             # The deadline gates every attempt the client may send internally (a 242
             # retry included), not just the first.
             with checked_attempts(lambda: write_deadline.check("a control-state write")):
-                await self.ch.execute(UPDATE, params=params)
+                await self.ch.execute(sql, params=params, **extra)
         except Exception as e:
             if not lost_race(e):
                 if _landed(await self._read_raw(key), rev, by, gen):
@@ -515,6 +599,7 @@ class KeeperControlState:
         fence."""
         from server.core.ch import checked_attempts
 
+        check_key(key)
         params = {
             "key": key,
             "rev": rev,

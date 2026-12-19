@@ -1709,6 +1709,7 @@ jobs:
           tests/integration/test_pg_authority.py
           tests/integration/test_control_state_live_ch.py
           tests/integration/test_control_state_r32_qa_live.py
+          tests/integration/test_control_state_r37_live.py
           tests/integration/test_pg_connection_budget.py
           tests/integration/test_mcp_worker_pg_fence.py
           tests/integration/test_worker_boundary_requirements.py

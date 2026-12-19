@@ -3238,6 +3238,26 @@ wait or a connect) is seen at the next send only. Ordinary inserts under the wri
 (`write_deadline.check`) and the retention stamp check run once per attempt of ours, not per
 driver send.
 
+A fenced write follows an HTTP redirect only where the method and the body are sent again, 307
+and 308 (the lease or deadline check runs again before that send). aiohttp answers a 301, 302 or
+303 with a GET and no statement, and the target can answer 200 for a write nobody ran, so any
+other redirect fails the write as not done (`WriteRedirectRefused`, a 503, from the same
+session hook): no document is reported written that no row holds. A `create` has no read-back
+of its own after a plain success, so this refusal is what keeps its answer true.
+
+A key is checked before either store is reached (`check_key`), for a write, a read, a delete
+and the prefix or cursor of a prefix selector: it holds no NUL character (KeeperMap stores one,
+a Postgres text column refuses it), no lone surrogate (no UTF-8 encoding) and at most 1024
+bytes (a Postgres btree row is 2704 bytes at most, a ClickHouse form field 128 KiB). Anything
+else both stores take alike, the empty key included, is taken. A document of more than 64 KiB
+of JSON text is not bound as a value, because ClickHouse refuses a bound value over its form
+field limit (`http_max_field_value_size`, 128 KiB, on the escaped text: 15,000 emoji are about
+180 KB): the same statement reads it from an external table sent as a file part of the request
+(`INSERT … SELECT … FROM control_doc`, `UPDATE … SET body = (SELECT body FROM control_doc)`), so
+the write stays one conditional statement and Loom adds no size limit of its own on either
+store. The live tests write documents of 134,000 ASCII characters, 15,000 emoji and 5 MB on both
+stores; a ClickHouse 26.11 KeeperMap took 100 MB.
+
 `tests/integration/test_control_state_live_ch.py` holds every backend to the same promises and
 races two writers on each. A deployment that moves from the ClickHouse authority to Postgres
 with documents in the KeeperMap table has them in neither the mover's copy (`authority_copy`

@@ -661,6 +661,13 @@ class SendFenceUnavailable(BackendUnavailableError):
     rather than sent unfenced."""
 
 
+class WriteRedirectRefused(BackendUnavailableError):
+    """A fenced write was answered with a redirect that would not repeat it. aiohttp follows
+    301, 302 and 303 with a GET and no body, so the statement is dropped and the redirect
+    target answers 200 for a write nobody ran; only 307 and 308 repeat the method and the
+    body. The write is refused as not done."""
+
+
 _SEND_FENCE_MISSING = "_loom_send_fence_missing"
 
 
@@ -678,9 +685,25 @@ def _wire_trace_config() -> aiohttp.TraceConfig:
         if (check := _wire_check.get()) is not None:
             check()
 
+    async def before_redirect(
+        _session: Any, _ctx: Any, params: aiohttp.TraceRequestRedirectParams
+    ) -> None:
+        # Fires on the redirect's answer, before aiohttp changes the method: 301, 302 and 303
+        # turn a POST into a GET without the body, which the target may answer 200 for a
+        # statement it never saw. A fenced write follows a redirect only where the method and
+        # the body are sent again (307, 308); any other status fails the write as not done.
+        if _wire_check.get() is None:
+            return
+        if (status := params.response.status) not in (307, 308):
+            raise WriteRedirectRefused(
+                f"ClickHouse answered a write with HTTP {status}, a redirect that would send "
+                "it again as a GET without its statement; the write was not done"
+            )
+        await before_send()
+
     trace = aiohttp.TraceConfig()
     trace.on_request_start.append(before_send)
-    trace.on_request_redirect.append(before_send)
+    trace.on_request_redirect.append(before_redirect)
     trace.freeze()
     return trace
 

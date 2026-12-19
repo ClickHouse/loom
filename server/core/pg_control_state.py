@@ -30,6 +30,7 @@ from server.core.control_state import (
     TOMBSTONE_BODY,
     Versioned,
     _body_jsonb_text,
+    check_key,
     is_tombstone,
 )
 
@@ -80,6 +81,7 @@ class PgControlState:
     """The Postgres backend of the control-state contract."""
 
     async def _read_raw(self, key: str) -> Versioned | None:
+        check_key(key)
         row = await pg.fetchrow(f"{READ} WHERE key = $1", key)
         return None if row is None else _versioned(row)
 
@@ -90,6 +92,9 @@ class PgControlState:
     async def read_prefix(
         self, prefix: str, *, limit: int | None = None, after_key: str | None = None
     ) -> list[Versioned]:
+        check_key(prefix)
+        if after_key is not None:
+            check_key(after_key)
         sql = f"{READ} WHERE starts_with(key, $1) AND body <> $2::jsonb"
         args: list[Any] = [prefix, TOMBSTONE_BODY]
         if after_key is not None:
@@ -114,6 +119,7 @@ class PgControlState:
         insert did not land and a tombstone read back is the one in the way, revived once) or
         an error, which is raised before any read-back: a lost answer never revives a key
         another writer deleted after the insert landed."""
+        check_key(key)
         _reject_tombstone_body(body)
         body_text = _body_jsonb_text(body)
         by = secrets.token_hex(8)
@@ -146,6 +152,7 @@ class PgControlState:
         return tombstone.rev + 1 if now is not None and now.gen == gen else False
 
     async def cas(self, key: str, rev: int, gen: str, body: dict[str, Any]) -> bool:
+        check_key(key)
         _reject_tombstone_body(body)
         body_text = _body_jsonb_text(body)
         write_deadline.check("a control-state write")
@@ -166,6 +173,7 @@ class PgControlState:
         `election_fence.UNFENCED` (`on` mode's term) rides the fenced statement with
         its unfenced arg true — true for every term, so it deletes without reading a
         token. `NO_TERM` is neither: fenced with no token, it matches no row."""
+        check_key(key)
         write_deadline.check("a control-state delete")
         args: tuple[Any, ...] = (key, rev, gen, TOMBSTONE_BODY, TOMBSTONE_BODY)
         with pg.send_check(lambda: write_deadline.check("a control-state delete")):
