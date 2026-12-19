@@ -4,7 +4,8 @@ A source's contract says what its reader can prove about the upstream, what the
 upstream's terms let Loom keep, which read mode follows from both and an admin's choice,
 and how stale each of its four clocks may get. This page covers the capability words and
 how a qualification report proves them, the terms, the mode ladder and its step-down
-rule, the quality tiers, the four clocks and the words each native kind declares.
+rule, the quality tiers, the four clocks, the words each native kind declares and how a
+kind's listing is proven per person.
 
 The contract is pure code with no I/O and no settings: a caller passes the bounds it
 reads. `loom knowledge source worker-capabilities` prints its eight worker words in
@@ -175,6 +176,151 @@ from the content clock's bound.
 The `slack` row is a private channel's. A public channel's items are namespace-wide, so
 it needs no `document_permissions`.
 
+## Person listing
+
+A kind lists per person when each person's own credential lists only what that person
+may open, lists and opens nothing more once that person's access is removed, and returns
+the same content of an item to two people with different rights. Three probes check this
+on recorded walks against a ground truth, and one pure function decides it
+(`loom_source_worker.person_listing.judge`). No read path relies on the result.
+
+| Probe              | Fails when                                                                                                                                                          | Rule                               |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------- |
+| soundness          | the denied person's listing names the item another person exposed to the integration; else a person's listing names an item the ground truth does not let them open | `listed_exposed`, `listed_denied`  |
+| revocation         | after the access is removed, the person's listing still names the item, or an open of it under their credential returns it                                          | `revoked_listed`, `revoked_opened` |
+| content invariance | the item fetched under two persons with different rights differs; a part only one of them opens that the kind lists as its own item leaves the item equal           | `content_differs`                  |
+
+The probes run in that order and the first failure is the verdict, `<probe>:<rule>`. The
+ground truth is stated from the upstream's own record of who may open each item, never
+from a listing, which would prove a listing against itself. An open under a person's
+credential is never evidence of soundness either, because the integration may open what
+another person exposed to it, so an observation holds what was listed and fetched and
+nothing about what was opened.
+
+`enumeration_complete` is computed with every verdict: it is true only when every
+person's walk ended complete, none ended complete only after a page error, and each
+listing equals that person's ground truth. When it is false, an item missing from a
+person's listing says nothing about whether they may open it. A `notion` walk never ends
+complete, because the store's search is not an inventory of what a credential can open.
+
+`judge` refuses a ground truth that breaks a rule, naming it: fewer than two or more than
+eight persons (`persons`); a name other than a lowercase letter followed by at most 15
+lowercase letters, digits or underscores (`person_name`); more than 10,000 ids for one
+person (`too_many_ids`); an exposed item its exposer cannot open (`exposed_by`) or the
+denied person can (`exposed_denied`); a revoked item its person cannot open (`revoked`);
+an invariant item not open to two different persons whose ground truths differ
+(`invariant`); and a value of another shape (`shape`). It refuses observations without
+exactly one for each person, the revoked person's second epoch or both invariant persons'
+digests of the item (`observations`).
+
+### Record a kind
+
+`source_worker/qualification/record_person_listing.py` records the `notion` kind. A
+person with test accounts runs it; CI never calls the upstream and replays the committed
+sets instead.
+
+1. Set up a test workspace of synthetic pages with at least two test accounts that have
+   different rights, each connected through the kind's connected-account integration. No
+   page or account names a real person.
+2. Write `ground_truth.json` from the store's sharing view of each page, never from a
+   listing. It holds a page only one person opens, a page the other person shares with the
+   integration that the first cannot open (`exposed`), a page both open, with a part only
+   one of them opens where the store allows (`invariant`), and the page whose access is
+   removed between the two epochs (`revoked`). Each person is keyed by a neutral name, and
+   each id is written in the dashed form the API returns:
+
+   ```json
+   {
+     "opens": {
+       "a": [
+         "00000000-0000-4000-8000-000000000001",
+         "00000000-0000-4000-8000-000000000003",
+         "00000000-0000-4000-8000-000000000004"
+       ],
+       "b": ["00000000-0000-4000-8000-000000000002", "00000000-0000-4000-8000-000000000003"]
+     },
+     "exposed": { "item": "00000000-0000-4000-8000-000000000002", "by": "b", "denied": "a" },
+     "revoked": { "person": "a", "item": "00000000-0000-4000-8000-000000000004" },
+     "invariant": { "item": "00000000-0000-4000-8000-000000000003", "persons": ["a", "b"] }
+   }
+   ```
+
+3. Record the first epoch with one `--person` for each person of `opens`, into a
+   directory outside the repository: a raw recording holds upstream ids and is never
+   committed. Each token file holds one person's token, which is read once and never
+   printed, written or recorded.
+
+   ```bash
+   python source_worker/qualification/record_person_listing.py record --kind notion \
+     --epoch e0 --ground-truth ground_truth.json \
+     --person a=a.token --person b=b.token --raw-out /tmp/person-listing
+   ```
+
+4. Remove the revoked person's access to the revoked page in the store, then record the
+   second epoch for that person into the same directory:
+
+   ```bash
+   python source_worker/qualification/record_person_listing.py record --kind notion \
+     --epoch e1 --person a=a.token --raw-out /tmp/person-listing
+   ```
+
+5. Neutralize the tree, judge it, and commit the set with the kind's row in
+   [Results](#results):
+
+   ```bash
+   live=source_worker/tests/fixtures/person_listing/notion/live
+   python source_worker/qualification/record_person_listing.py neutralize /tmp/person-listing --out "$live"
+   python source_worker/qualification/record_person_listing.py judge "$live" --write
+   ```
+
+The recording:
+
+- Walks the endpoints the kind's listing reads: search for pages and for data sources,
+  each data source's query, the block children of each page found, with every nested
+  block and each synced copy's original as the server's client reads them, the child
+  pages and child databases in those blocks, and page reads. A listing that reads another
+  endpoint needs this walk extended and a new recording first.
+- Writes one file a request, `persons/<name>/<epoch>/<nnnn>.json`: the method, path,
+  query and a POST's body, and the answer's status and body. No header is recorded.
+- Sends requests one at a time at the store's documented rate, with the API version the
+  server's client sends, and at most 5,000 a person and epoch. A 429, a 5xx or a timeout
+  is asked again three times after the store's `Retry-After`, then the run stops, so a
+  transient answer never drops an item and is never read as a refusal. A 403 or 404 on a
+  read after search is recorded and the object skipped, and a synced copy whose original
+  answers 403 or 404 is marked unreadable.
+- Compares an item's properties, parent and trash flag and its blocks as nested. Cursors
+  and request ids do not count; a property's own `has_more`, a cut relation, does. `judge`
+  prints the paths at which two persons' content differs, never the values.
+
+`neutralize` rewrites the whole tree, ground truth included, with one map held in memory:
+each id becomes the same neutral id in every file, each address `user-<n>@example.test`
+and each user's name `user-<n>`. Avatars are dropped, page links point at
+`pages.example.test` and external file links at `files.example.test`, and a signed file
+URL, which differs per request, is blanked with its expiry. Text is kept. Nothing is
+written while a value still holds an id the map did not produce, an address outside
+`example.test`, a signed URL query or an expiry.
+
+`judge` replays each person's epochs through the same walk and fetches. A request with no
+recorded exchange stops it with exit code 2, never an answer of 404. It exits 0 when the
+set is proven and 1 when it failed; `--json` prints the verdict as `verdict.json` holds it,
+and `--write` writes that file into the set.
+
+The synthetic sets beside `live/` seed each outcome (`meets`, `composed`, `exposed`,
+`denied`, `revoked_listed`, `revoked_opened`, `differs`), and every committed set replays
+to its `verdict.json` in the worker's tests. They prove the probes, never a kind.
+
+### Results
+
+A kind's row changes only through a recorded run, committed with its set. A kind that
+proves `document_permissions` reads each item's own access list and is not probed.
+
+| Kind     | Result  | Enumeration | Set |
+| -------- | ------- | ----------- | --- |
+| `notion` | not run | —           | —   |
+
+A result reads `proven`, `failed: <probe> (<rule>)` or `not run`, and enumeration
+`complete`, `incomplete` or `—`.
+
 ## Source entry points
 
 - `server/knowledge/domain/source_contract.py`: `Word`, `WORDS`, `WORKER_WORDS`,
@@ -185,6 +331,10 @@ it needs no `document_permissions`.
   `provable`, `capability_ceiling`, `terms_ceiling`, `mode_for`, `mode`, `check_choice`,
   `quality_tier`, `clock_state`, `deletion_incident`.
 - `server/cli/knowledge_source.py` (`_show_capabilities`): the worker words in order.
+- `source_worker/loom_source_worker/person_listing.py`: `GroundTruth`,
+  `PersonObservation`, `Verdict`, `TruthRefused`, `judge`, `PERSONS_MAX`, `IDS_MAX`.
+- `source_worker/qualification/record_person_listing.py`: `record`, `neutralize`,
+  `judge_set`, `walk`, `Replay`, `content_digest`.
 
 ## Invariants
 
@@ -194,6 +344,9 @@ it needs no `document_permissions`.
   rung.
 - An admin tightens terms and bounds and never loosens them.
 - A clock whose evidence cannot be read is past its bound.
+- A person listing result comes from `judge` over recorded walks against a ground truth
+  written apart from any listing, and a transient answer or a missing recording never
+  reads as a refusal.
 - `WORKER_WORDS` equals the fields of `WorkerCapabilitiesOutput`, `WorkerCapabilityWords`
   and the worker's `CapabilityReport`, in order (`tests/unit/test_source_contract.py`).
 
