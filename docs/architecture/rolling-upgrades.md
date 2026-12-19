@@ -11140,7 +11140,7 @@ in ClickHouse as before.
      `tests/unit/test_knowledge_source_slack_follow.py` checks the gate; the
      mixed-version gate does not check this rule.
 
-532. **Deployment moves and absorbs** (`loom.deployment_moves`, `loom.move_partitions` and
+533. **Deployment moves and absorbs** (`loom.deployment_moves`, `loom.move_partitions` and
      the columns `source` and `sealed` on `loom.instance_transfers`, migration
      `296_deployment_moves.sql`; under the Postgres authority `loom.absorb_copies`,
      Postgres migration `123_absorb_copies.sql`; the transfer kind `absorb`; the op
