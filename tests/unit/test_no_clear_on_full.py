@@ -7,11 +7,13 @@ site not listed fails, and so does a listed one that no longer matches.
 1. Clear-on-full: an `if` or `while` whose test calls `len(E)` and whose body calls
    `E.clear()`. A full cache that empties itself sends every key's next request to its
    miss read at once.
-2. Maps with no bound: a module-level empty dict or set that a function writes into,
-   itself or by handing it to a parameter some function writes into, in a module that
-   never calls `len()` on it, itself or through such a parameter. A callee is matched by
-   name alone. Each listed one carries a reason that starts with a tag saying why it
-   stays small.
+2. Maps with no bound: a module-level empty dict or set that a function of its module writes
+   into, directly or by passing it to a parameter that some function writes into, and that
+   the module never measures with `len()`, directly or through such a parameter. A callee is
+   matched by name alone, which only ever over-counts: a parameter any function of that name
+   writes counts as written, and as measured only when every one of them that writes it
+   measures it. A map passed on through a local name is not followed. Each listed one
+   carries a reason that starts with a tag saying why it stays small.
 3. Every `TtlCache(` call in server/ is a module-level assignment, or the argument of
    one's call (a cache handed to its wrapper), and passes `name=` as a string literal no
    other call uses, the names are `CACHE_NAMES`, and the ones whose `maxsize` is a lambda
@@ -339,15 +341,15 @@ def _empty_map(value: ast.expr | None) -> bool:
     return name in ("dict", "set", "OrderedDict") and not value.args and not value.keywords
 
 
-# A parameter a function writes into: its position (None when it is keyword-only), its
-# name, and whether the function also measures it with `len()`.
+# A parameter a function writes into: its position (None when it is keyword-only), its name,
+# and whether the function also measures it with `len()`.
 type _Param = tuple[int | None, str, bool]
 
 
 def _uses(node: ast.AST, writers: dict[str, set[_Param]]) -> tuple[set[str], set[str]]:
     """The names `node` writes into (a subscript assignment, `add`, `setdefault`, `update`,
-    or a parameter of `writers` it is handed to) and the names it measures with `len()`,
-    itself or through a writer that measures that parameter."""
+    or a parameter of `writers` it passes them to) and the names it measures with `len()`,
+    directly or by a call where each `writers` entry taking the name measures it."""
     written, measured = set(), set()
     for sub in ast.walk(node):
         if isinstance(sub, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
@@ -366,27 +368,27 @@ def _uses(node: ast.AST, writers: dict[str, set[_Param]]) -> tuple[set[str], set
             if func.attr in ("add", "setdefault", "update"):
                 written.add(func.value.id)
         callee = func.id if isinstance(func, ast.Name) else getattr(func, "attr", "")
+        bounded: set[str] = set()
+        unbounded: set[str] = set()
         for at, param, measures in writers.get(callee, ()):
             handed = [k.value for k in sub.keywords if k.arg == param]
             if at is not None:
                 handed += sub.args[at : at + 1]
             names = {arg.id for arg in handed if isinstance(arg, ast.Name)}
             written |= names
-            if measures:
-                measured |= names
+            (bounded if measures else unbounded).update(names)
+        measured |= bounded - unbounded
     return written, measured
 
 
 def map_writers(trees: list[tuple[str, ast.Module]]) -> dict[str, set[_Param]]:
-    """Each function name, with the parameters the function writes into. Names repeat
-    across modules, so a name keeps the parameters of every function so named. A method's
-    positions start after its `self` or `cls`, as a call through an attribute passes them."""
+    """Each function name, with the parameters the function writes into. Names repeat across
+    modules, so a name keeps the parameters of every function so named. A method's positions
+    start after its `self` or `cls`, as a call through an attribute passes them."""
     out: dict[str, set[_Param]] = {}
     for _, tree in trees:
-        methods = set()
-        for fn in ast.walk(tree):  # breadth first: a class before its methods
-            if isinstance(fn, ast.ClassDef):
-                methods.update(id(f) for f in fn.body)
+        methods = {id(f) for c in ast.walk(tree) if isinstance(c, ast.ClassDef) for f in c.body}
+        for fn in ast.walk(tree):
             if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
             positional = [a.arg for a in fn.args.posonlyargs + fn.args.args]
@@ -423,7 +425,9 @@ def unbounded_maps(rel: str, tree: ast.Module) -> set[str]:
     roots = _root_map_writers()
     own = map_writers([(rel, tree)])
     writers = roots | {k: roots.get(k, set()) | v for k, v in own.items()}
-    measured, written = _uses(tree, writers)[1], set()
+    measured = _uses(tree, writers)[1]
+    # Only writes inside a function count: one at import fills the map once.
+    written: set[str] = set()
     for fn in ast.walk(tree):
         if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
             written |= _uses(fn, writers)[0]
@@ -589,10 +593,13 @@ def test_a_planted_clear_on_full_is_found(source: str) -> None:
         "_X: dict[str, int] = {}\ndef f(org):\n    return org_shared_slot(_X, org, 2, s, 'x')\n",
         "_X = {}\nasync def f(org):\n    async with slots.org_shared_slot(org=org, held=_X):\n"
         "        pass\n",
-        "_X = {}\ndef _put(m, k):\n    m[k] = 1\ndef f(k):\n    _put(_X, k)\n",
-        "_X = {}\ndef _put(*, m):\n    m.update(a=1)\ndef f():\n    _put(m=_X)\n",
-        "_X = {}\nclass C:\n    def put(self, m, k):\n        m.add(k)\n"
-        "def f(c, k):\n    c.put(_X, k)\n",
+        "_X = {}\ndef _planted_put(m, k):\n    m[k] = 1\ndef f(k):\n    _planted_put(_X, k)\n",
+        "_X = {}\ndef _planted_put(*, m):\n    m.update(a=1)\ndef f():\n    _planted_put(m=_X)\n",
+        "_X = {}\nclass C:\n    def planted_put(self, m, k):\n        m.add(k)\n"
+        "def f(c, k):\n    c.planted_put(_X, k)\n",
+        "_X = {}\ndef _planted_put(m, k):\n    if len(m) > 8:\n        m.clear()\n    m[k] = 1\n"
+        "class C:\n    def _planted_put(self, m, k):\n        m[k] = 1\n"
+        "def f(k):\n    _planted_put(_X, k)\n",
     ],
 )
 def test_a_planted_unbounded_map_is_found(source: str) -> None:
@@ -604,9 +611,9 @@ def test_a_planted_unbounded_map_is_found(source: str) -> None:
     "source",
     [
         "_X = {}\ndef f(org, other):\n    return org_shared_slot(other, org, 2, _X, 'x')\n",
-        "_X = {}\ndef _put(m, k):\n    m[k] = 1\ndef f(m):\n    _put(m, _X)\n",
-        "_X = {}\ndef _put(m, k):\n    if len(m) > 8:\n        m.clear()\n    m[k] = 1\n"
-        "def f(k):\n    _put(_X, k)\n",
+        "_X = {}\ndef _planted_put(m, k):\n    m[k] = 1\ndef f(m):\n    _planted_put(m, _X)\n",
+        "_X = {}\ndef _planted_put(m, k):\n    if len(m) > 8:\n        m.clear()\n    m[k] = 1\n"
+        "def f(k):\n    _planted_put(_X, k)\n",
     ],
 )
 def test_a_handed_map_the_helper_leaves_unwritten_or_measures_is_not_found(source: str) -> None:
