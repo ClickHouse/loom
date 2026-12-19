@@ -384,32 +384,76 @@ async def handle_code_scip_ingest(input: CodeScipIngestInput) -> CodeScipIngestO
         return await _ingest_job(repo, org, ns, input, payload_hash, payload_bytes)
     with own_write_reads():  # a record another replica wrote a moment ago counts
         existing = await repo.get_scip_batch(org, ns, input.batch_id)
-    if existing is not None:
-        held = str(existing.get("producer") or "")
-        if watermark_key_for(held) != watermark_key_for(input.producer):
-            raise _other_tier(input, held)
+    if existing is None:
+        held, created = await _reserve_batch(repo, org, ns, input)
+    else:
+        held, created = str(existing.get("producer") or ""), False
+    if watermark_key_for(held) != watermark_key_for(input.producer):
+        raise _other_tier(input, held)
     await repo.insert_scip_part(org, ns, input.batch_id, input.seq, input.payload, payload_hash)
-    # Upsert the batch bookkeeping row (idempotent re-uploads refresh it), read again after
-    # the part: one the apply recorded applied meanwhile stays so.
-    existing = await repo.get_scip_batch(org, ns, input.batch_id)
-    if existing is None or str(existing.get("status")) == "pending":
-        await repo.upsert_scip_batch(
-            org,
-            ns,
-            input.batch_id,
-            commit_sha=input.commit_sha,
-            base_sha=input.base_sha,
-            total_parts=input.total_parts,
-            status="pending",
-            producer=input.producer,
-            created_at=existing.get("created_at") if existing else None,
-        )
+    if not created:
+        # Upsert the batch bookkeeping row (idempotent re-uploads refresh it), read again
+        # after the part: one the apply recorded applied meanwhile stays so. The record a
+        # first upload reserved names this part's fields already.
+        existing = await repo.get_scip_batch(org, ns, input.batch_id)
+        if existing is None or str(existing.get("status")) == "pending":
+            await _record_batch(
+                repo, org, ns, input, existing.get("created_at") if existing else None
+            )
     received = await repo.scip_parts_received(org, ns, input.batch_id)
     return CodeScipIngestOutput(
         batch_id=input.batch_id,
         parts_received=received,
         total_parts=input.total_parts,
         complete=received >= input.total_parts,
+    )
+
+
+_RESERVE_TTL_S = 30.0
+"""The claim on a new batch's ID: one read and one insert run under it."""
+
+
+async def _reserve_batch(
+    repo: CodeRepo, org: str, ns: str, input: CodeScipIngestInput
+) -> tuple[str, bool]:
+    """The producer of the batch's record and whether this upload created it. A batch no
+    upload has created yet gets its pending record, naming this upload's producer, before
+    its first part lands, under a claim on its ID: of two first uploads of one ID the
+    first reserves the batch's tier, and the other reads that record under the claim and
+    is refused, as a job's row is created under the Postgres authority
+    (`pg_scip_jobs.begin_part`). A batch's parts name no producer: unreserved, the other's
+    part could replace the first's under the record the first writes after its part, and
+    the apply would read it as the first's tier."""
+    name = f"code.scip_batch/{org}/{ns}/{uuid.UUID(input.batch_id)}"
+    async with leases.holding(name, ttl_s=_RESERVE_TTL_S, wait_s=5.0) as mine:
+        if not mine:
+            raise OverloadedError(
+                "another upload is creating this scip batch; send the part again",
+                retry_after_s=1,
+            )
+        with own_write_reads():
+            existing = await repo.get_scip_batch(org, ns, input.batch_id)
+        if existing is not None:
+            return str(existing.get("producer") or ""), False
+        await _record_batch(repo, org, ns, input, None)
+    return input.producer, True
+
+
+async def _record_batch(
+    repo: CodeRepo, org: str, ns: str, input: CodeScipIngestInput, created_at: datetime | None
+) -> None:
+    """The batch's pending record with the part's fields, keeping `created_at`, or stamped
+    now for None."""
+    await repo.upsert_scip_batch(
+        org,
+        ns,
+        input.batch_id,
+        commit_sha=input.commit_sha,
+        base_sha=input.base_sha,
+        total_parts=input.total_parts,
+        status="pending",
+        producer=input.producer,
+        created_at=created_at,
     )
 
 

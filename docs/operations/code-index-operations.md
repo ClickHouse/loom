@@ -2880,7 +2880,10 @@ the record has moved on to that commit, as the upload that sent them writes it a
 them, and is recorded failed otherwise, as is a batch whose record names no commit. A
 batch whose record, read again after its parts, names another commit or a producer of
 another tier stays pending too, and `code.scip_ingest` refuses a part whose producer
-names another tier than the batch's: its parts name no producer.
+names another tier than the batch's: its parts name no producer. A batch's first part
+writes its record, naming its producer, before the part lands, under a claim on the
+batch's ID, so of two first uploads of one ID the later reads the earlier's record and is
+refused.
 
 The fast tier builds a file's row long before it inserts it: a round's rows are written
 when the round ends. So it stamps every live file row as it inserts it, inside the

@@ -18,6 +18,7 @@ from server.code.api.models_ingest import CodeScipIngestInput
 from server.code.app import ingest as h
 from server.core.errors import NotFoundError, ValidationError
 from server.settings import settings
+from tests.unit.claims_fake import memory_claims
 
 BATCH = str(uuid.UUID(int=7))
 SHA = "a" * 40
@@ -48,6 +49,7 @@ class _Repo:
 @pytest.fixture
 def repo(monkeypatch: pytest.MonkeyPatch) -> _Repo:
     monkeypatch.setattr(settings, "code_intel_enabled", True)
+    memory_claims(monkeypatch)  # the claim on a new batch's ID
     fake = _Repo()
     monkeypatch.setattr(h, "CodeRepo", lambda: fake)
     return fake
@@ -117,6 +119,52 @@ def test_a_part_of_the_same_tier_under_another_name_lands(repo: _Repo) -> None:
     }
     _ingest(producer="scip-typescript")
     assert repo.upserts[-1]["producer"] == "scip-typescript"
+
+
+def test_two_first_uploads_of_one_batch_id_keep_the_tier_of_the_first(repo: _Repo) -> None:
+    """Two first uploads of one batch ID, of two tiers, both find no record. The first
+    reserves the batch's tier with its record before it stores its part, under a claim on
+    the ID, so the second, sent while the first is paused after its part, reads that
+    record and is refused before any write. Unreserved, its part would replace the
+    first's under the record the first writes after it, and the apply would read it as
+    the first's tier."""
+    stored, resume = asyncio.Event(), asyncio.Event()
+    insert = repo.insert_scip_part
+
+    async def paused(org: str, ns: str, batch_id: str, seq: int, payload: str, digest: str) -> None:
+        await insert(org, ns, batch_id, seq, payload, digest)
+        if payload == '{"ts": 0}':
+            stored.set()
+            await resume.wait()
+
+    repo.insert_scip_part = paused  # type: ignore[method-assign]
+
+    def part(producer: str, payload: str) -> CodeScipIngestInput:
+        return CodeScipIngestInput(
+            org="o",
+            namespace="n",
+            batch_id=BATCH,
+            seq=0,
+            total_parts=1,
+            commit_sha=SHA,
+            payload=payload,
+            producer=producer,
+        )
+
+    async def race() -> None:
+        first = asyncio.create_task(h.handle_code_scip_ingest(part("scip-typescript", '{"ts": 0}')))
+        await stored.wait()
+        try:
+            with pytest.raises(ValidationError, match="takes a batch_id of its own"):
+                await h.handle_code_scip_ingest(part("scip-python", '{"py": 0}'))
+        finally:
+            resume.set()
+        assert (await first).complete is True
+
+    asyncio.run(race())
+    assert repo.parts == {0: ('{"ts": 0}', hashlib.sha256(b'{"ts": 0}').hexdigest())}
+    assert repo.batch is not None and repo.batch["producer"] == "scip-typescript"
+    assert {u["producer"] for u in repo.upserts} == {"scip-typescript"}
 
 
 @pytest.mark.parametrize(

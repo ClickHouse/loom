@@ -11108,6 +11108,9 @@ in ClickHouse as before.
      another tier's producer, and an N `code.scip_ingest` refuses a part of another tier
      than its batch's, where N-1 takes it: while N-1 ingest pods serve, such a part whose
      record has not landed when the N apply reads it again is applied as the polled tier.
+     An N first part writes its batch's record before the part, under a claim on the ID,
+     which N-1 neither takes nor reads, so a first upload to an N-1 pod can still store its
+     part under the record of another tier's first upload to an N pod.
      N's apply of a compiler delta writes, retires and
      marks only the files of the tier that owns them (`path_tier`), where N-1's takes every
      path the delta names, so an N-1 upload whose producer names no tier, applied for the
