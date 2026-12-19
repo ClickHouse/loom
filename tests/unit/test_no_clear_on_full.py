@@ -9,11 +9,12 @@ site not listed fails, and so does a listed one that no longer matches.
    miss read at once.
 2. Maps with no bound: a module-level empty dict or set that a function of its module writes
    into, directly or by passing it to a parameter that some function writes into, and that
-   the module never measures with `len()`, directly or through such a parameter. A callee is
-   matched by name alone, which only ever over-counts: a parameter any function of that name
-   writes counts as written, and as measured only when every one of them that writes it
-   measures it. A map passed on through a local name is not followed. Each listed one
-   carries a reason that starts with a tag saying why it stays small.
+   the module never measures with `len()`, directly or through a function of its own module
+   that writes and measures that parameter. A callee is matched by name alone: a parameter
+   any function of that name writes counts as written, and as measured only when every
+   function of the module so named that writes it also measures it. A map passed on through
+   a local name is not followed. Each listed one carries a reason that starts with a tag
+   saying why it stays small.
 3. Every `TtlCache(` call in server/ is a module-level assignment, or the argument of
    one's call (a cache handed to its wrapper), and passes `name=` as a string literal no
    other call uses, the names are `CACHE_NAMES`, and the ones whose `maxsize` is a lambda
@@ -387,8 +388,9 @@ def map_writers(trees: list[tuple[str, ast.Module]]) -> dict[str, set[_Param]]:
     start after its `self` or `cls`, as a call through an attribute passes them."""
     out: dict[str, set[_Param]] = {}
     for _, tree in trees:
-        methods = {id(f) for c in ast.walk(tree) if isinstance(c, ast.ClassDef) for f in c.body}
-        for fn in ast.walk(tree):
+        nodes = list(ast.walk(tree))
+        methods = {id(f) for c in nodes if isinstance(c, ast.ClassDef) for f in c.body}
+        for fn in nodes:
             if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
             positional = [a.arg for a in fn.args.posonlyargs + fn.args.args]
@@ -421,11 +423,12 @@ def unbounded_maps(rel: str, tree: ast.Module) -> set[str]:
             maps.add(target.id)
     if not maps:
         return set()
-    # The module's own functions too: a planted source is not one of TREES.
+    # The module's own functions too: a planted source is not one of TREES. A same-named
+    # function elsewhere may not be the callee, so only the module's own ones can measure.
     roots = _root_map_writers()
     own = map_writers([(rel, tree)])
     writers = roots | {k: roots.get(k, set()) | v for k, v in own.items()}
-    measured = _uses(tree, writers)[1]
+    measured = _uses(tree, own)[1]
     # Only writes inside a function count: one at import fills the map once.
     written: set[str] = set()
     for fn in ast.walk(tree):
@@ -600,6 +603,11 @@ def test_a_planted_clear_on_full_is_found(source: str) -> None:
         "_X = {}\ndef _planted_put(m, k):\n    if len(m) > 8:\n        m.clear()\n    m[k] = 1\n"
         "class C:\n    def _planted_put(self, m, k):\n        m[k] = 1\n"
         "def f(k):\n    _planted_put(_X, k)\n",
+        # Server functions named `_remember` and `mark` write and measure their first
+        # parameter; neither is the callee here.
+        "_X = {}\ndef _remember(m, k):\n    return m.get(k)\n"
+        "def f(k):\n    _X[k] = 1\n    return _remember(_X, k)\n",
+        "_X = {}\ndef f(k, other):\n    _X[k] = 1\n    other.mark(_X, k)\n",
     ],
 )
 def test_a_planted_unbounded_map_is_found(source: str) -> None:
