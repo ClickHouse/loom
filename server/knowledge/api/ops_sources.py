@@ -67,6 +67,7 @@ from server.knowledge.app.sources import (
     handle_knowledge_source_update,
     sent_options,
     source_add_audit_subject,
+    source_remove_audit_subject,
     source_rotate_audit_subject,
     source_update_audit_subject,
 )
@@ -81,6 +82,16 @@ def _update_person_fields(input: KnowledgeSourceUpdateInput) -> tuple[str, ...]:
         named.append("optout_reaction")
     named += sorted(k for k in sent_options(input.kind_options) if k in kinds.PERSON_ONLY)
     return tuple(named)
+
+
+def _remove_person_fields(input: KnowledgeSourceRemoveInput) -> tuple[str, ...]:
+    # Removing every copy for good cannot be undone; a removal that keeps them can be.
+    return ("delete_documents",) if input.delete_documents else ()
+
+
+def _exclude_person_fields(input: KnowledgeSourceExcludeInput) -> tuple[str, ...]:
+    # The handler refuses privacy mode; MCP names where a person removes for good.
+    return ("mode",) if input.mode == "privacy" else ()
 
 
 knowledge_source_list = Operation(
@@ -164,6 +175,8 @@ knowledge_source_remove = Operation(
     idempotent=False,
     required_role=Role.WRITER,
     audit=True,
+    audit_subject=source_remove_audit_subject,
+    person_fields=_remove_person_fields,
 )
 knowledge_source_sync_now = Operation(
     name="knowledge.source.sync_now",
@@ -187,6 +200,7 @@ knowledge_source_exclude = Operation(
     required_role=Role.WRITER,
     audit=True,
     audit_subject=exclude_audit_subject,
+    person_fields=_exclude_person_fields,
 )
 # An administrator, never the worker subject itself. Not idempotent: an answer is not
 # cached, so each call compares what is stored with what it is sent.

@@ -77,7 +77,13 @@ class ValidationError(LoomServerError):
     character, these with `findings` naming every refusing finding, `item_not_taggable`
     for item tags on an item whose copies carry no item key, and `too_many_items`;
     nothing was written. A card field sent beside another change answers `BAD_CONFIG`
-    with `reason` `card_alone`, and one sent to a connected or crawl add `card_after_add`."""
+    with `reason` `card_alone`, and one sent to a connected or crawl add `card_after_add`.
+    `knowledge.suites.publish` answers it with `field` and `case_id` for a case's pin:
+    `reason` `pin_outside_namespace` for one that names another namespace, `pin_shape`
+    for one without the field its kind names its item by or with one its kind does not
+    use, `pin_repeated` for one that repeats an earlier pin of the case, `pin_not_found`
+    for one that names no item of the namespace, and `pin_not_current` for one that asks
+    for a revision that is not its item's current one."""
 
     code = "VALIDATION_FAILED"
     status_code = 422
@@ -636,10 +642,15 @@ class ChecksRequiredError(LoomServerError):
     exact text at its current revision. Nothing was written. `held` lists up to 50 held
     keys in batch order, each
     with `memory_key`, `suite`, `revision`, `state`, the deciding set's `passed`, `failed`
-    and `unavailable` cases, and `content_sha256`, the hash results are recorded under;
+    and `unavailable` cases, its `drifted` cases (left out of the counts because their
+    pinned evidence changed, which only a publish that pins the current evidence
+    clears), and `content_sha256`, the hash results are recorded under;
     `held_total` counts every held key. An administrator of the namespace records passing
     results for each hash with `knowledge.suites.submit_results`; the same write then
-    succeeds. A token narrowed below the namespace reads `state` as '' and no counts.
+    succeeds. Results cannot clear drifted cases: for an entry with `drifted` above 0 the
+    message names first the publish that pins the current evidence, which writes a new
+    revision, then results for the hash at that revision. A token narrowed below the
+    namespace reads `state` as '' and no counts.
     `content_sha256` is '' for a row graded `high` whose value the request did not carry:
     read the row with `memory.get_by_id` for its hash, or, when a restore is refused, the
     key's newest version with `memory.history`, or, when a namespace rollback is refused,
@@ -704,24 +715,64 @@ class ChecksRequiredError(LoomServerError):
         self.args = (self.message,)
 
 
+def _cases_drifted(drifted: int) -> str:
+    cases = f"{drifted} case" if drifted == 1 else f"{drifted} cases"
+    return f"{cases} drifted: the pinned evidence changed or is gone"
+
+
+def _repin_commands(suite: str) -> str:
+    """The CLI's re-pin of `suite`, whole. The suite's namespace stays a placeholder: the
+    caller acts in the namespace it called."""
+    return (
+        f"`loom suites show {suite} --namespace <namespace> --out suite.json`, then "
+        "`loom suites publish suite.json --namespace <namespace> --repin --apply`"
+    )
+
+
+def suite_repin_remedy(suite: str, drifted: int) -> str:
+    """What clears the drifted cases of a required suite, as a reviewer reads it: only a
+    publish that pins the current evidence, and a pin of evidence that is gone is
+    removed first, since a re-pin of it answers `pin_not_found`."""
+    return (
+        f"{_cases_drifted(drifted)}. Pin the current evidence on the Regression suites "
+        f"page (Pin current evidence), or run {_repin_commands(suite)}; for evidence that "
+        "is gone, remove its pin or its case from suite.json first"
+    )
+
+
 def _checks_required_message(wire: list[dict[str, Any]], hash_read: str) -> str:
     """The one sentence of the refusal, worded from its first entry: a memory key's, or
-    a document's when the entry names a `source_uri`."""
+    a document's when the entry names a `source_uri`. An entry with drifted cases names
+    the re-pin first: the publish writes a revision, and results count only at it."""
     first = wire[0]
     document = "source_uri" in first
     state = f", {first['state']}" if first["state"] else ""
+    # A narrowed token is served no counts, so its entry names no drift.
+    drifted = first.get("drifted") or 0
+    # The re-pin is the administrator's step, as the results are: the writer reading the
+    # refusal may not be the one who acts.
+    repin = (
+        "pins the current evidence (Pin current evidence on the Regression suites page, or "
+        f"{_repin_commands(first['suite'])}, with any pin whose evidence is gone, or its "
+        "case, removed from suite.json first), then "
+        if drifted
+        else ""
+    )
+    at = " at the new revision" if drifted else ""
     if first["content_sha256"]:
         act = (
-            "an administrator of the namespace records passing results for content hash "
-            f"{first['content_sha256']} with knowledge.suites.submit_results"
+            f"an administrator of the namespace {repin}records passing results{at} for "
+            f"content hash {first['content_sha256']} with knowledge.suites.submit_results"
             f"{' (source_uri)' if document else ''}, then send the same write again"
         )
     else:
         act = (
             f"read {hash_read} for its content hash; an administrator of the namespace "
-            "records passing results for it with knowledge.suites.submit_results, then "
-            "send the same write again"
+            f"{repin}records passing results{at} for it with "
+            "knowledge.suites.submit_results, then send the same write again"
         )
+    if drifted:
+        act = f"{_cases_drifted(drifted)}; {act}"
     more = len(wire) - 1
     one, many = ("document is", "documents are") if document else ("key is", "keys are")
     rest = f"; {more} more {one if more == 1 else many} held" if more else ""
@@ -1243,7 +1294,11 @@ class OverloadedError(LoomServerError):
     (`retry_after_s` 30; nothing was written); a `code.scip_ingest` part whose upload lease
     ended before it was stored (`retry_after_s` 1; nothing was stored); an `org.issuers.set`
     naming required claim conditions while a live replica runs a build that does not enforce
-    them (`reason: "rollout_incomplete"`, `retry_after_s` 30; nothing was written); a write
+    them (`reason: "rollout_incomplete"`, `retry_after_s` 30; nothing was written); a
+    `knowledge.suites.publish` while a live replica runs a build that serves no suite, or
+    that drops or does not check what the publish carries (a document selection, the
+    requirement, a case's pin), its text naming what that replica lacks (`retry_after_s`
+    30; nothing was written); a write
     that waits until every live replica runs its build (`reason: "rollout_incomplete"`,
     `retry_after_s` 30, the text `machines.ROLLOUT_INCOMPLETE`; nothing was written): a
     source rule or control, a source card, a legal hold on a mirrored source or a

@@ -384,6 +384,15 @@ async def _step_scrub_decision_reviews_by_user(org: str, user_id: str) -> int:
     )
 
 
+async def _step_blank_requester_by_user(org: str, user_id: str) -> int:
+    """The user as a source removal's requester and as the admin who wrote, confirmed or
+    removed a source's rules and changes, under every spelling the directory ties to them.
+    The rows stay, the requester blank and the admin `<erased>`."""
+    return await ledger_steps.blank_source_requester_by_user(
+        org, await folded_spellings(org, user_id)
+    )
+
+
 async def _step_delete_pg_tasks_by_user(org: str, user_id: str) -> int:
     """Under the Postgres authority, the reminder tasks whose brief names the user and the
     questions addressed to them or posted by their token, under every spelling the
@@ -1256,6 +1265,9 @@ USER_STEPS: tuple[UserStep, ...] = (
     # A review written after the step can name the user again: the census counts that
     # row, and a resumed saga runs the step again.
     ("decision_reviews.scrub", _step_scrub_decision_reviews_by_user),
+    # A rule or change written after the step can name the user again: the step counts
+    # again itself, and a resumed saga runs it again.
+    ("source_rules.blank_requester", _step_blank_requester_by_user),
     # A definition written after the step can name the user again: the census counts
     # that row, and a resumed saga runs the step again. Then the definitions Postgres
     # holds, as for a namespace.

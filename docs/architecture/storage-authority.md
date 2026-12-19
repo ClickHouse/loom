@@ -255,6 +255,7 @@ that moves it.
 | `loom.oauth_state`                      | `(org, record_type, id)`                                   | registered OAuth clients and owed session revocations (org '') and sessions' refresh grants (their session's org), updated in place, each owed revocation taking the next `revocation_seq` as a `loom.revoked_tokens` write does, a grant read by its token's hash on its own index; copied from ClickHouse at the upgrade's boot, which then drops ClickHouse's refresh grants; a client no sign-in used deleted a day after its registration, a used one after 90 days, the rest past expiry ([retention sweeps](#retention-sweeps))                                             |
 | `loom.revocation_seq`                   | one row                                                    | the seq the last revocation write took (a `loom.revoked_tokens` row or an owed revocation of `loom.oauth_state`), raised in the write's own statement and locked to its commit, so seqs have no gaps and commit in order                                                                                                                                                                                                                                                                                                                                                           |
 | `loom.scim_users`                       | `(org, id)`                                                | the people the identity provider provisions over SCIM (the userName, the email, the emails list it sent, whether active or deleted) and the subjects a deactivation revoked, the cell token's under org '' with the id `scim.user_id` makes, every text stored escaped (`pg.escape_text`), updated in place; copied from ClickHouse at the upgrade's boot, deactivated and deleted rows too; kept, as ClickHouse keeps them                                                                                                                                                        |
+| `loom.sso_links`                        | `(org, namespace, email)`                                  | the password accounts carried over to single sign-on: the email each is linked to, who linked it, the domain and issuer that vouched for it, and whether it is linked now, rewritten in place by a link or an unlink in the transaction that moves the org's grant generation; read beside `loom.namespaces` in one statement, and by email across orgs on its own index; copied from ClickHouse at the upgrade's boot, unlinked rows too; kept, as ClickHouse keeps every row                                                                                                     |
 | `loom.upstream_budgets`                 | `(org, credential_id, upstream, method_class)`             | one upstream budget per credential, upstream and method class: its GCRA time, declared, header and learned rates, pause, fair shares and holds, judged on the Postgres clock and written by a compare-and-set on its fencing token; a grant commits synchronously; empty at the switch to this authority, nothing copying the KeeperMap keys ([upstream budgets](upstream-budgets.md))                                                                                                                                                                                             |
 
 A head is the row `loom.memory FINAL` would serve: a commit replaces it only when its
@@ -1185,10 +1186,13 @@ predicate evaluated in ClickHouse. Loom tracks it with generations:
 
 - every commit in a namespace advances the namespace's generation, in the same
   transaction, and numbers its revisions with it;
-- a blacklist change advances the policy generation of its scope; an admission
-  compares both at commit. Its blacklist check reads the patterns again when a policy
-  generation it captured is newer than the process's copy covers, or the copy is past
-  its TTL, and reads no `loom.blacklist_version` watermark.
+- a blacklist change advances its org's `blacklist` cache generation and the policy
+  generation of its scope, in one transaction; an admission compares both at commit.
+  When a policy generation it captured is newer than the process's copy covers, its
+  blacklist check reads its org's and the global blacklist generation by key, and reads
+  again the patterns of each whose generation passed the one its copy was read at. It
+  reads every pattern again when the copy is past its TTL, and reads no
+  `loom.blacklist_version` watermark.
 
 When the namespace generation moved, the gap (the revisions committed after the captured
 one) is examined inside the commit, through the generation the commit judged: a commit
@@ -2987,7 +2991,7 @@ A ClickHouse-authority server opens no Postgres connection. Two tests hold this:
   read (by the code that entered its sequential scope, which
   `LOOM_CH_LOG_COMMENT_SEQ_SITE` writes into `log_comment`). A registry's refresh read
   is not flagged, except the blacklist's version watermark: the test waits out its check
-  interval, so a write that read it would send it. Nor is a scan a process caches, named
+  interval, so a check that read it would send it. Nor is a scan a process caches, named
   by its statement, so another FINAL read of its table is flagged. Each flag must match
   an entry of `tests/mode_shapes.py` for the op of its request: `P_ALLOWED` names the
   change that takes the statement off the path and the release it lands in, `P_KEPT` a

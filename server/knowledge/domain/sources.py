@@ -328,6 +328,21 @@ def home(src: KnowledgeSource) -> tuple[str, str]:
     return src.mirror, source_id_tag(src.source_id)
 
 
+def has_home(src: KnowledgeSource) -> bool:
+    """Whether `home(src)` answers: a namespace source's always, a mirrored source's once it
+    names its namespace's mirror (`mirrors.homed`). A mirrored source in a namespace with no
+    mirror holds no copy."""
+    return src.access == NAMESPACE_ACCESS or (src.access == MIRRORED_ACCESS and bool(src.mirror))
+
+
+def stored_uri(src: KnowledgeSource, address: str) -> str:
+    """`address` as a copy of `src` is stored: a mirrored source's with its suffix
+    (`mirror_uri`), whether or not the address was given with it; any other unchanged."""
+    if src.access != MIRRORED_ACCESS:
+        return address
+    return mirror_uri(address.removesuffix(mirror_uri_suffix(src.source_id)), src.source_id)
+
+
 BACKFILL_KEY_PREFIX = "discussion_turn_backfill:"
 
 
@@ -781,6 +796,13 @@ def served(src: KnowledgeSource) -> bool:
     )
 
 
+def governed(src: KnowledgeSource) -> bool:
+    """Whether a source takes exclusions and document rules: one this build serves, or a
+    mirrored source the sync worker writes into its namespace's mirror (`mirror_synced`).
+    Its copies live at `home(src)`."""
+    return served(src) or mirror_synced(src)
+
+
 def mines(src: KnowledgeSource) -> bool:
     """Whether the sync worker mines `src`'s documents for decisions: a source this
     build serves, with `mine_decisions` on. A mirrored document is shown only to the
@@ -1066,6 +1088,7 @@ def _held_entry(record: dict[str, Any]) -> dict[str, Any]:
         "passed": int(record.get("passed") or 0),
         "failed": int(record.get("failed") or 0),
         "unavailable": int(record.get("unavailable") or 0),
+        "drifted": int(record.get("drifted") or 0),
         "content_sha256": str(record.get("content_sha256") or ""),
     }
 
@@ -1203,6 +1226,8 @@ __all__ = [
     "check_filters",
     "config_from_items",
     "fits_id_list",
+    "governed",
+    "has_home",
     "home",
     "id_list_config",
     "include_in",
@@ -1236,6 +1261,7 @@ __all__ = [
     "source_tags",
     "state_key",
     "stored_config",
+    "stored_uri",
     "sync_of",
     "sync_shown",
     "takes_later_matches",

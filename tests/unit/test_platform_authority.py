@@ -40,7 +40,7 @@ from server.identity.app import namespace_classification as classification
 from server.identity.app import orgs as org_admin
 from server.insights.api.models_usage import UsageMonthInput
 from server.insights.app import admin_routes, usage
-from server.knowledge.app import conversations, sources
+from server.knowledge.app import catalog_admin, conversations, sources
 from server.memory.api.models_copy_rules import (
     MemoryCopyRuleDeleteInput,
     MemoryCopyRuleRunInput,
@@ -737,6 +737,7 @@ NOTED_WHERE_READ: dict[str, Callable[[AuthInfo, str], Any]] = {
     "recording switch": lambda a, ns: _set_logging(ns),
     "repository group edit": lambda a, ns: _group_edit(ns),
     "part-written session delete": lambda a, ns: _delete_session(ns),
+    "source card update": lambda a, ns: catalog_admin._require_card_admin(HOME, ns),
 }
 # A caller that cannot read an inbox's owner namespace is told no inbox is there.
 _INBOX_UNSEEN = frozenset({"inbox poster", "coverage watch, the owner", "inbox watch"})
@@ -940,6 +941,7 @@ NOTE_DECIDERS: dict[str, tuple[str, ...]] = {
         "admin route in another org",
         "admin route acting in another org",
     ),
+    "server/knowledge/app/catalog_admin.py:_require_card_admin": ("source card update",),
     "server/knowledge/app/sources.py:_require_registrant_or_operator": ("assigned source removal",),
     "server/knowledge/app/sources.py:_require_source_admin": ("shared source sync",),
     "server/memory/app/blacklist.py:_require_scope_authority": ("global blacklist pattern",),

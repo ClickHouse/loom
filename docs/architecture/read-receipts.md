@@ -1506,18 +1506,19 @@ caller's and a bot's:
   each value, so the namespaces' other users do not come back; a value with a character
   outside printable ASCII does, and the step folds and hashes it itself. A person found
   only by a transcript name has no spelling, and the step sends nothing.
-- **Not a Loom principal.** An address that names a Loom principal is dropped, and its
-  rows stay for a user erasure: an account whose login handle it is (verified or not,
-  active or not), an account whose verified contact email it is, a grant written under
-  it (revoked included), or a `request` row of the op ledger whose subject it is with no
+- **Not a Loom principal.** An address that names a Loom principal is dropped, and its rows
+  stay for a user erasure: an account whose login handle it is (verified or not, active or
+  not), an account whose verified contact email it is, a grant written under it (revoked
+  included), or a `request` row of the op ledger whose subject it is with no
   `impersonated_by`, the trace an operator-minted user token leaves
-  (`aliases.held_by_loom_principal`). Under the Postgres authority the grants are read
-  from their Postgres head, which holds every grant written since the copy, and a
-  non-ASCII capital folds there as it does in ClickHouse. The check runs once per address
-  in a run of the saga, before any statement, and the run's census reuses the answers; a
-  census in a run that did not run the step (a resume past it, the census after a failed
-  step, or `loom erasure-re-verify`) checks each address again. When it cannot be read the
-  step fails with nothing sent and the saga runs it again.
+  (`aliases.held_by_loom_principal`). Under the Postgres authority the grants, the accounts
+  and their links are read from their Postgres heads, which hold every grant written and
+  every link made or dropped since the copy, and a non-ASCII capital folds there as it does
+  in ClickHouse. Until the links' copy has passed the check cannot be read. The check runs
+  once per address in a run of the saga, before any statement, and the run's census reuses
+  the answers; a census in a run that did not run the step (a resume past it, the census
+  after a failed step, or `loom erasure-re-verify`) checks each address again. When it
+  cannot be read the step fails with nothing sent and the saga runs it again.
 - **What stays.** A row that also names a Loom user id (another `actor`, `user_id` or
   `person`, or another `user:` audience entry; in the ledger another `subject`, `user_id`
   or `user:` audience) stays: a user erasure or the retention window takes it. An

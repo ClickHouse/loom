@@ -376,33 +376,36 @@ async def test_a_one_spelling_subject_reads_its_grant_map_from_postgres_alone(
         assert fetch.sent[-1][1] == ("acme", [subject], [])
 
 
-class _Spellings:
-    """ClickHouse, answering the person map of the spellings each statement binds."""
-
-    def __init__(self) -> None:
-        self.bound: list[list[str]] = []
-
-    async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        self.bound.append(params["spellings"])
-        return [{"spelling": s, "person": "person:" + s} for s in params["spellings"]]
-
-
-async def test_the_people_read_binds_its_spellings_a_chunk_a_statement(
+async def test_the_people_map_reads_the_registry_and_links_heads_in_one_statement(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A namespace that thousands were ever granted: no statement's parameter passes the
-    field ClickHouse takes (`ch_params`)."""
-    from server.core import ch_params
+    """Each spelling ever granted folds into the least handle of a verified account it names,
+    a spelling no such account names into itself lowered, and a subject of one spelling into
+    itself: one statement for the subjects, one for the accounts, none to ClickHouse."""
     from server.identity.store import grants
 
-    subjects = [f"user{i:05}@example.com" for i in range(6000)] + ["agent:bot"]
-    monkeypatch.setattr(pg, "fetch", _Fetches([{"subject": s} for s in subjects]))
-    ch = _Spellings()
-    found, persons = await grants._persons("acme", ["ns"], ch)  # type: ignore[arg-type]
-    assert len(ch.bound) > 1
-    assert all(ch_params.fits(chunk) for chunk in ch.bound)
-    assert sorted(s for chunk in ch.bound for s in chunk) == sorted(subjects[:-1])
-    assert persons[0] == "person:user00000@example.com" and persons[-1] == "agent:bot"
+    subjects = ["Ann@x.io", "ann", "bob@x.io", "agent:bot", "Carol@x.io"]
+    accounts = [
+        {"owner_email": "ann", "contact_email": "ann@x.io"},
+        {"owner_email": "zed", "contact_email": "bob@x.io"},
+        {"owner_email": "bob", "contact_email": "bob@x.io"},
+    ]
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        sent.append((sql, args))
+        if "loom.namespace_grants" in sql:
+            return [{"subject": s} for s in subjects]
+        return accounts
+
+    monkeypatch.setattr(pg, "fetch", fetch)
+    found, persons = await grants._persons("acme", ["ns"])
+    assert found == subjects
+    assert persons == ["ann", "ann", "bob", "agent:bot", "carol@x.io"]
+    (_, people), (sql, args) = sent
+    assert people == ("acme", ["ns"])
+    assert "loom.sso_links" in sql and "loom.namespaces" in sql
+    assert args == ("acme", ["ann", "ann@x.io", "bob@x.io", "carol@x.io"])
 
 
 async def test_the_membership_visits_bind_no_namespace_list(

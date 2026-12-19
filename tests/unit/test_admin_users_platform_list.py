@@ -109,6 +109,8 @@ async def test_each_account_says_whether_it_is_an_org_admin_of_the_org(monkeypat
     rows = await owners.query_all("UNION ALL")
     picked = await owners.query_all("SELECT DISTINCT subject")
     monkeypatch.setattr(h, "_pg_page", AsyncMock(return_value=(picked, 2, rows)))
+    # Nor any contact email, as the ClickHouse rows above.
+    monkeypatch.setattr(h, "_contacts", AsyncMock(return_value=[]))
     set_current_auth(
         AuthInfo(
             subject="a",

@@ -43,7 +43,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from server.core import pg_mirrors, readiness
+from server.core import readiness
 from server.core.errors import BackendUnavailableError
 from server.core.grant_sql import GRANT_RANK_SQL, LIVE_GRANT, VERIFIED_EMAIL_SQL
 from server.core.logging_config import log_value
@@ -499,7 +499,8 @@ async def poll() -> None:
 
 
 # Under Postgres the listener (`server/core/pg_listen.py`) keeps the marks, and `_seen`
-# holds each (org, kind)'s generation.
+# holds each (org, kind)'s generation, which the blacklist guard also reads
+# (`seen_generation`).
 _namespace_hooks: list[Callable[[str, str | None], None]] = []
 
 
@@ -509,6 +510,12 @@ def on_namespace(hook: Callable[[str, str | None], None]) -> None:
     read found its generation moved, or a notice was missed): a cache of the org's rows
     drops that row, or the whole org."""
     _namespace_hooks.append(hook)
+
+
+def seen_generation(org: str, kind: str) -> int:
+    """Under Postgres, the generation of (org, kind) this process last heard of (0 for one
+    it never heard of). Trust it only while `fresh()`."""
+    return _seen.get((org, kind), 0)
 
 
 def mark(org: str, kind: str) -> int:
@@ -633,9 +640,9 @@ async def _read(org: str, subject: str) -> GrantMap:
     revocations that cap, never a grant that admits. One row: the
     namespaces' ranks, and every spelling read, for `invalidate`. The `held` it
     returns is the statement's less an address that spells another subject
-    (`account_address_refusal`). Under Postgres the ties are read in ClickHouse,
-    beside `loom.sso_links`, and the ranks from the grants' head; a subject of one
-    spelling (an agent, a service account, a group) has no ties to read."""
+    (`account_address_refusal`). Under Postgres the ties are read from the registry's and
+    the links' heads, and the ranks from the grants' head; a subject of one spelling (an
+    agent, a service account, a group) has no ties to read."""
     from server.core import pg
     from server.core.ch import get_client, own_write_reads
 
@@ -647,7 +654,7 @@ async def _read(org: str, subject: str) -> GrantMap:
             spellings=frozenset([*held, *capping]),
             held=_held(held),
         )
-    with own_write_reads(), pg_mirrors.reading(pg_mirrors.orgs([org])):
+    with own_write_reads():
         row = await get_client().query_one(
             _TIES_AND_RANKS, params={"org": org, "sub": subject, "human": human}
         )
@@ -667,17 +674,31 @@ def _held(read: list[str]) -> tuple[str, ...]:
 
 
 async def _ties(org: str, subject: str) -> tuple[list[str], list[str]]:
-    """The spellings that tie to a person's `subject`, from ClickHouse: those that set its
-    rank, `subject` first, and those that only cap it."""
-    from server.core.ch import get_client, own_write_reads
+    """The spellings that tie to a person's `subject`, from the registry's and the links'
+    heads, as `_TIES` reads them: those that set its rank, `subject` first, and those that
+    only cap it."""
+    from server.core import pg, pg_grants, pg_registry
 
-    with own_write_reads(), pg_mirrors.reading(pg_mirrors.orgs([org])):
-        row = await get_client().query_one(
-            _TIES_ONLY, params={"org": org, "sub": subject, "human": True}
-        )
-    row = row or {}
-    held = [str(s) for s in row.get("held") or [subject]]
-    return held, [str(s) for s in row.get("capping") or []]
+    owner, contact = pg_registry.folded("n.owner_email"), pg_registry.folded("n.contact_email")
+    rows = await pg.fetch_rows(
+        f"SELECT {owner} AS owner, {contact} AS contact, n.released_aliases,"
+        f" n.contact_email <> '' AND $2 IN ({owner}, {contact}) AS own,"
+        f" n.active AND {pg_grants.VERIFIED_EMAIL} AS holds"
+        " FROM loom.namespaces AS n WHERE n.org = $1"
+        f" AND ((n.contact_email <> '' AND ({owner} = $2 OR {contact} = $2))"
+        " OR n.released_aliases @> ARRAY[$2::text])",
+        org,
+        subject,
+    )
+    held, capping = [subject], []
+    for r in rows:
+        if not r["own"]:  # matched on a spelling a release kept: its owner is someone else
+            capping += r["released_aliases"]
+        elif r["holds"]:
+            held += [r["owner"], r["contact"]]
+        else:
+            capping += [r["owner"], r["contact"]]
+    return held, capping
 
 
 async def _ranks_in_postgres(org: str, held: list[str], capping: list[str]) -> dict[str, int]:
@@ -697,8 +718,8 @@ async def _ranks_in_postgres(org: str, held: list[str], capping: list[str]) -> d
     return {str(r["namespace"]): int(r["rank"]) for r in rows}
 
 
-# The grant map's read: the spellings that tie to the subject (`ties`), from the registry
-# beside `loom.sso_links`, then its rows folded per namespace.
+# The grant map's read under ClickHouse-only: the spellings that tie to the subject
+# (`ties`), from the registry beside `loom.sso_links`, then its rows folded per namespace.
 _TIES = """
             WITH (
                 SELECT (
@@ -745,8 +766,4 @@ _TIES_AND_RANKS = (
     .replace("{live}", LIVE_GRANT)
     .replace("{rank}", GRANT_RANK_SQL)
     .replace("{verified}", VERIFIED_EMAIL_SQL)
-)
-# Under Postgres the ties alone; the ranks come from the head.
-_TIES_ONLY = (_TIES + "            SELECT held, capping\n").replace(
-    "{verified}", VERIFIED_EMAIL_SQL
 )

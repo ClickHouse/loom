@@ -32,7 +32,12 @@ from server.erasure.store.steps_held import ReleaseKeys
 from server.knowledge.app import source_search
 from server.knowledge.app.search import HybridSearchQuery
 from server.knowledge.app.source_access import ReadPlan
-from server.knowledge.store import archive_imports, source_retirements
+from server.knowledge.store import (
+    archive_imports,
+    source_controls,
+    source_governance,
+    source_retirements,
+)
 from server.knowledge.store import sources as source_store
 from server.memory.store import MemoryRow, history
 
@@ -221,6 +226,30 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "mirror permission check": _mirror_check,
     "retirement page": lambda c: source_retirements.page(("", ""), ch=c),  # type: ignore[arg-type]
     "retirement pending": lambda c: source_retirements.pending(_ITEM, ch=c),  # type: ignore[arg-type]
+    "removal copy page": lambda c: source_governance.stored_addresses(
+        "acme",
+        "docs",
+        "s1",
+        after="",
+        page=500,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "restorable copy page": lambda c: source_store.deleted_copies(
+        "acme",
+        "docs",
+        tag="source:notes",
+        since=datetime(2026, 1, 1),
+        after="",
+        limit=500,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "removal change read": lambda c: source_controls.removal_change_of(
+        "acme",
+        "docs",
+        "notes",
+        "s1",
+        ch=c,  # type: ignore[arg-type]
+    ),
     "idempotency replay": lambda c: idempotency._stored("key-1"),
     "archive import job": lambda c: archive_imports.job("acme", "docs", "chat", _JOB, ch=c),  # type: ignore[arg-type]
     "archive import jobs of a source": lambda c: archive_imports.jobs_of(

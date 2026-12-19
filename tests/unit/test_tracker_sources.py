@@ -68,7 +68,7 @@ def _cfg(monkeypatch):
     src.reset_cache_for_tests()
 
 
-def _with_sources(monkeypatch) -> None:
+def _with_sources(monkeypatch, audience: dict[str, list[str]] | None = None) -> None:
     monkeypatch.setattr(settings, "tracker_org", ORG)
     monkeypatch.setattr(
         settings,
@@ -76,6 +76,7 @@ def _with_sources(monkeypatch) -> None:
         tracker_sources_json(
             {REPO: PUB, PREPO: PRIV},
             restricted=PRIV,
+            audience=audience,
             extra_sources=SOURCES["sources"],
             extra_namespaces=SOURCES["namespaces"],
         ),

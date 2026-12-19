@@ -5,7 +5,7 @@ must carry every column forward, so the rewrite paths read the whole row here fi
 
 Under the Postgres authority each read here that names the registry alone reads its
 Postgres head (`server.core.pg_registry`), which answers for every write committed;
-`login_emails` reads the mirror beside `loom.sso_links` until that table moves.
+`login_emails` reads it beside the links' head (`loom.sso_links`).
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from server.core import pg, pg_mirrors, pg_registry
+from server.core import pg, pg_grants, pg_registry
 from server.core.ch import own_write_reads
 from server.core.grant_sql import VERIFIED_EMAIL_SQL
 from server.core.pg_registry import folded
@@ -208,19 +208,33 @@ async def login_emails(org: str, subjects: list[str], *, ch: _CHClient | None = 
     (`self_signup.provision_account`), so an agent is left out; and an unverified email
     names nobody, so a sign-up that typed another person's address gets none of their mail.
     One email per address, in address order."""
-    with pg_mirrors.reading(pg_mirrors.orgs([org])):
-        rows = await (ch or _default_client()).query_all(
-            """
-            SELECT any(contact_email) AS email FROM loom.namespaces FINAL
-            WHERE org = {org:String} AND active AND contact_email != ''
-              AND (lower(owner_email) IN {subs:Array(String)}
-                   OR (lower(contact_email) IN {subs:Array(String)} AND {verified}))
-            GROUP BY lower(contact_email)
-            ORDER BY lower(contact_email)
-            """.replace("{verified}", VERIFIED_EMAIL_SQL),
-            params={"org": org, "subs": [s.lower() for s in subjects]},
-        )
+    subs = [s.lower() for s in subjects]
+    if pg.enabled():
+        rows = await pg.fetch_rows(_PG_LOGIN_EMAILS, org, pg.storable(subs))
+        return [str(r["email"]) for r in rows]
+    rows = await (ch or _default_client()).query_all(
+        """
+        SELECT any(contact_email) AS email FROM loom.namespaces FINAL
+        WHERE org = {org:String} AND active AND contact_email != ''
+          AND (lower(owner_email) IN {subs:Array(String)}
+               OR (lower(contact_email) IN {subs:Array(String)} AND {verified}))
+        GROUP BY lower(contact_email)
+        ORDER BY lower(contact_email)
+        """.replace("{verified}", VERIFIED_EMAIL_SQL),
+        params={"org": org, "subs": subs},
+    )
     return [str(r["email"]) for r in rows]
+
+
+# `login_emails` on the registry's and the links' heads.
+_PG_LOGIN_EMAILS = f"""
+SELECT min(n.contact_email) AS email FROM loom.namespaces AS n
+WHERE n.org = $1 AND n.active AND n.contact_email <> ''
+  AND ({folded("n.owner_email")} = ANY($2::text[])
+       OR ({folded("n.contact_email")} = ANY($2::text[]) AND {pg_grants.VERIFIED_EMAIL}))
+GROUP BY {folded("n.contact_email")}
+ORDER BY {folded("n.contact_email")}
+"""
 
 
 async def labels(

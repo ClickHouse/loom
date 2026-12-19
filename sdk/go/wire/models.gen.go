@@ -1159,6 +1159,7 @@ type ChecksHeld struct {
 	Passed        Optional[int64] `json:"passed,omitempty"`
 	Failed        Optional[int64] `json:"failed,omitempty"`
 	Unavailable   Optional[int64] `json:"unavailable,omitempty"`
+	Drifted       Optional[int64] `json:"drifted,omitempty"`
 	ContentSHA256 *string         `json:"content_sha256,omitempty"`
 }
 
@@ -6687,6 +6688,7 @@ type DocumentChecksHeld struct {
 	Passed        Optional[int64] `json:"passed,omitempty"`
 	Failed        Optional[int64] `json:"failed,omitempty"`
 	Unavailable   Optional[int64] `json:"unavailable,omitempty"`
+	Drifted       Optional[int64] `json:"drifted,omitempty"`
 	ContentSHA256 *string         `json:"content_sha256,omitempty"`
 }
 
@@ -10553,6 +10555,7 @@ type KnowledgeSourceEntry struct {
 	AccessRule           Optional[KnowledgeSourceAccessRule]  `json:"access_rule,omitempty"`
 	WorkerSubject        *string                              `json:"worker_subject,omitempty"`
 	Reader               *string                              `json:"reader,omitempty"`
+	ReaderOptions        Optional[map[string]json.RawMessage] `json:"reader_options,omitempty"`
 	ManagedBy            *string                              `json:"managed_by,omitempty"`
 	MaxDocuments         *int64                               `json:"max_documents,omitempty"`
 	URIPrefix            *string                              `json:"uri_prefix,omitempty"`
@@ -10591,11 +10594,14 @@ type KnowledgeSourceEntry struct {
 
 // KnowledgeSourceExcludeInput is the request to knowledge.source.exclude.
 type KnowledgeSourceExcludeInput struct {
-	Org       string    `json:"org"`
-	Namespace string    `json:"namespace"`
-	Name      string    `json:"name"`
-	Add       *[]string `json:"add,omitempty"`
-	Remove    *[]string `json:"remove,omitempty"`
+	Org       string           `json:"org"`
+	Namespace string           `json:"namespace"`
+	Name      string           `json:"name"`
+	Add       *[]string        `json:"add,omitempty"`
+	Remove    *[]string        `json:"remove,omitempty"`
+	Mode      *string          `json:"mode,omitempty"`
+	Reason    Optional[string] `json:"reason,omitempty"`
+	Requester *string          `json:"requester,omitempty"`
 }
 
 // KnowledgeSourceExcludeOutput is the response from knowledge.source.exclude.
@@ -10672,6 +10678,7 @@ type KnowledgeSourceInspectOutput struct {
 	PermissionEvidence   *string                              `json:"permission_evidence,omitempty"`
 	WorkerSubject        *string                              `json:"worker_subject,omitempty"`
 	Reader               *string                              `json:"reader,omitempty"`
+	ReaderOptions        Optional[map[string]json.RawMessage] `json:"reader_options,omitempty"`
 	ManagedBy            *string                              `json:"managed_by,omitempty"`
 	MaxDocuments         *int64                               `json:"max_documents,omitempty"`
 	URIPrefix            *string                              `json:"uri_prefix,omitempty"`
@@ -10822,23 +10829,27 @@ type KnowledgeSourcePushStatusOutput = PushStatusOutput
 
 // KnowledgeSourceRemoveInput is the request to knowledge.source.remove.
 type KnowledgeSourceRemoveInput struct {
-	Org             string `json:"org"`
-	Namespace       string `json:"namespace"`
-	Name            string `json:"name"`
-	Confirm         string `json:"confirm"`
-	DeleteDocuments *bool  `json:"delete_documents,omitempty"`
+	Org             string           `json:"org"`
+	Namespace       string           `json:"namespace"`
+	Name            string           `json:"name"`
+	Confirm         string           `json:"confirm"`
+	DeleteDocuments *bool            `json:"delete_documents,omitempty"`
+	Reason          Optional[string] `json:"reason,omitempty"`
+	Requester       *string          `json:"requester,omitempty"`
 }
 
 // KnowledgeSourceRemoveOutput is the response from knowledge.source.remove.
 type KnowledgeSourceRemoveOutput struct {
-	IgnoredArgs      *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean       *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored         *bool              `json:"mirrored,omitempty"`
-	Degraded         *[]string          `json:"degraded,omitempty"`
-	Name             string             `json:"name"`
-	DocumentsPending *int64             `json:"documents_pending,omitempty"`
-	DocumentsOnHold  *int64             `json:"documents_on_hold,omitempty"`
-	Copies           *string            `json:"copies,omitempty"`
+	IgnoredArgs       *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean        *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored          *bool              `json:"mirrored,omitempty"`
+	Degraded          *[]string          `json:"degraded,omitempty"`
+	Name              string             `json:"name"`
+	DocumentsPending  *int64             `json:"documents_pending,omitempty"`
+	DocumentsOnHold   *int64             `json:"documents_on_hold,omitempty"`
+	Copies            *string            `json:"copies,omitempty"`
+	DocumentsWithheld *bool              `json:"documents_withheld,omitempty"`
+	ChangeID          *string            `json:"change_id,omitempty"`
 }
 
 // KnowledgeSourceRotateInput is the request to knowledge.source.rotate.
@@ -10945,6 +10956,7 @@ type KnowledgeSourceSync struct {
 	OutsideBound                  *string               `json:"outside_bound,omitempty"`
 	NextDueAt                     *string               `json:"next_due_at,omitempty"`
 	PausedUntil                   *string               `json:"paused_until,omitempty"`
+	ReaderStats                   *map[string]int64     `json:"reader_stats,omitempty"`
 	SlackChangesReflectedAt       *string               `json:"slack_changes_reflected_at,omitempty"`
 	SlackReplyEditsReflectedAt    *string               `json:"slack_reply_edits_reflected_at,omitempty"`
 	SlackOldReplyEditsReflectedAt *string               `json:"slack_old_reply_edits_reflected_at,omitempty"`
@@ -11172,17 +11184,20 @@ type KnowledgeSourceWorkerClaimOutput struct {
 
 // KnowledgeSourceWorkerCommitInput is the request to knowledge.source.worker.commit.
 type KnowledgeSourceWorkerCommitInput struct {
-	Org          string                              `json:"org"`
-	Namespace    string                              `json:"namespace"`
-	Name         string                              `json:"name"`
-	Claim        string                              `json:"claim"`
-	Seq          int64                               `json:"seq"`
-	Checkpoint   *string                             `json:"checkpoint,omitempty"`
-	Counts       *KnowledgeSourceWorkerCounts        `json:"counts,omitempty"`
-	Done         *bool                               `json:"done,omitempty"`
-	Listing      *string                             `json:"listing,omitempty"`
-	Error        *string                             `json:"error,omitempty"`
-	Observations *[]KnowledgeSourceWorkerObservation `json:"observations,omitempty"`
+	Org           string                               `json:"org"`
+	Namespace     string                               `json:"namespace"`
+	Name          string                               `json:"name"`
+	Claim         string                               `json:"claim"`
+	Seq           int64                                `json:"seq"`
+	Checkpoint    *string                              `json:"checkpoint,omitempty"`
+	Counts        *KnowledgeSourceWorkerCounts         `json:"counts,omitempty"`
+	Done          *bool                                `json:"done,omitempty"`
+	Listing       *string                              `json:"listing,omitempty"`
+	Error         *string                              `json:"error,omitempty"`
+	Observations  *[]KnowledgeSourceWorkerObservation  `json:"observations,omitempty"`
+	AbsenceCut    *bool                                `json:"absence_cut,omitempty"`
+	ReaderOptions Optional[map[string]json.RawMessage] `json:"reader_options,omitempty"`
+	ReaderStats   Optional[map[string]int64]           `json:"reader_stats,omitempty"`
 }
 
 // KnowledgeSourceWorkerCommitOutput is the response from knowledge.source.worker.commit.
@@ -11403,6 +11418,7 @@ type KnowledgeSuitesGetOutput struct {
 	WrittenAt         Optional[string]   `json:"written_at,omitempty"`
 	Drafts            *[]SuiteDraft      `json:"drafts,omitempty"`
 	Required          *bool              `json:"required,omitempty"`
+	Drifted           *[]string          `json:"drifted,omitempty"`
 }
 
 // KnowledgeSuitesListInput is the request to knowledge.suites.list.
@@ -11469,6 +11485,7 @@ type KnowledgeSuitesResultsOutput struct {
 	Passed        *int64             `json:"passed,omitempty"`
 	Failed        *int64             `json:"failed,omitempty"`
 	Unavailable   *int64             `json:"unavailable,omitempty"`
+	Drifted       *int64             `json:"drifted,omitempty"`
 	Runner        *string            `json:"runner,omitempty"`
 	Config        *map[string]string `json:"config,omitempty"`
 	RecordedAt    Optional[string]   `json:"recorded_at,omitempty"`
@@ -11501,6 +11518,7 @@ type KnowledgeSuitesSubmitResultsOutput struct {
 	Passed      int64              `json:"passed"`
 	Failed      int64              `json:"failed"`
 	Unavailable int64              `json:"unavailable"`
+	Drifted     *int64             `json:"drifted,omitempty"`
 }
 
 // KnowledgeSynthesizeInput is the request to knowledge.synthesize.
@@ -18430,6 +18448,7 @@ type ProposalChecks struct {
 	Failed      int64  `json:"failed"`
 	Unavailable int64  `json:"unavailable"`
 	Required    *bool  `json:"required,omitempty"`
+	Drifted     *int64 `json:"drifted,omitempty"`
 }
 
 // ProposalCitationCheck is a model used by Loom operations.
@@ -19245,9 +19264,11 @@ type ReviewEntry struct {
 
 // RuleInput is a model used by Loom operations.
 type RuleInput struct {
-	Kind  string            `json:"kind"`
-	Value map[string]string `json:"value"`
-	Note  *string           `json:"note,omitempty"`
+	Kind      string            `json:"kind"`
+	Value     map[string]string `json:"value"`
+	Note      *string           `json:"note,omitempty"`
+	Reason    Optional[string]  `json:"reason,omitempty"`
+	Requester *string           `json:"requester,omitempty"`
 }
 
 // RuleOut is a model used by Loom operations.
@@ -21597,6 +21618,7 @@ type SuiteCase struct {
 	Expectation *string        `json:"expectation,omitempty"`
 	Withdrawn   *string        `json:"withdrawn,omitempty"`
 	Origin      *[]SuiteOrigin `json:"origin,omitempty"`
+	Pins        *[]SuitePin    `json:"pins,omitempty"`
 }
 
 // SuiteCaseDraft is a model used by Loom operations.
@@ -21622,6 +21644,7 @@ type SuiteCaseResult struct {
 	Baseline  string `json:"baseline"`
 	Candidate string `json:"candidate"`
 	Change    string `json:"change"`
+	Drifted   *bool  `json:"drifted,omitempty"`
 }
 
 // SuiteDraft is a model used by Loom operations.
@@ -21652,6 +21675,16 @@ type SuiteOrigin struct {
 	Namespace string  `json:"namespace"`
 	RunID     *string `json:"run_id,omitempty"`
 	ReportID  *string `json:"report_id,omitempty"`
+}
+
+// SuitePin is a model used by Loom operations.
+type SuitePin struct {
+	Kind      string  `json:"kind"`
+	Namespace *string `json:"namespace,omitempty"`
+	Key       *string `json:"key,omitempty"`
+	Path      *string `json:"path,omitempty"`
+	Revision  *string `json:"revision,omitempty"`
+	Digest    *string `json:"digest,omitempty"`
 }
 
 // SupersedeSkipped is a model used by Loom operations.
