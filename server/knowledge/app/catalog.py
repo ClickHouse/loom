@@ -47,7 +47,7 @@ from server.knowledge.app import catalog_admin, catalog_stats, mirrors
 from server.knowledge.app import source_access as access
 from server.knowledge.app.source_access import AccessSet
 from server.knowledge.domain import card_tags, kinds, modes
-from server.knowledge.domain.catalog_card import Viewer, visible_item
+from server.knowledge.domain.catalog_card import ShownVisibility, Viewer, visible_item
 from server.knowledge.domain.coverage_state import source_state
 from server.knowledge.domain.source_contract import (
     NATIVE_WORDS,
@@ -145,13 +145,20 @@ async def _read_stats(
     cut the read: two statements, the newest clocks rows and then the rows of the
     generations they name, by key. The sources the cut reaches answer their clocks
     alone, with no item and no count, never a partial figure."""
-    clocked = await catalog_store.clocks_of(org, [namespace], source_ids)
+    clocked = await catalog_store.newest_clocks_of(org, [namespace], source_ids)
+    now = utc_now()
     standing = {sid: catalog_stats.standing(body) for (_, sid), (_, body) in clocked.items()}
+    # The count generation each card reads: none when no part asks for counts, or once
+    # it no longer stands.
+    counts = {
+        sid: catalog_stats.stands(st.count_generation, now) if "count" in want.kinds else None
+        for sid, st in standing.items()
+    }
     keys: list[GenerationKey] = []
     for sid, st in standing.items():
         if "item" in want.kinds and st.items is not None:
             keys.append((namespace, sid, "item", st.items.at))
-        if "count" in want.kinds and (counted := st.count_generation) is not None:
+        if (counted := counts[sid]) is not None:
             keys.append((namespace, sid, "count", counted.at))
     rows = await catalog_store.read_stats(org, keys)
     cut = len(rows) > catalog_store.STATS_READ_MAX
@@ -161,8 +168,7 @@ async def _read_stats(
     out = {
         sid: _Stats(
             body,
-            counted=standing[sid].count_generation is not None
-            and (cut_from is None or sid < cut_from),
+            counted=counts[sid] is not None and (cut_from is None or sid < cut_from),
         )
         for (_, sid), (_, body) in clocked.items()
     }
@@ -184,9 +190,10 @@ class _Mirrored:
     cut: bool = False  # STATS_READ_MAX cut the mirror's rows
 
 
-async def _every_reader() -> bool:
-    """The catalogue shows an item's description and tags to whoever sees the item, so
-    every card is read and linted as an admin's; `card_lint` is kept for admins."""
+async def _item_maps_for_every_reader() -> bool:
+    """`catalog_admin.cards_of`'s admin check, granted to every reader: the catalogue
+    shows an item's description and tags to whoever sees the item, so every card is read
+    with its item maps and linted as an admin's; `card_lint` is kept for admins."""
     return True
 
 
@@ -231,21 +238,30 @@ async def _stats(
 
 
 async def _mirrored(
-    org: str, namespace: str, srcs: Sequence[KnowledgeSource], viewer: Viewer, want: _Want
+    auth: AuthInfo | None,
+    org: str,
+    namespace: str,
+    srcs: Sequence[KnowledgeSource],
+    viewer: Viewer,
+    want: _Want,
 ) -> _Mirrored:
     """The rows, in the namespace's live mirror, of the mirrored sources the reader may
-    see some of: every one to an admin, else those its plan binds. The request is marked
-    before the mirror is read, and nothing read leaves the private scope but the
-    admitted sets."""
+    see some of: every one to an admin of its items (`_item_viewer`), else those its plan
+    binds. The request is marked before the mirror is read, and nothing read leaves the
+    private scope but the admitted sets. A failed read leaves the mirror's items out."""
     if not srcs or not want.stats:
         return _Mirrored()
-    mirror = await mirrors.live_mirror(org, namespace)
+    try:
+        mirror = await mirrors.live_mirror(org, namespace)
+    except Exception:  # noqa: BLE001 — one namespace's mirror lookup must not fail the answer
+        degradations.partial("knowledge", "mirror_unread")
+        return _Mirrored(unread=True)
     if not mirror:
         return _Mirrored()  # no mirror holds a copy of them
     plan = await access.prepare(org, [namespace])
     bound = {s.source_id for s in srcs if (mirror, s.source_id) in plan.sources}
     shown = sorted(
-        s.source_id for s in srcs if _admin(_item_viewer(s, viewer)) or s.source_id in bound
+        s.source_id for s in srcs if _admin(_item_viewer(auth, s, viewer)) or s.source_id in bound
     )
     if not shown:
         return _Mirrored(unread=plan.unread or plan.failed)
@@ -352,12 +368,16 @@ def _clocks(
     return shown
 
 
-def _item_viewer(src: KnowledgeSource, viewer: Viewer) -> Viewer:
+def _item_viewer(auth: AuthInfo | None, src: KnowledgeSource, viewer: Viewer) -> Viewer:
     """The viewer of a source's mirrored items and clocks. A namespace admin's view of a
     mirrored item it is not admitted to holds codes of the source's listing, which go to
-    the admins of a source no person owns; a connected source's are its owner's, so there
-    a namespace admin sees what any reader sees."""
-    if src.credential_mode == "connected" and viewer.namespace_admin:
+    the admins of a source no person owns, where an admin may read a listing at all
+    (`access.admin_reads_listing`: sign-in required, a principal, no worker source); a
+    connected source's are its owner's. Anywhere else a namespace admin sees what any
+    reader sees."""
+    if viewer.namespace_admin and (
+        src.credential_mode == "connected" or not access.admin_reads_listing(auth, src)
+    ):
         return Viewer(namespace_admin=False, platform_admin=viewer.platform_admin)
     return viewer
 
@@ -383,7 +403,7 @@ def _facet_prefixes(src: KnowledgeSource) -> list[str]:
 def _item(
     row: StatRow,
     shown: Sequence[StatRow],
-    visibility: str,
+    visibility: ShownVisibility,
     summary: SourceCardSummary,
     counted: bool,
 ) -> CatalogItem:
@@ -392,7 +412,7 @@ def _item(
     item = CatalogItem(
         key=row["item_key"],
         name=row["item_name"] or row["item_key"],
-        visibility="name_only" if visibility == "name_only" else "full",
+        visibility=visibility,
         follow_state=row["follow_state"],
         confirmation=row["confirmation"],
         listing_state=row["listing_state"],
@@ -532,20 +552,20 @@ async def _namespace_cards(
     want: _Want,
     lint: bool,
 ) -> _Read:
-    out = _Read()
+    listed, viewer = await asyncio.gather(
+        source_store.list_sources(org, namespace), _viewer(auth, org, namespace)
+    )
+    out = _Read(lint_ignored=lint and not _admin(viewer))
     srcs = [
         s
-        for s in await source_store.list_sources(org, namespace)
+        for s in listed
         if (not sources or s.name in sources) and (not source_kinds or s.kind in source_kinds)
     ]
     if not srcs:
         return out
-    viewer = await _viewer(auth, org, namespace)
-    if lint and not _admin(viewer):
-        out.lint_ignored = True
     shared = [s for s in srcs if s.access == NAMESPACE_ACCESS]
     summaries, details, stats = await asyncio.gather(
-        catalog_admin.cards_of(srcs, op=OP, admin=_every_reader, items=want.items),
+        catalog_admin.cards_of(srcs, op=OP, admin=_item_maps_for_every_reader, items=want.items),
         _details(org, namespace, srcs),
         _stats(org, namespace, shared, want),
     )
@@ -555,7 +575,7 @@ async def _namespace_cards(
         out.left("sources_unread", namespace)
     held, (rows, cut) = details or {}, stats or ({}, False)
     mirrored = await _mirrored(
-        org, namespace, [s for s in srcs if s.access != NAMESPACE_ACCESS], viewer, want
+        auth, org, namespace, [s for s in srcs if s.access != NAMESPACE_ACCESS], viewer, want
     )
     if mirrored.unread:
         out.left("reach_unverified", namespace)
@@ -564,7 +584,7 @@ async def _namespace_cards(
     now = utc_now()
     for src in srcs:
         own = mirrored.stats if src.access != NAMESPACE_ACCESS else rows
-        seen = _Seen(own.get(src.source_id), mirrored.admitted, _item_viewer(src, viewer))
+        seen = _Seen(own.get(src.source_id), mirrored.admitted, _item_viewer(auth, src, viewer))
         summary = summaries.get(src.name) or SourceCardSummary()
         out.cards.append(
             _card(

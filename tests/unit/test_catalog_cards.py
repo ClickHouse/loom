@@ -13,6 +13,7 @@ from typing import Any
 import pydantic
 import pytest
 
+from server.auth.jwt import AuthInfo
 from server.knowledge.api.models_catalog import (
     CATALOG_FIELDS,
     KnowledgeCatalogInput,
@@ -31,6 +32,14 @@ ORG, NS, OTHER = "acme", "support", "finance"
 MIRROR = "acl-" + "f" * 24
 NOW = datetime(2026, 3, 2, 12, 0, tzinfo=UTC)
 WRITTEN = NOW - timedelta(minutes=5)  # when the stats rows' generations were written
+AUTH = AuthInfo(
+    subject="lee",
+    org=ORG,
+    namespaces=(NS,),
+    roles=(Role.VIEWER,),
+    session_id="sid",
+    is_service_account=False,
+)
 M_LIST = json.dumps({"users": ["m@example.com"]})
 X_LIST = json.dumps({"users": ["x@example.com"]})
 
@@ -153,6 +162,7 @@ class _World:
     plans: list[_Plan] = field(default_factory=list)
     marks: int = 0
     mirror_fails: bool = False
+    lookup_fails: bool = False  # the mirror registry's read fails
     cards_fail: bool = False
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> _World:
@@ -162,7 +172,7 @@ class _World:
         async def read_states_of(org: str, keys: Any) -> Any:
             return {k: {"detail": json.dumps(self.states[k])} for k in keys if k in self.states}
 
-        async def clocks_of(org: str, nss: Any, ids: Any) -> Any:
+        async def newest_clocks_of(org: str, nss: Any, ids: Any) -> Any:
             self.stats_reads.append((list(nss), ("clocks",)))
             if self.mirror_fails and MIRROR in nss:
                 raise RuntimeError("the mirror read failed")
@@ -207,6 +217,8 @@ class _World:
             return namespace in self.readable
 
         async def live_mirror(org: str, namespace: str) -> str:
+            if self.lookup_fails:
+                raise RuntimeError("the mirror registry read failed")
             return MIRROR
 
         async def prepare(org: str, namespaces: Any) -> _Plan:
@@ -224,7 +236,7 @@ class _World:
 
         monkeypatch.setattr(catalog.source_store, "list_sources", list_sources)
         monkeypatch.setattr(catalog.source_store, "read_states_of", read_states_of)
-        monkeypatch.setattr(catalog.catalog_store, "clocks_of", clocks_of)
+        monkeypatch.setattr(catalog.catalog_store, "newest_clocks_of", newest_clocks_of)
         monkeypatch.setattr(catalog.catalog_store, "read_stats", read_stats)
         monkeypatch.setattr(
             catalog.catalog_admin.catalog_store, "read_shown_cards", read_shown_cards
@@ -237,7 +249,8 @@ class _World:
         monkeypatch.setattr(catalog.mirrors, "live_mirror", live_mirror)
         monkeypatch.setattr(catalog.access, "prepare", prepare)
         monkeypatch.setattr(catalog.request_work, "mark_mirrored", mark_mirrored)
-        monkeypatch.setattr(catalog, "current_auth", lambda: None)
+        monkeypatch.setattr(catalog, "current_auth", lambda: AUTH)
+        monkeypatch.setattr(settings, "auth_required", True)
         monkeypatch.setattr(catalog, "utc_now", lambda: NOW)
         return self
 
@@ -324,6 +337,38 @@ def test_a_failed_mirror_read_leaves_its_items_out_and_says_so(world: _World) ->
     [leg] = out.coverage.legs
     assert (leg.leg, leg.state, leg.reason) == ("catalog", "partial", "reach_unverified")
     assert leg.namespaces == [NS]
+
+
+def test_a_failed_mirror_lookup_leaves_its_items_out_and_says_so(world: _World) -> None:
+    world.admitted = frozenset({M_LIST})
+    world.lookup_fails = True
+    out = _ask()
+    assert _card(out, "private").items == [] and _card(out, "handbook").documents == 12
+    [leg] = (out.coverage or pytest.fail("no coverage")).legs
+    assert (leg.state, leg.reason, leg.namespaces) == ("partial", "reach_unverified", [NS])
+    assert world.plans == []
+
+
+@pytest.mark.parametrize("case", ["sign_in_off", "worker_source"])
+def test_an_admin_reads_no_listing_where_an_admin_may_not(
+    world: _World, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """With sign-in off the grant check passes any caller as an admin, and a worker
+    source's copies are its owner's: there an admin the lists do not admit sees what any
+    reader sees, and no mirror is read for it."""
+    world.admin = {NS}
+    world.bound = False  # with sign-in off a plan binds no mirror
+    if case == "sign_in_off":
+        monkeypatch.setattr(settings, "auth_required", False)
+        monkeypatch.setattr(catalog, "current_auth", lambda: None)
+    else:
+        worker = dataclasses.replace(PRIVATE, credential_mode="worker")
+        world.sources[NS] = [SHARED, worker]
+    card = _card(_ask(), "private")
+    assert card.items == [] and card.documents is None
+    assert card.clocks is not None and card.clocks.deletion is None
+    assert all(MIRROR not in nss for nss, _ in world.stats_reads)
+    assert world.marks == 0
 
 
 def test_a_failed_card_read_says_so_and_the_cards_stand_bare(world: _World) -> None:
@@ -422,6 +467,8 @@ def test_a_hidden_instruction_is_left_out_and_named_to_an_admin_who_asks(world: 
     assert _card(_ask(), "handbook").items[-1].description is None
     out = _ask(lint=True)
     assert _card(out, "handbook").card_lint is None and out.ignored_args == ["lint"]
+    # A namespace with no source to lint names it too.
+    assert _ask(lint=True, kinds=["slack"]).ignored_args == ["lint"]
     world.admin = {NS}
     out = _ask(lint=True)
     card = _card(out, "handbook")
@@ -468,6 +515,12 @@ def test_fields_fill_only_the_parts_listed(world: _World) -> None:
     card = _card(_ask(fields=["rate"]), "handbook")
     assert world.stats_reads == [] and world.plans == []
     assert card.items == [] and card.mode is None and card.documents is None
+
+    # The clocks alone read no count: a card with a count generation is not counted.
+    world.stats_reads.clear()
+    card = _card(_ask(fields=["clocks"]), "handbook")
+    assert card.clocks is not None and card.documents is None and card.items == []
+    assert all(read == ("clocks",) for _, read in world.stats_reads)
 
     card = _card(_ask(), "handbook")
     assert card.mode is not None and card.data_sets[0].name == "documents"

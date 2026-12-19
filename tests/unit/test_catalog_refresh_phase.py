@@ -213,10 +213,10 @@ def test_nothing_is_read_until_the_fleet_runs_the_migration(phase: _Phase) -> No
     assert tally.refreshed == 0 and not tally.behind
 
 
-def test_the_refresh_phase_runs_before_a_retag_that_takes_its_whole_budget(
-    phase: _Phase, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    owners = [_owner("a"), _owner("b"), _owner("c")]
+def _run_with_retags(
+    phase: _Phase, monkeypatch: pytest.MonkeyPatch, owners: list[Owner]
+) -> catalog_leg.Tally:
+    """`run_once` over `owners`, one at a time, the first retag running to the leg's stop."""
 
     async def found(reads: Any) -> list[Owner]:
         return owners
@@ -242,14 +242,38 @@ def test_the_refresh_phase_runs_before_a_retag_that_takes_its_whole_budget(
     monkeypatch.setattr(catalog_tags, "retag", retag)
     monkeypatch.setattr(catalog_leg, "CATALOG_CONCURRENCY", 1)
     monkeypatch.setattr(catalog_leg.metrics_gauges, "set_tags_pending", lambda n: None)
-    tally = asyncio.run(
+    return asyncio.run(
         catalog_leg.run_once(
             refresh_stop_at=phase.clock.t + 30, stop_at=phase.clock.t + 90, reads=object()
         )
     )
+
+
+def test_the_refresh_phase_runs_before_a_retag_that_takes_its_whole_budget(
+    phase: _Phase, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tally = _run_with_retags(phase, monkeypatch, [_owner("a"), _owner("b"), _owner("c")])
     assert phase.events[:3] == ["refresh:a", "refresh:b", "refresh:c"]
     assert phase.events[3:] == ["retag:a"]
     assert tally.refreshed == 3 and tally.counts()["cards_refreshed"] == 3
+
+
+@pytest.mark.parametrize(
+    ("module", "read"),
+    [(catalog_stats, "require_stats_fleet"), (catalog_store, "newest_clocks")],
+)
+def test_a_failed_stats_read_is_noted_and_the_retags_still_run(
+    phase: _Phase, monkeypatch: pytest.MonkeyPatch, module: Any, read: str
+) -> None:
+    async def fails(*_: Any) -> Any:
+        raise OverloadedError("the stats read failed")
+
+    monkeypatch.setattr(module, read, fails)
+    tally = phase.run([_owner("a")])
+    assert phase.failures == [("catalog refresh", "OverloadedError")]
+    assert tally.behind and tally.refreshed == 0 and phase.events == []
+    tally = _run_with_retags(phase, monkeypatch, [_owner("a")])
+    assert phase.events == ["retag:a"] and tally.owners == 1
 
 
 def test_a_mirrored_turn_refreshes_its_source_when_due(

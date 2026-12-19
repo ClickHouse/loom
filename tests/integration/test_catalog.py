@@ -224,7 +224,7 @@ async def test_a_stats_row_reads_back_whole_by_its_key_and_a_namespace_erasure_d
     await store.write_stats([row("count", older, item_key="channel:C1", documents=1)])
     await store.write_stats([counted, row("clocks", at, body=_standing_body(at))])
     with own_write_reads():
-        [(newest, body)] = (await store.clocks_of(org, [ns], ["src-1"])).values()
+        [(newest, body)] = (await store.newest_clocks_of(org, [ns], ["src-1"])).values()
         standing = catalog_stats.standing(body)
         assert standing.count_generation is not None
         [back] = await store.read_stats(org, [(ns, "src-1", "count", standing.count_generation.at)])
@@ -236,7 +236,7 @@ async def test_a_stats_row_reads_back_whole_by_its_key_and_a_namespace_erasure_d
     await steps_ledgers.delete_source_stats_by_namespace(org, ns)
     with own_write_reads():
         assert await store.read_stats(org, [(ns, "src-1", "count", at)]) == []
-        assert await store.clocks_of(org, [ns], ["src-1"]) == {}
+        assert await store.newest_clocks_of(org, [ns], ["src-1"]) == {}
 
 
 async def test_the_governance_pass_reads_no_clocks_row_of_a_mirror(served: Any) -> None:
@@ -263,7 +263,9 @@ async def test_the_governance_pass_reads_no_clocks_row_of_a_mirror(served: Any) 
         )
     with own_write_reads():
         assert set(await store.newest_clocks(org)) == {(ns, "shared")}
-        assert set(await store.clocks_of(org, [mirror], ["private"])) == {(mirror, "private")}
+        assert set(await store.newest_clocks_of(org, [mirror], ["private"])) == {
+            (mirror, "private")
+        }
 
 
 async def test_a_shared_source_past_its_deletion_bound_is_a_contract_incident(

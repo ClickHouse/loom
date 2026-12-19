@@ -549,8 +549,10 @@ take, so a large retag never holds a source's clocks back. A due source left mar
 pass behind. The clocks row is written at every refresh and names the item and count
 generations that stand, so a read takes their rows by key rather than grouping over every
 generation the TTL keeps; the item rows and the count rows are written only when they
-changed or the generation that stands is a day old, so the table's 7-day TTL never takes
-it.
+changed or the generation that stands is a day old. A generation stands six days at most:
+a count kept through failed count reads stops standing then, and the card answers no count
+rather than one of rows the table's 7-day TTL took. A failed read of the stats themselves
+is noted and marks the pass behind, and the retags run all the same.
 
 Counting the copies is the costly read: a `FINAL` read of the copy namespace's documents.
 Before its visits, the phase reads each copy namespace once for every due source whose

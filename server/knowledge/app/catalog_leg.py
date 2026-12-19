@@ -289,15 +289,23 @@ async def refresh_phase(found: Sequence[Owner], *, stop_at: float, tally: Tally)
     due source left marks the tally behind. One clocks read per org, and one count read
     per copy namespace for the due sources whose count is due there, before their visits;
     nothing is read or written until every live replica runs the stats table's
-    migration."""
+    migration. A failed fleet or clocks read is noted and marks the tally behind: the
+    retags run all the same."""
     keyed = [(o, _stats_key(o)) for o in found if o.source is not None]
-    if not keyed or not await catalog_stats.require_stats_fleet():
+    if not keyed:
         return
     newest: dict[StatsKey, catalog_store.Clocked] = {}
-    for org in sorted({o.org for o, _ in keyed}):
-        with sequential_reads():
-            clocks = await catalog_store.newest_clocks(org)
-        newest.update({(org, *key): clocked for key, clocked in clocks.items()})
+    try:
+        if not await catalog_stats.require_stats_fleet():
+            return
+        for org in sorted({o.org for o, _ in keyed}):
+            with sequential_reads():
+                clocks = await catalog_store.newest_clocks(org)
+            newest.update({(org, *key): clocked for key, clocked in clocks.items()})
+    except Exception as e:  # noqa: BLE001 — a failed stats read must not stop the retags
+        pass_context.note_failure(e, "catalog refresh")
+        tally.behind = True
+        return
     now = utc_now()
 
     def refreshed_at(key: StatsKey) -> datetime | None:

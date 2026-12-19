@@ -23,7 +23,7 @@ from server.knowledge.app import coverage_tally
 from server.knowledge.domain.access_list import UNREAD, AccessList, allows, from_json
 from server.knowledge.domain.document_access import fresh, source_id
 from server.knowledge.domain.serving import Serving
-from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.domain.sources import KnowledgeSource, is_worker_source
 from server.knowledge.store import mirrors as mirrors_repo
 from server.knowledge.store import source_access as store
 from server.observability import degradations
@@ -467,6 +467,15 @@ def _head_serves(head: store.ReadHead, candidate: dict[str, Any], chunks: bool) 
 def _worker_copies() -> bool:
     """Whether worker rows join the mirror's registrations: only while copies are on."""
     return settings.knowledge_source_worker_copies_enabled
+
+
+def admin_reads_listing(auth: AuthInfo | None, src: KnowledgeSource) -> bool:
+    """Whether an administrator of `src`'s namespace may be shown what its mirror's listing
+    says of it (docs/architecture/document-sources.md, exception 3): only on a deployment
+    that requires sign-in and on a call that carries a principal, since with sign-in off
+    the grant check passes any role, and never for a worker source. The caller checks the
+    admin grant itself."""
+    return settings.auth_actually_required() and auth is not None and not is_worker_source(src)
 
 
 async def has_active_mirrored_sources(org: str, namespace: str) -> bool:

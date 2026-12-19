@@ -955,13 +955,10 @@ async def _source_access(src: KnowledgeSource, caller: _Caller) -> tuple[bool, b
 
 async def _admin_reads(src: KnowledgeSource, viewer: _WorkerViewer) -> bool:
     """Whether the caller reads `src` as an administrator of its namespace: who connected
-    it, and the listing state of a source no person owns. Never with sign-in off or on
-    a call that carries no principal, which the grant check passes; never for a worker
-    source; and only on a request that can be marked, as the worker binding an
-    administrator is shown."""
-    if not settings.auth_actually_required() or current_auth() is None:
-        return False
-    if domain.is_worker_source(src):
+    it, and the listing state of a source no person owns. Only where an administrator may
+    read a listing at all (`source_access.admin_reads_listing`), and only on a request
+    that can be marked, as the worker binding an administrator is shown."""
+    if not source_access.admin_reads_listing(current_auth(), src):
         return False
     return request_work.mark_mirrored() and await viewer.admin(src)
 

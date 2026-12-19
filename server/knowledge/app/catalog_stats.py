@@ -10,8 +10,10 @@ mirror, so nothing derived from a mirror leaves it. A generation is one `compute
 The clocks row is written every refresh and names the item and count generations that
 stand (`Standing`), so a read takes their rows by key; the item rows and the count rows
 are each written only when they changed (their digest) or the generation that stands is
-older than STATS_REWRITE_S, so an unchanged source writes one row a refresh and the
-table's TTL never takes a generation that stands.
+older than STATS_REWRITE_S, so an unchanged source writes one row a refresh. A generation
+stands for STANDS_MAX_S at most, a day short of the table's TTL: a count kept through
+failed count reads stops standing then, and a read takes no generation older, so the TTL
+never takes the rows of a generation that stands.
 
 The copies are counted again only when their namespace changed since the last count (its
 mark, `catalog_store.copies_mark`: a write or a delete there moves it) or that count is
@@ -63,6 +65,8 @@ from server.settings import settings
 ROUTE = "knowledge.catalog.refresh"
 STATS_ROWS_MAX = 20_000  # not a setting: item and access-list groups one source's count reads
 STATS_REWRITE_S = 86_400  # not a setting: an unchanged generation is rewritten daily, in the TTL
+STATS_TTL_S = 7 * 86_400  # not a setting: the stats table's TTL, which its migration sets
+STANDS_MAX_S = STATS_TTL_S - 86_400  # not a setting: a generation stands a day short of the TTL
 REFRESH_AFTER_S = 900  # not a setting: the worker's cadence; a newer clocks row is not refreshed
 CLOCKS: tuple[ClockName, ...] = get_args(ClockName)
 CHAT_KIND = "slack"
@@ -224,6 +228,23 @@ class Standing:
         """The count generation that stands; None before a count, or after one that found
         too many groups."""
         return self.counts.generation if self.counts is not None else None
+
+
+def stands(g: Generation | None, now: datetime) -> Generation | None:
+    """`g` while it stands: younger than STANDS_MAX_S, so the table's TTL is a day or more
+    from taking its rows; None after, and for none."""
+    if g is None or now - g.at >= timedelta(seconds=STANDS_MAX_S):
+        return None
+    return g
+
+
+def kept(last: CountRead | None, now: datetime) -> CountRead | None:
+    """The last count when no count is read now: none once its generation no longer
+    stands (`stands`), so the card answers no count rather than one of rows the TTL took,
+    and the next refresh counts again."""
+    if last is not None and last.generation is not None and stands(last.generation, now) is None:
+        return None
+    return last
 
 
 def _generation(raw: Any) -> Generation | None:
@@ -395,7 +416,7 @@ async def count_owners(
 @dataclass(frozen=True, slots=True)
 class RefreshResult:
     rows: int = 0  # rows the generation wrote
-    counts: str = ""  # read | kept | too_many; '' when nothing was refreshed
+    counts: str = ""  # read | kept | expired | too_many; '' when nothing was refreshed
 
 
 async def _state(src: KnowledgeSource, at: str) -> dict[str, Any]:
@@ -446,7 +467,7 @@ async def refresh(
     at = owner.copies[0]
     mirrored = src.access != NAMESPACE_ACCESS
     now = now.replace(microsecond=now.microsecond // 1000 * 1000)  # the column's precision
-    newest = (await catalog_store.clocks_of(src.org, [at], [src.source_id])).get(
+    newest = (await catalog_store.newest_clocks_of(src.org, [at], [src.source_id])).get(
         (at, src.source_id)
     )
     if only_due and not refresh_due(newest[0] if newest else None, now):
@@ -501,7 +522,8 @@ async def refresh(
     if counted is None and read_counts:
         found = await count_owners(src.org, at, [(owner, before.counts)], now)
         counted = found.get(src.source_id)
-    last, result = before.counts, "kept"
+    last = kept(before.counts, now)
+    result = "kept" if last is before.counts else "expired"
     if counted is not None and counted.groups is None:
         last, result = CountRead(counted.read_at, counted.mark, None), "too_many"
     elif counted is not None and counted.groups is not None:

@@ -524,8 +524,8 @@ async def read_stats(
     org: str, generations: Sequence[GenerationKey], *, ch: _CHClient | None = None
 ) -> list[StatRow]:
     """The rows of `generations`, each named by its exact key, which the source's newest
-    clocks row holds (`clocks_of`), in key order: at most STATS_READ_MAX + 1, so the caller
-    tells a read STATS_READ_MAX cut."""
+    clocks row holds (`newest_clocks_of`), in key order: at most STATS_READ_MAX + 1, so
+    the caller tells a read STATS_READ_MAX cut."""
     if not generations:
         return []
     keys = sorted(set(generations))
@@ -553,23 +553,34 @@ async def read_stats(
 Clocked = tuple[datetime, str]
 
 
-def _newest_clocks_sql(where: str) -> str:
+def _newest_clocks_where(where: str) -> str:
+    """A WHERE clause that keeps the newest clocks row of each (namespace, source id) that
+    `where` keeps: the newest times are found over the key's columns, then the body is read
+    of those rows alone, never of the older rows the TTL keeps."""
+    clocks = f"org = {{org:String}} AND kind = 'clocks' AND {where}"
     return (
-        "SELECT namespace, source_id, max(computed_at) AS newest,"
-        " argMax(body, computed_at) AS newest_body"
-        f" FROM {TABLE_STATS} WHERE org = {{org:String}} AND kind = 'clocks' AND {where}"
-        " GROUP BY namespace, source_id LIMIT {limit:UInt32}"
+        f"{clocks} AND (namespace, source_id, computed_at) IN ("
+        f"SELECT namespace, source_id, max(computed_at) FROM {TABLE_STATS} WHERE {clocks}"
+        " GROUP BY namespace, source_id)"
+    )
+
+
+def _newest_clocks_sql(where: str) -> str:
+    # A clocks row written twice (an insert retried) is one row: its versions are equal.
+    return (
+        f"SELECT namespace, source_id, computed_at, body FROM {TABLE_STATS}"
+        f" WHERE {_newest_clocks_where(where)}"
+        " LIMIT 1 BY namespace, source_id LIMIT {limit:UInt32}"
     )
 
 
 def _clocked(rows: Sequence[Mapping[str, Any]]) -> dict[tuple[str, str], Clocked]:
     return {
-        (str(r["namespace"]), str(r["source_id"])): (r["newest"], str(r["newest_body"]))
-        for r in rows
+        (str(r["namespace"]), str(r["source_id"])): (r["computed_at"], str(r["body"])) for r in rows
     }
 
 
-async def clocks_of(
+async def newest_clocks_of(
     org: str,
     namespaces: Sequence[str],
     source_ids: Sequence[str],
@@ -631,17 +642,14 @@ async def contract_incidents(
     `scope_params` (`collection_clause`), Loom's text, never a caller's. Whether each
     source is still active is the caller's to read, which cuts the rows to its own
     bound once the inactive ones are left out."""
+    newest = _newest_clocks_where(f"namespace = home_namespace AND {not_reserved_sql()}{scope}")
     rows = await (ch or _default_client()).query_all(
         "SELECT namespace, source_id, source_name, 'deletion_lag' AS reason,"
         " toString(JSONExtractUInt(body, 'clocks', 'deletion', 'bound_s')) AS detail,"
-        " computed_at FROM ("
-        " SELECT namespace, source_id, source_name, body, computed_at"
-        f" FROM {TABLE_STATS}"
-        " WHERE org = {org:String} AND kind = 'clocks' AND namespace = home_namespace"
-        f" AND {not_reserved_sql()}{scope}"
-        " ORDER BY computed_at DESC LIMIT 1 BY namespace, source_id)"
-        " WHERE JSONExtractBool(body, 'deletion_incident')"
-        " ORDER BY computed_at DESC, namespace, source_name LIMIT {n:UInt32}",
+        f" computed_at FROM {TABLE_STATS} WHERE {newest}"
+        " AND JSONExtractBool(body, 'deletion_incident')"
+        " ORDER BY computed_at DESC, namespace, source_name"
+        " LIMIT 1 BY namespace, source_id LIMIT {n:UInt32}",
         params={**scope_params, "org": org, "n": CARDS_FLEET_READ},
     )
     return [dict(r) for r in rows]

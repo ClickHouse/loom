@@ -1836,7 +1836,8 @@ An item of a mirrored source shows as its copies' access lists allow:
 | Anyone else                              | nothing: the item is not listed, nor counted in `documents` |
 
 A namespace admin's view by name holds codes of the source's listing, so for a connected
-source, whose codes are its owner's, a namespace admin sees what any reader sees.
+source, whose codes are its owner's, and for a worker's source, a namespace admin sees what
+any reader sees. So does every caller on a deployment that does not require sign-in.
 
 | Clock             | Its evidence                                                              | Past its bound                                                                                  |
 | ----------------- | ------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |

@@ -382,8 +382,10 @@ def merge_card(
     )
 
 
-# The mirrored-item rule (docs/architecture/document-sources.md, The catalogue).
-Visibility = Literal["full", "name_only", "hidden"]
+# The mirrored-item rule (docs/architecture/document-sources.md, The catalogue): an item
+# shown is `full` or `name_only`; a `hidden` one is left out.
+ShownVisibility = Literal["full", "name_only"]
+Visibility = Literal[ShownVisibility, "hidden"]
 
 
 @dataclass(frozen=True, slots=True)

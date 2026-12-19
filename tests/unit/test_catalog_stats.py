@@ -70,7 +70,7 @@ class _Stores:
     lags: list[tuple[str, float]] = field(default_factory=list)
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> _Stores:
-        async def clocks_of(org: str, namespaces: Any, ids: Any) -> Any:
+        async def newest_clocks_of(org: str, namespaces: Any, ids: Any) -> Any:
             [ns], [sid] = namespaces, ids
             return {(ns, sid): self.newest} if self.newest else {}
 
@@ -94,7 +94,7 @@ class _Stores:
             self.written.extend(dict(r) for r in rows)
 
         store = catalog_stats.catalog_store
-        monkeypatch.setattr(store, "clocks_of", clocks_of)
+        monkeypatch.setattr(store, "newest_clocks_of", newest_clocks_of)
         monkeypatch.setattr(store, "copies_mark", copies_mark)
         monkeypatch.setattr(store, "count_rows", count_rows)
         monkeypatch.setattr(store, "write_stats", write_stats)
@@ -288,6 +288,28 @@ def test_a_count_read_by_the_caller_is_used_and_none_is_read(stores: _Stores) ->
     stores.written.clear()
     assert _refresh(_source(), read_counts=False).counts == "kept"
     assert stores.count_reads == []
+
+
+def test_a_count_kept_through_failed_reads_stops_standing_a_day_before_the_ttl(
+    stores: _Stores,
+) -> None:
+    """A pass whose count read failed hands no count: the one that stands is kept until
+    its generation is STANDS_MAX_S old. Then the clocks row names none, so the card
+    answers no count rather than one of rows the TTL took, and the next refresh counts."""
+    stores.groups = [_group("channel:C1", 3)]
+    _refresh(_source())
+    stores.refreshed(NOW)
+    almost = NOW + timedelta(seconds=catalog_stats.STANDS_MAX_S - 1)
+    assert _refresh(_source(), now=almost, read_counts=False).counts == "kept"
+    assert stores.clocks()["counts"]["at"] == NOW.isoformat()
+    stores.refreshed(almost)
+    expired = NOW + timedelta(seconds=catalog_stats.STANDS_MAX_S)
+    assert _refresh(_source(), now=expired, read_counts=False).counts == "expired"
+    assert stores.clocks()["counts"] is None
+    assert catalog_stats.STANDS_MAX_S < catalog_stats.STATS_TTL_S
+    stores.refreshed(expired)
+    assert _refresh(_source(), now=expired + timedelta(minutes=15)).counts == "read"
+    assert stores.clocks()["counts"]["at"] is not None
 
 
 def test_one_read_counts_every_due_owner_of_a_namespace(
