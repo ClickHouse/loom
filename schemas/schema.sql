@@ -23,6 +23,7 @@
 -- Counts: 279 tables + 6 views + 26 materialized views.
 -- Counts: 280 tables + 6 views + 26 materialized views.
 -- Counts: 280 tables + 8 views + 26 materialized views.
+-- Counts: 281 tables + 8 views + 26 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
@@ -34,6 +35,7 @@ CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 -- Tables (277)
 -- Tables (279)
 -- Tables (280)
+-- Tables (281)
 -- ======================================================================
 
 -- loom.acl_versions
