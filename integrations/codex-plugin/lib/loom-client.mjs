@@ -33,7 +33,7 @@ import { fileURLToPath } from "node:url";
 // than that, and a shorter grace would kill a fire-and-forget post before it
 // left a slow link.
 import { DEFAULT_BOUND_MS, boundMs, rttCachePath } from "./hook-bounds.mjs";
-import { INVISIBLE_CLASS, readReference } from "./code-shunt.mjs";
+import { identityParts, INVISIBLE_CLASS } from "./code-shunt.mjs";
 import { withoutTrailingSlashes } from "./end-strip.mjs";
 import { hookClient } from "./hook-client.mjs";
 import { readStdinText } from "./hook-stdin.mjs";
@@ -686,22 +686,18 @@ export function resolveProject(cwd, { top } = {}) {
 // and the readers can scope on it. The normalisation folds every URL shape of
 // one repository onto one string: scheme, user, `.git`, trailing slash and
 // case are dropped; ssh `host:owner/name` and https `host/owner/name` agree.
-// The remote is read without the user info of a URL (`readReference`): the
-// string the id is a digest of, the slug and `host/owner/name` hold none.
+// The remote is reduced by the server's rule for a reference (`identityParts`
+// in lib/code-shunt.mjs): read without the user info of a URL, and with no
+// identity when a part of its reduction holds an `@`, a `?` or a `#`. The
+// string the id is a digest of, the slug and `host/owner/name` hold none of
+// the three, so the id is the one the server derives from the same remote.
 
-/** {id, slug, canonical} for a git remote URL read as a repository reference
- *  (`readReference`: without its user info), or null when it has no
- *  host/owner/name or is longer than a reference may be. */
+/** {id, slug, canonical} for a git remote URL read as a repository reference:
+ *  `host/owner/name`, the first three of its `identityParts`, and the id, 10
+ *  hex of sha256 over that text. null when the remote has no repository
+ *  identity, names no host/owner/name or is longer than a reference may be. */
 export function repoIdentity(remoteUrl) {
-  let u = readReference(remoteUrl);
-  if (!u) return null;
-  u = u.replace(/^[a-z+]+:\/\//i, ""); // https://, ssh://, git+ssh://
-  u = u.replace(/^[^@/]+@/, ""); // git@ / user@
-  u = u.replace(/:(\d+)?\//, "/"); // host:port/ → host/ ; host:owner → host/owner
-  u = u.replace(/:/, "/");
-  u = withoutTrailingSlashes(u).replace(/\.git$/i, "");
-  u = withoutTrailingSlashes(u).toLowerCase();
-  const parts = u.split("/").filter(Boolean);
+  const parts = identityParts(remoteUrl);
   if (parts.length < 3) return null;
   const canonical = parts.slice(0, 3).join("/");
   const id = createHash("sha256").update(canonical).digest("hex").slice(0, 10);
