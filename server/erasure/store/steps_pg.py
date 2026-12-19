@@ -1029,13 +1029,13 @@ async def documents_in_clickhouse(
 
 def _kept_by_address(namespace: str) -> tuple[str, dict[str, Any], frozenset[str]]:
     """How the evidence read of `namespace` leaves out the addresses the current filter
-    keeps by address (an `exclude` filter with no hash, `HeldScope.by_address`): the
-    fragment (leading ` AND`) and parameters that leave them out in the statement, with
-    no address left for the reader, where they fit HELD_PARAMS parameters, as a
-    document statement's filter does; past that no fragment, and the addresses for the
-    reader to drop from each page. ('', {}, no address) under any other filter."""
+    keeps by address (`HeldScope.by_address`): the fragment (leading ` AND`) and
+    parameters that leave them out in the statement, with no address left for the
+    reader, where they fit HELD_PARAMS parameters, as a document statement's filter
+    does; past that no fragment, and the addresses for the reader to drop from each
+    page. ('', {}, no address) under any other filter."""
     f = current_doc_filter()
-    if f is None or f.mode != "exclude" or f.doc_keys:
+    if f is None or not f.by_address:
         return "", {}, frozenset()
     uris = sorted({uri for ns, uri in f.docs if ns == namespace})
     if not uris:

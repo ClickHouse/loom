@@ -188,6 +188,7 @@ def test_the_evidence_read_under_a_filter_by_address_names_no_id_at_an_address_i
         mode="exclude",
         docs=(("legal", "doc://kept-1"), ("legal", "doc://kept-2")),
         namespaces=("legal",),
+        by_address=True,
     )
 
     async def collect() -> list[tuple[str, str]]:

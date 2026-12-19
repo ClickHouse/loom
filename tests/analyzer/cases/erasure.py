@@ -254,7 +254,9 @@ async def _census_and_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         # the statement of a namespace leaves out the addresses the filter keeps.
         from server.erasure.domain.held_scope import DocFilter
 
-        kept = DocFilter(mode="exclude", docs=tuple((ns, "doc://held") for ns in names))
+        kept = DocFilter(
+            mode="exclude", docs=tuple((ns, "doc://held") for ns in names), by_address=True
+        )
         with erasure_mutations.doc_filter_scope(kept):
             async for _ in steps_pg.documents_in_clickhouse(ORG, names, None, ch=ch):
                 pass
