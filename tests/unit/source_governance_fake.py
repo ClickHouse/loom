@@ -165,12 +165,14 @@ class GovWorld:
         rule_id: str = "",
         note: str = "",
         created_ago: timedelta = timedelta(hours=1),
+        reason: str = "",
     ) -> str:
-        """An active rule row of the live source id, as `set_rules` writes it."""
+        """An active rule row of the live source id, as `set_rules` writes it; `reason`: a
+        `document` rule's, '' as a row written before reasons were recorded holds it."""
         rule_kind, stored, keys = parse_rule(src.kind, kind, value, note)
         numbers = [rule_number(r["rule_id"]) for r in self.rules if r["source_name"] == src.name]
         rule_id = rule_id or f"r_{max(numbers, default=0) + 1}"
-        rule = Rule(rule_id, rule_kind, stored, keys, note, "", self.now - created_ago)
+        rule = Rule(rule_id, rule_kind, stored, keys, note, "", self.now - created_ago, reason)
         self.rules.append(
             store_rules.rule_row(src, rule, actor="human:ana@acme.com", version=self.version())
         )

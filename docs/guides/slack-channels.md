@@ -16,7 +16,8 @@ adds the source on the dashboard, the server CLI, HTTP and the SDKs.
 |                                                                                                          | A channel shared with another organisation             |
 
 A thread started before a channel's window is never read, even when people reply to it
-later. The window is fixed once the source is added.
+later. The window can be widened or narrowed later
+([change how far back a source reads](#change-how-far-back-a-source-reads)).
 
 ## 1. Create an internal app
 
@@ -83,9 +84,9 @@ For a source of the namespace titled Engineering, read back 30 days, the notice 
 Loom now reads the public messages of this channel, including threads started in the
 30 days before today, so that people and agents with access to Engineering in Loom can
 search and cite them. A language model reads them to find decisions. Loom keeps the
-messages while they are in Slack, and removes any message deleted here. To have a
-thread excluded or your words removed, reply to the person who posted this. If you use
-Loom, you can also choose Ask to remove… on the thread.
+messages, and removes any message deleted here unless it is older than every message
+Slack still shows. To have a thread excluded or your words removed, reply to the person
+who posted this. If you use Loom, you can also choose Ask to remove… on the thread.
 ```
 
 The notice follows the source's options:
@@ -94,9 +95,13 @@ The notice follows the source's options:
   of this channel posted from now on, so that …".
 - With decision mining off (`mine_decisions: false`), the sentence about the language
   model is left out.
-- Without a retention period, Loom keeps the messages while they are in Slack, as above.
-  With one, the sentence reads "Loom keeps a thread for 90 days after its last message,
-  and removes any message deleted here."
+- Without a retention period, Loom keeps the messages, as above. With one, the sentence
+  reads "Loom keeps a thread for 90 days after its last message, and removes any message
+  deleted here unless it is older than every message Slack still shows." That exception
+  is the one in [Copies Slack no longer returns](#copies-slack-no-longer-returns).
+- With a retention period shorter than `backfill_days`, the first sentence still names
+  `backfill_days`, though reading stops at the retention's cut-off: a retention changed
+  later asks for no new notice, so Loom never reads further back than the notice says.
 - With an opt-out reaction, the notice adds "To exclude a thread from Loom, add the
   :no_entry_sign: reaction to its first message."
 
@@ -171,8 +176,10 @@ Retry once every Loom process runs the new build: until then `add` answers 503
 `OVERLOADED`.
 
 `backfill_days` is how many days before each channel is added its threads are also read,
-0 to 365, 30 by default. It applies to channels added later too, and is fixed once the
-source is added. A source holds 1 to 50 channels.
+0 to 3,650, 30 by default. It applies to channels added later and to Read again too, and
+`knowledge.source.update` changes it. A window above 365 days waits until every Loom
+process runs the build that knows the wider bound: until then the call answers 503
+`OVERLOADED`. A source holds 1 to 50 channels.
 
 An agent on MCP can neither add a source nor confirm that members were told. MCP serves
 no `knowledge.source.add`, since its input carries the bot token, and refuses
@@ -192,6 +199,71 @@ loom knowledge source update --namespace eng --name eng-slack \
 prints the notice and the command to run once it is posted, ending in
 `--members-notified`. Removing a channel needs no notice: give its link with
 `--remove-link`.
+
+## Change how far back a source reads
+
+A wider window changes the notice, so it asks for the notice the same way, in every
+channel the source reads. On the dashboard, **Edit items** holds the window ("Read threads
+started up to N days before each channel was added"): a wider one is checked, shows the
+notice and saves once the box is ticked; a narrower one saves at once. With the server
+CLI:
+
+```bash
+loom knowledge source update --namespace eng --name eng-slack --backfill-days 400
+```
+
+prints the notice and the command to run once it is posted, ending in
+`--members-notified`. Over HTTP, send `backfill_days` to `knowledge.source.update`; a wider
+one without `members_notified: true` is answered `BAD_CONFIG` `members_not_notified`, with
+`detail.notice` and each channel to post it in (`detail.channels`). The answer carries the
+stored `backfill_days` and `read_floor_days`.
+
+Each channel keeps the time reading started (`read_from`), so its window moves by the
+difference. A wider window is read over the next daily reads, down to the new floor; under
+a retention shorter than both windows every floor stays at the retention's cut-off, and
+nothing more is read. A narrower one reads no new thread below its floor and removes none
+that Loom holds: those are still followed, so the daily read lists down to the oldest of
+them ([sizing](#sizing)).
+
+### How far back each channel reads
+
+A channel reads back to its read floor: `backfill_days` before its `read_from`, or the
+retention's cut-off when that is later. `knowledge.source.list` and
+`knowledge.source.inspect` answer, for a caller shown the source's items:
+
+| Field                          | What it says                                                                                         |
+| ------------------------------ | ---------------------------------------------------------------------------------------------------- |
+| `read_floor_days`              | The window, or the retention when shorter, which counts back from today.                             |
+| `channels[].read_floor`        | The UTC day the channel reads back to.                                                               |
+| `channels[].oldest_seen`       | The oldest UTC day Slack returned for the channel in its last completed daily read; `""` before one. |
+| `channels[].beyond_api_window` | Copies older than what Slack still returns that Loom keeps, as that read counted them.               |
+
+The dashboard's source details show the same per channel: "Reading back to", "Oldest
+seen", and "N copies kept that Slack no longer returns". The server CLI's
+`loom knowledge source inspect` prints `read_floor_days` with the source's settings, and
+each channel's read floor, oldest seen day and kept copies after its `read_from`.
+
+### Copies Slack no longer returns
+
+Slack can stop returning a channel's older messages, for example under the workspace's
+plan or message retention settings. A stored copy Slack no longer lists is removed only
+while Slack still returns an older message of its channel: Loom asks Slack for the newest
+message older than the copy, once per channel and turn for every older copy. When Slack
+returns none, the copy stays until an exclusion rule, retention, a privacy removal (the
+channel turned private, shared or deleted) or a re-import removes it, and the reply
+re-reads skip it. A channel-day whose first messages Slack no longer returns is kept as
+stored in the same way, not written again with only its later messages. The exception
+is a message at or after the oldest one Slack still shows that was deleted in Slack,
+carries the opt-out reaction or is dropped by a rule: the day is then written again with
+only what Slack still shows, so that message leaves, and the earlier messages leave with
+it.
+
+So under Slack message retention every copy older than Slack's cut-off stays in Loom,
+though Slack deleted it, and a deleted thread older than every message Slack still
+returns stays too, since Loom cannot tell that deletion from the end of Slack's history.
+The notice tells the members so. To have Loom remove such copies about when Slack does,
+set the source's retention to Slack's retention period (Loom counts it from a thread's
+last message); to remove one copy, exclude it with a rule.
 
 ## Retention, exclusion rules and the opt-out reaction
 
@@ -266,23 +338,23 @@ agent on MCP cannot set a reaction: MCP refuses `optout_reaction` with `OP_NOT_O
 
 ## Refusals
 
-| Answer                                           | Why                                                                                                                                                         |
-| ------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `BAD_CONFIG`, `reason` `members_not_notified`    | `members_notified` is missing: post `detail.notice` in each channel, then send it as `true`.                                                                |
-| `BAD_CONFIG`, `reason` `scope_missing`           | An opt-out reaction on a token without `reactions:read`.                                                                                                    |
-| `CONFIRM_REQUIRED`                               | A new opt-out reaction without `confirm`: send the source's name; `detail.documents` is how many documents the source holds.                                |
-| `RULE_UNCHECKABLE`                               | A rule by email or name on a token without `users:read.email` or `users:read` (`detail.missing_scope`).                                                     |
-| `BACKEND_UNAVAILABLE`                            | The namespace's title could not be read, so the notice could not be built and the confirmed call wrote nothing: retry.                                      |
-| `CREDENTIAL_REFUSED`, `reason` `scope_refused`   | The token holds a scope Loom does not allow (`detail.scope`).                                                                                               |
-| `CREDENTIAL_REFUSED`, `reason` `scope_missing`   | The token lacks `channels:history` or `channels:read` (`detail.scope`).                                                                                     |
-| `CREDENTIAL_REFUSED`, `reason` `scopes_unknown`  | Slack did not say which scopes the token holds.                                                                                                             |
-| `CREDENTIAL_REFUSED`, `reason` `org_install`     | The app is installed for a whole Enterprise org.                                                                                                            |
-| `CREDENTIAL_REFUSED`, `reason` `rotating_token`  | Token rotation is on for the app.                                                                                                                           |
-| `CREDENTIAL_REFUSED`, `reason` `not_a_bot_token` | The credential is not an `xoxb-` token.                                                                                                                     |
-| `CREDENTIAL_REFUSED`, `reason` `other_workspace` | The token belongs to another workspace than the source's.                                                                                                   |
-| `SOURCE_UNREACHABLE`, `detail.channels`          | Each channel that cannot be read: `not_in_channel` (invite `@<detail.bot_name>`), `channel_private`, `channel_external`, `channel_not_found` or `archived`. |
-| `SOURCE_UNREACHABLE`, `reason` `rate_limited`    | Slack limited the requests, or the source's upstream budget refused one for longer than the check waits: retry after `detail.retry_after_s`.                |
-| 503 `OVERLOADED`                                 | Not every Loom process runs the build that knows Slack sources yet.                                                                                         |
+| Answer                                           | Why                                                                                                                                                                |
+| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `BAD_CONFIG`, `reason` `members_not_notified`    | `members_notified` is missing on an add, an added or read-again channel, or a wider `backfill_days`: post `detail.notice` in each channel, then send it as `true`. |
+| `BAD_CONFIG`, `reason` `scope_missing`           | An opt-out reaction on a token without `reactions:read`.                                                                                                           |
+| `CONFIRM_REQUIRED`                               | A new opt-out reaction without `confirm`: send the source's name; `detail.documents` is how many documents the source holds.                                       |
+| `RULE_UNCHECKABLE`                               | A rule by email or name on a token without `users:read.email` or `users:read` (`detail.missing_scope`).                                                            |
+| `BACKEND_UNAVAILABLE`                            | The namespace's title could not be read, so the notice could not be built and the confirmed call wrote nothing: retry.                                             |
+| `CREDENTIAL_REFUSED`, `reason` `scope_refused`   | The token holds a scope Loom does not allow (`detail.scope`).                                                                                                      |
+| `CREDENTIAL_REFUSED`, `reason` `scope_missing`   | The token lacks `channels:history` or `channels:read` (`detail.scope`).                                                                                            |
+| `CREDENTIAL_REFUSED`, `reason` `scopes_unknown`  | Slack did not say which scopes the token holds.                                                                                                                    |
+| `CREDENTIAL_REFUSED`, `reason` `org_install`     | The app is installed for a whole Enterprise org.                                                                                                                   |
+| `CREDENTIAL_REFUSED`, `reason` `rotating_token`  | Token rotation is on for the app.                                                                                                                                  |
+| `CREDENTIAL_REFUSED`, `reason` `not_a_bot_token` | The credential is not an `xoxb-` token.                                                                                                                            |
+| `CREDENTIAL_REFUSED`, `reason` `other_workspace` | The token belongs to another workspace than the source's.                                                                                                          |
+| `SOURCE_UNREACHABLE`, `detail.channels`          | Each channel that cannot be read: `not_in_channel` (invite `@<detail.bot_name>`), `channel_private`, `channel_external`, `channel_not_found` or `archived`.        |
+| `SOURCE_UNREACHABLE`, `reason` `rate_limited`    | Slack limited the requests, or the source's upstream budget refused one for longer than the check waits: retry after `detail.retry_after_s`.                       |
+| 503 `OVERLOADED`                                 | Not every Loom process runs the build that knows Slack sources yet, or, for a `backfill_days` above 365, the build that knows the wider bound.                     |
 
 ## Sync
 
@@ -395,14 +467,24 @@ a pass, its follow times fall behind, and the alert `LoomSlackFollowBehind` fire
   more sources per token;
 - lower `knowledge_source_sync_full_interval_seconds`, so each channel's daily read
   starts sooner;
-- set a retention period: a channel's daily read then lists only the days it keeps.
+- set a retention period: a channel's daily read lists no day before its cut-off,
+  where a narrower `backfill_days` still lists down to the oldest copy Loom holds.
 
-A channel's daily read lists every message since the channel was added, or since the
-retention's cut-off, so an old, busy source without retention needs more turns for it as
-it ages. Writes count against
-`knowledge_source_sync_documents_per_pass` (40 by default) with every other source's: a
-busy thread is rewritten at most once an hour, and the first reading of a channel's
-earlier threads writes them all. Set it to what the other sources need plus about 20
-for each busy Slack source, and about N / 60 more while the first reading of N earlier
+A channel's daily read lists every message down to its read floor, `backfill_days` before
+the channel was added or the retention's cut-off when later, and further down to the
+oldest copy Loom holds of the channel, never past that cut-off. So a long window, or an
+old, busy source without retention, needs more turns for it as it ages, and narrowing a
+window does not shorten its reads while the older copies stay: a narrower window removes
+none of them. A history call returns at most 999 messages: a channel with 25 messages a
+day and a 3,650-day window without retention lists about 91,000 messages every day, some
+90 calls where a channel added today with a 30-day window takes one. A daily read that
+does not finish within `knowledge_source_sync_full_interval_seconds` goes on in later
+turns, so the next one starts late, `slack_changes_reflected_at` falls behind, and the
+Sources row warns once it is more than 26 hours old. Set a retention period to bound such
+a source's daily reads. Writes count against `knowledge_source_sync_documents_per_pass`
+(40 by default) with every other source's: a busy thread is rewritten at most once an
+hour, and the first reading of a channel's earlier threads writes them all, as does the
+reading a wider window starts. Set it to what the other sources need plus about 20 for
+each busy Slack source, and about N / 60 more while the first reading of N earlier
 threads and days runs. When sources stop at the per-pass document limit (`cut_reason`
 `documents`), raise it.

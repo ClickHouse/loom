@@ -276,7 +276,7 @@ def _delete_sentence(row: Row, s: Mapping[str, Any], at: str, passed: str, who: 
     if reason == "excluded":
         return f"Excluded from {_line(s.get('source_name'))} on {at}"
     if reason == "removed":
-        return f"Retired with its source on {at}"
+        return f"Retired {cause_by('source_removed')} on {at}"
     if reason == "legal_hold_released":
         return f"Deleted after its legal hold was released on {at}{passed}"
     if reason in ("expired", "revoked"):

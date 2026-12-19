@@ -124,11 +124,10 @@ software under `/opt/homebrew` and `/usr/local` (its `Cellar`, `opt`, `lib` and 
 `var` or `etc`), and none under `LOOM_EXTRACTOR_PRIVATE_DIR`, wherever it is: the user's home directory, temporary
 files, the shared user folder, the volumes under `/System/Volumes` and other volumes stay closed to it. It reads only
 the metadata of a symbolic link on the way to a directory Python loads it from (uv names an interpreter through one),
-which Seatbelt needs to follow the link. The service applies the profile in a throwaway child at start, reads a module
-of the standard library under it, and refuses to start where either fails. The CPU,
-file-size and core-dump limits hold as on Linux; the process limit stops a new process but not a thread, which macOS
-does not count there. The service reads each child's physical footprint every 10 ms and kills one past
-`LOOM_EXTRACTOR_MEMORY_MB`.
+which Seatbelt needs to follow the link. The service applies the profile in a throwaway child at start, imports a
+module of the standard library under it, and refuses to start where either fails. The CPU, file-size and core-dump
+limits hold as on Linux; the process limit stops a new process but not a thread, which macOS does not count there.
+The service reads each child's physical footprint every 10 ms and kills one past `LOOM_EXTRACTOR_MEMORY_MB`.
 
 On Windows the service builds a temporary copy of Python and the parser packages for
 an AppContainer. The container has read and execute access to that copy and no network

@@ -320,8 +320,10 @@ func (c *clientTransport) callWithRetry(
 	_, callerKey := ctx.Value(idempotencyKeyContextKey{}).(string)
 	mayHaveRun := false
 	defer func() {
-		// A new call generates a new key, so it cannot replay an uncertain write.
-		if e, ok := result.(*Error); ok && policy.replayable() && !callerKey && mayHaveRun {
+		// A new call generates a new key, so it cannot replay an uncertain write. An
+		// operation the server keeps no replay of runs again on any resend: the server's
+		// Retryable stands.
+		if e, ok := result.(*Error); ok && policy.deduplicated() && !callerKey && mayHaveRun {
 			e.Retryable = false
 		}
 	}()
@@ -348,7 +350,7 @@ func (c *clientTransport) callWithRetry(
 		mayHaveRun = mayHaveRun || requestMayHaveRun(e)
 		// A receipt's refusal does not prove the original write was refused.
 		if e.redirected && (retry.RetryTimeouts == RetryTimeoutNever ||
-			!policy.replayable() && retry.RetryTimeouts != RetryTimeoutAlways) {
+			!policy.resendable() && retry.RetryTimeouts != RetryTimeoutAlways) {
 			e.Retryable = false
 			return err
 		}
@@ -371,7 +373,7 @@ func (c *clientTransport) callWithRetry(
 		if e.Status == 0 && e.cause != nil {
 			allowed = retry.retryNetwork(e.cause, policy)
 			e.Retryable = failedDial(e.cause) ||
-				(policy.replayable() || retry.RetryTimeouts == RetryTimeoutAlways) && ambiguousNetwork(e.cause)
+				(policy.resendable() || retry.RetryTimeouts == RetryTimeoutAlways) && ambiguousNetwork(e.cause)
 		}
 		delay, withinBudget := retry.delay(attempt, slept, e.retryHint)
 		if !allowed || !withinBudget {

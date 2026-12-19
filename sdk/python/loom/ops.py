@@ -46,6 +46,9 @@ class OpSpec:
     every_agent: bool = False
     # The op's contract number (`Operation.contract`); 0 while its schema is not pinned.
     contract: int = 0
+    # False: the server keeps no answer of a keyed call (`Operation.replays`), so a
+    # resend under the same key runs the op again. A read-only op keeps none either.
+    replays: bool = True
 
 
 OpName = Literal[
@@ -1174,6 +1177,7 @@ OPS: dict[str, OpSpec] = {
         300,
         False,
         False,
+        replays=False,
     ),
     "agents.connected": OpSpec(
         "agents.connected",
@@ -1198,6 +1202,7 @@ OPS: dict[str, OpSpec] = {
         30000,
         False,
         False,
+        replays=False,
     ),
     "audit.list": OpSpec(
         "audit.list",
@@ -2778,6 +2783,7 @@ OPS: dict[str, OpSpec] = {
         True,
         False,
         client_timeout_s=60,
+        replays=False,
     ),
     "erasure.status": OpSpec(
         "erasure.status",
@@ -2982,6 +2988,7 @@ OPS: dict[str, OpSpec] = {
         3000,
         True,
         False,
+        replays=False,
     ),
     "grants.list": OpSpec(
         "grants.list",
@@ -3198,6 +3205,7 @@ OPS: dict[str, OpSpec] = {
         2000,
         True,
         False,
+        replays=False,
     ),
     "instance.bundle.put_part": OpSpec(
         "instance.bundle.put_part",
@@ -3210,6 +3218,7 @@ OPS: dict[str, OpSpec] = {
         2000,
         True,
         False,
+        replays=False,
     ),
     "instance.export": OpSpec(
         "instance.export",
@@ -3222,6 +3231,7 @@ OPS: dict[str, OpSpec] = {
         200,
         True,
         False,
+        replays=False,
     ),
     "instance.import": OpSpec(
         "instance.import",
@@ -3234,6 +3244,7 @@ OPS: dict[str, OpSpec] = {
         2000,
         True,
         False,
+        replays=False,
     ),
     "instance.transfer.delete": OpSpec(
         "instance.transfer.delete",
@@ -3246,6 +3257,7 @@ OPS: dict[str, OpSpec] = {
         200,
         True,
         False,
+        replays=False,
     ),
     "instance.transfer.get": OpSpec(
         "instance.transfer.get",
@@ -3258,6 +3270,7 @@ OPS: dict[str, OpSpec] = {
         50,
         False,
         False,
+        replays=False,
     ),
     "instance.transfer.list": OpSpec(
         "instance.transfer.list",
@@ -3270,6 +3283,7 @@ OPS: dict[str, OpSpec] = {
         100,
         False,
         False,
+        replays=False,
     ),
     "knowledge.add": OpSpec(
         "knowledge.add",
@@ -3787,6 +3801,7 @@ OPS: dict[str, OpSpec] = {
         200,
         False,
         True,
+        replays=False,
     ),
     "knowledge.reports.request_removal": OpSpec(
         "knowledge.reports.request_removal",
@@ -4005,6 +4020,7 @@ OPS: dict[str, OpSpec] = {
         60000,
         True,
         False,
+        replays=False,
     ),
     "knowledge.source.push_confirm": OpSpec(
         "knowledge.source.push_confirm",
@@ -4017,18 +4033,20 @@ OPS: dict[str, OpSpec] = {
         1000,
         True,
         False,
+        replays=False,
     ),
     "knowledge.source.push_status": OpSpec(
         "knowledge.source.push_status",
         "KnowledgeSourcePushStatusInput",
         "KnowledgeSourcePushStatusBody",
         "PushStatusOutput",
-        False,
+        True,
         "admin",
         "experimental",
         1000,
         False,
         False,
+        replays=False,
     ),
     "knowledge.source.remove": OpSpec(
         "knowledge.source.remove",
@@ -4113,6 +4131,7 @@ OPS: dict[str, OpSpec] = {
         800,
         False,
         False,
+        replays=False,
     ),
     "knowledge.source.worker.commit": OpSpec(
         "knowledge.source.worker.commit",
@@ -4137,6 +4156,7 @@ OPS: dict[str, OpSpec] = {
         3000,
         False,
         False,
+        replays=False,
     ),
     "knowledge.source.worker.stored": OpSpec(
         "knowledge.source.worker.stored",
@@ -4191,12 +4211,13 @@ OPS: dict[str, OpSpec] = {
         "KnowledgeSourceWorkerAssignPreviewInput",
         "KnowledgeSourceWorkerAssignPreviewBody",
         "KnowledgeSourceWorkerAssignPreviewOutput",
-        False,
+        True,
         "admin",
         "experimental",
         400,
         False,
         False,
+        replays=False,
     ),
     "knowledge.source.worker_capabilities": OpSpec(
         "knowledge.source.worker_capabilities",
@@ -4233,6 +4254,7 @@ OPS: dict[str, OpSpec] = {
         5000,
         True,
         False,
+        replays=False,
     ),
     "knowledge.source.worker_link": OpSpec(
         "knowledge.source.worker_link",
@@ -4245,6 +4267,7 @@ OPS: dict[str, OpSpec] = {
         1000,
         True,
         False,
+        replays=False,
     ),
     "knowledge.source.worker_preview": OpSpec(
         "knowledge.source.worker_preview",
@@ -4258,6 +4281,7 @@ OPS: dict[str, OpSpec] = {
         False,
         False,
         client_timeout_s=300,
+        replays=False,
     ),
     "knowledge.source.worker_profiles": OpSpec(
         "knowledge.source.worker_profiles",
@@ -4282,6 +4306,7 @@ OPS: dict[str, OpSpec] = {
         1000,
         True,
         False,
+        replays=False,
     ),
     "knowledge.source.worker_resources": OpSpec(
         "knowledge.source.worker_resources",
@@ -4294,6 +4319,7 @@ OPS: dict[str, OpSpec] = {
         8000,
         False,
         False,
+        replays=False,
     ),
     "knowledge.source.worker_unlink": OpSpec(
         "knowledge.source.worker_unlink",
@@ -5151,6 +5177,7 @@ OPS: dict[str, OpSpec] = {
         500,
         True,
         False,
+        replays=False,
     ),
     "memory.keys": OpSpec(
         "memory.keys",
@@ -5982,6 +6009,7 @@ OPS: dict[str, OpSpec] = {
         80,
         False,
         False,
+        replays=False,
     ),
     "namespace.list_categories": OpSpec(
         "namespace.list_categories",
@@ -6318,6 +6346,7 @@ OPS: dict[str, OpSpec] = {
         300,
         True,
         False,
+        replays=False,
     ),
     "org.delete": OpSpec(
         "org.delete",
@@ -6330,6 +6359,7 @@ OPS: dict[str, OpSpec] = {
         300,
         True,
         False,
+        replays=False,
     ),
     "org.domain.add": OpSpec(
         "org.domain.add",
@@ -6522,6 +6552,7 @@ OPS: dict[str, OpSpec] = {
         1000,
         True,
         False,
+        replays=False,
     ),
     "org.update": OpSpec(
         "org.update",
@@ -6534,6 +6565,7 @@ OPS: dict[str, OpSpec] = {
         300,
         True,
         False,
+        replays=False,
     ),
     "policy.check": OpSpec(
         "policy.check",
@@ -6824,6 +6856,7 @@ OPS: dict[str, OpSpec] = {
         1500,
         False,
         False,
+        replays=False,
     ),
     "requirement.record": OpSpec(
         "requirement.record",
@@ -7712,6 +7745,7 @@ OPS: dict[str, OpSpec] = {
         10000,
         False,
         False,
+        replays=False,
     ),
     "webhook.deliveries": OpSpec(
         "webhook.deliveries",
@@ -7965,6 +7999,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "repo": "",
         "members_notified": "",
         "read_again": "",
+        "backfill_days": "",
         "recording_links": "",
         "confirm": "",
         "optout_reaction": "",
@@ -21161,6 +21196,9 @@ class KnowledgeSourceChannel(TypedDict, total=False):
     name: NotRequired[str]
     status: NotRequired[str]
     read_from: NotRequired[str]
+    read_floor: NotRequired[str]
+    oldest_seen: NotRequired[str]
+    beyond_api_window: NotRequired[int]
 
 
 class KnowledgeSourceAccessRule(TypedDict, total=False):
@@ -21365,6 +21403,7 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     exclusions: NotRequired[list["KnowledgeSourceExclusion"]]
     channels: NotRequired[list["KnowledgeSourceChannel"]]
     backfill_days: NotRequired[Optional[int]]
+    read_floor_days: NotRequired[Optional[int]]
     notice: NotRequired[str]
     on_hold: NotRequired[Optional[bool]]
     hold_ids: NotRequired[Optional[list[str]]]
@@ -21633,6 +21672,7 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     excluded: NotRequired[int]
     channels: NotRequired[list["KnowledgeSourceChannel"]]
     backfill_days: NotRequired[Optional[int]]
+    read_floor_days: NotRequired[Optional[int]]
     notice: NotRequired[str]
     on_hold: NotRequired[Optional[bool]]
     hold_ids: NotRequired[Optional[list[str]]]
@@ -22052,6 +22092,7 @@ class KnowledgeSourceUpdateInput(TypedDict, total=False):
     repo: NotRequired[Optional[str]]
     kind_options: NotRequired[Optional["KnowledgeSourceKindOptions"]]
     members_notified: NotRequired[Optional[bool]]
+    backfill_days: NotRequired[Optional[int]]
     read_again: NotRequired[list[str]]
     optout_reaction: NotRequired[Optional[str]]
     recording_links: NotRequired[Optional[bool]]
@@ -22082,6 +22123,7 @@ class KnowledgeSourceUpdateBody(TypedDict, total=False):
     repo: NotRequired[Optional[str]]
     kind_options: NotRequired[Optional["KnowledgeSourceKindOptions"]]
     members_notified: NotRequired[Optional[bool]]
+    backfill_days: NotRequired[Optional[int]]
     read_again: NotRequired[list[str]]
     optout_reaction: NotRequired[Optional[str]]
     recording_links: NotRequired[Optional[bool]]
@@ -22111,6 +22153,8 @@ class KnowledgeSourceUpdateOutput(TypedDict, total=False):
     copies_withheld_at: NotRequired[str]
     copies_delete_at: NotRequired[str]
     channels: NotRequired[list["KnowledgeSourceChannel"]]
+    backfill_days: NotRequired[Optional[int]]
+    read_floor_days: NotRequired[Optional[int]]
     notice: NotRequired[str]
     optout_reaction: NotRequired[Optional[str]]
     recording_links: NotRequired[bool]

@@ -277,7 +277,8 @@ def root_links(roots: list[str]) -> list[str]:
     named = _named_paths(os.environ.get("PYTHONPATH", ""))
     pending = [p for p in named if os.path.realpath(p) in roots]
     while pending:
-        parts = os.path.abspath(pending.pop()).split(os.sep)
+        # Not abspath: `..` after a link climbs out of where the link leads.
+        parts = os.path.join(os.getcwd(), pending.pop()).split(os.sep)
         for end in range(2, len(parts) + 1):
             step = os.sep.join(parts[:end])
             if os.path.islink(step):

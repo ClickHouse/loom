@@ -502,7 +502,7 @@ def test_read_again_is_an_option_of_a_slack_source(control_plane_url: str, tenan
     detail = out.json()["detail"]
     assert detail["code"] == "BAD_CONFIG"
     assert detail["message"] == (
-        "members_notified, read_again and optout_reaction: options of a slack source"
+        "members_notified, read_again, optout_reaction and backfill_days: options of a slack source"
     )
     seen = _post(
         control_plane_url, "knowledge.source.inspect", {"org": org, "namespace": ns, "name": name}
