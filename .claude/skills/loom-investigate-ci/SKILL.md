@@ -20,8 +20,8 @@ No checks at all: the PR is stacked on a branch other than `main` or a `release/
 ## 2. Is it yours?
 
 ```bash
-gh run list --workflow ci.yml --branch main --event push -L 50 --json conclusion,headSha,createdAt \
-  --jq '[.[] | select(.conclusion == "success" or .conclusion == "failure")][:3]'
+gh run list --workflow ci.yml --branch main --event push -L 50 --json status,conclusion,headSha,createdAt \
+  --jq '[.[] | select(.status == "completed" and .conclusion != "cancelled")][:3]'
 ```
 
 A push to `main` that waits behind a running one is cancelled by the next push, so read the last finished runs; a failure there covers the merges since the run before it.
