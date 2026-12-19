@@ -662,7 +662,7 @@ async def _refuse_foreign_inboxes(input: NamespaceRegisterInput) -> None:
     """Refuse an inbox setting that names anything but a task inbox this namespace owns:
     whoever reads the inbox reads what the namespace sends there. An ownership read that
     fails raises, so an inbox that cannot be checked is not stored."""
-    from server.tasks.app.budget_notifications import inbox_owned_by
+    from server.tasks.app.inbox_notices import inbox_owned_by
 
     for field in ("budget_alert_inbox", "reminder_inbox"):
         inbox = getattr(input, field)
@@ -1203,20 +1203,10 @@ _GET_COLUMNS = (
 
 async def _registry_row(org: str, namespace: str) -> dict[str, Any] | None:
     """The namespace's registry row with its org's default retention days
-    (`org_retention_days`); under the Postgres authority, the head's row and, side by side,
-    the org's default from ClickHouse."""
+    (`org_retention_days`); under the Postgres authority, the head's row and the org's
+    default from one Postgres statement."""
     if pg.enabled():
-        row, org_days = await asyncio.gather(
-            pg_registry.row(org, namespace, _GET_COLUMNS),
-            get_client().query_one(
-                "SELECT any(retention_days) AS days FROM loom.org_retention FINAL "
-                "WHERE org = {org:String}",
-                params={"org": org},
-            ),
-        )
-        if row is None:
-            return None
-        return {**row, "org_retention_days": org_days["days"] if org_days else 0}
+        return await pg_registry.row(org, namespace, (*_GET_COLUMNS, pg_registry.ORG_DAYS))
     return await get_client().query_one(
         """
         SELECT namespace, kind, owner_email, description, tags, active,

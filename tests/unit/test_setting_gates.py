@@ -1,5 +1,6 @@
-"""A gated setting value waits for the fleet: `outbound_hosts_mode=enforce` and a
-`knowledge_source_max_documents` above 200,000 are refused at save (409,
+"""A gated setting value waits for the fleet: `outbound_hosts_mode=enforce`, a
+`knowledge_source_max_documents` above 200,000 and an `erasure_keep_out_max_entries`
+above 10,000 are refused at save (409,
 `fleet_not_ready`) while a live process runs a release before the setting's gate
 migration, with nothing stored or audited; an allowed value, a clear and an invalid value
 need no read."""
@@ -12,15 +13,19 @@ import pytest
 
 from server.core import hosts, settings_overrides
 from server.core.errors import PreconditionFailedError, ValidationError
+from server.erasure.domain.keep_out import KEEP_OUT_BEFORE_GATE, KEEP_OUT_UIDS_MIGRATION
 from server.insights.app import setting_gates, settings_changes
 from server.knowledge.domain.sources import DOCUMENTS_BEFORE_GATE, MAX_DOCUMENTS_MIGRATION
-from server.settings import MAX_DOCUMENTS_SETTING, OUTBOUND_HOSTS_MODE_SETTING
+from server.settings import KEEP_OUT_MAX_SETTING, MAX_DOCUMENTS_SETTING, OUTBOUND_HOSTS_MODE_SETTING
 
 # Each gated setting with a value it refuses before its migration.
 GATED = [
     pytest.param(OUTBOUND_HOSTS_MODE_SETTING, "Enforce", hosts.EGRESS_MIGRATION, id="enforce"),
     pytest.param(
         MAX_DOCUMENTS_SETTING, DOCUMENTS_BEFORE_GATE + 1, MAX_DOCUMENTS_MIGRATION, id="bound"
+    ),
+    pytest.param(
+        KEEP_OUT_MAX_SETTING, KEEP_OUT_BEFORE_GATE + 1, KEEP_OUT_UIDS_MIGRATION, id="keep-out"
     ),
 ]
 
@@ -75,6 +80,9 @@ async def test_a_gated_value_saves_once_every_process_runs_its_release(
         (OUTBOUND_HOSTS_MODE_SETTING, None, True),
         (MAX_DOCUMENTS_SETTING, DOCUMENTS_BEFORE_GATE, False),
         (MAX_DOCUMENTS_SETTING, None, True),
+        (KEEP_OUT_MAX_SETTING, KEEP_OUT_BEFORE_GATE, False),
+        (KEEP_OUT_MAX_SETTING, 1_000, False),
+        (KEEP_OUT_MAX_SETTING, None, True),
         ("outbound_hosts_allowlist", "api.example.com", False),
         ("http_client_timeout_s", 30, False),
     ],
@@ -89,7 +97,14 @@ async def test_what_an_older_process_handles_alike_needs_no_read(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("name", "value"), [(OUTBOUND_HOSTS_MODE_SETTING, "block"), (MAX_DOCUMENTS_SETTING, "many")]
+    ("name", "value"),
+    [
+        (OUTBOUND_HOSTS_MODE_SETTING, "block"),
+        (MAX_DOCUMENTS_SETTING, "many"),
+        (KEEP_OUT_MAX_SETTING, "many"),
+        (KEEP_OUT_MAX_SETTING, 999),
+        (KEEP_OUT_MAX_SETTING, 50_001),
+    ],
 )
 async def test_an_invalid_value_is_refused_by_its_own_check_first(
     name: str, value: Any, monkeypatch: pytest.MonkeyPatch

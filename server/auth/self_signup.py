@@ -345,7 +345,7 @@ async def email_in_use(ch: Any, org: str, contact_email: str) -> bool:
     account-takeover surface."""
     if pg.enabled():
         return await pg_registry.matches(
-            f"org = $1 AND {pg_registry.folded('contact_email')} = $2 "
+            f"org = $1 AND {pg_registry.equals(pg_registry.folded('contact_email'), '$2')} "
             "AND active AND password_hash <> ''",
             org,
             contact_email,
@@ -488,7 +488,7 @@ _HEADS_HELD = (
     "SELECT EXISTS (SELECT 1 FROM loom.namespace_grants WHERE org = $1"
     " AND lower(subject) = $2 AND revoked_at IS NULL)"
     " OR EXISTS (SELECT 1 FROM loom.namespaces WHERE org = $1"
-    ' AND lower(owner_email COLLATE "C") = $2)'
+    f" AND {pg_registry.equals(pg_registry.folded('owner_email'), '$2')})"
     " OR EXISTS (SELECT 1 FROM loom.service_accounts WHERE org = $1"
     " AND lower(created_by) = $2 AND revoked_at IS NULL)"
     " OR EXISTS (SELECT 1 FROM loom.tasks WHERE org = $1 AND lower(from_subject) = $2)"

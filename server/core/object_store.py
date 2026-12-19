@@ -50,9 +50,8 @@ from typing import Any
 from urllib.parse import quote, unquote
 
 from server.core import hosts, pg
-from server.core.ch import acquire_slot
 from server.core.errors import BackendUnavailableError, ValidationError
-from server.core.slots import loop_semaphore
+from server.core.slots import acquire_slot, loop_semaphore
 from server.settings import settings
 
 log = logging.getLogger(__name__)

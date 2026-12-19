@@ -116,6 +116,7 @@ async def _run(
         standing=standing,
         limits=limits or Limits(body_bytes=16384, member_pages=10, groups=10),
         deadline=time.monotonic() + 10,
+        org="team",
     )
 
 

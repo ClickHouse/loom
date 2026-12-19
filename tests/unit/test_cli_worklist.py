@@ -1307,6 +1307,51 @@ def test_an_upstream_set_aside_prints_as_words_with_its_keep_call(
     ]
 
 
+def test_a_reinstated_upstream_prints_a_restore_beside_its_settle(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    entries = [
+        _upstream_entry("decisions/ledger", "hyp/ledger-latency", "reinstated", flagged=2),
+        _upstream_entry(
+            "decisions/cache", "hyp/ledger-latency", "reinstated", flagged=2, user_id="ada"
+        ),
+    ]
+    _wired(monkeypatch, tmp_path, _Server(entries=entries))
+    code, out, err = _run(
+        capsys, "--kind", "upstream_changed", "--server", "http://example.invalid"
+    )
+    assert (code, err) == (0, "")
+    session = "--org acme --server http://example.invalid"
+    link = f"python -m loom call memory.link --namespace team {session}"
+    aside = f"python -m loom call memory.set_aside --namespace team {session}"
+    keep = "to_key=hyp/ledger-latency relation=depends_on reaffirm:=true"
+    # The settle keeps each memory set aside; the restore brings it back.
+    assert out.split("\n")[-9:] == [
+        "upstream_changed: 1 of 1 changed upstream",
+        "  hyp/ledger-latency reinstated 2027-01-12 by human:ana: 2 memories rest on it",
+        "    decisions/ledger  depends_on  by sre-agent",
+        f"      settle: {link} from_key=decisions/ledger {keep}",
+        f"      restore: {aside} memory_key=decisions/ledger restore:=true",
+        "    decisions/cache  depends_on  by sre-agent, user ada",
+        f"      settle: {link} from_key=decisions/cache {keep}",
+        # A user's row is restored by a call that acts as that user.
+        f"      restore: {aside} memory_key=decisions/cache user_id=ada restore:=true",
+        "",
+    ]
+    parser = cli.build_parser("loom")
+    sent = []
+    for line in out.split("\n"):
+        if line.startswith("      restore: "):
+            args, extra = parser.parse_known_args(shlex.split(line.split(": ", 1)[1])[3:])
+            cli._take_tokens(parser, args, extra)
+            assert (args.target, args.namespace) == ("memory.set_aside", "team")
+            sent.append(args.body)
+    assert sent == [
+        {"memory_key": "decisions/ledger", "restore": True},
+        {"memory_key": "decisions/cache", "user_id": "ada", "restore": True},
+    ]
+
+
 def test_an_upstream_key_lists_its_kind_alone(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

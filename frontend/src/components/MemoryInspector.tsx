@@ -1623,14 +1623,17 @@ export function MemoryInspector({
     const row = await reread();
     if (!row?.found) focusStatus.current = false;
   };
-  // Restore a set-aside row: its status stays; the notes its set-aside settled show again.
+  // Restore a set-aside row: its status stays; the notes its set-aside settled show again,
+  // and the reinstated notes it ends, which its answer names, leave the Upstream changes
+  // section at once.
   const onRestoreAside = async () => {
     if (!detail?.memory_id || !hitRow || restoring || asideReason) return;
     if (!(await confirmAction(restoreConfirm(memoryKey)))) return;
     const mine = inspection.current;
     setRestoring(true);
     try {
-      await restoreRow(identity, { ...hitRow, memory_id: detail.memory_id });
+      const r = await restoreRow(identity, { ...hitRow, memory_id: detail.memory_id });
+      rememberSettled(r.notes_settled, { namespace: identity.namespace, fromKey: memoryKey });
       toast(`Restored ${memoryKey}`, "ok");
       await onStateChanged();
     } catch (e) {

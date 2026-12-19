@@ -108,7 +108,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
 
     monkeypatch.setattr(repos, "configured_repos", lambda: list(w.entries.values()))
     monkeypatch.setattr(repos, "config_entry", lambda org, ns: w.entries.get(ns))
-    monkeypatch.setattr(tracker_ns, "configured_namespaces", lambda: dict(w.trackers))
+    monkeypatch.setattr(tracker_ns, "configured_namespaces", lambda: list(w.trackers.values()))
     monkeypatch.setattr(
         namespace_classification, "restricted_set", AsyncMock(return_value=frozenset())
     )

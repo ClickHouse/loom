@@ -1680,6 +1680,18 @@ names.
   description's findings in `card_lint`. `inspect` adds the item maps and their findings
   for a namespace admin only. When the cards cannot be read, `card` is null and
   `degraded` names `cards_unread`.
+- Every copy of the source carries the card's tags, and a copy of a tagged item its item
+  tags, beside the tags Loom writes itself, so `knowledge.search` and `knowledge.list`
+  filter on them (`tags`). A card edit reaches the copies already stored within the next
+  governance passes, and a mirrored source's copies at its next sync turns, with no text
+  written and nothing embedded again; a repository set's card reaches its documents the
+  same way as a source's. A tag a worker gave a copy itself stays when the card drops
+  it. Until the edit has reached every copy, `card.tags_pending` is true in `list` and
+  `inspect` for a source shown to every reader of its namespace (null for a mirrored
+  source, and with `degraded` naming `tags_pending_unread` when its state could not be
+  read), and `loom knowledge source list` prints `tags pending` for it. An edit that
+  changes no tag, such as a new description, also sets it until a governance pass has
+  checked the copies again.
 - Removing a source blanks its card, and erasing a namespace deletes its cards.
 
 ```bash
@@ -1713,6 +1725,12 @@ on a source's copies itself, so an admin never sets them: `source:`, `source-kin
 `source-id:`, `repo:`, `repository:`, `label:`, `state:`, `channel:`, `path:`, `author:`,
 `created:`, and any prefix that starts with `prop-` (a page property's facet). Tags are
 kept distinct, in the order given.
+
+Of these, a native source's copies carry `created:<YYYY-MM>`, the month its item was
+created; `author:<name>` on the item types its `author_tags` option covers; on a Slack
+copy, `channel:<name>`, the channel's name lower-cased with spaces and commas left out,
+which a rename changes on every copy; and on a source shown to every reader of its
+namespace, its `repo:<id>` when it has one.
 
 #### The card lint
 
@@ -2633,7 +2651,9 @@ records whether the source's documents are to be tagged `author:<name>` from the
 `source_author`: `true` covers
 every document item type of the source, `false` none, and unset the kind's default,
 which covers none for every kind. Loom stores the choice and answers it on `inspect` and
-`list`; no sync writes an `author:` tag. Only a source added with a shared credential,
+`list`, and the source's copies of the item types it covers carry `author:<name>`; a
+changed choice retags the copies already stored within the next governance passes, or a
+mirrored source's at its next sync turns. Only a source added with a shared credential,
 of a native kind and not filled by a worker, takes `kind_options`; any other source, a
 key its kind does not take, or a value of the wrong type is refused with `BAD_CONFIG`
 and reason `kind_options`. On `update`, an option sent `null` or not sent keeps what is
@@ -4405,7 +4425,8 @@ The first of these that applies gives the document's repositories:
 
 A document source's `repo` setting (`knowledge.source.add` and `update`, shared sources
 only) tags each of its documents `repo:<id>`; a changed setting retags the live documents
-over the next sync turns, their text untouched.
+over the next governance passes, their text untouched. A mirrored source takes no `repo`
+tag.
 
 A document scoped to more than eight repositories keeps the first eight. Anchors are
 resolved on the code index of the scope's repositories the writer reads, and taken at
@@ -5189,7 +5210,8 @@ stored. A `knowledge.update_metadata` with nothing to change and no `reindex` an
 `unchanged` too. Without `expected_revision`, a write that sends the text the document
 holds is stored again, so a reindex still runs. A window whose embedding input (its
 context and text) is unchanged keeps its stored vector under the same embedding model, so
-an unchanged re-send costs no embedding call.
+an unchanged re-send costs no embedding call. Copies of one unchanged file that several
+sources keep in a mirror reuse each other's stored vectors.
 
 The check runs under the source's claim, on the document read there, so once every replica
 runs this build, of any number of text writes that name one revision at most one is
@@ -5580,14 +5602,14 @@ brings it back.
 
 Each source answers on its own: `moved: true`, or a `reason`:
 
-| `reason`     | Meaning                                                                                                                                                                                                                                                                                                          |
-| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `not_found`  | No live document has this source in `namespace` (one already moved answers this on a retry).                                                                                                                                                                                                                     |
-| `exists`     | Another document with this source is live in `to_namespace`; nothing is overwritten.                                                                                                                                                                                                                             |
-| `synced`     | A [document source](#document-sources) wrote it, and its next sync would write it back.                                                                                                                                                                                                                          |
-| `busy`       | Another write of the source or the place holds it or took it since it was read, a publication or an ingest of it is still to land, its original was refused by the object store, its claim was cut off, or its copy did not finish and was taken back; a cut-off can leave it in both places; try again shortly. |
-| `erased`     | An erasure that has not finished may reach the document or the place it goes, or an erasure that skipped a document under legal hold still waits on the document's address or on the one it would take ([documents under legal hold](#documents-under-legal-hold)); the document stays where it was.             |
-| `suppressed` | The place it goes keeps out a person's words this meeting or chat holds ([a speaker erasure](memory/retention-and-erasure.md#erasing-a-persons-words)): the copy would need its text or title changed, which a move cannot do. `suppression_entry` names the entry; the document stays where it was.             |
+| `reason`     | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `not_found`  | No live document has this source in `namespace` (one already moved answers this on a retry).                                                                                                                                                                                                                                                                                                                                                   |
+| `exists`     | Another document with this source is live in `to_namespace`; nothing is overwritten.                                                                                                                                                                                                                                                                                                                                                           |
+| `synced`     | A [document source](#document-sources) wrote it, and its next sync would write it back.                                                                                                                                                                                                                                                                                                                                                        |
+| `busy`       | Another write of the source or the place holds it or took it since it was read, a publication or an ingest of it is still to land, its original was refused by the object store, its claim was cut off, or its copy did not finish and was taken back; a cut-off can leave it in both places; try again shortly.                                                                                                                               |
+| `erased`     | An erasure that has not finished may reach the document or the place it goes, or an erasure that skipped a document under legal hold still waits on the document's address or on the one it would take ([documents under legal hold](#documents-under-legal-hold)); the document stays where it was.                                                                                                                                           |
+| `suppressed` | The place it goes keeps out a person's words this meeting or chat holds ([a speaker erasure](memory/retention-and-erasure.md#erasing-a-persons-words)): the copy would need its text or title changed, which a move cannot do. A document of any kind is refused too when an erasure there deleted the document at its source whole and its text still names the person. `suppression_entry` names the entry; the document stays where it was. |
 
 A move takes the source's claim in both namespaces, as a restore does in one. It writes the
 new place first and deletes the old one last, so a move cut off between the two leaves the
@@ -5718,28 +5740,29 @@ coverage, the parser's warnings, the chunks and revision published, and `retriev
 last change, an upload's for 7 days after it expires. A failed job names why in
 `error_code`:
 
-| `error_code`            | Means                                                                                                                                   |
-| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| `format_unavailable`    | no configured extractor takes the format (none routed, it does not declare it, or it answers `format_unavailable`)                      |
-| `unsupported_format`    | an `options.format` Loom does not know, or bytes of no format the extractor reads                                                       |
-| `format_mismatch`       | the declared or named format is not what the bytes are                                                                                  |
-| `corrupt`               | the file is damaged, or the extractor's parser fails on it                                                                              |
-| `timeout`               | the extraction took longer than the extractor allows                                                                                    |
-| `resource_limit`        | the extraction passed the extractor's memory or output limit, or the artifact the server's `LOOM_DOCUMENT_EXTRACTOR_MAX_ARTIFACT_BYTES` |
-| `encoding`              | the text is not valid in its encoding; declare it in `options.encoding`                                                                 |
-| `invalid_option`        | an unknown encoding or SQL dialect                                                                                                      |
-| `incomplete_extraction` | coverage is incomplete and `allow_partial` was off                                                                                      |
-| `no_text`               | the file holds no text to index                                                                                                         |
-| `transcript_invalid`    | a transcript upload breaks its format; `error_message` names the field first (`turns[3].end: ...`)                                      |
-| `too_large`             | the original is over the extractor's `max_bytes`, or it cut more chunks than `LOOM_KNOWLEDGE_INGEST_MAX_CHUNKS`                         |
-| `revision_conflict`     | the live revision is not `expected_revision`, or a later write of the source landed after this ingest began to publish                  |
-| `checks_required`       | a [required regression suite](regression-suites.md#a-document) holds the text; `error_message` names the hash to record results for     |
-| `legal_hold`            | the publish would drop a `source:<name>` tag of a [held document](#documents-under-legal-hold); keep the tag                            |
-| `original_gone`         | the upload's bytes are no longer stored                                                                                                 |
-| `retries_exhausted`     | the extractor, a provider or a store failed `LOOM_KNOWLEDGE_INGEST_MAX_ATTEMPTS` times (`retrying` before)                              |
-| `invalid_artifact`      | the extractor answered with an artifact that breaks the contract                                                                        |
-| `refused`               | the extractor refused the source with a `4xx` that names no contract code                                                               |
-| `internal`              | a defect; the log line has it                                                                                                           |
+| `error_code`            | Means                                                                                                                                                                                                  |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `format_unavailable`    | no configured extractor takes the format (none routed, it does not declare it, or it answers `format_unavailable`)                                                                                     |
+| `unsupported_format`    | an `options.format` Loom does not know, or bytes of no format the extractor reads                                                                                                                      |
+| `format_mismatch`       | the declared or named format is not what the bytes are                                                                                                                                                 |
+| `corrupt`               | the file is damaged, or the extractor's parser fails on it                                                                                                                                             |
+| `timeout`               | the extraction took longer than the extractor allows                                                                                                                                                   |
+| `resource_limit`        | the extraction passed the extractor's memory or output limit, or the artifact the server's `LOOM_DOCUMENT_EXTRACTOR_MAX_ARTIFACT_BYTES`                                                                |
+| `encoding`              | the text is not valid in its encoding; declare it in `options.encoding`                                                                                                                                |
+| `invalid_option`        | an unknown encoding or SQL dialect                                                                                                                                                                     |
+| `incomplete_extraction` | coverage is incomplete and `allow_partial` was off                                                                                                                                                     |
+| `no_text`               | the file holds no text to index                                                                                                                                                                        |
+| `transcript_invalid`    | a transcript upload breaks its format; `error_message` names the field first (`turns[3].end: ...`)                                                                                                     |
+| `too_large`             | the original is over the extractor's `max_bytes`, or it cut more chunks than `LOOM_KNOWLEDGE_INGEST_MAX_CHUNKS`                                                                                        |
+| `revision_conflict`     | the live revision is not `expected_revision`, or a later write of the source landed after this ingest began to publish                                                                                 |
+| `checks_required`       | a [required regression suite](regression-suites.md#a-document) holds the text; `error_message` names the hash to record results for                                                                    |
+| `legal_hold`            | the publish would drop a `source:<name>` tag of a [held document](#documents-under-legal-hold); keep the tag                                                                                           |
+| `suppressed`            | a [speaker erasure](memory/retention-and-erasure.md#erasing-a-persons-words) deleted the document at this source whole, and this text still names the person; `error_message` names the keep-out entry |
+| `original_gone`         | the upload's bytes are no longer stored                                                                                                                                                                |
+| `retries_exhausted`     | the extractor, a provider or a store failed `LOOM_KNOWLEDGE_INGEST_MAX_ATTEMPTS` times (`retrying` before)                                                                                             |
+| `invalid_artifact`      | the extractor answered with an artifact that breaks the contract                                                                                                                                       |
+| `refused`               | the extractor refused the source with a `4xx` that names no contract code                                                                                                                              |
+| `internal`              | a defect; the log line has it                                                                                                                                                                          |
 
 A transient failure (an extractor that cannot be reached, times out, or answers a `5xx`,
 `408`, `429` or another status that is neither a result nor a refusal; a provider or a

@@ -23,7 +23,7 @@ from pydantic import (
 
 from server.code.domain.index.remote import RepoReference
 from server.core.naming import NAMESPACE_MAX_LEN
-from server.core.read_envelope import Coverage, CoverageView, SourceCoverage
+from server.core.read_envelope import Coverage, CoverageNotes, CoverageView, SourceCoverage
 from server.knowledge.api.models_anchors import (
     AnchorOut,
     AnchorWarningOut,
@@ -816,6 +816,12 @@ class KnowledgeSearchOutput(BaseModel):
     # Not on the wire: how the keyword ranking scored (`lexical_leg.LexicalPath`; None
     # when none ranked), which the coverage's documents leg names.
     _lexical: str | None = PrivateAttr(default=None)
+    # Not on the wire: the coverage notes of these results, which the op's handler puts in
+    # `coverage`. Every producer extends them with `add`; none assigns the slot, so the
+    # notes of every producer on one render reach the answer. `model_copy` shares the
+    # slot, so an output that merges several searches' hits takes a new one
+    # (`CoverageNotes.joined`).
+    _coverage_notes: CoverageNotes = PrivateAttr(default_factory=CoverageNotes)
 
     @property
     def query_vec(self) -> list[float]:

@@ -157,6 +157,8 @@ Rests on "Ledger storage. Decided move the ledger to ReplacingMergeTree tables r
 
 The requirement's owner settles that note the same way, one link further. If the decision turns out to hold after all, `memory.set_aside` with `restore: true` brings it back and clears the note on the requirement. The decision's own note on the refuted hypothesis shows again, and its `keep_call` settles it.
 
+The note names the hypothesis, so the decision hears if it comes back. Should a later experiment support the hypothesis, the decision's `memory.get` lists a `reinstated` change on `hyp:ledger-latency` in `upstream_changes`, and `namespace.worklist` lists it under `upstream_changed`. Its served label stays `(set aside: a premise changed, "hyp:ledger-latency", 15 Dec)`, since a set-aside label wins over an upstream one. The change asks whether to bring the decision back. `memory.set_aside` with `restore: true` does, and its `notes_settled` lists that note; the note's `keep_call` instead keeps the decision set aside.
+
 ### 5. Read why
 
 A lead who opens the requirement reads its chain, newest link first:

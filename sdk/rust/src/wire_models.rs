@@ -1167,6 +1167,13 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &[],
     ),
     ("live.source.list", true, true, &["namespace", "org"], &[]),
+    (
+        "live.source.check",
+        false,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
     ("help.search", true, true, &["org"], &[]),
     ("help.get", true, true, &["org"], &[]),
     (
@@ -1680,6 +1687,8 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ("org.model_calls", true, false, &["org"], &[]),
     ("org.set_retention", true, false, &["org"], &[]),
     ("org.retention", true, false, &["org"], &[]),
+    ("org.scim.issue", false, false, &["org"], &[]),
+    ("org.scim.revoke", true, false, &["org"], &[]),
     ("org.sso.set", true, false, &["org"], &[]),
     ("org.sso.get", true, false, &["org"], &[]),
     ("org.sso.delete", true, false, &["org"], &[]),
@@ -3104,6 +3113,7 @@ pub(crate) const NO_REPLAY_OPS: &[&str] = &[
     "namespace.list",
     "org.create",
     "org.delete",
+    "org.scim.issue",
     "org.sso.set",
     "org.update",
     "question.ask",
@@ -4060,6 +4070,15 @@ pub struct Gap {
     pub count: Option<Integer>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SourceNote {
+    pub name: String,
+    pub namespace: String,
+    #[serde(default = "default_source_note_link")]
+    pub link: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum CoverageClock {
@@ -4173,6 +4192,16 @@ pub struct Coverage {
     pub facet_counts_scope: Option<String>,
     #[serde(default = "default_coverage_delegation")]
     pub delegation: Option<String>,
+    #[serde(default = "default_coverage_connect_to_read")]
+    pub connect_to_read: Vec<SourceNote>,
+    #[serde(default = "default_coverage_source_withheld")]
+    pub source_withheld: Vec<SourceNote>,
+    #[serde(default = "default_coverage_rechecked")]
+    pub rechecked: Option<Integer>,
+    #[serde(default = "default_coverage_recheck_unavailable")]
+    pub recheck_unavailable: Vec<String>,
+    #[serde(default = "default_coverage_source_notes_more")]
+    pub source_notes_more: Option<Integer>,
     pub summary: String,
     #[serde(default = "default_coverage_clock")]
     pub clock: Option<CoverageClock>,
@@ -7552,6 +7581,8 @@ pub enum UpstreamChangeChange {
     Refuted,
     #[serde(rename = "set_aside")]
     SetAside,
+    #[serde(rename = "reinstated")]
+    Reinstated,
     #[serde(other)]
     Unknown,
 }
@@ -8648,6 +8679,8 @@ pub enum UpstreamFlagChange {
     Refuted,
     #[serde(rename = "set_aside")]
     SetAside,
+    #[serde(rename = "reinstated")]
+    Reinstated,
     #[serde(other)]
     Unknown,
 }
@@ -21679,6 +21712,8 @@ pub struct SourceCardSummary {
     pub card_lint: Option<Vec<CardLintFinding>>,
     #[serde(default = "default_source_card_summary_authority")]
     pub authority: SourceCardSummaryAuthority,
+    #[serde(default = "default_source_card_summary_tags_pending")]
+    pub tags_pending: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -32059,6 +32094,8 @@ pub enum SettledNoteChange {
     Refuted,
     #[serde(rename = "set_aside")]
     SetAside,
+    #[serde(rename = "reinstated")]
+    Reinstated,
     #[serde(other)]
     Unknown,
 }
@@ -34144,6 +34181,8 @@ impl ErasureRequestInput {
 pub enum SpeakerPreviewDocumentMatchBasis {
     #[serde(rename = "email")]
     Email,
+    #[serde(rename = "uid")]
+    Uid,
     #[serde(rename = "slack_id")]
     SlackId,
     #[serde(rename = "name_only")]
@@ -34559,6 +34598,8 @@ pub struct SuppressionIdentifierCounts {
     pub emails: Integer,
     pub slack_user_ids: Integer,
     pub speaker_names: Integer,
+    #[serde(default = "default_suppression_identifier_counts_upstream_ids")]
+    pub upstream_ids: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -34572,6 +34613,8 @@ pub struct SuppressionEntryOut {
     #[serde(default = "default_suppression_entry_out_requester")]
     pub requester: String,
     pub turns_dropped: Integer,
+    #[serde(default = "default_suppression_entry_out_comments_dropped")]
+    pub comments_dropped: Integer,
     pub documents_dropped: Integer,
     #[serde(default = "default_suppression_entry_out_last_dropped_at")]
     pub last_dropped_at: Option<String>,
@@ -56736,6 +56779,19 @@ pub enum LiveSourceRowCheckState {
     Refused,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum LiveSourceRowServing {
+    #[serde(rename = "ready")]
+    Ready,
+    #[serde(rename = "pending")]
+    Pending,
+    #[serde(rename = "refused")]
+    Refused,
+    #[serde(rename = "stale")]
+    Stale,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct LiveCheckItem {
@@ -56814,6 +56870,12 @@ pub struct LiveSourceRow {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub serving: Option<LiveSourceRowServing>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub checked_at: Option<Option<String>>,
@@ -56823,6 +56885,12 @@ pub struct LiveSourceRow {
         deserialize_with = "present_nullable"
     )]
     pub check_ok_at: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub check_expires_at: Option<Option<String>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -57313,6 +57381,48 @@ impl LiveSourceAddInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct LiveSourceCheckInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub name: String,
+}
+impl LiveSourceCheckInput {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            name: name.into(),
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<LiveSourceRow>, crate::CallFailure> {
+        client.call("live.source.check", &self, options).await
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum LiveSourceListOutputLiveSourceRowCheckState {
@@ -57322,6 +57432,19 @@ pub enum LiveSourceListOutputLiveSourceRowCheckState {
     Ready,
     #[serde(rename = "refused")]
     Refused,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum LiveSourceListOutputLiveSourceRowServing {
+    #[serde(rename = "ready")]
+    Ready,
+    #[serde(rename = "pending")]
+    Pending,
+    #[serde(rename = "refused")]
+    Refused,
+    #[serde(rename = "stale")]
+    Stale,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -57366,6 +57489,12 @@ pub struct LiveSourceListOutputLiveSourceRow {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub serving: Option<LiveSourceListOutputLiveSourceRowServing>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub checked_at: Option<Option<String>>,
@@ -57375,6 +57504,12 @@ pub struct LiveSourceListOutputLiveSourceRow {
         deserialize_with = "present_nullable"
     )]
     pub check_ok_at: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub check_expires_at: Option<Option<String>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -86871,6 +87006,107 @@ impl OrgRetentionInput {
     }
 }
 
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgScimIssueOutput {
+    pub org: String,
+    pub token: String,
+    pub token_id: String,
+    pub scim_url: String,
+}
+impl std::fmt::Debug for OrgScimIssueOutput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OrgScimIssueOutput")
+            .field("org", &self.org)
+            .field("token_id", &self.token_id)
+            .field("scim_url", &self.scim_url)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgScimIssueInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+}
+impl Default for OrgScimIssueInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl OrgScimIssueInput {
+    pub fn new() -> Self {
+        Self { org: None }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<OrgScimIssueOutput>, crate::CallFailure> {
+        client.call("org.scim.issue", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgScimRevokeOutput {
+    pub revoked: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgScimRevokeInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub token_id: Option<String>,
+}
+impl Default for OrgScimRevokeInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl OrgScimRevokeInput {
+    pub fn new() -> Self {
+        Self {
+            org: None,
+            token_id: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn token_id(mut self, token_id: impl Into<String>) -> Self {
+        self.token_id = Some(token_id.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<OrgScimRevokeOutput>, crate::CallFailure> {
+        client.call("org.scim.revoke", &self, options).await
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct OrgSetModelCallsInput {
@@ -104703,6 +104939,24 @@ fn default_coverage_facet_counts_scope() -> Option<String> {
 fn default_coverage_delegation() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_source_note_link() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_coverage_connect_to_read() -> Vec<SourceNote> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_coverage_source_withheld() -> Vec<SourceNote> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_coverage_rechecked() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_coverage_recheck_unavailable() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_coverage_source_notes_more() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_coverage_clock() -> Option<CoverageClock> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -108678,6 +108932,9 @@ fn default_source_card_summary_card_lint() -> Option<Vec<CardLintFinding>> {
 fn default_source_card_summary_authority() -> SourceCardSummaryAuthority {
     serde_json::from_str("\"unrated\"").expect("schema default")
 }
+fn default_source_card_summary_tags_pending() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_code_repo_set_documents_output_card() -> Option<SourceCardSummary> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -110918,8 +111175,14 @@ fn default_erasure_status_output_name_only_not_erased() -> Option<Integer> {
 fn default_erasure_status_output_deleted_documents_purged() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_suppression_identifier_counts_upstream_ids() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_suppression_entry_out_requester() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_suppression_entry_out_comments_dropped() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_suppression_entry_out_last_dropped_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")

@@ -1516,6 +1516,10 @@
               "body",
               "options"
             ],
+            "source_check": [
+              "body",
+              "options"
+            ],
             "source_list": [
               "body",
               "options"
@@ -2200,6 +2204,14 @@
               "options"
             ],
             "retention": [
+              "body",
+              "options"
+            ],
+            "scim_issue": [
+              "body",
+              "options"
+            ],
+            "scim_revoke": [
               "body",
               "options"
             ],
