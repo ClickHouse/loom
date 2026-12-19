@@ -153,7 +153,7 @@ async def test_a_read_naming_text_postgres_cannot_store_sends_nothing(
     for name in ("fetch", "fetchval", "fetchrow"):
         monkeypatch.setattr(pg, name, refused)
     monkeypatch.setattr(pg, "connection", no_connection)
-    assert await pg_groups.memberships("acme\x00") == ""
+    assert await pg_groups.memberships("acme\x00", at_most=10) == ""
     assert await pg_groups.group(ORG, "g\x00") is None
     assert await pg_groups.group_page(ORG, ("display_name", "\ud800"), 10, 0) == (0, [])
     assert await pg_groups.member_groups(ORG, "user:\x00") == []
@@ -394,7 +394,8 @@ async def test_an_orgs_memberships_are_read_in_key_order_pages_on_one_connection
         {"n": 1, "last": ["ops", "user:amy"], "body": AMY_OPS},
     )
     monkeypatch.setattr(pg, "connection", head.connection)
-    assert await pg_groups.memberships(ORG) == f"{AMY_FINANCE}\n{BOB_FINANCE}\n{AMY_OPS}"
+    whole = await pg_groups.memberships(ORG, at_most=5)
+    assert whole == f"{AMY_FINANCE}\n{BOB_FINANCE}\n{AMY_OPS}"
     assert head.asked == [
         (ORG, "", "", 2),
         (ORG, "finance", "user:bob", 2),
@@ -409,7 +410,22 @@ async def test_an_orgs_memberships_are_read_in_key_order_pages_on_one_connection
         {"n": None, "last": None, "body": ""},
     )
     monkeypatch.setattr(pg, "connection", head.connection)
-    assert await pg_groups.memberships(ORG) == f"{AMY_FINANCE}\n{BOB_FINANCE}"
+    assert await pg_groups.memberships(ORG, at_most=2) == f"{AMY_FINANCE}\n{BOB_FINANCE}"
+    assert len(head.asked) == 2 and head.checkouts == 1
+
+
+async def test_an_orgs_memberships_past_the_ceiling_are_refused_at_the_first_page_past_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The rows of a deleted group count: the read pays for them."""
+    monkeypatch.setattr(pg_groups, "_MEMBERSHIPS_PAGE", 2)
+    head = _Pages(
+        {"n": 2, "last": ["finance", "user:bob"], "body": f"{AMY_FINANCE}\n{BOB_FINANCE}"},
+        {"n": 2, "last": ["gone", "user:cat"], "body": ""},
+        {"n": 1, "last": ["ops", "user:amy"], "body": AMY_OPS},
+    )
+    monkeypatch.setattr(pg, "connection", head.connection)
+    assert await pg_groups.memberships(ORG, at_most=3) is None
     assert len(head.asked) == 2 and head.checkouts == 1
 
 

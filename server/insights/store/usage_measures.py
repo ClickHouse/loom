@@ -160,7 +160,7 @@ async def compute_rows(
     dims: Sequence[str],
     of_rows: Sequence[Mapping[str, Any]],
     include_marked: bool,
-    groups: ExternalData | None = None,
+    groups: ExternalData | None,
     ch: _CHClient,
 ) -> tuple[list[dict[str, Any]], float]:
     """`compute_sql`'s rows of the dimension tuples `of_rows` hold, so the read returns no

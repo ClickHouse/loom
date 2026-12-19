@@ -144,7 +144,9 @@ is the process that wrote the row. A bench run with a service-account token is
   A call counts in each of its caller's groups, so the rows overlap. `total_ops`,
   `total_errors`, `total_cost_usd` and the cache totals come from one read over the
   scope, with each call counted once. A call by a caller in no group, or by no caller
-  (a worker), reads `''`.
+  (a worker), reads `''`. Under the Postgres authority the summary sends the org's
+  memberships with its read: past `LOOM_COST_GROUP_MEMBERS_CEILING_ROWS` member rows
+  (2,000,000 by default, a deleted group's included) it answers 422 `SCOPE_TOO_LARGE`.
 
 ### Storage, index memory and compute
 

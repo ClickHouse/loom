@@ -6792,6 +6792,10 @@ class RuntimeSettings(BaseModel):
     # Estimated price of one ClickHouse CPU second, USD, for cost.summary's
     # `estimated_cost_usd` and the Usage page. Unset: the figure leaves it out.
     cost_unit_price_cpu_s: Annotated[float | None, LIVE] = Field(default=None, ge=0)
+    # Member rows of an org's identity-provider groups, a deleted group's included, past
+    # which cost.summary grouped by idp_group answers 422 SCOPE_TOO_LARGE under the Postgres
+    # authority: the read sends them all with its statement, about 45 bytes a row.
+    cost_group_members_ceiling_rows: Annotated[int, LIVE] = Field(default=2_000_000, gt=0)
     # Seconds a namespace's caps and spend, read in one statement, answer this process's
     # cost checks before they are read again; also the longest a failed read backs off
     # before the next. 0 reads on every check.

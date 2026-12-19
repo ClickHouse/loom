@@ -376,6 +376,7 @@ async def _summary_reads(
                 include_cache=input.include_cache,
                 include_marked=include_marked,
                 unpriced_marked=unpriced_marked,
+                groups=None,
                 ch=ch,
             ),
         )

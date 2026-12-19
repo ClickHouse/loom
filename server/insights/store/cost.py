@@ -13,11 +13,12 @@ from typing import Any, Final
 from clickhouse_connect.driver.external import ExternalData
 
 from server.core import pg, pg_groups, write_deadline
-from server.core.errors import BackendUnavailableError
+from server.core.errors import BackendUnavailableError, ScopeTooLargeError
 from server.core.event_source import ALL_EVENTS
 from server.core.naming import ANONYMOUS_IDS
 from server.core.repo_base import _CHClient, _default_client
 from server.observability.budget import SPEND_SINCE_SQL
+from server.settings import settings
 
 # The roll-up's grain, its state columns with each one's aggregate type, and the same
 # aggregation as the refreshable view's SELECT, for the live tail.
@@ -176,12 +177,23 @@ async def scan_table(org: str, dims: Sequence[str]) -> ExternalData | None:
     the Postgres authority, grouped by `idp_group`, the org's memberships from the head as
     `memberships`; None otherwise. A table goes in the request's body, which no form field
     limit bounds and the query log does not keep. A request builds it once and passes it to
-    each of its reads (`summary_rows`, `usage_measures.compute_rows`)."""
+    each of its reads (`summary_rows`, `usage_measures.compute_rows`). An org past
+    `cost_group_members_ceiling_rows` member rows is refused, so a request's time and the
+    text it holds stay bounded."""
     if "idp_group" not in dims or not pg.enabled():
         return None
+    ceiling = settings.cost_group_members_ceiling_rows
+    text = await pg_groups.memberships(org, at_most=ceiling)
+    if text is None:
+        raise ScopeTooLargeError(
+            f"The org's identity-provider groups hold more than {ceiling:,} member rows, too "
+            "many to read for a summary grouped by idp_group. Group by other dimensions.",
+            field="group_by",
+            ceiling=ceiling,
+        )
     return ExternalData(
         file_name="memberships",
-        data=(await pg_groups.memberships(org)).encode(),
+        data=text.encode(),
         fmt="JSONEachRow",
         structure=["member String", "group_id String"],
     )
@@ -261,7 +273,7 @@ async def summary_rows(
     include_cache: bool,
     include_marked: bool,
     unpriced_marked: bool,
-    groups: ExternalData | None = None,
+    groups: ExternalData | None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The summary grouped by `dims`, at most 5000 rows by ops. `scan` reads

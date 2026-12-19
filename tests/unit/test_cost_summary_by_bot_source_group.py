@@ -17,10 +17,12 @@ import pytest
 
 from server.auth.context import OrgScopeFilter
 from server.core import pg, pg_groups
+from server.core.errors import ScopeTooLargeError
 from server.insights.api.models_cost import CostSummaryInput, CostSummaryOutput
 from server.insights.app import cost as h
 from server.insights.store import cost as cost_store
 from server.knowledge.app import source_names
+from server.settings import settings
 from tests.fixtures.ledger_rows import event_row, insert_sql
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl
 
@@ -157,7 +159,7 @@ def test_by_group_under_postgres_the_groups_are_the_heads(
     """The head holds the groups and the ClickHouse rows stopped at its copy: Bob left eng
     and Carol joined sre after it, in the head alone."""
 
-    async def memberships(org: str) -> str:
+    async def memberships(org: str, *, at_most: int) -> str:
         assert org == "acme"
         return HEAD_MEMBERSHIPS
 
@@ -180,7 +182,7 @@ def test_by_group_and_model_under_postgres_the_groups_are_the_heads(
 ) -> None:
     """The scan by model joins the head's memberships as the plain scan does."""
 
-    async def memberships(org: str) -> str:
+    async def memberships(org: str, *, at_most: int) -> str:
         return HEAD_MEMBERSHIPS
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
@@ -241,11 +243,38 @@ def test_by_group_under_postgres_memberships_read_in_pages_give_the_one_page_sum
     assert (out.total_ops, out.total_cost_usd) == (5, 0.9375)
 
 
+class _NoClickHouse:
+    def __getattr__(self, name: str) -> Any:
+        raise AssertionError(f"ClickHouse {name} called")
+
+
+@sql_test
+def test_by_group_under_postgres_an_org_past_the_member_ceiling_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Refused at the first page past the ceiling, before any ClickHouse statement; a
+    deleted group's rows count. ClickHouse-only joins its own table and is not bounded."""
+    head = _Head(("eng", ALICE, False), ("old", BOB, True), ("sre", CAROL, False))
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "connection", head.connection)
+    monkeypatch.setattr(pg_groups, "_MEMBERSHIPS_PAGE", 1)
+    monkeypatch.setattr(settings, "cost_group_members_ceiling_rows", 2)
+    with pytest.raises(ScopeTooLargeError) as refused:
+        _summary(monkeypatch, ["idp_group"], _NoClickHouse())
+    assert refused.value.extra == {"field": "group_by", "ceiling": 2}
+    assert head.pages == 3
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(settings, "cost_group_members_ceiling_rows", 1)
+    out = _summary(monkeypatch, ["idp_group"])
+    assert {r.idp_group: r.ops for r in out.rows} == {"group:eng": 2, "group:ops": 1, "": 3}
+
+
 @sql_test
 def test_by_group_under_postgres_an_org_with_no_live_group_reads_one_row(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    async def memberships(org: str) -> str:
+    async def memberships(org: str, *, at_most: int) -> str:
         return ""
 
     monkeypatch.setattr(pg, "enabled", lambda: True)

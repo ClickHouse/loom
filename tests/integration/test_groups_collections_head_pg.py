@@ -127,13 +127,15 @@ async def test_a_principals_groups_come_from_its_member_rows(dsn: str) -> None:
     assert await sharing.groups_of(ORG, "user:bob") == ["group:audit", "group:finance"]
     assert await sharing.groups_of(ORG, "user:zed") == []
     assert await sharing.groups_with_members(ORG) == frozenset({"group:audit", "group:finance"})
-    rows = [json.loads(line) for line in (await pg_groups.memberships(ORG)).split("\n")]
+    text = await pg_groups.memberships(ORG, at_most=10)
+    assert text is not None
+    rows = [json.loads(line) for line in text.split("\n")]
     assert sorted((r["member"], r["group_id"]) for r in rows) == [
         ("user:amy", "finance"),
         ("user:bob", "audit"),
         ("user:bob", "finance"),
     ]
-    assert await pg_groups.memberships(unique_org("groups-none")) == ""
+    assert await pg_groups.memberships(unique_org("groups-none"), at_most=10) == ""
     total, page = await pg_groups.group_page(ORG, ("external_id", "fin"), 10, 0)
     assert total == 3 and [g["group_id"] for g in page] == ["audit", "empty", "finance"]
     assert (await pg_groups.group_page(ORG, None, 1, 1))[1][0]["group_id"] == "empty"
@@ -145,16 +147,18 @@ async def test_an_orgs_memberships_read_in_pages_are_the_one_page_read(
     dsn: str, monkeypatch: pytest.MonkeyPatch, page: int
 ) -> None:
     """With pages of one and two rows, a page ends inside a group and one spans a live group
-    and a deleted one, whose rows advance the read and give no line."""
+    and a deleted one, whose rows advance the read and give no line. The six member rows,
+    the deleted group's included, read at a ceiling of six and are refused at five."""
     await pg_groups.write_group(_group())
     await pg_groups.write_group(_group(group_id="audit", members=["user:bob"]))
     await pg_groups.write_group(
         _group(group_id="gone", members=["user:bob", "user:cat"], deleted=True)
     )
     await pg_groups.write_group(_group(group_id="ops", members=["user:amy"]))
-    whole = await pg_groups.memberships(ORG)
+    whole = await pg_groups.memberships(ORG, at_most=6)
     monkeypatch.setattr(pg_groups, "_MEMBERSHIPS_PAGE", page)
-    paged = await pg_groups.memberships(ORG)
+    paged = await pg_groups.memberships(ORG, at_most=6)
+    assert whole is not None and paged is not None
     assert sorted(paged.split("\n")) == sorted(whole.split("\n"))
     assert sorted((r["member"], r["group_id"]) for r in map(json.loads, paged.split("\n"))) == [
         ("user:amy", "finance"),
@@ -162,6 +166,7 @@ async def test_an_orgs_memberships_read_in_pages_are_the_one_page_read(
         ("user:bob", "audit"),
         ("user:bob", "finance"),
     ]
+    assert await pg_groups.memberships(ORG, at_most=5) is None
 
 
 async def test_a_user_erasure_takes_the_user_out_of_groups_and_off_the_tree(dsn: str) -> None:
@@ -271,9 +276,11 @@ async def test_the_member_owner_and_parent_reads_use_their_indexes(dsn: str) -> 
         "user:bob",
     )
     assert "principal_group_members_by_member" in members
-    # An org's memberships page through the member rows' key.
-    page = await _plan(dsn, pg_groups._MEMBERSHIPS, ORG, "finance", "user:amy", 10)
-    assert "principal_group_members_pkey" in page
+    # An org's memberships page through the member rows' key, the keyset in its condition:
+    # as a filter, each page would read the org from its first row.
+    page = (await _plan(dsn, pg_groups._MEMBERSHIPS, ORG, "finance", "user:amy", 10)).splitlines()
+    scan = next(i for i, line in enumerate(page) if "principal_group_members_pkey" in line)
+    assert "Index Cond" in page[scan + 1] and "ROW(group_id, member) > ROW(" in page[scan + 1]
     owner = await _plan(
         dsn, "SELECT namespace FROM loom.collections WHERE org = $1 AND owner = $2", ORG, "u"
     )
@@ -455,7 +462,8 @@ async def test_any_member_text_is_one_memberships_line_that_clickhouse_reads_bac
     org = unique_org("groups-text")
     odd = sorted(['user:a"b', "user:c\\d", "user:e\nf", "user:g\u2028h", "user:\u00e9"])
     await pg_groups.write_group(_group(org=org, members=odd))
-    text = await pg_groups.memberships(org)
+    text = await pg_groups.memberships(org, at_most=10)
+    assert text is not None
     assert sorted(json.loads(line)["member"] for line in text.split("\n")) == odd
     table = await cost.scan_table(org, ["idp_group"])
     assert table is not None

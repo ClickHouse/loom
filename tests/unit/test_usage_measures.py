@@ -528,6 +528,7 @@ def test_compute_binds_the_summarys_tuples_in_parameters_that_each_fit_a_form_fi
             dims=dims,
             of_rows=[dict(zip(dims, k, strict=True)) for k in keys],
             include_marked=False,
+            groups=None,
             ch=None,  # type: ignore[arg-type]
         )
     )
@@ -547,7 +548,7 @@ def test_compute_by_group_under_postgres_joins_the_heads_memberships(
     """The head holds the groups and the ClickHouse rows stopped at its copy: Bob left eng
     and Carol joined sre after it, in the head alone, and the compute rows follow the head."""
 
-    async def memberships(org: str) -> str:
+    async def memberships(org: str, *, at_most: int) -> str:
         assert org == "acme"
         # As Postgres writes the text.
         return (
@@ -573,7 +574,7 @@ def test_a_summary_by_group_with_compute_reads_the_heads_memberships_once(
     read from the head once for the request."""
     read: list[str] = []
 
-    async def memberships(org: str) -> str:
+    async def memberships(org: str, *, at_most: int) -> str:
         read.append(org)
         return (
             f'{{"member" : "{ALICE}", "group_id" : "eng"}}\n'
@@ -662,6 +663,7 @@ def test_compute_reads_every_replica_with_the_orgs_quota_key(
             dims=[],
             of_rows=[],
             include_marked=False,
+            groups=None,
             ch=None,  # type: ignore[arg-type]
         )
     )
