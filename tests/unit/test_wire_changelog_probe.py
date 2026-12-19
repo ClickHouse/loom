@@ -15,11 +15,16 @@ import pytest
 from scripts.codegen import wire_changelog
 
 
-def test_the_probe_reads_the_registry() -> None:
+def _probe() -> dict[str, Any]:
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
         exec(wire_changelog._PROBE, {})
-    ops = json.loads(out.getvalue())["ops"]
+    snapshot: dict[str, Any] = json.loads(out.getvalue())
+    return snapshot
+
+
+def test_the_probe_reads_the_registry() -> None:
+    ops = _probe()["ops"]
     assert {"memory.set", "memory.search", "memory.get", "code.search"} <= set(ops)
     assert "memory_key" in ops["memory.set"]["request_fields"]
     assert ops["knowledge.get"]["mcp_tool"] == "loom_fetch"
@@ -43,10 +48,7 @@ def test_the_probe_records_what_the_catalogue_serves() -> None:
     for a read, `mcp_tier` core for a synthetic tool's op."""
     from server.operations.capabilities import capability_snapshot
 
-    out = io.StringIO()
-    with contextlib.redirect_stdout(out):
-        exec(wire_changelog._PROBE, {})
-    probed = json.loads(out.getvalue())["ops"]
+    probed = _probe()["ops"]
     served = capability_snapshot()["ops"]
     assert set(probed) == set(served)
     for name, spec in probed.items():
@@ -56,14 +58,6 @@ def test_the_probe_records_what_the_catalogue_serves() -> None:
     assert probed["memory.set"]["replays"] is True
     assert probed["memory.get"]["replays"] is False
     assert probed["knowledge.source.worker_assign_preview"]["replays"] is False
-
-
-def _probe() -> dict[str, Any]:
-    out = io.StringIO()
-    with contextlib.redirect_stdout(out):
-        exec(wire_changelog._PROBE, {})
-    snapshot: dict[str, Any] = json.loads(out.getvalue())
-    return snapshot
 
 
 @pytest.mark.parametrize("catalogue", ["fields_without_replays", "no_row_fields"])

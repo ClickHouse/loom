@@ -16,8 +16,9 @@ role, budget, MCP tier) at two git revisions and prints the diff.
 
 A revision is materialised with `git archive` into a temporary directory and
 its registry is imported by a child interpreter (`PYTHONPATH=<checkout>`); the
-inline probe needs only `server.operations.registry.ALL_OPERATIONS` and
-`server.operations.toolsets` (`server.transport.mcp_config` at an older revision).
+inline probe reads `server.operations.registry.ALL_OPERATIONS`,
+`server.operations.toolsets` (`server.transport.mcp_config` at an older revision) and,
+where the revision has it, `server.operations.capabilities.OPERATION_ROW_FIELDS`.
 """
 
 from __future__ import annotations

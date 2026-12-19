@@ -557,6 +557,9 @@ impl Client {
         let idempotent = policy.is_some_and(|(_, idempotent, _, _, _)| *idempotent);
         let read_only = policy.is_some_and(|(_, _, read_only, _, _)| *read_only);
         let replayable = policy.is_some_and(|(_, idem, read_only, _, _)| *idem && !*read_only);
+        // The server keeps the answer of a keyed call: not for a read-only operation, nor
+        // for one that declares `replays` false, whose resend runs it again.
+        let server_replays = !read_only && !crate::wire_models::NO_REPLAY_OPS.contains(&op);
         // An operation the generated table lacks counts as session content.
         let session_content =
             policy.is_none() || crate::wire_models::SESSION_CONTENT_OPS.contains(&op);
@@ -890,7 +893,9 @@ impl Client {
                 });
             }
             log::warn!(target: "clickhouse_loom", "{op} retry status={status} attempt={attempt} wait_ms={} rid={request_id}", delay.as_millis());
-            if !read_only
+            // A resend under another principal misses the server's replay of this attempt
+            // (`same_principal` below); an operation that keeps no replay runs again anyway.
+            if server_replays
                 && match &error {
                     Error::Transport(transport) => !transport.is_connect(),
                     Error::Api(api) => !api.handler_never_ran(),

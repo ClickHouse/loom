@@ -216,10 +216,8 @@ knowledge_source_worker_assign = Operation(
     audit=True,
     audit_subject=worker_assign_audit_subject,
 )
-# The assignment's checks with no write, no lease and no audit row. Idempotent: a resend
-# only reads again (the rollout gate's 503 asks for a retry). `replays=False`: the answer
-# is a read under the caller's access now, so a keyed call leaves no replay row and a
-# resend runs the checks again. The admin role keeps it from being `read_only`.
+# The assignment's checks with no write, no lease and no audit row: a resend only reads
+# again. `replays=False`: the answer is a read under the caller's access now.
 knowledge_source_worker_assign_preview = Operation(
     name="knowledge.source.worker_assign_preview",
     maturity="experimental",

@@ -3073,6 +3073,42 @@ pub(crate) const SESSION_CONTENT_OPS: &[&str] = &[
     "working_memory.set",
 ];
 
+/// The operations that declare `replays` false: the server keeps no answer of a
+/// keyed call, so a resend under the same key runs the operation again.
+pub(crate) const NO_REPLAY_OPS: &[&str] = &[
+    "admin.users",
+    "assistant.ask",
+    "erasure.speaker_preview",
+    "grants.invite",
+    "instance.bundle.get_part",
+    "instance.bundle.put_part",
+    "instance.export",
+    "instance.import",
+    "instance.transfer.delete",
+    "instance.transfer.get",
+    "instance.transfer.list",
+    "knowledge.reports.list",
+    "knowledge.source.push_configure",
+    "knowledge.source.push_confirm",
+    "knowledge.source.push_status",
+    "knowledge.source.worker.claim",
+    "knowledge.source.worker.put",
+    "knowledge.source.worker_assign_preview",
+    "knowledge.source.worker_enroll",
+    "knowledge.source.worker_link",
+    "knowledge.source.worker_preview",
+    "knowledge.source.worker_register",
+    "knowledge.source.worker_resources",
+    "memory.instructions_sync",
+    "namespace.list",
+    "org.create",
+    "org.delete",
+    "org.sso.set",
+    "org.update",
+    "question.ask",
+    "usage.month",
+];
+
 pub(crate) const NAMESPACE_HINT_EXCLUSIONS: &[&str] = &[
     "code.agent_sessions",
     "code.agent_use",
