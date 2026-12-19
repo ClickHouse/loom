@@ -19,6 +19,7 @@ from server.core.errors import HoldsUnreadableError, LegalHoldError, ValidationE
 from server.core.leases import ClaimExpired
 from server.core.object_store import ObjectStoreError
 from server.core.pg_lease import PublicationPending
+from server.erasure.domain.scopes import ERASED
 from server.identity.app import retention_stamp
 from server.knowledge.api.models_knowledge import KnowledgeMoveInput
 from server.knowledge.app import move
@@ -850,6 +851,7 @@ def real_copy(store: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> dict[st
 
 _REAL_COPY = move._copy
 _REAL_REMOVE_COPY = move._remove_copy
+_REAL_DELETE_SOURCE = move._delete_source
 _REAL_INSERT_ONE = documents_repo.insert_one
 
 
@@ -908,6 +910,56 @@ async def test_a_copy_onto_a_protected_deleted_document_stays_protected(
     assert copy.version > deleted.version
     got = {c: getattr(copy, c) for c in kept}
     assert got == (kept if moved == "unprotected" else own)
+
+
+@pytest.mark.parametrize("named", ["the document", "the deleted document it is copied over"])
+async def test_the_copy_and_the_tombstone_take_the_names_stored_under_the_claims(
+    real_copy: dict[str, Any], monkeypatch: pytest.MonkeyPatch, named: str
+) -> None:
+    """Fails when the move builds its copy or its tombstone from the rows it read before
+    its claims: a user erasure that wrote `<erased>` over the names in place since (the
+    versions do not move) would leave the name on the copy, where the erasure's rewrite
+    does not look again, and on the tombstone."""
+    people = ("published_by", "protected_by", "hidden_visible_by")
+    by_ana = dict.fromkeys(people, "human:ana@example.com")
+    over = {"version": 5, "superseded_at": datetime(2026, 2, 1)}
+    if named == "the document":
+        real_copy["src"][URI] = _doc("src", **by_ana)
+    else:  # an unprotected document takes the protection kept at the address it goes to
+        real_copy["dst"][URI] = _doc("dst", **over, protected_by=by_ana["protected_by"])
+    real_copy["copy_gate"].set()
+    written: list[Any] = []
+
+    def erased() -> None:  # after the move's reads, before its claims
+        if named == "the document":
+            real_copy["src"][URI] = _doc("src", **dict.fromkeys(people, ERASED))
+        else:
+            real_copy["dst"][URI] = _doc("dst", **over, protected_by=ERASED)
+
+    async def insert_one(row: Any, **_: Any) -> None:
+        written.append(row)
+        if row["namespace"] == "dst":
+            real_copy["dst"][URI] = documents_repo.row_of(row)
+
+    async def no_effects(*_a: Any, **_k: Any) -> list[Any]:
+        return []
+
+    real_copy["on_claim"] = erased
+    monkeypatch.setattr(documents_repo, "insert_one", insert_one)
+    monkeypatch.setattr(move, "_delete_source", _REAL_DELETE_SOURCE)
+    monkeypatch.setattr(move, "_carry", no_effects)
+    monkeypatch.setattr(move.document_effects, "after_publish_many", no_effects)
+    monkeypatch.setattr(move.document_rules, "review_actor", lambda: "human:dana")
+    assert _answers(await _run()) == [(URI, True, "")]
+    copy, tombstone = written
+    assert (copy["namespace"], copy["superseded_at"]) == ("dst", None)
+    assert tombstone["namespace"] == "src" and tombstone["superseded_at"] is not None
+    if named == "the document":
+        assert [{c: row[c] for c in people} for row in written] == [
+            dict.fromkeys(people, ERASED)
+        ] * 2
+    else:
+        assert copy["protected_by"] == ERASED
 
 
 async def test_a_cancel_during_the_chunk_copy_takes_the_copy_back_under_the_claims(
