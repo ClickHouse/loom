@@ -604,6 +604,7 @@ export const DOCS_TEXT = {
   "ui.structure.relation_cardinality_many": "Many",
   "ui.structure.relation_status": "Status",
   "ui.structure.relation_status_accepted": "Accepted",
+  "ui.structure.relation_status_pending": "Pending",
   "ui.structure.relation_save": "Save relation",
   "ui.structure.relation_seed_copy":
     "Saving makes a namespace copy of this seed relation. This namespace then uses the copy's fields, not later changes to the seed.",

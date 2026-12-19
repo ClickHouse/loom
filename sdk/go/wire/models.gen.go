@@ -16262,7 +16262,7 @@ type NamespaceRegisterOntologyOutput struct {
 	Name        string                  `json:"name"`
 	Status      string                  `json:"status"`
 	Previous    Optional[OntologyEntry] `json:"previous,omitempty"`
-	Entry       OntologyEntry           `json:"entry"`
+	Entry       Optional[OntologyEntry] `json:"entry,omitempty"`
 }
 
 // NamespaceRegisterOutput is the response from namespace.register.

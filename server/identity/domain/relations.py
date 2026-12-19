@@ -21,9 +21,11 @@ import math
 import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
+from datetime import datetime
 from functools import cache
 from typing import Any, Final, Literal
+
+from server.core.datetimes import iso_utc_ms
 
 log = logging.getLogger(__name__)
 
@@ -133,11 +135,6 @@ class RelationIndex:
     # fold(spelling) -> (name, is_inverse); a spelling two namespace entries claim is absent
     spellings: Mapping[str, tuple[str, bool]]
 
-    @property
-    def defs(self) -> tuple[RelationDef, ...]:
-        """Every relation, retired ones included."""
-        return tuple(self.relations.values())
-
     def get(self, name: str) -> RelationDef | None:
         return self.relations.get(name)
 
@@ -150,6 +147,7 @@ class RelationIndex:
 @cache
 def seed() -> tuple[RelationDef, ...]:
     """The vocabulary every namespace starts from."""
+    # Imported on first use: relation_seed imports RelationDef from this module.
     from server.identity.domain.relation_seed import SEED
 
     return SEED
@@ -200,9 +198,11 @@ def allowed(end: str, types: Iterable[str]) -> bool:
 def check_definition(
     rel: RelationDef, others: RelationIndex, *, attributes_max: int
 ) -> Refusal | None:
-    """The first refusal of a registration, or None. The grammar and the spellings are
-    checked only for an entry with relation fields, so a memory verb (a stemmed or long
-    name, or one that shares a seed spelling) keeps registering as it did."""
+    """The first refusal of a registration, or None. The entry is checked as the index
+    serves it (`inherited`), and only when that has relation fields, so a memory verb (a
+    stemmed or long name, or one that another relation spells) keeps registering as it
+    did."""
+    rel = inherited(rel)
     if not rel.has_relation_fields():
         return None
     if not NAME_RE.fullmatch(rel.name):
@@ -262,7 +262,8 @@ def _check_attribute_defs(attributes: tuple[AttributeDef, ...]) -> Refusal | Non
 
 def _alias_conflict(rel: RelationDef, others: RelationIndex) -> Refusal | None:
     """A spelling of `rel` that another relation of any status already spells, the seed's
-    included, or an alias that is `rel`'s own inverse."""
+    included, or an alias that is `rel`'s own inverse. A memory verb is no other: its name
+    yields to the relations that spell it (`index`)."""
     fields = {fold(rel.name): "name"}
     if rel.inverse and rel.inverse != rel.name:
         fields[fold(rel.inverse)] = "inverse"
@@ -271,7 +272,7 @@ def _alias_conflict(rel: RelationDef, others: RelationIndex) -> Refusal | None:
         if at == "inverse":
             return Refusal("relation_alias_conflict", f"aliases[{i}]", alias, rel.name)
     for other in others.relations.values():
-        if other.name == rel.name:
+        if other.name == rel.name or not other.has_relation_fields():
             continue
         for spelling, _inverse in other.spellings():
             if (claimed := fields.get(fold(spelling))) is not None:
@@ -355,15 +356,21 @@ def index(namespace_rows: Iterable[RelationDef]) -> RelationIndex:
     """The seed merged under a namespace's entries. A namespace entry replaces the seed
     entry of its name (`inherited`), and its spellings shadow the seed's; a spelling two
     namespace entries claim (a registration race) is dropped, so links under it are
-    refused until an admin removes one claim."""
+    refused until an admin removes one claim. A memory verb, an entry with no relation
+    fields once inherited, spells only its name, and only where no relation with fields
+    spells it, so a memory verb `fixed_by` leaves `fixed_by` the inverse of `fixes`."""
     relations: dict[str, RelationDef] = {d.name: d for d in seed()}
     for entry in namespace_rows:
         relations[entry.name] = inherited(entry)
     spellings: dict[str, tuple[str, bool]] = {}
     claimed: dict[str, str] = {}
     dropped: dict[str, tuple[str, str]] = {}
+    verbs: list[str] = []
     # Seed spellings first, so a namespace spelling replaces them.
     for rel in sorted(relations.values(), key=lambda d: d.origin != "seed"):
+        if not rel.has_relation_fields():
+            verbs.append(rel.name)
+            continue
         for spelling, inverse in rel.spellings():
             key = fold(spelling)
             if rel.origin == "namespace":
@@ -374,6 +381,9 @@ def index(namespace_rows: Iterable[RelationDef]) -> RelationIndex:
             spellings[key] = (rel.name, inverse)
     for key in dropped:
         spellings.pop(key, None)
+    for name in verbs:
+        if (key := fold(name)) not in dropped:
+            spellings.setdefault(key, (name, False))
     if dropped:
         key, (first, second) = min(dropped.items())
         log.warning(
@@ -488,10 +498,7 @@ def _datetime(value: object) -> str | None:
             value = datetime.fromisoformat(value.strip())
         except ValueError:
             return None
-    if not isinstance(value, datetime):
-        return None
-    at = value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
-    return at.strftime("%Y-%m-%dT%H:%M:%S.") + f"{at.microsecond // 1000:03d}Z"
+    return iso_utc_ms(value) if isinstance(value, datetime) else None
 
 
 def settle_authority(

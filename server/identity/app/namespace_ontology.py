@@ -106,30 +106,21 @@ async def handle_namespace_register_ontology(
         await require_registry_fleet()
     # Uncached: the conflict and count checks must see what another replica just stored.
     with sequential_reads():
-        stored, rows = await asyncio.gather(
-            store.read_entry(org, ns, input.kind, input.name),
-            store.read_snapshot(org, ns, chars=DESCRIPTION_CHARS) if relation else _no_rows(),
-        )
+        if relation:
+            stored, rows = await asyncio.gather(
+                store.read_entry(org, ns, input.kind, input.name),
+                store.read_snapshot(org, ns, chars=DESCRIPTION_CHARS),
+            )
+        else:
+            stored, rows = await store.read_entry(org, ns, input.kind, input.name), []
     now = naive_utc_now_seconds()
     # `version` is the second of `updated_at`: a change in the same second still wins.
     updated_at = now if stored is None else max(now, to_naive_utc(stored["updated_at"]) + _SECOND)
-    columns = _DEFAULT_COLUMNS
+    candidate = RelationDef(input.name)
     if relation:
         candidate = _candidate(input, stored, sent)
-        others = relations.index(_relation_defs(r for r in rows if r["name"] != input.name))
-        refused = relations.check_definition(
-            candidate, others, attributes_max=settings.knowledge_relation_attributes_max
-        )
-        if refused is not None:
-            text = _TEXT[refused.reason].format(
-                field=refused.field,
-                detail=refused.detail,
-                other=refused.other,
-                max=settings.knowledge_relation_attributes_max,
-            )
-            raise ValidationError(text, reason=refused.reason, field=refused.field)
+        _check_definition(candidate, rows)
         _check_count(input, stored, rows)
-        columns = _columns(candidate)
     row = {
         "org": org,
         "namespace": ns,
@@ -142,7 +133,7 @@ async def handle_namespace_register_ontology(
         # Carried, so it is when the entry was first registered.
         "created_at": now if stored is None else stored["created_at"],
         "updated_at": updated_at,
-        **columns,
+        **_columns(candidate),
     }
     await store.insert_entry(row)
     _ontology_cache.pop((org, ns), None)
@@ -165,19 +156,6 @@ async def handle_namespace_register_ontology(
 
 
 _SECOND = timedelta(seconds=1)
-_DEFAULT_COLUMNS: Mapping[str, Any] = {
-    "inverse": "",
-    "direction": "",
-    "authority_class": "",
-    "from_types": [],
-    "to_types": [],
-    "attributes": "[]",
-    "aliases": [],
-}
-
-
-async def _no_rows() -> list[dict[str, Any]]:
-    return []
 
 
 def _candidate(
@@ -205,7 +183,7 @@ def _candidate(
         elif name == "attributes":
             value = tuple(AttributeDef(a.name, a.type, tuple(a.enum), a.required) for a in value)
         elif isinstance(value, list):
-            value = tuple(dict.fromkeys(value))
+            value = tuple(value)
         changed[name] = value
     return replace(
         kept,
@@ -215,6 +193,19 @@ def _candidate(
         cardinality=input.cardinality,
         **changed,
     )
+
+
+def _check_definition(candidate: RelationDef, rows: list[dict[str, Any]]) -> None:
+    """Refuses a definition the registry does not take, checked against the namespace's
+    other relations and the seed."""
+    others = relations.index(_relation_defs(r for r in rows if r["name"] != candidate.name))
+    limit = settings.knowledge_relation_attributes_max
+    refused = relations.check_definition(candidate, others, attributes_max=limit)
+    if refused is not None:
+        text = _TEXT[refused.reason].format(
+            field=refused.field, detail=refused.detail, other=refused.other, max=limit
+        )
+        raise ValidationError(text, reason=refused.reason, field=refused.field)
 
 
 def _check_count(
@@ -238,15 +229,16 @@ def _check_count(
 
 
 def _columns(rel: RelationDef) -> dict[str, Any]:
-    """The stored relation columns of a definition."""
+    """The stored relation columns of a definition, each list without repeats: the checks
+    ran on the lists as sent, so a refusal named the request's path."""
     return {
         "inverse": rel.inverse,
         "direction": relations.direction_text(rel.direction),
         "authority_class": rel.authority_class,
-        "from_types": list(rel.from_types),
-        "to_types": list(rel.to_types),
+        "from_types": list(dict.fromkeys(rel.from_types)),
+        "to_types": list(dict.fromkeys(rel.to_types)),
         "attributes": relations.attributes_json(rel.attributes),
-        "aliases": list(rel.aliases),
+        "aliases": list(dict.fromkeys(rel.aliases)),
     }
 
 
@@ -274,18 +266,13 @@ def _relation_defs(rows: Iterable[Mapping[str, Any]]) -> list[RelationDef]:
 
 
 def _relation_wire(rel: RelationDef) -> dict[str, Any]:
-    return {
-        "inverse": rel.inverse,
-        "direction": relations.direction_text(rel.direction),
-        "authority_class": rel.authority_class,
-        "from_types": list(rel.from_types),
-        "to_types": list(rel.to_types),
-        "attributes": [
-            _RelationAttribute(name=a.name, type=a.type, enum=list(a.enum), required=a.required)
-            for a in rel.attributes
-        ],
-        "aliases": list(rel.aliases),
-    }
+    """The relation fields as an entry serves them: the stored columns, with the
+    attributes as objects."""
+    attributes = [
+        _RelationAttribute(name=a.name, type=a.type, enum=list(a.enum), required=a.required)
+        for a in rel.attributes
+    ]
+    return _columns(rel) | {"attributes": attributes}
 
 
 def _served(row: Mapping[str, Any]) -> _OntologyEntry:

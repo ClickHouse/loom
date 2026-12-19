@@ -166,6 +166,15 @@ describe("RelationDialog", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps a pending relation pending unless the admin picks another status", async () => {
+    open({ ...seedFixes, name: "supersedes", origin: "namespace", status: "pending" });
+    expect(screen.getByLabelText("Status")).toHaveTextContent("Pending");
+    await userEvent.click(screen.getByRole("button", { name: "Save relation" }));
+    await waitFor(() =>
+      expect(registerRelation).toHaveBeenCalledWith(scope, expect.objectContaining({ status: "pending" })),
+    );
+  });
+
   it("offers no follow-the-seed for a namespace relation of its own name", () => {
     open({ ...seedFixes, name: "supersedes", origin: "namespace" });
     expect(screen.queryByRole("button", { name: "Follow the seed" })).toBeNull();

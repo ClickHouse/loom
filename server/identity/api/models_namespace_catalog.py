@@ -226,8 +226,9 @@ class NamespaceRegisterOntologyInput(BaseModel):
     on the write — never reject, so the discovery flow keeps working.
 
     A relation verb also describes links: its inverse, direction, authority class,
-    endpoint types, typed attributes and upstream spellings. Memory verbs ignore those
-    fields."""
+    endpoint types, typed attributes and upstream spellings. Those relation fields apply
+    to a relation_verb only, each left out (null) keeps the stored value, and memory verbs
+    ignore them."""
 
     org: str
     namespace: str
@@ -246,8 +247,6 @@ class NamespaceRegisterOntologyInput(BaseModel):
     # "many": never auto-closed, even if the seed list would ("addresses" the
     # verb vs the postal address). "" (default): the seed list decides.
     cardinality: _RelationCardinality = ""
-    # The relation fields below apply to a relation_verb only; each left out (null)
-    # keeps the stored value.
     # The relation's name as read from the other end: '' for none, its own name if
     # symmetric.
     inverse: str | None = Field(default=None, max_length=64)
@@ -331,8 +330,8 @@ class NamespaceRegisterOntologyOutput(BaseModel):
     status: str
     # The entry before this call: the stored one, the seed entry of the name, or null.
     previous: _OntologyEntry | None = None
-    # The entry as list_ontology now serves it.
-    entry: _OntologyEntry
+    # The entry as list_ontology now serves it; null from a server a release behind.
+    entry: _OntologyEntry | None = None
 
 
 class NamespaceListOntologyInput(BaseModel):

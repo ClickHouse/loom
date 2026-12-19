@@ -10539,6 +10539,26 @@ in ClickHouse as before.
      since N-1 ignores it. `tests/unit/test_knowledge_source_copy_reads.py` and
      `tests/unit/test_repo_documents.py` check N's side; the mixed-version gate does not
      check this rule.
+512. **Relation fields of the namespace ontology wait for the whole fleet** (migration
+     282, seven columns of `loom.namespace_ontology` with defaults; no `rmt_carry`): N-1
+     reads and writes the table as before, and its insert leaves the new columns at their
+     defaults. N's `namespace.register_ontology` that sends a relation field (`inverse`,
+     `direction`, `authority_class`, `from_types`, `to_types`, `attributes` or `aliases`)
+     answers 503 `OVERLOADED` (`reason: "rollout_incomplete"`, `retry_after_s` 30;
+     nothing was written) until `machines.fleet_at(RELATION_REGISTRY_MIGRATION)` says
+     every live replica runs the migration; a registration without one is served, and
+     carries the stored relation fields, so it is safe from an older client after the
+     gate too. Once the gate passes no N-1 writes, so no carry of the columns is needed.
+     N-1 names a relation field in `ignored_args` and stores the entry without it, and
+     answers no `previous` or `entry`, which an SDK of N decodes as null; N-1 lists the
+     namespace's entries alone, without the seed relations or `origin`. A rollback leaves
+     the columns, which N-1 never reads, and a registration by N-1 of an entry N gave
+     relation fields writes them back to their defaults, so a relation of a seed name
+     follows the seed again and any other loses its fields until N registers them again.
+     `tests/unit/test_namespace_ontology.py` checks N's gate; the mixed-version gate
+     checks that N-1 names `inverse` in `ignored_args` and stores none, that N refuses it
+     with a 503, a 30-second retry and reason `rollout_incomplete` while N-1 serves, and
+     that N registers an entry without relation fields meanwhile.
 
 ## What checks them
 

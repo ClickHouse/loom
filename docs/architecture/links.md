@@ -267,8 +267,12 @@ its aliases) belongs to one relation in a namespace: a registration that spells 
 another relation of any status spells, a seed relation included, or that lists its own
 inverse as an alias, is refused `relation_alias_conflict`, naming the other relation.
 
-The grammar and the spelling checks apply only to an entry that sets a relation field,
-so a memory verb may keep a name outside that grammar.
+The grammar and the spelling checks apply only to an entry with relation fields, its
+own or, for a seed name, the seed's it takes, so a memory verb may keep a name outside
+that grammar. A memory verb, an entry with no relation fields, claims no spelling: its
+name reads as the verb only where no relation with fields spells it, and a registration
+never conflicts with it. A memory verb `fixed_by`, whatever its status, leaves `fixed_by`
+the inverse of `fixes`, and an override of `fixes` may still name `fixed_by` its inverse.
 
 ```bash
 loom call namespace.register_ontology --data @relation.json
@@ -316,9 +320,9 @@ its status. The first call that sets a relation field on a seed name starts from
 seed's fields, so setting `aliases` alone keeps the seed's inverse and types. To follow
 the seed again, register the seven fields at their defaults.
 
-A spelling two namespace entries claim, which only a race between two registrations can
-store, is dropped from the namespace's index with a warning in the server log: a link
-under it is refused until an admin retires or changes one of the entries. A row this
+A spelling two namespace entries with relation fields claim, which two registrations
+racing can store, is dropped from the namespace's index with a warning in the server
+log: a link under it is refused until an admin changes one of the entries. A row this
 build cannot parse is left out of the index the same way, and a registration of its name
 must send all seven fields (`relation_unreadable`).
 
@@ -358,7 +362,9 @@ outlives an erasure; it never records the description's text or a writer's name.
 The relation fields are columns that migration 283 adds. A call that sends one is
 refused `rollout_incomplete` (503, retryable) until every live replica runs that
 migration, so a build a release behind never writes the entry without them. Such a build
-ignores the fields and names them in `ignored_args`.
+ignores the fields and names them in `ignored_args`. After a rollback, a registration by
+the earlier build writes the entry's relation fields back to their defaults
+([rolling upgrades](rolling-upgrades.md)).
 
 ## Source entry points
 

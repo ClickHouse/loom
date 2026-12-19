@@ -34,6 +34,7 @@ const CARDINALITY: [string, DocsTextKey][] = [
 ];
 const STATUS: [RelationEntry["status"], DocsTextKey][] = [
   ["accepted", "ui.structure.relation_status_accepted"],
+  ["pending", "ui.structure.relation_status_pending"],
   ["tombstoned", "ui.structure.relation_retired"],
 ];
 const ATTRIBUTE_TYPES: RelationAttributeType[] = ["keyword", "enum", "number", "datetime", "boolean", "address"];
@@ -51,14 +52,15 @@ const list = (text: string) =>
     .map((v) => v.trim())
     .filter(Boolean);
 
-/** The form of an entry: a seed relation's or a namespace's, or empty for a new one. */
+/** The form of an entry: a seed relation's or a namespace's, or empty for a new one. It keeps
+ *  the entry's status, so a save accepts or retires only when the admin picks that. */
 function formOf(entry: OntologyEntry | null): RelationEntry {
   return {
     ...RELATION_DEFAULTS,
     name: entry?.name ?? "",
     description: entry?.description ?? "",
     cardinality: entry?.cardinality ?? "",
-    status: entry?.status === "tombstoned" ? "tombstoned" : "accepted",
+    status: (entry?.status ?? "accepted") as RelationEntry["status"],
     inverse: entry?.inverse ?? "",
     direction: entry?.direction ?? "",
     authority_class: entry?.authority_class ?? "",

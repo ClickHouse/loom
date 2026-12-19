@@ -511,7 +511,7 @@ Register an entity type or relation verb for a namespace.
 | `description` | `str` | `''` | Free text on what the name means; the extraction prompt shows an accepted entity type's first 160 characters. |
 | `status` | `Literal['accepted', 'pending', 'tombstoned']` | `'accepted'` | `accepted` names are read by the extractor; `pending` ones are on file only; `tombstoned` retires a name. |
 | `cardinality` | `Literal['', 'one', 'many']` | `''` | relation_verb and attribute. "one": a subject holds ONE current object — a newer value closes the older interval on write (employer, location, status). "many": never auto-closed, even if the seed list would ("addresses" the verb vs the… |
-| `inverse` | `str \| None` | `None` | The relation fields below apply to a relation_verb only; each left out (null) keeps the stored value. |
+| `inverse` | `str \| None` | `None` | The relation's name as read from the other end: '' for none, its own name if symmetric. |
 | `direction` | `str \| None` | `None` | '' (links stored as stated) or '<from type>-><to type>'; a link stated the other way round is stored this way. |
 | `authority_class` | `Literal['', 'strong', 'lead'] \| None` | `None` | '' lets the source's trust policy decide; `lead` keeps every link a lead; `strong` makes a declared link strong without a policy entry. |
 | `from_types` | `list[str] \| None` | `None` | Endpoint types allowed at the from end: item, item:<kind>, entity or entity:<kind>; [] allows any. |
@@ -528,7 +528,7 @@ Register an entity type or relation verb for a namespace.
 | `name` | `str` | The name registered (echoes the request). |
 | `status` | `str` | The status stored (echoes the request). |
 | `previous` | `_OntologyEntry \| None` | The entry before this call: the stored one, the seed entry of the name, or null. |
-| `entry` | `_OntologyEntry` | The entry as list_ontology now serves it. |
+| `entry` | `_OntologyEntry \| None` | The entry as list_ontology now serves it; null from a server a release behind. |
 
 ## `namespace.restore`
 

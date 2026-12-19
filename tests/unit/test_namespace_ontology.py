@@ -187,6 +187,7 @@ async def test_a_registration_stores_every_relation_field(
     }
     assert out.previous is not None and out.previous.origin == "seed"
     assert (out.previous.inverse, out.previous.created_by) == ("fixed_by", "")
+    assert out.entry is not None
     assert out.entry.origin == "namespace" and out.entry.aliases == ["closes"]
     assert out.entry.attributes[0].model_dump() == {
         "name": "sev",
@@ -238,7 +239,8 @@ async def test_a_relation_field_on_a_seed_name_copies_the_seeds_other_fields(
     defaults = {"inverse": "", "direction": "", "authority_class": "", "from_types": []}
     defaults |= {"to_types": [], "attributes": [], "aliases": []}
     out = await _register(name="fixes", **defaults)
-    assert table.final()[0]["direction"] == "" and out.entry.inverse == "fixed_by"
+    assert table.final()[0]["direction"] == ""
+    assert out.entry is not None and out.entry.inverse == "fixed_by"
 
 
 async def test_a_second_change_in_the_same_second_still_wins(
@@ -268,7 +270,25 @@ async def test_a_bad_definition_is_refused_with_its_text(table: Ontology, fleet:
         "Not registered: to_types[1] is not an endpoint type (item, item:<kind>, entity or "
         "entity:<kind>): thing."
     )
+    # A repeated value stays in the list the checks read, so the path is the request's.
+    with pytest.raises(ValidationError) as refused:
+        await _register(name="closes", aliases=["shuts", "shuts", "Bad"])
+    assert refused.value.extra["field"] == "aliases[2]"
     assert table.ch.inserted("namespace_ontology") == []
+
+
+@pytest.mark.parametrize("status", ["accepted", "pending", "tombstoned"])
+async def test_a_memory_verb_of_an_inverse_spelling_leaves_the_relation_editable(
+    table: Ontology, fleet: list[int], clock: list[datetime], status: str
+) -> None:
+    await _register(name="fixed_by", status=status)
+    ix = await onto.load_relations("acme", "eng")
+    assert ix.spellings["fixed_by"] == ("fixes", True)
+    out = await _register(name="fixes", inverse="fixed_by", direction="item:change->item:issue")
+    assert out.registered
+    ix = await onto.load_relations("acme", "eng")
+    assert ix.spellings["fixed_by"] == ("fixes", True)
+    assert ix.relations["fixes"].direction == ("item:change", "item:issue")
 
 
 async def test_a_memory_verb_keeps_registering_without_relation_fields(

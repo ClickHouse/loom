@@ -257,8 +257,9 @@ export interface RelationEntry extends RelationFields {
   name: string;
   description: string;
   cardinality: string;
-  /** `tombstoned` retires the relation. */
-  status: "accepted" | "tombstoned";
+  /** `pending` waits for an admin's accept, and `tombstoned` retires the relation; links
+   *  under either are refused. */
+  status: "accepted" | "pending" | "tombstoned";
 }
 
 /** POST /v1/namespace.register_ontology for a relation with every field, so the entry stored

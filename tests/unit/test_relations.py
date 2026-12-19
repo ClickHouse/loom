@@ -132,7 +132,7 @@ def test_an_alias_another_relation_spells_is_refused_naming_it() -> None:
         "relation_alias_conflict", "aliases[1]", "causes", "caused_by"
     )
     # The name and the inverse are spellings too, whatever the other relation's status.
-    retired = index([RelationDef("closes", status="tombstoned")])
+    retired = index([RelationDef("closes", inverse="closed_by", status="tombstoned")])
     assert _check(RelationDef("shuts", inverse="closes"), retired) == Refusal(
         "relation_alias_conflict", "inverse", "closes", "closes"
     )
@@ -146,6 +146,49 @@ def test_an_override_of_a_seed_relation_does_not_conflict_with_the_seed_entry() 
         _check(RelationDef("fixes", inverse="fixed_by", direction=("item:change", "item:issue")))
         is None
     )
+
+
+def test_an_entry_of_a_seed_name_is_checked_with_the_seed_fields_it_takes() -> None:
+    # `blocks` overridden without `blocked_by`, which another relation then took: following
+    # the seed again would spell `blocked_by` twice.
+    others = index(
+        [RelationDef("blocks", inverse="stopped_by"), RelationDef("halts", aliases=("blocked_by",))]
+    )
+    assert _check(RelationDef("blocks", description="ours"), others) == Refusal(
+        "relation_alias_conflict", "inverse", "blocked_by", "halts"
+    )
+    assert _check(RelationDef("blocks"), SEED) is None
+
+
+@pytest.mark.parametrize("status", ["accepted", "pending", "tombstoned"])
+def test_a_memory_verb_yields_the_spelling_another_relation_holds(status: str) -> None:
+    verb = RelationDef("fixed_by", status=status)
+    # Alone with the seed: `fixed_by` stays the inverse of `fixes`.
+    ix = index([verb])
+    assert ix.spellings["fixed_by"] == ("fixes", True)
+    assert normalise(
+        ix, "fixed_by", "item:issue", "item:change", "issue/1", "change/9"
+    ) == Normalised("fixes", "change/9", "issue/1", True, ix.relations["fixes"])
+    # Beside an override of `fixes` registered after it: neither claim is dropped, and
+    # the override is saved with its own inverse.
+    override = RelationDef("fixes", inverse="fixed_by", direction=("item:change", "item:issue"))
+    assert _check(override, index([verb])) is None
+    for rows in ([verb, override], [override, verb]):
+        assert index(rows).spellings["fixed_by"] == ("fixes", True)
+    # A spelling no relation with fields holds is the memory verb's own.
+    assert index([RelationDef("manag_by", status=status)]).spellings["manag_by"] == (
+        "manag_by",
+        False,
+    )
+
+
+def test_a_memory_verb_never_drops_a_spelling(caplog: pytest.LogCaptureFixture) -> None:
+    override = RelationDef("fixes", inverse="fixed_by")
+    with caplog.at_level(logging.WARNING):
+        ix = index([RelationDef("fixed_by"), override, RelationDef("related_to")])
+    assert ix.spellings["fixed_by"] == ("fixes", True)
+    assert ix.spellings["related_to"] == ("references", False)
+    assert caplog.records == []
 
 
 def test_an_alias_that_is_the_relations_own_inverse_is_refused() -> None:
@@ -233,7 +276,7 @@ def test_the_index_merges_the_seed_under_the_namespace() -> None:
     assert ix.get("closes") is not None and ix.spellings["shuts"] == ("closes", False)
     assert ix.get("blocks") == relations.seed_entry("blocks")
     assert ix.inverse_of("fixes") == "fixed_by" and ix.inverse_of("nothing") == ""
-    assert {d.name for d in ix.defs} == {d.name for d in relations.seed()} | {"closes"}
+    assert set(ix.relations) == {d.name for d in relations.seed()} | {"closes"}
 
 
 def test_an_entry_of_a_seed_name_without_relation_fields_takes_the_seeds() -> None:

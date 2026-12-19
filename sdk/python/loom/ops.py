@@ -30555,7 +30555,7 @@ class NamespaceRegisterOntologyOutput(TypedDict, total=False):
     name: Required[str]
     status: Required[str]
     previous: NotRequired[Optional["OntologyEntry"]]
-    entry: Required["OntologyEntry"]
+    entry: NotRequired[Optional["OntologyEntry"]]
 
 
 class NamespaceRestoreInput(TypedDict, total=False):

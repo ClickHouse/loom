@@ -16590,7 +16590,7 @@ export interface NamespaceRegisterOntologyOutput {
   name: string;
   status: string;
   previous?: OntologyEntry | null;
-  entry: OntologyEntry;
+  entry?: OntologyEntry | null;
 }
 
 export interface NamespaceSnapshotOutput {

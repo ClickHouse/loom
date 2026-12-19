@@ -1967,10 +1967,14 @@ for entity type drafts when an admin presses its **Draft entity types**.
   timeout each draft nothing and are listed in `skipped` under `ontology.entity_types`.
 
 A draft's `apply` is `namespace.register_ontology` with `status: "accepted"` and its
-`reject` the same write with `status: "tombstoned"`, both an admin's. Neither has a guard:
-registering a name again replaces its entry. Accepting changes no stored row; memories
-written after it are extracted with the new entry. `namespace.tune_apply` answers
-`not_applicable` for these drafts.
+`reject` the same write with `status: "tombstoned"`, both an admin's. Accepting a verb
+draft is refused with 422 `relations_max` once the namespace holds
+`knowledge_relations_max` live relation verbs; rejecting one is not. Either write of a
+verb replaces the entry's status, description and cardinality, keeps the relation fields
+stored for the name, and is refused with 422 `relation_unreadable` when this server
+cannot read them ([relation registry](../architecture/links.md#relation-registry)).
+Accepting changes no stored row; memories written after it are extracted with the new
+entry. `namespace.tune_apply` answers `not_applicable` for these drafts.
 
 ### Document drafts
 

@@ -80258,7 +80258,8 @@ pub struct NamespaceRegisterOntologyOutput {
     pub status: String,
     #[serde(default = "default_namespace_register_ontology_output_previous")]
     pub previous: Option<OntologyEntry>,
-    pub entry: OntologyEntry,
+    #[serde(default = "default_namespace_register_ontology_output_entry")]
+    pub entry: Option<OntologyEntry>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -115552,6 +115553,9 @@ fn default_namespace_register_category_output_written() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_namespace_register_ontology_output_previous() -> Option<OntologyEntry> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_register_ontology_output_entry() -> Option<OntologyEntry> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_namespace_restore_output_publication_pending() -> bool {
