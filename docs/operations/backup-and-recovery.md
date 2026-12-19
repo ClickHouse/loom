@@ -3,8 +3,8 @@
 A Loom backup is a ClickHouse backup, plus the document bucket while any catalog row
 names an object in it, and under the Postgres authority a backup of Postgres too.
 ClickHouse holds the originals' catalog (`loom.document_blobs`, and on the default store
-their bytes), the token signing keys (`loom.signing_keys`, in Postgres under the Postgres
-authority) and the admin runtime overrides (`loom.runtime_overrides`). These sit outside
+their bytes), the token signing keys (`loom.signing_keys`) and the admin runtime overrides
+(`loom.runtime_overrides`), both in Postgres under the Postgres authority. These sit outside
 ClickHouse:
 
 - `LOOM_JWT_SECRET`, the root secret. It seals the stored credentials and the signing
@@ -686,12 +686,13 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   the document-source registry, its push setups and the mirrors, which after a restore to
   a point before one passed copy the frozen ClickHouse rows again, so the steps below find
   the sources;
-- after a Postgres restore, before the erasures (step `grants_head`): runs the copy of the
-  namespace grants from ClickHouse, which reads only its record when the restored Postgres
-  holds its end; after a restore to a point before the copy ended it copies again the
-  ClickHouse rows that copy left frozen: the grants as they were at the copy, less the rows
-  a user erasure deleted since
-  ([rolling-upgrade rule 496](../architecture/rolling-upgrades.md#the-rules));
+- after a Postgres restore, before the erasures (step `access_heads`): runs the copies of
+  the namespace grants, the principal groups and the collection tree from ClickHouse, each
+  of which reads only its record when the restored Postgres holds its end; after a restore
+  to a point before a copy ended it copies again the ClickHouse rows that copy left frozen:
+  the rows as they were at the copy, less what a user erasure deleted or took the user out
+  of since
+  ([rolling-upgrade rules 496 and 504](../architecture/rolling-upgrades.md#the-rules));
 - after a Postgres restore, in the cleanup step: deletes again the worker accounts,
   enrollment challenges and reader links of each owner the identity provider deleted;
 - after a Postgres restore, after the cleanup step (step `source_requests`): records a
@@ -1081,7 +1082,7 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   `sessions_from` is at or after the export: the apply refuses every point unless
   `--past-erasure-window` is passed. A deleted org's are left out: its deletion erased the
   sessions, and an org a restore brings back is deleted again (the table above). A build
-  from migration `205_session_erasure.sql` to 274 wrote both audit rows after the ledger's
+  from migration `205_session_erasure.sql` to 278 wrote both audit rows after the ledger's
   and passed a failed write, so a session it erased may have neither once the ledger drops
   the saga: the file holds session erasures from the last beat of such a build's process
   in `loom.instances`, which keeps it for good, plus the time it may have run on after it

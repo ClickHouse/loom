@@ -1302,7 +1302,7 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 | `contains` | `str \| None` | `None` | Keep only chunks whose text holds this exact string, in any case (1-200 characters): an error code, a UUID, a hyphenated name, a quoted line, which words would split. |
 | `contains_whole` | `bool` | `False` | With contains: match the literal only where no ASCII letter, digit, '_', '-', or '.' or ':' before a letter or digit continues it on either side; default false. |
 | `lexical_weight` | `float` | `1.0` | Weight of the lexical leg in reciprocal-rank fusion (hybrid mode). 1.0 = equal weight; lower it for queries whose tokens are ubiquitous in the corpus (paths, boilerplate) where the lexical leg cannot discriminate. |
-| `narrow_spans` | `bool` | `False` | Needle reads: also return, per hit, the two-sentence window of the chunk nearest the query as `span`, so a caller after one fact reads a sentence instead of a 1,500-character section. |
+| `narrow_spans` | `bool` | `False` | Needle reads: also return, per hit, the two-sentence window of the chunk nearest the query as `span`, so a caller after one fact reads a sentence instead of the whole chunk. |
 | `include_turns` | `bool` | `False` | List every cited turn of a meeting or chat hit, up to 20, instead of the first and last; default false. |
 | `collapse_sections` | `bool` | `True` | Keep one hit per (document, section): the best-ranked chunk represents its section and reports how many siblings it folded. |
 | `uri_prefix` | `list[str]` | *(computed)* | Directory scope: only chunks whose source_uri starts with one of these prefixes. |
@@ -2538,7 +2538,7 @@ Set a namespace's document vector search method.
 | `method` | `Literal['brute_force', 'hnsw']` | What was chosen; 'brute_force' for a namespace that never set it. |
 | `state` | `Literal['off', 'building', 'ready', 'failed']` | 'off': no index. 'ready': the index a search reads is built. 'failed': the build failed. 'building': the index is not built yet, or is of another model or width. |
 | `serving` | `bool` | Whether a search of the namespace that sets only its query uses the index now. |
-| `reason` | `Literal['', 'building', 'merging', 'page_size', 'filtered', 'unverified', 'erasure', 'fleet_upgrading', 'recall_check_failed', 'cache_too_small', 'disabled']` | Why that search does not use the index, for a namespace whose method is 'hnsw': '' when it serves, else building, merging, page_size, filtered, unverified, erasure, fleet_upgrading, recall_check_failed, cache_too_small or disabled. |
+| `reason` | `Literal['', 'building', 'merging', 'page_size', 'filtered', 'unverified', 'erasure', 'fleet_upgrading', 'recall_check_failed', 'queued', 'held', 'disabled']` | Why that search does not use the index, for a namespace whose method is 'hnsw': '' when it serves, else building, merging, page_size, filtered, unverified, erasure, fleet_upgrading, recall_check_failed, queued (the build waits for a free… |
 | `detail` | `str` | One sentence on what `reason` means and what ends it; '' when the index serves. |
 | `embedding_model` | `str` | The embedding model the build is of, or would be. |
 | `embedding_dim` | `int` | The vector width, in dimensions, the build is of, or would be. |
@@ -2550,7 +2550,9 @@ Set a namespace's document vector search method.
 | `built_at` | `datetime \| None` | When the build was first ready; null before that. |
 | `verified_at` | `datetime \| None` | When the index build last verified the index; null unless the state is 'ready'. |
 | `index_bytes` | `int` | The index's bytes on disk. |
-| `memory_bytes` | `int` | The bytes of the index's graphs, which ClickHouse loads to search it. |
+| `memory_bytes` | `int` | The bytes the index's graphs take in ClickHouse's vector index cache once loaded, as the build last counted them, or the block model of their parts where it has not. |
+| `memory_counted_by` | `Literal['observed', 'block_capacity']` | How memory_bytes was counted: 'observed' (the cache's growth when the build loaded the graphs) or 'block_capacity' (the allocator's block model of their parts). |
+| `budget_limit` | `str` | The setting that holds or queues the build: vector_index_memory_budget_bytes, vector_index_memory_org_share_max, vector_index_builds_in_flight or vector_index_builds_in_flight_per_org; '' when none does. |
 | `estimate` | `VectorSearchEstimate` | What an index of the namespace's live chunks would take. |
 | `reference` | `VectorSearchReference \| None` | Null until the benchmark has a row at the deployment's vector width. |
 | `eligible` | `bool` | Whether 'hnsw' may be set now. |
@@ -2574,7 +2576,7 @@ Read a namespace's document vector search method and the status of its index.
 | `method` | `Literal['brute_force', 'hnsw']` | What was chosen; 'brute_force' for a namespace that never set it. |
 | `state` | `Literal['off', 'building', 'ready', 'failed']` | 'off': no index. 'ready': the index a search reads is built. 'failed': the build failed. 'building': the index is not built yet, or is of another model or width. |
 | `serving` | `bool` | Whether a search of the namespace that sets only its query uses the index now. |
-| `reason` | `Literal['', 'building', 'merging', 'page_size', 'filtered', 'unverified', 'erasure', 'fleet_upgrading', 'recall_check_failed', 'cache_too_small', 'disabled']` | Why that search does not use the index, for a namespace whose method is 'hnsw': '' when it serves, else building, merging, page_size, filtered, unverified, erasure, fleet_upgrading, recall_check_failed, cache_too_small or disabled. |
+| `reason` | `Literal['', 'building', 'merging', 'page_size', 'filtered', 'unverified', 'erasure', 'fleet_upgrading', 'recall_check_failed', 'queued', 'held', 'disabled']` | Why that search does not use the index, for a namespace whose method is 'hnsw': '' when it serves, else building, merging, page_size, filtered, unverified, erasure, fleet_upgrading, recall_check_failed, queued (the build waits for a free… |
 | `detail` | `str` | One sentence on what `reason` means and what ends it; '' when the index serves. |
 | `embedding_model` | `str` | The embedding model the build is of, or would be. |
 | `embedding_dim` | `int` | The vector width, in dimensions, the build is of, or would be. |
@@ -2586,7 +2588,9 @@ Read a namespace's document vector search method and the status of its index.
 | `built_at` | `datetime \| None` | When the build was first ready; null before that. |
 | `verified_at` | `datetime \| None` | When the index build last verified the index; null unless the state is 'ready'. |
 | `index_bytes` | `int` | The index's bytes on disk. |
-| `memory_bytes` | `int` | The bytes of the index's graphs, which ClickHouse loads to search it. |
+| `memory_bytes` | `int` | The bytes the index's graphs take in ClickHouse's vector index cache once loaded, as the build last counted them, or the block model of their parts where it has not. |
+| `memory_counted_by` | `Literal['observed', 'block_capacity']` | How memory_bytes was counted: 'observed' (the cache's growth when the build loaded the graphs) or 'block_capacity' (the allocator's block model of their parts). |
+| `budget_limit` | `str` | The setting that holds or queues the build: vector_index_memory_budget_bytes, vector_index_memory_org_share_max, vector_index_builds_in_flight or vector_index_builds_in_flight_per_org; '' when none does. |
 | `estimate` | `VectorSearchEstimate` | What an index of the namespace's live chunks would take. |
 | `reference` | `VectorSearchReference \| None` | Null until the benchmark has a row at the deployment's vector width. |
 | `eligible` | `bool` | Whether 'hnsw' may be set now. |

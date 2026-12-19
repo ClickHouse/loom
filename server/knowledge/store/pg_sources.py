@@ -22,7 +22,7 @@ from server.core.datetimes import as_aware_utc, to_naive_utc
 from server.core.errors import ValidationError
 from server.core.naming import NOT_RESERVED_PG
 from server.knowledge.domain.source_bindings import WORKER_ASSIGNMENT, WORKER_HISTORY
-from server.knowledge.domain.sources import NAMESPACE_ACCESS, SYNC_STATE_CONSUMER
+from server.knowledge.domain.sources import NAMESPACE_ACCESS
 
 TABLE = "loom.knowledge_sources"
 
@@ -147,7 +147,7 @@ async def configs(org: str, namespace: str) -> list[str]:
     return [str(r["config_json"]) for r in found]
 
 
-async def slack_follow_details(*, limit: int) -> list[str]:
+async def slack_follow_details(consumer: str, *, limit: int) -> list[str]:
     """The sync state `detail` of every active Slack source, `limit` at most: each
     source's head of `loom.cursors` by its name and source id, so a head written for an
     earlier registration of the name is left out, as the sync worker leaves it."""
@@ -156,7 +156,7 @@ async def slack_follow_details(*, limit: int) -> list[str]:
         " AND c.consumer = $1 AND c.namespace = s.namespace AND c.scope = s.name"
         " AND c.source_id = s.source_id::text WHERE s.active AND s.source_kind = 'slack'"
         " LIMIT $2",
-        SYNC_STATE_CONSUMER,
+        consumer,
         limit,
     )
     return [str(r["detail"]) for r in found]
@@ -173,6 +173,19 @@ async def names_in(org: str, namespaces: Sequence[str]) -> list[tuple[str, str]]
         names,
     )
     return [(str(r["namespace"]), str(r["name"])) for r in found]
+
+
+async def names_by_id(org: str, source_ids: Sequence[str]) -> list[tuple[str, str, str]]:
+    ids = _names(source_ids)
+    if not ids or not _held(org):
+        return []
+    found = await pg.fetch(
+        f"SELECT source_id::text AS source_id, namespace, name FROM {TABLE} "
+        "WHERE org = $1 AND source_id::text = ANY($2::text[])",
+        org,
+        ids,
+    )
+    return [(str(r["source_id"]), str(r["namespace"]), str(r["name"])) for r in found]
 
 
 async def reads_through(org: str, namespace: str, connection_ids: Sequence[str]) -> bool:

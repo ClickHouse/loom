@@ -247,9 +247,73 @@ async def verified_tie(
     return _tied(subject, rows), bool(rows)
 
 
+# `held_by_loom_principal`'s grant branch under the ClickHouse authority.
+_CH_GRANT_HELD = """
+            UNION ALL
+            SELECT 1 FROM loom.namespace_grants FINAL
+            WHERE org = {org:String} AND lowerUTF8(subject) = {e:String}"""
+
+
+async def held_by_loom_principal(org: str, email: str, *, ch: object | None = None) -> bool:
+    """Whether `email` names a Loom principal of `org`: an account whose login handle it is
+    (verified or not, with or without a contact email, active or not), an account whose
+    verified contact email it is, a grant written under it (any status, revoked
+    included), or a ledger row of kind `request`, in either stream, whose subject it is
+    with no `impersonated_by`: a bearer acting as itself, which an operator-minted user
+    token with no grant and no account row leaves. A trusted caller acting for someone
+    sets `impersonated_by` on every request row, so a person it only named never counts;
+    a row of another kind (a deferred verdict) does not record it, so only request rows
+    are read.
+
+    A person erasure keeps every receipt and ledger row that names a Loom principal for a
+    user erasure, so a doubt answers true: a departed user keeps a Loom user id. Each
+    column is folded with `lowerUTF8` and compared with `email.lower()`, the fold the
+    erasure predicates give the person's spellings. One statement, read uncached past
+    other replicas' writes; under the Postgres authority the grants are read from their
+    head first (`pg_grants.subject_held`), and the statement reads the rest. Raises when
+    any of it cannot be read."""
+    from server.core import pg, pg_grants
+    from server.core.ch import class_timeout_s, get_client, own_write_reads, statement_timeout
+    from server.core.event_source import ALL_EVENTS
+
+    e = email.lower()
+    grants = _CH_GRANT_HELD
+    if pg.enabled():
+        # The ClickHouse grants stopped at the head's copy: a later grant is the head's alone.
+        if await pg_grants.subject_held(org, e):
+            return True
+        grants = ""
+    client = ch or get_client()
+    # The outer SELECT carries the LIMIT: after a bare UNION ALL it binds its last branch.
+    sql = f"""
+        SELECT 1 AS held FROM (
+            SELECT 1 FROM loom.namespaces FINAL
+            WHERE org = {{org:String}}
+              AND (lowerUTF8(owner_email) = {{e:String}}
+                   OR (contact_email != '' AND lowerUTF8(contact_email) = {{e:String}}
+                       AND {VERIFIED_EMAIL_SQL})){grants}
+            UNION ALL
+            SELECT 1 FROM {ALL_EVENTS}
+            WHERE org = {{org:String}} AND kind = 'request'
+              AND lowerUTF8(subject) = {{e:String}} AND impersonated_by = ''
+        )
+        LIMIT 1
+        """
+    # No sort key orders the ledger by subject, so a false answer reads the org's whole
+    # ledger: the DDL class's deadline, as an erasure's whole-org count takes.
+    with (
+        own_write_reads(),
+        pg_mirrors.reading(pg_mirrors.orgs([org])),
+        statement_timeout(class_timeout_s("ddl")),
+    ):
+        rows = await client.query_all(sql, params={"org": org, "e": e})  # type: ignore[attr-defined]
+    return bool(rows)
+
+
 __all__ = [
     "aliases_of",
     "canonical_subject",
+    "held_by_loom_principal",
     "invalidate",
     "invalidate_org",
     "login_handle",

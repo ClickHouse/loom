@@ -5,6 +5,7 @@ import { closeEntryThread } from "../views/conversationsEntry";
 import {
   loadHref,
   loadPath,
+  missingPage,
   navigationHref,
   pathnameView,
   pathToView,
@@ -224,6 +225,41 @@ describe("view ↔ path", () => {
     }
     setLocation("/library/x");
     expect(pathnameView()).toBeNull();
+  });
+
+  // Fails when an address no page answers opens a view silently, or when the root, the
+  // sign-in landing or the assistant's address reads as a missing page.
+  it("names a missing page by its address alone", () => {
+    for (const path of ["/sharing", "/admin/nonexistent", "/admin/legal_holds", "/memories/m-1", "/me/tokens"]) {
+      setLocation(path);
+      expect(missingPage(pathnameView()), path).toBe(true);
+    }
+    for (const path of [
+      "/",
+      "/?view=admin/health",
+      "/me",
+      "/me?n=x",
+      "/assistant",
+      "/assistant/",
+      "/flow",
+      "/library",
+    ]) {
+      setLocation(path);
+      expect(missingPage(pathnameView()), path).toBe(false);
+    }
+  });
+
+  // Fails when the boot rewrites a missing page's address to the landing view's, so a
+  // reload opens that view and the typo is gone, or when a navigation leaves the page
+  // marked missing.
+  it("a missing page keeps its address at boot, and a navigation leaves it", () => {
+    setLocation("/sharing?x=1");
+    useStore.setState({ pageMissing: true });
+    useStore.getState().bootView("memories");
+    expect(window.location.pathname + window.location.search).toBe("/sharing?x=1");
+    useStore.getState().setView("memories");
+    expect(useStore.getState().pageMissing).toBe(false);
+    expect(window.location.pathname).toBe("/memories");
   });
 
   // Fails when a link the browser may load names /documents, which the earlier build's

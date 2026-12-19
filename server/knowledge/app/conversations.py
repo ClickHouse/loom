@@ -29,6 +29,7 @@ from server.core.listed_names import quoted_name
 from server.core.naming import SENTINEL, named
 from server.core.past_time import CLOCK_MARGIN_S
 from server.core.pg_lease import PublicationPending
+from server.core.read_envelope import CoverageView, fanout_coverage
 from server.embedding import get_embedder
 from server.embedding.documents import document_vector
 from server.erasure.app import handlers as erasure_handlers
@@ -1657,12 +1658,17 @@ async def readable_turns(
 
 
 async def handle_conversation_search(
-    input: ConversationSearchInput, *, deletable: bool = True
+    input: ConversationSearchInput,
+    *,
+    deletable: bool = True,
+    view: CoverageView = "summary",
 ) -> ConversationSearchOutput:
     """Past-session turns by words, phrase or meaning (`session_search`). The identity
     sentinel "-" the SDKs stamp on run_id and user_id filters nothing here. Each hit says
     whether the caller may delete its session (`deletable_sessions`), unless a caller that
-    never shows it passes `deletable=False` and saves the reads."""
+    never shows it passes `deletable=False` and saves the reads. The coverage block is
+    finished in `view`: a caller that joins its leg into a block of its own asks for
+    `full`, which leaves every unread namespace named."""
     scope = _conversation_read_scope()
     namespaces, skipped = await namespaces_to_search(
         input.org, input.namespace, input.namespace_scope
@@ -1698,7 +1704,7 @@ async def handle_conversation_search(
             _wire_hit(h, home=input.namespace, deletable=(h.namespace, h.session_id) in may_delete)
             for h in page.hits
         ],
-        namespaces_skipped=skipped,
+        coverage=fanout_coverage("conversations", unread=skipped, hits=len(page.hits), view=view),
         lexical_truncated=page.lexical_truncated,
         empty_note=page.empty_note,
     )

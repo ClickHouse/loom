@@ -533,13 +533,25 @@ _CENSUS: tuple[Substrate, ...] = (
         "memory_exposures.delete",
     ),
     # Which revision of an item a read's answer carried: the namespace's items, and in
-    # the user scope the reads the user made (as the end user or the token's subject)
-    # up to the second the erasure was recorded in. The user's later calls keep adding rows.
+    # the user scope the reads that name the user (as the end user, the token's subject,
+    # the person read for or an audience member) up to the second the erasure was recorded
+    # in. The user's later calls keep adding rows. The private store holds the receipts of
+    # mirrored and reserved items and of reads made while diagnostics were private. A
+    # person erasure takes the receipts that name the person by an identifier that is no
+    # Loom user id.
     Substrate(
         "loom.read_receipts",
         RECEIPT_READER_UP_TO,
         "read_receipts.delete",
         "read_receipts.delete",
+        speaker_step="speaker.receipts",
+    ),
+    Substrate(
+        "loom.read_receipts_private",
+        RECEIPT_READER_UP_TO,
+        "read_receipts.delete",
+        "read_receipts.delete",
+        speaker_step="speaker.receipts",
     ),
     # The usage ledger names, on an agent's label, the run and the principal that posted
     # it: a namespace erasure deletes the namespace's events, a user's scrubs the labels
@@ -1608,12 +1620,14 @@ def steps_to_reopen(residue: Mapping[str, Any] | str | None, scope_type: str) ->
 
 # A speaker census's keys that are not tables, by the step that owns them: rows below a
 # rewritten head (`versions:<table>`), a purged decision's Postgres rows
-# (`decisions:pg:<table>`), and an exclusion rule's note still naming the person
-# (`notes:loom.knowledge_source_rules`).
+# (`decisions:pg:<table>`), an exclusion rule's note still naming the person
+# (`notes:loom.knowledge_source_rules`), and ledger and spend rollup rows still naming
+# them (`events:<table>`, tables the census does not count in any scope of its own).
 SPEAKER_PREFIXES: dict[str, str] = {
     "versions:": "speaker.purge_versions",
     "decisions:": "speaker.decisions",
     "notes:": "speaker.rewrite",
+    "events:": "speaker.receipts",
 }
 
 

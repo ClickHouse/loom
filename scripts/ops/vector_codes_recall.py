@@ -225,10 +225,11 @@ CODED_READS: tuple[Read, ...] = (
         function="_peer_candidates_sql",
         table="loom.memory_embeddings",
         final=True,
-        limit=32,
+        limit=50,
         multiplier=_MULTIPLIER,
         read_filter=(
-            "org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL"
+            "org = {org:String} AND namespace = {ns:String} AND scope = 'private'"
+            " AND tombstoned_at IS NULL"
             " AND embedding_dim = {dim:UInt16} AND embedding.size0 = {dim:UInt16}"
         ),
         self_excluded="memory_key != {self_key:String}",
@@ -433,6 +434,13 @@ BOUNDED_READS: tuple[Unprobed, ...] = (
         table="loom.chunks",
         reason="ranks only the chunks that hold the page cut's count of the query's keys "
         "(`{matched_n:UInt32}`)",
+    ),
+    Unprobed(
+        name="memory_lexical_cut",
+        file="server/memory/store/lexical_pool.py",
+        function="level_nearest",
+        table="loom.memory_embeddings",
+        reason="ranks only the rows whose lexical score is the page cut's (`{level:Float64}`)",
     ),
     Unprobed(
         name="knowledge_postings_tie_group",
@@ -680,6 +688,12 @@ class Probe:
         force. A renamed entry raises a KeyError here instead of losing its step."""
         reads = {r.name: [r] for r in CODED_READS}
         reads["knowledge_scan"] = [self.knowledge_limit(reads["knowledge_scan"][0])]
+        reads["memory_set_peer_scan"] = [
+            dataclasses.replace(
+                reads["memory_set_peer_scan"][0],
+                limit=int(settings.memory_conflict_candidates_max),
+            )
+        ]
         reads["code_chunks"] += self.alias_reads(reads["code_chunks"][0])
         return [r for name, rs in reads.items() if self.args.read in ("", name) for r in rs]
 

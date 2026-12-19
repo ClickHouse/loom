@@ -494,7 +494,7 @@ What merged in an area since you last caught up there: the merged pull requests,
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `since_resolved` | `Literal['receipt', 'date', 'commit', 'default']` | Where the list started: `receipt` (your position here), `date` (a date, a time or a `next_since` token), `commit`, or `default` (the last 30 days: no position of yours here within the 190 days receipts are kept, or receipts off). |
+| `since_resolved` | `Literal['receipt', 'date', 'commit', 'default']` | Where the list started: `receipt` (your position here), `date` (a date, a time or a `next_since` token), `commit`, or `default` (the last 30 days: no position of yours here within the days receipts are kept, `retention_read_receipts_days`… |
 | `since_at` | `str` | The start of the window, ISO 8601 UTC; a pull request merged in that second after the position's pull request is listed. |
 | `until_at` | `str` | The end of the window, ISO 8601 UTC; now when it is the indexed head. |
 | `coverage` | `CatchUpCoverage` |  |

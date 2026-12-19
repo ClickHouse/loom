@@ -210,28 +210,57 @@ async def _record(pairs: list[tuple[DocumentRow, TurnMap]], *, strict: bool) -> 
     return True
 
 
-async def carried_maps(
-    writes: Sequence[tuple[DocumentRow | None, DocumentInsertRow]],
-) -> dict[str, TurnMap]:
-    """source_uri -> the head's turn map, for each write that stores its discussion head's
-    own text again (a reindex, a rechunk, an unguarded rewrite of the same text) under the
-    same kind: the text is unchanged byte for byte, so the turns still sit where they did.
-    One read for every write that qualifies; none when none does. A head without a map
-    has no entry."""
-    keys: dict[str, discussion_turns.MapKey] = {}
-    for head, row in writes:
-        if head is None or row["content"] != head.content:
-            continue
-        kind = discussion_kind(json_object(head.metadata))
-        if kind and discussion_kind(json_object(row["metadata"])) == kind:
-            keys[head.source_uri] = (head.namespace, head.source_uri, head.revision)
+async def head_maps(heads: Sequence[DocumentRow]) -> dict[str, TurnMap]:
+    """source_uri -> the turn map of each discussion head's own revision, one read for
+    them all; none when no head is a discussion. A head without a map has no entry."""
+    keys = {
+        h.source_uri: (h.namespace, h.source_uri, h.revision)
+        for h in heads
+        if discussion_kind(json_object(h.metadata))
+    }
     if not keys:
         return {}
     # The heads were read as own writes: a replica without the map of a head just written
-    # would leave the new revision without one for good.
+    # would leave the windows and the new revision built from it without one for good.
     with own_write_reads():
-        found = await discussion_turns.turn_maps_many(writes[0][1]["org"], list(keys.values()))
+        found = await discussion_turns.turn_maps_many(heads[0].org, list(keys.values()))
     return {uri: found[key] for uri, key in keys.items() if key in found}
 
 
-__all__ = ["TurnMapDeferred", "carried_maps", "record_turn_map", "record_turn_maps", "write_item"]
+async def carried_maps(
+    writes: Sequence[tuple[DocumentRow | None, str, Mapping[str, Any]]],
+) -> dict[str, TurnMap]:
+    """source_uri -> the head's turn map, for each write of (head, content, metadata) that
+    stores its discussion head's own text again (a reindex, a rechunk, an unguarded rewrite
+    of the same text) under the same kind: the text is unchanged byte for byte, so the
+    turns still sit where they did, and the write's windows snap to them (`head_maps`)."""
+    return await head_maps(
+        [
+            head
+            for head, content, metadata in writes
+            if head is not None
+            and content == head.content
+            and discussion_kind(metadata) == discussion_kind(json_object(head.metadata))
+        ]
+    )
+
+
+async def carried_map(
+    head: DocumentRow | None, content: str, metadata: Mapping[str, Any]
+) -> TurnMap | None:
+    """`carried_maps` of one write: the head's map when the write stores its own text again
+    under its kind, else None, read only then."""
+    if head is None:
+        return None
+    return (await carried_maps([(head, content, metadata)])).get(head.source_uri)
+
+
+__all__ = [
+    "TurnMapDeferred",
+    "carried_map",
+    "carried_maps",
+    "head_maps",
+    "record_turn_map",
+    "record_turn_maps",
+    "write_item",
+]

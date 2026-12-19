@@ -1072,7 +1072,8 @@ its whole count (`total`), `truncated` when it holds more than `limit` lists (10
 by default, at most 100), why its rows wait (`reason`), the operation and role that
 settle one (`settle_op`, `settle_role`), the lowest role that may list it
 (`listing_role`), and `capped` when its read stopped at a scan cap, so that `total` is a
-floor. An item names one row by its key, id, version and identity columns, with
+floor. On the assistant connection `truncated` is also set when rows of the kind were
+dropped to fit the tool result bound. An item names one row by its key, id, version and identity columns, with
 `source_class`, `sensitivity` and `updated_at`, and never carries its value. Under every
 kind it also carries who verified the row and when (`verified_by`, `verified_at`): empty
 and null when nobody did. Its `state` is empty under every kind except
@@ -1976,29 +1977,27 @@ The settings that cut and extract documents are the deployment's, the only place
 live: a document draft's `scope` is every namespace of the deployment, its evidence is
 this namespace's, and its `apply` names how the setting is changed (`via`).
 
-- **Chunk size and stride** (`settings.knowledge_chunking`): up to
+- **Document window** (`settings.knowledge_chunking`): up to
   `namespace_tune_document_sample` live documents (default 50, picked by a hash of their
-  `source_uri`) are cut again in process at the current `knowledge_chunk_size` and
-  `knowledge_chunk_stride`, each by the chunker its write path uses: a text document's
-  text, an ingested document's stored artifact, until 8 MiB of text and artifact is
-  loaded; a document past that, a text over 2,000,000 characters or an artifact over 8
-  MiB counts as `unread`, and `load_cap` states the total. Nothing is written, no model
-  is called and no text is returned. `chunking` reports the cut: chunk count, characters
-  per chunk, the sections the size cuts into more chunks than their structure makes
-  (`sections_cut`), the largest embedding input in the embedder's own tokens and how
-  many inputs are over its limit (null when the deployment states none). A size is
-  drafted when an input is over the limit (the largest smaller size that fits, down to
-  200), or when more than a quarter of the sampled sections are cut over at least five
-  documents and the limit is known (the smallest larger size, up to four times the
-  current, that keeps three quarters whole within it); each candidate size is tried
-  once, nearest first, and the stride keeps its ratio to the size. `preview` holds the
-  sample cut at both values. `apply` is `settings.set` (`POST /v1/admin/settings.set`, a
-  platform admin) with `expected`, and `apply_also` sets the stride. A sample that
-  breaks neither rule drafts nothing, and stands as the evidence. So does a
-  `knowledge_chunk_size` of 0 or less, which cuts no window (a text document is one
-  chunk, an ingested one a chunk per block), and a `knowledge_chunk_stride` of 0 or
-  less, which windows no section or block longer than the size: no size is drafted for
-  either.
+  `source_uri`) are classed as their write path classes them and cut again in process at
+  their class's `knowledge_window_tokens_<class>` and `knowledge_window_stride_share`, in
+  the serving embedder's tokens, each by the chunker its write path uses: a text
+  document's text, an ingested document's stored artifact, until 1 MiB of text and
+  artifact is loaded; a document past that, or one over a fifth of it (a text over
+  209,715 characters or an artifact over 209,715 bytes, so the five documents the rule
+  needs always fit), counts as `unread`, and `load_cap` states the total. Nothing is written, no model is called and no text is returned.
+  `chunking` counts the sampled documents of each content class (`classes`) and reports
+  the cut of the class with the most: its window, chunk count, characters per chunk, the
+  sections the window cuts into more chunks than the largest window the embedder allows
+  would (`sections_cut`) and the largest window in the embedder's own tokens. A larger
+  window is drafted when more than a quarter of that class's sampled sections are cut
+  over at least five documents and the embedder's limit is known: the smallest larger
+  window, up to four times the current and at most the embedder's limit less 10%, that
+  keeps three quarters whole; each candidate is tried once, nearest first, in steps of 16
+  tokens. `preview` holds the sample cut at both values. `apply` is `settings.set`
+  (`POST /v1/admin/settings.set`, a platform admin) of the class's setting with
+  `expected`. A sample that does not break the rule drafts nothing, and stands as the
+  evidence ([chunking](../architecture/chunking.md)).
 - **Extractor routes** (`settings.document_extractors_json`): a format whose sources'
   current job failed `format_unavailable`, or whose published extractions are
   incomplete, is routed to a configured extractor that declares it in its capabilities.

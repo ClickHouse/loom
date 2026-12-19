@@ -5,9 +5,12 @@ words out of every later discussion write (docs/architecture/speaker-erasure.md)
 
 Steps, in order: `speaker.suppress` (entries first, closing the race with a sync),
 `speaker.decisions` (quotes are matched on the person's turn text, so before the rewrite),
-`speaker.rewrite`, `speaker.purge_versions`, then `verify.residue`. Each step is
-idempotent per page and records what it is about to change in `loom.speaker_erasure_items`
-before the write. A legal hold wins: a held document is listed, left, and erased by the
+`speaker.rewrite`, `speaker.receipts` (the read receipts and ledger rows that name the
+person by an identifier that is no Loom user id), `speaker.purge_versions`, then
+`verify.residue`. Each step is idempotent per page. The decisions and rewrite steps record
+what they are about to change in `loom.speaker_erasure_items` before the write, and the
+purge acts on what they recorded; the receipts step records nothing and finds its rows
+again on each run. A legal hold wins: a held document is listed, left, and erased by the
 release runner registered at the end of this module.
 """
 
@@ -25,7 +28,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from server.auth import authz
+from server.auth import aliases, authz
 from server.auth.jwt import AuthInfo
 from server.core import leases, pg
 from server.core.background import bounded_gather
@@ -60,7 +63,7 @@ from server.erasure.domain.speaker_match import (
     match_turn_map,
 )
 from server.erasure.domain.step_claims import StepClaimBusy, step_holder
-from server.erasure.store import pg_ledger
+from server.erasure.store import pg_ledger, steps_ledgers, steps_memory
 from server.erasure.store import speaker_suppressions as entries_store
 from server.erasure.store import steps_graph as graph_steps
 from server.erasure.store.rows import RequestRow
@@ -120,6 +123,7 @@ SPEAKER_STEP_NAMES = (
     "speaker.suppress",
     "speaker.decisions",
     "speaker.rewrite",
+    "speaker.receipts",
     "speaker.purge_versions",
 )
 # The steps with Postgres writes, each marked in the Postgres ledger once they commit.
@@ -204,6 +208,9 @@ class SpeakerRun:
     save: Callable[[], Awaitable[None]] = _no_save
     on_progress: Callable[[], None] = lambda: None
     namespaces: tuple[str, ...] = field(default=())
+    # Each address's `aliases.held_by_loom_principal` answer, read once per run: the step
+    # and the census share it. Kept in memory only, as the scope stores hashes.
+    principals: dict[str, bool] = field(default_factory=dict)
 
     @property
     def counts(self) -> dict[str, int]:
@@ -1164,6 +1171,45 @@ async def _mark_pg_step(run: SpeakerRun, name: str) -> None:
 
 
 # ============================================================
+# speaker.receipts
+# ============================================================
+
+
+async def receipt_scope(run: SpeakerRun) -> tuple[list[str], list[str]]:
+    """(namespaces, spellings) of `speaker.receipts`. The namespaces: the stored scope's
+    and every mirror they have had, a deleted one included, since a private receipt of a
+    mirrored item is filed under the mirror's name. The spellings: the values those
+    namespaces' receipts, ledger rows and spend rollup rows name the person by, lower-cased,
+    less each address that names a Loom principal (`aliases.held_by_loom_principal`), whose
+    rows only a user erasure takes. Every address is checked before the step sends a
+    statement, once per run (`run.principals`), and a check that cannot be read raises, so
+    the step never runs on a partial list."""
+    from server.erasure.app.saga_steps import mirrors_of  # it imports this module
+
+    mirrors = await mirrors_of(run.org, list(run.scope.namespaces))
+    namespaces = list(dict.fromkeys([*run.scope.namespaces, *mirrors]))
+    values = await steps_ledgers.speaker_values(
+        run.org, namespaces, emails=run.person.emails, slack_ids=run.person.slack_ids
+    )
+    unmapped, addresses = sm.receipt_spellings(run.person, values)
+    for a in sorted(addresses - run.principals.keys()):
+        run.principals[a] = await aliases.held_by_loom_principal(run.org, a)
+    return namespaces, sorted(unmapped | {a for a in addresses if not run.principals[a]})
+
+
+async def step_receipts(run: SpeakerRun) -> int:
+    """The receipts that name the person by an identifier that is no Loom user id, and
+    their ledger rows scrubbed (`SPEAKER_RECEIPT_SQL`, `SPEAKER_EVENT_SQL`). A person found
+    only by a transcript name, or only by a Loom principal's address, has no spelling:
+    nothing is sent."""
+    namespaces, spellings = await receipt_scope(run)
+    if not spellings:
+        return 0
+    deleted = await steps_ledgers.delete_speaker_receipts(run.org, namespaces, spellings)
+    return deleted + await steps_memory.scrub_speaker_events(run.org, namespaces, spellings)
+
+
+# ============================================================
 # verify.residue
 # ============================================================
 
@@ -1193,7 +1239,8 @@ async def speaker_residue(run: SpeakerRun) -> dict[str, int]:
     """What the saga left, per census key, held documents skipped: turns, participants
     and titles still in a head, versions below a rewritten head, restorable deleted
     documents, late or recorded decisions still stored, rule notes still naming the
-    person. Decision statements: a short count passes an erasure with rows live."""
+    person, receipts, ledger rows and spend rollup rows still naming them. Decision
+    statements: a short count passes an erasure with rows live."""
     with decision_reads():
         return await _speaker_residue(run)
 
@@ -1237,6 +1284,10 @@ async def _speaker_residue(run: SpeakerRun) -> dict[str, int]:
         _bump(out, "notes:loom.knowledge_source_rules", await note_residue(run, ns))
     for key, n in (await speaker_decisions.residue(run.org, list(run.items.decisions))).items():
         _bump(out, key, n)
+    namespaces, spellings = await receipt_scope(run)
+    counted = await steps_ledgers.count_speaker_rows(run.org, namespaces, spellings)
+    for table, n in counted.items():
+        _bump(out, table if table in steps_ledgers.RECEIPT_TABLES else f"events:{table}", n)
     return out
 
 
@@ -1273,6 +1324,7 @@ SPEAKER_STEPS: tuple[SpeakerStep, ...] = (
     ("speaker.suppress", step_suppress),
     ("speaker.decisions", step_decisions),
     ("speaker.rewrite", step_rewrite),
+    ("speaker.receipts", step_receipts),
     ("speaker.purge_versions", step_purge_versions),
 )
 

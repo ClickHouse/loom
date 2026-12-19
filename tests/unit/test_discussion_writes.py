@@ -16,7 +16,6 @@ from server.knowledge.app import discussion_writes, private_sync, source_sync
 from server.knowledge.domain import access_list
 from server.knowledge.domain.discussion import DiscussionItem, ItemMeta, TurnMap
 from server.knowledge.domain.sources import KnowledgeSource
-from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.documents import DocumentRow
 
 WHEN = datetime(2026, 11, 3, 14, 0, tzinfo=UTC)
@@ -209,17 +208,12 @@ def stored_maps(monkeypatch: pytest.MonkeyPatch) -> list[list[Any]]:
     return reads
 
 
-def _insert(head: DocumentRow, **over: Any) -> documents_repo.DocumentInsertRow:
-    row = documents_repo.build_document_row(
-        head, namespace=head.namespace, version=head.version + 1
-    )
-    return {**row, **over}  # type: ignore[typeddict-item]
+TRANSCRIPT = {"ingested_format": "transcript"}
 
 
 async def test_the_heads_map_is_carried_over_its_own_text(stored_maps: list[list[Any]]) -> None:
     head = _doc()
-    same = _insert(head, revision=4)
-    assert await discussion_writes.carried_maps([(head, same)]) == {
+    assert await discussion_writes.carried_maps([(head, "Ana: hi", TRANSCRIPT)]) == {
         "zoom://m/1": _map("zoom://m/1")
     }
     assert stored_maps == [[("meetings", "zoom://m/1", 3)]]
@@ -229,21 +223,36 @@ async def test_nothing_is_carried_over_other_text_kind_or_document(
     stored_maps: list[list[Any]],
 ) -> None:
     head = _doc()
-    changed = _insert(head, content="Ana: hi!")
-    chat = _insert(head, metadata=json.dumps({"source_kind": "slack"}))
     plain = _doc(metadata="{}")
-    writes = [(head, changed), (head, chat), (plain, _insert(plain)), (None, _insert(head))]
+    writes = [
+        (head, "Ana: hi!", TRANSCRIPT),  # changed
+        (head, "Ana: hi", {"source_kind": "slack"}),  # a chat over a meeting
+        (plain, "Ana: hi", {}),  # no discussion
+        (None, "Ana: hi", TRANSCRIPT),  # a new address
+    ]
     assert await discussion_writes.carried_maps(writes) == {}
     assert stored_maps == []
     no_map = _doc(source_uri="zoom://no-map")
-    assert await discussion_writes.carried_maps([(no_map, _insert(no_map))]) == {}
+    assert await discussion_writes.carried_maps([(no_map, "Ana: hi", TRANSCRIPT)]) == {}
 
 
 async def test_one_read_carries_several_maps(stored_maps: list[list[Any]]) -> None:
     heads = [_doc(source_uri=f"zoom://m/{i}") for i in range(3)]
-    carried = await discussion_writes.carried_maps([(h, _insert(h)) for h in heads])
+    carried = await discussion_writes.carried_maps([(h, h.content, TRANSCRIPT) for h in heads])
     assert sorted(carried) == ["zoom://m/0", "zoom://m/1", "zoom://m/2"]
     assert len(stored_maps) == 1 and len(stored_maps[0]) == 3
+
+
+async def test_one_write_carries_its_heads_map_and_reads_only_for_its_own_text_and_kind(
+    stored_maps: list[list[Any]],
+) -> None:
+    head = _doc()
+    assert await discussion_writes.carried_map(head, "Ana: hi", TRANSCRIPT) == _map("zoom://m/1")
+    assert stored_maps == [[("meetings", "zoom://m/1", 3)]]
+    assert await discussion_writes.carried_map(head, "Ana: hi!", TRANSCRIPT) is None
+    assert await discussion_writes.carried_map(head, "Ana: hi", {}) is None
+    assert await discussion_writes.carried_map(None, "Ana: hi", TRANSCRIPT) is None
+    assert len(stored_maps) == 1
 
 
 # ---- the speaker suppression a sync write applies ----

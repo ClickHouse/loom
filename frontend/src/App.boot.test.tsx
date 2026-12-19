@@ -677,6 +677,42 @@ describe("boot order", () => {
     expect(await screen.findByText("Pick a collection")).toBeInTheDocument();
     expect(order).not.toContain("knowledge.list");
   });
+
+  // Fails when an address no page answers opens the landing page silently, rewrites the
+  // address, or reads the landing page's data under the not-found page; or when its way
+  // out does not open Memories.
+  it.each(["/sharing", "/admin/nonexistent"])(
+    "says no page is at %s, keeps the address, and links Memories",
+    async (at) => {
+      window.history.replaceState(null, "", `${at}?namespace=${NS}`);
+      const order: string[] = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (input: RequestInfo | URL) => {
+          const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+          const path = url
+            .replace(/^https?:\/\/[^/]+/, "")
+            .split("?")[0]
+            .replace("/v1/", "");
+          order.push(path);
+          if (path === "whoami")
+            return json({ authenticated: true, subject: "alice", org: ORG, namespaces: [NS], roles: ["ADMIN"] });
+          if (path === "namespace.list_mine") return json({ ...GENERIC, rows: MINE });
+          return json(GENERIC);
+        }),
+      );
+      render(<App />);
+      expect(await screen.findByRole("heading", { level: 1, name: "Page not found" })).toBeInTheDocument();
+      await settle();
+      expect(window.location.pathname).toBe(at);
+      expect(useStore.getState().identity?.namespace).toBe(NS);
+      expect(order).not.toContain("memory.list");
+      fireEvent.click(screen.getByRole("button", { name: "Open Memories" }));
+      await until(() => order.includes("memory.list"));
+      expect(window.location.pathname).toBe("/memories");
+      expect(screen.queryByRole("heading", { level: 1, name: "Page not found" })).toBeNull();
+    },
+  );
 });
 
 // A link names its namespace (`?namespace=`): one the account can read opens for this tab

@@ -513,8 +513,9 @@ public sealed class LoomClient : IDisposable
         return answer;
     }
 
-    // Throws when the request asked the op for another time and the answer has no coverage block: a
-    // server that did not read the time field served today's state.
+    // Throws when the request asked the op for another time and the answer has no past-time coverage
+    // block, one whose clock is set: a server that did not read the time field served today's state.
+    // Some ops answer a present-time block on every request, so the block alone proves nothing.
     private static void RequireCoverage(string op, JsonObject body, JsonElement answer, string requestId)
     {
         if (!PastTimeOps.TryGetValue(op, out var fields))
@@ -523,17 +524,22 @@ public sealed class LoomClient : IDisposable
         }
         var sent = fields.Where(field => body[field] is not null).ToList();
         var covered = op == "knowledge.get"
-            ? answer.TryGetProperty("history_coverage", out var history) && history.ValueKind != JsonValueKind.Null
-            : answer.TryGetProperty("coverage", out var block) && block.ValueKind != JsonValueKind.Null;
+            ? answer.TryGetProperty("history_coverage", out var history) && HasClock(history)
+            : answer.TryGetProperty("coverage", out var block) && HasClock(block);
         if (sent.Count == 0 || covered)
         {
             return;
         }
-        var message = $"{op} was sent {string.Join(", ", sent)} and its answer carries no coverage: the server "
-            + "that answered did not read the time field and served today's state. Send the request again; "
-            + "during a rolling upgrade an older build answers this way.";
+        var message = $"{op} was sent {string.Join(", ", sent)} and its answer carries no coverage for that time: "
+            + "the server that answered did not read the time field and served today's state. Send the request "
+            + "again; during a rolling upgrade an older build answers this way.";
         throw new LoomException(op, 200, PastTimeNotAnswered, message, "dependency", true, null, requestId, null, null);
     }
+
+    private static bool HasClock(JsonElement block) =>
+        block.ValueKind == JsonValueKind.Object
+        && block.TryGetProperty("clock", out var clock)
+        && clock.ValueKind != JsonValueKind.Null;
 
     private static string Instant(DateTimeOffset at) =>
         at.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.ffffff'Z'", CultureInfo.InvariantCulture);

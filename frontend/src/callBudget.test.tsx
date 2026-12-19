@@ -261,6 +261,8 @@ const BUDGET: Record<
   },
   // The page and the sidebar's badge share one count of every queue (`namespace.worklist`).
   // The first queue reads its rows and counts them; the restate flags are one audit read.
+  // The pending suggestions, which the worklist does not count, are one more count, read
+  // by the page alone.
   "Review queue + Sidebar": {
     render: () => (
       <>
@@ -281,6 +283,7 @@ const BUDGET: Record<
       // The Runs rail badge: the viewer's runs that need them, in every namespace they read.
       "/v1/run.active": 1,
       "/v1/namespace.worklist": 1,
+      "/v1/memory.suggestions": 1,
     },
   },
   // The questions' text is one read of their inbox, never one per row.
