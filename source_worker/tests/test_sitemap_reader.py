@@ -1509,6 +1509,62 @@ async def test_a_full_listing_keeps_the_copy_a_page_moved_to_when_its_fetch_fail
         assert isinstance(reader, FollowsMoves) and reader.follows_moves() is moves
 
 
+class _Capped(_Named):
+    """`_Named` that holds `cap` copies at most: a put of another document answers
+    `over_cap` and stores nothing."""
+
+    def __init__(self, cap: int) -> None:
+        super().__init__()
+        self.cap = cap
+
+    async def put(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        if arguments["document_id"] in self.copies or len(self.copies) < self.cap:
+            return await super().put(arguments)
+        self._record("put", arguments)
+        return {"status": "over_cap", "source_uri": ""}
+
+
+async def test_a_source_at_its_cap_learns_where_a_page_moved_from_its_answers_alone() -> None:
+    """Fails when a turn at its cap reads a listed page without a copy, or its Markdown
+    source, to learn where the page lives, when it sends more than one request for a
+    page that did not move or two for one that did, when its full listing then retires
+    the copy a listed page moved to or keeps a copy the sitemap does not name, one at a
+    path that is not found included, or when the questions are not counted."""
+    site = Site(
+        {
+            "/sitemap.xml": urlset("/fresh", "/old", "/lost", "/away", "/plain"),
+            "/fresh": page("Fresh", "<h1>Fresh</h1>"),
+            "/fresh.md": b"# Fresh\n",
+            "/new": page("New", "<h1>New</h1>"),
+            "/new.md": b"# New\n",
+            "/plain": page("Plain", "<h1>Plain</h1>"),
+            "/plain.md": b"# Plain\n",
+        }
+    )
+    site.redirects = {"/old": "/new", "/lost": "/missing", "/away": "https://other.example.com/"}
+    loom = _Capped(3)
+    loom.copies = dict.fromkeys(("/new", "/missing", "/removed"), "2026-01-01")
+    held = profile(markdown_alternate={"mode": "suffix"}, follow_redirects="same_origin")
+
+    report = await _turn(loom, site, held)
+
+    assert (report.error, report.listing) == ("", "complete")
+    assert sorted(loom.retired) == ["/missing", "/removed"] and list(loom.copies) == ["/new"]
+    assert [put["document_id"] for put in loom.sent("put")] == ["/fresh"]
+    asked = ["/old", "/new", "/lost", "/missing", "/away", "/plain"]
+    assert site.paths() == ["/robots.txt", "/sitemap.xml", "/fresh.md", *asked]
+    assert {request.headers["accept"] for request in site.requests[3:]} == {
+        "text/html, application/xml, text/xml, text/plain"
+    }
+    assert report.counts["over_cap"] == 5 and report.counts["absent"] == 2
+    assert report.reader_stats == {
+        "markdown_stored": 1,
+        "redirects_followed": 2,
+        "redirects_refused_other_origin": 1,
+        "moves_checked": 4,
+    }
+
+
 async def test_a_failure_that_hides_no_move_keeps_the_absence_check() -> None:
     """Fails when a listed page that fails without a redirect, as a PDF or a dead link
     does, makes a full listing ask the origin about each copy the sitemap does not name,
@@ -1533,10 +1589,11 @@ async def test_a_failure_that_hides_no_move_keeps_the_absence_check() -> None:
     assert loom.retired == ["/delisted"] and "/delisted" not in site.paths()
 
 
-async def test_a_profile_without_the_options_sends_todays_requests() -> None:
-    """Fails when a profile that sets none of the options sends any header other than
-    the ones every request of the reader sent before them, reports an option set, or
-    counts anything."""
+async def test_a_profile_without_the_options_sends_the_page_headers() -> None:
+    """Fails when a request of a profile that sets none of the options sends any header
+    but the origin's name as `Host`, the reader's `User-Agent`, `Accept: text/html,
+    application/xml, text/xml, text/plain` and `Accept-Encoding: identity`, or when the
+    reader reports an option set or counts anything."""
     site = _guide(2)
     reader = site.reader()
     await _pages(reader)

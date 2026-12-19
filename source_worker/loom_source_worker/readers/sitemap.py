@@ -92,6 +92,7 @@ COUNTERS = (
     "redirects_refused_other_origin",
     "redirects_refused_excluded",
     "redirects_refused_second_hop",
+    "moves_checked",
     "leading_notes_stripped",
 )
 # A Markdown link's target: `](target)`, `](<target>)` or `](target "title")`.
@@ -675,9 +676,9 @@ class SitemapReader:
         return self._config.follow_redirects == "same_origin"
 
     def moved_to(self, document_id: str) -> str | None:
-        """The path this turn followed a redirect of the page `document_id` to, also
-        when the page failed there; None when no redirect of it was followed, or when
-        that path was not found or redirected again."""
+        """The path the last `fetch` or `locate` of the page `document_id` followed its
+        redirect to, also when the page failed there; None when no redirect of it was
+        followed, or when that path was not found or redirected again."""
         return self._moved.get(document_id)
 
     async def _robots(self, deadline: float) -> list[_Rule]:
@@ -821,25 +822,7 @@ class SitemapReader:
         """The page `document_id`. With `follow_redirects: same_origin`, a page that
         redirects is read at the path the redirect names, its Markdown source first as
         for a listed page, and keyed there."""
-        path, read = document_id, await self._read(document_id, deadline)
-        if (
-            isinstance(read, _Answer)
-            and read.status in REDIRECT_STATUSES
-            and self._config.follow_redirects == "same_origin"
-        ):
-            path = await self._target(document_id, read, deadline)
-            # Named before the read, so a read that raises still says where the page
-            # moved. A target that is not found or redirects again holds no page.
-            self._moved[document_id] = path
-            # The same pinned address as every request of the turn.
-            read = await self._read(path, deadline)
-            status = read.status if isinstance(read, _Answer) else 200
-            if status in REDIRECT_STATUSES or status in _NOT_FOUND:
-                del self._moved[document_id]
-            if status in REDIRECT_STATUSES:
-                self._count("redirects_refused_second_hop")
-                raise ReaderError("protocol")
-            self._count("redirects_followed")
+        path, read = await self._follow(document_id, lambda at: self._read(at, deadline), deadline)
         if isinstance(read, SyncDocument):
             return read
         if read.cut:
@@ -852,6 +835,47 @@ class SitemapReader:
         if self._config.markdown_alternate is not None:
             self._count("markdown_fallback")
         return self._document(path, title, text)
+
+    async def locate(self, document_id: str, *, deadline: float) -> str | None:
+        """The path the page `document_id` moved to, as `fetch` follows its redirect,
+        from the page's own answers with no body read: one request, and one more at the
+        path a redirect names. None when it did not move. It asks for no Markdown
+        source, so it answers as `fetch` does for a profile without
+        `markdown_alternate`."""
+        self._count("moves_checked")
+        await self._follow(document_id, lambda at: self._page(at, 0, deadline), deadline)
+        return self._moved.get(document_id)
+
+    async def _follow(
+        self,
+        page: str,
+        read: Callable[[str], Awaitable[SyncDocument | _Answer]],
+        deadline: float,
+    ) -> tuple[str, SyncDocument | _Answer]:
+        """The path the page `page` is read at, and what `read` answered there. With
+        `follow_redirects: same_origin` a page that redirects is read once more, at the
+        path its redirect names and the same pinned address, which `_moved` records
+        unless that path is not found or redirects again."""
+        self._moved.pop(page, None)
+        answer = await read(page)
+        if not (
+            isinstance(answer, _Answer)
+            and answer.status in REDIRECT_STATUSES
+            and self.follows_moves()
+        ):
+            return page, answer
+        target = await self._target(page, answer, deadline)
+        # Named before the read, so a read that raises still says where the page moved.
+        self._moved[page] = target
+        answer = await read(target)
+        status = answer.status if isinstance(answer, _Answer) else 200
+        if status in REDIRECT_STATUSES or status in _NOT_FOUND:
+            del self._moved[page]
+        if status in REDIRECT_STATUSES:
+            self._count("redirects_refused_second_hop")
+            raise ReaderError("protocol")
+        self._count("redirects_followed")
+        return target, answer
 
     async def _read(self, path: str, deadline: float) -> SyncDocument | _Answer:
         """The document of the page at `path` from its Markdown source, with

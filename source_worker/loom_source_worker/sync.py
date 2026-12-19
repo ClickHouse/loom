@@ -273,6 +273,9 @@ class _Turn:
         self._reports: ReportsOptions | None = None
         # The bound reader, when it may fetch a listed document under another id.
         self._mover: FollowsMoves | None = None
+        # The listed documents of a mover that hold no copy and got no put, in listing
+        # order: where each lives is asked only when a full listing needs it.
+        self._unlocated: list[str] = []
 
     def _report(
         self, outcome: str, listing: str = "", error: str = "", retry_after_s: int = 0
@@ -479,20 +482,20 @@ class _Turn:
             return "partial"
         # Absence is evidence only after a full listing that the reader read whole, and
         # that named every document of the scope and at least one. Finding it reads
-        # every copy the source holds, once; a turn whose time ends inside that read
-        # reports none.
+        # every copy the source holds, once, and asks a mover where the documents it
+        # stored nothing for live; a turn whose time ends inside either reports none.
         if self._full and complete and self._binding.selection == "listed" and seen:
             try:
                 copies = await self._stored()
+                # An excluded document was dropped from the listing, so the listing is
+                # no evidence about it.
+                unnamed = {
+                    held for held in copies if held not in seen and held not in self._excluded
+                }
+                await self._locate(unnamed)
             except _Spent:
                 return "partial"
-            # An excluded document was dropped from the listing, so the listing is no
-            # evidence about it.
-            absent = [
-                (held, "absent")
-                for held in sorted(copies)
-                if held not in seen and held not in self._excluded
-            ]
+            absent = [(held, "absent") for held in sorted(unnamed)]
             # Declared on every commit from here on, the last one included: one commit
             # carries OBSERVATIONS_PER_COMMIT at most and cannot show the turn's size.
             self._counts["absent"] = len(absent)
@@ -506,10 +509,32 @@ class _Turn:
                 )
         return "complete"
 
-    def _unsent(self, held: _Copy | None) -> bool:
-        """Whether the turn sends no put for a document whose stored copy is `held`:
-        none after `over_budget`, and none to a new address after `over_cap`. Such a
-        document is counted under the answer that stopped it."""
+    async def _locate(self, unnamed: set[str]) -> None:
+        """Drop from `unnamed` each id that a listed document without a put lives at,
+        asking the mover about one document at a time until no id is left. Raises
+        `_Spent` at the turn's deadline: each question is a request to the upstream, and
+        their number follows the listing, not what the turn stores."""
+        mover = self._mover
+        if mover is None:
+            return
+        for listed in self._unlocated:
+            if not unnamed:
+                return
+            if self._now() >= self._deadline:
+                raise _Spent
+            try:
+                moved = await mover.locate(listed, deadline=self._deadline)
+            except ReaderError as e:
+                if e.code not in _ONE_DOCUMENT:
+                    raise
+                moved = mover.moved_to(listed)
+            if moved:
+                unnamed.discard(moved)
+
+    def _count_unsent(self, held: _Copy | None) -> bool:
+        """Count a document whose stored copy is `held` when the turn sends it no put:
+        none after `over_budget`, and none to a new address after `over_cap`. It is
+        counted under the answer that stopped it, and the answer says whether it was."""
         if self._over_budget:
             self._counts["over_budget"] += 1
             return True
@@ -528,10 +553,12 @@ class _Turn:
         if held and held.searchable and item.revision and held.revision == item.revision:
             counts["unchanged"] += 1
             return "", ""
-        if held is None and self._mover is None and self._unsent(held):
-            # Nothing to compare or retire, and its put would not be sent. A reader that
-            # follows moves still fetches it: only the fetch names the id the document
-            # lives at, which the full listing's absence check counts as listed.
+        if held is None and self._count_unsent(None):
+            # Nothing to compare or retire, and its put would not be sent. A mover's
+            # document may live at another id, which a full listing asks for if a copy
+            # there is unnamed.
+            if self._mover is not None:
+                self._unlocated.append(item.id)
             return "", ""
         if self._puts >= self._limits.documents_per_turn or self._now() >= self._deadline:
             raise _Spent
@@ -578,7 +605,7 @@ class _Turn:
         if held and held.searchable and document.revision and held.revision == document.revision:
             counts["unchanged"] += 1
             return True
-        if self._unsent(held):
+        if self._count_unsent(held):
             return False
         try:
             arguments = {**self._scope(), **_upload(document)}

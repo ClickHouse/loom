@@ -293,7 +293,9 @@ profile's prefixes and `robots.txt` admit is read as a listed page is, its Markd
 source first, at the same pinned address; the document's id and link are that path. The
 reader is then a `FollowsMoves`: `follows_moves` answers true, and `moved_to` answers
 the path a page's followed redirect named, also when the page failed there, unless
-that path answered 404 or 410 or redirected again. A redirect
+that path answered 404 or 410 or redirected again. `locate` follows a page's redirect
+the same way from the page's own answers alone: one GET that reads no body, one more
+at the path a redirect names, and no Markdown source. A redirect
 to another origin, to a path not admitted, or to a second redirect refuses with
 `protocol`, as does every redirect under `never`. A status other
 than 200, a 500 included, a body that is not `text/html` and a `Content-Type` character
@@ -314,7 +316,8 @@ characters: none at the profile's default of 0.
 **Report.** `options` answers the profile's options a person reads on the source, the
 prefix lists and the note's text left out, and `counters` the turn's counts above 0:
 Markdown sources stored and fallen back from, index links to another origin and an
-index not read, and redirects followed and refused by cause. A reader with both
+index not read, redirects followed and refused by cause, pages `locate` was asked
+about and leading notes removed. A reader with both
 methods is a `ReportsOptions`, and the engine sends what they answer with the turn's
 last commit.
 
@@ -516,11 +519,15 @@ The engine reports a removal only for a copy the source holds, and only on evide
 | `absent`    | A listing that this turn read whole, of a `listed` source in a `full` turn, did not name the id                                                                              |
 
 A reader that is a `FollowsMoves`, and whose `follows_moves` answers true, may fetch a
-listed document under an id the listing does not name, and only that fetch tells which.
-So the engine fetches each listed document of such a reader that holds no copy also
-after `over_cap` or `over_budget`, and sends no `put` for it, and the absence check
-counts each id a fetch named as listed. A fetch that failed after the move still names
-the id through `moved_to`.
+listed document under an id the listing does not name, and only the upstream tells
+which. The absence check counts each id a fetch named as listed, and a fetch that
+failed after the move still names the id through `moved_to`. After `over_cap` or
+`over_budget` a listed document that holds no copy is not fetched. When a full listing
+leaves a copy unnamed, the engine asks the reader's `locate` about those documents, one
+at a time in listing order, and counts each id it names as listed, until no unnamed
+copy is left. The questions follow the listing and not what the turn stores, so the
+turn's deadline bounds them: a turn whose time ends first reports no `absent` and ends
+`partial`.
 
 A listing is read whole when one call of `list_since` read it from its start to its
 end, its last page is `complete` and it named at least one document. A time-out, a
@@ -540,7 +547,7 @@ What is counted and what ends the turn:
 | -------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
 | A fetch fails with `protocol` or `denied`, or `put` is refused with `SOURCE_ADDRESS_TAKEN` or as invalid input | `failed` counts the document and the turn goes on                                                |
 | A fetch fails with `too_large`, `put` answers `too_large`, or the `put` is over `SyncLimits.max_put_bytes`     | `too_large` counts the document and the turn goes on; a `put` over the bound is not sent         |
-| `put` answers `over_cap`                                                                                       | `over_cap` counts it and each later document with no copy, fetched only if it may have moved     |
+| `put` answers `over_cap`                                                                                       | `over_cap` counts it and each later document with no copy, which is not fetched and gets no put  |
 | `put` answers `over_budget`                                                                                    | `over_budget` counts it and each later document that needs an upload; no `put` is sent           |
 | `bind`, the listing or a fetch fails with any other code that a commit's `error` can name                      | The turn ends with that `error` and `listing: partial`                                           |
 | `bind` or the listing fails with `too_large` or `denied`                                                       | The turn ends with `protocol`                                                                    |

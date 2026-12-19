@@ -1532,8 +1532,8 @@ async def test_a_put_a_suite_holds_is_counted_and_the_turn_goes_on() -> None:
 class _Reporting(_Upstream):
     """`_Upstream` that reports its options and counts, and that fetches each document
     `moved` names under the id it moved to, as a reader that follows a redirect.
-    `follows` is what it answers `follows_moves` with, and `moved_to` answers from
-    `moved`, also for a fetch that failed."""
+    `follows` is what it answers `follows_moves` with, and `moved_to` and `locate`
+    answer from `moved`, also for a call that failed."""
 
     def __init__(self, documents: dict[str, str]) -> None:
         super().__init__(documents)
@@ -1542,6 +1542,9 @@ class _Reporting(_Upstream):
         # The revision a moved document is fetched at, by the id it moved to.
         self.revisions_moved: dict[str, str] = {}
         self.followed = 0
+        # The documents `locate` was asked about, and what one question costs on the clock.
+        self.located: list[str] = []
+        self.locate_s = 0.0
 
     def options(self) -> dict[str, Any]:
         return {"follow_redirects": "same_origin", "markdown_alternate": {"mode": "suffix"}}
@@ -1554,6 +1557,15 @@ class _Reporting(_Upstream):
 
     def moved_to(self, document_id: str) -> str | None:
         return self.moved.get(document_id)
+
+    async def locate(self, document_id: str, *, deadline: float) -> str | None:
+        async with self.gate:
+            self.located.append(document_id)
+            if self.clock is not None:
+                self.clock.t += self.locate_s
+            if document_id in self.fails:
+                raise ReaderError(self.fails[document_id])
+            return self.moved.get(document_id)
 
     async def fetch(self, document_id: str, *, deadline: float) -> SyncDocument:
         document = await super().fetch(document_id, deadline=deadline)
@@ -1646,11 +1658,11 @@ async def test_a_full_listing_counts_the_id_a_failed_fetch_moved_to_as_listed() 
 
 
 async def test_a_source_at_its_cap_still_learns_where_its_listed_documents_moved() -> None:
-    """Fails when a reader that moves documents leaves a listed document with no copy
-    unfetched after over_cap, so a full listing would not know the id it lives at, when
-    such a fetch is sent as a put, when the copy a document moved to is reported absent,
-    or when a copy the listing no longer names is kept, so the source stays at its cap
-    and the next turn stores none of the new documents."""
+    """Fails when a reader that moves documents is not asked where a listed document
+    with no copy lives after over_cap, so a full listing would not know the id it lives
+    at, when such a document is fetched or sent as a put, when the copy a document moved
+    to is reported absent, or when a copy the listing no longer names is kept, so the
+    source stays at its cap and the next turn stores none of the new documents."""
     upstream = _Reporting(
         {"fresh": "text fresh", "kept": "text kept", "later": "text later", "old": "text moved"}
     )
@@ -1664,15 +1676,16 @@ async def test_a_source_at_its_cap_still_learns_where_its_listed_documents_moved
 
     report = await _turn(server, upstream)
 
-    assert upstream.fetched == ["fresh", "later", "old"] and upstream.asked == []
+    assert upstream.fetched == ["fresh"] and upstream.located == ["later", "old"]
+    assert upstream.asked == []
     assert [put["document_id"] for put in server.sent("put")] == ["fresh"]
     assert server.observed() == [("delisted", "absent")]
     assert sorted(server.copies) == ["kept", "new"]
     assert report.counts == {
         **_NO_COUNTS,
         "listed": 4,
-        "unchanged": 2,
-        "over_cap": 2,
+        "unchanged": 1,
+        "over_cap": 3,
         "absent": 1,
     }
     assert (report.listing, report.error) == ("complete", "")
@@ -1681,7 +1694,63 @@ async def test_a_source_at_its_cap_still_learns_where_its_listed_documents_moved
 
     assert [put["document_id"] for put in server.sent("put")] == ["fresh", "fresh", "later"]
     assert sorted(server.copies) == ["fresh", "kept", "new"]
-    assert (report.counts["uploaded"], report.counts["over_cap"]) == (1, 1)
+    assert (report.counts["uploaded"], report.counts["over_cap"]) == (1, 2)
+    assert upstream.located == ["later", "old", "old"] and report.listing == "complete"
+
+
+async def test_a_source_at_its_cap_asks_where_documents_live_only_for_an_unnamed_copy() -> None:
+    """Fails when a turn at its cap asks a reader that moves documents where a listed
+    document lives while the listing names every copy, goes on asking once every copy
+    it did not name was found where a document lives, or reports absent the copy at
+    the id a question that failed after the move named."""
+    upstream = _Reporting({key: "text " + key for key in "abcde"})
+    upstream.moved, upstream.fails = {"c": "moved"}, {"c": "protocol"}
+    server = _Server()
+    server.hold("a", upstream.revision("a"), "text a")
+    server.cap = 1
+
+    report = await _turn(server, upstream)
+
+    assert upstream.fetched == ["b"] and upstream.located == []
+    assert report.counts == {**_NO_COUNTS, "listed": 5, "unchanged": 1, "over_cap": 4}
+    assert (report.listing, server.observed()) == ("complete", [])
+
+    server.hold("moved", "r-1", "text c")
+    server.cap = 2
+
+    report = await _turn(server, upstream)
+
+    assert upstream.fetched == ["b", "b"] and upstream.located == ["c"]
+    assert (report.listing, report.counts["absent"], server.observed()) == ("complete", 0, [])
+    assert sorted(server.copies) == ["a", "moved"]
+
+
+async def test_questions_about_where_documents_live_end_at_the_turns_deadline() -> None:
+    """Fails when a turn at its cap goes on asking a reader that moves documents where
+    each listed document without a copy lives past its deadline, so the claim ends
+    before the last commit, or when a turn cut there reports an absence, retires a copy
+    or says its listing completed."""
+    upstream = _Reporting({f"p{n:02}": f"text {n}" for n in range(20)})
+    server, clock = _Server(), _Clock()
+    upstream.clock, upstream.locate_s = clock, 100.0
+    server.hold("delisted", "r-1", "text delisted")
+    server.cap = 1
+
+    report = await _turn(server, upstream, clock=clock)
+
+    # Reading stops 30 s before the claim's 600: the questions at 0 s to 500 s are asked.
+    assert upstream.fetched == ["p00"] and len(upstream.located) == 6
+    assert (report.outcome, report.listing, report.error) == ("done", "partial", "")
+    assert report.counts == {**_NO_COUNTS, "listed": 20, "over_cap": 20}
+    commit = server.commits[-1]
+    assert commit["done"] and (commit["listing"], commit["counts"]["absent"]) == ("partial", 0)
+    assert server.observed() == [] and sorted(server.copies) == ["delisted"]
+
+    # A turn with the time to ask about every one of them reports the copy absent.
+    upstream.locate_s = 0.0
+    report = await _turn(server, upstream, clock=clock)
+    assert len(upstream.located) == 6 + 19 and report.listing == "complete"
+    assert server.observed() == [("delisted", "absent")] and server.copies == {}
 
 
 async def test_a_document_moved_to_an_excluded_id_is_not_uploaded() -> None:

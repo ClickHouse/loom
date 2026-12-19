@@ -406,10 +406,10 @@ HTML: code blocks, tables and headings as their author wrote them. With
   turn, as for a page.
 - **`llms_txt` reads the index once a turn**, up to 1,000,000 bytes, for its Markdown
   links on the origin, a relative link read against `index_path`, and counts its links
-  to another `https` origin. An index that is not found, fails, is compressed or that
-  `robots.txt` disallows is counted as not read, and every page's source is then named
-  by the `suffix` rule. Only a 429 or a 503 with `Retry-After` ends the turn: the index
-  decides no page.
+  to another origin, by `http` or `https`. An index that is not found, fails, is
+  compressed or that `robots.txt` disallows is counted as not read, and every page's
+  source is then named by the `suffix` rule. Only a 429 or a 503 with `Retry-After` ends
+  the turn: the index decides no page.
 - **The index picks the form of a source.** Many sites serve a page at `/guide` and at
   `/guide/`, and publish its source as `/guide.md` or as `/guide/index.md`. A page whose
   source by the `suffix` rule the index does not link, but whose source in the other
@@ -439,19 +439,27 @@ then holds no copy, so each turn requests it, follows the redirect and compares 
 revision with the stored copy. A sitemap that names the new path in place of the old
 one saves those requests.
 
-Only a page's fetch tells where it moved. A page that fails at the path its redirect
-names, such as a PDF, still names that path, and a full listing keeps the copy there. A
-path that answers 404 or 410, or redirects again, names nothing, so a full listing
-retires a copy there that the sitemap does not name. For the same reason a turn still
-reads each listed page that holds no copy after a put answered `over_cap` or
-`over_budget`, and stores none of them: a full listing then knows every path its pages
-live at, and retires each copy the sitemap does not name, as without the option. Such a
-turn makes the requests of a turn below the limits, and one whose time ends before its
-listing does ends `partial`.
+Only the page's own answer tells where it moved. A page that fails at the path its
+redirect names, such as a PDF, still names that path, and a full listing keeps the copy
+there. A path that answers 404 or 410, or redirects again, names nothing, so a full
+listing retires a copy there that the sitemap does not name.
 
-A page with a `<lastmod>` is not read again until that changes, in a full listing too.
-A copy stored at the listed path before the option was set stays until the page's next
-change.
+After a put answered `over_cap` or `over_budget`, the turn reads no listed page that
+holds no copy, since it would store none. When its full listing then leaves a copy
+unnamed, the turn asks where those pages live before it retires anything: one request a
+page and one more for a page that redirects, with no body and no Markdown source read,
+until every unnamed copy is found where a listed page leads. Each copy no listed page
+leads to is retired, as without the option, and `moves_checked` counts the pages asked
+about. Each request waits `delay_ms`, and a turn reads for
+`LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS` less 30 seconds: 2,850 requests at the
+defaults of 600 seconds and 200 ms, less those the turn made before. A turn whose time
+ends first ends `partial` and reports no absent copy. So a source at its limit whose
+sitemap names more pages without a copy than one turn can ask about keeps the copies of
+pages the sitemap no longer names, until its `max_documents` is raised or its prefixes
+list fewer pages.
+
+As for a [Markdown source](#markdown-sources), a copy stored at the listed path before
+the option was set stays until the page's `<lastmod>` changes.
 
 ### A leading note
 
@@ -465,9 +473,9 @@ other byte is kept, and a quote further down is never touched. The rule reads on
 [Markdown source](#markdown-sources), so a profile that sets it without
 `markdown_alternate` is refused: a page read as HTML keeps its whole text, since the
 conversion writes no `>` for a quote. A page without a `<lastmod>` takes its revision
-from the text without the note. A page with a `<lastmod>` is not read again until that
-changes, in a full listing too: on a source that already holds copies, a copy loses its
-note with its page's next change.
+from the text without the note. On a source that already holds copies, a copy loses its
+note when its page's `<lastmod>` changes, as for a
+[Markdown source](#markdown-sources).
 
 ### The reader's report
 
@@ -490,6 +498,7 @@ text stay in the profile. A counter is reported when the turn counted it:
 | `redirects_refused_other_origin` | Redirects to another origin.                                                                                                     |
 | `redirects_refused_excluded`     | Redirects to a path that the prefixes or `robots.txt` leave out.                                                                 |
 | `redirects_refused_second_hop`   | Redirects whose target redirected again.                                                                                         |
+| `moves_checked`                  | Pages without a copy asked where they live, in a turn at the source's limit ([a page that moved](#a-page-that-moved)).           |
 | `leading_notes_stripped`         | Pages whose leading note was removed.                                                                                            |
 
 ### The reader's network rules
