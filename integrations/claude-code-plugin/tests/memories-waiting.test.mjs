@@ -486,7 +486,8 @@ test("buildList: the header says how many are shown", () => {
     "4 memories from your recent sessions are waiting for review (oldest first, showing 1) and 3 suggestions (showing 2):",
   );
   const hidden = buildList(page([]), NS, answer(items, { hidden: 3 })).out;
-  assert.equal(hidden.hidden, "3 more suggestions name memories you cannot read.");
+  // `hidden` counts suggestions whose memory changed or left since, not only unreadable ones.
+  assert.equal(hidden.hidden, "3 more suggestions name memories you cannot read or that changed since.");
 });
 
 test("buildList: a list with only suggestions it cannot show says why, not just empty", () => {
@@ -494,7 +495,8 @@ test("buildList: a list with only suggestions it cannot show says why, not just 
   const unreadable = buildList(page([]), NS, answer([], { total: 1, hidden: 1, paused_reason: "off" })).out;
   assert.equal(
     unreadable.empty,
-    "No Loom memories are waiting for review. 1 suggestion names a memory you cannot read. " + PAUSED_LINES.off,
+    "No Loom memories are waiting for review. 1 suggestion names a memory you cannot read or that changed since. " +
+      PAUSED_LINES.off,
   );
   assert.deepEqual([unreadable.header, unreadable.hidden, unreadable.paused], ["", "", ""], "said once, in empty");
   assert.equal(buildList(page([]), NS, answer([])).out.empty, "No Loom memories are waiting for review.");
@@ -526,8 +528,8 @@ test("buildList: a held memory's suggestion is listed only under its shown row",
   );
   assert.equal(
     out.hidden,
-    "1 more suggestion names a memory you cannot read. 2 more suggestions are on memories that wait for review " +
-      "and are not listed here; they can be decided once those memories are kept.",
+    "1 more suggestion names a memory you cannot read or that changed since. 2 more suggestions are on memories " +
+      "that wait for review and are not listed here; they can be decided once those memories are kept.",
   );
   const alone = buildList(page([proposal(1, { content_sha256: "" })]), NS, answer([items[0]])).out;
   assert.equal(

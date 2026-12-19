@@ -225,8 +225,9 @@ export interface PendingChange {
 /** One active exclusion rule, as list and inspect answer a namespace admin. */
 export interface RuleOut {
   rule_id: string;
-  /** title_contains, participant, meeting, occurrence, thread or document; "unreadable" for
-   *  a rule the server could not read; a later server may send another. */
+  /** title_contains, participant, meeting, occurrence, thread, document, author, label,
+   *  container, path_prefix or min_length; "unreadable" for a rule the server could not
+   *  read; a later server may send another. */
   kind: string;
   /** The kind's typed value; {} when unreadable. */
   value: Record<string, string>;

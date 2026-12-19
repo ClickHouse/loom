@@ -15,7 +15,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceInspectInput,
     KnowledgeSourceListInput,
 )
-from server.knowledge.app import archive_import, slack_sources
+from server.knowledge.app import slack_sources
 from server.knowledge.app import sources as app
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain import sources as domain
@@ -175,14 +175,7 @@ def test_controls_unreadable_under_the_lease_refuse_with_nothing_written(
     assert world.store.rows == before and world.controls[NAME] == controls
 
 
-def test_list_and_inspect_name_the_retention_and_the_reaction(
-    world: _World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    async def _no_jobs(src: domain.KnowledgeSource) -> list[Any]:
-        return []
-
-    # Inspect reads a slack source's import jobs for an admin; this world has no ClickHouse client.
-    monkeypatch.setattr(archive_import, "jobs_for_inspect", _no_jobs)
+def test_list_and_inspect_name_the_retention_and_the_reaction(world: _World) -> None:
     src = _added(world)
     world.set_controls(src, retention_days=30, optout_reaction="no_entry_sign")
     listed = asyncio.run(

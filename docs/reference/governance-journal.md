@@ -119,8 +119,8 @@ burst raised with the rate cut records both.
 | `loom.collections` | `parent` | `parent_reach` | namespace | `collection.move` | 279 |
 | `loom.knowledge_group_members` | `deleted` | `flag_on_restrictive` | namespace | `knowledge.source.sync_now` | 279 |
 | `loom.knowledge_group_members` | `members` | `set_diff` (an added item widens) | namespace | `knowledge.source.sync_now` | 279 |
-| `loom.knowledge_source_rules` | the row | `presence` (set restricts; while `kind` one of `title_contains`, `participant`, `meeting`, `occurrence`, `thread`, `document`) | namespace | `knowledge.source.set_rules` | 279 |
-| `loom.knowledge_source_rules` | `removed_at` | `presence` (set widens; while `kind` one of `title_contains`, `participant`, `meeting`, `occurrence`, `thread`, `document`) | namespace | `knowledge.source.set_rules` | 279 |
+| `loom.knowledge_source_rules` | the row | `presence` (set restricts; while `kind` one of `title_contains`, `participant`, `meeting`, `occurrence`, `thread`, `document`, `author`, `label`, `container`, `path_prefix`, `min_length`) | namespace | `knowledge.source.set_rules` | 279 |
+| `loom.knowledge_source_rules` | `removed_at` | `presence` (set widens; while `kind` one of `title_contains`, `participant`, `meeting`, `occurrence`, `thread`, `document`, `author`, `label`, `container`, `path_prefix`, `min_length`) | namespace | `knowledge.source.set_rules` | 279 |
 | `loom.knowledge_sources` | `access` | `per_value` (mirrored restrictive, namespace widening; another value both) | namespace | `knowledge.source.update` | 279 |
 | `loom.knowledge_sources` | `active` | `flag_off_restrictive` | namespace | `knowledge.source.update` | 279 |
 | `loom.knowledge_sources` | `paused` | `flag_on_restrictive` | namespace | `knowledge.source.update` | 279 |

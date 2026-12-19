@@ -71,6 +71,12 @@ class WorklistKind(BaseModel):
     # name each other are one, and a conflicted row that none names back is one on its own.
     # None under every other kind.
     open_conflicts: int | None = None
+    # Under `link_suggestion`, why no new suggestions are being made: `off` (switched off,
+    # or no model call can be made) or `cost_cap` (the suggestions' cost limit is reached:
+    # their share of the namespace's daily cost cap, the cap's last share spent by other
+    # work, or, with no cap, the fallback cap); None when they are, and under every other
+    # kind.
+    paused_reason: str | None = None
 
 
 class WorklistItem(DecisionTrustOptional, KindStateOptional):

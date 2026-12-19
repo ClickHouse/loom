@@ -133,6 +133,19 @@
         "open_conflicts": null
       },
       {
+        "kind": "link_suggestion",
+        "total": 0,
+        "truncated": false,
+        "reason": "Loom suggested a kind or a link for a memory a coding session wrote. A writer accepts it, which writes the edge or kind, or rejects it, which stops it coming back.",
+        "settle_op": "memory.suggestion_decide",
+        "settle_role": "writer",
+        "listing_role": "viewer",
+        "capped": false,
+        "groups_total": null,
+        "open_conflicts": null,
+        "paused_reason": "off"
+      },
+      {
         "kind": "learning",
         "total": 0,
         "truncated": false,

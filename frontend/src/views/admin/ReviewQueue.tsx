@@ -114,10 +114,10 @@ function sharedReviewCount(id: { org: string; namespace: string }, fresh = false
   return shared(key, 25_000, () => countReview({ org: id.org, namespace: id.namespace }, { fresh }));
 }
 
-/** The namespace's pending suggestions (`countSuggestions`), which the worklist does not
- *  count, once per 25 s for every asker. Its key starts as the worklist's does, so the
- *  decision that forgets those counts (`invalidateReviewWork`) forgets it too, and the
- *  first count after it is fresh, as theirs is. */
+/** The namespace's pending suggestions (`countSuggestions`), which the page's worklist
+ *  read leaves out (`REVIEW_KINDS`), once per 25 s for every asker. Its key starts as the
+ *  worklist's does, so the decision that forgets those counts (`invalidateReviewWork`)
+ *  forgets it too, and the first count after it is fresh, as theirs is. */
 function sharedSuggestionCount(id: { org: string; namespace: string }): Promise<number> {
   const key = `review_work:suggestions:${id.org}/${id.namespace}`;
   return shared(key, 25_000, () => readAfterDecision(key, (fresh) => countSuggestions(id, fresh)));
@@ -155,7 +155,7 @@ const OtherDecisionsPanel = lazy(() => import("./OtherDecisions").then((m) => ({
  * To decide: a tab per queue, with its count, shown while something waits in it, while it is
  * open, or when the address asks for it. The counts are one namespace.worklist answer
  * (`sharedReviewWork`), the one the sidebar's badge sums, and the pending suggestions,
- * which the worklist does not count (`sharedSuggestionCount`) and the badge leaves out. A
+ * counted apart (`sharedSuggestionCount`), since that answer and the badge leave them out. A
  * queue whose kinds the caller's role is not shown is left out, and one the role reads but
  * does not settle says who does.
  *   - Conflicts:   pairs of memories that disagree on a value
@@ -248,9 +248,9 @@ export const OTHER_KINDS = [
 /** The Suggestions tab's count, which `withSuggestions` adds under this name. */
 const SUGGESTIONS = "link_suggestion";
 
-/** The worklist's counts with the pending suggestions', which it does not count; a writer
- *  decides those. Null until both are read; a suggestions count that could not be read is
- *  not known. */
+/** The worklist's counts with the pending suggestions', which its read leaves out
+ *  (`REVIEW_KINDS`); a writer decides those. Null until both are read; a suggestions count
+ *  that could not be read is not known. */
 function withSuggestions(work: ReviewWork | "failed" | undefined, n: number | null | undefined): Work {
   if (work === undefined) return null;
   if (work === "failed" || n === null) return work;

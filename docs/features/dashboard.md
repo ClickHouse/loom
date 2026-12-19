@@ -2897,8 +2897,8 @@ under To decide." when its count is not known or was cut short before it found a
 namespace switch opens the first queue of the new namespace where something waits. The
 counts come from one `namespace.worklist` read with `count_only`, the read the rail's
 badge sums, made again after each decision taken in the Review queue, a draft review or
-a skill's page with `fresh`, so the count holds that decision. The worklist does not
-count suggestions: the page reads their count with `memory.suggestions` and `count_only`
+a skill's page with `fresh`, so the count holds that decision. That read leaves the
+suggestions out: the page reads their count with `memory.suggestions` and `count_only`
 again each time a worklist answer arrives, the rail's included, so it moves with the
 other counts, with `fresh` after a decision; the rail's badge leaves them out. Conflicts
 are counted as a person decides them: two memories that are flagged against each other
@@ -3045,8 +3045,8 @@ entry.
 
 The entry counts the decisions waiting that the caller's role makes: the To decide counts
 of the kinds whose settling role (`settle_role`) the role holds, from the page's
-`namespace.worklist` read. Suggestions are not among them: the worklist does not count
-them, and the rail does not read them. A writer counts what a writer settles, such as disputed
+`namespace.worklist` read. Suggestions are not among them: that read leaves them out,
+and the rail does not read them. A writer counts what a writer settles, such as disputed
 definitions and document drafts, and an admin every kind; a viewer settles no kind, so
 its entry shows no count and the rail reads nothing for it. The icon warns while
 conflicts the role decides wait. The count is read when a page loads, every fifth minute,

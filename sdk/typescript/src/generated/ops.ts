@@ -17423,6 +17423,7 @@ export interface WorklistKind {
   capped?: boolean;
   groups_total?: number | null;
   open_conflicts?: number | null;
+  paused_reason?: string | null;
 }
 
 export interface WorklistItem {

@@ -9230,8 +9230,8 @@ in ClickHouse as before.
      Suggestions from one `count_only` `namespace.worklist` answer, where N-1's read a
      count per tab. N takes a new input, `fresh`, which reads the count with sequential
      consistency; the dashboard sends it on the first count it reads after a decision
-     taken in the Review queue, a draft review or a skill's page. The worklist does not
-     count suggestions: the page counts them with `memory.suggestions` and `count_only`
+     taken in the Review queue, a draft review or a skill's page. That read leaves the
+     suggestions out: the page counts them with `memory.suggestions` and `count_only`
      each time a worklist answer arrives, sending that op's `fresh` on the first count
      after a decision. While both builds serve:
      - N-1 ignores `fresh` and names it in `ignored_args`: a count it answers right after
@@ -10944,6 +10944,22 @@ in ClickHouse as before.
      `tests/unit/test_source_set_rules.py` and `tests/unit/test_knowledge_sources.py`
      check the gate and `tests/unit/test_source_rules.py` the constant against the
      migration's file name; the mixed-version gate does not check this rule.
+
+531. **The worklist counts and lists the pending suggestions** (no migration):
+     `namespace.worklist` of N has a `link_suggestion` kind after `proposal`, read from the
+     suggestion tables of rule 347 as `memory.suggestions` reads them (rule 358), and each
+     kind gains `paused_reason`, which N sets on that kind alone. N-1 does not know the
+     kind: a call that names it gets it in `unknown_kinds` with no total, which a client
+     reads as nothing counted, and `loom worklist --kind link_suggestion` of N says the
+     server does not know the kind and exits 1. An answer of N-1 carries no
+     `paused_reason`, which a client reads as not paused. N-1's `loom worklist` prints
+     the kind of an N answer with `loom call memory.suggestion_decide` as its command and
+     no paused line. The curator's scheduled pass on an N leader stores the kind's count
+     as `worklist.link_suggestion`; `namespace.findings_history` on N-1 shows a stored
+     key its table lacks to an admin alone. A rollback leaves those stored counts, which
+     N-1 reads the same way. `tests/unit/test_worklist_link_suggestion.py`,
+     `tests/unit/test_namespace_worklist.py` and `tests/integration/test_link_suggestions.py`
+     check N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 
