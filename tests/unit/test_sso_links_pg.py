@@ -354,8 +354,6 @@ def test_the_identity_reindex_refuses_until_the_links_are_copied(
         return await fn(object())
 
     postgres.answers["FROM loom.mode_step_passes"] = []
-    monkeypatch.setattr(revocation, "require_copied", _copied)
-    monkeypatch.setattr(scim, "require_copied", _copied)
     monkeypatch.setattr(identity_index, "on", lambda: True)
     monkeypatch.setattr(identity_reindex, "cell_orgs", _never)
     monkeypatch.setattr(identity, "run_connected", lambda fn, **_: asyncio.run(run(fn)))

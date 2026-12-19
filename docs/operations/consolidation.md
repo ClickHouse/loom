@@ -85,15 +85,16 @@ vector search once the worker's walk over every memory reaches them, one slice o
    writes no audit row per memory it reads.
 
 4. Plan, on the target. The dry run reads the target, prints each decision and refuses
-   the plan while anything is unresolved. Under the Postgres memory authority the import
-   refuses, like the export, until the upgrade's one-time steps have passed:
+   the plan while anything is unresolved:
 
    ```bash
    loom instance import --bundle ./acme-bundle --map map.yaml
    ```
 
-   Each problem says what settles it. Where a map entry does, the run prints the entries
-   as YAML to copy into the map. The dry run builds every memory the bundle brings into a
+   Under the Postgres memory authority the import refuses, like the export, until the
+   upgrade's one-time steps have passed on the target (`loom migrate` runs them). Each
+   problem says what settles it. Where a map entry does, the run prints the entries as
+   YAML to copy into the map. The dry run builds every memory the bundle brings into a
    namespace it lands, as the run would write it, so one the target cannot store (a date
    past 2106, a value nested more than 100 arrays and objects deep, text the Postgres
    memory authority refuses, or in a merge a value past its `char_limit`) is named here,
