@@ -123,8 +123,8 @@ SCIM_PREFIX = "\x00scim:"
 # org_admin in that org (`jwt._check_org_admin_kept`), never the same subject name's
 # tokens in another org. An org name from before the DNS-label rule may hold `/`, so
 # ("a/b", "c") and ("a", "b/c") share a key and its cutoff ends both: too many tokens, never
-# too few. A listing by subject finds it under each (`_active_where`), and every reader
-# names its org up to the first `/`.
+# too few. A listing by subject finds it under each (`_active_where`,
+# `pg_revocation.active`), and every reader names its org up to the first `/`.
 ORG_ADMIN_PREFIX = "\x00org_admin:"
 # A deactivation by an org's own SCIM token (server/auth/org_scim_tokens.py) revokes the
 # subject in that org alone, under ORG_SCIM_PREFIX + "<org>/<subject>": the token check
@@ -1101,14 +1101,14 @@ async def list_active(
     every subject an operator or SCIM cut off, whose row never expires. An operator cutoff's
     row says `kind: cutoff`, SCIM's `kind: scim`, an org admin removal's `kind: org_admin`
     and an org SCIM token's `kind: org_scim`, each with its `org`, and each names its
-    subject. With `subject`, only the rows of that subject (its own, an operator cutoff's,
-    SCIM's, and its org admin removals and org SCIM revocations in every org, each org admin
-    removal whose key ends in `/` and the subject among them, read up to the first `/` as
-    every row is: `ORG_ADMIN_PREFIX`); with `since`, only those written since; with `orgs`,
-    the rows that name no org and those that name one of them (`_NAMED_ORG`), without the
-    rows of a registered bot, or of its agents, of another org (`_NAMED_BOT`: an `sa:`
-    subject the registry holds no row for names no org and is listed) and without the rows
-    such a bot or agent revoked (`_REVOKER_BOT`); at most `limit` of the rows left."""
+    subject. With `subject`, only the rows of that subject: its own, an operator cutoff's,
+    SCIM's, its org SCIM revocations in every org, and every org admin removal whose key
+    ends in `/<subject>`, its org read up to the key's first `/` (`ORG_ADMIN_PREFIX`). With
+    `since`, only those written since. With `orgs`, the rows that name no org and those that
+    name one of them (`_NAMED_ORG`), without the rows of a registered bot, or of its agents,
+    of another org (`_NAMED_BOT`: an `sa:` subject the registry holds no row for names no
+    org and is listed) and without the rows such a bot or agent revoked (`_REVOKER_BOT`). At
+    most `limit` of the rows left."""
     if not pg.enabled():
         rows = await _ch_active(subject, since, limit, orgs)
     elif orgs is None:

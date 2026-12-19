@@ -733,6 +733,8 @@ async def test_registered_users_take_off_the_scim_revoked_owners_page_by_page(
             assert "loom.revoked_tokens" not in sql
             # The registry is read from the patched source, its rows bound beside the owners.
             assert "FROM patched_source WHERE" in sql and params["patch0"] == ["row"]
+            # ClickHouse cannot bind a NUL: the unstorable subject is skipped, never sent.
+            assert not pg.unstorable(params.get("owners", []))
             owners = params.get("owners")
             n = sum(pairs.values()) if owners is None else sum(pairs.get(o, 0) for o in owners)
             return [{"registered_users": n}]
@@ -785,6 +787,8 @@ async def test_registered_users_take_off_the_owners_an_orgs_scim_revoked_in_that
     class _CH:
         async def query_all(self, sql: str, params: dict[str, Any], **_: Any) -> list[Any]:
             assert "loom.revoked_tokens" not in sql
+            # ClickHouse cannot bind a NUL: the unstorable pair is skipped, never sent.
+            assert not pg.unstorable(params.get("pairs", []))
             if "owners" in params:
                 n = sum(owner in params["owners"] for _, owner in registered)
             elif "pairs" in params:

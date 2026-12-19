@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID
@@ -243,10 +243,13 @@ async def _registered_users_pg(ch: CHClient, source: str, patch: dict[str, Any])
     """The registered pairs less those whose owner SCIM revoked outright, and less those an
     org's own SCIM token revoked outright in that org. The revocations are read from
     Postgres a page at a time and bound in lists one form field carries
-    (`ch_params.chunks`); no pair is in two pages, so their counts add."""
+    (`ch_params.chunks`). An org SCIM page leaves out the owners the cell's SCIM revoked,
+    whose pairs the first pass took off. The passes read Postgres at different times, so a
+    cell SCIM revocation or reactivation between them can leave a pair taken off nowhere or
+    twice: the count can be off by a few in that report."""
     from server.core.ch_params import chunks
 
-    async def pairs(sql: str, bound: dict[str, Any]) -> int:
+    async def count(sql: str, bound: dict[str, Any]) -> int:
         """The registered pairs `sql` counts."""
         rows = await ch.query_all(
             _reading(sql, source) + _PAIRS_SETTINGS,
@@ -255,29 +258,26 @@ async def _registered_users_pg(ch: CHClient, source: str, patch: dict[str, Any])
         )
         return int(rows[0]["registered_users"]) if rows else 0
 
-    total = await pairs(_REGISTERED_PAIRS, {})
-    # No owner email holds a NUL or a lone surrogate, and ClickHouse binds neither.
-    async for page in _pages(pg_revocations.scim_revoked_page):
-        for part in chunks([s for s in page if not pg.unstorable(s)]):
-            total -= await pairs(_REGISTERED_PAIRS_OF, {"owners": part})
-    async for org_page in _pages(pg_revocations.org_scim_revoked_page):
-        for some in chunks([p for p in org_page if not pg.unstorable(p)]):
-            total -= await pairs(_REGISTERED_PAIRS_IN, {"pairs": some})
+    async def taken_off[T](
+        read: Callable[[T | None, int], Awaitable[list[T]]], sql: str, name: str
+    ) -> int:
+        """The registered pairs `sql` counts with `name` bound to the revocations `read`
+        gives, `_REVOKED_PAGE` at a time, each page past the last of the one before."""
+        n = 0
+        after: T | None = None
+        while True:
+            page = await read(after, _REVOKED_PAGE)
+            # No owner email holds a NUL or a lone surrogate, and ClickHouse binds neither.
+            for part in chunks([v for v in page if not pg.unstorable(v)]):
+                n += await count(sql, {name: part})
+            if len(page) < _REVOKED_PAGE:
+                return n
+            after = page[-1]
+
+    total = await count(_REGISTERED_PAIRS, {})
+    total -= await taken_off(pg_revocations.scim_revoked_page, _REGISTERED_PAIRS_OF, "owners")
+    total -= await taken_off(pg_revocations.org_scim_revoked_page, _REGISTERED_PAIRS_IN, "pairs")
     return total
-
-
-async def _pages[T](
-    read: Callable[[T | None, int], Awaitable[list[T]]],
-) -> AsyncIterator[list[T]]:
-    """Every page `read` gives, `_REVOKED_PAGE` at a time, each past the last of the one
-    before."""
-    after: T | None = None
-    while True:
-        page = await read(after, _REVOKED_PAGE)
-        yield page
-        if len(page) < _REVOKED_PAGE:
-            return
-        after = page[-1]
 
 
 async def domain_snapshot(
