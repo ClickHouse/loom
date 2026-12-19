@@ -58,11 +58,11 @@ async def test_the_write_path_refuses_the_value_in_any_case(
 ) -> None:
     """`find_match`, the check every write path makes, over the cached patterns."""
 
-    async def _loaded(policy: object = None) -> None:
+    async def _loaded(*_: object) -> None:
         return None
 
     monkeypatch.setattr(guard, "_ensure_loaded", _loaded)
-    monkeypatch.setattr(guard, "_cache", [_pattern("User prefers")])
+    monkeypatch.setattr(guard, "_cache", guard._by_org([_pattern("User prefers")]))
     for value in _CASES:
         hit = await guard.find_match(org="o", namespace="team", value=json.dumps(value))
         assert hit is not None and hit.pattern_id == "p1", value

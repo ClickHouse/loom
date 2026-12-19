@@ -5,6 +5,7 @@ something run, and a refusal's exit."""
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import shlex
 import sys
@@ -351,6 +352,59 @@ def test_list_every_namespace_says_when_some_were_left_out(
     code, out, _ = _run(capsys, "list", "--namespace", "legal", "--all-namespaces")
     assert code == 0 and out.splitlines()[-1] == cli_holds._PARTIAL
     assert wire.calls[0][1]["namespaces"] == ["*"]
+
+
+def _signed_in(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, default: str) -> _Wire:
+    """A token of org acme whose default namespace the server names as `default` ("" for
+    none), and a server that answers one listing."""
+    listing = (200, {"holds": [HOLD], "next_cursor": None, "placement": "open"})
+    wire = _Wire(listing)
+
+    def server(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/me/default-namespace":
+            return httpx.Response(200, json={"org": "acme", "namespace": default, "readable": []})
+        return wire(request)
+
+    _wired(monkeypatch, tmp_path, server)
+    claims = base64.urlsafe_b64encode(json.dumps({"org": "acme"}).encode()).decode()
+    monkeypatch.setenv("LOOM_API_KEY", f"e30.{claims.rstrip('=')}.sig")
+    return wire
+
+
+def test_list_every_namespace_needs_no_namespace(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `list --all-namespaces` needs `--namespace`, sends no namespace for the
+    server's admin check, or says it read one namespace."""
+    wire = _signed_in(monkeypatch, tmp_path, "legal")
+    code, out, err = _run(capsys, "list", "--all-namespaces")
+    assert (code, err) == (0, "") and "H-7" in out
+    [(op, body)] = wire.calls
+    assert (op, body["namespace"], body["namespaces"]) == (
+        "knowledge.legal_hold.list",
+        "legal",
+        ["*"],
+    )
+
+
+def test_list_every_namespace_with_no_default_namespace_asks_for_one(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wire = _signed_in(monkeypatch, tmp_path, "")
+    assert _run(capsys, "list", "--all-namespaces") == (
+        2,
+        "",
+        f"loom holds: {cli_holds._NO_DEFAULT}\n",
+    )
+    assert wire.calls == []
+
+
+def test_list_of_one_namespace_still_takes_it(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wire = wired()
+    assert _run(capsys, "list") == (2, "", f"loom holds: {cli_holds._NAMESPACE_OR_ALL}\n")
+    assert wire.calls == []
 
 
 def test_list_pages_by_cursor_and_prints_the_next_page(

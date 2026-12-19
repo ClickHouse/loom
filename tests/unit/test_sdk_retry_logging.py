@@ -232,6 +232,32 @@ async def test_a_5xx_is_retried_for_a_non_idempotent_op_only_when_it_never_ran(
     await t.close()
 
 
+@pytest.mark.parametrize(("reason", "posts"), [("idempotency_unavailable", 2), ("", 1)])
+async def test_a_keyed_write_the_replay_gate_refused_is_resent_with_its_key(
+    sleeps: list[float], reason: str, posts: int
+) -> None:
+    """The server refuses a keyed call whose idempotency store did not answer before
+    running it: an op that is not idempotent is resent too, under the same key."""
+    keys: list[str | None] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        keys.append(req.headers.get("Idempotency-Key"))
+        if len(keys) == 1:
+            detail = {"code": "BACKEND_UNAVAILABLE", "message": "x", "retryable": True}
+            return httpx.Response(503, json={"detail": {**detail, "reason": reason}})
+        return httpx.Response(200, json={})
+
+    t = Transport("http://x")
+    _mock(t, handler)
+    if posts == 1:
+        with pytest.raises(BackendUnavailable):
+            await t.post("/v1/memory.set_from_messages", {})
+    else:
+        await t.post("/v1/memory.set_from_messages", {})
+    assert len(keys) == posts and keys[0] and set(keys) == {keys[0]}
+    await t.close()
+
+
 @pytest.mark.parametrize(
     "code",
     [

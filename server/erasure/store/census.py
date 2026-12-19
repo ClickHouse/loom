@@ -49,6 +49,7 @@ from server.erasure.store.predicates import (
     ORPHAN_LEARNINGS,
     PAYLOAD_UID,
     PERSON_TASKS,
+    PROPOSAL_NS_EQ,
     RECEIPT_READER_UP_TO,
     REPORT_PERSON,
     RUN_INTENT_CALLER_UP_TO,
@@ -61,6 +62,7 @@ from server.erasure.store.predicates import (
     USER_CHUNKS,
     USER_COMMUNITY_ROWS,
     USER_CONFLICT_RECORD_IDS,
+    USER_DOC_EDGE_MATCH,
     USER_DOC_EDGES,
     USER_GRAPH_KEYS,
     USER_LIVE_SEARCH_NAMESPACES,
@@ -81,9 +83,12 @@ from server.erasure.store.predicates import (
 from server.erasure.store.provider_copies import copy_residue
 from server.erasure.store.steps_memory import SESSION_OUTCOME_TABLES, TERM_AGGREGATE_TABLES
 from server.erasure.store.steps_pg import (
+    GOVERNANCE_OUTBOX_REASON,
+    PG_CENSUS,
     erased_message_terms,
     erased_messages,
     pg_census,
+    pg_document_person,
     pg_residue,
 )
 from server.knowledge.domain.source_bindings import (
@@ -222,6 +227,9 @@ _CENSUS: tuple[Substrate, ...] = (
     # Sealed provider setup is namespace configuration; retirement fences writers
     # before the settled deletion, including historical credential versions.
     Substrate("loom.knowledge_source_push", None, "knowledge_source_push.delete", None),
+    # A live source's specs: an admin's operation definitions, card text and golden
+    # parameters, deleted with the namespace beside the registrations.
+    Substrate("loom.live_specs", None, "live_sources.delete", None),
     # In the user scope `memory.tombstone` only stamps these rows, which the later steps
     # read the user's keys from; `memory.retire` owns them and deletes them.
     # A live summary built from the user's memories counts too: `memory.retire` retires
@@ -533,13 +541,25 @@ _CENSUS: tuple[Substrate, ...] = (
         "memory_exposures.delete",
     ),
     # Which revision of an item a read's answer carried: the namespace's items, and in
-    # the user scope the reads the user made (as the end user or the token's subject)
-    # up to the second the erasure was recorded in. The user's later calls keep adding rows.
+    # the user scope the reads that name the user (as the end user, the token's subject,
+    # the person read for or an audience member) up to the second the erasure was recorded
+    # in. The user's later calls keep adding rows. The private store holds the receipts of
+    # mirrored and reserved items and of reads made while diagnostics were private. A
+    # person erasure takes the receipts that name the person by an identifier that is no
+    # Loom user id.
     Substrate(
         "loom.read_receipts",
         RECEIPT_READER_UP_TO,
         "read_receipts.delete",
         "read_receipts.delete",
+        speaker_step="speaker.receipts",
+    ),
+    Substrate(
+        "loom.read_receipts_private",
+        RECEIPT_READER_UP_TO,
+        "read_receipts.delete",
+        "read_receipts.delete",
+        speaker_step="speaker.receipts",
     ),
     # The usage ledger names, on an agent's label, the run and the principal that posted
     # it: a namespace erasure deletes the namespace's events, a user's scrubs the labels
@@ -792,11 +812,12 @@ _CENSUS: tuple[Substrate, ...] = (
         speaker_step="speaker.rewrite",
     ),
     Substrate("loom.document_blobs", None, "documents.tombstone", None),
-    # Lineage edges of mined decisions: quotes are document text. Every row of the scope
-    # counts. In the user scope the edges holding text of the user's documents count:
+    # Lineage edges of mined decisions: quotes are document text, and `speaker` and
+    # `speaker_keys` the outcome quote's speaker label and person keys. Every row of the
+    # scope counts. In the user scope the edges holding text of the user's documents count:
     # every edge is the extractor's (`user_id` '-'), so the user is found by
     # `doc_user_id` or through the documents; the scrub step stamps them
-    # `cause = 'erasure'` with no text, and leaves the decision rows as they are.
+    # `cause = 'erasure'` with no text or speaker, and leaves the decision rows as they are.
     Substrate(
         "loom.decision_sources",
         user_pred=USER_DOC_EDGES,
@@ -804,6 +825,20 @@ _CENSUS: tuple[Substrate, ...] = (
         user_step="decision_sources.scrub",
         ns_pred=EDGE_NS_EQ,
         speaker_step="speaker.decisions",
+    ),
+    # Proposed versions of mined decisions awaiting review: a record and quotes of a
+    # document, each quote with its speaker. A namespace's rows are its decisions' and
+    # those quoting its documents; a user's, those quoting a document the user wrote, found
+    # as the edges are. Every version goes. The speaker scope does not count the table: a
+    # speaker erasure reaches a proposal only through its key, whose purge deletes the
+    # key's proposals. No writer stores a proposal yet, and one needs the speaker erasure
+    # to judge a proposal by its own quotes first.
+    Substrate(
+        "loom.decision_proposals",
+        user_pred=USER_DOC_EDGE_MATCH,
+        ns_step="decision_proposals.delete",
+        user_step="decision_proposals.delete_by_user",
+        ns_pred=PROPOSAL_NS_EQ,
     ),
     # What Loom derives from a document's text: its sections, frontmatter properties and
     # anchor warnings, and one row per anchor with the declaration as written. A user's
@@ -998,16 +1033,29 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # user erasure, since a rule naming a person keeps that person's meetings out; a
     # speaker erasure rewrites a document rule's note that names the person
     # (source_rules.retitle_document_notes), so no title naming an erased speaker stays.
+    # And the source cards: an admin's description and tags of a source and its items,
+    # and who wrote them; no memory content.
     "knowledge_sources.retire": (
         "loom.knowledge_sources",
         "loom.knowledge_source_controls",
         "loom.knowledge_source_changes",
         "loom.knowledge_source_kept_items",
         "loom.knowledge_source_rules",
+        "loom.knowledge_source_cards",
+    ),
+    # The requester of a source removal and the admins who wrote, confirmed or removed a
+    # source's rules and changes, on the namespace-axis tables `knowledge_sources.retire`
+    # deletes: blanked in a user erasure and counted again by the step itself.
+    "source_rules.blank_requester": (
+        "loom.knowledge_source_rules",
+        "loom.knowledge_source_changes",
     ),
     # Connection metadata and sealed credentials, no query text; removed so the source
     # cannot draft again into the erased namespace.
     "query_history_sources.delete": ("loom.query_history_sources",),
+    # Connection settings, a sealed credential and the target's schema description; no
+    # memory content. Removed so an erased namespace cannot be read again.
+    "live_sources.delete": ("loom.live_sources",),
     # A namespace's copy rules: namespace names, typed predicates and the owner's
     # subject; and each rule's last run: times, counts and codes. No memory
     # value in either; deleted for the destination and for the source alike, not counted.
@@ -1019,6 +1067,11 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # A namespace's document rules: a repository id, switches and the setters' names; no
     # document text. Deleted with the namespace; a user erasure blanks the user's names.
     "living_documents.delete": ("loom.document_rules",),
+    # A chat source's archive import jobs (ids, counts, channel ids and names, part
+    # hashes) and the deciding principals; no message text. Deleted with the namespace; a
+    # user erasure blanks the user's name on the decisions they made, as
+    # living_documents.delete blanks a rules setter.
+    "archive_imports.delete": ("loom.knowledge_source_archive_imports",),
     # A matter name and admin subjects; a hold released before its namespace's erasure is
     # scrubbed to its number and its older versions deleted; an active hold outlives the
     # erasure by design, is marked erased_at and is written scrubbed when it is released.
@@ -1059,6 +1112,7 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
 # a CREATE TABLE that is in none of the three lists, so a new table is
 # classified the day it lands.
 NO_MEMORY_CONTENT: dict[str, str] = {
+    "loom.governance_outbox": GOVERNANCE_OUTBOX_REASON,
     "loom.knowledge_mirror_latch": (
         "One deployment-wide enablement timestamp; no identity or content. Tenant erasure "
         "cannot lift protection; only the deployment mirror eraser clears this row last."
@@ -1088,8 +1142,9 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     "loom.document_removals": (
         "Addresses, address hashes, causes, item times and hold numbers of removed "
-        "documents; no title or text. The record a privacy removal leaves so the purge and "
-        "knowledge.restore know why the document went."
+        "documents, with how each removal was decided: mechanisms, listing sizes and "
+        "digests, profile digests; no title or text. The record a removal or retirement "
+        "leaves so the purge and knowledge.restore know why the document went."
     ),
     # -- telemetry derived from the ledger -----------------------------------
     "loom_telemetry.sli_minute": (
@@ -1359,6 +1414,21 @@ TRANSIENT_TABLES: dict[str, str] = {
 }
 
 
+def content_tables() -> frozenset[str]:
+    """Every table that can hold memory content: the census substrates, the tables only a
+    saga step reaches, the canonical owners and, as `pg:<table>`, the Postgres census. A
+    path of `governance_journal.REMOVAL_PATHS` covers each delete from them
+    (`tests/unit/test_governance_removal_paths.py`)."""
+    return frozenset(
+        {
+            *(s.table for s in _CENSUS),
+            *(t for tables in STEP_ONLY_TABLES.values() for t in tables),
+            *CANONICAL_OWNER_TABLES,
+            *PG_CENSUS,
+        }
+    )
+
+
 def classified_tables() -> dict[str, str]:
     """Every table the registry knows → which list holds it
     (`census` | `step_only` | `no_memory_content` | `canonical_owner`)."""
@@ -1608,12 +1678,14 @@ def steps_to_reopen(residue: Mapping[str, Any] | str | None, scope_type: str) ->
 
 # A speaker census's keys that are not tables, by the step that owns them: rows below a
 # rewritten head (`versions:<table>`), a purged decision's Postgres rows
-# (`decisions:pg:<table>`), and an exclusion rule's note still naming the person
-# (`notes:loom.knowledge_source_rules`).
+# (`decisions:pg:<table>`), an exclusion rule's note still naming the person
+# (`notes:loom.knowledge_source_rules`), and ledger and spend rollup rows still naming
+# them (`events:<table>`, tables the census does not count in any scope of its own).
 SPEAKER_PREFIXES: dict[str, str] = {
     "versions:": "speaker.purge_versions",
     "decisions:": "speaker.decisions",
     "notes:": "speaker.rewrite",
+    "events:": "speaker.receipts",
 }
 
 
@@ -1657,8 +1729,39 @@ async def residue_census(
             )
         )
         if scope_type != "session":
-            out.update(await authority_copy.residue(org, scope_type, scope_value, ch=ch))
+            out.update(
+                await _pre_copy_residue(org, scope_type, scope_value, spellings or (), ch=ch)
+            )
     return out
+
+
+async def _pre_copy_residue(
+    org: str,
+    scope_type: str,
+    scope_value: str | Sequence[str],
+    spellings: Sequence[str],
+    *,
+    ch: _CHClient | None,
+) -> dict[str, int]:
+    """A `loom authority migrate` pre-copy's rows of the scope while one exists, nothing
+    otherwise, counted as `pg_residue` counts the Postgres authority's: for a user, the
+    document heads that name the user as a person too, and never a document a legal hold
+    keeps, which a pass copies again after the erasure's removal."""
+    copy = await authority_copy.marker(ch)
+    if copy is None:
+        return {}
+    _, held = await steps_held.held_addresses(
+        org, scope_type, scope_value, spellings=spellings, ch=ch
+    )
+    return await authority_copy.residue(
+        copy,
+        org,
+        scope_type,
+        scope_value,
+        spellings=spellings,
+        named=pg_document_person("$3"),
+        held=held,
+    )
 
 
 async def _pg_held(
@@ -1877,7 +1980,9 @@ async def evidence_census(
             )
         )
         if scope_type != "session":  # a pre-copy holds nothing of a session
-            out.update(await authority_copy.residue(org, scope_type, scope_value, ch=ch))
+            out.update(
+                await _pre_copy_residue(org, scope_type, scope_value, spellings or (), ch=ch)
+            )
     except pg.AuthorityMismatch:
         raise  # another deployment's database: a refusal, not a store that failed
     except Exception as e:  # noqa: BLE001 — the counts above stand; the caller reports the error

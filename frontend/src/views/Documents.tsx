@@ -651,33 +651,6 @@ export function Documents() {
     setDraftAsked((v) => !v);
     setViewParam("has_draft", null);
   };
-  // In the line of figures under the title, beside Holds hidden text: like it, a filter the
-  // server applies to the whole library, and the title row has no room for it. The line is
-  // as tall as its text, so the buttons take the small box with a 24 px target.
-  const draftButton = listsDrafts && (
-    <IconButton
-      icon="pencil"
-      size="xs"
-      minTarget
-      type={draftOnly ? "secondary" : "ghost"}
-      label={docsText("ui.review.has_draft")}
-      tooltip={docsText("ui.review.has_draft_hint")}
-      aria-pressed={draftOnly}
-      onClick={toggleDraftOnly}
-    />
-  );
-  const protectedButton = (
-    <IconButton
-      icon="lock"
-      size="xs"
-      minTarget
-      type={protectedOnly ? "secondary" : "ghost"}
-      label={docsText("ui.review.protected_only")}
-      tooltip={docsText("ui.review.protected_only_hint")}
-      aria-pressed={protectedOnly}
-      onClick={() => setProtectedOnly((v) => !v)}
-    />
-  );
   // The record time and the date range wait behind the Dates button, so the first document
   // keeps its place. Either one coming into force (a link, Back) opens them; the person
   // folds them, the button then filled while one is in force, as a filter in force is.
@@ -2051,13 +2024,9 @@ export function Documents() {
   const lastCount = useRef("");
   if (countText && !reading) lastCount.current = countText;
   const countShown = reading ? lastCount.current : countText;
-  // A filter the server applies to the whole library, so it is drawn whatever the rows loaded
-  // hold: once, in the line of figures under the title, or in a phone's View menu. Neither
-  // toolbar has room for it beside the search.
+  // The filters the server applies to the whole library, so they are drawn whatever the rows
+  // loaded hold: one Filters menu at the end of the figures line, or a phone's View menu.
   const listsHidden = !emptyLibrary && !resolving;
-  const hiddenFilter = listsHidden && (
-    <Checkbox label="Holds hidden text" checked={hiddenOnly} onCheckedChange={(v) => setHiddenOnly(v === true)} />
-  );
   const sortSelect = (className: string) => (
     <Select
       value={sortBy}
@@ -2082,6 +2051,40 @@ export function Documents() {
   // under a touch pointer), as on Runs: the sort, the three filters and Recently deleted are
   // one View menu beside Dates, filled while a filter is in force.
   const filtersInForce = hiddenOnly || protectedOnly || draftOnly;
+  // Holds hidden text needs documents to look through; the others stay while they list none,
+  // so a filter in force can always be turned off.
+  const filterItems = [
+    listsHidden && { name: "Holds hidden text", on: hiddenOnly, flip: () => setHiddenOnly((v) => !v) },
+    { name: docsText("ui.review.protected_only"), on: protectedOnly, flip: () => setProtectedOnly((v) => !v) },
+    listsDrafts && { name: docsText("ui.review.has_draft"), on: draftOnly, flip: toggleDraftOnly },
+  ].filter((f) => !!f);
+  const filterChoices = filterItems.map((f) => (
+    <MenuChoice key={f.name} checked={f.on} onSelect={f.flip}>
+      {f.name}
+    </MenuChoice>
+  ));
+  const filtersOn = [hiddenOnly, protectedOnly, draftOnly].filter(Boolean).length;
+  // A wider page has the sort in the toolbar: the filters are a menu at the end of the line
+  // of figures, beside Recently deleted, filled and counted while one is in force. The toolbar
+  // has no room for it beside the search. The small box with a 24 px target, as its neighbour.
+  const filterMenu = (
+    <Dropdown modal={false}>
+      <MenuTrigger>
+        <IconButton
+          icon="filter"
+          size="xs"
+          minTarget
+          type={filtersOn > 0 ? "secondary" : "ghost"}
+          label={filtersOn > 0 ? `Filters (${filtersOn})` : "Filters"}
+          tooltip={filterItems.map((f) => f.name).join(", ")}
+          className="shrink-0"
+        />
+      </MenuTrigger>
+      <Dropdown.Content align="end" aria-label="Filters" aria-labelledby={undefined}>
+        {filterChoices}
+      </Dropdown.Content>
+    </Dropdown>
+  );
   const viewReasons = menuReasons([deletedReason], "library-view");
   const viewMenu = (
     <Dropdown modal={false}>
@@ -2102,21 +2105,7 @@ export function Documents() {
             </MenuChoice>
           ))}
         </MenuChoiceGroup>
-        <MenuChoiceGroup label="Filters">
-          {listsHidden && (
-            <MenuChoice checked={hiddenOnly} onSelect={() => setHiddenOnly((v) => !v)}>
-              Holds hidden text
-            </MenuChoice>
-          )}
-          <MenuChoice checked={protectedOnly} onSelect={() => setProtectedOnly((v) => !v)}>
-            {docsText("ui.review.protected_only")}
-          </MenuChoice>
-          {listsDrafts && (
-            <MenuChoice checked={draftOnly} onSelect={toggleDraftOnly}>
-              {docsText("ui.review.has_draft")}
-            </MenuChoice>
-          )}
-        </MenuChoiceGroup>
+        <MenuChoiceGroup label="Filters">{filterChoices}</MenuChoiceGroup>
         <GatedItem
           reason={deletedReason}
           describedBy={deletedReason ? viewReasons.idOf(deletedReason) : undefined}
@@ -2680,13 +2669,6 @@ export function Documents() {
       >
         {share.line}
         {sessions && <InYourSessions entry={sessions.entry} kind={sessions.kind} onTakeUp={sessions.takeUp} />}
-        {!phone && hiddenFilter}
-        {!phone && (
-          <span className="flex items-center gap-1">
-            {protectedButton}
-            {draftButton}
-          </span>
-        )}
         <span className={`min-w-0 items-center gap-1 ${headerCollection ? "hidden shrink-0 sm:flex" : "flex"}`}>
           <span className="min-w-0 truncate">
             {docCount && aggregateStats && rows && rows.length > 0
@@ -2708,6 +2690,7 @@ export function Documents() {
         {/* Its negative margin keeps the line the height of its text. */}
         {!phone && (
           <span className="-my-1 ml-auto flex items-center gap-x-3">
+            {filterMenu}
             {deletedButton}
             {seesChecks && !resolving && !all && (
               <Button
@@ -2809,7 +2792,7 @@ export function Documents() {
               setQuery(words);
             }}
           >
-            Clear filters
+            Clear tags
           </Button>
         )}
         {!phone && canFindPassages && passagesToggle("shrink-0")}
@@ -3131,6 +3114,8 @@ export function Documents() {
               setHiddenOnly(false);
               if (ranged) setRange({ from: "", to: "" });
               setProtectedOnly(false);
+              setDraftAsked(false);
+              setViewParam("has_draft", null);
             }}
           />
         )}
@@ -3190,7 +3175,7 @@ export function Documents() {
           <div className="min-w-0 text-xs text-text-muted flex items-center gap-2 flex-wrap">
             {previewEntry?.ingested_at && (
               <span>
-                Uploaded <ListTime time={previewEntry.ingested_at} quiet />
+                {cameFrom(previewDoc, previewEntry)} <ListTime time={previewEntry.ingested_at} quiet />
               </span>
             )}
             {previewEntry?.source_modified_at && (
@@ -3445,12 +3430,12 @@ export function Documents() {
             onClick={() => setShowText((v) => !v)}
             className="w-full flex items-center justify-between px-1 py-2.5 text-xs text-text-muted hover:text-text hover:bg-surface-2 transition-colors"
           >
-            <span>Extracted text (what your agents search)</span>
+            <span>{previewEntry?.has_blob ? "Extracted text" : "Text"} (what your agents search)</span>
             <Icon name={showText ? "chevron-down" : "chevron-right"} size="xs" aria-hidden="true" />
           </button>
           {showText && previewEntry && previewDoc && previewDoc.found && (
             <MarkedText
-              text={previewDoc.content || "(no extracted text)"}
+              text={previewDoc.content || (previewEntry.has_blob ? "(no extracted text)" : "(no text)")}
               marks={previewMarks}
               passages={previewDoc.hidden_passages}
               templateOf={templateOf}
@@ -3638,6 +3623,18 @@ function downloadLabel(r: KnowledgeEntry): string {
   const kind = (ext || r.blob_content_type?.split("/")[1]?.split(/[;+.]/)[0] || "").toUpperCase();
   const size = r.blob_size ? formatBytesShort(r.blob_size) : "";
   return ["Download" + (kind ? ` ${kind}` : " original file"), size].filter(Boolean).join(", ");
+}
+
+/** How the document came in, by where its text is changed: a pasted or written text is not
+ *  an upload. The read's owner, else the listed row's: a read at a record time or of one
+ *  revision names none, and the label holds while the read is in flight. From a server that
+ *  names neither, by whether it holds a file. */
+function cameFrom(doc: KnowledgeDocument | null, entry: KnowledgeEntry): string {
+  const owner = doc?.text_owner ?? entry.text_owner;
+  if (owner?.kind === "loom") return "Added as text";
+  if (owner?.kind === "source") return owner.source_name ? `Synced from ${owner.source_name}` : "Synced";
+  if (owner?.kind === "repository") return `Mirrored from ${owner.repo_name || "a repository"}`;
+  return owner?.kind === "file" || entry.has_blob ? "Uploaded" : "Added";
 }
 
 /** Whether a document has an original file to download. False for a

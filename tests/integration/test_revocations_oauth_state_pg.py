@@ -242,7 +242,7 @@ async def test_the_copy_moves_every_live_revocation_and_each_still_refuses(
 
     await revocation.refresh()
     assert revocation.is_revoked(scim_subject)
-    assert revocation.revoked_outright_any_case(scim_subject.lower())
+    assert revocation.revoked_outright_any_case(scim_subject.lower(), "")
     iat = int(cutoff_at.timestamp())
     assert revocation.is_revoked(cut, issued_at=iat - 1)
     assert not revocation.is_revoked(cut, issued_at=iat)
@@ -405,7 +405,7 @@ async def test_a_write_is_seen_by_another_process_and_at_once(
         assert not revocation.is_revoked(f"cut-{u}\ud800", issued_at=iat)
         listed = await revocation.list_active(subject=f"adm-{u}")
         assert [(r["kind"], r["org"]) for r in listed] == [("org_admin", org)]
-        assert await revocation.cutoffs([f"cut-{u}\ud800"]) == {f"cut-{u}\ud800": iat}
+        assert await revocation.cutoffs([f"cut-{u}\ud800"], org="") == {f"cut-{u}\ud800": iat}
         # A rewrite moves the version past the stored one.
         first = await revocation.stored(f"tok-{u}")
         again = await revocation.revoke(f"tok-{u}", reason="again", revoked_by="cli")

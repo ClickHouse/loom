@@ -818,7 +818,9 @@ Decisions lists the decided decisions of the trunk whose files or code links tou
 scope, as a pull request's Loom block shows them: none kept for one person, session or
 branch, none of sensitivity `medium` or `high`, credentials masked. Each is listed with
 its scenario and outcome, and named in the frontmatter's `decisions`. Undecided decisions
-are counted in one sentence that links to the trunk's Memories page, and never named.
+are counted in one sentence that links to the trunk's Memories page, and never named. A
+decision [set aside](../../concepts/memory.md#set-aside-not-refuted) is neither listed nor
+counted until it is restored.
 
 The Purpose is the module's docstring or its README's first paragraph, cited. Without
 either, a model writes it from the facts when `code_draft_doc_model` (or the deployment's

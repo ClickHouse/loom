@@ -33,6 +33,7 @@ from server.transport import mcp_config, mcp_primer, mcp_tools
 from server.transport.mcp_descriptions import TOOL_DESCRIPTIONS
 from server.transport.mcp_runs import caller_session
 from tests.unit._mcp_request import handle_request
+from tests.unit._search_plan import SEARCHED
 
 # ---- Tool annotations (derived from registry metadata) ----
 
@@ -451,20 +452,19 @@ def test_loom_search_output_schema_declares_all_returned_sections() -> None:
     loom_search = next(d for d in descriptors if d["name"] == "loom_search")
     schema = loom_search["outputSchema"]
     sections = {"memory", "knowledge", "profile", "conversations"}
-    # Strict clients must also accept the optional connected-source section.
-    assert set(schema["properties"]) == sections | {
-        "live",
-        "tracker",
-        "withheld",
-        "namespaces_skipped",
-        "coverage",
-    }
+    # Strict clients must also accept the optional connected-source section, and
+    # `applied`, sent only when a request option was served other than as asked.
+    assert set(schema["properties"]) == sections | {"live", "tracker", "coverage", "applied"}
+    assert "applied" not in schema.get("required", [])
     assert schema["properties"]["live"]["type"] == "object"
     assert "live" not in schema.get("required", [])
+    # Every answer of this build carries its coverage, but a strict client must still
+    # accept a previous build's answer, which has none during a rolling upgrade.
+    assert "coverage" not in schema.get("required", [])
 
-    payload = SearchOutput.model_validate({key: {"results": []} for key in sections}).model_dump(
-        mode="json"
-    )
+    payload = SearchOutput.model_validate(
+        {**{key: {"results": []} for key in sections}, "coverage": SEARCHED}
+    ).model_dump(mode="json")
     assert "live" not in payload
     for arguments in ({"query": "question"}, {"query": "question", "live": False}):
         answer = mcp_tools.search_answer(payload, arguments, "scope", caller_session(None, ""))

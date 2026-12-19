@@ -10,7 +10,7 @@ import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { CopyButton } from "../components/CopyButton";
 import { Alert } from "../components/ui/Alert";
 import { ExternalLink } from "../components/ui";
-import { DOCS_SLACK_GUIDE } from "../lib/docsLinks";
+import { docsUrl } from "../lib/docsLinks";
 import {
   ATTESTATION_HELP,
   attestationLabel,
@@ -122,7 +122,7 @@ export function SlackAttestation({
         {/* A div: the link's icon is a block element, which a paragraph may not hold. */}
         <div id={helpId} className="mt-1 text-xs text-text-muted">
           {ATTESTATION_HELP}{" "}
-          <ExternalLink href={DOCS_SLACK_GUIDE} size="sm">
+          <ExternalLink href={docsUrl("guides/slack-channels.md")} size="sm">
             Slack setup guide
           </ExternalLink>
         </div>

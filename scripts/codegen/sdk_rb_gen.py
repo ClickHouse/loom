@@ -185,7 +185,8 @@ def build_ops() -> str:
         "    # of its group (`client.memory.set(...)` is `memory.set`).",
         "    # A method's comment names the op's role, `read-only` when the registry declares that",
         "    # a call changes nothing a reader could observe, `Idempotency-Key` when the client",
-        "    # sends one that the server deduplicates on, and a maturity other than stable.",
+        "    # sends one, `no replay` when the server keeps no answer of a keyed call, and a",
+        "    # maturity other than stable.",
         "    module Generated",
         "      # The declared spec of every served op, by name; the HTTP path is /v1/<name>.",
         "      OPS = {",
@@ -196,7 +197,9 @@ def build_ops() -> str:
             f"        {json.dumps(facts.name)} => OpSpec.new({json.dumps(facts.name)}, "
             f"{json.dumps(group)}, {json.dumps(method)}, {str(facts.idempotent).lower()}, "
             f"{str(facts.read_only).lower()}, {json.dumps(facts.role)}, "
-            f"{json.dumps(facts.maturity)}, {_words(fields)}, {_words(required)}),"
+            f"{json.dumps(facts.maturity)}, {_words(fields)}, {_words(required)}"
+            + ("" if facts.replays else ", false")
+            + "),"
         )
     out += [
         "      }.freeze",
@@ -268,6 +271,8 @@ def _group_class(group: str, ops: list[tuple[str, OpFacts, list[str], str]]) -> 
             traits.append("read-only")
         if facts.idempotent and not facts.read_only:
             traits.append("Idempotency-Key")
+        if not facts.replays and not facts.read_only:
+            traits.append("no replay")
         if facts.maturity != "stable":
             traits.append(facts.maturity)
         out += [""] if i else []

@@ -152,6 +152,29 @@ describe("Users table", () => {
     expect(screen.queryByRole("navigation", { name: "Users pages" })).toBeNull();
   });
 
+  // Fails when a person who signs in with a token reads as a service account, a service
+  // account as a person, or an account with no evidence either way (a person granted
+  // before their first call) as either.
+  it("says how each account signs in, and which are service accounts", async () => {
+    adminListUsers.mockResolvedValue(
+      result([
+        user(1),
+        { ...user(2), has_password_auth: false, is_service_account: false },
+        { ...user(3), has_password_auth: false, is_service_account: true },
+        { ...user(4), has_password_auth: false, is_service_account: null },
+        { ...user(5), has_password_auth: false },
+      ]),
+    );
+    render(<Users />);
+    await screen.findByText("user-1@example.com");
+    const [pw, person, bot, unknown, older] = bodyRows();
+    expect(within(pw).getByText("password")).toBeInTheDocument();
+    expect(within(person).getByText("token or SSO")).toBeInTheDocument();
+    expect(within(bot).getByText("service account")).toBeInTheDocument();
+    expect(within(unknown).getByText("token / SA")).toBeInTheDocument();
+    expect(within(older).getByText("token / SA")).toBeInTheDocument();
+  });
+
   it("draws the first read as the table's header over a skeleton, marked busy", async () => {
     adminListUsers.mockReturnValue(new Promise(() => {}));
     render(<Users />);
@@ -686,6 +709,31 @@ describe("Users, org admins", () => {
     fireEvent.click(remove);
     await waitFor(() => expect(changeOrgAdmin).toHaveBeenCalledWith("acme", "user-1@example.com", false));
     expect(confirmAction.mock.calls[1][0].danger).toBe(true);
+  });
+
+  // Fails when Remove stays live on the org's only org admin, whom the server never removes
+  // (the click then ends in a failure toast), or when it is held back while another org
+  // admin exists, or on a server that does not say how many there are.
+  it("holds Remove back on the org's only org admin, with the reason", async () => {
+    adminListUsers.mockResolvedValue({ ...result([admin(1), member(2)]), org_admin_count: 1 });
+    const { unmount } = render(<Users />);
+    const remove = await screen.findByRole("button", { name: "Remove org admin: user-1@example.com" });
+    expect(remove).toHaveAttribute("aria-disabled", "true");
+    expect(remove).toHaveAccessibleDescription("The last org admin of acme can't be removed: make another one first.");
+    fireEvent.click(remove);
+    expect(confirmAction).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Make org admin: user-2@example.com" })).not.toHaveAttribute(
+      "aria-disabled",
+    );
+    unmount();
+    for (const counted of [{ org_admin_count: 2 }, {}]) {
+      adminListUsers.mockResolvedValue({ ...result([admin(1)]), ...counted });
+      const view = render(<Users />);
+      expect(await screen.findByRole("button", { name: "Remove org admin: user-1@example.com" })).not.toHaveAttribute(
+        "aria-disabled",
+      );
+      view.unmount();
+    }
   });
 
   it("offers the change to a platform admin of another org", async () => {

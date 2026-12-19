@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 from server.core.invisible_chars import json_literal
+from server.core.read_envelope import Coverage, LegCoverage, finish_coverage
 from server.memory.api.models_loom_search import SearchOutput
 from server.memory.domain.use_guidance import guidance_for_row
 from server.operations import read_projection
@@ -25,6 +26,7 @@ from server.transport.lean_results import (
     lean_search_result,
 )
 from server.transport.mcp_runs import caller_session
+from tests.unit._search_plan import SEARCHED
 
 # A representative loom_search payload, cut down: two fact hits, one episodic chunk, the reader paragraph, the
 # retrieval accounting. The answer is one word.
@@ -398,15 +400,13 @@ def test_lean_mcp_preserves_the_exact_guidance_of_each_served_item() -> None:
         },
     }
     full = SearchOutput.model_validate(
-        {**payload, "profile": {"error": "unavailable"}}
+        {**payload, "profile": {"error": "unavailable"}, "coverage": SEARCHED}
     ).model_dump()
     assert full["memory"] == payload["memory"]
     assert full["knowledge"] == payload["knowledge"]
     assert full["profile"] == {"error": "unavailable"}
-    assert SearchOutput(memory={"error": "unavailable", "results": []}).model_dump()["memory"] == {
-        "error": "unavailable",
-        "results": [],
-    }
+    failed = SearchOutput(memory={"error": "unavailable", "results": []}, coverage=SEARCHED)
+    assert failed.model_dump()["memory"] == {"error": "unavailable", "results": []}
     lean_search = lean_search_result(full, {"bodies": "none"})
     assert lean_search["memory"]["results"][0]["use_guidance"] == memory
     assert lean_search["knowledge"]["results"][0]["use_guidance"] == document
@@ -469,15 +469,24 @@ def test_lean_keeps_coverage_and_item_times() -> None:
         assert leaned[name] == full[name], name
 
 
+def _searched_memory() -> Coverage:
+    """The coverage of a search whose one leg, memory, was searched and found nothing."""
+    legs = [LegCoverage(leg="memory", state="searched", hits=0)]
+    return finish_coverage(
+        Coverage(complete=True, legs=legs, summary=""), empty=True, view="summary"
+    )
+
+
 def test_lean_adds_no_coverage_to_an_answer_without_one() -> None:
     from server.memory.api.models_crud import MemoryGetOutput
     from server.transport.lean_results import coverage_field, keep_coverage
 
     today = MemoryGetOutput(found=True, value="v").model_dump(mode="json")
     assert "coverage" not in keep_coverage(MemoryGetOutput, today, lean_result(today, {}))
+    # Every search answer carries one, which passes through whole.
     assert coverage_field(SearchOutput) == "coverage"
-    present = SearchOutput().model_dump(mode="json")
-    assert "coverage" not in lean_search_result(present, {})
+    present = SearchOutput(coverage=_searched_memory()).model_dump(mode="json")
+    assert lean_search_result(present, {})["coverage"] == present["coverage"]
 
 
 def test_tool_text_starts_with_the_coverage_sentence() -> None:
@@ -648,7 +657,7 @@ def test_lean_search_keeps_past_time_fields() -> None:
 def test_search_text_starts_with_coverage_sentence() -> None:
     """The text of a `loom_search` result for another time starts with the coverage
     sentence, which names the namespace and that only it was searched; with no time
-    field the text starts as before."""
+    field it starts with the sentence of the legs searched, then the count line."""
     full = _past_search()
     answer = mcp_tools.search_answer(
         copy.deepcopy(full), {"query": "plan"}, "team", caller_session(None, "")
@@ -658,11 +667,11 @@ def test_search_text_starts_with_coverage_sentence() -> None:
     assert text.startswith(summary) and "namespace team" in summary
     assert "Only this namespace was searched." in summary
     assert answer["structuredContent"]["coverage"] == full["coverage"]
-    today = SearchOutput().model_dump(mode="json")
-    assert "coverage" not in today
+    today = SearchOutput(coverage=_searched_memory()).model_dump(mode="json")
     answer = mcp_tools.search_answer(today, {"query": "plan"}, "team", caller_session(None, ""))
-    text = answer["content"][0]["text"]
-    assert text.startswith("loom_search 'plan':")
+    first, second = answer["content"][0]["text"].splitlines()[:2]
+    assert first == "Searched memory. An empty result is not evidence of absence."
+    assert second.startswith("loom_search 'plan':")
 
 
 def test_a_time_field_with_no_scope_named_searches_one_namespace_over_mcp() -> None:
@@ -712,3 +721,82 @@ def test_a_projected_list_entry_sends_no_stage_for_a_decided_row() -> None:
     payload = MemoryListOutput(entries=[entry], truncated=False).model_dump(mode="json")
     assert payload["entries"][0]["stage"] == "decided"
     assert lean(payload)["entries"] == [{"memory_key": "ci_cache", "value": "Pin exact versions"}]
+
+
+def test_an_assistant_worklist_result_is_cut_to_the_tool_result_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an assistant connection's `namespace.worklist` result is over the bound
+    `Tools._request` refuses a result over, when its text and structured copies differ,
+    when its kind is not marked truncated, or when another connection's result is cut."""
+    import contextvars
+
+    from server.settings import settings
+    from server.transport.assistant_call import set_assistant_call
+    from tests.unit.test_native_assistant import _widest_worklist_answer
+
+    bound = settings.assistant_max_tool_result_chars
+    arguments = {"org": "acme", "namespace": "team", "kinds": ["upstream_changed"], "limit": 5}
+
+    def served(on_assistant: bool) -> dict[str, Any]:
+        set_assistant_call(on_assistant)
+        answer = _widest_worklist_answer("upstream_changed", 5)
+        # a kind of five rows, all listed: only a cut marks it truncated
+        answer["kinds"] = [
+            {**k, "total": 5, "truncated": False} if k["kind"] == "upstream_changed" else k
+            for k in answer["kinds"]
+        ]
+        return _served(monkeypatch, "namespace.worklist", arguments, answer)
+
+    cut = contextvars.copy_context().run(served, True)
+    structured = cut["structuredContent"]
+    assert len(json.dumps(structured, ensure_ascii=False)) <= bound
+    assert json.loads(cut["content"][0]["text"]) == structured
+    assert 0 < len(structured["entries"]) < 5
+    (row,) = (k for k in structured["kinds"] if k["kind"] == "upstream_changed")
+    assert row["truncated"] is True
+    whole = contextvars.copy_context().run(served, False)["structuredContent"]
+    assert len(whole["entries"]) == 5
+    (row,) = (k for k in whole["kinds"] if k["kind"] == "upstream_changed")
+    assert row["truncated"] is False
+
+
+def test_an_assistant_worklist_replay_is_cut_as_the_served_answer_was(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an idempotent replay of an assistant connection's `namespace.worklist`
+    call returns the stored answer whole, over the bound its first answer was cut to."""
+    import contextvars
+    from types import SimpleNamespace
+
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.settings import settings
+    from server.transport import gates
+    from server.transport.assistant_call import set_assistant_call
+    from tests.unit.test_native_assistant import _widest_worklist_answer
+
+    stored = _widest_worklist_answer("upstream_changed", 5)
+
+    async def hit(*args: Any, **kwargs: Any) -> Any:
+        return SimpleNamespace(
+            conflict=False, hit=SimpleNamespace(body=stored), scope=None, body_hash=None
+        )
+
+    monkeypatch.setattr(gates, "idempotency_check", hit)
+    op = OPERATIONS_BY_NAME["namespace.worklist"]
+    arguments = {"org": "acme", "namespace": "team", "kinds": ["upstream_changed"], "limit": 5}
+    target = gates.authz_target(op, org="acme", namespace="team", auth=None)
+    call = mcp_call._AdmittedCall(
+        1, op, op.input_model(**arguments), arguments, None, "req-1", "", "team", "acme", target
+    )
+
+    def replayed(on_assistant: bool) -> dict[str, Any]:
+        set_assistant_call(on_assistant)
+        reply, _scope, _hash = asyncio.run(mcp_call._idempotency_gate(call, "k", "k"))
+        assert reply is not None and reply["result"]["_meta"]["idempotentReplay"] is True
+        return reply["result"]["structuredContent"]  # type: ignore[no-any-return]
+
+    cut = contextvars.copy_context().run(replayed, True)
+    assert len(json.dumps(cut, ensure_ascii=False)) <= settings.assistant_max_tool_result_chars
+    assert 0 < len(cut["entries"]) < 5
+    assert len(contextvars.copy_context().run(replayed, False)["entries"]) == 5

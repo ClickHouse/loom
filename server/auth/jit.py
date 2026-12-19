@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING, Any
 
 from server.auth import login
 from server.auth.directory import directory
-from server.core import leases, pg, pg_registry, write_deadline
+from server.core import leases, pg, pg_grants, pg_registry, write_deadline
 from server.core.ch import get_client
 from server.core.naming import SSO_NAMESPACE_PREFIX
 
@@ -74,7 +74,7 @@ async def accounts_naming(org: str, ident: str) -> list[dict[str, Any]]:
     if pg.enabled():
         rows = await pg_registry.select(
             ("namespace", "owner_email", "active", "tags", "password_hash"),
-            "org = $1 AND contact_email = $2",
+            f"org = $1 AND {pg_registry.exactly('contact_email', '$2')}",
             org,
             ident,
         )
@@ -121,6 +121,14 @@ async def _finish_provisioning(org: str, accounts: list[dict[str, Any]]) -> None
 async def _ever_granted(org: str, account: dict[str, Any]) -> bool:
     """Whether any grant row, live, revoked or pending, names the owner."""
     from server.core.ch import own_write_reads
+
+    if pg.enabled():
+        return await pg_grants.exists(
+            "org = $1 AND namespace = $2 AND subject = $3",
+            org,
+            account["namespace"],
+            account["owner"],
+        )
 
     with own_write_reads():
         row = await get_client().query_one(
@@ -359,12 +367,20 @@ async def _admission(org: str, ident: str, hd: str) -> str:
                 return "owner"
             if by_domain and "domain" in known:
                 return "domain"
-        granted = await get_client().query_one(
-            "SELECT 1 AS x FROM loom.namespace_grants FINAL WHERE org = {org:String} "
-            f"AND lower(subject) = {{ident:String}} AND {LIVE_GRANT} LIMIT 1",
-            params={"org": org, "ident": ident},
-        )
-    return "grant" if granted is not None else ""
+        if pg.enabled():
+            granted = await pg_grants.exists(
+                f"org = $1 AND lower(subject) = $2 AND {LIVE_GRANT}", org, ident
+            )
+        else:
+            granted = (
+                await get_client().query_one(
+                    "SELECT 1 AS x FROM loom.namespace_grants FINAL WHERE org = {org:String} "
+                    f"AND lower(subject) = {{ident:String}} AND {LIVE_GRANT} LIMIT 1",
+                    params={"org": org, "ident": ident},
+                )
+                is not None
+            )
+    return "grant" if granted else ""
 
 
 async def refuses_new_account(org: str, ident: str, accounts: list[dict[str, Any]]) -> bool:
@@ -380,7 +396,7 @@ async def refuses_new_account(org: str, ident: str, accounts: list[dict[str, Any
     # Any account naming the email counts, a password one too: its owner may
     # be the person offboarded. A squatter's is released (`loom claim-release`
     # clears its email), not revoked, to free the address.
-    if await _any_revoked(accounts):
+    if await _any_revoked(org, accounts):
         # Offboarded: a fresh name would be a new subject past the revoke.
         log.info("an account of %r in %s is revoked; no new SSO account", ident, org)
         return True
@@ -432,12 +448,13 @@ async def admin_row_live(org: str, namespace: str) -> bool:
         return await org_admins.is_admin(org, namespace)
 
 
-async def _any_revoked(accounts: list[dict[str, Any]]) -> bool:
-    """Whether the subject of any of `accounts` is revoked outright."""
+async def _any_revoked(org: str, accounts: list[dict[str, Any]]) -> bool:
+    """Whether the subject of any of `accounts`, `org`'s registry rows, is revoked
+    outright."""
     from server.auth.revocation import subjects_revoked
 
     subjects = {a["namespace"] for a in accounts} | {a["owner"] for a in accounts}
-    return await subjects_revoked(sorted(subjects - {""}), issued_at=int(time.time()))
+    return await subjects_revoked(sorted(subjects - {""}), issued_at=int(time.time()), org=org)
 
 
 async def _resolve_as_written(

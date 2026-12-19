@@ -461,6 +461,20 @@ func TestClientRaisesWhenCoverageMissing(t *testing.T) {
 	}
 }
 
+func TestAPresentTimeBlockDoesNotAnswerATimeField(t *testing.T) {
+	// search.query answers a coverage block on every request; with no clock it is today's.
+	srv, _ := fakeServer(t, http.StatusOK,
+		`{"results":[],"coverage":{"complete":true,"summary":"Searched memory."}}`, nil)
+	var out map[string]any
+	in := map[string]any{"org": "acme", "namespace": "support", "query": "q", "as_of": "2030-01-01T00:00:00Z"}
+	err := newClient(srv).call(context.Background(), "search.query", in, &out)
+
+	var e *Error
+	if !errors.As(err, &e) || e.Code != CodePastTimeNotAnswered {
+		t.Fatalf("err = %v, want %s", err, CodePastTimeNotAnswered)
+	}
+}
+
 func TestAnAnswerWithCoverageIsReturned(t *testing.T) {
 	srv, _ := fakeServer(t, http.StatusOK,
 		`{"found":false,"verdict":"no_recorded_assertion","coverage":{"clock":"record","complete":true}}`, nil)

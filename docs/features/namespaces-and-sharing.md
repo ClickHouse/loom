@@ -229,7 +229,7 @@ document, in front of more agents:
 | ---------------------------------------- | --------------------------------------------------------------- | ------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Share a memory in this namespace         | the memory drawer's **Share with every agent here**             | `memory.promote` (admin)                         | No. A copy goes into the namespace's shared layer, which every agent there can read, and never leaves the namespace.                                                                            |
 | Propose a memory to another namespace    | the memory drawer's **Propose to namespace…**                   | `memory.set` with `proposed` (writer there)      | Yes. An administrator of that namespace accepts or rejects it in the Review queue's **Proposals** ([who decides](memory/writing.md#proposals)); search and recall serve it once it is accepted. |
-| Copy a memory to another namespace       | the memory drawer's **Copy to…**                                | `memory.copy_to` (writer there)                  | No. The copy is live there at once. From a terminal: `loom memory copy <key> --namespace <source> --to <target>`.                                                                               |
+| Copy a memory to another namespace       | the memory drawer's **Copy live to namespace…**                 | `memory.copy_to` (writer there)                  | No. The copy is live there at once. From a terminal: `loom memory copy <key> --namespace <source> --to <target>`.                                                                               |
 | Keep copying the memories a rule selects | the **Copy rules** tab of the destination's Memories page       | `memory.copy_rule.*` ([copy rules](#copy-rules)) | Yes. Each copy a run writes is a proposal, decided as above.                                                                                                                                    |
 | Share documents                          | a collection's **Share** in [Documents](dashboard.md#documents) | `grants.*` on the collection                     | No. A grant lets the reader read the collection's documents: each is stored once, in its collection, and shared by reference, not copied.                                                       |
 
@@ -261,7 +261,7 @@ shared row ([share across namespaces](#share-across-namespaces) lists the ways):
 | Operation              | Role                 | Does                                                                                                                                                                                                                                                                                                                                                    |
 | ---------------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `memory.promote`       | admin                | Copy a private memory into the namespace's shared layer (`loom.shared`), readable with `memory.search(scope="shared")`. Reversible for `reversible_for_days` (default 7). Refused with 409 `CHECKS_REQUIRED` under a required regression suite, as below.                                                                                               |
-| `memory.demote`        | admin                | Tombstone the shared copy and its embedding; `was_reversible` says whether it was inside the window.                                                                                                                                                                                                                                                    |
+| `memory.demote`        | admin                | Tombstone the shared copy and its embedding; `was_reversible` says whether it was inside the window. The memory drawer's **Stop sharing** sends it, and is offered only while the namespace holds a live shared copy under the key (`memory.get`'s `shared`).                                                                                           |
 | `memory.copy_to`       | writer on the target | Self-service copy of a memory you can read into a namespace you can write, by key. Non-destructive; the copy is embedded in the call, so a search finds it at once, unless it is a `high` or `episodic` copy, which no search returns; a `profile` copy is not embedded, and the profile leg of `loom_search` finds it as it finds any profile section. |
 | `memory.cross_promote` | admin on both ends   | The operator form, addressed by memory id, with `cross_promoted_from_*` lineage on the target.                                                                                                                                                                                                                                                          |
 
@@ -312,10 +312,12 @@ halfway leaves the source intact and the target without the row. The learnings q
 
 ### Copy rules
 
-A copy rule is a namespace's saved criteria for copying memories into it from another
-namespace of the same org. It is stored in the namespace it writes into, so that
-namespace's viewers see what feeds it and its administrators can delete it. A stored rule
-copies nothing: it records a source, conditions and an owner. A preview shows what it
+A copy rule is a namespace's saved criteria for proposing memories to it from another
+namespace of the same org: each new memory a run selects becomes a proposal for review,
+never a live copy. One live copy now is `memory.copy_to` (the memory drawer's
+**Copy live to namespace…**, or `loom memory copy`). It is stored in the namespace it writes into, so
+that namespace's viewers see what feeds it and its administrators can delete it. A stored
+rule copies nothing: it records a source, conditions and an owner. A preview shows what it
 would propose, and its owner runs it to propose each new match for another administrator
 to decide.
 
@@ -465,7 +467,9 @@ $ loom copy-rule run runbooks --namespace team-support
 $ loom copy-rule run runbooks --namespace team-support --limit 20
 ```
 
-`loom copy-rule run` prints the counts, one line a memory and the rule's `revision`.
+`loom copy-rule run` prints the counts, the rule's `revision` and one line a memory: its
+key, then its status and reason in words (`runbook/old: skipped, its copy was deleted here`).
+With `--json` it prints the codes above.
 
 #### Run a rule
 
@@ -946,7 +950,8 @@ out. `complete` is false when any of them was skipped.
 reviewed rework plan. Vocabulary is registered with `namespace.register_category`,
 `namespace.list_categories`, `namespace.search_categories` (categories) and
 `namespace.register_ontology`, `namespace.list_ontology` (entity types and relation verbs
-for the [entity graph](entity-graph.md)).
+for the [entity graph](entity-graph.md), and the relations links name, listed over the
+seed vocabulary: [relation registry](../architecture/links.md#relation-registry)).
 
 Registering a name that is registered replaces its description and summary. A register
 that carries `if_match_sha256` is refused with 409 `PRECONDITION_FAILED` unless what its
@@ -1053,12 +1058,15 @@ drafts that wait for a person ([below](#document-drafts-in-the-worklist)), the
 a person that wait for the answer ([below](#questions-in-the-worklist)), and the
 `correction` kind the
 [corrections](../architecture/corrections.md) that stopped or whose change plan waits
-for review ([below](#corrections-in-the-worklist)). The order of kinds is fixed and
+for review ([below](#corrections-in-the-worklist)). The `link_suggestion` kind is the
+pending [link and kind suggestions](memory/link-suggestions.md) that a writer accepts or
+rejects with `memory.suggestion_decide`
+([below](#link-suggestions-in-the-worklist)). The order of kinds is fixed and
 every answer keeps it: conflicts, disputed definitions, memories contradicted by users,
 changed evidence, changed upstreams, stale document sections, reports, stale
 verifications, reviews, meeting and chat decisions,
-proposals, duplicates, learnings, drafted answers, skill drafts, document drafts, suite
-drafts, questions, then corrections, so
+proposals, link suggestions, duplicates, learnings, drafted answers, skill drafts,
+document drafts, suite drafts, questions, then corrections, so
 what is served wrong comes first, then what waits unserved. The
 conflict total counts conflicted rows, and the kind's `open_conflicts` counts the open
 conflicts as `conflicts.list` counts them: two conflicted rows that name each other are
@@ -1068,7 +1076,8 @@ its whole count (`total`), `truncated` when it holds more than `limit` lists (10
 by default, at most 100), why its rows wait (`reason`), the operation and role that
 settle one (`settle_op`, `settle_role`), the lowest role that may list it
 (`listing_role`), and `capped` when its read stopped at a scan cap, so that `total` is a
-floor. An item names one row by its key, id, version and identity columns, with
+floor. On the assistant connection `truncated` is also set when rows of the kind were
+dropped to fit the tool result bound. An item names one row by its key, id, version and identity columns, with
 `source_class`, `sensitivity` and `updated_at`, and never carries its value. Under every
 kind it also carries who verified the row and when (`verified_by`, `verified_at`): empty
 and null when nobody did. Its `state` is empty under every kind except
@@ -1111,9 +1120,9 @@ ClickHouse to catch up
 A call that asks while that read runs is answered by the read after it,
 together with every other call that asked meanwhile, whoever made it: forty such calls
 at once, from one member of the namespace or from forty, cost two reads of each kind.
-The `upstream_changed`, `learning`, `question` and `correction` kinds are the exception:
-their answers depend on the caller, so each one's read is shared only by the calls of one
-caller under one principal.
+The `upstream_changed`, `link_suggestion`, `learning`, `question` and `correction` kinds
+are the exception: their answers depend on the caller, so each one's read is shared only
+by the calls of one caller under one principal.
 That read starts after the call asked, so the answer holds what the caller wrote before
 the call. Its statements run under the request of the call that asked first, which is
 the caller whose ClickHouse quota they count against. A read that fails is `unavailable`
@@ -1132,9 +1141,9 @@ steward when the steward cannot) and `steward_problem` (`unassigned`, `steward_r
 is "none" and `null` is "not known". A row that is a user's or a session's, a target with
 no assignment, a target whose stewardship was ended and an entry of another target kind
 name nobody: all three fields are `""`. An item of a memory is matched by its key and its
-agent, a document by its address alone. A report names a memory by its key alone: its
-entry names the steward of that key's rows, and `null` when rows of the key under
-different agents have different stewards. When the `review` kind is in `not_listed`, the
+agent, a document by its address alone. A report and a link suggestion name a memory by
+its key alone: such an entry names the steward of that key's rows, and `null` when rows
+of the key under different agents have different stewards. When the `review` kind is in `not_listed`, the
 stewards were not read: the fields are `null` on every item that is not a user's or a
 session's row and on every entry whose target is a memory or a document, and the two
 fallback fields are `null`. A user's or a session's row keeps `""`: stewardship never
@@ -1319,15 +1328,19 @@ row was verified, whichever is latest. A hypothesis upstream also changed when i
 refuted, and a requirement, hypothesis, experiment or decision upstream when it was set
 aside, even before the link was first declared, unless the resting row's own writer
 declared it after that
-([upstream notes](../concepts/memory.md#when-what-a-fact-rests-on-changes)).
+([upstream notes](../concepts/memory.md#when-what-a-fact-rests-on-changes)). A resting
+row set aside with reason `premise` and the upstream's key as its note also waits once
+that upstream is no longer refuted or set aside (`reinstated`). A decision upstream
+restored from a set-aside is not found by the listing, so that note shows only on the
+resting row's reads (`memory.get` and search).
 
 Each note is an entry: one resting row on one link. Its `target_key` and `ref` are the
 row's key and id, `agent`, `user_id` and `session_id` its writer identity, `state` the
-newest change (`revised`, `superseded`, `retired`, `expired`, `refuted` or `set_aside`),
-`waiting_since` when it happened, and `upstream` that change as `memory.get` lists it in
-`upstream_changes`: the upstream row, the link's relation, who changed it, the row that
-replaced it, what refuted it or why it was set aside (`cause`), and
-`also_settles_other_writers`, the live rows at the resting key that someone other than
+newest change (`revised`, `superseded`, `retired`, `expired`, `refuted`, `set_aside` or
+`reinstated`), `waiting_since` when it happened, and `upstream` that change as
+`memory.get` lists it in `upstream_changes`: the upstream row, the link's relation, who
+changed it, the row that replaced it, what refuted it or why it was set aside (`cause`),
+and `also_settles_other_writers`, the live rows at the resting key that someone other than
 the caller wrote with an open note on the same link. `upstream_changed_rows` counts the
 upstream rows that changed on the link, and `upstream_dependents_flagged` the notes the
 upstream key raised in the read. When the resting row is a requirement, hypothesis,
@@ -1459,6 +1472,37 @@ The kind counts memory rows alone. The documents of the namespace that hold the 
 content at two addresses, which `knowledge.dedup_list` lists, are found by grouping every
 live document by its content hash, a read that grows with the namespace's documents, so
 no worklist kind counts them.
+
+#### Link suggestions in the worklist
+
+The `link_suggestion` kind is the pending suggestions of the
+[suggestion pass](memory/link-suggestions.md): that a memory a coding session wrote is a
+requirement, hypothesis, experiment or decision, or that it links to another memory. It
+is listed to every viewer; a writer accepts a suggestion, which writes the kind or the
+edge, or rejects it, which stops it coming back (`settle_op: memory.suggestion_decide`,
+`settle_role: writer`). `total` counts them as `memory.suggestions` does with
+`count_only`: a suggestion on a session memory held for review is counted only for a
+caller who sees every held row, and the count can hold a suggestion whose rows the
+caller cannot read or that changed since.
+
+Each one is an entry, newest first, as `memory.suggestions` lists them: `target_kind` is
+`memory`, `target_key` the key the suggestion is listed under, `ref` the suggestion's
+id, `state` `pending`, `agent` `-` and `revision` null. `label` names a kind suggestion
+by its kind and status (`experiment (done)`) and a link by its relation's words and the
+key at its other end (`supports hyp:cache`, or `hyp:cache rests on this` for a link into
+the row). `waiting_since` is when the suggestion was made or last refreshed. A
+suggestion the caller may not be shown, because a row it names is unreadable or changed,
+is counted and never listed. An entry carries no text of either row, nor the model's
+reason or quote.
+
+An accept takes the suggestion's `content_sha256` as `approved_sha256`, which no entry
+carries: `loom call memory.suggestions limit:=100` lists the suggestions in the same
+order with their hashes. When no new suggestions are being made, the kind's
+`paused_reason` says why: `off` (switched off for the namespace or the deployment, or no
+model call can be made) or `cost_cap` (the suggestions' cost limit is reached: their
+share of the namespace's daily cost cap, the cap's last share spent by other work, or,
+with no cap, the fallback cap); it is null when they are, and on every other kind. `loom
+worklist` prints it as a sentence under the kind.
 
 #### Learnings in the worklist
 
@@ -1665,6 +1709,7 @@ loom worklist --namespace <ns> --kind stale_section        # the document sectio
 loom call namespace.worklist namespace=<ns> kinds:='["curator_draft"]'  # the curator's drafted answers, for an admin
 loom call namespace.worklist namespace=<ns> kinds:='["skill_draft"]'  # the skill drafts, for a writer
 loom worklist --namespace <ns> --kind suite_draft          # the suites whose draft cases wait, for an admin
+loom worklist --namespace <ns> --kind link_suggestion      # the pending link and kind suggestions
 loom call namespace.worklist namespace=<ns> kinds:='["report"]'  # the open reports, for an admin
 loom call namespace.worklist namespace=<ns> kinds:='["correction"]'  # the corrections that wait, for a writer
 ```
@@ -1677,8 +1722,12 @@ prints its key, its link's relation and its writer, and the user and session whe
 row names them. Under each memory a `settle:` line is its entry's `keep_call` as a
 ready `loom call memory.link ... reaffirm:=true`, and under a memory whose upstream was
 retired or expired a `remove:` line is a ready `loom call memory.link ...
-tombstone:=true` that removes the link; both name the namespace and each `--org`,
-`--server` and `--profile` given.
+tombstone:=true` that removes the link. Under a memory set aside for its premise whose
+upstream holds again (`reinstated`), the `settle:` line keeps it set aside and a
+`restore:` line is a ready `loom call memory.set_aside ... restore:=true` that brings it
+back. Each names the namespace and each `--org`, `--server` and `--profile` given.
+Without `--json`, a last line counts the join requests of the org that wait for you to
+decide them, with `loom namespace requests`, which lists them.
 
 The call writes nothing. A token whose read scope is narrower than the namespace is
 refused (403 `AUTH_INSUFFICIENT`): the served counts have no user or session to narrow
@@ -1959,10 +2008,16 @@ for entity type drafts when an admin presses its **Draft entity types**.
   timeout each draft nothing and are listed in `skipped` under `ontology.entity_types`.
 
 A draft's `apply` is `namespace.register_ontology` with `status: "accepted"` and its
-`reject` the same write with `status: "tombstoned"`, both an admin's. Neither has a guard:
-registering a name again replaces its entry. Accepting changes no stored row; memories
-written after it are extracted with the new entry. `namespace.tune_apply` answers
-`not_applicable` for these drafts.
+`reject` the same write with `status: "tombstoned"`, both an admin's. Accepting a verb
+draft is refused with 422 `relations_max` once the namespace holds
+`knowledge_relations_max` live relation verbs; rejecting one is not. Either write of a
+verb replaces the entry's status, description and cardinality, keeps the relation fields
+stored for the name, and is refused with 422 `relation_unreadable` when this server
+cannot read them ([relation registry](../architecture/links.md#relation-registry)).
+Rejecting a verb draft whose name is a seed relation, such as `blocks` or `member_of`,
+retires that relation for links in the namespace; **Restore** under Settings → Structure
+brings it back. Accepting changes no stored row; memories written after it are extracted
+with the new entry. `namespace.tune_apply` answers `not_applicable` for these drafts.
 
 ### Document drafts
 
@@ -1970,29 +2025,27 @@ The settings that cut and extract documents are the deployment's, the only place
 live: a document draft's `scope` is every namespace of the deployment, its evidence is
 this namespace's, and its `apply` names how the setting is changed (`via`).
 
-- **Chunk size and stride** (`settings.knowledge_chunking`): up to
+- **Document window** (`settings.knowledge_chunking`): up to
   `namespace_tune_document_sample` live documents (default 50, picked by a hash of their
-  `source_uri`) are cut again in process at the current `knowledge_chunk_size` and
-  `knowledge_chunk_stride`, each by the chunker its write path uses: a text document's
-  text, an ingested document's stored artifact, until 8 MiB of text and artifact is
-  loaded; a document past that, a text over 2,000,000 characters or an artifact over 8
-  MiB counts as `unread`, and `load_cap` states the total. Nothing is written, no model
-  is called and no text is returned. `chunking` reports the cut: chunk count, characters
-  per chunk, the sections the size cuts into more chunks than their structure makes
-  (`sections_cut`), the largest embedding input in the embedder's own tokens and how
-  many inputs are over its limit (null when the deployment states none). A size is
-  drafted when an input is over the limit (the largest smaller size that fits, down to
-  200), or when more than a quarter of the sampled sections are cut over at least five
-  documents and the limit is known (the smallest larger size, up to four times the
-  current, that keeps three quarters whole within it); each candidate size is tried
-  once, nearest first, and the stride keeps its ratio to the size. `preview` holds the
-  sample cut at both values. `apply` is `settings.set` (`POST /v1/admin/settings.set`, a
-  platform admin) with `expected`, and `apply_also` sets the stride. A sample that
-  breaks neither rule drafts nothing, and stands as the evidence. So does a
-  `knowledge_chunk_size` of 0 or less, which cuts no window (a text document is one
-  chunk, an ingested one a chunk per block), and a `knowledge_chunk_stride` of 0 or
-  less, which windows no section or block longer than the size: no size is drafted for
-  either.
+  `source_uri`) are classed as their write path classes them and cut again in process at
+  their class's `knowledge_window_tokens_<class>` and `knowledge_window_stride_share`, in
+  the serving embedder's tokens, each by the chunker its write path uses: a text
+  document's text, an ingested document's stored artifact, until 1 MiB of text and
+  artifact is loaded; a document past that, or one over a fifth of it (a text over
+  209,715 characters or an artifact over 209,715 bytes, so the five documents the rule
+  needs always fit), counts as `unread`, and `load_cap` states the total. Nothing is written, no model is called and no text is returned.
+  `chunking` counts the sampled documents of each content class (`classes`) and reports
+  the cut of the class with the most: its window, chunk count, characters per chunk, the
+  sections the window cuts into more chunks than the largest window the embedder allows
+  would (`sections_cut`) and the largest window in the embedder's own tokens. A larger
+  window is drafted when more than a quarter of that class's sampled sections are cut
+  over at least five documents and the embedder's limit is known: the smallest larger
+  window, up to four times the current and at most the embedder's limit less 10%, that
+  keeps three quarters whole; each candidate is tried once, nearest first, in steps of 16
+  tokens. `preview` holds the sample cut at both values. `apply` is `settings.set`
+  (`POST /v1/admin/settings.set`, a platform admin) of the class's setting with
+  `expected`. A sample that does not break the rule drafts nothing, and stands as the
+  evidence ([chunking](../architecture/chunking.md)).
 - **Extractor routes** (`settings.document_extractors_json`): a format whose sources'
   current job failed `format_unavailable`, or whose published extractions are
   incomplete, is routed to a configured extractor that declares it in its capabilities.
@@ -2168,8 +2221,8 @@ most `LOOM_MENTOR_TTL_SECONDS`, so a grant given or ended, or a repository added
 removed, shows within that time of `code.repos` showing it; when the mentor cannot tell what the
 token reads, or a read its answer rests on failed, `available` is `null` and no code hint is
 told, and when it could not count the `code.*` calls, `code_index_unused` is not told.
-`tracker` is available only in the org the tracker sources belong to (`LOOM_TRACKER_ORG`), and
-only there does a hint name a tracker source. A tracker source added to or removed from the
+`tracker` is available only in an org that has a tracker source, and a hint names only that
+org's own sources. A tracker source added to or removed from the
 configuration shows in a profile within `LOOM_MENTOR_TTL_SECONDS`.
 
 A response's hint never waits for a read. A call that finds no profile cached starts the
@@ -2263,7 +2316,13 @@ and [configuration: context](../reference/configuration.md#context).
 
 ## Limits
 
-- A namespace name is 1–128 characters; kebab-case is recommended.
+- A namespace name is 1–128 characters. A new one takes lowercase letters, digits and
+  hyphens, starting with a letter or digit (`team-alpha`): a registration, a restore into
+  a fresh target, a first write that registers the name, a grant, a copy into it and a
+  saved default answer `422 VALIDATION_FAILED` for another name with no rows or live grant
+  under it ([what a new name may claim](../architecture/security.md#what-a-new-name-may-claim)).
+  A namespace of another name that already holds rows or a grant is still read, written,
+  shared, erased and kept as a default.
 - `*` names every namespace a token reaches, never one namespace. A call that files
   something new under `*` is refused; rows already under `*` can be read, settled,
   finished, removed or moved out. An op that needs the `writer` role or above, below

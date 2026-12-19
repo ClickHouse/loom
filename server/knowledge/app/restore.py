@@ -25,7 +25,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 from server.auth.authz import row_in_scope
-from server.core import org_quota
+from server.core import governance_journal, org_quota
 from server.core.ch import own_write_reads
 from server.core.datetimes import naive_utc_now, naive_utc_now_ms
 from server.core.errors import (
@@ -389,21 +389,23 @@ async def _undo(
     if erased:
         # Under the Postgres authority the restored head and any delivery of it go first,
         # so no publication brings the row back.
-        await documents_repo.drop_committed(org, ns, uri, restored)
-        await restore_repo.delete_row(org, ns, uri, restored)
+        with governance_journal.not_journalled("knowledge.restore_undo"):
+            await documents_repo.drop_committed(org, ns, uri, restored)
+            await restore_repo.delete_row(org, ns, uri, restored)
     else:
         newest = await documents_repo.get_one(org, ns, uri, include_superseded=True)
         if newest is not None and newest.revision == doc.revision:
             try:
-                await documents_repo.insert_one(
-                    documents_repo.build_document_row(
-                        newest,
-                        version=documents_repo.version_past(max(restored, newest.version)),
-                        superseded_at=newest.superseded_at or at,
-                    ),
-                    admission=NO_NEW_TEXT,
-                    over=newest.version,
-                )
+                with governance_journal.not_journalled("knowledge.restore_undo"):
+                    await documents_repo.insert_one(
+                        documents_repo.build_document_row(
+                            newest,
+                            version=documents_repo.version_past(max(restored, newest.version)),
+                            superseded_at=newest.superseded_at or at,
+                        ),
+                        admission=NO_NEW_TEXT,
+                        over=newest.version,
+                    )
             except PublicationPending:
                 pass  # the retired row is committed: the delivery worker publishes it
             except (HeadMoved, DocumentErased):

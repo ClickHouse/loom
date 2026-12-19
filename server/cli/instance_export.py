@@ -13,15 +13,15 @@ the accounts table: it is written with owner-only permissions.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Callable, Iterable, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Collection, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from server.auth import pg_machines, pg_revocation, pg_scim, pg_service_accounts
+from server.auth import pg_machines, pg_revocation, pg_scim, pg_service_accounts, pg_sso_links
 from server.auth.revocation import SCIM_PREFIX
 from server.cli.instance_bundle import BundleWriter, TransferRefused
-from server.core import pg, pg_code_repos, pg_registry
+from server.core import pg, pg_code_repos, pg_grants, pg_namespace_types, pg_registry
 from server.core.ch import sequential_reads
 from server.core.ch_stream import stream_rows
 from server.core.grant_sql import LIVE_GRANT
@@ -209,31 +209,49 @@ async def _table(
     params: dict[str, Any],
     keep: Callable[[Mapping[str, Any]], bool] | None = None,
 ) -> None:
+    await _section(w, section, stream_rows(ch, sql, params), keep)
+
+
+async def _section(
+    w: BundleWriter,
+    section: str,
+    rows: AsyncIterator[Mapping[str, Any]],
+    keep: Callable[[Mapping[str, Any]], bool] | None = None,
+) -> None:
+    """Each of `rows` that `keep` keeps (every one without it), written as `section`."""
     with w.section(section) as sink:
-        async for r in stream_rows(ch, sql, params):
+        async for r in rows:
             if keep is None or keep(r):
                 sink.write(r)
 
 
-async def revocations(ch: Any, keys: list[str]) -> list[dict[str, Any]]:
-    """The deployment's outright revocations of `keys` (lower-cased), and each email
-    among them its single sign-on refuses, read as its sign-in reads them
-    (`server.auth.oauth._account_for`); "Revoked accounts" in
+async def revocations(ch: Any, named: Collection[tuple[str, str]]) -> list[dict[str, Any]]:
+    """The deployment's outright refusals of the (org, key) pairs `named` (keys lower-cased),
+    each row with the `org` it holds in (`instance_plan.Refusals`): '' for a revocation of
+    the key itself and for each email among them its single sign-on refuses, read as its
+    sign-in reads them (`server.auth.oauth._account_for`); "Revoked accounts" in
     docs/operations/consolidation.md lists the cases. Every org is read: single sign-on
-    may make the account in one the export cannot know (`jit._provision_jit`). The export
-    carries the source's (`_revocation_keys`); the import reads the target's."""
+    may make the account in one the export cannot know (`jit._provision_jit`). Under the
+    Postgres authority a pair's org also revokes and deactivates in itself alone, with its
+    own SCIM token (`revocation.scim_org`): such a row names that org. The export carries
+    the source's (`_revocation_keys`); the import reads the target's."""
     from server.auth import scim
+    from server.auth.revocation import scim_org
     from server.cli.instance_plan import is_email
     from server.core.ch_params import chunks
 
+    keys = sorted({k for _, k in named})
     emails = [k for k in keys if is_email(k)]
-    naming: dict[str, list[tuple[bool, set[str]]]] = {}
+    own = {(org, k) for org, k in named if scim_org(org)}
+    naming: dict[str, list[tuple[bool, str, set[str]]]] = {}
     found: list[Mapping[str, Any]] = []
     if pg.enabled():
         # Folded here: Postgres' lower() under the "C" collation folds ASCII letters only.
         wanted_emails = set(emails)
-        named = pg_registry.walk(("contact_email", "owner_email", "active"), "contact_email <> ''")
-        async for head in named:
+        named_rows = pg_registry.walk(
+            ("contact_email", "owner_email", "active"), "contact_email <> ''"
+        )
+        async for head in named_rows:
             if (email := str(head["contact_email"]).lower()) in wanted_emails:
                 found.append({**head, "email": email})
     else:
@@ -241,38 +259,66 @@ async def revocations(ch: Any, keys: list[str]) -> list[dict[str, Any]]:
             found += await ch.query_all(_NAMING, params={"emails": part})
     for r in found:
         subjects = {str(r["namespace"]).lower(), str(r["owner_email"]).lower()} - {""}
-        naming.setdefault(str(r["email"]), []).append((bool(r["active"]), subjects))
-    reached = set().union(*(s for rows in naming.values() for _, s in rows))
-    revoked = await revoked_among(ch, sorted(set(keys) | reached))
+        naming.setdefault(str(r["email"]), []).append(
+            (bool(r["active"]), str(r.get("org", "")), subjects)
+        )
+    reached = {(org, s) for rows in naming.values() for _, org, subjects in rows for s in subjects}
+    revoked = await revoked_among(ch, sorted(set(keys) | {s for _, s in reached}))
     gone = {str(r["subject"]) for r in revoked}
-    reasons: dict[str, str] = {}
-    by_id = {scim.user_id(e): e for e in emails}
-    for uid in await _deactivated(ch, sorted(by_id)):
-        reasons[by_id[uid]] = "deactivated by SCIM"
+    by_org = await org_revoked(own | reached)
+    refused: dict[tuple[str, str], str] = {}
+    users = {("", scim.user_id(e)): ("", e) for e in emails}
+    users |= {(org, scim.user_id(k, org)): (org, k) for org, k in own if is_email(k)}
+    for user in await _deactivated(ch, sorted(users)):
+        refused[users[user]] = "deactivated by the org's SCIM" if user[0] else "deactivated by SCIM"
     for email, rows in naming.items():
         # Two active rows naming one address: either one revoked refuses it.
-        deciding = [s for active, s in rows if active] or [s for _, s in rows]
-        if any(s & gone for s in deciding):
-            reasons.setdefault(email, "the contact of a revoked row")
+        deciding = [(org, s) for active, org, s in rows if active] or [
+            (org, s) for _, org, s in rows
+        ]
+        if any(s & gone for _, s in deciding):
+            refused.setdefault(("", email), "the contact of a revoked row")
+        for org, s in deciding:
+            # Its org's own SCIM token revoked the row: the address is refused in that org alone.
+            if (org, email) in own and any((org, x) in by_org for x in s):
+                refused.setdefault((org, email), "the contact of a revoked row")
     wanted = set(keys)
-    return [r for r in revoked if r["subject"] in wanted] + [
-        {"subject": e, "reason": reasons[e]} for e in sorted(reasons.keys() - gone)
-    ]
+    out = {("", str(r["subject"])): str(r["reason"]) for r in revoked if r["subject"] in wanted}
+    out |= {pair: why for pair, why in by_org.items() if pair in own}
+    for pair, why in refused.items():
+        out.setdefault(pair, why)
+    return [{"org": org, "subject": k, "reason": why} for (org, k), why in sorted(out.items())]
 
 
-async def _deactivated(ch: Any, ids: Sequence[str]) -> list[str]:
-    """`_DEACTIVATED` over `ids`, in parts one form field carries; from Postgres under the
-    Postgres authority, `PG_PAGE` ids a statement."""
+async def org_revoked(named: Collection[tuple[str, str]]) -> dict[tuple[str, str], str]:
+    """Those of the (org, key) pairs (keys lower-cased) that the org's own SCIM token revoked
+    outright, each with its reason, `PG_PAGE` pairs a statement. Only an org
+    `revocation.scim_org` names has such a token, so under ClickHouse-only nothing is read."""
+    from server.auth.revocation import scim_org
+
+    own = sorted({(org, k) for org, k in named if scim_org(org)})
+    return {
+        (str(r["org"]), str(r["subject"])): str(r["reason"])
+        for start in range(0, len(own), PG_PAGE)
+        for r in await pg_revocation.org_scim_outright_among(own[start : start + PG_PAGE])
+    }
+
+
+async def _deactivated(ch: Any, users: Sequence[tuple[str, str]]) -> list[tuple[str, str]]:
+    """Those of the (org, id) SCIM users that are deactivated, org '' for the cell's: from
+    Postgres under the Postgres authority, `PG_PAGE` users a statement; else `_DEACTIVATED`
+    over the cell's, the only ones ClickHouse holds, in parts one form field carries."""
     from server.core.ch_params import chunks
 
     if pg.enabled():
         return [
-            uid
-            for start in range(0, len(ids), PG_PAGE)
-            for uid in await pg_scim.deactivated_among(ids[start : start + PG_PAGE])
+            user
+            for start in range(0, len(users), PG_PAGE)
+            for user in await pg_scim.deactivated_among(users[start : start + PG_PAGE])
         ]
+    ids = [uid for org, uid in users if not org]
     return [
-        str(r["id"])
+        ("", str(r["id"]))
         for part in chunks(ids)
         for r in await ch.query_all(_DEACTIVATED, params={"ids": part})
     ]
@@ -333,14 +379,17 @@ async def _identity_sections(
 
         return keep
 
-    await _table(
-        w,
-        ch,
-        "namespace_types",
-        f"SELECT * FROM loom.namespace_types FINAL WHERE {in_orgs}",
-        p,
-        with_content,
-    )
+    if pg.enabled():
+        _write(w, "namespace_types", filter(with_content, await pg_namespace_types.in_orgs(orgs)))
+    else:
+        await _table(
+            w,
+            ch,
+            "namespace_types",
+            f"SELECT * FROM loom.namespace_types FINAL WHERE {in_orgs}",
+            p,
+            with_content,
+        )
     # A policy only restricts: carried as written, it never widens what a caller may do.
     await _table(
         w,
@@ -370,14 +419,17 @@ async def _identity_sections(
         {**p, "kinds": list(PERSON_KINDS)},
         written("actor", "revoked_by"),
     )
-    await _table(
-        w,
-        ch,
-        "sso_links",
-        f"SELECT * FROM loom.sso_links FINAL WHERE {in_orgs} AND linked = 1",
-        p,
-        with_row,
-    )
+    if pg.enabled():
+        await _section(w, "sso_links", pg_sso_links.export_rows(orgs), with_row)
+    else:
+        await _table(
+            w,
+            ch,
+            "sso_links",
+            f"SELECT * FROM loom.sso_links FINAL WHERE {in_orgs} AND linked = 1",
+            p,
+            with_row,
+        )
     # Listed for their owners to set up again: credentials the source issued or encrypted,
     # and trust it placed in an outside issuer, never move.
     if pg.enabled():
@@ -433,11 +485,11 @@ def _revocation_keys(
     grants: Iterable[Any],
     users: Iterable[tuple[str, str]],
     actors: Iterable[tuple[str, str]],
-) -> list[str]:
-    """The keys the source may have revoked a subject the bundle brings under, lower-cased
-    as `REVOKED` compares them: each namespace's name (an account's) and owner, each grant's
-    subject and each end user of the rows, an end user's under its org
-    (`end_user_revocation_subject`), as no token's is revoked bare."""
+) -> list[tuple[str, str]]:
+    """The (org, key) pairs the source may have revoked a subject the bundle brings under in
+    its org, keys lower-cased as `REVOKED` compares them: each namespace's name (an
+    account's) and owner, each grant's subject and each end user of the rows, an end user's
+    under its org (`end_user_revocation_subject`), as no token's is revoked bare."""
     from server.core.principals import USER, end_user_revocation_subject
 
     named = {(str(r["org"]), str(r["namespace"])) for r in rows}
@@ -445,12 +497,11 @@ def _revocation_keys(
     named |= {(str(g["org"]), str(g["subject"])) for g in grants}
     named |= {(org, f"{USER}{user}") for org, user in users}
     named |= set(actors)
-    return sorted(
-        {
-            (end_user_revocation_subject(org, s) if s.lower().startswith(USER) else s).lower()
-            for org, s in named
-        }
-    )
+    keys: set[tuple[str, str]] = set()
+    for org, s in named:
+        key = end_user_revocation_subject(org, s) if s.lower().startswith(USER) else s
+        keys.add((org, key.lower()))
+    return sorted(keys)
 
 
 Counts = dict[str, dict[str, dict[str, int]]]  # org → namespace → section → rows
@@ -792,14 +843,21 @@ async def _export(
         rows = [
             r async for r in stream_rows(ch, f"SELECT * FROM loom.namespaces FINAL {in_orgs}", p)
         ]
-    grants = [
-        r
-        async for r in stream_rows(
-            ch,
-            f"SELECT * FROM loom.namespace_grants FINAL {in_orgs} AND {LIVE_GRANT}",
-            p,
+    if pg.enabled():
+        grants = await pg.fetch_rows(
+            f"SELECT {', '.join(pg_grants.NAMES)} FROM loom.namespace_grants"
+            f" WHERE org = ANY($1::text[]) AND {LIVE_GRANT}",
+            orgs,
         )
-    ]
+    else:
+        grants = [
+            r
+            async for r in stream_rows(
+                ch,
+                f"SELECT * FROM loom.namespace_grants FINAL {in_orgs} AND {LIVE_GRANT}",
+                p,
+            )
+        ]
     selected = select_namespaces(rows, grants, namespaces)
     # An account pulled in for the grants it holds brings its row, not its content.
     content = {

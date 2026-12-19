@@ -41,6 +41,7 @@ from server.core.datetimes import as_aware_utc
 from server.core.vectors.index.domain import (
     BUILD,
     FILL_STARTED_AT,
+    GRAPH_BYTES,
     HNSW,
     METHOD,
     PENDING_DETAIL,
@@ -49,10 +50,10 @@ from server.core.vectors.index.domain import (
     READY,
     READY_AT,
     RESET,
+    HeldBytes,
     IndexState,
     build_rows,
     fill_wait_ms,
-    graph_bytes,
     index_state,
 )
 
@@ -151,8 +152,13 @@ WRITE_PURGE_DUE = (
     + f"), actor = EXCLUDED.actor, written_at = {_VERSION}"
 )
 
-# The value of every slot of the org's namespaces: what the cached state holds.
-STATE = "SELECT namespace, slot, value FROM loom.chunk_vector_state WHERE org = $1"
+# The value of every slot of the org's namespaces, and the reason its detail holds: what
+# the cached state holds. A `failed` build row of the release before this one, which gave
+# the reason `cache_too_small`, reads as held (`domain.slot_value`).
+STATE = (
+    "SELECT namespace, slot, value, detail ->> 'reason' AS reason "
+    "FROM loom.chunk_vector_state WHERE org = $1"
+)
 # Postgres's clock in epoch milliseconds, read once for the statement.
 _NOW_MS = "(SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint) AS now_ms"
 _WRITTEN_MS = "floor(extract(epoch FROM written_at) * 1000)::bigint AS written_ms"
@@ -180,11 +186,20 @@ _FILL_STARTS = (
 )
 FILL_STARTS_ORG = _FILL_STARTS.replace("<of>", "")
 FILL_STARTS = _FILL_STARTS.replace("<of>", " AND namespace = ANY($3::text[])")
+# A build row's recorded graph bytes; a figure that is not a whole number counts 0.
+_RECORDED = (
+    f"CASE WHEN jsonb_typeof(b.detail -> '{GRAPH_BYTES}') = 'number' "
+    f"AND (b.detail ->> '{GRAPH_BYTES}') ~ '^[0-9]+$' "
+    f"THEN (b.detail ->> '{GRAPH_BYTES}')::numeric ELSE 0 END"
+)
 # The graph bytes of every build row that is ready, or has been and is catching up, of a
-# namespace whose method is `hnsw`.
-GRAPH_BYTES = (
-    "SELECT b.org, b.namespace, b.detail -> 'graph_bytes' AS graph_bytes "
-    "FROM loom.chunk_vector_state b "
+# namespace whose method is `hnsw`, summed over the deployment, the org $1 and its
+# namespace $2.
+GRAPH_BYTES_HELD = (
+    f"SELECT COALESCE(SUM({_RECORDED}), 0) AS deployment, "
+    f"COALESCE(SUM({_RECORDED}) FILTER (WHERE b.org = $1), 0) AS org_bytes, "
+    f"COALESCE(SUM({_RECORDED}) FILTER (WHERE b.org = $1 AND b.namespace = $2), 0) "
+    "AS namespace_bytes FROM loom.chunk_vector_state b "
     f"WHERE b.slot = '{BUILD}' AND (b.value = '{READY}' OR b.detail ? '{READY_AT}') "
     "AND EXISTS (SELECT 1 FROM loom.chunk_vector_state m WHERE m.org = b.org "
     f"AND m.namespace = b.namespace AND m.slot = '{METHOD}' AND m.value = '{HNSW}')"
@@ -257,8 +272,9 @@ def _raw(records: Sequence[Any]) -> tuple[list[dict[str, Any]], int]:
 
 
 async def read_state(org: str) -> list[dict[str, Any]]:
-    """The value of every slot of the org's namespaces (`namespace`, `slot`, `value`):
-    what a write and a search plan read of an org, with no detail."""
+    """The value of every slot of the org's namespaces (`namespace`, `slot`, `value`,
+    and the `reason` of its detail): what a write and a search plan read of an org,
+    with no other detail."""
     if pg.unstorable(org):
         return []
     return [dict(r) for r in await pg.fetch(STATE, org)]
@@ -322,15 +338,12 @@ async def fill_wait_seconds(
     return fill_wait_ms((pg.restore_text(r["started"]) for r in records), now_ms, limit_s) / 1000
 
 
-async def graph_bytes_held(*, leave_out: tuple[str, str] | None = None) -> int:
-    """The graph bytes the builds recorded for every ready index of the deployment, or
-    one catching up, whose method is `hnsw`: the room they take in ClickHouse's index
-    cache. `leave_out` is an (org, namespace) not counted."""
-    return sum(
-        graph_bytes(pg.restore_text(r["graph_bytes"]))
-        for r in await pg.fetch(GRAPH_BYTES)
-        if (r["org"], r["namespace"]) != leave_out
-    )
+async def graph_bytes_held(org: str, namespace: str) -> HeldBytes:
+    """The graph bytes the builds recorded for every index a search may load (ready, or
+    ready once and catching up, of a namespace whose method is `hnsw`): of the
+    deployment, of `org` and of its `namespace`."""
+    row = await pg.fetchrow(GRAPH_BYTES_HELD, org, namespace)
+    return HeldBytes(int(row["deployment"]), int(row["org_bytes"]), int(row["namespace_bytes"]))
 
 
 async def read_slots(

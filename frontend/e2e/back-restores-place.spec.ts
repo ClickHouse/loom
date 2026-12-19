@@ -162,7 +162,7 @@ for (const width of [1400, 375]) {
       expect(await top("Ask AI about this memory")).toBe(await top("Edit"));
       await footer.getByRole("button", { name: "More actions" }).click();
       const menu = page.getByRole("menu", { name: "More actions" });
-      await expect(menu.getByRole("menuitem", { name: "Copy", exact: true })).toBeVisible();
+      await expect(menu.getByRole("menuitem", { name: "Copy as text", exact: true })).toBeVisible();
       // Every item reads in full on a phone.
       const cut = await menu
         .getByRole("menuitem")

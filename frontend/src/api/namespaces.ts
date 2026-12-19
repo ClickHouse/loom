@@ -1,8 +1,21 @@
 // Finding, joining and leaving a namespace, its guide and its taxonomy, behind the `api.ts`
 // barrel.
 // The namespace reads the shell makes (`listMine`, `markNamespaceSeen`) stay in `api.ts`.
-import { post } from "../api";
-import type { BrowseEntry, GuideRevision, GuideSaveResult, JoinResponse, NamespaceGuide, RequestOpts } from "../api";
+import { getJson, post } from "../api";
+import type {
+  BrowseEntry,
+  GuideRevision,
+  GuideSaveResult,
+  JoinResponse,
+  NamespaceGuide,
+  RequestOpts,
+  SharingSummary,
+} from "../api";
+
+/** Where the caller's own memories go across the namespaces they hold a grant on (Flow). */
+export async function getMySharingSummary(opts: RequestOpts = {}): Promise<SharingSummary> {
+  return getJson<SharingSummary>("/v1/me/sharing-summary", opts);
+}
 
 export async function browseNamespaces(
   org: string,

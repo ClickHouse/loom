@@ -3,7 +3,15 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 // The request bodies Settings → Structure sends, against the server's input models.
 const post = vi.hoisted(() => vi.fn());
 vi.mock("../api", async (importOriginal) => ({ ...(await importOriginal<typeof import("../api")>()), post }));
-import { listOntology, listRecordSchemas, queryRecords, recordConflicts, registerOntologyTerm } from "./structure";
+import {
+  RELATION_DEFAULTS,
+  listOntology,
+  listRecordSchemas,
+  queryRecords,
+  recordConflicts,
+  registerOntologyTerm,
+  registerRelation,
+} from "./structure";
 import type { OntologyEntry } from "./structure";
 
 const id = { org: "acme", namespace: "team" };
@@ -11,17 +19,48 @@ const id = { org: "acme", namespace: "team" };
 afterEach(() => vi.clearAllMocks());
 
 describe("structure client", () => {
-  it("lists every ontology status in one call, pending first, without retired terms", async () => {
+  it("lists every ontology status in one call, pending first, keeping retired relations only", async () => {
     post.mockResolvedValueOnce({
       entries: [
         { kind: "entity_type", name: "Customer", status: "accepted", description: "", cardinality: "" },
+        { kind: "relation_verb", name: "backport_of", status: "tombstoned", description: "", cardinality: "" },
         { kind: "relation_verb", name: "works_at", status: "pending", description: "", cardinality: "one" },
         { kind: "entity_type", name: "Old", status: "tombstoned", description: "", cardinality: "" },
       ],
     });
     const entries = await listOntology(id);
     expect(post).toHaveBeenCalledWith("/v1/namespace.list_ontology", { ...id, status: null }, undefined);
-    expect(entries.map((e) => e.name)).toEqual(["works_at", "Customer"]);
+    // A retired relation stays listed, so a retired seed relation can be restored.
+    expect(entries.map((e) => e.name)).toEqual(["works_at", "Customer", "backport_of"]);
+  });
+
+  it("sends a relation with every field", async () => {
+    post.mockResolvedValueOnce({ registered: true });
+    await registerRelation(id, {
+      ...RELATION_DEFAULTS,
+      name: "fixes",
+      description: "",
+      cardinality: "",
+      status: "accepted",
+      inverse: "fixed_by",
+      direction: "item:change->item:issue",
+      aliases: ["closes"],
+    });
+    expect(post).toHaveBeenCalledWith("/v1/namespace.register_ontology", {
+      ...id,
+      kind: "relation_verb",
+      name: "fixes",
+      description: "",
+      cardinality: "",
+      status: "accepted",
+      inverse: "fixed_by",
+      direction: "item:change->item:issue",
+      authority_class: "",
+      from_types: [],
+      to_types: [],
+      attributes: [],
+      aliases: ["closes"],
+    });
   });
 
   it("sends a listed entry as accepted, without the fields only the list returns", async () => {

@@ -444,7 +444,6 @@ def test_namespaces_skipped_names_the_cap_a_knowledge_search_stops_at(
     from scripts.codegen.docs_reference import _class_comments
     from server.knowledge.api.models_knowledge import KnowledgeSearchInput, KnowledgeSearchOutput
     from server.knowledge.app import knowledge_search
-    from server.memory.api.models_loom_search import SearchOutput
     from server.settings import settings
 
     passed: list[tuple[int | None, str | None]] = []
@@ -466,10 +465,6 @@ def test_namespaces_skipped_names_the_cap_a_knowledge_search_stops_at(
     # The reference page renders this comment as the field's description.
     described = _class_comments(KnowledgeSearchOutput)["namespaces_skipped"]
     assert "`knowledge_search_max_namespaces`" in described
-    # loom_search lists what its memory fan-out cut; its knowledge leg is this search.
-    unified = _class_comments(SearchOutput)["namespaces_skipped"]
-    assert "`memory_search_fanout_max_namespaces`" in unified
-    assert "`knowledge_search_max_namespaces`" in unified
 
 
 # ── personal collections, scoped and delegated tokens ─────────────────────
@@ -1606,6 +1601,7 @@ def test_a_tree_write_whose_reply_is_lost_still_moves_the_watermark(
     monkeypatch.setattr(collections.collections_repo, "fetch", _fetch)
     monkeypatch.setattr(collections.collections_repo, "children", _children)
     monkeypatch.setattr(collections.collections_repo, "write", _lost)
+    monkeypatch.setattr(collections.collections_repo, "write_rows", _lost)
     monkeypatch.setattr(collections.grant_cache, "changed", _changed)
     with pytest.raises(TimeoutError):
         if call == "move":

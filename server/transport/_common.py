@@ -238,7 +238,11 @@ def ledger_identity(op_name: str, args: dict[str, Any], *, failed: bool = False)
     Then the identity a narrowed token acts as: the user (and session) its read scope
     pins, and always its `read_user_id` pin, so a refused call naming another user is
     logged as the caller, never as that user. A history rule keyed on the user counts
-    the caller's own calls, whatever its body names."""
+    the caller's own calls, whatever its body names.
+
+    Last, a row under an org that still names no user is filed under the unmapped person
+    a trusted caller acting as itself named (`X-Loom-Unmapped-Person`, as
+    `unmapped:<id>`), as its read receipts are (`_with_unmapped_person`)."""
     from server.core import request_work
     from server.operations.registry import OPERATIONS_BY_NAME
 
@@ -248,7 +252,21 @@ def ledger_identity(op_name: str, args: dict[str, Any], *, failed: bool = False)
         named.pop("namespace", None)
     admitted = request_work.admitted_scope()
     held = _held_namespace(op_name)
-    return _filed(named, admitted if admitted is None or held is None else (admitted[0], held))
+    out = _filed(named, admitted if admitted is None or held is None else (admitted[0], held))
+    return _with_unmapped_person(out)
+
+
+def _with_unmapped_person(out: dict[str, str]) -> dict[str, str]:
+    """`out` filed under the unmapped person a trusted caller acting as itself named
+    (`unmapped:<id>`), when the call names no user and the row is under an org: the row
+    a user erasure of that person finds, beside its read receipts."""
+    from server.auth import unmapped_person
+    from server.core.naming import SENTINEL
+
+    person = unmapped_person.person()
+    if person and out["user_id"] == SENTINEL and out["org"] != SENTINEL:
+        return {**out, "user_id": person}
+    return out
 
 
 def connection_identity(defaults: dict[str, Any]) -> dict[str, str]:
@@ -426,8 +444,9 @@ def begin_request() -> RequestWork:
 def begin_call() -> None:
     """`begin_request` for one MCP `tools/call`, and the request-scoped state a
     batch would carry over: it runs its entries in one task, so the previous
-    entry's hint, traffic class, run and budget shape would otherwise ride
+    entry's hint, traffic class, run, budget shape and source would otherwise ride
     every later row. Each HTTP request runs in its own context."""
+    from server.core import source_context
     from server.observability.budget_shape import note_budget_shape
     from server.observability.ledger import set_hint_context
     from server.observability.run_context import set_ledger_run, set_session_run
@@ -440,6 +459,7 @@ def begin_call() -> None:
     set_ledger_run("")
     set_session_run("")
     note_budget_shape("")
+    source_context.note("")
 
 
 async def emit_budget_violation(

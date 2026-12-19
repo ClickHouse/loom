@@ -22,7 +22,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, cast
 
-from server.core import jobs, org_registry, pg, pg_lease
+from server.core import governance_journal, jobs, org_registry, pg, pg_lease
 from server.core.ch import get_client
 from server.core.ch_writes import async_insert_settings
 from server.core.datetimes import (
@@ -1784,12 +1784,13 @@ async def clear_failures(
     the users as that step reads them, its writer or the user of a row a retirement names
     (`PAYLOAD_UID`). Not waited for: under the Postgres authority no path reads the table
     once the first boot copied the active and abandoned ones."""
-    await ch.execute(
-        "ALTER TABLE loom.memory_projection_failures DELETE WHERE NOT ("
-        "(org, namespace) IN {ns:Array(Tuple(String, String))} "
-        "OR (org, JSONExtractString(payload, 'user_id')) IN {uid:Array(Tuple(String, String))} "
-        "OR arrayExists(e -> has({uid:Array(Tuple(String, String))}, "
-        "(org, JSONExtractString(e, 'user_id'))), JSONExtractArrayRaw(payload, 'retired'))"
-        ") SETTINGS mutations_sync = 0",
-        params={"ns": sorted(namespaces), "uid": sorted(users)},
-    )
+    with governance_journal.not_journalled("store.settled"):
+        await ch.execute(
+            "ALTER TABLE loom.memory_projection_failures DELETE WHERE NOT ("
+            "(org, namespace) IN {ns:Array(Tuple(String, String))} "
+            "OR (org, JSONExtractString(payload, 'user_id')) IN {uid:Array(Tuple(String, String))} "
+            "OR arrayExists(e -> has({uid:Array(Tuple(String, String))}, "
+            "(org, JSONExtractString(e, 'user_id'))), JSONExtractArrayRaw(payload, 'retired'))"
+            ") SETTINGS mutations_sync = 0",
+            params={"ns": sorted(namespaces), "uid": sorted(users)},
+        )

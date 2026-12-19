@@ -62,6 +62,9 @@ _USERS_READ = (
     f"WHERE {_PAIRS} AND daily_user_cost_cap_usd > 0))"
 )
 _NAMED = f"user_id NOT IN ({', '.join(repr(v) for v in ANONYMOUS_IDS)})"
+# Where a cap's window starts: the start of the hour a day ago, so it holds the current hour
+# and the 24 before it.
+SPEND_SINCE_SQL = "toStartOfHour(now() - INTERVAL 1 DAY)"
 
 
 def spend_sql(*, with_users: bool) -> str:
@@ -98,7 +101,7 @@ def _spend(read_users: str, *, registry: bool) -> str:
         cost, pad = "cost_usd", ", 0, 0, '', 0"
     return f"""
         WITH ({SPEND_MARK_SQL}) AS mark,
-             toStartOfHour(now() - INTERVAL 1 DAY) AS since
+             {SPEND_SINCE_SQL} AS since
         SELECT org, namespace, scope, operation, user_id, toFloat64(sum(cost)) AS spent{policy}
         FROM ({first}
             SELECT org, namespace, scope, operation, user_id, {cost}{pad}

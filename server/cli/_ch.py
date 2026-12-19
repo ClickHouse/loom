@@ -259,7 +259,7 @@ async def check_setup_stores() -> None:
 async def check_orgs(orgs: Iterable[str]) -> None:
     """Refuse, before the command does anything, an org this cell does not hold."""
     from server.auth import tenancy
-    from server.code.domain.index import repos
+    from server.boot import operator_orgs
     from server.core import cell, pg_profile
     from server.core.errors import (
         ORG_REFUSED,
@@ -275,9 +275,9 @@ async def check_orgs(orgs: Iterable[str]) -> None:
     if not settings.cell:
         await check_unset_cell()
         return
-    # Boot hands the code orgs' reader in for a server; a CLI process does it here, so
+    # Boot hands the operator orgs' reader in for a server; a CLI process does it here, so
     # its fingerprint is the one its server reports.
-    cell.set_code_orgs(repos.operator_orgs)
+    cell.set_operator_orgs(operator_orgs)
     # A CLI process has not read the cell's rows. They decide what the transports decide:
     # whether this process may serve at all, and whether a new org is recorded or refused.
     try:

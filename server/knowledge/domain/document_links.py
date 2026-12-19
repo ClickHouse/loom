@@ -24,7 +24,7 @@ from datetime import datetime
 from typing import Final, Literal, Protocol, get_args
 
 from server.code.domain.index import repo_documents
-from server.core.naming import validate_namespace_name
+from server.core.naming import fits_namespace
 from server.knowledge.domain import marks
 from server.knowledge.domain.decision_links import (
     DECISIONS_MAX,
@@ -629,11 +629,7 @@ def parse_address(
 def _address_of(text: str, *, namespace: str, repo: str, repo_path: str) -> tuple[str, str] | str:
     if text.startswith(KNOWLEDGE_PREFIX):
         ns, _, uri = text.removeprefix(KNOWLEDGE_PREFIX).partition("/")
-        try:
-            valid = validate_namespace_name(ns) == ns
-        except ValueError:
-            valid = False
-        if not valid:
+        if not fits_namespace(ns):
             return "not a namespace"
         return (ns, uri) if uri else "no address after the namespace"
     if not repo or text.startswith("repo-doc:"):

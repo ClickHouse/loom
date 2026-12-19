@@ -120,6 +120,9 @@ class MemoryGetInput(_Identity):
     # text before and after; reject reasons and notes only to writers. Unlisted on MCP:
     # every read carries `confirmation`, and the history is for a person reading it.
     include_reviews: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+    # True also answers `shared`. Unlisted on MCP: the dashboard's drawer reads it to offer
+    # Stop sharing only for a key the namespace shares.
+    include_shared: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # Not on the wire. An in-process read-modify-write (procedure.evolve,
     # record_run, revise) sets this so the point lookup reads with sequential
     # consistency and never sees a previous version as current.
@@ -195,6 +198,8 @@ class MemoryGetOutput(ProjectedRow, PastTimeItem, DecisionTrustOptional, KindSta
         without_unset_trust(data, self)
         if self.use_guidance is None:
             data.pop("use_guidance", None)
+        if self.shared is None:
+            data.pop("shared", None)
         # Then the caller's field whitelist, when one was sent.
         return _project_fields(data, self._projection)
 
@@ -410,6 +415,10 @@ class MemoryGetOutput(ProjectedRow, PastTimeItem, DecisionTrustOptional, KindSta
     recall_by_agent: list[_RecallByAgent] = Field(default_factory=list)
     # '' | low | medium | high. A 'high' read is audited.
     sensitivity: str = ""
+    # With include_shared: whether the namespace holds a live shared copy under the key
+    # (memory.promote's, from whichever agent's row), which memory.demote removes. Left out
+    # otherwise.
+    shared: bool | None = None
 
 
 # A (subject, relation, object) fact a point write names: at most MAX_TRIPLES_PER_ROW a
@@ -1465,6 +1474,10 @@ class MemoryUpdateByIdOutput(BaseModel):
     # Set when the new value restates or near-duplicates another row: that
     # row's memory_id (mirrors MemorySetOutput.duplicate_of).
     duplicate_of: str = ""
+    # "committed" when a call resent with its idempotency key answers the revision an
+    # earlier send wrote, whose answer was lost: nothing is written again, and the
+    # conflict fields are not recomputed. "" otherwise.
+    idempotent_replay: str = ""
 
 
 class MemoryApplyEverywhereInput(BaseModel):
@@ -1620,6 +1633,8 @@ class MemoryUpdateOutput(BaseModel):
     conflict_peers: int = 0
     # memory_id of the row the new value restates, when the check found one.
     duplicate_of: str = ""
+    # See MemoryUpdateByIdOutput.
+    idempotent_replay: str = ""
 
 
 class MemoryAmendInput(BaseModel):

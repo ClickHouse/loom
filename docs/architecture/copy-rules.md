@@ -35,7 +35,7 @@ A rule states at least one of the first six, so it never selects a whole namespa
 - A reader is the user a read ran as, else the token's subject, in lower case. One reader who read ten times is one reader, and every receipt counts, whichever client made the read.
 - The memory's writer is left out. The writer is the subject of the memory's `actor`, compared in lower case and without its kind (`human:alice` wrote, `alice` read). A memory a pipeline wrote has no writer to leave out.
 - Only receipts of the memory's current content count: a receipt carries the content hash that was served, so a read of an earlier content of the key does not count, and neither does a receipt that recorded no hash.
-- The window ends at the evaluation and is measured to the second. Receipts are kept longer than the longest window.
+- The window ends at the evaluation and is measured to the second. Receipts are kept at least 90 days (`retention_read_receipts_days` accepts no less), so no window outlives the receipts it counts.
 
 Being served is a signal of use. It accepts nothing and verifies nothing: a run still only proposes. A user erasure that removes a reader's receipts lowers the count, so a memory may stop matching; a copy already accepted is then listed among the copies whose source stopped matching. `memory_type`, `key_prefix`, `tags_all` and `tags_any` have the meaning of the same fields of a `memory.apply` filter.
 

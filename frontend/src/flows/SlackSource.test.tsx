@@ -3,10 +3,12 @@
  * the person says each channel's members were told, and sends the statement only for the
  * form that passed; a refused check names each channel; a stored source's check lists each
  * channel's status; Edit items removes a channel by its id, names a link to a held channel,
- * and checks added links, with a changed mining switch, through the update's own check;
- * Source details list the channels and the notice, what each stopped channel's status
- * means, Read again and Remove from this source, and up to when Slack's deletions and
- * edits are reflected. The notice itself is SlackNotice.test.tsx's.
+ * and checks added links, with a changed mining switch, and a wider window through the
+ * update's own check, saying what a check saved; Source details list the channels with
+ * their read floors, the oldest day Slack returned and the copies kept past it, the notice,
+ * what each stopped channel's status means, Read again and Remove from this source, and up
+ * to when Slack's deletions and edits are reflected. The notice itself is
+ * SlackNotice.test.tsx's.
  */
 import { cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
@@ -20,7 +22,7 @@ import {
   updateKnowledgeSource,
 } from "../api/knowledgeSources";
 import { ApiError } from "../lib/errors";
-import { listTimeTitle } from "../lib/format";
+import { listTimeTitle, utcDay } from "../lib/format";
 import {
   sourceAddBody,
   type AccessRule,
@@ -131,7 +133,7 @@ describe("adding a slack source", () => {
     expect(screen.queryByRole("radiogroup", { name: "Account" })).toBeNull();
     expect(screen.queryByRole("radiogroup", { name: "Select content" })).toBeNull();
     expect(screen.getByLabelText(/^Bot token/)).toHaveAttribute("type", "password");
-    expect(screen.getByRole("spinbutton", { name: "Days of earlier threads to read, 0 to 365" })).toHaveValue(30);
+    expect(screen.getByRole("spinbutton", { name: "Days of earlier threads to read, 0 to 3,650" })).toHaveValue(30);
     fireEvent.change(screen.getByLabelText(/^Contact for removal requests/), { target: { value: "privacy@acme.io" } });
     const add = screen.getByRole("button", { name: "Add source" });
     fireEvent.click(screen.getByRole("button", { name: "Check" }));
@@ -215,8 +217,8 @@ describe("adding a slack source", () => {
     expect(help(screen.getByRole("textbox", { name: "Channels" }))).toBe(
       "Links or ids, one per line; up to 50. Link a channel, not a message.",
     );
-    expect(help(screen.getByRole("spinbutton", { name: "Days of earlier threads to read, 0 to 365" }))).toBe(
-      "Fixed once the source is added; it also applies to channels added later and to Read again. A thread started earlier is never read, even if people reply to it later.",
+    expect(help(screen.getByRole("spinbutton", { name: "Days of earlier threads to read, 0 to 3,650" }))).toBe(
+      "Also used for channels added later and for Read again; you can change it. A thread started earlier is never read, even if people reply to it later.",
     );
     const contact = screen.getByLabelText(/^Contact for removal requests/);
     expect(contact).toHaveAttribute("placeholder", "privacy@example.com");
@@ -601,6 +603,127 @@ describe("editing a slack source's channels", () => {
     await waitFor(() => expect(onClose).toHaveBeenCalled());
     expect(vi.mocked(updateKnowledgeSource).mock.calls.at(-1)?.[2]).toEqual({ mine_decisions: false });
   });
+
+  // Fails when a wider window saves without the members' statement, or a narrower one asks
+  // for it.
+  it("asks for the notice when the window widens, and saves a narrower one alone", async () => {
+    const wider = NOTICE.replace("30 days", "400 days");
+    vi.mocked(updateKnowledgeSource)
+      .mockRejectedValueOnce(
+        new ApiError({
+          status: 422,
+          code: "BAD_CONFIG",
+          message: "members_notified: true is required",
+          detail: { reason: "members_not_notified", notice: wider, channels: [channel(DESIGN, "design")] },
+        }),
+      )
+      .mockResolvedValueOnce({ ...UPDATED, backfill_days: 400 })
+      .mockResolvedValueOnce({ ...UPDATED, backfill_days: 7 });
+    vi.mocked(listKnowledgeSources).mockResolvedValue({ enabled: true, sources: [SOURCE] });
+    const { onUpdated } = editSlack();
+    const user = userEvent.setup();
+    const field = () => screen.getByRole("spinbutton", { name: "Days of earlier threads to read, 0 to 3,650" });
+    expect(field()).toHaveValue(30);
+    await user.clear(field());
+    await user.type(field(), "400");
+    expect(screen.getByRole("button", { name: "Save changes" })).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Review changes" }));
+    const box = await screen.findByRole("checkbox", {
+      name: "I've told the members of #design that Loom reads this channel, including threads started in the last 400 days",
+    });
+    // The check sent the window alone, without the statement.
+    expect(vi.mocked(updateKnowledgeSource).mock.calls[0]?.[2]).toEqual({ backfill_days: 400 });
+    expect(screen.getByText(wider)).toBeInTheDocument();
+    await user.click(box);
+    expect(await axeViolations(document.body)).toEqual([]);
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(onUpdated).toHaveBeenCalled());
+    expect(vi.mocked(updateKnowledgeSource).mock.calls[1]?.[2]).toEqual({ backfill_days: 400, members_notified: true });
+    cleanup();
+
+    const narrower = editSlack();
+    await user.clear(field());
+    await user.type(field(), "7");
+    expect(screen.getByRole("button", { name: "Review changes" })).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(narrower.onUpdated).toHaveBeenCalled());
+    expect(vi.mocked(updateKnowledgeSource).mock.calls[2]?.[2]).toEqual({ backfill_days: 7 });
+  });
+
+  // Fails when a check of a wider window alone is sent over a stored window another change
+  // moved since the dialog opened: that check no longer widens, so the server would save it
+  // and undo the other change, from a button that only reviews.
+  it("reads the stored window again before checking a wider one, and sends no check once it moved", async () => {
+    vi.mocked(listKnowledgeSources).mockResolvedValue({ enabled: true, sources: [{ ...SOURCE, backfill_days: 90 }] });
+    vi.mocked(updateKnowledgeSource).mockResolvedValue({ ...UPDATED, backfill_days: 60 });
+    const { onUpdated } = editSlack();
+    const user = userEvent.setup();
+    const field = screen.getByRole("spinbutton", { name: "Days of earlier threads to read, 0 to 3,650" });
+    await user.clear(field);
+    await user.type(field, "60");
+    await user.click(screen.getByRole("button", { name: "Review changes" }));
+    expect(
+      await screen.findByText(
+        "This source now reads back 90 days: another change set it since this dialog opened. Review your change again.",
+      ),
+    ).toBeInTheDocument();
+    expect(updateKnowledgeSource).not.toHaveBeenCalled();
+    expect(field).toHaveValue(60);
+    // Against 90 days, 60 narrows: no notice, and only Save sends it.
+    expect(screen.getByRole("button", { name: "Review changes" })).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(onUpdated).toHaveBeenCalled());
+    expect(vi.mocked(updateKnowledgeSource).mock.calls[0]?.[2]).toEqual({ backfill_days: 60 });
+  });
+
+  // Fails when a check the server saved is ignored, or loses the removals it did not send: a
+  // window another change moved between the read and the check needs no notice, so the
+  // server saves it, and the dialog must say so, take the saved window and keep the
+  // channels picked for removal for Save.
+  it("says what a check saved and keeps the removals it did not send", async () => {
+    vi.mocked(listKnowledgeSources).mockResolvedValue({ enabled: true, sources: [SOURCE] });
+    vi.mocked(updateKnowledgeSource)
+      .mockResolvedValueOnce({ ...UPDATED, items: SOURCE.items ?? [], channels: SOURCE.channels, backfill_days: 60 })
+      .mockResolvedValueOnce({ ...UPDATED, backfill_days: 60 });
+    const { onUpdated, onClose } = editSlack();
+    const user = userEvent.setup();
+    const leadership = screen.getByRole("checkbox", { name: `#leadership (${ENG}): private` });
+    await user.click(leadership);
+    const field = screen.getByRole("spinbutton", { name: "Days of earlier threads to read, 0 to 3,650" });
+    await user.clear(field);
+    await user.type(field, "60");
+    await user.click(screen.getByRole("button", { name: "Review changes" }));
+    expect(
+      await screen.findByText(
+        "Saved: threads read back 60 days. The source changed since this dialog opened, so this needed no notice. The selected channels were not removed: Save removes them.",
+      ),
+    ).toBeInTheDocument();
+    expect(vi.mocked(updateKnowledgeSource).mock.calls).toHaveLength(1);
+    expect(vi.mocked(updateKnowledgeSource).mock.calls[0]?.[2]).toEqual({ backfill_days: 60 });
+    expect(onUpdated).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(field).toHaveValue(60);
+    expect(screen.queryByRole("checkbox", { name: /^I've told the members/ })).toBeNull();
+    expect(screen.getByRole("checkbox", { name: `#leadership (${ENG}): private` })).toBeChecked();
+    expect(screen.getByRole("button", { name: "Review changes" })).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(vi.mocked(updateKnowledgeSource).mock.calls[1]?.[2]).toEqual({
+      remove_items: [{ type: "channel", id: ENG }],
+    });
+  });
+
+  it("refuses a window past ten years before any call", async () => {
+    editSlack();
+    const user = userEvent.setup();
+    const field = screen.getByRole("spinbutton", { name: "Days of earlier threads to read, 0 to 3,650" });
+    await user.clear(field);
+    await user.type(field, "3651");
+    expect(screen.getByText("Read back 0 to 3,650 days.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Review changes" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Save changes" })).toBeDisabled();
+    expect(updateKnowledgeSource).not.toHaveBeenCalled();
+  });
 });
 
 describe("a slack source's details", () => {
@@ -626,6 +749,40 @@ describe("a slack source's details", () => {
     expect(screen.getByText("Post this in a channel again whenever its members need it.")).toBeInTheDocument();
     expect(screen.getByText(NOTICE)).toBeInTheDocument();
     expect(document.body.textContent ?? "").not.toContain("read_from:");
+  });
+
+  it("shows each channel's read floor, the oldest day Slack returned and the copies kept past it", async () => {
+    const from = "2026-11-01T00:00:00+00:00";
+    const detail: KnowledgeSourceDetail = {
+      ...SOURCE,
+      backfill_days: 3650,
+      read_floor_days: 30,
+      channels: [
+        { ...channel(DESIGN, "design", "ok", from), read_floor: "2026-10-02", oldest_seen: "2019-03-04" },
+        { ...channel(ENG, "eng", "ok", from), read_floor: "2026-10-02", oldest_seen: "", beyond_api_window: 25 },
+      ],
+      documents: [],
+    };
+    vi.mocked(inspectKnowledgeSource).mockResolvedValue(detail);
+    render(
+      <SourceDetailsDialog
+        org="acme"
+        namespace="eng"
+        name="eng-slack"
+        noun="namespace"
+        caller={ADMIN}
+        onChanged={() => {}}
+        onClose={() => {}}
+      />,
+    );
+    expect(await screen.findByText(`#design (${DESIGN})`)).toBeInTheDocument();
+    expect(screen.getAllByText(`Reading back to ${utcDay("2026-10-02")}`)).toHaveLength(2);
+    expect(screen.getByText(`Oldest seen ${utcDay("2019-03-04")}`)).toBeInTheDocument();
+    expect(screen.getAllByText(/^Oldest seen/)).toHaveLength(1);
+    expect(screen.getByText("25 copies kept that Slack no longer returns")).toBeInTheDocument();
+    expect(
+      screen.getByText("Threads started up to 3,650 days before each channel was added; retention keeps 30 days"),
+    ).toBeInTheDocument();
   });
 });
 

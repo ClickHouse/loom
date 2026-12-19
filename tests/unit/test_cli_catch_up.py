@@ -437,8 +437,7 @@ def test_the_list_prints_each_module_and_its_prs_with_their_runs(
         (
             {"since_resolved": "default"},
             [],
-            "Since Dec 1, the last 30 days (no catch-up of yours here in the last 190 days), "
-            "folder src/",
+            "Since Dec 1, the last 30 days (no catch-up of yours is still saved here), folder src/",
         ),
         (
             {

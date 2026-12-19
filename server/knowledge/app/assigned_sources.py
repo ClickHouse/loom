@@ -53,6 +53,7 @@ from server.knowledge.api.models_sources import (
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.assigned_source import (
+    MAX_ASSIGNED_DOCUMENTS,
     MAX_ITEM_ID_BYTES,
     AssignedItem,
     AssignedSourceConfig,
@@ -96,7 +97,7 @@ def _registration(
             "items: an id is text that is not blank, holds no control character and is "
             f"at most {MAX_ITEM_ID_BYTES} bytes"
         ) from None
-    limit = settings.knowledge_source_max_documents
+    limit = min(settings.knowledge_source_max_documents, MAX_ASSIGNED_DOCUMENTS)
     if config.max_documents > limit:
         raise BadConfigError(f"max_documents is at most {limit} on this deployment")
     return config, items
@@ -380,7 +381,7 @@ async def set_paused(src: KnowledgeSource, paused: bool) -> KnowledgeSourceUpdat
     if not copies:
         return KnowledgeSourceUpdateOutput(name=held.name, copies="none")
     # The times of the source's list entry, which a pause does not move.
-    sync = source_ops._assigned_sync(held, state, utc_now())
+    sync = source_ops._assigned_sync(held, source_ops._state_detail(state), utc_now())
     return KnowledgeSourceUpdateOutput(
         name=held.name,
         copies="expiring",

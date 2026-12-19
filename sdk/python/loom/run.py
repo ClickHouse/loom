@@ -768,12 +768,12 @@ class RunClient:
     ) -> dict[str, Any]:
         """The revisions of one memory, document or skill of the agent's
         namespace that reads were served in [`since`, `until`) (30 days up to
-        now by default, at most 190), newest served first: `found`, `revisions`
-        (each with `versions`, `written_at`, `comparable`, `revision_recorded`,
-        the served times, `receipts`, `runs`, `session_runs`, `readers`, the
-        runs that read it and a `statement`), `revisions_total`, `truncated`
-        and `statement`. `key` is the memory key, the document's source URI or
-        the skill's name.
+        now by default, at most as long as the server keeps read receipts),
+        newest served first: `found`, `revisions` (each with `versions`,
+        `written_at`, `comparable`, `revision_recorded`, the served times,
+        `receipts`, `runs`, `session_runs`, `readers`, the runs that read it
+        and a `statement`), `revisions_total`, `truncated` and `statement`.
+        `key` is the memory key, the document's source URI or the skill's name.
 
         Of a revision's `runs`, `runs_readable` have a row in the namespace or
         in `run_namespaces` (each needs `viewer`; `@me` is the end user's
@@ -818,10 +818,10 @@ class RunClient:
     ) -> dict[str, Any]:
         """Two revisions of one memory, document or skill of the agent's
         namespace compared by the runs each was served in [`since`, `until`)
-        (30 days up to now by default, at most 190). `baseline` and `compared`
-        each name a revision by one of its versions: copy it from the
-        `versions` of a `revision_runs` answer (text or an integer; it is sent
-        as decimal text).
+        (30 days up to now by default, at most as long as the server keeps
+        read receipts). `baseline` and `compared` each name a revision by one
+        of its versions: copy it from the `versions` of a `revision_runs`
+        answer (text or an integer; it is sent as decimal text).
 
         The answer holds `found`, `baseline` and `compared` (each with `runs`,
         `grades`, `pass_share` and its 95% Wilson interval

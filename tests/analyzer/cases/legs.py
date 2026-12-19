@@ -6,6 +6,7 @@ leg's stages, the lexical union fallback, the key-match arm, graph / triple
 
 from __future__ import annotations
 
+import itertools
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -71,20 +72,45 @@ async def _lexical(ch: RecordingCH, c: dict[str, Any]) -> None:
         user_id="alice" if c["user_id"] else None,
         tags=["kind:lesson"] if c["tags"] else [],
     )
-    await _lexical_recall_fallback(ch, q, limit=50, max_distance=0.9)
+    # a full ranking of two rows at two scores: the rows above the cut and at it are read
+    await _lexical_recall_fallback(ch, q, limit=2, max_distance=0.9)
+
+
+def _ranked_row(key: str, score: float) -> dict[str, Any]:
+    return {
+        "agent": AGENT,
+        "user_id": "-",
+        "session_id": "-",
+        "memory_key": key,
+        "lex_score": score,
+    }
+
+
+_LEXICAL_ROWS = rows_by_substring(
+    {"ORDER BY lex_score DESC": [_ranked_row("k1", 2.0), _ranked_row("k2", 1.0)]}
+)
 
 
 def _leg_input(c: dict[str, Any]) -> Any:
-    """A request as the handler's leg predicates read it (agent, run, tags)."""
+    """A request as the handler's leg predicates read it (agent, run, tags). `tags` is
+    False, True (any one tag) or "every" (every one of two, with an excluded tag)."""
     from types import SimpleNamespace
 
+    every = c.get("tags") == "every"
+    tags: list[str] = []
+    if every:
+        tags = ["kind:lesson", "kind:fact"]
+    elif c.get("tags"):
+        tags = ["kind:lesson"]
     return SimpleNamespace(
         org=ORG,
         namespace=NS,
         agent=AGENT if c.get("agent") else "*",
         run_id="r" if c.get("run_id") else "",
-        tags=["kind:lesson"] if c.get("tags") else [],
+        tags=tags,
         tags_soft=False,
+        tags_every=every,
+        exclude_tags=["wip"] if every else [],
         include_duplicates=None,
     )
 
@@ -150,12 +176,14 @@ _KEY_PARAMS = {
 
 async def _key_match(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.app.search.sql import key_match_component_sql, key_match_sql
+    from server.memory.domain.search_sql import hard_tag_where
 
+    params: dict[str, Any] = dict(_KEY_PARAMS)
     where = _KEY_WHERE + (" AND e.run_id = {run_id:String}" if c["run_id"] else "")
-    if c["tags"]:
-        where += " AND hasAny(e.tags, {tags:Array(String)})"
+    for term in hard_tag_where(_leg_input(c), params):
+        where += f" AND {term}"
     fn = key_match_component_sql if c["component"] else key_match_sql
-    await ch.query_all(fn(where), {**_KEY_PARAMS, "tags": ["kind:lesson"]})
+    await ch.query_all(fn(where), params)
 
 
 async def _key_match_precheck(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -203,6 +231,10 @@ async def _graph_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
 
 
+# A search's hard tag filter at its widest: every one of two tags, none of another.
+_SUMMARY_TAGS = TagFilter(("kind:lesson", "kind:fact"), "exact_all", ("wip",))
+
+
 async def _summary_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.app.retrieval import (
         fetch_current_state_observation,
@@ -241,6 +273,7 @@ async def _summary_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
         query_vec=VEC,
         embedding_model=MODEL,
         entity_filter=["nate"],
+        tag_filter=_SUMMARY_TAGS if c["tag_filter"] else None,
     )
     await fetch_temporal_diff(
         ch,
@@ -253,6 +286,7 @@ async def _summary_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
         observation_date="2026-01-01" if c["observed"] else None,
         to_observation=c["observed"],
         run_id="run-1" if c["user_id"] else "",
+        tag_filter=_SUMMARY_TAGS if c["tag_filter"] else None,
     )
 
 
@@ -374,7 +408,15 @@ async def _past_time_search(ch: RecordingCH, scope: Any, record_ns: int, *, narr
     from server.memory.store import past_time, past_time_search
 
     words = _q(query_text="binoculars trip", search_mode="lexical")
-    for served in (("active", "conflicted"), None):
+    tag_filters = (
+        (
+            TagFilter(("kind:fact",), "exact_any"),
+            TagFilter(("kind:fact", "kind:lesson"), "exact_all", ("wip",)),
+        )
+        if narrowed
+        else (None,)
+    )
+    for served, tag_filter in itertools.product((("active", "conflicted"), None), tag_filters):
         search = past_time_search.SearchSet(
             query=past_time.ScopeQuery(
                 org=ORG,
@@ -386,7 +428,7 @@ async def _past_time_search(ch: RecordingCH, scope: Any, record_ns: int, *, narr
             served=served,
             memory_type="preference" if narrowed else None,
             excluded_types=() if narrowed else ("episodic", "profile", "reflection"),
-            tags=("kind:fact",) if narrowed else (),
+            tag_filter=tag_filter,
             run_id="run-1" if narrowed else None,
             session_ids=("s1", "s2") if narrowed else (),
             exclude_keys=("k9",) if narrowed else (),
@@ -1293,12 +1335,13 @@ def cases() -> list[Case]:
                 "user_id": (False, True),
                 "tags": (False, True),
             },
+            rows=_LEXICAL_ROWS,
         ),
         Case(
             "key_match",
             HS,
             _key_match,
-            {"component": (False, True), "run_id": (False, True), "tags": (False, True)},
+            {"component": (False, True), "run_id": (False, True), "tags": (False, True, "every")},
         ),
         Case("key_match_precheck", HS, _key_match_precheck),
         # The arms that read loom.memory_embeddings outside the fact leg
@@ -1317,10 +1360,22 @@ def cases() -> list[Case]:
             },
         ),
         Case(
+            "anchor_pool.tag_filters",
+            HS,
+            _anchor_pool,
+            {
+                "entities": (True, False),
+                "dates": (False, True),
+                "agent": (False, True),
+                "tags": ("every",),
+                "vector_search_quantized_codes": (True, False),
+            },
+        ),
+        Case(
             "digest_descent",
             HS,
             _digest_descent,
-            {"agent": (False, True), "run_id": (False, True), "tags": (False, True)},
+            {"agent": (False, True), "run_id": (False, True), "tags": (False, True, "every")},
         ),
         Case(
             "graph_legs",
@@ -1337,6 +1392,7 @@ def cases() -> list[Case]:
             {
                 "user_id": (False, True),
                 "observed": (False, True),
+                "tag_filter": (False, True),
             },
         ),
         Case(

@@ -1108,11 +1108,14 @@ async def test_complete_sent_again_with_the_same_body_stores_the_same_keys_and_v
             rows.append(await _run_row(a, run))
 
     # `gone` names no live memory: it leaves with its version, and the close sent again
-    # leaves the row as the first one wrote it, but for the run's end.
-    ended = ("completed_at", "duration_ms")
-    assert [{k: v for k, v in r.items() if k not in ended} for r in rows[1:]] == [
-        {k: v for k, v in rows[0].items() if k not in ended}
-    ]
+    # leaves the row as the first one wrote it, but for the run's end and its count of
+    # the client's closes.
+    def kept(row: dict[str, Any]) -> dict[str, Any]:
+        out = {k: v for k, v in row.items() if k not in ("completed_at", "duration_ms")}
+        return {**out, "metadata": {k: v for k, v in row["metadata"].items() if k != "closes"}}
+
+    assert [kept(r) for r in rows[1:]] == [kept(rows[0])]
+    assert rows[1]["metadata"]["closes"] == 2
     assert (rows[0]["memories_used"], rows[0]["used_versions"]) == (
         ["snapshots", "billing"],
         [str(CLAIMED), "0"],
@@ -1216,8 +1219,9 @@ async def test_a_row_written_again_without_the_column_reads_reported(
 async def test_two_completes_of_one_run_store_one_calls_keys_and_versions(
     control_plane_url: str,
 ) -> None:
-    """Two closes of one run that land together each write the row whole: it holds one
-    call's keys with that call's versions, never one's keys beside the other's versions."""
+    """Two closes of one run that land together: the row holds one call's keys with that
+    call's versions, or the first close's then the keys only the later one reported, each
+    with the version its own call sent; never a key beside another call's version."""
     from loom import Agent
 
     org, ns = unique_org("used-versions-two"), _ns("two")
@@ -1234,10 +1238,13 @@ async def test_two_completes_of_one_run_store_one_calls_keys_and_versions(
             row = await _run_row(a, run)
             stored.append((row["memories_used"], row["used_versions"]))
 
-    whole = [
-        (body["memories_used"], [str(v) for v in body["used_versions"]]) for body in (one, other)
+    allowed = [
+        (["snapshots", "billing"], ["11", "12"]),
+        (["billing", "pager"], ["21", "22"]),
+        (["snapshots", "billing", "pager"], ["11", "12", "22"]),
+        (["billing", "pager", "snapshots"], ["21", "22", "11"]),
     ]
-    assert all(pair in whole for pair in stored), stored
+    assert all(pair in allowed for pair in stored), stored
 
 
 _STRESS_KEYS = 500

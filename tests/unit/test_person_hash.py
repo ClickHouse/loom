@@ -44,7 +44,13 @@ def test_the_normalizer_is_the_turn_maps() -> None:
 
 @pytest.mark.parametrize(
     ("kind", "value"),
-    [("email", "Ana@Acme.com"), ("slack_id", "U0123ABC"), ("name", "Ana  Ruiz")],
+    [
+        ("email", "Ana@Acme.com"),
+        ("slack_id", "U0123ABC"),
+        ("name", "Ana  Ruiz"),
+        ("uid", "Slack:U0123ABC"),
+        ("uid", "github:octo-Cat"),
+    ],
 )
 def test_a_hashed_identifier_is_a_prefixed_speaker_key(kind: ph.Kind, value: str) -> None:
     """What lets SQL hash a stored speaker key: the kind's prefix and the normalized value
@@ -56,6 +62,30 @@ def test_a_hashed_identifier_is_a_prefixed_speaker_key(kind: ph.Kind, value: str
 
 def test_a_slack_member_id_is_keyed_lower_case() -> None:
     assert discussion.speaker_key("slack_id", "U0123ABC") == "slack_id:u0123abc"
+
+
+def test_an_upstream_id_keeps_its_case_under_a_lower_case_source_kind() -> None:
+    assert ph.normalize_identifier("uid", " Slack : U0123ABC ") == "slack:U0123ABC"
+    assert ph.person_hash("acme", "uid", "slack:U0123ABC") != ph.person_hash(
+        "acme", "uid", "slack:u0123abc"
+    )
+    with pytest.raises(ValueError):
+        ph.person_hash("acme", "uid", "slack:")
+
+
+@pytest.mark.parametrize(
+    ("value", "normalized"),
+    [
+        ("@Ana-María  Ruiz", "@Ana María Ruiz"),
+        ("Ana@Acme.COM", "ana@acme.com"),
+        ("<@U0123ABC>", "<@u0123abc>"),
+        ("octo-Cat", "octo-Cat"),
+        (" @ ", ""),
+    ],
+)
+def test_a_form_is_hashed_as_a_text_writes_it(value: str, normalized: str) -> None:
+    assert ph.normalize_form(value) == normalized
+    assert ph.normalize_identifier("form", value) == normalized
 
 
 def test_a_title_naming_the_person_is_found_as_written() -> None:

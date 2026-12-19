@@ -32,9 +32,10 @@ from server.cli._apply import APPLY_HINT
 from server.cli._ingest_http import ledger_mark, ledger_reader
 from server.cli._ingest_off_record import (
     LEDGER_ONLY,
-    LEDGER_UNREADABLE,
+    LEDGER_UNNAMED,
     NOT_DURABLE,
     LedgerMark,
+    LedgerUnread,
     ledger_scope,
 )
 from server.cli._ingest_sessions import (
@@ -1072,7 +1073,8 @@ def test_ledger_unreadable_skips_plugin_sessions(
     write_claude_session(home, "s1", FOUR)
     _with_gemini(home)
     srv.run_list_refused = {"n"}
-    _assert_skipped_whole(srv, capsys, LEDGER_UNREADABLE)
+    unread = "the run ledger of namespace 'n' could not be read to check for off-the-record marks"
+    _assert_skipped_whole(srv, capsys, unread)
 
 
 def test_ledger_waits_out_a_429(
@@ -1115,6 +1117,8 @@ def test_plugin_namespace_unreadable_skips_plugin_sessions(
     monkeypatch: pytest.MonkeyPatch,
     cause: str,
 ) -> None:
+    """Fails when a session whose plugin ledger cannot be read is imported, or its skip
+    does not name the namespace it could not read, or why no namespace was read."""
     src = write_claude_session(home, "s1", FOUR)
     _with_gemini(home)
     if cause == "refused":
@@ -1127,7 +1131,12 @@ def test_plugin_namespace_unreadable_skips_plugin_sessions(
         )
     assert _run("--discover", *APPLY) == 0
     out = capsys.readouterr().out
-    assert f"claude-code s1: skipped: {LEDGER_UNREADABLE}" in out
+    why = {
+        "refused": "the run ledger of namespace 'coding' could not be read to check for "
+        "off-the-record marks",
+        "project_scope_unknown": LEDGER_UNNAMED,
+    }[cause]
+    assert f"claude-code s1: skipped: {why}" in out
     assert {b["thread_id"] for b in srv.posted("conversation.import")} == {"g1"}
 
 
@@ -1145,6 +1154,7 @@ def test_plugin_namespace_unreadable_skips_plugin_sessions(
         ({}, {}, {"namespaces": ["*", "c"]}, "", ("t", "c")),
         ({}, {}, {}, "", ("t", "coding")),
         ({"LOOM_PROJECT_SCOPE": "namespace"}, {}, {}, "/work/app/sub", ("t", "sub")),
+        ({"LOOM_PROJECT_SCOPE": "namespace"}, {}, {}, "/work/My_Sub", ("t", "my-sub", "My_Sub")),
         ({"LOOM_PROJECT_SCOPE": "namespace"}, {}, {}, "", None),
         ({"LOOM_NAMESPACE": "t"}, {}, {}, "", ("t",)),
     ],
@@ -1154,6 +1164,7 @@ def test_plugin_namespace_unreadable_skips_plugin_sessions(
         "claim",
         "coding",
         "project_scope",
+        "project_scope_slug",
         "project_scope_unknown",
         "same_as_target",
     ],
@@ -1175,6 +1186,38 @@ def test_ledger_namespaces_follow_the_plugin_resolution(
     if env.get("LOOM_PROJECT_SCOPE"):
         scope = ledger_scope("t", home=home, env=named, claims=claims)
         assert scope.namespaces(project) == ("t", "named")
+        # The plugin writes to a name it is given as given.
+        spaced = {**env, "LOOM_PROJECT_NAME": "My App"}
+        scope = ledger_scope("t", home=home, env=spaced, claims=claims)
+        assert scope.namespaces(project) == ("t", "My App")
+
+
+@pytest.mark.parametrize(
+    ("folder", "want"),
+    [("My_App", "my-app"), ("app", "app"), ("日本", "p-cf2abf0c5b"), ("--", "p-d8156bae0c")]
+    # The cut comes after the trim, so it may end on a hyphen, as the plugin's does.
+    + [("a" * 127 + "_x", "a" * 127 + "-")],
+)
+def test_a_project_folder_names_a_namespace_of_the_rule(folder: str, want: str) -> None:
+    """The plugin's `projectNamespace` gives the same: a folder name with no ASCII letter or
+    digit takes a hash of itself, so two of them do not share one namespace."""
+    from server.cli._ingest_off_record import project_namespace
+
+    assert project_namespace(folder) == want
+
+
+def test_a_session_recorded_under_the_folders_own_name_is_still_checked(
+    home: Path, srv: Server, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A session the plugin recorded under the folder's name as given, before it slugged
+    the name, is still checked against that ledger."""
+    monkeypatch.setenv("LOOM_PROJECT_SCOPE", "namespace")
+    write_claude_session(home, "s1", FOUR, cwd="/work/My_App")
+    srv.runs = {"My_App": {"s1": [{"metadata": {"off_record": True, "off_record_spans": 1}}]}}
+    assert _run("--discover", "--namespace", "history", "--token", TOKEN, "--apply") == 0
+    assert f"[1/1] claude-code s1: skipped: {LEDGER_ONLY}" in _out(capsys)
+    assert srv.posted("conversation.import") == []
+    assert [b["namespace"] for b in srv.posted("run.list")] == ["history", "my-app", "My_App"]
 
 
 def test_ledger_scope_is_resolved_once_and_named_as_checked(
@@ -1228,7 +1271,16 @@ def test_ledger_with_no_runs_is_not_off(srv: Server) -> None:
     read = ledger_reader("http://x", "o", ("n", "m"), {})
     srv.runs["m"] = {"s1": [{"metadata": {"off_record_spans": 5}}]}
     assert read("s1") == LedgerMark(off=True, spans=5)
-    assert ledger_reader("http://x", "o", None, {})("s1") is None
+    assert ledger_reader("http://x", "o", None, {})("s1") == LedgerUnread("")
+
+
+def test_the_ledger_reader_names_the_namespace_it_could_not_read(srv: Server) -> None:
+    """Fails when an unread ledger reads as a mark, or names another namespace than the
+    first one that could not be read."""
+    srv.runs = {"n": {"s1": [{"metadata": {"off_record_spans": 1}}]}}
+    srv.run_list_refused = {"My App", "m"}
+    read = ledger_reader("http://x", "o", ("n", "My App", "m"), {})
+    assert read("s1") == LedgerUnread("My App")
 
 
 def test_ledger_full_page_bad_value_or_wildcard_session_is_unreadable(srv: Server) -> None:

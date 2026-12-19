@@ -141,7 +141,10 @@ async fn refusal_codes_configuration_and_status_selection_stop_retries() {
         (503, json!({"code":"MODEL_CALL_UNATTRIBUTED"})),
         (503, json!({"code":"MODEL_ENDPOINT_INSECURE"})),
         (503, json!({"code":"PUBLICATION_PENDING"})),
-        (503, json!({"code":"RETRY_BUDGET_EXHAUSTED","retryable":true})),
+        (
+            503,
+            json!({"code":"RETRY_BUDGET_EXHAUSTED","retryable":true}),
+        ),
         (503, json!({"code":"TENANCY_REFUSED"})),
         (500, json!({"category":"configuration"})),
         (401, json!({})),

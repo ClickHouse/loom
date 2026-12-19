@@ -120,6 +120,7 @@ export const RELATION_WORDS = {
   supports: "supports",
   refutes: "refutes",
   tests: "tests",
+  supersedes: "replaces",
 };
 
 /** A set-aside reason's words (server/memory/domain/record_kinds.py); `other`

@@ -12,6 +12,7 @@ import {
   NO_DOCUMENT_LIMIT,
   optoutLine,
   participantsUnavailableLine,
+  rateLimitLine,
   RECORDING_LINKS_LABEL,
   RETIREMENT_HELD,
   SHOW_ITS_DOCUMENTS,
@@ -28,6 +29,15 @@ import { CutList } from "./CutList";
 import { UNVERIFIED, type DetailView } from "./view";
 
 const OWNER_LIVE = "As its owner you also get live results from the provider in your own searches.";
+
+/** A slack source's retention when it is shorter than the backfill window: the window's
+ *  reading stops at its cut-off. "" otherwise and from an older server. */
+function retentionShortens(detail: KnowledgeSourceDetail): string {
+  const floor = detail.read_floor_days;
+  return floor != null && floor < (detail.backfill_days ?? 0)
+    ? `; retention keeps ${fmtInt(floor)} ${floor === 1 ? "day" : "days"}`
+    : "";
+}
 
 /**
  * What a source is, for every reader of its place: its kind and what it reads, who
@@ -60,6 +70,7 @@ export function Overview({
   const okTurn = detail.sync.status === "ok";
   // An assigned source's copies are withheld: its badge says so, as its list row does.
   const withheld = assigned ? copiesWithheld(detail.sync, detail.created_at) : "";
+  const limit = hidden ? "" : rateLimitLine(detail.sync);
   // The notice posted in each channel names the reaction: every reader is told it.
   const optout = detail.kind === "slack" ? (detail.optout_reaction ?? "") : "";
   return (
@@ -134,7 +145,7 @@ export function Overview({
           // Its channels are in Coverage; the row says what each reads.
           <MetaRow label="Earlier threads">
             {detail.backfill_days
-              ? `Threads started up to ${detail.backfill_days} ${detail.backfill_days === 1 ? "day" : "days"} before each channel was added`
+              ? `Threads started up to ${fmtInt(detail.backfill_days)} ${detail.backfill_days === 1 ? "day" : "days"} before each channel was added${retentionShortens(detail)}`
               : "None: only messages posted after each channel was added"}
           </MetaRow>
         ) : detail.items?.length ? (
@@ -168,6 +179,7 @@ export function Overview({
             </>
           )}
           {!hidden && syncBadge(detail.sync, detail.credential_mode, detail.max_documents, withheld).text}
+          {limit && <div>{limit}</div>}
         </MetaRow>
         {/* An assigned source's sync block is answered to every reader of the namespace,
             so the row does not follow `hidden`. */}

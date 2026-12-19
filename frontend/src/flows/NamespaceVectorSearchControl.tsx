@@ -62,7 +62,10 @@ function hnswText(status: VectorSearchStatus): string {
 /** The state of the namespace's index in words; "" for a namespace with none. What a ready
  *  index is built of is the line under it (`IndexLine`), outside the announced sentence. */
 function stateText(status: VectorSearchStatus): string {
-  if (status.state === "building") {
+  // A queued build copies no chunks yet, and a held one keeps its copied chunks while
+  // searches scan: each shows its sentence, not a build's progress.
+  const waiting = status.reason === "queued" || status.reason === "held";
+  if (status.state === "building" && !waiting) {
     return `Building: ${fmtInt(status.chunks_indexed)} of ${fmtInt(status.chunks_live)} chunks. Searches use brute force until the index is ready.`;
   }
   if (status.state === "ready" && status.serving) {
@@ -71,9 +74,10 @@ function stateText(status: VectorSearchStatus): string {
       typeof recall === "number"
         ? ` Checked on 30 of this namespace's own chunks: ${Math.round(recall * 300)} of 300 true results found.`
         : "";
-    return `Ready.${checked} The index takes ${size(status.index_bytes ?? 0)} on disk and ${size(status.memory_bytes ?? 0)} of ClickHouse memory.`;
+    const counted = COUNTED_BY[status.memory_counted_by ?? ""] ?? "";
+    return `Ready.${checked} The index takes ${size(status.index_bytes ?? 0)} on disk and ${size(status.memory_bytes ?? 0)} of ClickHouse memory${counted}.`;
   }
-  // An index no search reads: ready, failed, or turned off for the deployment.
+  // An index no search reads: queued, held, ready, failed, or turned off for the deployment.
   if (status.method === "hnsw") {
     const scan = "Searches use brute force";
     const detail = status.detail ?? "";
@@ -82,6 +86,13 @@ function stateText(status: VectorSearchStatus): string {
   }
   return "";
 }
+
+// How the server counted a ready index's memory, after the figure; a server one release
+// behind says nothing.
+const COUNTED_BY: Record<string, string> = {
+  observed: " loaded (observed)",
+  block_capacity: " loaded (block model)",
+};
 
 /** A ready index on one line under its state: the embedding model with the vector width,
  *  when it was built and last verified, its parts and the share of its rows that are dead.
