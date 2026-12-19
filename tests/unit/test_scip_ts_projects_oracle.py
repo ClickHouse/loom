@@ -213,9 +213,7 @@ def _selection(
     base_tree = _MOD.build_base_tree(root, base_rev)
     members = _MOD.discover_umbrella_projects(root, tree=tree)
     expanded = _MOD.expanded_config_paths(root, tree=tree)
-    selected = _MOD.select_projects_for_delta(
-        members, changed, None, expanded, None, tree, root, base_tree
-    )
+    selected = _MOD.select_projects_for_delta(members, changed, expanded, tree, root, base_tree)
     return members, selected, [], tree, base_tree
 
 
@@ -457,8 +455,7 @@ def test_the_oracle_records_extended_source_files(tmp_path: Path, compiler: str)
     assert members == ["packages/a", "packages/b"]
     expanded = _MOD.expanded_config_paths(tmp_path, tree=tree)
     assert (
-        _MOD.select_projects_for_delta(members, ["tsconfig.base.json"], None, expanded, None, tree)
-        == members
+        _MOD.select_projects_for_delta(members, ["tsconfig.base.json"], expanded, tree) == members
     )
 
 
@@ -2060,7 +2057,7 @@ def test_a_base_tree_that_cannot_be_built_keeps_the_full_selection(
     assert base_tree.fallback
     assert "could not be built" in capsys.readouterr().err
     selected = _MOD.select_projects_for_delta(
-        members, ["a/tsconfig.json"], None, expanded, None, tree, tmp_path, base_tree
+        members, ["a/tsconfig.json"], expanded, tree, tmp_path, base_tree
     )
     assert selected == ["a", "b"]
     assert "BASE tree is unavailable" in capsys.readouterr().err
@@ -2159,7 +2156,7 @@ def test_a_source_change_with_no_base_tree_keeps_the_full_selection(
     capsys.readouterr()
     base_tree = _MOD._Tree(configs={}, fallback="the BASE tree could not be built")
     selected = _MOD.select_projects_for_delta(
-        members, ["a/src/a.ts"], None, expanded, None, tree, tmp_path, base_tree
+        members, ["a/src/a.ts"], expanded, tree, tmp_path, base_tree
     )
     assert selected == ["a", "b"]
     assert "BASE tree is unavailable" in capsys.readouterr().err
@@ -2193,7 +2190,7 @@ def test_the_base_archive_keeps_a_suffix_and_symlink_present_only_at_base(
     members = _MOD.discover_umbrella_projects(tmp_path, tree=tree)
     expanded = _MOD.expanded_config_paths(tmp_path, tree=tree)
     selected = _MOD.select_projects_for_delta(
-        members, ["a/tsconfig.json"], None, expanded, None, tree, tmp_path, base_tree
+        members, ["a/tsconfig.json"], expanded, tree, tmp_path, base_tree
     )
     assert selected == ["a"]
 
@@ -2305,7 +2302,7 @@ def test_an_error_state_flip_between_base_and_head_selects_both_owners(
     assert head_owners["shared/s.ts"] == "b"
     expanded = _MOD.expanded_config_paths(tmp_path, tree=tree)
     selected = _MOD.select_projects_for_delta(
-        members, ["shared/s.ts"], None, expanded, None, tree, tmp_path, base_tree
+        members, ["shared/s.ts"], expanded, tree, tmp_path, base_tree
     )
     assert selected == ["a", "b"]
     full = _merged(tmp_path, members, tree=tree)
@@ -2805,9 +2802,7 @@ def test_delta_and_full_pass_agree_on_the_same_compiled_tree(
     selected = _MOD.select_projects_for_delta(
         members,
         changed,
-        None,
         _MOD.expanded_config_paths(tmp_path, tree=tree),
-        None,
         tree,
         tmp_path,
         base_tree,
@@ -3681,3 +3676,126 @@ def test_the_failed_list_costs_one_check_per_path(
         _MERGE.failed_paths([f"src/f{i}.ts" for i in range(size)], set(), tmp_path)
         counts.append(len(seen))
     assert counts == [100, 200, 400]
+
+
+def _links_fixture(root: Path) -> str:
+    """Sources and a manifest a compiler reads under a tracked link's name: a linked
+    manifest, a linked file, and a linked directory below `gen`, a member with no config,
+    so that no parsed tree lists its files. `NOTES.md` is linked too and compiles nowhere."""
+    _repo(
+        root,
+        {
+            "tsconfig.json": json.dumps({"files": [], "references": [{"path": "a"}]}),
+            "a/tsconfig.json": json.dumps({"files": ["alias.ts"]}),
+            "gen/own.ts": "export const own = 1;\n",
+            "pkg/manifest.json": json.dumps({"imports": {"#shared": "./one.js"}}),
+            "real.ts": "export const r = 1;\n",
+            "real/x.ts": "export const x = 1;\n",
+            "lone/y.ts": "export const y = 1;\n",
+            "NOTES.md": "notes\n",
+        },
+    )
+    os.symlink("manifest.json", root / "pkg/package.json")
+    os.symlink("../real.ts", root / "a/alias.ts")
+    os.symlink("../real", root / "gen/link")
+    os.symlink("NOTES.md", root / "README.md")
+    return _commit(root, "links")
+
+
+@pytest.mark.parametrize("with_compiler", [True, False], ids=["compiler", "no compiler"])
+@pytest.mark.parametrize(
+    ("changed", "full"),
+    [
+        ("pkg/manifest.json", True),
+        ("real.ts", True),
+        ("real/x.ts", True),
+        ("lone/y.ts", False),
+        ("NOTES.md", False),
+    ],
+)
+def test_a_changed_file_behind_a_tracked_link_reindexes_everything(
+    tmp_path: Path, compiler: str, with_compiler: bool, changed: str, full: bool
+) -> None:
+    """The window names the file, never the link to it, so the link is what says that a
+    member reads the file under another name."""
+    base = _links_fixture(tmp_path)
+    _write(tmp_path, changed, "{}\n" if changed.endswith(".json") else "// changed\n")
+    _commit(tmp_path, "edit")
+    if with_compiler:
+        tree, base_tree = _MOD.load_tree(tmp_path), _MOD.build_base_tree(tmp_path, base)
+    else:
+        tree, base_tree = (_MOD._Tree(configs={}, fallback="no compiler") for _ in range(2))
+        base_tree.rev = base
+    assert tree.fallback is None or not with_compiler
+    assert _MOD.reindex_everything(["a", "gen"], [changed], tree, base_tree, tmp_path) is full
+
+
+@pytest.mark.parametrize("with_compiler", [True, False], ids=["compiler", "no compiler"])
+def test_the_order_of_import_conditions_steers_resolution(
+    tmp_path: Path, compiler: str, with_compiler: bool
+) -> None:
+    """The compiler takes the first condition that matches, so reversing two keys moves an
+    import to another source while the mapping still compares equal."""
+    _manifest_outside_fixture(tmp_path)
+    conditions = [("types", "./sub/one.js"), ("default", "./sub/two.js")]
+
+    def manifest(order: list[tuple[str, str]]) -> str:
+        return json.dumps({"name": "pkg", "type": "module", "imports": {"#shared": dict(order)}})
+
+    _write(tmp_path, "pkg/package.json", manifest(conditions))
+    base = _commit(tmp_path, "conditions")
+    _write(tmp_path, "pkg/package.json", manifest(conditions[::-1]))
+    _commit(tmp_path, "reverse them")
+    if with_compiler:
+        tree, base_tree = _MOD.load_tree(tmp_path), _MOD.build_base_tree(tmp_path, base)
+    else:
+        tree, base_tree = (_MOD._Tree(configs={}, fallback="no compiler") for _ in range(2))
+        base_tree.rev = base
+    assert _MOD.reindex_everything(["a"], ["pkg/package.json"], tree, base_tree, tmp_path)
+
+
+def test_a_failed_members_alias_is_its_own_when_another_member_owns_the_file(
+    tmp_path: Path, compiler: str
+) -> None:
+    """`gen` has no config and reads `real/x.ts` as `gen/link/x.ts`; `real` compiles the
+    file itself. They are two documents, and `gen`'s failed run lost only its own."""
+    _repo(
+        tmp_path,
+        {
+            "gen/own.ts": "export const own = 1;\n",
+            "real/tsconfig.json": json.dumps({"include": ["x.ts"]}),
+            "real/x.ts": "export const x = 1;\n",
+        },
+    )
+    os.symlink("../real", tmp_path / "gen/link")
+    _commit(tmp_path, "link")
+    paths = ["gen/link/x.ts", "gen/own.ts", "real/x.ts"]
+    tree = _MOD.load_tree(tmp_path, extra_configs=["real/tsconfig.json"])
+    assert _MOD.files_of_members(tree, tmp_path, ["gen", "real"], ["gen"], paths) == {
+        "gen/link/x.ts",
+        "gen/own.ts",
+    }
+
+
+def test_the_failed_list_keeps_its_bounds_without_the_compiler(tmp_path: Path) -> None:
+    """With no tree the directory still says whose file it is: a member the delta did not
+    select is not listed as failed."""
+    tree = _MOD._Tree(configs={}, fallback="no compiler")
+    paths = ["packages/lib/b.ts", "packages/other/o.ts"]
+    members = ["packages/lib", "packages/other"]
+    assert _MOD.files_of_members(tree, tmp_path, members, ["packages/lib"], paths) == {
+        "packages/lib/b.ts"
+    }
+
+
+def test_a_changed_config_reindexes_everything_without_the_compiler(tmp_path: Path) -> None:
+    """Nothing says which members a config reaches when no tree was read, so its name is
+    enough; an ordinary source still selects by directory."""
+    _repo(tmp_path, {"a/tsconfig.json": "{}", "a/a.ts": "export const a = 1;\n"})
+    tree, base_tree = (_MOD._Tree(configs={}, fallback="no compiler") for _ in range(2))
+    base_tree.rev = _git(tmp_path, "rev-parse", "HEAD")
+    for changed, full in (("a/tsconfig.json", True), ("a/build.json", True), ("a/a.ts", False)):
+        members = ["a", "a/build.json"]
+        assert _MOD.reindex_everything(members, [changed], tree, base_tree, tmp_path) is full, (
+            changed
+        )

@@ -617,47 +617,6 @@ def test_a_member_directory_named_like_a_config_stays_conservative() -> None:
     ]
 
 
-def test_a_collapsed_hub_selects_every_member_by_its_base_config() -> None:
-    """A root may reference a hub directly: when the hub collapses into a
-    leaf, its own config becomes a member's stop config, and the head tree
-    cannot tell it from a leaf that always was one. With the changed config's
-    content at BASE, the selector sees it was an umbrella there — the change
-    retired the members it expanded — and keeps the full set. A stop config
-    that was a leaf at BASE adds and removes no member: it selects only its
-    member."""
-    projects = ["hub", "other"]
-    hub_umbrella = {"files": [], "references": [{"path": "../a"}, {"path": "../b"}]}
-    hub_leaf = {"include": ["src"]}
-    # without the base content the selector keeps its conservative fallback
-    assert select_projects_for_delta(projects, ["hub/tsconfig.json"]) == ["hub"]
-    assert (
-        select_projects_for_delta(
-            projects, ["hub/tsconfig.json"], {"hub/tsconfig.json": hub_umbrella}
-        )
-        == projects
-    )
-    # a leaf at BASE was a member there too: its change retires no member
-    assert select_projects_for_delta(
-        projects, ["hub/tsconfig.json"], {"hub/tsconfig.json": hub_leaf}
-    ) == ["hub"]
-    # the same collapse through an explicit-file member
-    assert select_projects_for_delta(
-        ["app/tsconfig.build.json", "libs/core"],
-        ["app/tsconfig.build.json"],
-        {"app/tsconfig.build.json": hub_umbrella},
-    ) == ["app/tsconfig.build.json", "libs/core"]
-    # a nested hub's collapse reads the same way
-    assert select_projects_for_delta(
-        ["app", "app/hub", "other"],
-        ["app/hub/tsconfig.json"],
-        {"app/hub/tsconfig.json": {"files": [], "references": [{"path": "../../a"}]}},
-    ) == ["app", "app/hub", "other"]
-    # an unrelated config's base content selects nothing extra
-    assert select_projects_for_delta(
-        projects, ["hub/tsconfig.json"], {"other/tsconfig.json": hub_umbrella}
-    ) == ["hub"]
-
-
 def test_an_explicit_member_named_by_a_non_tsconfig_json_selects_itself() -> None:
     """Discovery accepts any explicit `.json` reference, so `app/build.json`
     is a member. Changing that member's own config is its own change: it
@@ -670,36 +629,6 @@ def test_an_explicit_member_named_by_a_non_tsconfig_json_selects_itself() -> Non
     assert select_projects_for_delta(["web/jsconfig.json", "lib"], ["web/jsconfig.json"]) == [
         "web/jsconfig.json"
     ]
-    # and its collapse is the same collapse: an umbrella at BASE keeps the
-    # full set whatever the member's config is named
-    assert select_projects_for_delta(
-        ["app/build.json", "libs/core"],
-        ["app/build.json"],
-        {"app/build.json": {"files": [], "references": [{"path": "../a"}]}},
-    ) == ["app/build.json", "libs/core"]
-    assert select_projects_for_delta(
-        ["app/build.json", "libs/core"],
-        ["app/build.json"],
-        {"app/build.json": {"include": ["src"]}},
-    ) == ["app/build.json"]
-    # the same collapse one level up: a member the root names by an explicit
-    # .json at the checkout root reads BASE too — the root guard must not
-    # outrank the stop-config lookup
-    assert select_projects_for_delta(
-        ["build.json", "other"],
-        ["build.json"],
-        {"build.json": {"files": [], "references": [{"path": "a"}]}},
-    ) == ["build.json", "other"]
-    # a root member whose BASE config was a leaf retires no member
-    assert select_projects_for_delta(
-        ["build.json", "other"], ["build.json"], {"build.json": {"include": ["src"]}}
-    ) == ["build.json"]
-    # a root tsconfig is shared already: unchanged, the root guard still owns it
-    assert select_projects_for_delta(
-        ["tsconfig.json", "other"],
-        ["tsconfig.json"],
-        {"tsconfig.json": {"files": [], "references": [{"path": "a"}]}},
-    ) == ["tsconfig.json", "other"]
 
 
 def test_has_config_recognises_an_explicit_member_config(tmp_path: Path) -> None:
@@ -784,7 +713,7 @@ def test_an_expanded_hub_config_change_selects_every_member(tmp_path: Path) -> N
     change = ["app/hub/build.json"]
     # without the expanded set the change selects nothing and gates nothing
     assert select_projects_for_delta(projects, change) == []
-    assert select_projects_for_delta(projects, change, None, expanded) == projects
+    assert select_projects_for_delta(projects, change, expanded) == projects
     # and has-config sees it: the config-only window must convert what it
     # reindexed, with the checkout to discover the expanded config from
     changed = tmp_path / "changed.txt"
@@ -808,28 +737,6 @@ def test_an_expanded_hub_config_change_selects_every_member(tmp_path: Path) -> N
             capture_output=True,
         ).returncode
         assert rc == (1 if not extra else 0)
-
-
-def test_a_deleted_explicit_member_reads_its_base_config_too() -> None:
-    """Deleting an explicit member's config is that member's own change:
-    HEAD discovery still names the member (the reference resolves to nothing,
-    and a missing directory is still a member), so the pass indexes it, the
-    indexer fails it, and the worker keeps its rows as skipped — unless it
-    was an umbrella at BASE, whose deletion retired the members it expanded:
-    only the full set retires their rows."""
-    projects = ["app/build.json", "other", "libs/core"]
-    deleted = ["app/build.json"]
-    assert select_projects_for_delta(
-        projects, deleted, {"app/build.json": {"include": ["src"]}}
-    ) == ["app/build.json"]
-    assert (
-        select_projects_for_delta(
-            projects,
-            deleted,
-            {"app/build.json": {"files": [], "references": [{"path": "../a"}]}},
-        )
-        == projects
-    )
 
 
 def test_a_hub_that_collapsed_to_a_member_change_selects_every_member(tmp_path: Path) -> None:

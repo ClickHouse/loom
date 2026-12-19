@@ -130,7 +130,7 @@ def failed_paths(
     paths: list[str],
     kept: set[bytes] | frozenset[bytes] = frozenset(),
     checkout: Path | None = None,
-    within: Callable[[list[str]], set[str] | None] | None = None,
+    within: Callable[[list[str]], set[str]] | None = None,
 ) -> list[str]:
     """The paths whose rows a pass with a failed member must keep: every candidate
     and every spelling a tracked symlinked directory gives a source file, that
@@ -145,8 +145,10 @@ def failed_paths(
         if name.encode("utf-8", "surrogateescape") not in kept
         and (checkout is None or os.path.lexists(checkout / name))
     ]
-    theirs = within(failed) if within is not None else None
-    return failed if theirs is None else [name for name in failed if name in theirs]
+    if within is None:
+        return failed
+    theirs = within(failed)
+    return [name for name in failed if name in theirs]
 
 
 def _keeps(

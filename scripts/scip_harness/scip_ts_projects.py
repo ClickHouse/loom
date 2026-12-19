@@ -620,38 +620,6 @@ def _under(directory: str, rel: str) -> bool:
     return path == directory or path.startswith(directory + "/")
 
 
-def _referrers(
-    tree: _Tree, projects: list[str], target: str, checkout: Path | None = None
-) -> list[str]:
-    """The members whose reference closure reaches the project `target` names."""
-    wanted = posix_path(target)
-    out: list[str] = []
-    for project in projects:
-        seen: set[str] = set()
-        stack = [_member_config(project, checkout)]
-        while stack:
-            config = stack.pop()
-            if config in seen:
-                continue
-            seen.add(config)
-            entry = tree.entry(config)
-            if entry is None or not entry["parsed"]:
-                continue
-            for ref in entry["projectReferences"]:
-                ref_project = _reference_project(config, ref)
-                # a reference to a directory names the project read through
-                # that directory's tsconfig.json: the config path matches too
-                if (
-                    posix_path(ref_project) == wanted
-                    or _member_config(ref_project, checkout) == wanted
-                ):
-                    out.append(project)
-                    stack.clear()
-                    break
-                stack.append(_member_config(ref_project, checkout))
-    return out
-
-
 def _resolve_reference(config: str, ref: str) -> str:
     """The project a raw reference of `config` names, checkout-relative and
     normalized: `../b/tsconfig.build.json` beside `configs/a/x.json` is the
@@ -804,12 +772,6 @@ def is_member_config_change(
     )
 
 
-def _owner_of(projects: list[str], relpath: str) -> str | None:
-    """The member whose scope owns `relpath`, most specific first."""
-    owners = [project for project in projects if project_owns(project, relpath)]
-    return max(owners, key=scope_specificity) if owners else None
-
-
 # ---------------------------------------------------------------------------
 # one ownership function: parsed fileNames choose the emitting project
 # ---------------------------------------------------------------------------
@@ -874,15 +836,6 @@ def _canonical_in(base: str, rel: str) -> str | None:
     if target.startswith(base + os.sep):
         return posix_path(os.path.relpath(target, base))
     return None
-
-
-def _canonical_rel(checkout: Path | None, rel: str) -> str | None:
-    """The checkout-relative path a symlink or a different spelling resolves
-    to, used only as an alias key for ownership; None when it leaves the
-    checkout or the checkout is unknown."""
-    if checkout is None:
-        return None
-    return _canonical_in(os.path.realpath(str(checkout)), rel)
 
 
 def _ownership_pool(
@@ -1535,7 +1488,8 @@ def _manifest_steers(checkout: Path, base_rev: str, path: str) -> bool:
     head = checkout / path
     before = _steering_fields(shown.stdout if shown.returncode == 0 else None)
     after = _steering_fields(head.read_bytes() if head.is_file() else None)
-    return before is None or after is None or before != after
+    # Compared as text: the compiler reads conditional imports and exports in order.
+    return before is None or after is None or json.dumps(before) != json.dumps(after)
 
 
 def _window_has_symlink(checkout: Path, base_rev: str, head_rev: str) -> bool:
@@ -1561,65 +1515,74 @@ def files_of_members(
     projects: list[str],
     members: list[str],
     paths: list[str],
-) -> set[str] | None:
+) -> set[str]:
     """The `paths` one of `members` indexes: those it owns and, where no config the tree
-    read holds the file (a member with a generated config, a config that did not parse),
-    those in its directory. None when the oracle did not read the tree."""
-    owners = ownership_of(tree, checkout, projects)
-    if owners is None:
-        return None
+    read holds the path (a member with a generated config, a config that did not parse, no
+    compiler), those in its directory."""
+    owners = ownership_of(tree, checkout, projects) or {}
     theirs = {
         owner
         for owner in set(owners.values())
         if not set(members).isdisjoint(_select_owner_members(tree, owner, projects, checkout))
     }
     scopes = {project_scope(member) for member in members}
-    out: set[str] = set()
-    for path in paths:
-        owner = owners.get(path) or owners.get(_canonical_rel(checkout, path) or path)
-        if owner is not None:
-            mine = owner in theirs
-        else:
-            mine = any(project_scope(p) in scopes for p in _scope_owners(projects, path))
-        if mine:
-            out.add(path)
-    return out
+    return {
+        path
+        for path in paths
+        if (
+            owners[path] in theirs
+            if path in owners
+            else any(project_scope(p) in scopes for p in _scope_owners(projects, path))
+        )
+    }
 
 
-def directory_links(checkout: Path) -> list[str]:
-    """The tracked symlinks of the checkout that lead to a directory."""
+def tracked_links(checkout: Path) -> list[str]:
+    """The symlinks the commit holds."""
     listed = subprocess.run(
         ["git", "-C", str(checkout), "ls-files", "-s", "-z"],
         capture_output=True,
         check=False,
     )
-    links = (
+    return [
         os.fsdecode(record.partition(b"\t")[2])
         for record in listed.stdout.split(b"\0")
         if record.startswith(b"120000")
-    )
-    return [link for link in links if (checkout / link).is_dir()]
+    ]
 
 
-def _window_touches_alias(trees: tuple[_Tree, ...], checkout: Path, paths: list[str]) -> bool:
-    """Whether a changed source is also reached under another spelling of the
-    same file. Only a path through a tracked directory link is one, so a
-    repository without such links resolves nothing."""
-    wanted = {path for path in paths if is_typescript_path(path)}
-    links = tuple(f"{link}/" for link in directory_links(checkout)) if wanted else ()
-    if not links:
-        return False
-    spelled = {
-        name
-        for tree in trees
-        for entry in tree.configs.values()
-        if entry["parsed"]
-        for name in entry["fileNames"]
-        if name.startswith(links)
-    }
+def directory_links(checkout: Path) -> list[str]:
+    """The tracked symlinks of the checkout that lead to a directory."""
+    return [link for link in tracked_links(checkout) if (checkout / link).is_dir()]
+
+
+def _window_reaches_link(checkout: Path, paths: list[str]) -> bool:
+    """Whether a tracked symlink leads to a changed source or manifest, or to a directory
+    above one. A compiler may read the file under the link's name, which the window does
+    not hold, so the link alone decides: no list of compiled files is complete here."""
+
+    def steers(path: str) -> bool:
+        return is_typescript_path(path) or is_project_config_change(path)
+
+    changed = set(paths)
+    above = {str(up) for path in paths if steers(path) for up in PurePosixPath(path).parents}
     base = os.path.realpath(str(checkout))
-    canons = {_canonical_in(base, path) or path for path in wanted}
-    return any(_canonical_in(base, name) in canons for name in spelled - wanted)
+    for link in tracked_links(checkout):
+        target = _canonical_in(base, link)
+        if target in above or (target in changed and steers(link)):
+            return True
+    return False
+
+
+def _names_config(path: str, projects: list[str], expanded: set[str] | None) -> bool:
+    """Whether `path` is a config by its name, a member's own config or one discovery
+    expanded: all there is to go by when no tree lists the configs."""
+    name = PurePosixPath(path).name
+    return (
+        (name.startswith("tsconfig") and name.endswith(".json"))
+        or path in {_member_stop_config(project) for project in projects}
+        or path in (expanded or ())
+    )
 
 
 def reindex_everything(
@@ -1632,36 +1595,40 @@ def reindex_everything(
     head_rev: str = "HEAD",
 ) -> bool:
     """Whether the window must reindex every member through the full-run path,
-    retirement included: a shared file, a symlink, a package.json moved in a
+    retirement included: a shared file, a symlink or a file behind one, a package.json moved in a
     field that steers resolution, a config in either revision's trees, or a
     revision the trees cannot answer for. Finer selection is not attempted."""
     if any(is_shared_change(path) and PurePosixPath(path).name != "package.json" for path in paths):
         return True
+    if checkout is not None and base_tree is not None:
+        rev = base_tree.rev
+        if not rev:
+            _log("the BASE tree is unavailable — reindexing every member")
+            return True
+        # Git alone answers these, so they hold without the compiler too.
+        manifests = [path for path in paths if PurePosixPath(path).name == "package.json"]
+        if (
+            any(_manifest_steers(checkout, rev, path) for path in manifests)
+            or _window_has_symlink(checkout, rev, head_rev)
+            or _window_reaches_link(checkout, paths)
+        ):
+            return True
+        if tree.fallback and any(_names_config(path, projects, expanded) for path in paths):
+            return True
     if tree.fallback:
-        return any(is_shared_change(path) for path in paths)
-    if base_tree is None or base_tree.fallback or checkout is None or not base_tree.rev:
+        return False
+    if base_tree is None or base_tree.fallback or checkout is None:
         _log("the BASE tree is unavailable — reindexing every member")
         return True
     configs = _config_like_paths(tree, projects, checkout, expanded, base_tree)
     configs |= base_tree.expanded or set()
-    for path in paths:
-        if path in configs:
-            return True
-        if PurePosixPath(path).name == "package.json" and _manifest_steers(
-            checkout, base_tree.rev, path
-        ):
-            return True
-    if _window_has_symlink(checkout, base_tree.rev, head_rev):
-        return True
-    return _window_touches_alias((tree, base_tree), checkout, paths)
+    return any(path in configs for path in paths)
 
 
 def select_projects_for_delta(
     projects: list[str],
     changed_paths: list[str],
-    base_configs: dict[str, dict[str, Any]] | None = None,
     expanded: set[str] | None = None,
-    membership: dict[str, list[str]] | None = None,
     tree: _Tree | None = None,
     checkout: Path | None = None,
     base_tree: _Tree | None = None,
@@ -1680,7 +1647,7 @@ def select_projects_for_delta(
     if reindex_everything(projects, paths, tree, base_tree, checkout, expanded, head_rev):
         return list(projects)
     if tree.fallback:
-        return _select_fallback(projects, paths, base_configs, expanded, membership, tree, checkout)
+        return _select_fallback(projects, paths, expanded)
     assert base_tree is not None
     head_owners = ownership_of(tree, checkout, projects) or {}
     base_owners = ownership_of(base_tree, checkout, projects) or {}
@@ -1713,152 +1680,28 @@ def select_projects_for_delta(
     return [project for project in projects if project in selected]
 
 
-def _dropped_reference(path: str, base: dict[str, Any], entry: dict[str, Any] | None) -> bool:
-    base_refs = {
-        _resolve_reference(path, posix_path(str(ref["path"])))
-        for ref in base.get("references") or []
-        if isinstance(ref, dict) and isinstance(ref.get("path"), str)
-    }
-    if not base_refs:
-        return False
-    head_refs = set(entry["projectReferences"]) if entry is not None and entry["parsed"] else set()
-    return not base_refs.issubset(head_refs)
-
-
-def _fallback_base_config(checkout: Path, base_rev: str, relpath: str) -> dict[str, Any] | None:
-    """A changed config's raw object at BASE, read only when the oracle could
-    not run: the conservative fallback's view of an umbrella or a shrink."""
-    proc = subprocess.run(
-        ["git", "-C", str(checkout), "show", f"{base_rev}:{relpath}"],
-        capture_output=True,
-        check=False,
-    )
-    if proc.returncode != 0:
-        return None
-    try:
-        return parse_tsconfig_text(proc.stdout.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
-        return None
-
-
-def _raw_field_set(data: dict[str, Any], key: str) -> tuple[bool, set[str] | None]:
-    value = data.get(key)
-    if value is None:
-        return True, None
-    if isinstance(value, list) and all(isinstance(item, str) for item in value):
-        return True, set(value)
-    return False, None
-
-
-def _raw_only_grows(base: dict[str, Any], head: dict[str, Any]) -> bool:
-    """Conservative fallback for a changed config with no oracle: True only
-    when every raw membership field can only add files over BASE. A field the
-    base leaves unset while HEAD makes it explicit can shrink the compiler's
-    default include, so it is never treated as growth."""
-    if base.get("extends") != head.get("extends"):
-        return False
-    if base.get("compilerOptions") != head.get("compilerOptions"):
-        return False
-    for key in ("files", "include", "exclude"):
-        ok_base, base_set = _raw_field_set(base, key)
-        ok_head, head_set = _raw_field_set(head, key)
-        if not ok_base or not ok_head:
-            return False
-        if key in ("files", "include"):
-            if base_set is None:
-                if head_set is not None:
-                    return False
-            elif head_set is None or not base_set <= head_set:
-                return False
-        else:
-            if base_set is None:
-                if head_set is not None:
-                    return False
-            elif head_set is not None and not head_set <= base_set:
-                return False
-    return True
-
-
-def _select_fallback(
-    projects: list[str],
-    paths: list[str],
-    base_configs: dict[str, dict[str, Any]] | None,
-    expanded: set[str] | None,
-    membership: dict[str, list[str]] | None,
-    tree: _Tree,
-    checkout: Path | None,
-) -> list[str]:
+def _select_fallback(projects: list[str], paths: list[str], expanded: set[str] | None) -> list[str]:
     """No-oracle selection: directory-prefix scope stays the fallback shape."""
-    selected: list[str] = []
+    if any(is_shared_change(path) for path in paths):
+        return list(projects)
+    selected: set[str] = set()
     stop_configs = {_member_stop_config(project): project for project in projects}
     for path in paths:
-        name = PurePosixPath(path).name
-        walked = (
-            (name.startswith("tsconfig") and name.endswith(".json"))
-            or path in stop_configs
-            or (expanded is not None and path in expanded)
-            or (base_configs is not None and path in base_configs)
-        )
-        if walked:
-            stop = stop_configs.get(path)
-            if stop is not None:
-                base = (base_configs or {}).get(path)
-                if base is not None and is_umbrella_tsconfig(base):
-                    return list(projects)
-                if base is not None and _dropped_reference(
-                    path, base, tree.entry(path) if not tree.fallback else None
-                ):
-                    return list(projects)
-                if base is not None and checkout is not None:
-                    try:
-                        head_data = load_tsconfig(checkout / path)
-                    except (OSError, ValueError):
-                        head_data = None
-                    if head_data is None or not _raw_only_grows(base, head_data):
-                        return list(projects)
-                if "/" in path:
-                    directory = _config_dir(path)
-                    if any(
-                        (scope := project_scope(project)) not in ("", ".")
-                        and project != stop
-                        and _under(scope, directory)
-                        for project in projects
-                    ):
-                        return list(projects)
-                candidate = [stop]
-                for referrer in _referrers(tree, projects, path, checkout):
-                    if referrer not in candidate:
-                        candidate.append(referrer)
-                for project in candidate:
-                    if project in projects and project not in selected:
-                        selected.append(project)
-                continue
-            if expanded is not None and path in expanded:
+        stop = stop_configs.get(path)
+        if stop is not None:
+            directory = _config_dir(path)
+            if "/" in path and any(
+                (scope := project_scope(project)) not in ("", ".")
+                and project != stop
+                and _under(scope, directory)
+                for project in projects
+            ):
                 return list(projects)
-            if base_configs is not None and is_umbrella_tsconfig(base_configs.get(path, {})):
-                return list(projects)
-            if tree.fallback:
-                return list(projects)
-            owner = _owner_of(projects, path)
-            entry = tree.entry(path)
-            if entry is None or not entry["parsed"]:
-                return [owner] if owner is not None else list(projects)
-            if entry["projectReferences"]:
-                return list(projects)
-            candidate = [owner] if owner else []
-            for referrer in _referrers(tree, projects, path, checkout):
-                if referrer not in candidate:
-                    candidate.append(referrer)
-            for project in candidate:
-                if project in projects and project not in selected:
-                    selected.append(project)
-            continue
-        if not is_index_trigger(path):
-            continue
-        holders = [project for project in projects if project_owns(project, path)]
-        for project in holders:
-            if project not in selected:
-                selected.append(project)
+            selected.add(stop)
+        elif _names_config(path, projects, expanded):
+            return list(projects)
+        elif is_index_trigger(path):
+            selected.update(project for project in projects if project_owns(project, path))
     unowned_ts = [
         path
         for path in paths
@@ -2345,24 +2188,12 @@ def main(argv: list[str] | None = None) -> int:
             tree = _Tree(configs={}, fallback="no tree")
             expanded = None
         base_tree = None
-        base_configs: dict[str, dict[str, Any]] | None = None
         if args.base_rev and args.checkout is not None:
             base_tree = read_tree_file(args.base_tree) if args.base_tree is not None else None
             if base_tree is None:
                 base_tree = build_base_tree(args.checkout, args.base_rev, None, extra)
                 if args.base_tree is not None:
                     save_tree(base_tree, args.base_tree)
-            if tree.fallback and base_tree.fallback:
-                base_configs = {}
-                stop_configs = {_member_stop_config(project) for project in projects}
-                for path in changed:
-                    name = PurePosixPath(path).name
-                    if (name.startswith("tsconfig") and name.endswith(".json")) or (
-                        path in stop_configs
-                    ):
-                        parsed = _fallback_base_config(args.checkout, args.base_rev, path)
-                        if parsed is not None:
-                            base_configs[path] = parsed
         if args.full_flag is not None and reindex_everything(
             projects, changed, tree, base_tree, args.checkout, expanded, args.head_rev
         ):
@@ -2370,9 +2201,7 @@ def main(argv: list[str] | None = None) -> int:
         projects = select_projects_for_delta(
             projects,
             changed,
-            base_configs,
             expanded,
-            None,
             tree,
             args.checkout,
             base_tree,
