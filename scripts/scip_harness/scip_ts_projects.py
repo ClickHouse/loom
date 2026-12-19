@@ -1498,12 +1498,14 @@ def _with_links(paths: list[str], links: dict[str, frozenset[str]]) -> list[str]
 _ALIAS_FIELDS = ("name", "exports", "types", "module", "main")
 
 
-def _alias_fields(data: object) -> tuple[object, ...] | None:
-    """A manifest's `_ALIAS_FIELDS`, None when the rewrite lists no package for it: no
-    JSON object, or no name."""
+def _alias_fields(data: object) -> tuple[str, ...] | None:
+    """A manifest's `_ALIAS_FIELDS`, each as its JSON text, None when the rewrite lists no
+    package for it: no JSON object, or no name. The text keeps the order of an object's
+    keys, which the rewrite reads: a condition no standard one matches takes the first
+    target (`scip_ts_paths._pick`)."""
     if not isinstance(data, dict) or not isinstance(data.get("name"), str) or not data["name"]:
         return None
-    return tuple(data.get(field) for field in _ALIAS_FIELDS)
+    return tuple(json.dumps(data.get(field)) for field in _ALIAS_FIELDS)
 
 
 def _manifest_at(data: bytes) -> object:
@@ -1692,8 +1694,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     filt.add_argument(
         "--base",
-        help="with --umbrella, the window's base commit: a change to a config that was an "
-        "umbrella config there keeps the full set too (`hubs_at`)",
+        help="the window's base commit: with --umbrella, a change to a config that was an "
+        "umbrella config there keeps the full set too (`hubs_at`); with --workspace-paths, "
+        "the manifests are compared with their text there (`exports_moved`)",
     )
     filt.add_argument(
         "--workspace-paths",
@@ -1783,7 +1786,11 @@ def main(argv: list[str] | None = None) -> int:
                 extended = extended_configs(args.checkout, args.projects)
                 changed = _with_links(changed, manifest_links(args.checkout, args.projects))
         except Exception as e:  # noqa: BLE001 — exit 1 would read as "no config changed"
-            print(f"has-config: cannot follow the tsconfig extends chains: {e}", file=sys.stderr)
+            print(
+                f"has-config: cannot follow the tsconfig extends chains or the package.json"
+                f" links: {e}",
+                file=sys.stderr,
+            )
             return 2
         projects = list(args.projects)
         return (

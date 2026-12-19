@@ -2950,6 +2950,23 @@ def test_a_linked_package_json_selects_by_the_file_it_names(tmp_path: Path) -> N
     assert _selected(tmp_path, projects, "root.json", base=base) == projects
 
 
+def test_exports_moved_reads_a_reordered_condition_and_not_a_version_bump(tmp_path: Path) -> None:
+    """The workspace rewrite takes the first target of an `exports` object no standard
+    condition matches, so reordering its keys moves the alias; a version bump moves none."""
+
+    def manifest(exports: dict[str, Any], version: str = "1.0.0") -> None:
+        data = {"name": "@x/lib", "version": version, "exports": {".": exports}}
+        _write(tmp_path, "packages/lib/package.json", json.dumps(data))
+
+    manifest({"browser": "./dist/a.js", "worker": "./dist/b.js"})
+    base = _commit(tmp_path, "base")
+    changed = ["packages/lib/package.json"]
+    manifest({"browser": "./dist/a.js", "worker": "./dist/b.js"}, version="1.0.1")
+    assert _MOD.exports_moved(tmp_path, base, changed) is False
+    manifest({"worker": "./dist/b.js", "browser": "./dist/a.js"})
+    assert _MOD.exports_moved(tmp_path, base, changed) is True
+
+
 def _collapsed(root: Path, member_config: str, base: str, head: str, *others: str) -> str:
     """A root that names `member_config` and `others`, whose config holds `base` in the
     first commit and `head` in the second, which is checked out; the first commit."""

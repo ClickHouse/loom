@@ -2845,7 +2845,8 @@ the TypeScript tier it also marks each file of a name an added or deleted file o
 window has beside it (`view.tsx` beside an added `view.ts`), as a project's `include` keeps
 one file of a name. Where that window changes a file the tier's build reads beside its
 sources (for TypeScript any `.json` file, as a project's `references` or `extends` can name
-a config by any name, and a lockfile or a workspace file; for Go a `go.mod`, `go.sum`, `go.work` or
+a config by its path (one whose name ends otherwise is not counted), and a lockfile or a workspace
+file; for Go a `go.mod`, `go.sum`, `go.work` or
 `go.work.sum`; for Python the root `pyrightconfig.json` or `scip-pyrightconfig.json`; for
 C++ a `CMakeLists.txt`, a `.cmake` file or a `compile_commands.json`), the batch also marks
 each file of its tier with compiler rows that it does not list and that the change can

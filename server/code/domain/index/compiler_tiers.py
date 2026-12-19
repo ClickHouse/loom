@@ -225,8 +225,9 @@ _ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
 
 # The files beside its sources that each tier's harness reads to decide what its build
 # compiles and how it resolves a name: for TypeScript every `.json` file, as a project's
-# `references` or `extends` names a config by any name, which the server does not read,
-# and `resolveJsonModule` imports one, and a lockfile or a workspace file, by name
+# `references` or `extends` names a config by its path, which the server does not read,
+# and `resolveJsonModule` imports one (a config of another ending, which `extends` can
+# name too, is not counted), and a lockfile or a workspace file, by name
 # (`scip_ts_projects.is_project_config_change`); a Go module's go.mod or go.sum and a
 # workspace's go.work, the config scip-python reads at the root (`run_python_delta.sh`),
 # and what cmake configures the compilation database from (`run_delta.sh`). A window that
