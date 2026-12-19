@@ -24,11 +24,13 @@ the trace behind it (`carried_trace`), so a rollback to a correction or a restor
 one writes an ordinary row.
 
 `loom restore-carry` stamps the tombstone it writes in a restored copy with the record it
-carries and the version of the delete it carries, and for a memory.delete_version the
-version it checked (`restore-carry:<the record's export time>@<version>[:<checked>]`): a
-later apply of the record finishes what the tombstone left, and a later export reads the
-tombstone as that delete whatever value and version it keeps. Every other version drops
-the marker, as it does memory.delete_version's.
+carries, the version of the delete it carries, for a memory.delete_version the version it
+checked, and the version of the copy's head it was written over, whose text it holds
+(`restore-carry:<the record's export time>@<version>[:<checked>][/<head version>]`): a
+later apply of the record finishes what the tombstone left, a redaction of that head's
+version scrubs the tombstone with it, and a later export reads the tombstone as that
+delete whatever value and version it keeps. Every other version drops the marker, as it
+does memory.delete_version's.
 
 memory.move keeps a moved row's lineage behind its trace: a line `moved:` and a JSON
 object naming the source row's id and key (`MOVE_MARK`), on the version it writes at the

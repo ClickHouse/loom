@@ -18,9 +18,8 @@ import pytest
 
 from server.cli import app, restore_carry
 from server.cli._apply import APPLY_HINT
-from server.erasure.app.saga_steps import USER_STEPS
+from server.erasure.app.saga_steps import USER_STEPS, authority_steps
 from server.erasure.store import ledger as erasure_ledger
-from server.erasure.store.census import STEP_ONLY_TABLES
 from server.memory.domain.provenance import cli_actor, pipeline_actor
 from server.storage.audit_retention import LANDED, SEEN
 from server.storage.retention_state import CLOCK_MARGIN_S
@@ -35,13 +34,17 @@ BEFORE = POINT - timedelta(minutes=5)
 AFTER = POINT + timedelta(minutes=5)
 # The first reconcile pass's proof of the audit log's TTL, long before the tests' points.
 PROVED = NOW - timedelta(days=400)
-# A user erasure's steps that change rows no census counts, a grant's among them: one that
-# completed before the backup's end runs again only past them (`restore_carry._held_since`).
-UNCOUNTED = sorted({name for name, _ in USER_STEPS} & STEP_ONLY_TABLES.keys())
 
 
 def _iso(at: datetime) -> str:
     return at.isoformat()
+
+
+def _ch_user_steps() -> list[str]:
+    """Every step a user erasure's run takes under the ClickHouse authority: a checkpoint
+    naming them all is one such a run writes. One that completed before the backup's end
+    runs again only past those that change rows no census counts (`_held_since`)."""
+    return sorted(name for name, _ in authority_steps(USER_STEPS))
 
 
 def _authority(ch: RecordingCH, deployment: str = DEPLOYMENT) -> RecordingCH:
@@ -813,7 +816,8 @@ def test_an_erasure_within_the_write_bound_before_the_point_runs_again(
     completed = RecordingCH().on(
         "IN {ids:Array(UUID)} AND status = 'completed'", [{"erasure_id": second}]
     )
-    completed.on("AND (last_checkpoint_at < {before:DateTime}", [_ledger("in_progress", UNCOUNTED)])
+    trusted = [_ledger("in_progress", _ch_user_steps())]
+    completed.on("AND (last_checkpoint_at < {before:DateTime}", trusted)
     copy = _Copy(monkeypatch, _copy(completed))
     bound = restore_carry.margin()
     assert bound == timedelta(seconds=2 * 60)  # the default write limit
@@ -1045,7 +1049,7 @@ def test_a_completion_stamped_within_the_skew_before_the_point_runs_the_erasure_
     That row is not trusted: the saga runs again past the steps of the latest row checkpointed
     more than the skew before the point. With none it is not carried: the copy shows no
     step done of those that change rows no census counts (`_held_since`)."""
-    done = sorted(["memory.tombstone", *UNCOUNTED])
+    done = _ch_user_steps()
     rows = [
         (POINT - timedelta(minutes=1), _ledger("in_progress", done)),
         (POINT - timedelta(seconds=2), _ledger("completed", [*done, "x.y"])),
@@ -1159,11 +1163,16 @@ def test_an_erasure_completed_before_the_backup_s_end_is_not_run_in_a_copy_of_it
         assert applied(during, apply=apply, rc=3) == []
         out = capsys.readouterr().out
         assert "change rows no census counts" in out and "grants.revoke" in out, out
-    # The copy's checkpoint before the point shows each such step done: the rest run.
-    trusted.append(_ledger("in_progress", UNCOUNTED))
+    # The copy's checkpoint before the point shows every step done but `grants.revoke`:
+    # the line names that one, and no step that changes no table.
+    trusted.append(_ledger("in_progress", [s for s in _ch_user_steps() if s != "grants.revoke"]))
+    assert applied(during, rc=3) == []
+    assert "its steps grants.revoke change rows no census counts" in capsys.readouterr().out
+    # Once it shows each done, the rest run.
+    trusted[0] = _ledger("in_progress", _ch_user_steps())
     assert applied(during) == ["erasure"]
     ((_, kwargs),) = copy.issued
-    assert set(UNCOUNTED) <= kwargs["previously_completed"]
+    assert set(_ch_user_steps()) <= kwargs["previously_completed"]
 
 
 @pytest.mark.parametrize("resumed", [True, False])
@@ -2527,9 +2536,10 @@ def test_a_redaction_scrubs_the_tombstone_an_apply_wrote_over_its_version(
     """A backup copied loom.memory while v4 was the key's head, and its history once a
     later version of other text had landed. The apply's tombstone of the copy's head holds
     v4's text past that version, which the copies a text names stop at, and under a
-    placeholder hash names no text at all: its trace names v4, and the redaction of v4
-    scrubs it with the version. A tombstone over another version, or naming none, is not
-    v4's."""
+    placeholder hash names no text at all: its trace names v4. The redaction of v4 gets
+    each tombstone over v4 or a later version, by the head it names, and scrubs those
+    over v4 and the copies it scrubs (`redact_versions`). One over an earlier version, or
+    naming none, is left out."""
     from server.memory.app import curation
     from server.memory.domain.delete_marks import restore_carry_trace
 
@@ -2543,11 +2553,12 @@ def test_a_redaction_scrubs_the_tombstone_an_apply_wrote_over_its_version(
             {"version": 12, "source_trace": restore_carry_trace(_iso(NOW), 10, copied=4)},
             {"version": 13, "source_trace": restore_carry_trace(_iso(NOW), 10, copied=5)},
             {"version": 14, "source_trace": restore_carry_trace(_iso(NOW), 10)},
+            {"version": 15, "source_trace": restore_carry_trace(_iso(NOW), 10, copied=3)},
         ]
 
     needle = "SELECT DISTINCT version, source_trace FROM loom.memory_versions"
     copy = _Copy(monkeypatch, _copy(RecordingCH().on(needle, tombstones)))
-    carried: list[list[int]] = []
+    carried: list[list[tuple[int, int]]] = []
 
     async def redact(*args: Any, **kwargs: Any) -> Any:
         carried.append(kwargs["carried"])
@@ -2555,7 +2566,7 @@ def test_a_redaction_scrubs_the_tombstone_an_apply_wrote_over_its_version(
 
     monkeypatch.setattr(curation, "redact_version_with_copies", redact)
     assert _run(_record(tmp_path, entry), apply=True, ch=copy.ch) == 0
-    assert carried == [[12]]
+    assert carried == [[(4, 12), (5, 13)]]
 
 
 def test_a_dry_run_lists_the_copies_a_redaction_scrubs_with_its_version(

@@ -406,11 +406,8 @@ _COPY_HEADS = (
     "{terms} AS terms FROM loom.memory FINAL WHERE org = {{org:String}} "
     "AND (memory_id, version) IN {{pairs:Array(Tuple(UUID, UInt64))}} AND tombstoned_at IS NULL"
 )
-# When an apply's redaction of each of those versions last ended in the copy since the
-# export: it writes the version's audit row once `redact_version` returned, or once it
-# finds the version marked by an earlier entry's call (`_redaction`).
-# The versions of a key's memory past one version that a tombstone an apply wrote holds,
-# with the trace that names the head it copied (`_carried_copies`).
+# The tombstones an apply wrote on a key's memory past one version, with the trace that
+# names the head each was written over (`_carried_copies`).
 _CARRIED_TOMBSTONES = (
     "SELECT DISTINCT version, source_trace FROM loom.memory_versions "
     "WHERE org = {org:String} AND namespace = {ns:String} AND agent = {agent:String} "
@@ -418,6 +415,9 @@ _CARRIED_TOMBSTONES = (
     "AND memory_id = {mid:UUID} AND version > {v:UInt64} "
     "AND startsWith(source_trace, {carried:String}) ORDER BY version"
 )
+# When an apply's redaction of each of those versions last ended in the copy since the
+# export: it writes the version's audit row once `redact_version` returned, or once it
+# finds the version marked by an earlier entry's call (`_redaction`).
 _REDACTED_BY_APPLY = (
     "SELECT toString(toUUIDOrNull(JSONExtractString(subject, 'memory_id'))) AS mid, "
     "JSONExtractUInt(subject, 'version') AS version, max(ts) AS last "
@@ -2796,13 +2796,17 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
     return ISSUED
 
 
-async def _carried_copies(run: _Apply, key: IdentityKey, memory_id: str, version: int) -> list[int]:
-    """The versions of the key's memory that a tombstone an apply wrote over the copy's
-    head at `version` holds, whose text is that version's (`_trace`): a redaction of the
-    version scrubs them with it. Its later copies on the key are told by their text, and a
-    backup that copied the history after the head can hold a version of other text
-    between the head and its tombstone, or the head under a placeholder hash, which no
-    text tells; the trace names the head whatever it holds and on every run."""
+async def _carried_copies(
+    run: _Apply, key: IdentityKey, memory_id: str, version: int
+) -> list[tuple[int, int]]:
+    """The tombstones an apply wrote on the key's memory over the copy's head at
+    `version` or a later version, as (that head's version, the tombstone's), the head
+    named by the tombstone's trace (`_trace`): each holds that head's text, and a
+    redaction scrubs those over the version and over each copy of it it scrubs
+    (`redact_versions`). A backup that copied the history after the head can hold a
+    version of other text between the head and its tombstone, where the copies a text
+    names stop, or the head under a placeholder hash, which names no text; the trace
+    names the head whatever it holds, on every run."""
     from server.memory.domain.delete_marks import RESTORE_CARRY_TRACE, restore_carry_copied
 
     org, namespace, agent, user_id, session_id, memory_key = key
@@ -2817,10 +2821,11 @@ async def _carried_copies(run: _Apply, key: IdentityKey, memory_id: str, version
         "v": version,
         "carried": RESTORE_CARRY_TRACE,
     }
-    rows = await run.ch.query_all(_CARRIED_TOMBSTONES, params=params)
-    return sorted(
-        {int(r["version"]) for r in rows if restore_carry_copied(r["source_trace"]) == version}
-    )
+    pairs: set[tuple[int, int]] = set()
+    for r in await run.ch.query_all(_CARRIED_TOMBSTONES, params=params):
+        if (head := restore_carry_copied(r["source_trace"])) is not None and head >= version:
+            pairs.add((head, int(r["version"])))
+    return sorted(pairs)
 
 
 async def _keep_history(
@@ -3192,14 +3197,16 @@ async def _held_since(run: _Apply, e: dict[str, Any], done: set[str]) -> str:
     changes no row written since: the copy holds rows of its scope, or a step it would
     run changes rows no census counts (`census.STEP_ONLY_TABLES`, such as a grant), the
     steps `done` in the copy aside, and a table the backup copied after the erasure may
-    hold such rows its scope wrote since."""
-    from server.erasure.app.saga_steps import steps_for
+    hold such rows its scope wrote since. The steps are those its run here takes, the
+    ClickHouse authority's, and of those a step that changes no table is left out."""
+    from server.erasure.app.saga_steps import authority_steps, steps_for
     from server.erasure.store.census import STEP_ONLY_TABLES
 
     if rows := await _scope_rows(run, e):
         return _held_since_backup(e, rows)
-    left = {name for name, _ in steps_for(str(e["scope_type"]))} - done - _not_restored()
-    if not (uncounted := sorted(left & STEP_ONLY_TABLES.keys())):
+    steps = authority_steps(steps_for(str(e["scope_type"])))
+    left = {name for name, _ in steps} - done - _not_restored()
+    if not (uncounted := sorted(name for name in left if STEP_ONLY_TABLES.get(name))):
         return ""
     return (
         "it completed before the backup's end and the clocks' skew after it (--backup-end), "

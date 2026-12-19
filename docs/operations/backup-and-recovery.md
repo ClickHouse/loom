@@ -1189,11 +1189,10 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   stamped to the second by the same run: the recovery worker can run a saga again that it
   listed failed before a resume completed it, and that later run ran again the steps the
   listed row lacked, which deleted what the scope wrote to their tables since the
-  completion. The
-  copy shows none of that run's steps, and a step may reach rows no census counts, such
-  as a grant made since: the entry is not carried in any copy, and no step runs. A
-  checkpoint later than `--backup-end`'s whole second and those 5 seconds is in
-  no copy of that backup: the apply and its dry run refuse it, with
+  completion. The copy shows none of that run's steps, and a step may reach rows no
+  census counts, such as a grant made since: the entry is not carried in any copy, and no
+  step runs. A checkpoint later than `--backup-end`'s whole second and those 5 seconds is
+  in no copy of that backup: the apply and its dry run refuse it, with
   `--checkpoints-after-point` too, and name it, for a wrong `--backup-end` or a store that
   is not that backup's copy. A session's saga runs every step again: it fences no write,
   so the copy holds the turns written after a step ran, which its last run deleted. One
@@ -1271,14 +1270,14 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
 The apply runs an erasure again under its own id, tombstones a key the copy still serves
 at a version older than its delete or sweep, over a lock the copy holds (the delete came
 after its unlock, which the restore lost), first writing that head's history row where the
-copy lacks it (a redaction of its version then reaches the row and the tombstone, which
-copies its text and names that version in its trace, so the redaction scrubs it on every
-run, past a later version of other text the copy's history holds when the backup copied it
-after the head, and under a placeholder hash), finishes a tombstone an earlier apply of
-the file wrote and stopped after (it retires the rows derived from the value and writes
-the audit row), and scrubs
-again a version the copy holds unredacted, or holds scrubbed by a
-redaction that may not have reached its derived rows and no apply has ended since, in
+copy lacks it (a redaction of its version, or of a version it copies, then reaches the
+row and the tombstone, which copies its text and names that head's version in its trace,
+so the redaction scrubs it on every run, past a later version of other text the copy's
+history holds when the backup copied it after the head, and under a placeholder hash),
+finishes a tombstone an earlier apply of the file wrote and stopped after (it retires the
+rows derived from the value and writes the audit row), and scrubs again a version the
+copy holds unredacted, or holds scrubbed by a redaction that may not have reached its
+derived rows and no apply has ended since, in
 place when it is the copy's head (the write that replaced it was lost with the restore),
 read by the head's own mark when the copy lacks its history row, which a backup that
 copied the tables apart can leave, unless the store's head still serves its text, which a

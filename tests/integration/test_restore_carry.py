@@ -995,7 +995,7 @@ async def test_a_delete_carried_over_a_head_the_store_redacted_leaves_none_of_it
     assert not await o.served("u", "k")
 
 
-@pytest.mark.parametrize("placeholder", [False, True], ids=["hashed", "placeholder hash"])
+@pytest.mark.parametrize("shape", ["hashed", "placeholder hash", "a copy at the head"])
 async def test_a_tombstone_carried_over_a_split_backup_s_head_leaves_none_of_its_text(
     control_plane_url: str,
     mint_test_token: Any,
@@ -1004,15 +1004,17 @@ async def test_a_tombstone_carried_over_a_split_backup_s_head_leaves_none_of_its
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
-    placeholder: bool,
+    shape: str,
 ) -> None:
     """The backup copied loom.memory while the first version was the key's head, and
     loom.memory_versions once a second version, of other text, had landed. After the
     backup the store redacted the first and deleted the key. The apply's delete tombstones
     the copy's head, which copies the first version's text past the second's, where the
-    copies a text names stop; its trace names the first, which its redaction scrubs with
-    it, and a second apply finds nothing left. So too when the copy holds the first under
-    the placeholder hash of a row written before hashes, which names no text to follow."""
+    copies a text names stop; its trace names the head, which the redaction scrubs it
+    with, and a second apply finds nothing left. So too when the copy holds the first
+    under the placeholder hash of a row written before hashes, which names no text to
+    follow, and when the copy's head is a touch's copy of the first, which the store's
+    redaction scrubbed as a copy."""
     from server.cli import restore_carry
     from server.core import instances
     from server.knowledge.store import connected_accounts
@@ -1029,10 +1031,12 @@ async def test_a_tombstone_carried_over_a_split_backup_s_head_leaves_none_of_its
     o = _Org(control_plane_url, mint_test_token)
     k = {"agent": "a", "user_id": "u", "memory_key": "k"}
     first = await o.call("memory.set", {**k, "value": f"the first head: {_HEAD_SECRET}"})
+    if shape == "a copy at the head":
+        assert (await o.call("memory.touch", {**k, "ttl_seconds": 86_400}))["touched"]
     await asyncio.sleep(1.1)  # the first version's second is before the point's
     point = datetime.now(UTC).replace(microsecond=0)
     await asyncio.sleep(1.1)  # the backup starts after the point's second
-    memory = _rows(ch_client, o.org, "memory")  # copied while the first was the head
+    memory = _rows(ch_client, o.org, "memory")  # copied while the first's text was the head
     await o.set("u", "k", "the second head")
     backup = {t: _rows(ch_client, o.org, t) for t in _TABLES}
     backup["memory"] = memory
@@ -1047,7 +1051,7 @@ async def test_a_tombstone_carried_over_a_split_backup_s_head_leaves_none_of_its
     unhashed = b"0".ljust(64, b"\0")  # the placeholder, as its FixedString column holds it
     for t, rows in backup.items():
         held = rows.result_rows
-        if placeholder and t in ("memory", "memory_versions"):
+        if shape == "placeholder hash" and t in ("memory", "memory_versions"):
             version, sha = (rows.column_names.index(c) for c in ("version", "content_sha256"))
             ours = first["version"]
             held = [[*r[:sha], unhashed, *r[sha + 1 :]] if r[version] == ours else r for r in held]
@@ -1056,8 +1060,7 @@ async def test_a_tombstone_carried_over_a_split_backup_s_head_leaves_none_of_its
         "SELECT count() FROM loom.{table} WHERE org = {{o:String}} "
         "AND position(value, {{s:String}}) > 0"
     )
-    for table in ("memory", "memory_versions"):
-        assert _count(ch_client, secret.format(table=table), o.org, s=_HEAD_SECRET) == 1, table
+    assert _count(ch_client, secret.format(table="memory"), o.org, s=_HEAD_SECRET) >= 1
     for _ in range(2):  # the second finds nothing left
         with pipeline_actor(cli_actor("restore-carry")):
             rc = await restore_carry.apply_record(

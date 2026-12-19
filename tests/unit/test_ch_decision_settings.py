@@ -225,21 +225,24 @@ async def _org_deletion_count(client: _SettingsRecorder) -> None:
     assert record.step == org_delete.CLOSE
 
 
+async def _stopped(ch: Any) -> str:
+    """No worker or process of the deployment ran: the command is not refused for it."""
+    return ""
+
+
 async def _restore_carry_export(client: _SettingsRecorder) -> None:
-    """`loom restore-carry export`'s reads of the removals the record carries: it reads the
-    workers' last runs first, and the recorder's empty answers refuse it there."""
-    with tempfile.TemporaryDirectory() as d:
-        assert await restore_carry.export(client, Path(d) / "carry.jsonl") == 2
+    """`loom restore-carry export` of a stopped deployment: its reads of the removals the
+    record carries, the grant revocations among them."""
+    with tempfile.TemporaryDirectory() as d, pytest.MonkeyPatch.context() as patch:
+        patch.setattr(restore_carry, "_workers_ran", _stopped)
+        await restore_carry.export(client, Path(d) / "carry.jsonl")
+    assert any("revoked_at" in sql for sql, _ in client.sent), client.sent
 
 
 async def _restore_carry_apply(client: _SettingsRecorder) -> None:
     """`loom restore-carry apply` of a record whose one entry is a grant's revocation, with
     the deployment stopped: the copy's grant read decides whether the revocation is
     issued."""
-
-    async def stopped(ch: Any) -> str:
-        return ""
-
     now = datetime.now(UTC).replace(microsecond=0)
     epoch = datetime(1970, 1, 1, tzinfo=UTC).isoformat()
     header = {
@@ -255,7 +258,7 @@ async def _restore_carry_apply(client: _SettingsRecorder) -> None:
     revoke |= {"namespace": "team", "subject": "ada"}
     lines = (header, revoke, {"kind": "end", "entries": 1})
     with tempfile.TemporaryDirectory() as d, pytest.MonkeyPatch.context() as patch:
-        patch.setattr(restore_carry, "_workers_ran", stopped)
+        patch.setattr(restore_carry, "_workers_ran", _stopped)
         path = Path(d) / "carry.jsonl"
         path.write_text("".join(json.dumps(line) + "\n" for line in lines))
         point = now - timedelta(hours=1)
