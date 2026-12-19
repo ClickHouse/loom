@@ -1165,7 +1165,7 @@ module ClickHouse
       CODE = "SCHEMA_REQUIRES_KEY"
     end
 
-    # `SCOPE_TOO_LARGE`: HTTP 422. 422 — the scope is too large: a search, a coding-agent report or a source's retention preview would read past its bound.
+    # `SCOPE_TOO_LARGE`: HTTP 422. 422 — the scope is too large: a search, a coding-agent report, a source's retention preview or a cost summary by group would read past its bound.
     class ScopeTooLarge < Error
       CODE = "SCOPE_TOO_LARGE"
     end
@@ -1213,6 +1213,11 @@ module ClickHouse
     # `SESSION_PROTECTION_REQUIRED`: HTTP 409. 409 — session-content operations need the client's protection promise; a protection proof that could not be read answers 503 `BACKEND_UNAVAILABLE` instead.
     class SessionProtectionRequired < Error
       CODE = "SESSION_PROTECTION_REQUIRED"
+    end
+
+    # `SHARD_GROUP_CHANGED`: Server code
+    class ShardGroupChanged < Error
+      CODE = "SHARD_GROUP_CHANGED"
     end
 
     # `SHARD_GROUP_SPLIT`: Server code
@@ -1669,6 +1674,7 @@ module ClickHouse
       "SENSITIVE_DEFINITION_REFUSED" => SensitiveDefinitionRefused,
       "SERVER_BUSY" => ServerBusy,
       "SESSION_PROTECTION_REQUIRED" => SessionProtectionRequired,
+      "SHARD_GROUP_CHANGED" => ShardGroupChanged,
       "SHARD_GROUP_SPLIT" => ShardGroupSplit,
       "SHARED_CONFLICT" => SharedConflict,
       "SIGNUP_IN_PROGRESS" => SignupInProgress,

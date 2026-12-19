@@ -16,7 +16,6 @@ import server.code.app.symbol_history as sh
 import server.identity.app.namespace_classification as ncls
 import server.tracker.app.binding as binding
 import server.tracker.app.router as router
-import server.tracker.domain.namespaces as qn
 import server.tracker.store.source as src
 import server.tracker.store.source.qa_intel as qi
 from server.code.api.models_history import CodeSymbolHistoryInput
@@ -26,6 +25,7 @@ from server.tracker.app import source as tsrc
 from server.tracker.domain import catalogue as cat
 from server.tracker.domain import contract as rc
 from server.tracker.domain.errors import TrackerUnavailable
+from server.tracker.domain.item_ids import legacy_id
 from server.tracker.store.source import contract_reports as reports
 from tests.unit._tracker_config import tracker_credentials_json, tracker_sources_json
 from tests.unit.test_tracker_sources import _full_schema
@@ -154,19 +154,30 @@ async def test_new_restricted_readers_refuse_standard_and_keep_their_shapes(monk
         with pytest.raises(TrackerUnavailable, match="restricted tracker namespace"):
             await call()
     assert up.calls == []
-    # duplicates is public and keyed on the issue's refs
+    # duplicates is public: the issue's row by key under the scope, then its edges under
+    # every id an edge may name it by
+    issue = {
+        "id": str(legacy_id("github_issue", f"{REPO}#12345")),
+        "source_id": f"{REPO}#12345",
+        "upstream_id": "",
+        "family": "issue",
+    }
+
+    async def _keyed(sql, params=None, **kw):
+        return [issue] if "upstream_id" in sql else await up(sql, params, **kw)
+
+    monkeypatch.setattr(qi, "query_rows", _keyed)
     await s.duplicates_of(ORG, PUB, number=12345)
+    monkeypatch.setattr(qi, "query_rows", up)
     sql, params, cred = up.calls[-1]
-    assert cred == "qa" and sorted(params["ids"]) == sorted(
-        [qn.doc_id("github_issue", f"{REPO}#12345"), qn.doc_id("github_pr", f"{REPO}#12345")]
-    )
+    assert cred == "qa" and issue["id"] in params["ids"] and len(params["ids"]) == 3
     assert "rel_type IN {spellings:Array(String)}" in sql and "is_private = 0" in sql
     # the seed's spellings of the two relations, each answered by its name
     assert params["spellings"] == ["duplicate_of", "references", "related_to"]
     assert params["names"] == ["duplicate_of", "references", "references"]
-    # the side of an edge is the one the scope reached, never a derived id alone
-    assert "from_id IN (SELECT id FROM" in sql and "if(from_reached, 'out', 'in')" in sql
-    assert "id IN (SELECT other_id FROM linked)" in sql
+    # the side of an edge is the one naming a form of the issue's row
+    assert "from_id IN {ids:Array(UUID)} AS from_ours" in sql
+    assert "if(from_ours, 'out', 'in')" in sql and "id IN (SELECT other_id FROM linked)" in sql
     # a source whose restricted tables carry the audience column
     reports.mark_for_tests("qa", rc.diff("qa", "qa_intelligence", _full_schema()))
     r = src.TrackerSource(ORG, PRIV)

@@ -109,6 +109,7 @@ _provider_retries: Any = None
 _tracker_sections: Any = None
 _tracker_section_ms: Any = None
 _tracker_not_provided: Any = None
+_tracker_edges_dropped: Any = None
 _llm_response_cache: Any = None
 _worker_passes: Any = None
 _worker_pass_duration: Any = None
@@ -196,6 +197,7 @@ def init_domain_metrics(meter: Any) -> None:
         _init_run_instruments(meter)
         _init_build_cost_instruments(meter)
         _init_cost_instruments(meter)
+        _init_tracker_check_instruments(meter)
         _init_embed_input_instruments(meter)
         _init_embed_reuse_instruments(meter)
         _init_knowledge_window_instruments(meter)
@@ -1384,6 +1386,31 @@ def record_tracker_not_provided(*, template: str, part: str) -> None:
         _tracker_not_provided.add(
             1, attributes={"loom.tracker.template": template, "loom.tracker.part": part}
         )
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def _init_tracker_check_instruments(meter: Any) -> None:
+    """The tracker source check's instruments."""
+    global _tracker_edges_dropped
+    # Edges of a check's sample whose end matches no item row, by the reason of the first
+    # unmatched end: issue, change, restricted or unknown_type. Only the admin check
+    # counts them; a read drops such an edge uncounted.
+    _tracker_edges_dropped = meter.create_counter(
+        name="loom.tracker.edges_dropped",
+        description="Dangling edges a tracker source check found in its sample, by reason",
+        unit="1",
+    )
+
+
+@public_only
+def record_tracker_edges_dropped(*, reason: str, n: int) -> None:
+    """`n` dangling edges of one check's sample under `reason`. The label is bounded: four
+    reasons, no namespace, no source name."""
+    if _tracker_edges_dropped is None or n <= 0:
+        return
+    try:
+        _tracker_edges_dropped.add(int(n), attributes={"loom.tracker.reason": reason})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

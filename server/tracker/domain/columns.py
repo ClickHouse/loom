@@ -18,6 +18,8 @@ reads a default (`contract.diff`).
 
 from __future__ import annotations
 
+from typing import Final
+
 COLUMNS_READ: dict[str, dict[str, str]] = {
     "github_issues": {
         "id": "UUID",
@@ -51,6 +53,7 @@ COLUMNS_READ: dict[str, dict[str, str]] = {
         "triage_confidence": "String",
         "embedding": "Array(Float)",
         "version_affected": "String",
+        "upstream_id": "String",
     },
     "github_prs": {
         "id": "UUID",
@@ -93,6 +96,7 @@ COLUMNS_READ: dict[str, dict[str, str]] = {
         "is_reverted": "UInt",
         "backport_required": "UInt",
         "changelog_entry": "String",
+        "upstream_id": "String",
     },
     "edges": {
         "from_id": "UUID",
@@ -282,6 +286,11 @@ COLUMNS_READ: dict[str, dict[str, str]] = {
         "top_function": "String",
         "audience": "String",
     },
+    "item_aliases": {
+        "source_id": "String",
+        "earlier_source_id": "String",
+        "moved_at": "DateTime",
+    },
 }
 
 # The instance snapshot table (which release each instance runs), named once above:
@@ -299,7 +308,7 @@ CORE: dict[str, tuple[str, ...]] = {
     "core_incidents": ("source_id", "title", "created_at"),
 }
 
-# Tables whose `id` loom derives from `source_id` (namespaces.doc_id): kind,
+# Tables whose `id` loom derives from `source_id` (`item_ids.legacy_id`): kind,
 # and whether a private twin kind exists (`<kind>_private`).
 DERIVED_IDS: dict[str, tuple[str, bool]] = {
     "github_issues": ("github_issue", True),
@@ -308,15 +317,35 @@ DERIVED_IDS: dict[str, tuple[str, bool]] = {
     "support_cases": ("support_case", False),
 }
 
+# Contract columns the feeds do not store: an existing feed table has no such column, so a
+# feed row or view that named it would fail. A feed view without `upstream_id` reads as a
+# source without it, whose ids follow `source_id`.
+FEED_DEFERRED_COLUMNS: Final = frozenset({"upstream_id"})
+
+# Contract tables and columns a submitted mapping may not name and a proposal leaves out: a
+# replica of the previous release refuses a stored mapping that names one (`mapping.parse`,
+# `mapping.check`) and so fails the source. A source's own views provide them, and a stored
+# mapping that names them is read.
+MAPPING_DEFERRED_TABLES: Final = frozenset({"item_aliases"})
+MAPPING_DEFERRED_COLUMNS: Final = frozenset({"upstream_id"})
+
+
+def feed_columns(table: str) -> dict[str, str]:
+    """`COLUMNS_READ[table]` without the columns a feed does not store."""
+    return {c: f for c, f in COLUMNS_READ[table].items() if c not in FEED_DEFERRED_COLUMNS}
+
+
 # Edge columns a mapping names that the statements never read: the two ends'
 # references ('Org/repo#number'), from which loom derives from_id / to_id.
 EDGE_REFS: dict[str, str] = {"from_ref": "String", "to_ref": "String"}
 
 
 def mappable_columns(table: str) -> dict[str, str]:
-    """The columns a person maps for `table` (derived ids left out, an edge's
-    end references added)."""
-    cols = {c: f for c, f in COLUMNS_READ.get(table, {}).items()}
+    """The columns a person maps for `table` (derived ids and `MAPPING_DEFERRED_COLUMNS`
+    left out, an edge's end references added)."""
+    cols = {
+        c: f for c, f in COLUMNS_READ.get(table, {}).items() if c not in MAPPING_DEFERRED_COLUMNS
+    }
     if table in DERIVED_IDS:
         cols.pop("id", None)
     if table == "edges":

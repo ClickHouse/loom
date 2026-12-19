@@ -449,7 +449,8 @@ def test_list_names_each_held_retirement_on_stderr(
 ) -> None:
     """Fails when a source whose sync pass held a retirement is not named with its two
     counts and the command that accepts it, when a source that holds none or an answer
-    without the fields is named, or when stdout is no longer the op's answer."""
+    without the fields is named, when stdout is no longer the op's answer, or when the
+    line does not say that the last turn's time cut its absence check."""
     held = {"name": "wiki notes", "sync": {"status": "ok", "absent_held": 500, "copies": 1000}}
     fine = {"name": "decks", "sync": {"status": "ok", "absent_held": 0, "copies": 0}}
     answer = {"sources": [held, fine, {"name": "older", "sync": {"status": "ok"}}]}
@@ -471,6 +472,16 @@ def test_list_names_each_held_retirement_on_stderr(
     printed = capsys.readouterr()
     assert json.loads(printed.out) == answer | {"mirrored": True}
     assert printed.err.splitlines() == [line]
+    # A turn whose time cut its absence check used any acceptance it started with.
+    held["sync"] |= {"cut_reason": "absence_check"}
+    _answers(monkeypatch, 200, answer)
+    assert _run(["list", "--namespace", "team docs", "--org", "acme"]) == 0
+    cut = line.replace(
+        "retired. ",
+        "retired. The last turn ran out of time before it checked them, so an acceptance it "
+        "started with retired nothing. ",
+    )
+    assert capsys.readouterr().err.splitlines() == [cut]
 
 
 def test_sync_now_against_a_server_without_the_field_prints_the_next_pass(
@@ -1471,6 +1482,18 @@ def test_the_kind_help_names_every_kind() -> None:
     assert "gdrive, linear, notion, recording or slack" in " ".join(text.split())
 
 
+@pytest.mark.parametrize(
+    ("command", "then"),
+    [("add", "default docs, slides, pdf, pptx"), ("update", "replacing the stored file kinds")],
+)
+def test_the_include_help_names_every_drive_file_kind(command: str, then: str) -> None:
+    parser = argparse.ArgumentParser()
+    cli.register_knowledge_source_cli(parser.add_subparsers())
+    source = parser._subparsers._group_actions[0].choices["source"]  # type: ignore[union-attr]
+    text = " ".join(source._subparsers._group_actions[0].choices[command].format_help().split())  # type: ignore[union-attr]
+    assert f"(docs, slides, pdf, pptx, docx, sheets, xlsx, md, txt, csv, html), {then};" in text
+
+
 def _pending(confirmed_by: str | None = "human:ana@acme.com", **over: Any) -> dict[str, Any]:
     return {
         "id": "pc_31",
@@ -2021,6 +2044,8 @@ def test_a_kind_option_is_typed_as_loom_call_types_the_field(
     assert cli._kind_options(["author_tags=true"]) == {"author_tags": True}
     assert cli._kind_options(["author_tags=false"]) == {"author_tags": False}
     assert cli._kind_options(["author_tags:=true"]) == {"author_tags": True}
+    both = cli._kind_options(["author_tags=false", "include_comments=true"])
+    assert both == {"author_tags": False, "include_comments": True}
     assert cli._kind_options([]) == {}
     capsys.readouterr()
 
@@ -2032,7 +2057,11 @@ def test_a_kind_option_is_typed_as_loom_call_types_the_field(
         ("author_tags:=tru", "author_tags: not JSON: 'tru'"),
         ("author_tags", "expected KEY=text or KEY:=json, got 'author_tags'"),
         ("=true", "expected KEY=text or KEY:=json, got '=true'"),
-        ("later_option=1", "later_option: not a kind option; known: author_tags"),
+        ("include_comments=on", "include_comments: expected true or false, got 'on'"),
+        (
+            "later_option=1",
+            "later_option: not a kind option; known: author_tags, include_comments",
+        ),
     ],
 )
 def test_a_kind_option_that_cannot_be_typed_is_refused_before_any_call(

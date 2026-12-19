@@ -681,6 +681,7 @@ class _LiveSection:
                 )
                 for name, r in zip(_live_leg_names(legs), legs, strict=True)
             ],
+            live_legs=legs,
         )
 
 
@@ -868,8 +869,10 @@ def _serve_the_others(
         else:
             payload[name] = _unserved(plan, section)
     live = results.get("live")
-    if live is not None and live.leg.state in SERVED_STATES and live.value is not None:
-        payload["live"] = live.value
+    if live is not None and live.leg.state in SERVED_STATES:
+        payload[SERVED_LIVE_LEGS] = live.live_legs
+        if live.value is not None:
+            payload["live"] = live.value
 
 
 def _coverage(
@@ -912,6 +915,8 @@ def _hit_count(section: Any) -> int:
 # models on the output (`SearchOutput._memory_hits`). The models ride in the payload, not
 # beside it, so a function that stands in for the fan-out returns sections alone.
 SERVED_MEMORY_HITS = "_memory_hits"
+# The same for the live legs the live section served (`SearchOutput._live_legs`).
+SERVED_LIVE_LEGS = "_live_legs"
 
 
 def _served_models(

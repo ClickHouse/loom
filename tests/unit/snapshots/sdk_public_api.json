@@ -1507,6 +1507,27 @@
             ]
           }
         },
+        "live": {
+          "class": "LiveOps",
+          "methods": {
+            "source_add": [
+              "body",
+              "options"
+            ],
+            "source_list": [
+              "body",
+              "options"
+            ],
+            "source_remove": [
+              "body",
+              "options"
+            ],
+            "source_rotate": [
+              "body",
+              "options"
+            ]
+          }
+        },
         "memory": {
           "class": "MemoryOps",
           "methods": {

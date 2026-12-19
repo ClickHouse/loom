@@ -1297,7 +1297,7 @@ Raised in `server/memory/app/extract/handler.py`.
 
 #### `SCOPE_TOO_LARGE`
 
-HTTP 422, raised as `server.core.errors.ScopeTooLargeError`. 422 — the scope is too large: a search, a coding-agent report or a source's retention preview would read past its bound. Category `input`, retryable: no.
+HTTP 422, raised as `server.core.errors.ScopeTooLargeError`. 422 — the scope is too large: a search, a coding-agent report, a source's retention preview or a cost summary by group would read past its bound. Category `input`, retryable: no.
 
 #### `SECTION_NOT_FOUND`
 
@@ -1334,6 +1334,10 @@ HTTP 429, raised as `server.core.admission.ServerBusyError`. 429 — this server
 #### `SESSION_PROTECTION_REQUIRED`
 
 HTTP 409, raised as `server.core.errors.SessionProtectionRequiredError`. 409 — session-content operations need the client's protection promise; a protection proof that could not be read answers 503 `BACKEND_UNAVAILABLE` instead. Category `configuration`, retryable: no.
+
+#### `SHARD_GROUP_CHANGED`
+
+Raised in `server/core/pg_code_repos.py`.
 
 #### `SHARD_GROUP_SPLIT`
 
