@@ -1068,16 +1068,16 @@ at random.
   groups together as −4.2% [−13.8, +5.3], a reading it shows apart and never as the result.
 - **Why a session with Loom sometimes costs more.** The plugin adds text to every session:
   in the long-task benchmark the first request's prompt is 21,087 tokens on average with
-  Loom and 19,016 without. A session with Loom is cheaper when it makes fewer model requests
-  than the session without Loom in the same repetition, and rarely otherwise. In the
-  timeline run it made fewer requests in 32 of the 44 counted repetitions and cost more in 6
-  of those; it made as many in 3 and more in 9, and cost more in all 12. In the long-task
-  benchmark it made fewer requests in 63 of the 111 counted repetitions and cost more in 3
-  of those; it made as many in 3 and more in 45, and cost more in 46 of those 48. Where the
-  requests are as many, the agent reached its patch as fast without help and the added text
-  is the extra cost. Where they are more, the extra requests are most of the extra cost, and
-  the runs do not show whether the plugin's text caused them. The split is not stable
-  between the two runs, as "What a row is" counts.
+  Loom and 19,016 without. A session with Loom is usually cheaper when it makes fewer model
+  requests than the session without Loom in the same repetition, and rarely otherwise. In
+  the timeline run it made fewer requests in 32 of the 44 counted repetitions and cost more
+  in 6 of those; as many in 3 and cost more in 3; more in 9 and cost more in 9. In the
+  long-task benchmark it made fewer requests in 63 of the 111 counted repetitions and cost
+  more in 3 of those; as many in 3 and cost more in 2; more in 45 and cost more in 44. With
+  as many requests nothing is saved to set against the added text, which is the likely extra
+  cost; the rows hold no token counts to show it. With more requests the session pays for
+  those as well, and the runs do not show whether the plugin's text caused them. Which tasks
+  cost more with Loom differs between the two runs: "What a row is" counts it.
 - **Time.** In the timeline run a session with Loom takes less time in 18 of the 23 tasks
   and more in 5; over all long tasks the reader gives −31.9% [−47.2, −11.2], with p 0.109
   in its test over repositories, and the arm without Loom differs from itself by +42.7%
@@ -1098,8 +1098,9 @@ at random.
 - **Reproduce the tables:**
   `python3 bench/issue_fix_long/by_task.py bench/results/issue_fix_timeline_sessions.tsv` and
   `python3 bench/issue_fix_long/by_task.py bench/results/issue_fix_long_sessions.tsv` print
-  the rows of the two tables from the committed sessions. The commands read rows; they run
-  no session.
+  the rows of the two tables from the committed sessions. With `requests` after the file's
+  name the script prints the counts of "Why a session with Loom sometimes costs more". The
+  commands read rows; they run no session.
 
 ### `code.ask` answer-cache threshold
 

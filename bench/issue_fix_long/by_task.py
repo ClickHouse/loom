@@ -3,12 +3,15 @@
 
     python3 bench/issue_fix_long/by_task.py bench/results/issue_fix_long_sessions.tsv
     python3 bench/issue_fix_long/by_task.py bench/results/issue_fix_timeline_sessions.tsv
+    python3 bench/issue_fix_long/by_task.py bench/results/issue_fix_long_sessions.tsv requests
 
 The tasks are the 23 of tasks.json beside this file, each linked to its bug report. A repetition
 of a task counts when both arms hold a session of it that is valid and not set aside (a rows file
 without those columns holds counted sessions only). Dollars and seconds are means over the task's
 counted repetitions; with one to five repetitions a task they are noisy, and the benchmark's own
-reader gives the totals' intervals.
+reader gives the totals' intervals. With "requests" after the file the script prints instead how
+many counted repetitions the session with Loom made fewer, as many and more model requests in, and
+how many of each cost more with Loom.
 """
 
 import csv
@@ -54,8 +57,8 @@ def repetitions(rows_file: str) -> list[tuple[Task, list[Pair]]]:
 
 
 def report(task: Task) -> str:
-    """The bug report a task's id names: an issue of its repository, or a pull request."""
-    number = task["id"].rsplit("-", 1)[1]  # an issue's number; "pr" before a pull request's
+    """A long task's bug report: the issue its id numbers, or the pull request after "pr"."""
+    number = task["id"].rsplit("-", 1)[1]
     kind = f"pull/{number[2:]}" if number.startswith("pr") else f"issues/{number}"
     return f"https://github.com/{task['repository']}/{kind}"
 
@@ -66,7 +69,21 @@ def table(rows_file: str) -> list[str]:
     return [*out, line("All long tasks", [p for _, pairs in by_task for p in pairs])]
 
 
+def by_requests(rows_file: str) -> list[str]:
+    """Counted repetitions by the requests the session with Loom made against the one without."""
+    split = {"fewer": [0, 0], "as many": [0, 0], "more": [0, 0]}
+    for _, pairs in repetitions(rows_file):
+        for without, loom in pairs:
+            saved = int(without["answered_requests"]) - int(loom["answered_requests"])
+            kind = split["fewer" if saved > 0 else "more" if saved < 0 else "as many"]
+            kind[0] += 1
+            kind[1] += float(loom["dollars"]) > float(without["dollars"])
+    return [
+        f"{k} requests with Loom: {n} repetitions, {d} cost more" for k, (n, d) in split.items()
+    ]
+
+
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
+    if len(sys.argv) not in (2, 3) or sys.argv[2:] not in ([], ["requests"]):
         sys.exit(__doc__)
-    print("\n".join(table(sys.argv[1])))
+    print("\n".join((by_requests if sys.argv[2:] else table)(sys.argv[1])))

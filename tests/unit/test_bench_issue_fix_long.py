@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import re
 import runpy
 import subprocess
 import sys
@@ -152,37 +153,26 @@ def test_the_tasks_table_links_each_report_and_both_commits() -> None:
     for t in tasks:
         (row,) = [x for x in page.splitlines() if x.startswith(f"| `{t['id']}`")]
         repo = f"https://github.com/{t['repository']}"
-        assert report(t).startswith(f"{repo}/") and f"({report(t)})" in row, t["id"]
+        assert f"({report(t)})" in row, t["id"]
         for commit in ("base_commit", "fix_commit"):
             assert f"({repo}/commit/{commits[t['id']][commit]})" in row, (t["id"], commit)
     assert len(tasks) == 23
 
 
 def test_the_page_counts_the_repetitions_where_loom_saved_no_request() -> None:
-    repetitions = runpy.run_path(str(BENCH / "by_task.py"))["repetitions"]
     page = " ".join((ROOT / "docs/benchmarks/results.md").read_text(encoding="utf-8").split())
-    # Repetitions where the session with Loom made fewer, as many and more requests than the
-    # one without, and how many of each cost more with Loom.
-    for rows, counts, said in (
-        (
-            "issue_fix_timeline_sessions.tsv",
-            {"fewer": (32, 6), "as many": (3, 3), "more": (9, 9)},
-            "fewer requests in 32 of the 44 counted repetitions and cost more in 6 of those; it "
-            "made as many in 3 and more in 9, and cost more in all 12",
-        ),
-        (
-            "issue_fix_long_sessions.tsv",
-            {"fewer": (63, 3), "as many": (3, 2), "more": (45, 44)},
-            "fewer requests in 63 of the 111 counted repetitions and cost more in 3 of those; it "
-            "made as many in 3 and more in 45, and cost more in 46 of those 48",
-        ),
+    for rows, repetitions in (
+        ("issue_fix_timeline_sessions.tsv", 44),
+        ("issue_fix_long_sessions.tsv", 111),
     ):
-        got = {"fewer": [0, 0], "as many": [0, 0], "more": [0, 0]}
-        for _, pairs in repetitions(str(ROOT / "bench/results" / rows)):
-            for without, loom in pairs:
-                saved = int(without["answered_requests"]) - int(loom["answered_requests"])
-                kind = got["fewer" if saved > 0 else "more" if saved < 0 else "as many"]
-                kind[0] += 1
-                kind[1] += float(loom["dollars"]) > float(without["dollars"])
-        assert {k: tuple(v) for k, v in got.items()} == counts, rows
-        assert said in page, rows
+        cmd = [sys.executable, str(BENCH / "by_task.py"), str(ROOT / "bench/results" / rows)]
+        out = subprocess.run([*cmd, "requests"], capture_output=True, text=True, check=True).stdout
+        fewer, fewer_dearer, same, same_dearer, more, more_dearer = map(
+            int, re.findall(r"\d+", out)
+        )
+        assert fewer + same + more == repetitions
+        assert (
+            f"made fewer requests in {fewer} of the {repetitions} counted repetitions and cost more "
+            f"in {fewer_dearer} of those; as many in {same} and cost more in {same_dearer}; more in "
+            f"{more} and cost more in {more_dearer}." in page
+        ), rows
