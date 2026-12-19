@@ -237,6 +237,13 @@ class KnowledgeSourceWorkerCommitInput(BaseModel):
         "than 500; one the source holds no copy of is ignored.",
         fail_fast=True,
     )
+    absence_cut: bool = Field(
+        False,
+        description="With `done` and `listing: complete`: the turn's time ended inside the "
+        "listing's absence check, before any `absent` observation, so a retirement the "
+        "share guard holds stays held and a request that accepts one waits for the next "
+        "turn.",
+    )
     reader_options: Annotated[dict[_ReaderKey, _ReaderOptionValue], _ReaderKeys] | None = Field(
         default=None,
         description="With `done`: the reader profile's options as the worker reads them, "

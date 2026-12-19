@@ -1730,8 +1730,10 @@ async def test_questions_about_where_documents_live_end_at_the_turns_deadline() 
     each listed document without a copy lives past its deadline, so the claim ends
     before the last commit, when a question the deadline cut fails the turn, when a turn
     cut there reports an absence, retires a copy or ends its listing `partial`, so the
-    source would be due again at once to ask the same questions, or when a question
-    that timed out before the deadline does not fail the turn."""
+    source would be due again at once to ask the same questions, when its last commit
+    does not say the absence check was cut, so the server would clear a held retirement
+    and use up an acceptance, or when a question that timed out before the deadline does
+    not fail the turn."""
     upstream = _Reporting({f"p{n:02}": f"text {n}" for n in range(20)})
     server, clock = _Server(), _Clock()
     upstream.clock, upstream.locate_s = clock, 100.0
@@ -1749,6 +1751,7 @@ async def test_questions_about_where_documents_live_end_at_the_turns_deadline() 
         assert report.counts == {**_NO_COUNTS, "listed": 20, "over_cap": 20}
         commit = server.commits[-1]
         assert commit["done"] and commit["counts"]["absent"] == 0
+        assert commit["absence_cut"] is True
         assert server.observed() == [] and sorted(server.copies) == ["delisted"]
 
     # A question that times out with time left is the upstream's failure.
@@ -1756,28 +1759,39 @@ async def test_questions_about_where_documents_live_end_at_the_turns_deadline() 
     report = await _turn(server, upstream, clock=clock)
     assert (report.listing, report.error) == ("partial", "timeout")
     assert len(upstream.located) == 12 + 6 and server.observed() == []
+    assert "absence_cut" not in server.commits[-1]
 
     # A turn with the time to ask about every one of them reports the copy absent.
     upstream.fails = {}
     report = await _turn(server, upstream, clock=clock)
     assert len(upstream.located) == 18 + 19 and report.listing == "complete"
     assert server.observed() == [("delisted", "absent")] and server.copies == {}
+    assert "absence_cut" not in server.commits[-1]
 
 
-async def test_a_fetch_the_turns_deadline_cuts_ends_the_turn_partial() -> None:
-    """Fails when a fetch the turn's deadline cut fails the turn, so the source would
-    wait out a back-off instead of going on from its cursor, when the page it was on is
-    committed past, or when a fetch that timed out with time left does not fail it."""
+async def test_a_fetch_the_turns_deadline_cuts_ends_the_turn_partial_after_a_commit() -> None:
+    """Fails when a fetch the turn's deadline cut after a commit of the turn landed
+    fails the turn, so the source would wait out a back-off instead of going on from
+    its cursor, or when the page it was on is committed past. Fails too when a turn
+    whose first request hangs until the deadline, with nothing committed, or a fetch
+    that timed out with time left, ends without `timeout`: a request that never answers
+    would be cut on every turn, due again at once with no back-off and no progress."""
     upstream, server, clock = _Upstream({key: "text " + key for key in "abcd"}), _Server(), _Clock()
     server.turn_ends_in_s = 100  # reading stops 30 s before that
-    upstream.clock, upstream.fetch_s = clock, 40.0
-    upstream.fails = {"b": "timeout"}
+    upstream.clock, upstream.fetch_s = clock, 20.0
+    upstream.fails = {"d": "timeout"}
 
     cut = await _turn(server, upstream, clock=clock)
 
-    assert upstream.fetched == ["a", "b"] and server.checkpoint == ""
+    assert upstream.fetched == ["a", "b", "c", "d"] and server.checkpoint == "2"
     assert (cut.outcome, cut.listing, cut.error) == ("done", "partial", "")
-    assert server.commits[-1]["done"] and sorted(server.copies) == ["a"]
+    assert server.commits[-1]["done"] and sorted(server.copies) == ["a", "b", "c"]
+
+    # The next turn goes on from the cursor, and its first fetch hangs past the deadline.
+    upstream.fetch_s = 100.0
+    hung = await _turn(server, upstream, clock=clock)
+    assert upstream.fetched[4:] == ["d"] and (hung.listing, hung.error) == ("partial", "timeout")
+    assert server.checkpoint == "2"
 
     upstream.fetch_s = 0.0
     failed = await _turn(server, upstream, clock=clock)

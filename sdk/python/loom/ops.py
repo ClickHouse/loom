@@ -22084,6 +22084,7 @@ class KnowledgeSourceWorkerCommitInput(TypedDict, total=False):
     listing: NotRequired[Literal["complete", "partial"]]
     error: NotRequired[str]
     observations: NotRequired[list["KnowledgeSourceWorkerObservation"]]
+    absence_cut: NotRequired[bool]
     reader_options: NotRequired[
         Optional[dict[str, Union[bool, int, str, dict[str, Union[bool, int, str]], None]]]
     ]
@@ -22124,6 +22125,7 @@ class KnowledgeSourceWorkerCommitBody(TypedDict, total=False):
     listing: NotRequired[Literal["complete", "partial"]]
     error: NotRequired[str]
     observations: NotRequired[list["KnowledgeSourceWorkerObservation"]]
+    absence_cut: NotRequired[bool]
     reader_options: NotRequired[
         Optional[dict[str, Union[bool, int, str, dict[str, Union[bool, int, str]], None]]]
     ]

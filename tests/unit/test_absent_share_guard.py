@@ -362,6 +362,39 @@ def test_a_listing_that_names_nothing_keeps_the_held_count(
     assert world.detail()["absent_held"] == 0
 
 
+def test_a_cut_absence_check_keeps_the_held_count_and_the_acceptance(
+    world: ops._World, library: ops._Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a full turn whose complete listing ended with `absence_cut` clears the
+    held count, or answers the request that accepts it, so the acceptance is used up
+    with nothing retired and the next turn that has the time holds the copies again."""
+    src = _source(world, library, 40)
+    claim = ops._claim().claim
+    _report(claim, _ids(30), declared=30)
+    ops._done(claim, 2, counts={"listed": 10, "absent": 30})
+    world.tick(FULL_INTERVAL)
+    turn = ops._claim()
+    assert turn.source.full is True
+    ops._done(turn.claim, counts={"listed": 10}, absence_cut=True)
+    sync = _shown(monkeypatch)
+    assert (world.detail()["absent_held"], sync.absent_held, sync.copies) == (30, 30, 40)
+    _sync_now(_registrant(), accept_absent=True)
+    asked = world.detail()["requested_at"]
+    world.tick(1)
+    ops._done(ops._claim().claim, counts={"listed": 10}, absence_cut=True)
+    kept = world.detail()
+    assert (kept["requested_at"], kept["accept_absent"], kept["absent_held"]) == (asked, asked, 30)
+    # The next turn starts at once with the acceptance, and its check runs.
+    world.tick(1)
+    turn = ops._claim()
+    assert (turn.status, turn.source.full) == ("claimed", True)
+    (applied,) = _report(turn.claim, _ids(30), declared=30)
+    assert (applied.retired, applied.absent_held) == (30, 0)
+    ops._done(turn.claim, 2, counts={"listed": 10, "absent": 30})
+    assert "accept_absent" not in world.detail()
+    assert len(library.copies(src.source_id)) == 10
+
+
 def test_the_setting_at_one_turns_the_guard_off(
     world: ops._World, library: ops._Library, monkeypatch: pytest.MonkeyPatch
 ) -> None:

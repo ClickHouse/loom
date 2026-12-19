@@ -454,9 +454,12 @@ about. Each request waits `delay_ms`, and a turn reads for
 `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS` less 30 seconds: 2,850 requests at the
 defaults of 600 seconds and 200 ms, less those the turn made before. A turn whose time
 ends first retires no unnamed copy and still ends `complete`, so the source waits its
-interval before the next full listing asks again. So a source at its limit whose sitemap names more
-pages without a copy than one turn can ask about keeps the copies of pages the sitemap
-no longer names, until its `max_documents` is raised or its prefixes list fewer pages.
+interval before the next full listing asks again. It keeps a
+[held retirement](#a-held-retirement), and an `--accept-absent` it started with waits
+for the next turn, which starts at once. So a source at its limit whose sitemap names
+more pages without a copy than one turn can ask about keeps the copies of pages the
+sitemap no longer names, until its `max_documents` is raised or its prefixes list
+fewer pages.
 
 As for a [Markdown source](#markdown-sources), a copy stored at the listed path before
 the option was set stays until the page's `<lastmod>` changes.

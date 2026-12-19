@@ -51507,6 +51507,12 @@ pub struct KnowledgeSourceWorkerCommitInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub absence_cut: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub reader_options: Option<
@@ -51538,6 +51544,7 @@ impl KnowledgeSourceWorkerCommitInput {
             listing: None,
             error: None,
             observations: None,
+            absence_cut: None,
             reader_options: None,
             reader_stats: None,
         }
@@ -51572,6 +51579,10 @@ impl KnowledgeSourceWorkerCommitInput {
     }
     pub fn observations(mut self, observations: Vec<KnowledgeSourceWorkerObservation>) -> Self {
         self.observations = Some(observations);
+        self
+    }
+    pub fn absence_cut(mut self, absence_cut: bool) -> Self {
+        self.absence_cut = Some(absence_cut);
         self
     }
     pub fn reader_options(

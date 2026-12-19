@@ -1525,8 +1525,8 @@ def test_list_and_inspect_show_the_reader_options_to_every_viewer(
         assert (entry.reader_options, entry.sync.reader_stats) == (_OPTIONS, _COUNTS)
 
     native = KnowledgeSource(ORG, HOME, "wiki", "notion", "33333333-2222-4333-8444-000000000001")
-    state = {"detail": json.dumps({"reader_options": _OPTIONS, "reader_stats": _COUNTS})}
-    assert source_ops._assignment(native, state) == ({}, None)
+    detail = {"reader_options": _OPTIONS, "reader_stats": _COUNTS}
+    assert source_ops._assignment(native, detail) == ({}, None)
 
 
 def test_a_worker_poll_spends_no_knowledge_add_bucket() -> None:

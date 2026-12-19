@@ -495,9 +495,9 @@ A turn, in order:
    `false` ends the turn with `reconnect_required`. After each page, one `commit`
    carries the next `seq`, the page's checkpoint and the counts so far.
 5. **Bounds.** The turn stops reading after `SyncLimits.documents_per_turn` uploads (40),
-   or 30 seconds before the claim ends, also when that time cuts a reader's request.
-   The page that was cut is not committed, so the next turn lists it again, and the
-   turn ends with `listing: partial`. A reader that
+   or 30 seconds before the claim ends, also when that time cuts a reader's request
+   after a commit of the turn landed. The page that was cut is not committed, so the
+   next turn lists it again, and the turn ends with `listing: partial`. A reader that
    stops at its own bound leaves `more` true on its last page. That page is committed,
    and the turn ends with `listing: partial` too, so the source is due again at once and
    the next turn goes on from the cursor.
@@ -508,8 +508,9 @@ A turn, in order:
    follow the last page.
 7. **Done.** The last commit is `done`, with `listing: complete` when the listing reached
    its end and, when the turn failed, its `error`. From a bound reader that is a
-   `ReportsOptions` it also carries `reader_options` and `reader_stats`; a server that
-   does not read them names them in `ignored_args` and records the rest.
+   `ReportsOptions` it also carries `reader_options` and `reader_stats`, and it carries
+   `absence_cut` when the turn's time cut the absence check; a server that does not
+   read them names them in `ignored_args` and records the rest.
 
 The engine reports a removal only for a copy the source holds, and only on evidence:
 
@@ -529,7 +530,10 @@ at a time in listing order, and counts each id it names as listed, until no unna
 copy is left. The questions follow the listing and not what the turn stores, so the
 turn's deadline bounds them: a turn whose time ends first, before a question or inside
 one, reports no `absent` and still ends `complete`. The listing named every document,
-and a turn due again at once would ask the same questions.
+and a turn due again at once would ask the same questions. Its last commit carries
+`absence_cut`, so the server reads the listing as no evidence about the copies it did
+not name: a retirement the share guard holds stays held, and a request that accepts
+one waits, so the next turn starts at once with it.
 
 A listing is read whole when one call of `list_since` read it from its start to its
 end, its last page is `complete` and it named at least one document. A time-out, a
@@ -558,7 +562,10 @@ What is counted and what ends the turn:
 | An op is answered `CLAIM_LOST`                                                                                 | No further op is sent                                                                            |
 | An op after the claim is answered `UNKNOWN_OP`                                                                 | No further op is sent, the turn's last commit included; the claim ends by its age                |
 
-A `timeout` at or past the turn's deadline is the bound of step 5, not a failure.
+A `timeout` at or past the turn's deadline, once a commit of the turn landed, is the
+bound of step 5, not a failure. Before any commit it ends the turn with `timeout`, so a
+request that never answers backs the source off instead of cutting every turn at the
+same place.
 A fetched text that is not UTF-8 also counts its document `failed`. After `over_cap` and
 `over_budget` the turn still updates what it can, reports removals and ends without an
 error. When an answer that asks for a wait ends the turn, the last commit has

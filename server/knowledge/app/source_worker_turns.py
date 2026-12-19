@@ -662,6 +662,7 @@ async def handle_knowledge_source_worker_commit(
                 full_interval=full_interval,
                 claimed_at=turn.claimed_at,
                 now=now,
+                absence_cut=input.absence_cut,
             )
         # A document reported gone, denied or absent is no longer one a suite holds.
         after = holds.observed(
@@ -675,7 +676,11 @@ async def handle_knowledge_source_worker_commit(
             counts=input.counts.model_dump(),
             # With revoked access every copy the source holds goes: the entry is queued.
             retired=retired + held,
-            **_absent_state(absent, turn_id, listed_all=input.done and whole),
+            # A listing whose absence check the turn's time cut reported no copy absent
+            # on evidence, so it clears no held count.
+            **_absent_state(
+                absent, turn_id, listed_all=input.done and whole and not input.absence_cut
+            ),
             **report,
         )
         await store.write_state(

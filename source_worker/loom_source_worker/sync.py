@@ -17,12 +17,13 @@ copy is retired as for any move.
 from __future__ import annotations
 
 import base64
+import contextlib
 import dataclasses
 import gzip
 import hashlib
 import json
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from typing import Any, NamedTuple
 
@@ -267,6 +268,10 @@ class _Turn:
         # Whether the server holds the turn's `absent` observations: it retires none of
         # them, so no further one is sent.
         self._absent_held = False
+        # Whether the turn's deadline cut the absence check of a listing that completed:
+        # the last commit says so, and the server reads that listing as no evidence
+        # about the copies it did not name.
+        self._absence_cut = False
         # Every copy the source holds, once the turn has read them all.
         self._whole: dict[str, _Copy] | None = None
         # The bound reader, when it reports its options and counts.
@@ -336,8 +341,9 @@ class _Turn:
         """Send one commit. `checkpoint` is the cursor it moves to; None keeps the
         cursor. The turn takes the cursor only when the commit landed, so a later commit
         never carries one that a failed commit asked for. The last commit carries the
-        reader's options and counts, from a reader that reports them: a server that
-        does not read them names them ignored and records the rest."""
+        reader's options and counts, from a reader that reports them, and `absence_cut`
+        when the deadline cut the absence check: a server that does not read them names
+        them ignored and records the rest."""
         if checkpoint is None:
             checkpoint = self._checkpoint
         self._seq += 1
@@ -357,6 +363,8 @@ class _Turn:
         if done and self._reports is not None:
             arguments["reader_options"] = self._reports.options()
             arguments["reader_stats"] = self._reports.counters()
+        if done and self._absence_cut:
+            arguments["absence_cut"] = True
         answer = await self._loom.commit(arguments)
         if answer.get("status") != "ok":
             raise LoomError("UNREADABLE")
@@ -448,28 +456,27 @@ class _Turn:
             self._checkpoint or None, full=self._full, deadline=self._deadline
         )
         try:
-            async for listed in pages:
-                page = self._kept(listed)
-                self._counts["listed"] += len(page.items)
-                complete, more = page.complete, page.more
-                stored = await self._held(page)
-                observed = [(gone, "gone") for gone in page.gone if gone in stored]
-                for item in page.items:
-                    seen.add(item.id)
-                    kind, moved = await self._document(reader, item, stored.get(item.id))
-                    if moved:
-                        # The document lives at the id it moved to: the absence check
-                        # must not report a copy there.
-                        seen.add(moved)
-                    if kind:
-                        observed.append((item.id, kind))
-                await self._page(observed, page.checkpoint)
-                observed = []
-                if self._now() >= self._deadline:
-                    raise _Spent
-        except (_Spent, ReaderError) as e:
-            if isinstance(e, ReaderError) and not self._cut(e):
-                raise
+            with self._bound():
+                async for listed in pages:
+                    page = self._kept(listed)
+                    self._counts["listed"] += len(page.items)
+                    complete, more = page.complete, page.more
+                    stored = await self._held(page)
+                    observed = [(gone, "gone") for gone in page.gone if gone in stored]
+                    for item in page.items:
+                        seen.add(item.id)
+                        kind, moved = await self._document(reader, item, stored.get(item.id))
+                        if moved:
+                            # The document lives at the id it moved to: the absence
+                            # check must not report a copy there.
+                            seen.add(moved)
+                        if kind:
+                            observed.append((item.id, kind))
+                    await self._page(observed, page.checkpoint)
+                    observed = []
+                    if self._now() >= self._deadline:
+                        raise _Spent
+        except _Spent:
             # The page that was cut is listed again by the next turn: its checkpoint is
             # not committed, what its documents showed is.
             if observed:
@@ -494,10 +501,14 @@ class _Turn:
             # An excluded document was dropped from the listing, so the listing is no
             # evidence about it.
             unnamed = {held for held in copies if held not in seen and held not in self._excluded}
-            if not await self._locate(unnamed):
+            try:
+                await self._locate(unnamed)
+            except _Spent:
                 # The listing named every document, so the turn ends `complete` and the
                 # source waits its interval: a turn due again at once would ask the same
-                # questions and run out of time again.
+                # questions and run out of time again. The server keeps a retirement it
+                # holds, and a request that accepts one, for a turn whose check ran.
+                self._absence_cut = True
                 return "complete"
             absent = [(held, "absent") for held in sorted(unnamed)]
             # Declared on every commit from here on, the last one included: one commit
@@ -513,35 +524,43 @@ class _Turn:
                 )
         return "complete"
 
-    async def _locate(self, unnamed: set[str]) -> bool:
+    async def _locate(self, unnamed: set[str]) -> None:
         """Drop from `unnamed` each id that a listed document without a put lives at,
-        asking the mover about one document at a time until no id is left. False when
-        the turn's deadline came first: each question is a request to the upstream, and
+        asking the mover about one document at a time until no id is left. Raises
+        `_Spent` at the turn's deadline: each question is a request to the upstream, and
         their number follows the listing, not what the turn stores."""
         mover = self._mover
         if mover is None:
-            return True
+            return
         for listed in self._unlocated:
             if not unnamed:
-                break
+                return
             if self._now() >= self._deadline:
-                return False
-            try:
-                moved = await mover.locate(listed, deadline=self._deadline)
-            except ReaderError as e:
-                if self._cut(e):
-                    return False
-                if e.code not in _ONE_DOCUMENT:
-                    raise
-                moved = mover.moved_to(listed)
+                raise _Spent
+            with self._bound():
+                try:
+                    moved = await mover.locate(listed, deadline=self._deadline)
+                except ReaderError as e:
+                    if e.code not in _ONE_DOCUMENT:
+                        raise
+                    moved = mover.moved_to(listed)
             if moved:
                 unnamed.discard(moved)
-        return True
 
-    def _cut(self, error: ReaderError) -> bool:
-        """Whether `error` is the turn's deadline cutting a reader's request: the turn's
-        own time bound, as for `_Spent`, and no failure of the upstream."""
-        return error.code == "timeout" and self._now() >= self._deadline
+    @contextlib.contextmanager
+    def _bound(self) -> Iterator[None]:
+        """Raise `_Spent` for a reader's `timeout` at or past the turn's deadline once a
+        commit of the turn landed: the deadline lands in the request in flight, and that
+        is the turn's own time bound. A turn that committed nothing keeps the `timeout`,
+        so a request that never answers fails the turn and its source backs off, rather
+        than being due again at once to be cut at the same request."""
+        try:
+            yield
+        except ReaderError as e:
+            # A commit that failed ended the turn, so each one counted has landed.
+            if e.code == "timeout" and self._seq and self._now() >= self._deadline:
+                raise _Spent from e
+            raise
 
     def _count_unsent(self, held: _Copy | None) -> bool:
         """Count a document whose stored copy is `held` when the turn sends it no put:

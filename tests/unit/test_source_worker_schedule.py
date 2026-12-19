@@ -452,6 +452,22 @@ def test_a_first_pass_of_two_turns_keeps_no_gap() -> None:
     assert schedule.shown(rest, interval=FULL, **at)["verified_gap_seconds"] == FULL
 
 
+def test_ended_keeps_an_acceptance_for_a_turn_whose_absence_check_ran() -> None:
+    """Fails when a complete turn whose absence check the turn's time cut answers the
+    request that accepts a held retirement, so the acceptance is used up with nothing
+    retired, or keeps a plain request, which would start the next turn at once only to
+    be cut again."""
+    asked = (NOW - timedelta(minutes=1)).isoformat(timespec="microseconds")
+    accepting = {"requested_at": asked, "full": True, "accept_absent": asked}
+    kept = _ended(accepting, absence_cut=True)
+    assert {k: kept[k] for k in accepting} == accepting
+    assert schedule.due(schedule.turn_state(kept), version=VERSION, interval=INTERVAL, now=NOW)
+    # The sentinels: a check that ran answers it, and a cut one answers a plain request.
+    assert not accepting.keys() & _ended(accepting).keys()
+    plain = {"requested_at": asked, "full": True}
+    assert not plain.keys() & _ended(plain, absence_cut=True).keys()
+
+
 def _held_record() -> dict[str, Any]:
     """A record of two held puts, the first marked by a put of a full turn, and a count
     a full turn made past the bound."""

@@ -1599,14 +1599,17 @@ async def test_a_failure_that_hides_no_move_keeps_the_absence_check() -> None:
 async def test_a_request_the_turns_deadline_cuts_ends_the_turn_without_an_error(
     cap: int, listing: str, kept: list[str], stats: dict[str, int]
 ) -> None:
-    """Fails when a request to an origin that hangs past the turn's deadline fails the
-    turn, which then waits out a back-off and leaves the source's copies unverified. A
-    page's fetch cut there ends the turn `partial`, to go on from the cursor. A question
-    where a page lives, at the source's cap, ends it `complete` with no copy retired, so
+    """Fails when a request to an origin that hangs past the turn's deadline, after the
+    turn committed its first page, fails the turn, which then waits out a back-off and
+    leaves the source's copies unverified. A page's fetch cut there ends the turn
+    `partial`, to go on from the cursor. A question where a page lives, at the source's
+    cap, ends it `complete` with no copy retired and says the absence check was cut, so
     the source waits its interval instead of asking the same questions at once."""
     site = Site(
         {
-            "/sitemap.xml": urlset("/fresh", "/slow", "/later"),
+            "/sitemap.xml": index("/first.xml", "/second.xml"),
+            "/first.xml": urlset("/fresh"),
+            "/second.xml": urlset("/slow", "/later"),
             "/fresh": page("Fresh", "<h1>Fresh</h1>"),
         }
     )
@@ -1618,9 +1621,32 @@ async def test_a_request_the_turns_deadline_cuts_ends_the_turn_without_an_error(
     report = await _turn(loom, site, profile(follow_redirects="same_origin"))
 
     assert (report.outcome, report.error, report.listing) == ("done", "", listing)
-    assert site.paths() == ["/robots.txt", "/sitemap.xml", "/fresh", "/slow"]
+    assert site.paths() == [
+        "/robots.txt",
+        "/sitemap.xml",
+        "/first.xml",
+        "/fresh",
+        "/second.xml",
+        "/slow",
+    ]
     assert loom.retired == [] and sorted(loom.copies) == kept
     assert report.counts["absent"] == 0 and report.reader_stats == stats
+    assert loom.sent("commit")[-1].get("absence_cut", False) is (listing == "complete")
+
+
+async def test_a_first_request_the_turns_deadline_cuts_fails_the_turn() -> None:
+    """Fails when a turn whose first page request hangs past the deadline, before any
+    commit of the turn, ends without `timeout`: the source would be due again at once,
+    be cut at the same request each turn and never back off."""
+    site = Site({"/sitemap.xml": urlset("/slow", "/later")})
+    site.hangs = {"/slow"}
+    loom = _Held()
+    loom.turn_ends_in_s = 31
+
+    report = await _turn(loom, site)
+
+    assert (report.outcome, report.error, report.listing) == ("done", "timeout", "partial")
+    assert site.paths() == ["/robots.txt", "/sitemap.xml", "/slow"]
 
 
 async def test_a_profile_without_the_options_sends_the_page_headers() -> None:

@@ -1215,7 +1215,9 @@ the setting at 1 holds nothing.
 
 Every full turn whose listing completes and names at least one document decides again,
 so a listing that recovers clears `sync.absent_held` by itself, and one that comes back
-empty leaves it. A full listing that ends in a turn that resumed it also clears the
+empty leaves it. A turn whose time ended while its worker checked which copies the
+listing no longer names (`absence_cut` on its last commit) decides nothing: it keeps
+the count. A full listing that ends in a turn that resumed it also clears the
 count without comparing the copies; the next full turn that lists the source from its
 start holds again when the listing is still short. When the documents did leave the
 source, the subject that assigned it, or a platform admin, accepts the loss:
@@ -1227,7 +1229,8 @@ loom knowledge source sync-now --namespace team-docs --name handbook --accept-ab
 `accept_absent` on `knowledge.source.sync_now` asks for a full turn and replaces a
 request that waits. The one turn that starts with it retires every copy its listing no
 longer names, whatever share of the source they are; the turn after it is held to the
-share again. Anyone else who sends it, a namespace administrator included, is answered
+share again. A turn that ends with `absence_cut` retires nothing, and its request waits
+for the next turn, which starts at once. Anyone else who sends it, a namespace administrator included, is answered
 `SOURCE_MANAGED_BY_REGISTRANT` (403). `loom knowledge source list` prints its JSON
 answer, and one line per held source on standard error:
 

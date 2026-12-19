@@ -246,6 +246,10 @@
         }
       },
       "properties": {
+        "absence_cut": {
+          "default": false,
+          "type": "boolean"
+        },
         "checkpoint": {
           "default": "",
           "maxLength": 4096,
