@@ -24,9 +24,10 @@ Before the retags, the leg refreshes the catalogue's rows of each source it take
 (`catalog_stats.refresh`): every one whose newest clocks row is missing or older than
 `catalog_stats.REFRESH_AFTER_S`, missing rows first and then the oldest, under the same
 lease and with the same concurrency, until `refresh_stop_at`. The copies of the due
-sources whose count is due are read first, in one read per copy namespace. That phase has
-its own share of the pass, so a large retag never holds a source's clocks back, and it
-writes nothing until every live replica runs the stats table's migration.
+sources whose count is due are read in one read per copy namespace, which the first visit
+there runs, so every visit started writes its clocks row. That phase has its own share of
+the pass, so a large retag never holds a source's clocks back, and it writes nothing
+until every live replica runs the stats table's migration.
 
 A mirrored source's copies are brought at the end of its sync turn (`in_turn`), under the
 turn's lease and inside its private scope, and its catalogue rows are refreshed there:
@@ -38,6 +39,7 @@ the rest for its next one.
 
 from __future__ import annotations
 
+import asyncio
 import math
 import time
 from collections.abc import Sequence
@@ -219,6 +221,7 @@ async def _visit(owner: Owner, budget: PassBudget, tally: Tally) -> bool:
 
 
 StatsKey = tuple[str, str, str]  # (org, copies' namespace, source id)
+Place = tuple[str, str]  # (org, copies' namespace)
 
 
 def _stats_key(owner: Owner) -> StatsKey:
@@ -248,49 +251,33 @@ async def _refresh_visit(owner: Owner, counted: catalog_stats.Counted | None) ->
                 return result.rows > 0
 
 
-async def _count_reads(
-    due: Sequence[Owner],
-    newest: dict[StatsKey, catalog_store.Clocked],
-    *,
-    budget: PassBudget,
+async def _count_read(
+    org: str,
+    namespace: str,
+    owners: Sequence[tuple[Owner, catalog_stats.CountRead | None]],
     now: datetime,
 ) -> dict[StatsKey, catalog_stats.Counted]:
-    """The copies of the due sources whose count is due, from one read of each copy
-    namespace for all of them (`catalog_stats.count_owners`), CATALOG_CONCURRENCY
-    namespaces at once and none started past the budget. A namespace whose read fails is
-    noted and its sources keep the count that stands."""
-    places: dict[tuple[str, str], list[tuple[Owner, catalog_stats.CountRead | None]]] = {}
-    for o in due:
-        clocked = newest.get(_stats_key(o))
-        last = catalog_stats.standing(clocked[1]).counts if clocked else None
-        places.setdefault((o.org, o.copies[0]), []).append((o, last))
-    out: dict[StatsKey, catalog_stats.Counted] = {}
-
-    async def read(org: str, namespace: str) -> None:
-        if budget.exhausted():
-            return
-        try:
-            with customer.for_org(org, namespace=namespace), query_tag(catalog_stats.ROUTE):
-                found = await catalog_stats.count_owners(
-                    org, namespace, places[(org, namespace)], now
-                )
-        except Exception as e:  # noqa: BLE001 — one namespace's count must not stop the others
-            pass_context.note_failure(e, "catalog count")
-            return
-        out.update({(org, namespace, sid): c for sid, c in found.items()})
-
-    await bounded_gather(CATALOG_CONCURRENCY, [read(*p) for p in sorted(places)])
-    return out
+    """The copies of the sources among `owners` whose count is due, from one read of their
+    namespace (`catalog_stats.count_owners`). A failed read is noted and answers none, so
+    its sources keep the count that stands."""
+    try:
+        with customer.for_org(org, namespace=namespace), query_tag(catalog_stats.ROUTE):
+            found = await catalog_stats.count_owners(org, namespace, owners, now)
+    except Exception as e:  # noqa: BLE001 — one namespace's count must not stop the others
+        pass_context.note_failure(e, "catalog count")
+        return {}
+    return {(org, namespace, sid): c for sid, c in found.items()}
 
 
 async def refresh_phase(found: Sequence[Owner], *, stop_at: float, tally: Tally) -> None:
     """The catalogue rows of every source among `found` that is due, missing rows first
     and then the oldest, CATALOG_CONCURRENCY at once; none starts past `stop_at`, and a
     due source left marks the tally behind. One clocks read per org, and one count read
-    per copy namespace for the due sources whose count is due there, before their visits;
-    nothing is read or written until every live replica runs the stats table's
-    migration. A failed fleet or clocks read is noted and marks the tally behind: the
-    retags run all the same."""
+    per copy namespace for the due sources whose count is due there, run by the first
+    visit of the namespace while its others wait for it: a visit that starts writes its
+    source's clocks row however long the count reads take. Nothing is read or written
+    until every live replica runs the stats table's migration. A failed fleet or clocks
+    read is noted and marks the tally behind: the retags run all the same."""
     keyed = [(o, _stats_key(o)) for o in found if o.source is not None]
     if not keyed:
         return
@@ -316,26 +303,37 @@ async def refresh_phase(found: Sequence[Owner], *, stop_at: float, tally: Tally)
         return as_aware_utc(at).timestamp() if at is not None else float("-inf")
 
     due = [
-        o
+        (o, key)
         for o, key in sorted(keyed, key=order)
         if catalog_stats.refresh_due(refreshed_at(key), now)
     ]
+    places: dict[Place, list[tuple[Owner, catalog_stats.CountRead | None]]] = {}
+    for o, key in due:
+        last = catalog_stats.standing(newest[key][1]).counts if key in newest else None
+        places.setdefault(key[:2], []).append((o, last))
+    counted: dict[StatsKey, catalog_stats.Counted] = {}
+    read: set[Place] = set()
+    locks = {place: asyncio.Lock() for place in places}
     budget = PassBudget(time.monotonic(), stop_at)
-    counted = await _count_reads(due, newest, budget=budget, now=now)
 
-    async def visit(owner: Owner) -> None:
+    async def visit(owner: Owner, key: StatsKey) -> None:
         if budget.exhausted():
             tally.behind = True
             return
+        place = key[:2]
+        async with locks[place]:  # the namespace's first visit counts for all its sources
+            if place not in read:
+                counted.update(await _count_read(*place, places[place], now))
+                read.add(place)
         try:
-            if await _refresh_visit(owner, counted.get(_stats_key(owner))):
+            if await _refresh_visit(owner, counted.get(key)):
                 tally.refreshed += 1
         except leases.LeaseBusy:
             pass  # a sync turn holds the source: the next pass
         except Exception as e:  # noqa: BLE001 — one source's refresh must not stop the others
             pass_context.note_failure(e, "catalog refresh")
 
-    await bounded_gather(CATALOG_CONCURRENCY, [visit(o) for o in due])
+    await bounded_gather(CATALOG_CONCURRENCY, [visit(*d) for d in due])
 
 
 async def run_once(*, refresh_stop_at: float, stop_at: float, reads: PassReads) -> Tally:

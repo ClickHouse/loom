@@ -41,8 +41,8 @@ def _source(name: str, **over: Any) -> KnowledgeSource:
     return KnowledgeSource(**(fields | over))
 
 
-def _owner(name: str) -> Owner:
-    owner = catalog_tags.source_owner(_source(name))
+def _owner(name: str, **over: Any) -> Owner:
+    owner = catalog_tags.source_owner(_source(name, **over))
     assert owner is not None
     return owner
 
@@ -67,6 +67,7 @@ class _Phase:
         self.failures: list[tuple[str, str]] = []
         self.failing: set[str] = set()
         self.count_failing: set[str] = set()  # copy namespaces whose count read fails
+        self.count_slow: dict[str, float] = {}  # seconds a copy namespace's count read takes
         self.busy: set[str] = set()
         self.slow: dict[str, float] = {}  # seconds a source's refresh takes
         self.clock_reads: list[str] = []
@@ -85,6 +86,7 @@ class _Phase:
         async def count_rows(org: str, namespace: str, **kw: Any) -> list[dict[str, Any]]:
             self.count_reads.append((namespace, sorted(kw["tags"])))
             self.tags.append(current_query_tag())
+            self.clock.advance(self.count_slow.get(namespace, 0.0))
             if namespace in self.count_failing:
                 raise OverloadedError("the count read failed")
             return []
@@ -114,7 +116,7 @@ class _Phase:
             yield
 
         async def get_source(org: str, namespace: str, name: str) -> KnowledgeSource:
-            return _source(name)
+            return _source(name, namespace=namespace)
 
         def note_failure(e: BaseException, what: str) -> None:
             self.failures.append((what, type(e).__name__))
@@ -195,6 +197,26 @@ def test_no_refresh_starts_past_its_stop_and_the_tally_is_behind(
     tally = phase.run([_owner("a"), _owner("b")], seconds=60.0)
     assert phase.events == ["refresh:a"]
     assert tally.refreshed == 1 and tally.behind
+
+
+def test_a_visit_writes_its_clocks_row_however_long_its_count_read_takes(
+    phase: _Phase, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A copy namespace's count read runs in its first visit, which then writes its clocks
+    row even when the read outlasts the window; the next namespace's visit does not start,
+    and the next pass takes it first."""
+    monkeypatch.setattr(catalog_leg, "CATALOG_CONCURRENCY", 1)
+    phase.count_slow = {NS: 61.0, "billing": 61.0}
+    owners = [_owner("a"), _owner("b", namespace="billing")]
+    tally = phase.run(owners, seconds=60.0)
+    assert phase.count_reads == [(NS, ["source:a"])]
+    assert phase.events == ["refresh:a"] and phase.counted["a"] is not None
+    assert tally.refreshed == 1 and tally.behind
+
+    phase.newest = {(NS, "id-a"): NOW}
+    phase.events.clear()
+    phase.run(owners, seconds=60.0)
+    assert phase.events == ["refresh:b"]
 
 
 def test_a_failing_refresh_is_noted_and_the_others_run(phase: _Phase) -> None:

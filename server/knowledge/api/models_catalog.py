@@ -206,7 +206,7 @@ class ClockView(BaseModel):
     # Seconds the clock may lag before its state changes.
     bound_s: int
     # current, behind, withheld (its copies are not served past the bound) or
-    # not_applicable.
+    # not_applicable, judged when read from `at` and `bound_s`.
     state: ClockState
 
 
@@ -247,8 +247,8 @@ class CatalogItem(BaseModel):
     follow_state: str = ""
     # confirmed, or pending_notice while a channel waits for its notice.
     confirmation: str = ""
-    # A mirrored item's access listing: fresh, stale or unknown; '' for an item shown to
-    # every reader.
+    # A mirrored item's access listing: fresh, stale or unknown, judged when read; '' for
+    # an item shown to every reader.
     listing_state: str = ""
     # The admin's description of the item; null when none is set, a refusing lint finding
     # holds now, or the item is name_only.
@@ -257,17 +257,21 @@ class CatalogItem(BaseModel):
     tags: list[str] = Field(default_factory=list)
     # Its copies the caller may read; null when name_only or they were not counted.
     documents: int | None = None
-    # The oldest and newest date of those copies; null when name_only or not counted.
+    # The oldest date of those copies; null when name_only or not counted.
     oldest_at: datetime | None = None
+    # The newest date of those copies; null when name_only or not counted.
     newest_at: datetime | None = None
-    # current or behind (past the source's content bound); null when name_only.
+    # current or behind (past the source's content bound), judged when read; null when
+    # name_only.
     content_state: str | None = None
 
 
 class CatalogCard(BaseModel):
     # source, repository_set or registration.
     type: Literal["source", "repository_set", "registration"] = "source"
+    # The source's name, unique in its namespace.
     name: str
+    # The namespace that registers the source.
     namespace: str
     # The source's kind, such as slack, gdrive or an MCP worker's source kind.
     kind: str

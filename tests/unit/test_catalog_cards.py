@@ -16,6 +16,7 @@ import pytest
 from server.auth.jwt import AuthInfo
 from server.knowledge.api.models_catalog import (
     CATALOG_FIELDS,
+    CatalogCard,
     KnowledgeCatalogInput,
     KnowledgeCatalogOutput,
 )
@@ -91,16 +92,33 @@ def _count(
     )
 
 
-def _clocks(src: KnowledgeSource, at: str, *, counted: bool = True) -> dict[str, Any]:
-    """The source's clocks row, naming the item and count generations of `_row`'s time;
-    with no count generation when its last count found too many groups."""
-    clock = {"at": NOW.isoformat(), "bound_s": 3600, "state": "current"}
-    when = WRITTEN.isoformat()
+def _clocks(
+    src: KnowledgeSource,
+    at: str,
+    *,
+    clock_at: datetime = NOW,
+    items_at: datetime = WRITTEN,
+    counts_at: datetime | None = WRITTEN,
+) -> dict[str, Any]:
+    """The source's clocks row as a refresh at WRITTEN judged it: each clock but
+    discoverability current from `clock_at`, and the item and count generations it names;
+    no count generation (`counts_at` None) when its last count found too many groups."""
+    clock = {"at": clock_at.isoformat(), "bound_s": 3600, "state": "current"}
+    unused = {"at": None, "bound_s": 3600, "state": "not_applicable"}
     body = {
-        "clocks": {n: clock for n in ("content", "permissions", "discoverability", "deletion")},
-        "deletion_incident": False,
-        "items": {"at": when, "digest": "i"},
-        "counts": {"read_at": when, "mark": "1:1", "at": when if counted else None},
+        "clocks": {
+            "content": clock,
+            "permissions": clock,
+            "discoverability": unused,
+            "deletion": clock,
+        },
+        "deletion_incident_at": None,
+        "items": {"at": items_at.isoformat(), "digest": "i"},
+        "counts": {
+            "read_at": WRITTEN.isoformat(),
+            "mark": "1:1",
+            "at": counts_at.isoformat() if counts_at else None,
+        },
     }
     return _row(src, "clocks", at, body=json.dumps(body))
 
@@ -108,7 +126,15 @@ def _clocks(src: KnowledgeSource, at: str, *, counted: bool = True) -> dict[str,
 def _stats() -> list[dict[str, Any]]:
     return [
         _row(SHARED, "item", NS, item_key="folder:a", item_name="Alpha", content_state="current"),
-        _row(SHARED, "item", NS, item_key="folder:b", item_name="Beta", content_state="behind"),
+        _row(
+            SHARED,
+            "item",
+            NS,
+            item_key="folder:b",
+            item_name="Beta",
+            content_state="behind",
+            content_at=NOW - timedelta(hours=2),
+        ),
         _row(SHARED, "item", NS, item_key="folder:c", item_name="Gamma", content_state="current"),
         _count(SHARED, NS, "folder:a", 2),
         _count(SHARED, NS, "folder:b", 7),
@@ -569,10 +595,93 @@ def test_a_connected_sources_items_are_no_namespace_admins(world: _World) -> Non
 
 def test_a_count_generation_with_too_many_groups_counts_nothing(world: _World) -> None:
     world.stats = [r for r in world.stats if r["kind"] != "clocks"] + [
-        _clocks(SHARED, NS, counted=False)
+        _clocks(SHARED, NS, counts_at=None)
     ]
     card = _card(_ask(), "handbook")
     assert card.documents is None and all(i.documents is None for i in card.items)
+
+
+def test_one_item_past_its_content_bound_reads_behind(world: _World) -> None:
+    states = {i.key: i.content_state for i in _card(_ask(), "handbook").items}
+    assert states == {"folder:a": "current", "folder:b": "behind", "folder:c": "current"}
+
+
+def test_the_clock_and_item_states_are_judged_at_read(world: _World) -> None:
+    """A refresh judged every clock current; read once their bound has passed with no
+    refresh since, each clock and each item reads past it, and a clock that did not apply
+    still does not."""
+    world.stats = [r for r in world.stats if r["kind"] != "clocks"] + [
+        _clocks(SHARED, NS, clock_at=NOW - timedelta(hours=2)),
+        _clocks(PRIVATE, MIRROR, clock_at=NOW - timedelta(hours=2)),
+    ]
+    clocks = _card(_ask(), "handbook").clocks
+    assert clocks is not None and clocks.content and clocks.deletion and clocks.discoverability
+    assert (clocks.content.state, clocks.deletion.state) == ("behind", "behind")
+    assert clocks.discoverability.state == "not_applicable"
+    assert {i.content_state for i in _card(_ask(), "handbook").items} == {"behind"}
+    # A mirrored source's copies withhold past the deletion bound, and its listing is stale.
+    world.platform = True
+    card = _card(_ask(), "private")
+    assert card.clocks is not None and card.clocks.deletion is not None
+    assert card.clocks.deletion.state == "withheld"
+    assert [(i.listing_state, i.content_state) for i in card.items] == [("stale", "behind")]
+
+
+def test_a_generation_past_its_standing_age_is_not_read(world: _World) -> None:
+    """A clocks row that names a count generation STANDS_MAX_S old answers no count, and
+    one that names such an item generation no item: the TTL may have taken their rows in
+    part."""
+    old = NOW - timedelta(seconds=catalog.catalog_stats.STANDS_MAX_S)
+    kept = [r for r in world.stats if r["kind"] != "clocks"]
+    world.stats = [{**r, "computed_at": old} if r["kind"] == "count" else r for r in kept] + [
+        _clocks(SHARED, NS, counts_at=old)
+    ]
+    card = _card(_ask(sources=["handbook"]), "handbook")
+    assert card.documents is None and len(card.items) == 3
+    assert all(i.documents is None for i in card.items)
+    assert all("count" not in read for _, read in world.stats_reads)
+
+    world.stats_reads.clear()
+    world.stats = [{**r, "computed_at": old} if r["kind"] == "item" else r for r in kept] + [
+        _clocks(SHARED, NS, items_at=old)
+    ]
+    card = _card(_ask(sources=["handbook"]), "handbook")
+    assert card.items == [] and card.documents == 12
+    assert all("item" not in read for _, read in world.stats_reads)
+
+
+def test_the_full_card_is_the_catalogs_card_of_one_source(world: _World) -> None:
+    world.admitted = frozenset({M_LIST})
+    card = asyncio.run(catalog.full_card(AUTH, ORG, NS, "private"))
+    assert card is not None and card == _card(_ask(sources=["private"]), "private")
+    assert card.items and card.clocks is not None and card.mode is not None
+    assert asyncio.run(catalog.full_card(AUTH, ORG, NS, "absent")) is None
+
+
+def test_a_registered_provider_adds_its_cards_in_namespace_and_name_order(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class _Sets:
+        async def cards(self, auth: Any, org: str, namespaces: Any) -> list[CatalogCard]:
+            return [
+                CatalogCard(
+                    type="repository_set",
+                    name="api",
+                    namespace=NS,
+                    kind="repository",
+                    engine="native",
+                    owner="namespace",
+                    state="current",
+                )
+            ]
+
+    monkeypatch.setattr(catalog, "_providers", [])
+    catalog.register_provider(_Sets())
+    assert [(c.type, c.name) for c in _ask().sources] == [
+        ("repository_set", "api"),
+        ("source", "handbook"),
+        ("source", "private"),
+    ]
 
 
 @pytest.mark.parametrize(

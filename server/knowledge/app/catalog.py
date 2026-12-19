@@ -1,6 +1,8 @@
 """Each source's card as `knowledge.catalog` answers it (docs/features/knowledge.md,
 Catalogue): its admin fields, its items, how it is read and how current it is, from the
 registry, the card table and the stats rows the catalogue leg writes (`catalog_stats`).
+The states of the clocks and the items are judged at read from the times and bounds those
+rows keep, so none outlives the refresh that wrote it.
 
 An item of a mirrored source shows under one rule, `catalog_card.visible_item`: in full
 to a reader one of its copies' access lists admits and to a platform admin, by name alone
@@ -148,16 +150,16 @@ async def _read_stats(
     clocked = await catalog_store.newest_clocks_of(org, [namespace], source_ids)
     now = utc_now()
     standing = {sid: catalog_stats.standing(body) for (_, sid), (_, body) in clocked.items()}
-    # The count generation each card reads: none when no part asks for counts, or once
-    # it no longer stands.
+    # The generations each card reads: none of a kind no part asks for, nor one that no
+    # longer stands, whose rows the TTL may have taken in part.
     counts = {
         sid: catalog_stats.stands(st.count_generation, now) if "count" in want.kinds else None
         for sid, st in standing.items()
     }
     keys: list[GenerationKey] = []
     for sid, st in standing.items():
-        if "item" in want.kinds and st.items is not None:
-            keys.append((namespace, sid, "item", st.items.at))
+        if "item" in want.kinds and (items := catalog_stats.stands(st.items, now)) is not None:
+            keys.append((namespace, sid, "item", items.at))
         if (counted := counts[sid]) is not None:
             keys.append((namespace, sid, "count", counted.at))
     rows = await catalog_store.read_stats(org, keys)
@@ -188,13 +190,6 @@ class _Mirrored:
     admitted: frozenset[AccessSet] = frozenset()
     unread: bool = False
     cut: bool = False  # STATS_READ_MAX cut the mirror's rows
-
-
-async def _item_maps_for_every_reader() -> bool:
-    """`catalog_admin.cards_of`'s admin check, granted to every reader: the catalogue
-    shows an item's description and tags to whoever sees the item, so every card is read
-    with its item maps and linted as an admin's; `card_lint` is kept for admins."""
-    return True
 
 
 def _admin(viewer: Viewer) -> bool:
@@ -331,20 +326,28 @@ def _clock(clock: modes.Clock) -> ClockView:
     return ClockView(at=clock.at, bound_s=clock.bound_s, state=clock.state)
 
 
+def _judged_clocks(
+    src: KnowledgeSource, stats: _Stats | None, now: datetime
+) -> modes.Clocks | None:
+    """The clocks of the source's newest clocks row, each state judged at `now`
+    (`catalog_stats.judged`); None without a row this build reads."""
+    found = catalog_stats.clocks_from_body(stats.body) if stats else None
+    return catalog_stats.judged(src, found, now) if found else None
+
+
 def _clocks(
     src: KnowledgeSource,
-    stats: _Stats | None,
+    found: modes.Clocks | None,
     detail: Mapping[str, Any],
     viewer: Viewer,
     now: datetime,
 ) -> ClocksView | None:
-    """All four clocks from the newest clocks row: a namespace-wide source's to every
-    reader, a mirrored source's (its row in the mirror) to a platform admin. Of a mirrored
-    source, a namespace admin (`_item_viewer`) sees the state and bound of the clocks a
-    listing sets, as codes, with no time; and everyone but a platform admin sees its
-    content clock computed from the last sync its namespace row holds, which the source's
-    entry shows them already."""
-    found = catalog_stats.clocks_from_body(stats.body) if stats else None
+    """All four clocks of the newest clocks row (`found`, judged at read): a
+    namespace-wide source's to every reader, a mirrored source's (its row in the mirror) to
+    a platform admin. Of a mirrored source, a namespace admin (`_item_viewer`) sees the
+    state and bound of the clocks a listing sets, as codes, with no time; and everyone but
+    a platform admin sees its content clock computed from the last sync its namespace row
+    holds, which the source's entry shows them already."""
     if src.access == NAMESPACE_ACCESS or viewer.platform_admin:
         if found is None:
             return None
@@ -400,29 +403,46 @@ def _facet_prefixes(src: KnowledgeSource) -> list[str]:
     return list(dict.fromkeys((*card_tags.managed_prefixes(src), *spec.kind_tag_prefixes)))
 
 
+def _item_states(
+    row: StatRow, clocks: modes.Clocks | None, mirrored: bool, now: datetime
+) -> tuple[str, str]:
+    """An item's listing and content states judged at `now` from its source's clocks
+    (`_judged_clocks`), so neither outlives the refresh that wrote the row; the row's own
+    without clocks this build reads."""
+    if clocks is None:
+        return row["listing_state"], row["content_state"]
+    return (
+        catalog_stats.listing_state(clocks, mirrored),
+        catalog_stats.content_state(row["content_at"], clocks.content, now),
+    )
+
+
 def _item(
     row: StatRow,
     shown: Sequence[StatRow],
     visibility: ShownVisibility,
     summary: SourceCardSummary,
     counted: bool,
+    states: tuple[str, str],
 ) -> CatalogItem:
     """One item: name, states and listing alone when `name_only`; else also its text and
-    the copies of `shown`, the count rows the reader may see."""
+    the copies of `shown`, the count rows the reader may see. `states` are its listing
+    and content states (`_item_states`)."""
+    listing, content = states
     item = CatalogItem(
         key=row["item_key"],
         name=row["item_name"] or row["item_key"],
         visibility=visibility,
         follow_state=row["follow_state"],
         confirmation=row["confirmation"],
-        listing_state=row["listing_state"],
+        listing_state=listing,
     )
     if item.visibility == "name_only":
         return item
     key = row["item_key"]
     item.description = (summary.item_descriptions or {}).get(key)
     item.tags = list((summary.item_tags or {}).get(key, ()))
-    item.content_state = row["content_state"] or None
+    item.content_state = content or None
     if counted:
         item.documents = sum(int(r["documents"]) for r in shown)
         # The table's times come back naive; the wire's are UTC.
@@ -468,6 +488,7 @@ def _card(
 ) -> CatalogCard:
     mirrored = src.access != NAMESPACE_ACCESS
     stats, viewer = seen.stats, seen.viewer
+    clocks = _judged_clocks(src, stats, now)
     counted = stats is not None and stats.counted
     visible = [r for r in stats.counts if seen.count(r, mirrored)] if counted and stats else []
     by_item: dict[str, list[StatRow]] = {}
@@ -478,7 +499,8 @@ def _card(
         shown = by_item.get(row["item_key"], [])
         visibility = visible_item(row["item_private"], mirrored, bool(shown), viewer)
         if visibility != "hidden":
-            items.append(_item(row, shown, visibility, summary, counted))
+            states = _item_states(row, clocks, mirrored, now)
+            items.append(_item(row, shown, visibility, summary, counted, states))
     state, _, _ = source_state(
         src,
         dict(detail) if detail else None,
@@ -513,7 +535,7 @@ def _card(
         if want.has("data_sets"):
             card.data_sets = [DataSetView(name=DOCUMENTS_SET, mode=shown_mode)]
     if want.has("clocks"):
-        card.clocks = _clocks(src, stats, detail or {}, viewer, now)
+        card.clocks = _clocks(src, clocks, detail or {}, viewer, now)
     if lint and want.has("card_lint"):
         card.card_lint = summary.card_lint
     return card
@@ -564,8 +586,12 @@ async def _namespace_cards(
     if not srcs:
         return out
     shared = [s for s in srcs if s.access == NAMESPACE_ACCESS]
+
+    async def admin() -> bool:  # the grants `_viewer` read
+        return _admin(viewer)
+
     summaries, details, stats = await asyncio.gather(
-        catalog_admin.cards_of(srcs, op=OP, admin=_item_maps_for_every_reader, items=want.items),
+        catalog_admin.cards_of(srcs, op=OP, admin=admin, items=want.items, item_maps_for_all=True),
         _details(org, namespace, srcs),
         _stats(org, namespace, shared, want),
     )
@@ -593,7 +619,7 @@ async def _namespace_cards(
                 held.get(src.name),
                 seen,
                 want=want,
-                lint=lint and _admin(viewer),
+                lint=lint,
                 now=now,
             )
         )

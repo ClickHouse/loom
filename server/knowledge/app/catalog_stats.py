@@ -32,7 +32,7 @@ import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any, get_args
+from typing import Any, Literal, get_args
 
 from server.auth import machines
 from server.core import ch
@@ -162,23 +162,68 @@ def clocks_of(
         "discoverability": (None, bounds.discoverability_s, False),
         "deletion": (deletion_at, bounds.deletion_s, True),
     }
-    clocks = {
-        name: modes.Clock(
-            at if applies else None,
-            bound,
-            modes.clock_state(
-                name,
-                at,
-                bound,
-                now,
-                applies=applies,
-                deletion_action="flag",
-                always_withhold=mirrored or worker,
-            ),
-        )
-        for name, (at, bound, applies) in evidence.items()
-    }
-    return modes.Clocks(**clocks)
+    return modes.Clocks(
+        **{
+            name: _clock(name, at, bound, now, applies=applies, withhold=mirrored or worker)
+            for name, (at, bound, applies) in evidence.items()
+        }
+    )
+
+
+def _clock(
+    name: ClockName,
+    at: datetime | None,
+    bound_s: int,
+    now: datetime,
+    *,
+    applies: bool,
+    withhold: bool,
+) -> modes.Clock:
+    """One clock judged at `now`: its time when it applies, its bound and its state, the
+    deletion clock withheld past its bound when the copies always withhold (`withhold`)."""
+    return modes.Clock(
+        at if applies else None,
+        bound_s,
+        modes.clock_state(
+            name,
+            at,
+            bound_s,
+            now,
+            applies=applies,
+            deletion_action="flag",
+            always_withhold=withhold,
+        ),
+    )
+
+
+def judged(src: KnowledgeSource, clocks: modes.Clocks, now: datetime) -> modes.Clocks:
+    """The clocks a clocks row holds, each state judged again at `now` from its time and
+    bound, so a state never outlives the refresh that wrote it; one that did not apply
+    still does not."""
+    withhold = src.access != NAMESPACE_ACCESS or is_worker_source(src)
+    stored = {name: getattr(clocks, name) for name in CLOCKS}
+    return modes.Clocks(
+        **{
+            name: _clock(
+                name, c.at, c.bound_s, now, applies=c.state != "not_applicable", withhold=withhold
+            )
+            for name, c in stored.items()
+        }
+    )
+
+
+def content_state(at: datetime | None, content: modes.Clock, now: datetime) -> modes.ClockState:
+    """An item's content state at `now`: its own time (a channel's last recent listing),
+    else the source's content clock's, against the content bound."""
+    return modes.clock_state(
+        "content",
+        at or content.at,
+        content.bound_s,
+        now,
+        applies=True,
+        deletion_action="flag",
+        always_withhold=False,
+    )
 
 
 def listing_state(clocks: modes.Clocks, mirrored: bool) -> str:
@@ -275,20 +320,21 @@ def _generation_json(g: Generation | None) -> dict[str, Any]:
 def clocks_body(
     clocks: modes.Clocks,
     *,
-    deletion_incident: bool,
+    incident_at: datetime | None,
     items: Generation | None,
     counts: CountRead | None,
 ) -> dict[str, Any]:
-    """The clocks row's body: each clock's time, bound and state; whether the deletion
-    clock is past twice its bound for a source that raises it; and what stands, the item
-    generation and the last count with its generation, so a read names their rows by key."""
+    """The clocks row's body: each clock's time, bound and state; from when a source that
+    raises the deletion incident raises it (`deletion_incident_at`); and what stands, the
+    item generation and the last count with its generation, so a read names their rows by
+    key."""
     shown = {name: getattr(clocks, name) for name in CLOCKS}
     return {
         "clocks": {
             name: {"at": _iso(c.at), "bound_s": c.bound_s, "state": c.state}
             for name, c in shown.items()
         },
-        "deletion_incident": deletion_incident,
+        "deletion_incident_at": _iso(incident_at),
         "items": _generation_json(items) if items is not None else None,
         "counts": (
             {
@@ -413,10 +459,15 @@ async def count_owners(
     return out
 
 
+# How a refresh came by the count its clocks row names: read now, kept from the last one,
+# expired (the last no longer stands), or too_many groups; '' when nothing was refreshed.
+CountOutcome = Literal["", "read", "kept", "expired", "too_many"]
+
+
 @dataclass(frozen=True, slots=True)
 class RefreshResult:
     rows: int = 0  # rows the generation wrote
-    counts: str = ""  # read | kept | expired | too_many; '' when nothing was refreshed
+    counts: CountOutcome = ""
 
 
 async def _state(src: KnowledgeSource, at: str) -> dict[str, Any]:
@@ -437,15 +488,21 @@ async def _listed_at(src: KnowledgeSource, at: str) -> datetime | None:
     return as_aware_utc(rows[0]["started_at"]) if rows else None
 
 
-def deletion_incident(src: KnowledgeSource, clocks: modes.Clocks, now: datetime) -> bool:
-    """Whether the source raises the deletion incident: one shown to every reader of its
-    namespace, not a worker's, with no complete listing within twice its deletion bound. A
-    source with none yet is judged from when it was added, so a new one raises none
-    before its first listing could have completed."""
+def deletion_incident_at(
+    src: KnowledgeSource, clocks: modes.Clocks, now: datetime
+) -> datetime | None:
+    """From when the source raises the deletion incident, which a read judges against its
+    own time: twice the deletion bound after its last complete listing, or after it was
+    added while it has none, so a new one raises none before its first listing could have
+    completed; `now` when that is past or unreadable (`modes.deletion_incident`). None for
+    a source that raises none: a mirrored one or a worker's."""
     if src.access != NAMESPACE_ACCESS or is_worker_source(src):
-        return False
+        return None
     since = clocks.deletion.at or (as_aware_utc(src.created_at) if src.created_at else None)
-    return modes.deletion_incident(since, clocks.deletion.bound_s, now)
+    bound = clocks.deletion.bound_s
+    if since is None or modes.deletion_incident(since, bound, now):
+        return now
+    return as_aware_utc(since) + timedelta(seconds=2 * bound)
 
 
 async def refresh(
@@ -489,7 +546,6 @@ async def refresh(
         )
 
     listed = listing_state(clocks, mirrored)
-    content = clocks.content
     items = [
         row(
             "item",
@@ -500,15 +556,7 @@ async def refresh(
             confirmation="confirmed",
             listing_state=listed,
             content_at=i.content_at,
-            content_state=modes.clock_state(
-                "content",
-                i.content_at or content.at,
-                content.bound_s,
-                now,
-                applies=True,
-                deletion_action="flag",
-                always_withhold=False,
-            ),
+            content_state=content_state(i.content_at, clocks.content, now),
         )
         for i in items_of(src, detail)
     ]
@@ -523,7 +571,7 @@ async def refresh(
         found = await count_owners(src.org, at, [(owner, before.counts)], now)
         counted = found.get(src.source_id)
     last = kept(before.counts, now)
-    result = "kept" if last is before.counts else "expired"
+    result: CountOutcome = "kept" if last is before.counts else "expired"
     if counted is not None and counted.groups is None:
         last, result = CountRead(counted.read_at, counted.mark, None), "too_many"
     elif counted is not None and counted.groups is not None:
@@ -537,7 +585,7 @@ async def refresh(
 
     body = clocks_body(
         clocks,
-        deletion_incident=deletion_incident(src, clocks, now),
+        incident_at=deletion_incident_at(src, clocks, now),
         items=shown_items,
         counts=last,
     )

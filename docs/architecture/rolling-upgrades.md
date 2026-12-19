@@ -11065,13 +11065,13 @@ in ClickHouse as before.
      cards carry no items, counts or clocks until the first refresh. A clocks body N
      cannot read stands for no generation, and the next refresh writes both again. N-1
      never reads or writes the table and answers `knowledge.catalog` as an unknown op.
-     N lists an active source whose clocks row marks a deletion incident as an
-     `ops.incidents` entry of kind `source_contract`; N-1 lists none, so the entry comes
-     and goes as polls reach either build. The Python, TypeScript, Go and Ruby clients
-     read the kind as a plain value, and the dashboard has no incidents view. A Rust
-     crate whose `OpsIncidentKind` has no `Unknown` variant returns `Error::Protocol` for
-     an answer that lists the kind, so upgrade Rust clients together with the server; N's
-     crate reads a kind it does not know as `Unknown`. A rollback leaves rows nothing
+     N lists an active source whose clocks row says it raises a deletion incident by
+     then as an `ops.incidents` entry of kind `source_contract`; N-1 lists none, so the
+     entry comes and goes as polls reach either build. The Python, TypeScript, Go and
+     Ruby clients read the kind as a plain value, and the dashboard has no incidents
+     view. A Rust crate whose `OpsIncidentKind` has no `Unknown` variant returns
+     `Error::Protocol` for an answer that lists the kind, so upgrade Rust clients
+     together with the server; N's crate reads a kind it does not know as `Unknown`. A rollback leaves rows nothing
      reads, which the table's 7-day TTL removes; erasing a namespace on N-1 leaves its
      rows until then. `tests/unit/test_catalog_stats.py` and
      `tests/unit/test_catalog_refresh_phase.py` check the gate; the mixed-version gate

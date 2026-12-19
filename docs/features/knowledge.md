@@ -1856,7 +1856,9 @@ its content clock, from the last sync its entry shows.
 
 The counts and clocks come from the governance worker's catalogue leg, which refreshes a
 source shown to every reader of its namespace every 15 minutes, and a mirrored source at
-the end of its sync turn, in its mirror: a read computes none of them. The copies are
+the end of its sync turn, in its mirror: a read counts nothing. A read judges each
+clock's state, and each item's content and listing state, from the times and bounds the
+last refresh kept, so no state outlives the refresh that wrote it. The copies are
 counted again when their namespace changed since the last count, and at least once a day.
 A source whose copies fall into more than 20,000 item and access-list groups shows no
 count. When part of a namespace could not be read, `coverage` names the `catalog` leg

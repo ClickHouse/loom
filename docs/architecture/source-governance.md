@@ -555,9 +555,10 @@ rather than one of rows the table's 7-day TTL took. A failed read of the stats t
 is noted and marks the pass behind, and the retags run all the same.
 
 Counting the copies is the costly read: a `FINAL` read of the copy namespace's documents.
-Before its visits, the phase reads each copy namespace once for every due source whose
-count is due there, the groups split by ownership tag and writer, at most 20,001 groups a
-source. A count is due when there is none, when it is a day old, or when the namespace
+The first visit of a copy namespace reads it once for every due source whose count is due
+there, the groups split by ownership tag and writer, at most 20,001 groups a source; the
+namespace's other visits wait for that read. A visit that starts writes its clocks row
+however long the count takes, so a slow count never leaves a pass with nothing refreshed. A count is due when there is none, when it is a day old, or when the namespace
 changed since: a cheap read of the namespace's row count and newest row version (its
 mark) that any write or delete moves, whichever path made it. A sync turn that wrote
 nothing leaves the mark as it was, so it causes no count. A source with more than 20,000

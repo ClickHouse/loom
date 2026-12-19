@@ -57,7 +57,7 @@ async def test_a_deletion_lag_is_one_source_contract_incident(monkeypatch, activ
     assert incident.detail.startswith("deletion_lag: ") and "259200 s" in incident.detail
     assert out.status == "degraded"
     [read] = ch.statements("loom.knowledge_source_stats")
-    assert read.params["org"] == "acme" and "deletion_incident" in read.sql
+    assert read.params["org"] == "acme" and "'deletion_incident_at'" in read.sql
     assert "namespace = home_namespace" in read.sql  # never a mirror's row
     assert degradations.current() == []
 

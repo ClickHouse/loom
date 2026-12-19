@@ -566,7 +566,9 @@ def _newest_clocks_where(where: str) -> str:
 
 
 def _newest_clocks_sql(where: str) -> str:
-    # A clocks row written twice (an insert retried) is one row: its versions are equal.
+    # One row per source without FINAL: a retried insert carries its batch's deduplication
+    # token, so ClickHouse keeps one copy, and two refreshes of a source, one after the
+    # other under its lease, never share a computed_at.
     return (
         f"SELECT namespace, source_id, computed_at, body FROM {TABLE_STATS}"
         f" WHERE {_newest_clocks_where(where)}"
@@ -589,7 +591,7 @@ async def newest_clocks_of(
 ) -> dict[tuple[str, str], Clocked]:
     """{(namespace, source id): newest clocks row} of `source_ids` in `namespaces`, which
     says when each source was last refreshed and which item and count generations stand.
-    No FINAL: a generation's clocks row is the same in every version."""
+    No FINAL: a generation has one clocks row (`_newest_clocks_sql`)."""
     if not namespaces or not source_ids:
         return {}
     rows = await (ch or _default_client()).query_all(
@@ -637,17 +639,19 @@ async def contract_incidents(
     """Every source of the org, newest first, that breaks its contract now, each once a
     reason ({namespace, source_id, source_name, reason, detail, computed_at}), at most
     CARDS_FLEET_READ: `deletion_lag`, a source shown to every reader of its namespace
-    whose newest clocks row has its deletion clock past twice its bound, the bound in
-    seconds the detail. `scope` is a WHERE fragment on `namespace` with its
-    `scope_params` (`collection_clause`), Loom's text, never a caller's. Whether each
-    source is still active is the caller's to read, which cuts the rows to its own
-    bound once the inactive ones are left out."""
+    whose newest clocks row says it raises the deletion incident by now (its
+    `deletion_incident_at`, judged at read), the deletion bound in seconds the detail.
+    `scope` is a WHERE fragment on `namespace` with its `scope_params`
+    (`collection_clause`), Loom's text, never a caller's. Whether each source is still
+    active is the caller's to read, which cuts the rows to its own bound once the
+    inactive ones are left out."""
     newest = _newest_clocks_where(f"namespace = home_namespace AND {not_reserved_sql()}{scope}")
     rows = await (ch or _default_client()).query_all(
         "SELECT namespace, source_id, source_name, 'deletion_lag' AS reason,"
         " toString(JSONExtractUInt(body, 'clocks', 'deletion', 'bound_s')) AS detail,"
         f" computed_at FROM {TABLE_STATS} WHERE {newest}"
-        " AND JSONExtractBool(body, 'deletion_incident')"
+        " AND parseDateTime64BestEffortOrNull("
+        "JSONExtractString(body, 'deletion_incident_at'), 3, 'UTC') <= now64(3)"
         " ORDER BY computed_at DESC, namespace, source_name"
         " LIMIT 1 BY namespace, source_id LIMIT {n:UInt32}",
         params={**scope_params, "org": org, "n": CARDS_FLEET_READ},

@@ -272,8 +272,8 @@ async def test_a_shared_source_past_its_deletion_bound_is_a_contract_incident(
     served: Any,
 ) -> None:
     """Two active shared sources and a removed one, each with a newest clocks row: the one
-    whose row raises the deletion incident is read, the one whose row does not is not, nor
-    the removed one, whose row outlives it."""
+    whose row raises the deletion incident by now is read, the one whose row raises it
+    only tomorrow is not, nor the removed one, whose row outlives it."""
     from server.core.ch import own_write_reads
     from server.knowledge.app import catalog
     from server.knowledge.domain.sources import KnowledgeSource
@@ -283,10 +283,10 @@ async def test_a_shared_source_past_its_deletion_bound_is_a_contract_incident(
     org, ns = unique_org("catalog-contract"), "support"
     at = datetime.now(UTC).replace(microsecond=0)
     rows = []
-    for name, incident, active in (
-        ("late", True, True),
-        ("prompt", False, True),
-        ("gone", True, False),
+    for name, incident_at, active in (
+        ("late", at - timedelta(hours=1), True),
+        ("prompt", at + timedelta(days=1), True),
+        ("gone", at - timedelta(hours=1), False),
     ):
         src = KnowledgeSource(
             org=org,
@@ -299,7 +299,7 @@ async def test_a_shared_source_past_its_deletion_bound_is_a_contract_incident(
         )
         await sources.insert_source(src)
         clock = {"at": None, "bound_s": 7200, "state": "behind"}
-        body = {"clocks": {"deletion": clock}, "deletion_incident": incident}
+        body = {"clocks": {"deletion": clock}, "deletion_incident_at": incident_at.isoformat()}
         rows.append(
             store.stat_row(
                 org,

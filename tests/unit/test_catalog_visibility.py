@@ -4,7 +4,6 @@ the catalogue builds from the caller's grants."""
 from __future__ import annotations
 
 import asyncio
-import itertools
 from typing import Any
 
 import pytest
@@ -17,41 +16,36 @@ MEMBER = Viewer(namespace_admin=False, platform_admin=False)
 ADMIN = Viewer(namespace_admin=True, platform_admin=False)
 PLATFORM = Viewer(namespace_admin=False, platform_admin=True)
 BOTH = Viewer(namespace_admin=True, platform_admin=True)
+VIEWERS = (MEMBER, ADMIN, PLATFORM, BOTH)
 
-
-def _expected(item_private: bool, mirrored: bool, admitted: bool, viewer: Viewer) -> str:
-    """The rule written out: an item every reader of the namespace sees is full; a mirrored
-    item is full when its access lists admit the reader, and to a platform admin; a
-    namespace admin sees any other by name; anyone else sees nothing."""
-    if not item_private and not mirrored:
-        return "full"
-    if viewer.platform_admin or (mirrored and admitted):
-        return "full"
-    return "name_only" if viewer.namespace_admin else "hidden"
+# The rule as a table: (item_private, mirrored, admitted) and what MEMBER, ADMIN, PLATFORM
+# and BOTH see. An item every reader of the namespace sees is full; a mirrored item is
+# full when its access lists admit the reader, and to a platform admin; a namespace admin
+# sees any other by name; anyone else sees nothing.
+RULE = {
+    (False, False, False): ("full", "full", "full", "full"),
+    (False, False, True): ("full", "full", "full", "full"),
+    (False, True, False): ("hidden", "name_only", "full", "full"),
+    (False, True, True): ("full", "full", "full", "full"),
+    (True, False, False): ("hidden", "name_only", "full", "full"),
+    (True, False, True): ("hidden", "name_only", "full", "full"),
+    (True, True, False): ("hidden", "name_only", "full", "full"),
+    (True, True, True): ("full", "full", "full", "full"),
+}
 
 
 @pytest.mark.parametrize(
-    ("item_private", "mirrored", "admitted", "viewer"),
-    list(
-        itertools.product(
-            (False, True), (False, True), (False, True), (MEMBER, ADMIN, PLATFORM, BOTH)
-        )
-    ),
+    ("item_private", "mirrored", "admitted", "viewer", "seen"),
+    [
+        (*inputs, v, seen)
+        for inputs, row in RULE.items()
+        for v, seen in zip(VIEWERS, row, strict=True)
+    ],
 )
 def test_visible_item_follows_the_rule(
-    item_private: bool, mirrored: bool, admitted: bool, viewer: Viewer
+    item_private: bool, mirrored: bool, admitted: bool, viewer: Viewer, seen: str
 ) -> None:
-    assert visible_item(item_private, mirrored, admitted, viewer) == _expected(
-        item_private, mirrored, admitted, viewer
-    )
-
-
-def test_a_mirrored_item_by_viewer() -> None:
-    assert visible_item(True, True, True, MEMBER) == "full"
-    assert visible_item(True, True, False, MEMBER) == "hidden"
-    assert visible_item(True, True, False, ADMIN) == "name_only"
-    assert visible_item(True, True, False, PLATFORM) == "full"
-    assert visible_item(False, False, False, MEMBER) == "full"
+    assert visible_item(item_private, mirrored, admitted, viewer) == seen
 
 
 def test_the_access_digest_keys_only_a_mirrored_list() -> None:

@@ -161,9 +161,11 @@ declared deletion bound at the caller's `deletion_max_s`.
 ### Clocks on a card
 
 The governance worker's catalogue leg computes each source's clocks at every refresh
-(`catalog_stats.clocks_of`), keeps them in the source's clocks row of
-`loom.knowledge_source_stats`, and `knowledge.catalog` answers them on its card
-([catalogue](../features/knowledge.md#catalogue)). The bounds come from the settings:
+(`catalog_stats.clocks_of`) and keeps them in the source's clocks row of
+`loom.knowledge_source_stats`. `knowledge.catalog` answers them on its card
+([catalogue](../features/knowledge.md#catalogue)) with each state judged again at read
+from the clock's time and bound (`catalog_stats.judged`), so a state never outlives the
+refresh that wrote it. The bounds come from the settings:
 content three times `knowledge_source_sync_interval_seconds`, permissions and
 discoverability `knowledge_source_acl_stale_seconds`, and deletion
 `knowledge_source_deletion_lag_max_seconds`, a worker source's
@@ -175,7 +177,8 @@ deletion clock. A source shown to every reader of its namespace flags it, and wi
 full listing within twice its bound is an `ops.incidents` incident of kind
 `source_contract` with reason `deletion_lag`; a source with no full listing yet is judged
 from when it was added, so a new one raises none before its first listing could
-complete.
+complete. The clocks row keeps from when the source raises it, and `ops.incidents`
+compares that time with its own, so the incident starts on time between refreshes.
 
 ## Native kinds
 

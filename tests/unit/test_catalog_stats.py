@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -129,6 +130,13 @@ def stores(monkeypatch: pytest.MonkeyPatch) -> _Stores:
 
 def _refresh(src: KnowledgeSource, **kw: Any) -> catalog_stats.RefreshResult:
     return asyncio.run(catalog_stats.refresh(src, **{"now": NOW, **kw}))
+
+
+def _raises_incident(body: dict[str, Any], at: datetime = NOW) -> bool:
+    """Whether a clocks row's source raises the deletion incident at `at`, as the
+    incidents read judges it."""
+    raw = body["deletion_incident_at"]
+    return raw is not None and datetime.fromisoformat(raw) <= at
 
 
 def test_a_channel_past_its_content_bound_reads_behind(stores: _Stores) -> None:
@@ -372,23 +380,31 @@ def test_clocks_by_source_class_with_no_full_listing(
     assert body["clocks"]["deletion"]["state"] == deletion
     assert body["clocks"]["permissions"]["state"] == permissions
     assert body["clocks"]["discoverability"]["state"] == "not_applicable"
-    assert body["deletion_incident"] is incident
+    assert _raises_incident(body) is incident
+    if not incident:
+        assert body["deletion_incident_at"] is None
 
 
 def test_the_deletion_incident_starts_at_twice_its_bound(stores: _Stores) -> None:
+    """The clocks row says from when the incident holds, so a read judges it at its own
+    time, with no refresh since."""
     bound = 86_400
-    for age, incident, state in [
-        (bound - 1, False, "current"),
-        (2 * bound - 1, False, "behind"),
-        (2 * bound + 1, True, "behind"),
+    for age, state in [
+        (bound - 1, "current"),
+        (2 * bound - 1, "behind"),
+        (2 * bound + 1, "behind"),
     ]:
-        stores.detail = {"full_listed_at": (NOW - timedelta(seconds=age)).isoformat()}
+        listed = NOW - timedelta(seconds=age)
+        stores.detail = {"full_listed_at": listed.isoformat()}
         stores.written.clear()
         _refresh(_source())
         body = stores.clocks()
         assert body["clocks"]["deletion"]["bound_s"] == bound
         assert body["clocks"]["deletion"]["state"] == state
-        assert body["deletion_incident"] is incident
+        starts = max(listed + timedelta(seconds=2 * bound), NOW)
+        assert datetime.fromisoformat(body["deletion_incident_at"]) == starts
+        assert _raises_incident(body) is (age > 2 * bound)
+        assert _raises_incident(body, starts)
 
 
 def test_a_new_source_raises_no_deletion_incident_before_a_listing_could_complete(
@@ -406,7 +422,8 @@ def test_a_new_source_raises_no_deletion_incident_before_a_listing_could_complet
         _refresh(_source(created_at=added))
         body = stores.clocks()
         assert body["clocks"]["deletion"]["at"] is None
-        assert body["deletion_incident"] is incident
+        assert _raises_incident(body) is incident
+        assert _raises_incident(body, max(added + timedelta(seconds=2 * bound), NOW))
 
 
 def test_the_deletion_bound_clamps_to_the_setting(
@@ -458,6 +475,17 @@ def test_nothing_is_written_until_the_fleet_runs_the_migration(
     monkeypatch.setattr(catalog_stats.ch, "get_client", lambda: object())
     assert asyncio.run(catalog_stats.require_stats_fleet()) is False
     assert asked == [catalog_stats.catalog_store.STATS_MIGRATION]
+
+
+def test_the_ttl_constant_is_the_tables() -> None:
+    """STANDS_MAX_S keeps a generation a day short of the table's TTL, which STATS_TTL_S
+    copies from its DDL."""
+    from tests.unit.schema_ddl import ddl
+
+    [days] = re.findall(
+        r"TTL toDateTime\(computed_at\) \+ toIntervalDay\((\d+)\)", ddl("knowledge_source_stats")
+    )
+    assert int(days) * 86_400 == catalog_stats.STATS_TTL_S
 
 
 def test_the_row_builder_holds_every_column_of_the_table() -> None:
