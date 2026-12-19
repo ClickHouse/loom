@@ -12,7 +12,7 @@ from uuid import uuid4
 import httpx
 import pytest
 
-from tests.integration._eventually import eventually
+from tests.integration._eventually import overrides_adopted
 from tests.integration._resources import unique_org
 
 
@@ -254,14 +254,11 @@ async def test_signed_search_permissions_follow_current_heads(mode, mint_test_to
             await mirrors.add_mirror(org, namespace, mirror)
             await mirrors.record_listing(org, mirror, source, "checked", now)
 
-            # A search keeps a namespace's sources for the runtime refresh interval, so the
-            # baseline is the first answer whose coverage names the registered source.
-            async def source_listed():
-                found = await search(outsider)
-                names = {s["name"] for s in found["coverage"].get("sources") or ()}
-                return found if "checked" in names else None
-
-            baseline = await eventually(source_listed, description="coverage names the source")
+            # Each server process keeps a namespace's sources for the runtime refresh
+            # interval, so the baseline is taken once every process's entry has expired.
+            await overrides_adopted()
+            baseline = await search(outsider)
+            assert [s["name"] for s in baseline["coverage"]["sources"]] == ["checked"]
             assert [r["source_uri"] for r in baseline["results"]] == ["ordinary:visible"]
             ordinary_list = await listing(outsider)
             assert [r["source_uri"] for r in ordinary_list["rows"]] == ["ordinary:visible"]
@@ -488,6 +485,8 @@ async def test_signed_search_permissions_follow_current_heads(mode, mint_test_to
             assert await inspect(owner) == inactive_inspect_baseline
             assert await download(owner) == inactive_download_baseline
             await sources.insert_source(registration)
+            # The searches while it was inactive kept no source; let those entries expire.
+            await overrides_adopted()
             assert (await get(owner))["found"]
             stale = now - timedelta(seconds=settings.knowledge_source_acl_stale_seconds + 1)
             await mirrors.record_listing(org, mirror, source, "checked", stale)
