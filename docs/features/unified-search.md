@@ -82,8 +82,8 @@ counts in `below_floor_dropped` ([read envelope](../reference/read-envelope.md#s
 account, with a link to the Connected accounts page, and `coverage.source_withheld` the sources an admin withheld;
 each note names a source, never an item of it or a count. `coverage.recheck_unavailable` names the served hits whose
 access could not be rechecked live, which leaves the answer complete. The knowledge section carries the notes of the
-search whose hits it serves, the wider search's when it searched again past rules promoted for another bot, and under a
-code scope the scoped repository's search's beside the base search's
+search whose hits it serves, the wider search's when it searched again past rules promoted for another bot, and, under
+a code scope, the notes of both the base search and the scoped repository's search
 ([source notes](../reference/read-envelope.md#source-notes-and-rechecks)). An empty answer, or one that is not
 complete, ends its summary with "An empty result is not evidence of absence."; the `loom_search` description tells an
 agent to read `coverage.summary` before it says nothing exists.

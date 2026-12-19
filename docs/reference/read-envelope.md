@@ -268,10 +268,13 @@ A note carries no item of the source, no title and no count, and a source is lis
 per reason. Either list makes the answer incomplete. `recheck_unavailable` names only hits
 the answer serves: each was admitted by its stored access list and is served as last
 synced, so it leaves `complete` alone, and a hit the recheck found the caller can no
-longer read is dropped with no trace in coverage. `search.query` and `knowledge.search`
-carry the notes of every search whose hits they serve: under a code scope the scoped
-repository's search beside the base search, and with `glossary` the glossary's pass
-beside the ordinary search once a passage of that pass is served.
+longer read is dropped with no trace in coverage. An answer served from several searches
+follows one rule per search. Under a code scope, `search.query` and `knowledge.search`
+carry the notes of the scoped repository's search beside the base search's whenever the
+repository search answered, whether or not one of its hits is served, so a repository
+source the caller must connect to read is named even when that search found nothing.
+With `glossary`, `knowledge.search` carries the notes of the glossary's pass beside the
+ordinary search's once a passage of the pass is served.
 
 ## Summary sentence
 

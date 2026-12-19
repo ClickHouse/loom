@@ -119,12 +119,22 @@ async def test_every_producer_on_one_render_reaches_the_answer(
     assert "_coverage_notes" not in dumped
 
 
+@pytest.mark.parametrize(
+    ("content", "held", "served"),
+    [
+        ("Annual recurring revenue is billed yearly.", False, True),
+        ("Revenue is billed yearly.", False, False),
+        ("Annual recurring revenue is billed yearly.", True, False),
+    ],
+    ids=["served", "no_whole_name", "already_held"],
+)
 async def test_the_glossary_pass_hands_the_notes_of_its_passages_to_the_answer(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, content: str, held: bool, served: bool
 ) -> None:
     """Fails when knowledge.search with `glossary` serves a passage of the glossary's pass
-    without that pass's notes, drops the ordinary search's, or adds the pass's to the
-    ordinary output's slot."""
+    without that pass's notes, keeps them when it serves none of its passages (each holds
+    no whole name or is already served), drops the ordinary search's, or adds the pass's
+    to the ordinary output's slot."""
     from datetime import UTC, datetime
     from types import SimpleNamespace
 
@@ -133,20 +143,24 @@ async def test_the_glossary_pass_hands_the_notes_of_its_passages_to_the_answer(
     from server.memory.app.search.term_leg import NamedDefinitions
     from server.memory.domain.definition_check import SharedDefinition
 
+    def passage() -> _SearchHit:
+        return _SearchHit(
+            source_uri="glossary-doc",
+            content=content,
+            chunk_idx=0,
+            tags=[],
+            distance=0.5,
+            similarity=0.5,
+            namespace="team",
+        )
+
     handbook = SourceNote(name="Handbook", namespace="team")
     ordinary = _sourced(_output("pruned"), [CURRENT])
+    ordinary.results = [passage()] if held else []
     ordinary._coverage_notes.add(CoverageNotes(sources=[("source_withheld", handbook)]))
-    passage = _SearchHit(
-        source_uri="glossary-doc",
-        content="Annual recurring revenue is billed yearly.",
-        chunk_idx=0,
-        tags=[],
-        distance=0.5,
-        similarity=0.5,
-        namespace="team",
-    )
-    found = KnowledgeSearchOutput(results=[passage], embedding_model="m")
+    found = KnowledgeSearchOutput(results=[passage()], embedding_model="m")
     found._coverage_notes.add(CoverageNotes(rechecked=1, recheck_unavailable=["r1"]))
+    discarded: list[bool] = []
     arr = SharedDefinition(
         "definition/arr",
         {"term": "annual recurring revenue", "aliases": ["ARR"]},
@@ -175,7 +189,7 @@ async def test_the_glossary_pass_hands_the_notes_of_its_passages_to_the_answer(
         return None
 
     async def run(request: Any, plan: Any) -> Any:
-        return SimpleNamespace(output=found, proofs=None)
+        return SimpleNamespace(output=found, proofs=None, discard=lambda: discarded.append(True))
 
     monkeypatch.setattr(knowledge_search, "_ordinary_search", ordinary_search)
     monkeypatch.setattr(glossary_search, "compared_namespaces", compared)
@@ -186,8 +200,10 @@ async def test_the_glossary_pass_hands_the_notes_of_its_passages_to_the_answer(
     answer = await knowledge_search.handle_knowledge_search(
         _input(query="what is our ARR", glossary=True, coverage="full")
     )
-    assert [h.source_uri for h in answer.results] == ["glossary-doc"]
+    assert [h.source_uri for h in answer.results] == (["glossary-doc"] if served or held else [])
     assert answer.coverage is not None
     assert answer.coverage.source_withheld == [handbook]
-    assert (answer.coverage.rechecked, answer.coverage.recheck_unavailable) == (1, ["r1"])
+    noted = (answer.coverage.rechecked, answer.coverage.recheck_unavailable)
+    assert noted == ((1, ["r1"]) if served else (None, []))
+    assert discarded == ([] if served else [True])  # its proofs and notes go back
     assert ordinary._coverage_notes.recheck_unavailable == []

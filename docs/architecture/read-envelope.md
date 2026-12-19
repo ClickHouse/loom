@@ -68,9 +68,12 @@ A read hands its notes to the builder in one `CoverageNotes` slot per answer:
 `SectionResult.notes` for a `search.query` section, `KnowledgeSearchOutput._coverage_notes`
 for a knowledge search. Several reads can note one answer, so each extends the slot with
 `CoverageNotes.add` and none assigns it. A copy of an output shares its slot, so an
-answer that serves the hits of several searches (a code scope's repository search beside
-the base search, the glossary's pass beside the ordinary search) takes a new slot that
-joins theirs (`CoverageNotes.joined`). The notes' words (`NOTE_WORDS`, `recheck_words`)
+answer built from several searches takes a new slot that joins theirs
+(`CoverageNotes.joined`). A code scope's merged answer joins the repository search's
+notes whenever that search answered, even when none of its hits is served, so a
+repository source the caller must connect to read is still named; the glossary's pass
+joins its notes only once one of its passages is served, and otherwise discards them
+with its proofs. The notes' words (`NOTE_WORDS`, `recheck_words`)
 are in `read_envelope.py` with no port: every view renders them inside `summary`.
 
 ## Why the module is pure
