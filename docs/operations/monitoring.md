@@ -259,7 +259,9 @@ admin reads every one). A failed sync turn is not an incident and never by itsel
 Loom's own health. A source whose deletion clock is past its contract is: the
 `source_contract` incident above, read beside the failing sources and cached as long, under
 its own `LOOM_READINESS_CHECK_TIMEOUT_S`: a contract read that failed or ran past it is
-named in `degraded` on every answer that serves it, and the failing sources still answer. The
+named in `degraded` on every answer that serves it, and the failing sources still answer.
+When the caller's collection grants, or whether it reads the org whole, could not be read,
+neither read runs and both are named there. The
 `knowledge_source_sync` worker becomes a `worker` incident after 3 failed passes in a
 row, like any worker. A pass fails when it fails outright (its source list or registry
 unread, or past its deadline), or when a leg of it fails for most of the orgs it

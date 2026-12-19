@@ -61,7 +61,6 @@ class _Phase:
         self.marks: dict[str, str] = {}  # ownership tag: its copies' mark
         self.events: list[str] = []
         self.tags: list[str] = []
-        self.only_due: list[bool] = []
         self.counted: dict[str, Any] = {}  # source: the count its visit was handed
         self.read_counts: list[bool] = []  # whether each refresh may count its own copies
         self.failures: list[tuple[str, str]] = []
@@ -70,7 +69,7 @@ class _Phase:
         self.count_slow: dict[str, float] = {}  # seconds a copy namespace's count read takes
         self.busy: set[str] = set()
         self.slow: dict[str, float] = {}  # seconds a source's refresh takes
-        self.clock_reads: list[str] = []
+        self.clock_reads: list[list[str]] = []  # the orgs each clocks read names
         self.count_reads: list[tuple[str, list[str]]] = []
         self.count_log: list[str] = []  # each count read's start and end, in order
 
@@ -78,9 +77,13 @@ class _Phase:
             assert migration == catalog_store.STATS_MIGRATION
             return self.fleet
 
-        async def newest_clocks(org: str) -> dict[tuple[str, str], Any]:
-            self.clock_reads.append(org)
-            return {k: (at, self.bodies.get(k, "{}")) for k, at in self.newest.items()}
+        async def newest_clocks(orgs: Any) -> dict[tuple[str, str, str], Any]:
+            self.clock_reads.append(list(orgs))
+            return {
+                (ORG, *k): (at, self.bodies.get(k, "{}"))
+                for k, at in self.newest.items()
+                if ORG in orgs
+            }
 
         async def copies_marks(org: str, namespace: str, tags: Any) -> dict[str, str]:
             return {t: self.marks.get(t, "1:1") for t in tags}
@@ -100,19 +103,17 @@ class _Phase:
             src: KnowledgeSource,
             *,
             now: datetime,
-            only_due: bool = False,
             counted: Any = None,
             read_counts: bool = True,
         ) -> Any:
             self.events.append(f"refresh:{src.name}")
             self.read_counts.append(read_counts)
             self.tags.append(current_query_tag())
-            self.only_due.append(only_due)
             self.counted[src.name] = counted
             self.clock.advance(self.slow.get(src.name, 0.0))
             if src.name in self.failing:
                 raise OverloadedError("the stats write failed")
-            return catalog_stats.RefreshResult(rows=1, counts="read")
+            return 1
 
         @contextlib.asynccontextmanager
         async def cluster_lease(name: str, *, ttl_s: float) -> AsyncIterator[None]:
@@ -161,8 +162,17 @@ def test_missing_rows_go_first_then_the_oldest_and_a_fresh_one_is_left(phase: _P
     assert phase.events == ["refresh:missing", "refresh:older", "refresh:old"]
     assert tally.refreshed == 3 and not tally.behind
     assert set(phase.tags) == {catalog_stats.ROUTE}
-    assert phase.only_due == [True] * 3  # read again under the lease
-    assert phase.clock_reads == [ORG]
+    assert phase.clock_reads == [[ORG]]
+
+
+def test_one_clocks_read_serves_the_owners_of_every_org(phase: _Phase) -> None:
+    """The newest clocks rows of every org the pass serves come from one statement, read
+    before the refresh window is spent, however many orgs there are."""
+    phase.newest = {(NS, "id-fresh"): NOW}
+    owners = [_owner("fresh"), _owner("other", org="globex"), _owner("third", org="initech")]
+    tally = phase.run(owners)
+    assert phase.clock_reads == [[ORG, "globex", "initech"]]
+    assert phase.events == ["refresh:other", "refresh:third"] and tally.refreshed == 2
 
 
 def test_one_count_read_per_copy_namespace_serves_every_due_visit(phase: _Phase) -> None:
@@ -341,7 +351,7 @@ def test_a_mirrored_turn_refreshes_its_source_when_due(
     monkeypatch.setattr(catalog_leg, "due", lambda w, state, now: False)
     src = _source("private", access=MIRRORED_ACCESS, mirror=MIRROR)
     asyncio.run(catalog_leg.in_turn(src, pass_end=phase.clock.t + 600))
-    assert phase.events == ["refresh:private"] and phase.only_due == [True]
+    assert phase.events == ["refresh:private"]
     assert phase.read_counts == [True]  # a mirror's turn counts its own copies
 
     phase.failing = {"private"}

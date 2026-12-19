@@ -572,6 +572,7 @@ async def test_an_org_admin_with_a_restricted_namespace_hidden_reads_no_counts(
     assert degradations.current() == [
         "ops.incidents: requests_unread (ClassificationUnavailable)",
         "ops.incidents: sources_unread (ClassificationUnavailable)",
+        "ops.incidents: source_contract_unread (ClassificationUnavailable)",
     ]
 
     degradations.begin()
@@ -592,6 +593,7 @@ async def test_an_org_admin_with_a_restricted_namespace_hidden_reads_no_counts(
         assert degradations.current() == [
             f"ops.incidents: requests_unread ({kind})",
             f"ops.incidents: sources_unread ({kind})",
+            f"ops.incidents: source_contract_unread ({kind})",
         ]
     hidden.side_effect = None
     assert ch.statements("sli_minute") == ch.statements("loom.code_index_state") == []
@@ -621,6 +623,7 @@ async def test_an_org_admin_reading_by_its_reach_reads_counts_only_with_no_repos
     assert degradations.current() == [
         "ops.incidents: requests_unread (ClassificationUnavailable)",
         "ops.incidents: sources_unread (ClassificationUnavailable)",
+        "ops.incidents: source_contract_unread (ClassificationUnavailable)",
     ]
     assert ch.statements("sli_minute") == ch.statements("loom.code_index_state") == []
 
@@ -929,7 +932,11 @@ async def test_an_unread_collection_reach_answers_unread(monkeypatch, down) -> N
 
     assert (out.sources.read, out.sources.failing, out.sources.sample) == ("unread", 0, [])
     assert ch.statements("loom.code_index_state") == []
-    assert [n.split(" (")[0] for n in degradations.current()] == ["ops.incidents: sources_unread"]
+    assert ch.statements("loom.knowledge_source_stats") == []
+    assert [n.split(" (")[0] for n in degradations.current()] == [
+        "ops.incidents: sources_unread",
+        "ops.incidents: source_contract_unread",
+    ]
 
 
 @pytest.mark.asyncio
@@ -951,7 +958,11 @@ async def test_a_collection_reach_slower_than_a_readiness_check_answers_unread(
 
     assert (out.sources.read, out.sources.failing, out.sources.sample) == ("unread", 0, [])
     assert ch.statements("loom.code_index_state") == []
-    assert [n.split(" (")[0] for n in degradations.current()] == ["ops.incidents: sources_unread"]
+    assert ch.statements("loom.knowledge_source_stats") == []
+    assert [n.split(" (")[0] for n in degradations.current()] == [
+        "ops.incidents: sources_unread",
+        "ops.incidents: source_contract_unread",
+    ]
 
 
 @pytest.mark.asyncio

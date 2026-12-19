@@ -33,7 +33,7 @@ import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any, Literal, get_args
+from typing import Any, get_args
 
 from server.auth import machines
 from server.core import ch
@@ -462,17 +462,6 @@ async def count_owners(
     return out
 
 
-# How a refresh came by the count its clocks row names: read now, kept from the last one,
-# expired (the last no longer stands), or too_many groups; '' when nothing was refreshed.
-CountOutcome = Literal["", "read", "kept", "expired", "too_many"]
-
-
-@dataclass(frozen=True, slots=True)
-class RefreshResult:
-    rows: int = 0  # rows the generation wrote
-    counts: CountOutcome = ""
-
-
 async def _state(src: KnowledgeSource, at: str) -> dict[str, Any]:
     """The source's sync state: a mirrored source's own row under its mirror and id, else
     its namespace row. A failed read raises: nothing is written for the source."""
@@ -512,26 +501,25 @@ async def refresh(
     src: KnowledgeSource,
     *,
     now: datetime,
-    only_due: bool = False,
     counted: Counted | None = None,
     read_counts: bool = True,
-) -> RefreshResult:
+) -> int:
     """One generation of the source's rows, in its copies' namespace (`domain.home`): its
-    items, its copies counted when due, and its clocks. `counted` is a count the caller
-    read for it; without one, `read_counts` counts the copies here when their count is due.
-    `only_due` refreshes nothing when its newest clocks row is younger than
-    REFRESH_AFTER_S. A source whose copies have no known namespace writes nothing."""
+    items, its copies counted when due, and its clocks; the rows it wrote. `counted` is a
+    count the caller read for it; without one, `read_counts` counts the copies here when
+    their count is due. A source whose newest clocks row is younger than REFRESH_AFTER_S,
+    or whose copies have no known namespace, writes nothing."""
     owner = catalog_tags.source_owner(src)
     if owner is None:
-        return RefreshResult()
+        return 0
     at = owner.copies[0]
     mirrored = src.access != NAMESPACE_ACCESS
     now = now.replace(microsecond=now.microsecond // 1000 * 1000)  # the column's precision
     newest = (await catalog_store.newest_clocks_of(src.org, [at], [src.source_id])).get(
         (at, src.source_id)
     )
-    if only_due and not refresh_due(newest[0] if newest else None, now):
-        return RefreshResult()
+    if not refresh_due(newest[0] if newest else None, now):
+        return 0
     before = standing(newest[1]) if newest else Standing()
     detail = await _state(src, at)
     clocks = clocks_of(src, detail, listed_at=await _listed_at(src, at), now=now)
@@ -574,9 +562,8 @@ async def refresh(
         found = await count_owners(src.org, at, [(owner, before.counts)], now)
         counted = found.get(src.source_id)
     last = kept(before.counts, now)
-    result: CountOutcome = "kept" if last is before.counts else "expired"
     if counted is not None and counted.groups is None:
-        last, result = CountRead(counted.read_at, counted.mark, None), "too_many"
+        last = CountRead(counted.read_at, counted.mark, None)  # too many groups
     elif counted is not None and counted.groups is not None:
         counts = [row("count", **c) for c in count_stats(counted.groups, mirrored=mirrored)]
         count_digest = digest(counts)
@@ -584,7 +571,7 @@ async def refresh(
         if rewrite_due(generation, count_digest, now):
             out += counts
             generation = Generation(now, count_digest)
-        last, result = CountRead(counted.read_at, counted.mark, generation), "read"
+        last = CountRead(counted.read_at, counted.mark, generation)
 
     body = clocks_body(
         clocks,
@@ -597,4 +584,4 @@ async def refresh(
     for name in CLOCKS:
         if (clock := getattr(clocks, name)).at is not None:
             record_source_clock_lag(name, (now - as_aware_utc(clock.at)).total_seconds())
-    return RefreshResult(rows=len(out), counts=result)
+    return len(out)

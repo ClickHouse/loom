@@ -485,10 +485,33 @@ def test_items_are_described_first_then_by_documents(world: _World) -> None:
     }
     card = _card(_ask(), "chat")
     assert [i.key for i in card.items] == ["channel:c", "channel:b", "channel:a"]
-    assert card.items[0].description == "Policies." and card.items[0].tags == ["family:policy"]
+    assert card.items[0].description == "Policies."
+    assert card.items[0].tags == ["family:policy", "channel:gamma"]
     assert card.description == "Team chat." and card.tags == ["family:docs"]
     assert card.documents == 12 and card.authority == "authoritative"
     assert _card(_ask(), "private").authority == "unrated"
+
+
+def test_a_channel_carries_the_facet_tag_its_copies_carry(world: _World) -> None:
+    """A chat channel's tags end with the `channel:` tag a write gives its copies, shaped
+    from its name as `card_tags.managed` shapes it, or from its id when it has none; an
+    item shown by name and a folder carry none."""
+    world.stats += [
+        _row(SHARED, "item", NS, item_key="channel:d", item_name="Launch Room, EU"),
+        _row(SHARED, "item", NS, item_key="channel:e"),
+    ]
+    tags = {i.key: i.tags for i in _card(_ask(), "chat").items}
+    assert tags["channel:a"] == ["channel:alpha"]
+    assert tags["channel:d"] == ["channel:launchroomeu"]
+    assert tags["channel:e"] == ["channel:e"]
+
+    world.admin = {NS}
+    [item] = _card(_ask(), "private").items
+    assert item.visibility == "name_only" and item.tags == []
+
+    world.sources[NS] = [FOLDERS]
+    world.stats = _folder_rows(FOLDERS, NS)
+    assert all(i.tags == [] for i in _card(_ask(), "handbook").items)
 
 
 def test_a_hidden_instruction_is_left_out_and_named_to_an_admin_who_asks(world: _World) -> None:

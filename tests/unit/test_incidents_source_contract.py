@@ -139,6 +139,37 @@ async def test_a_failed_read_leaves_the_kind_out_and_the_rest_answers(monkeypatc
 
 
 @pytest.mark.asyncio
+async def test_a_contract_read_that_never_runs_is_named_unread(monkeypatch, active) -> None:
+    """The caller's collection reach, or whether it reads the org whole, cannot be read:
+    the contract read does not run, and the answer names it unread beside the sources, so
+    `status` reading `ok` never passes off unread incidents as none."""
+    monkeypatch.setattr(sharing, "readable", AsyncMock(side_effect=RuntimeError("tree unread")))
+    ch = _ch(monkeypatch, contract=[LAG])
+
+    out = await _incidents()
+
+    assert out.incidents == [] and out.sources.read == "unread"
+    assert ch.statements("loom.knowledge_source_stats") == []
+    assert [n.split(" (")[0] for n in degradations.current()] == [
+        "ops.incidents: sources_unread",
+        "ops.incidents: source_contract_unread",
+    ]
+
+    degradations.begin()
+    hidden = AsyncMock(return_value=(["*"], False))  # the restricted set is unread
+    monkeypatch.setattr("server.auth.context.restricted_hidden", hidden)
+    out = await _incidents()
+
+    assert out.incidents == [] and (out.requests, out.sources.read) == ("unread", "unread")
+    assert ch.statements("loom.knowledge_source_stats") == []
+    assert degradations.current() == [
+        "ops.incidents: requests_unread (ClassificationUnavailable)",
+        "ops.incidents: sources_unread (ClassificationUnavailable)",
+        "ops.incidents: source_contract_unread (ClassificationUnavailable)",
+    ]
+
+
+@pytest.mark.asyncio
 async def test_a_cached_failed_read_is_named_on_every_answer_that_serves_it(
     monkeypatch, active
 ) -> None:

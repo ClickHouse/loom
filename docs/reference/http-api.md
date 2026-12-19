@@ -532,8 +532,8 @@ error's kind only; the full text is in the server log.
     names;
   - 5 seconds: `ops.incidents`' ClickHouse ping, worker streaks and the org's request
     counts; 60 seconds: its failing sources and its `source_contract` incidents per
-    collection reach, read together. A read that failed is cached as long, and named on
-    every answer that serves it.
+    collection reach, read side by side, each cached on its own. A read that failed is
+    cached as long, and named on every answer that serves it.
 - A later page of `code.search`, `code.grep` or `memory.search` names the entries of the
   run that ranked its pool. What each page reads for itself (the risk block, context
   lines, definitions, tags, bodies) it notes on its own.

@@ -444,6 +444,30 @@ class StatRow(TypedDict):
     body: str
 
 
+class ShownStat(TypedDict):
+    """What a catalogue read takes of an item or a count row: the columns that place it
+    and those its card shows, of item rows and of count rows."""
+
+    namespace: str
+    source_id: str
+    kind: str
+    item_key: str
+    item_name: str
+    item_private: bool
+    follow_state: str
+    confirmation: str
+    listing_state: str
+    content_state: str
+    content_at: datetime | None
+    access_json: str
+    documents: int
+    oldest_at: datetime | None
+    newest_at: datetime | None
+
+
+SHOWN_COLUMNS = tuple(ShownStat.__annotations__)
+
+
 def stat_row(
     org: str,
     namespace: str,
@@ -513,16 +537,20 @@ async def count_rows(
 async def copies_marks(
     org: str, namespace: str, tags: Sequence[str], *, ch: _CHClient | None = None
 ) -> dict[str, str]:
-    """{ownership tag: its mark} of each of `tags`: how many rows of `namespace` carry the
-    tag and their newest row version, as one word, '0:0' for a tag no row carries. A write
-    or a delete of an owner's copies moves its mark and no other owner's, so copies counted
-    under the same mark are counted again only when their own moved. One read of the
-    namespace, which the tags' skipping index narrows; no FINAL: two columns of its rows."""
+    """{ownership tag: its mark} of each of `tags`: how many addresses of `namespace` have
+    a row that carries the tag and the newest version of those rows, as one word, '0:0'
+    for a tag no row carries. A write of an owner's copy adds a newer version and a purge
+    of one takes its address away, so either moves its mark and no other owner's, and
+    copies counted under the same mark are counted again only when their own moved. A
+    merge that drops the older versions of a copy that still carries the tag keeps its
+    address and its newest version, so the mark stays. One read of the namespace, which
+    the tags' skipping index narrows; no FINAL, which neither value needs."""
     wanted = sorted(set(tags))
     if not wanted:
         return {}
     rows = await (ch or _default_client()).query_all(
-        "SELECT owner_tag, count() AS n, max(version) AS newest FROM loom.documents"
+        "SELECT owner_tag, uniqExact(source_uri) AS n, max(version) AS newest"
+        " FROM loom.documents"
         " ARRAY JOIN arrayFilter(t -> has({tags:Array(String)}, t), tags) AS owner_tag"
         " WHERE org = {org:String} AND namespace = {ns:String}"
         " AND hasAny(tags, {tags:Array(String)})"
@@ -533,25 +561,21 @@ async def copies_marks(
     return {tag: found.get(tag, "0:0") for tag in wanted}
 
 
-def _stat(row: Mapping[str, Any]) -> StatRow:
-    return cast("StatRow", {c: row[c] for c in STAT_COLUMNS})
-
-
 # A generation of one source's rows of one kind: (namespace, source id, kind, computed_at).
 GenerationKey = tuple[str, str, StatKind, datetime]
 
 
 async def read_stats(
     org: str, generations: Sequence[GenerationKey], *, ch: _CHClient | None = None
-) -> list[StatRow]:
-    """The rows of `generations`, each named by its exact key, which the source's newest
-    clocks row holds (`newest_clocks_of`), in key order: at most STATS_READ_MAX + 1, so
-    the caller tells a read STATS_READ_MAX cut."""
+) -> list[ShownStat]:
+    """The SHOWN_COLUMNS of the rows of `generations`, each named by its exact key, which
+    the source's newest clocks row holds (`newest_clocks_of`), in key order: at most
+    STATS_READ_MAX + 1, so the caller tells a read STATS_READ_MAX cut."""
     if not generations:
         return []
     keys = sorted(set(generations))
     rows = await (ch or _default_client()).query_all(
-        f"SELECT {', '.join(STAT_COLUMNS)} FROM {TABLE_STATS} FINAL"
+        f"SELECT {', '.join(SHOWN_COLUMNS)} FROM {TABLE_STATS} FINAL"
         " WHERE org = {org:String} AND namespace IN {nss:Array(String)}"
         " AND source_id IN {ids:Array(String)} AND kind IN {kinds:Array(String)}"
         " AND (namespace, source_id, kind, computed_at)"
@@ -567,7 +591,7 @@ async def read_stats(
             "limit": STATS_READ_MAX + 1,
         },
     )
-    return [_stat(r) for r in rows]
+    return cast("list[ShownStat]", rows)
 
 
 # A source's newest clocks row: when it was written and its body.
@@ -575,14 +599,15 @@ Clocked = tuple[datetime, str]
 
 
 def _newest_clocks_where(where: str) -> str:
-    """A WHERE clause that keeps the newest clocks row of each (namespace, source id) that
-    `where` keeps: the newest times are found over the key's columns, then the body is read
-    of those rows alone, never of the older rows the TTL keeps."""
-    clocks = f"org = {{org:String}} AND kind = 'clocks' AND {where}"
+    """A WHERE clause that keeps the newest clocks row of each (org, namespace, source id)
+    that `where`, which names the orgs, keeps: the newest times are found over the key's
+    columns, then the body is read of those rows alone, never of the older rows the TTL
+    keeps."""
+    clocks = f"kind = 'clocks' AND {where}"
     return (
-        f"{clocks} AND (namespace, source_id, computed_at) IN ("
-        f"SELECT namespace, source_id, max(computed_at) FROM {TABLE_STATS} WHERE {clocks}"
-        " GROUP BY namespace, source_id)"
+        f"{clocks} AND (org, namespace, source_id, computed_at) IN ("
+        f"SELECT org, namespace, source_id, max(computed_at) FROM {TABLE_STATS} WHERE {clocks}"
+        " GROUP BY org, namespace, source_id)"
     )
 
 
@@ -591,15 +616,19 @@ def _newest_clocks_sql(where: str) -> str:
     # token, so ClickHouse keeps one copy, and two refreshes of a source, one after the
     # other under its lease, never share a computed_at.
     return (
-        f"SELECT namespace, source_id, computed_at, body FROM {TABLE_STATS}"
+        f"SELECT org, namespace, source_id, computed_at, body FROM {TABLE_STATS}"
         f" WHERE {_newest_clocks_where(where)}"
-        " LIMIT 1 BY namespace, source_id LIMIT {limit:UInt32}"
+        " LIMIT 1 BY org, namespace, source_id LIMIT {limit:UInt64}"
     )
 
 
-def _clocked(rows: Sequence[Mapping[str, Any]]) -> dict[tuple[str, str], Clocked]:
+def _clocked(rows: Sequence[Mapping[str, Any]]) -> dict[tuple[str, str, str], Clocked]:
     return {
-        (str(r["namespace"]), str(r["source_id"])): (r["computed_at"], str(r["body"])) for r in rows
+        (str(r["org"]), str(r["namespace"]), str(r["source_id"])): (
+            r["computed_at"],
+            str(r["body"]),
+        )
+        for r in rows
     }
 
 
@@ -616,7 +645,10 @@ async def newest_clocks_of(
     if not namespaces or not source_ids:
         return {}
     rows = await (ch or _default_client()).query_all(
-        _newest_clocks_sql("namespace IN {nss:Array(String)} AND source_id IN {ids:Array(String)}"),
+        _newest_clocks_sql(
+            "org = {org:String} AND namespace IN {nss:Array(String)}"
+            " AND source_id IN {ids:Array(String)}"
+        ),
         params={
             "org": org,
             "nss": sorted(set(namespaces)),
@@ -624,18 +656,23 @@ async def newest_clocks_of(
             "limit": len(set(namespaces)) * len(set(source_ids)),
         },
     )
-    return _clocked(rows)
+    return {key[1:]: clocked for key, clocked in _clocked(rows).items()}
 
 
-async def newest_clocks(org: str, *, ch: _CHClient | None = None) -> dict[tuple[str, str], Clocked]:
-    """{(namespace, source id): newest clocks row} of every source of the org shown to
-    every reader of its namespace, within the table's TTL: when each was last refreshed
-    and when its copies were last counted. A mirror's rows are not read: the governance
-    pass, whose figures are public, never reaches one. One statement over the key's
-    prefix."""
+async def newest_clocks(
+    orgs: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[tuple[str, str, str], Clocked]:
+    """{(org, namespace, source id): newest clocks row} of every source of `orgs` shown
+    to every reader of its namespace, within the table's TTL: when each was last
+    refreshed and when its copies were last counted. A mirror's rows are not read: the
+    governance pass, whose figures are public, never reaches one. One statement over the
+    key's prefix, bounded at STATS_SOURCES_READ_MAX rows for each org asked."""
+    wanted = sorted(set(orgs))
+    if not wanted:
+        return {}
     rows = await (ch or _default_client()).query_all(
-        _newest_clocks_sql("namespace = home_namespace"),
-        params={"org": org, "limit": STATS_SOURCES_READ_MAX},
+        _newest_clocks_sql("org IN {orgs:Array(String)} AND namespace = home_namespace"),
+        params={"orgs": wanted, "limit": STATS_SOURCES_READ_MAX * len(wanted)},
     )
     return _clocked(rows)
 
@@ -666,7 +703,9 @@ async def contract_incidents(
     (`collection_clause`), Loom's text, never a caller's. Whether each source is still
     active is the caller's to read, which cuts the rows to its own bound once the
     inactive ones are left out."""
-    newest = _newest_clocks_where(f"namespace = home_namespace AND {not_reserved_sql()}{scope}")
+    newest = _newest_clocks_where(
+        f"org = {{org:String}} AND namespace = home_namespace AND {not_reserved_sql()}{scope}"
+    )
     rows = await (ch or _default_client()).query_all(
         "SELECT namespace, source_id, source_name, 'deletion_lag' AS reason,"
         " toString(JSONExtractUInt(body, 'clocks', 'deletion', 'bound_s')) AS detail,"

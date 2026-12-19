@@ -5,6 +5,7 @@ the dump declares, and the reads and deletes, every value bound as a parameter."
 from __future__ import annotations
 
 import re
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -286,12 +287,43 @@ async def test_the_copies_marks_are_one_read_with_a_mark_per_ownership_tag(
     assert marks == {"source:a": "3:70", "source:b": "0:0"}  # a tag no row carries
     (read,) = ch.statements("FROM loom.documents")
     assert "FINAL" not in read.sql and "GROUP BY owner_tag" in read.sql
+    # Distinct addresses, which a merge of a copy's older versions leaves as they were.
+    assert "uniqExact(source_uri) AS n" in read.sql
     assert read.params == {
         "org": "acme",
         "ns": "support",
         "tags": ["source:a", "source:b"],
         "n": 2,
     }
+
+
+async def test_the_newest_clocks_of_every_org_are_one_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The governance pass reads the newest clocks row of every source of every org it
+    serves in one statement, bounded per org asked."""
+    at = datetime(2026, 3, 2, 12, 0, tzinfo=UTC)
+    row = {"org": "globex", "namespace": "sales", "source_id": "s_1", "computed_at": at}
+    ch = RecordingCH().on(f"FROM {store.TABLE_STATS}", [{**row, "body": "{}"}])
+    ch.install(monkeypatch)
+    found = await store.newest_clocks(["globex", "acme", "acme"])
+    assert found == {("globex", "sales", "s_1"): (at, "{}")}
+    (read,) = ch.statements(store.TABLE_STATS)
+    assert read.params == {"orgs": ["acme", "globex"], "limit": 2 * store.STATS_SOURCES_READ_MAX}
+    assert "org IN {orgs:Array(String)}" in read.sql and "namespace = home_namespace" in read.sql
+    assert "GROUP BY org, namespace, source_id" in read.sql
+    assert await store.newest_clocks([]) == {}
+    assert len(ch.statements(store.TABLE_STATS)) == 1  # no org, no statement
+
+
+async def test_a_stats_read_takes_the_columns_a_card_shows(monkeypatch: pytest.MonkeyPatch) -> None:
+    ch = RecordingCH().on(f"FROM {store.TABLE_STATS}", []).install(monkeypatch)
+    at = datetime(2026, 3, 2, 12, 0, tzinfo=UTC)
+    await store.read_stats("acme", [("support", "s_1", "count", at)])
+    (read,) = ch.statements(store.TABLE_STATS)
+    assert read.sql.startswith(f"SELECT {', '.join(store.SHOWN_COLUMNS)} FROM")
+    assert set(store.SHOWN_COLUMNS) < set(store.STAT_COLUMNS)
+    assert not {"body", "home_namespace", "source_name"} & set(store.SHOWN_COLUMNS)
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")

@@ -253,7 +253,8 @@ class CatalogItem(BaseModel):
     # The admin's description of the item; null when none is set, a refusing lint finding
     # holds now, or the item is name_only.
     description: str | None = None
-    # The admin's tags of the item; [] when name_only.
+    # The admin's tags of the item, then for a chat channel the channel:<name> facet its
+    # copies carry, which knowledge.search filters by; [] when name_only.
     tags: list[str] = Field(default_factory=list)
     # Its copies the caller may read; null when name_only, when they were not counted, or
     # for an item no copy's address names, such as a folder, whose copies count on the

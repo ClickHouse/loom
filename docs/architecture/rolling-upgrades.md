@@ -11058,9 +11058,11 @@ in ClickHouse as before.
      `knowledge.catalog`; the `ops.incidents` kind `source_contract`): N writes a
      source's item, count and clocks rows from the governance pass and at the end of a
      mirrored source's sync turn, and writes nothing until every live replica runs
-     migration 297 (`machines.fleet_at(STATS_MIGRATION)`,
+     migration 297 (`machines.fleet_state(client, STATS_MIGRATION)`,
      `catalog_stats.require_stats_fleet`): N-1's namespace erasure has no statement for
-     the table, so a row written beside it could outlive the namespace's erasure. Reads
+     the table, so a row written beside it could outlive the namespace's erasure.
+     Heartbeats that cannot be read write nothing too, and the pass notes them as a
+     failed read rather than a fleet still behind. Reads
      need only N's schema, so before the mark `knowledge.catalog` finds no rows and its
      cards carry no items, counts or clocks until the first refresh. A clocks body N
      cannot read stands for no generation, and the next refresh writes both again. N-1

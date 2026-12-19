@@ -50,6 +50,7 @@ from server.knowledge.app import source_access as access
 from server.knowledge.app.source_access import AccessSet
 from server.knowledge.domain import card_tags, kinds, modes
 from server.knowledge.domain.catalog_card import (
+    CHANNEL_ITEM,
     ShownVisibility,
     Viewer,
     counted_per_item,
@@ -73,7 +74,7 @@ from server.knowledge.domain.sources import (
 )
 from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store import sources as source_store
-from server.knowledge.store.catalog import GenerationKey, StatKind, StatRow
+from server.knowledge.store.catalog import GenerationKey, ShownStat, StatKind
 from server.observability import degradations
 from server.observability.metrics import record_catalog_request
 from server.operations.base import Role
@@ -139,8 +140,8 @@ class _Stats:
     names (`catalog_stats.Standing`)."""
 
     body: str = "{}"
-    items: list[StatRow] = field(default_factory=list)
-    counts: list[StatRow] = field(default_factory=list)
+    items: list[ShownStat] = field(default_factory=list)
+    counts: list[ShownStat] = field(default_factory=list)
     counted: bool = False  # a count generation stands and its rows were read whole
 
 
@@ -405,7 +406,7 @@ def _facet_prefixes(src: KnowledgeSource) -> list[str]:
 
 
 def _item_states(
-    row: StatRow, clocks: modes.Clocks | None, mirrored: bool, now: datetime
+    row: ShownStat, clocks: modes.Clocks | None, mirrored: bool, now: datetime
 ) -> tuple[str, str]:
     """An item's listing and content states judged at `now` from its source's clocks
     (`_judged_clocks`), so neither outlives the refresh that wrote the row; the row's own
@@ -419,18 +420,20 @@ def _item_states(
 
 
 def _item(
-    row: StatRow,
-    shown: Sequence[StatRow],
+    row: ShownStat,
+    shown: Sequence[ShownStat],
     visibility: ShownVisibility,
     summary: SourceCardSummary,
     counted: bool,
     states: tuple[str, str],
+    channel_facet: bool,
 ) -> CatalogItem:
-    """One item: name, states and listing alone when `name_only`; else also its text and
-    the copies of `shown`, the count rows the reader may see, when the source's copies were
-    `counted` under their items (`counted_per_item`): another item's count and dates stay
-    None, never a 0 for copies its key cannot place. `states` are its listing and content
-    states (`_item_states`)."""
+    """One item: name, states and listing alone when `name_only`; else also its text, its
+    tags with the `channel:` facet its copies carry when the source's copies are tagged
+    with it (`channel_facet`), and the copies of `shown`, the count rows the reader may
+    see, when the source's copies were `counted` under their items (`counted_per_item`):
+    another item's count and dates stay None, never a 0 for copies its key cannot place.
+    `states` are its listing and content states (`_item_states`)."""
     listing, content = states
     item = CatalogItem(
         key=row["item_key"],
@@ -444,7 +447,14 @@ def _item(
         return item
     key = row["item_key"]
     item.description = (summary.item_descriptions or {}).get(key)
-    item.tags = list((summary.item_tags or {}).get(key, ()))
+    tags = list((summary.item_tags or {}).get(key, ()))
+    if channel_facet and key.startswith(CHANNEL_ITEM):
+        # The tag a write gives the item's copies (`card_tags.managed`), from the name the
+        # item row holds: the channel's, as its sync state names it, else its id.
+        facet = card_tags.channel_tag(key.removeprefix(CHANNEL_ITEM), row["item_name"])
+        if facet and facet not in tags:
+            tags.append(facet)
+    item.tags = tags
     item.content_state = content or None
     if counted and counted_per_item(key):
         item.documents = sum(int(r["documents"]) for r in shown)
@@ -471,7 +481,7 @@ class _Seen:
     admitted: frozenset[AccessSet]
     viewer: Viewer
 
-    def count(self, row: StatRow, mirrored: bool) -> bool:
+    def count(self, row: ShownStat, mirrored: bool) -> bool:
         """Whether the reader may see a count row: every row of a namespace-wide source,
         a mirrored one when its access list admits the reader or to a platform admin."""
         if not mirrored or self.viewer.platform_admin:
@@ -494,9 +504,10 @@ def _card(
     clocks = _judged_clocks(src, stats, now)
     counted = stats is not None and stats.counted
     visible = [r for r in stats.counts if seen.count(r, mirrored)] if counted and stats else []
-    by_item: dict[str, list[StatRow]] = {}
+    by_item: dict[str, list[ShownStat]] = {}
     for r in visible:
         by_item.setdefault(r["item_key"], []).append(r)
+    channel_facet = card_tags.CHANNEL_PREFIX in card_tags.managed_prefixes(src)
     items: list[CatalogItem] = []
     for row in stats.items if stats and want.items else ():
         # A mirrored item admits a reader through a count row of its own: one whose copies
@@ -505,7 +516,7 @@ def _card(
         visibility = visible_item(row["item_private"], mirrored, bool(shown), viewer)
         if visibility != "hidden":
             states = _item_states(row, clocks, mirrored, now)
-            items.append(_item(row, shown, visibility, summary, counted, states))
+            items.append(_item(row, shown, visibility, summary, counted, states, channel_facet))
     state, _, _ = source_state(
         src,
         dict(detail) if detail else None,

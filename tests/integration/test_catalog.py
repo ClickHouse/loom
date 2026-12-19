@@ -70,8 +70,9 @@ async def _post(client: Any, bearer: str, body: dict[str, Any]) -> Any:
 
 
 async def _chat_source(org: str, ns: str) -> Any:
-    """A shared chat source of channel C1 with a card, a sealed credential and two copies
-    of C1 written by the sync, its catalogue rows refreshed by the leg's refresh phase."""
+    """A shared chat source of channel C1, which its sync state names `general`, with a
+    card, a sealed credential and two copies of C1 written by the sync, its catalogue rows
+    refreshed by the leg's refresh phase."""
     from server.knowledge.app import catalog_admin, catalog_leg, catalog_tags
     from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
     from server.knowledge.store import sources
@@ -82,12 +83,20 @@ async def _chat_source(org: str, ns: str) -> Any:
         name="chat",
         kind="slack",
         source_id=str(uuid.uuid4()),
-        items=[{"type": "channel", "id": "C1", "name": "general"}],
+        items=[{"type": "channel", "id": "C1"}],
         credential_enc=SENTINEL,
         created_at=datetime.now(UTC).replace(microsecond=0),
         active=True,
     )
     await sources.insert_source(src)
+    await sources.write_state(
+        org,
+        ns,
+        src.name,
+        source_id=src.source_id,
+        state_value="",
+        detail={"slack_channels": {"C1": {"name": "general"}}},
+    )
     await catalog_admin.insert_add_card(
         src,
         {
@@ -117,8 +126,11 @@ async def _chat_source(org: str, ns: str) -> Any:
 async def test_a_viewer_reads_the_card_its_items_and_their_counts(
     served: Any, mint_test_token: Any
 ) -> None:
+    from server.knowledge.app import catalog_tags
+    from server.knowledge.domain import card_tags
+
     org, ns = unique_org("catalog"), "support"
-    await _chat_source(org, ns)
+    src = await _chat_source(org, ns)
     viewer = _token(mint_test_token, org, ns, "viewer")
 
     r = await _post(served, viewer, {"org": org, "namespace": ns, "lint": True})
@@ -139,6 +151,12 @@ async def test_a_viewer_reads_the_card_its_items_and_their_counts(
     [item] = card["items"]
     assert (item["key"], item["name"], item["visibility"]) == ("channel:C1", "general", "full")
     assert item["description"] == "Customer escalations only."
+    # Its channel facet, the tag a write gives each of its copies.
+    owner = catalog_tags.source_owner(src)
+    assert owner is not None
+    [wanted] = await catalog_tags.wanted_of([owner])
+    copy_tags = card_tags.managed(wanted, uri="slack://T1/C1/1700000000.000100", metadata={})
+    assert item["tags"] == ["channel:general"] and "channel:general" in copy_tags
     assert item["documents"] == 2 and item["newest_at"].endswith(("Z", "+00:00"))
     assert card["clocks"]["deletion"]["state"] == "behind"  # no full listing yet
     assert card["mode"]["computed"]["name"] and card["data_sets"][0]["name"] == "documents"
@@ -188,7 +206,7 @@ def _standing_body(at: datetime) -> str:
     )
 
 
-async def test_a_stats_row_reads_back_whole_by_its_key_and_a_namespace_erasure_deletes_it(
+async def test_a_stats_row_reads_back_by_its_key_and_a_namespace_erasure_deletes_it(
     served: Any,
 ) -> None:
     from server.core.ch import own_write_reads
@@ -229,9 +247,9 @@ async def test_a_stats_row_reads_back_whole_by_its_key_and_a_namespace_erasure_d
         assert standing.count_generation is not None
         [back] = await store.read_stats(org, [(ns, "src-1", "count", standing.count_generation.at)])
     assert as_aware_utc(newest) == at and standing.count_generation.at == at
-    assert {
-        k: as_aware_utc(v) if isinstance(v, datetime) else v for k, v in back.items()
-    } == counted
+    assert {k: as_aware_utc(v) if isinstance(v, datetime) else v for k, v in back.items()} == {
+        k: counted[k] for k in store.SHOWN_COLUMNS
+    }
 
     await steps_ledgers.delete_source_stats_by_namespace(org, ns)
     with own_write_reads():
@@ -241,31 +259,68 @@ async def test_a_stats_row_reads_back_whole_by_its_key_and_a_namespace_erasure_d
 
 async def test_the_governance_pass_reads_no_clocks_row_of_a_mirror(served: Any) -> None:
     """A mirrored source's rows live in its mirror: `newest_clocks`, the governance pass's
-    read, takes the home namespace's row and never the mirror's."""
+    read, takes the home namespace's newest row of every org it names, in one statement,
+    and never the mirror's."""
     from server.core.ch import own_write_reads
+    from server.core.datetimes import as_aware_utc
     from server.knowledge.store import catalog as store
 
     org, ns, mirror = unique_org("catalog-home"), "support", "acl-" + uuid.uuid4().hex[:24]
+    other = unique_org("catalog-home")
     at = datetime.now(UTC).replace(microsecond=0)
-    for namespace, source in ((ns, "shared"), (mirror, "private")):
+    for owner, namespace, source, when in (
+        (org, ns, "shared", at - timedelta(minutes=15)),
+        (org, ns, "shared", at),
+        (org, mirror, "private", at),
+        (other, ns, "theirs", at),
+    ):
         await store.write_stats(
             [
                 store.stat_row(
-                    org,
+                    owner,
                     namespace,
                     source,
                     home_namespace=ns,
                     source_name=source,
                     kind="clocks",
-                    computed_at=at,
+                    computed_at=when,
                 )
             ]
         )
     with own_write_reads():
-        assert set(await store.newest_clocks(org)) == {(ns, "shared")}
+        newest = await store.newest_clocks([org, other])
+        assert set(newest) == {(org, ns, "shared"), (other, ns, "theirs")}
+        assert as_aware_utc(newest[(org, ns, "shared")][0]) == at
         assert set(await store.newest_clocks_of(org, [mirror], ["private"])) == {
             (mirror, "private")
         }
+
+
+async def test_a_merge_of_older_versions_leaves_a_sources_mark(served: Any, ch_client: Any) -> None:
+    """A source's mark moves on a write of its copies and not when a background merge
+    drops a copy's older versions, so a merge causes no count of its own."""
+    from server.core.ch import get_client, own_write_reads
+    from server.knowledge.store import catalog as store
+
+    org, ns, tag = unique_org("catalog-mark"), "support", "source:chat"
+    first = await document(org, ns, "slack://T1/C1/1.1", "one", title="t", tags=(tag,))
+    await document(org, ns, "slack://T1/C1/2.2", "two", title="t", tags=(tag,))
+    with own_write_reads():
+        before = (await store.copies_marks(org, ns, [tag]))[tag]
+    await get_client().insert("loom.documents", [{**first, "version": first["version"] + 1}])
+    with own_write_reads():
+        written = (await store.copies_marks(org, ns, [tag]))[tag]
+    # The copies' partitions alone are merged: the store is shared with other tests.
+    for (partition,) in ch_client.query(
+        "SELECT DISTINCT _partition_id FROM loom.documents"
+        " WHERE org = {org:String} AND namespace = {ns:String}",
+        parameters={"org": org, "ns": ns},
+    ).result_rows:
+        ch_client.command(f"OPTIMIZE TABLE loom.documents PARTITION ID '{partition}' FINAL")
+    with own_write_reads():
+        merged = (await store.copies_marks(org, ns, [tag]))[tag]
+    assert before == f"2:{first['version']}" and written == f"2:{first['version'] + 1}"
+    assert merged == written
 
 
 async def test_a_shared_source_past_its_deletion_bound_is_a_contract_incident(

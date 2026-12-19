@@ -1821,7 +1821,9 @@ it is read and how current it is. An agent reads it to choose where to search.
   items. Nothing of a source's configuration or credential is in it.
 - Items come described first by name, then by documents, then by name. An item answers
   its key, name, follow state, confirmation, listing state, description and tags, its
-  copies' count and date range, and `content_state` (`behind` past the content bound).
+  copies' count and date range, and `content_state` (`behind` past the content bound). A
+  chat channel's `tags` end with the `channel:<name>` facet its copies carry, so a search
+  can be kept to the channel the card lists.
   Copies are counted per item only where a copy's address names its item, as a chat
   channel's does; another item, such as a folder, answers its count and dates as null,
   and its copies count toward its source's `documents` alone.

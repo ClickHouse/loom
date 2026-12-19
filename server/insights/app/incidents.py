@@ -64,8 +64,8 @@ _READ_TTL_S = 5.0
 # Each read parses every one of the org's sync states, their documents' maps included.
 # not a setting: a source's sync state changes once a pass (15 minutes by default)
 _SOURCES_TTL_S = 60.0
-# (read, its key: the org, "org\nreach" for the sources, "" for the worker streaks and the
-# ping) -> (answer, failure or "").
+# (read, its key: the org, "org\nreach" for the failing sources and the contract
+# incidents, "" for the worker streaks and the ping) -> (answer, failure or "").
 _cache: TtlCache[tuple[str, str], tuple[Any, str]] = TtlCache(
     _READ_TTL_S, name="insights.incident_reads", maxsize=1024
 )
@@ -274,8 +274,9 @@ async def org_whole_read(org: str) -> tuple[OrgRead, str]:
 
 
 def _org_unread(kind: str) -> OrgRead:
-    """Neither org read is served: both are named in `degraded`."""
-    for read in ("requests", "sources"):
+    """No org read is served: the request counts, the failing sources and the contract
+    incidents are each named in `degraded`."""
+    for read in ("requests", "sources", "source_contract"):
         degradations.partial("ops.incidents", f"{read}_unread", kind)
     return "unread"
 
@@ -404,7 +405,10 @@ async def _sources(org: str, scope: str, params: dict[str, Any]) -> OpsIncidentS
 
 
 def _sources_unread(kind: str) -> _SourceReads:
-    degradations.partial("ops.incidents", "sources_unread", kind)
+    """Neither source read runs: the failing sources and the contract incidents are each
+    named in `degraded`."""
+    for read in ("sources", "source_contract"):
+        degradations.partial("ops.incidents", f"{read}_unread", kind)
     return _SourceReads(OpsIncidentSources(), [])
 
 
