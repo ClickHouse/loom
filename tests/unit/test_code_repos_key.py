@@ -20,7 +20,7 @@ from server.code.api.models_repos import CodeReposInput
 from server.code.app import repo_scope
 from server.code.app import repos as repos_mod
 from server.code.app.repos import repo_slug
-from server.code.domain.index.remote import identity_parts, parse_remote
+from server.code.domain.index.remote import identity_parts, parse_remote, remote_parts
 from tests.unit import code_registry_fake
 
 _TABLE = json.loads(
@@ -249,6 +249,16 @@ def test_the_key_of_a_reference_with_an_identity_is_the_name_the_client_gives_it
         assert key == ("/".join(parts[-2:]) if len(parts) >= 2 else ""), ascii(value)
         assert key == _checkout.owner_name(value), ascii(value)
         assert "@" not in key, ascii(value)
+
+
+def test_the_first_part_of_the_reduction_of_every_swept_value_holds_no_at_sign() -> None:
+    """Fails when the first part of the registry's reduction (`remote_parts`) of a swept
+    value holds an `@`: that part is read after its last `@`, for an entry's remote as
+    for a reference, whatever the number of parts."""
+    reduced = [(value, remote_parts(value)) for value in SWEPT]
+    assert sum(1 for _, parts in reduced if parts) > 150
+    for value, parts in reduced:
+        assert "@" not in "".join(parts[:1]), ascii(value)
 
 
 def test_a_value_with_no_identity_is_keyed_by_the_name_the_registry_holds() -> None:

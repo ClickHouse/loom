@@ -377,7 +377,7 @@ HELPER = WITH_USER_INFO[-1][0]
 # The tag the server derives from each origin, as git prints it and as it is read: the
 # repository's own in every form, since a remote-helper prefix is no part of the
 # reduction.
-TAGS = ["repo:f838eeb29e"] * 7
+TAG = "repo:f838eeb29e"
 FORMS = [
     "user-and-password",
     "user",
@@ -389,13 +389,9 @@ FORMS = [
 ]
 
 
-@pytest.mark.parametrize(
-    ("url", "returned", "tag"),
-    [(*row, tag) for row, tag in zip(WITH_USER_INFO, TAGS, strict=True)],
-    ids=FORMS,
-)
+@pytest.mark.parametrize(("url", "returned"), WITH_USER_INFO, ids=FORMS)
 def test_the_origin_is_read_without_the_user_info_of_its_url(
-    tmp_path: Path, url: str, returned: str, tag: str
+    tmp_path: Path, url: str, returned: str
 ) -> None:
     """Fails when the origin read holds the user info of a URL with a scheme (its
     authority up to the last `@`, after any remote-helper prefixes too), when anything
@@ -404,7 +400,7 @@ def test_the_origin_is_read_without_the_user_info_of_its_url(
     repository id from it."""
     assert _checkout.origin_repo(str(_origin(tmp_path, url))) == returned
     assert repo_slug(returned) == repo_slug(url) == "acme/api"
-    assert reference_tag(returned) == reference_tag(url) == tag
+    assert reference_tag(returned) == reference_tag(url) == TAG
 
 
 def test_an_origin_with_a_path_of_one_part_is_named_by_its_host_and_name(tmp_path: Path) -> None:

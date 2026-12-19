@@ -231,6 +231,17 @@ def test_an_entry_whose_host_part_follows_an_at_sign_has_the_tag_of_its_referenc
     assert repo_tag(remote) == reference_tag(remote) != ""
 
 
+@pytest.mark.parametrize("remote", ["/ci@corp/acme/api.git", "file:///ci@corp/acme/api.git"])
+def test_an_entry_whose_remote_is_a_path_is_read_after_the_at_sign_of_its_first_folder(
+    remote: str,
+) -> None:
+    """Fails when the first part of an entry whose remote is a path on the machine, plain
+    or as a `file` URL, is not read after its last `@`, as the first part of every
+    reduction is: the entry is named by the text after that `@` and the two parts that
+    follow it."""
+    assert host_owner_name(remote) == "corp/acme/api"
+
+
 @pytest.mark.parametrize(
     ("ref", "shown"),
     [
