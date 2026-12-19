@@ -306,10 +306,10 @@ async def test_a_search_query_section_beside_a_mirrored_source_is_refused_when_s
 
 @pytest.fixture
 def plain_http_wire(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[httpx.Request]]:
-    """A keyless operator reranker at a plain-HTTP host, on the model client: what
-    reached the client's wire."""
+    """A keyless operator reranker at a plain-HTTP host, on the model client, with
+    namespace `secret` of ORG restricted: what reached the client's wire."""
     kept = directory_mod._directory
-    directory_mod.use_directory(_Directory())  # type: ignore[arg-type]
+    directory_mod.use_directory(_Directory(frozenset({"secret"})))  # type: ignore[arg-type]
     seen: list[httpx.Request] = []
 
     def answer(request: httpx.Request) -> httpx.Response:
@@ -353,19 +353,23 @@ class _WireEmbedder:
 
 
 @pytest.mark.parametrize("private", [False, True])
-async def test_span_narrowing_of_a_mirrors_hit_is_held_from_an_insecure_embedder(
-    plain_http_wire: list[httpx.Request], private: bool
+@pytest.mark.parametrize("stored", ["mirror", "restricted"])
+async def test_span_narrowing_of_a_mirrors_or_restricted_hit_is_held_from_an_insecure_embedder(
+    plain_http_wire: list[httpx.Request], stored: str, private: bool
 ) -> None:
-    """knowledge.search with `narrow_spans` embeds the sentence windows of its hits."""
+    """knowledge.search with `narrow_spans` embeds the sentence windows of its hits. The
+    request is for `team`: a hit a mirror stores, or one of restricted `secret` (a search
+    across namespaces), is judged by where it is stored."""
     from server.knowledge.app.knowledge_search import _narrow_spans
 
     _admitted(ORG)
-    mirrored, ordinary = _hit("team", stored_in=MIRROR), _hit("team")
-    for hit in (mirrored, ordinary):
+    held = _hit("team", stored_in=MIRROR) if stored == "mirror" else _hit("secret")
+    ordinary = _hit("team")
+    for hit in (held, ordinary):
         hit.content = "One fact here. Two facts here. Three facts here."
     with _scope(private), degradations.scoped() as notes:
-        await _narrow_spans(_WireEmbedder(), [1.0, 0.0], [mirrored])
-        assert plain_http_wire == [] and not mirrored.span  # held: the chunk is kept
+        await _narrow_spans(_WireEmbedder(), [1.0, 0.0], [held])
+        assert plain_http_wire == [] and not held.span  # held: the chunk is kept
         assert [n.split(" (")[0] for n in notes] == ["knowledge: spans_unnarrowed"]
         await _narrow_spans(_WireEmbedder(), [1.0, 0.0], [ordinary])
     assert len(plain_http_wire) == 1 and ordinary.span
@@ -397,7 +401,7 @@ async def test_private_work_logs_and_spans_still_name_no_org(
     _admitted(ORG)
     with caplog.at_level(logging.WARNING, logger=ep.__name__):
         with private_work():
-            assert (genai.cache_org(), genai.receipt_identity()) == ("", {})
+            assert (genai.cache_org(), genai.admitted_org()) == ("", ORG)
             await _rerank("lab", "q", [_hit("team", stored_in=MIRROR)], 1)  # held
         assert spans.get_finished_spans() == ()
         assert ORG not in caplog.text and MIRROR not in caplog.text

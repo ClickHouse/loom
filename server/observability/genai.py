@@ -285,14 +285,6 @@ def cache_org() -> str:
     return "" if codes_only() else admitted_org()
 
 
-def receipt_identity() -> dict[str, str]:
-    """The transport's agent, user and session a read receipt names (`read_receipts`):
-    `admitted_identity`, but {} under private work (`codes_only`)."""
-    from server.core.diagnostics import codes_only
-
-    return {} if codes_only() else admitted_identity()
-
-
 def set_worker_identity(
     name: str, *, org: str = "", namespace: str = "", fresh: bool = False
 ) -> None:

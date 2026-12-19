@@ -574,7 +574,10 @@ from the requested model is stored, so a fallback answer is never cached. Each r
 the memory keys whose text the prompt carried (`window_keys`), so erasure and redaction can
 delete it by key. A user erasure also deletes the rows that carried a summary of the
 user's memories (tagged `consolidated` and `src:<key>`), since that summary quotes them
-under another identity's key.
+under another identity's key. A [marked](document-sources.md#the-mirror) `memory.ask`
+answers under `llm.cache.bypass()` with private work, so its calls neither read nor write
+the cache (`server/memory/app/ask/source_context.py`), as the mirror's rule asks of every
+cache shared across readers.
 
 | User         | Switch                                                                                                    |
 | ------------ | --------------------------------------------------------------------------------------------------------- |

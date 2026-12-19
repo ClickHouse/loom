@@ -437,12 +437,16 @@ def _request_reader(input: Any) -> store.Reader:
     the consumer the request named and the unmapped person a trusted caller named."""
     from server.auth import unmapped_person
     from server.auth.context import current_auth
+    from server.core.diagnostics import codes_only
     from server.core.logging_config import request_id_var
-    from server.observability.genai import current_operation, receipt_identity
+    from server.observability.genai import admitted_identity, current_operation
     from server.observability.run_context import ledger_run_for
 
     auth = current_auth()
-    named_to_transport = receipt_identity()
+    # Under private work the receipt names nothing from the transport's identity, the one
+    # its spans carry and that work publishes nowhere: the input, the token's subject and
+    # its read scope still name the reader.
+    named_to_transport = {} if codes_only() else admitted_identity()
     subject = _caller_subject()
     user_id, session_id = _read_as(input, subject, named_to_transport)
     # A token's claim can hold a lone surrogate (a request that names its run, agent,
